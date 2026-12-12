@@ -35,7 +35,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.21.0"
+__version__ = "1.22.0"
 
 
 class ModelOpsError(Exception):
@@ -786,6 +786,12 @@ class _ChangeSet:
             the lining and panel properties written anew, and the doors and windows kept flush with their wall's face
             (op_edit_fill_type, fill_type_facts); define_type's door and window geometry takes lining_thickness and frame_depth too.
 
+    Since 1.22.0 (catalogue 1.18.0; Dataspatium's PLAN 30 c, F196 c and F501 a: profiles classified), one more field:
+
+        set_classification and remove_classification {..., profiles}
+            the names (ProfileName) of the model's profiles: the class goes on, or comes off, every IfcProfileDef of each name,
+            through the same IfcExternalReferenceRelationship as a material's (classified_profiles); IFC2X3 has no place for it.
+
     Since 1.21.0 (catalogue 1.17.0; Dataspatium's PLAN 28 step 5: releasing a control area), one new operation:
 
         set_approval {name, identifier, status, level, description, date, ids, remove}
@@ -1013,6 +1019,32 @@ class _ChangeSet:
                 raise DataspatiumError("the model has no material named %r; its materials are %s" % (name, ", ".join(known[:30]) or "none"))
             out.extend(x for x in found if x not in out)
         return out
+
+    def classified_profiles(self, op):
+        """The profiles of op's `profiles` (1.22.0): every IfcProfileDef whose ProfileName is one of the names given; [] when the
+        field is left out or null. A profile is a resource like a material: IFC4 and IFC 4.3 relate its class through an
+        IfcExternalReferenceRelationship (the profile's inverse HasExternalReference)."""
+        names = op.get("profiles")
+        if names is None:
+            return []
+        if not isinstance(names, (list, tuple)) or not names:
+            raise DataspatiumError("profiles must be a list of the names (ProfileName) of the model's profiles, or null")
+        if len(names) > self.MAX_IDS:
+            raise DataspatiumError("at most %d profiles in one step" % self.MAX_IDS)
+        out = []
+        for given in names:
+            name = str(given or "").strip()
+            found = [x for x in self.m.by_type("IfcProfileDef") if name and str(x.ProfileName or "") == name]
+            if not found:
+                known = sorted({str(x.ProfileName) for x in self.m.by_type("IfcProfileDef") if x.ProfileName})
+                raise DataspatiumError("the model has no profile named %r; its profiles are %s" % (name, ", ".join(known[:30]) or "none"))
+            out.extend(x for x in found if x not in out)
+        return out
+
+    @staticmethod
+    def resource_references(x):
+        """The IfcExternalReferenceRelationships of a material (HasExternalReferences) or a profile (HasExternalReference)."""
+        return getattr(x, "HasExternalReferences", None) or getattr(x, "HasExternalReference", None) or ()
 
     def elements(self, op):
         ids = op.get("ids")
@@ -2211,22 +2243,27 @@ class _ChangeSet:
         code (of its name when it has none), found or made, under the one above it, and the class under the last; a reference found
         elsewhere in the system is hung where the call says. IFC2X3 hangs references only under the system, which a note says.
         With materials (1.8.0: the names of the model's materials) the class goes on every material of each name too, through an
-        IfcExternalReferenceRelationship; ids may then be left out. IFC2X3 has no place for a material's class, which a note says."""
+        IfcExternalReferenceRelationship; ids may then be left out. IFC2X3 has no place for a material's class, which a note says.
+        With profiles (1.22.0: the ProfileNames of the model's profiles) the class goes on every profile of each name the same way."""
         import ifcopenshell.api.classification
         import ifcopenshell.guid
         system = str(op.get("system") or "").strip()
         name = str(op.get("name") or "").strip()
         if not system or not name:
             raise DataspatiumError("system and name are required")
-        if op.get("ids") is None and op.get("materials") is None:
-            raise DataspatiumError("give ids (elements, types or the spatial structure), materials (the names of the model's materials) or both")
+        if op.get("ids") is None and op.get("materials") is None and op.get("profiles") is None:
+            raise DataspatiumError("give ids (elements, types or the spatial structure), materials (the names of the model's materials), profiles (the names of its profiles) or a mix")
         elements = self.classifiable(op) if op.get("ids") is not None else []
         materials = self.classified_materials(op)
+        profiles = self.classified_profiles(op)
         if materials and self.m.schema == "IFC2X3":
             self.note_once("IFC2X3 has no place for a material's class, so %s was not put on %s" % (str(op.get("code") or "").strip() or name, ", ".join(sorted({str(x.Name) for x in materials}))))
             materials = []
-            if not elements:
-                return
+        if profiles and self.m.schema == "IFC2X3":
+            self.note_once("IFC2X3 has no place for a profile's class, so %s was not put on %s" % (str(op.get("code") or "").strip() or name, ", ".join(sorted({str(x.ProfileName) for x in profiles}))))
+            profiles = []
+        if self.m.schema == "IFC2X3" and not elements:
+            return
         edition, source, address = (str(op.get(key) or "").strip() or None for key in ("edition", "source", "dictionary_uri"))
         address_attribute = {"IFC4": "Location", "IFC4X3": "Specification"}.get(self.m.schema)
 
@@ -2293,14 +2330,15 @@ class _ChangeSet:
                 rel.RelatedObjects = list(rel.RelatedObjects) + [e for e in elements if e not in rel.RelatedObjects]
         for e in elements:
             self.touch(e)
-        if materials:
+        resources = materials + profiles
+        if resources:
             rel = next((r for r in self.m.by_type("IfcExternalReferenceRelationship") if r.RelatingReference == ref), None)
             if rel is None:
-                self.m.create_entity("IfcExternalReferenceRelationship", RelatingReference=ref, RelatedResourceObjects=materials)
+                self.m.create_entity("IfcExternalReferenceRelationship", RelatingReference=ref, RelatedResourceObjects=resources)
             else:
-                rel.RelatedResourceObjects = list(rel.RelatedResourceObjects) + [x for x in materials if x not in rel.RelatedResourceObjects]
-            for mat in materials:
-                self._step_touched.add(mat.id())  # the material is what the step changed
+                rel.RelatedResourceObjects = list(rel.RelatedResourceObjects) + [x for x in resources if x not in rel.RelatedResourceObjects]
+            for x in resources:
+                self._step_touched.add(x.id())  # the material or the profile is what the step changed
 
     def op_remove_classification(self, op):
         """Take a class of a classification system off elements or types: the class with the code (its Identification; ItemReference
@@ -2308,7 +2346,8 @@ class _ChangeSet:
         goes; a class its type gives stays with the type, which a note names. An IfcRelAssociatesClassification left without
         objects is removed, and so is a reference nothing else uses; the system (IfcClassification) stays, as the project's.
         With materials (1.8.0: the names of the model's materials) the class comes off every material of each name too, and an
-        IfcExternalReferenceRelationship left without materials is removed; ids may then be left out."""
+        IfcExternalReferenceRelationship left without materials is removed; ids may then be left out. With profiles (1.22.0) the
+        same goes for every profile of each ProfileName."""
         system = str(op.get("system") or "").strip()
         if not system:
             raise DataspatiumError("system is required")
@@ -2332,11 +2371,11 @@ class _ChangeSet:
 
         def associated(e):
             return [r for r in (getattr(e, "HasAssociations", None) or ()) if r.is_a("IfcRelAssociatesClassification") and matches(r.RelatingClassification)]
-        if op.get("ids") is None and op.get("materials") is None:
-            raise DataspatiumError("give ids (elements, types or the spatial structure), materials (the names of the model's materials) or both")
+        if op.get("ids") is None and op.get("materials") is None and op.get("profiles") is None:
+            raise DataspatiumError("give ids (elements, types or the spatial structure), materials (the names of the model's materials), profiles (the names of its profiles) or a mix")
         removed = typed = 0
-        for mat in self.classified_materials(op):
-            for rel in [r for r in (getattr(mat, "HasExternalReferences", None) or ()) if matches(r.RelatingReference)]:
+        for mat in self.classified_materials(op) + self.classified_profiles(op):
+            for rel in [r for r in self.resource_references(mat) if matches(r.RelatingReference)]:
                 ref = rel.RelatingReference
                 rel.RelatedResourceObjects = [x for x in rel.RelatedResourceObjects if x != mat]
                 if not rel.RelatedResourceObjects:
@@ -2363,7 +2402,8 @@ class _ChangeSet:
             self.touch(e)
         if not removed and not typed:
             what = "the class %s" % code if code else "the class %r" % name if name else "a class"
-            raise DataspatiumError("none of the %s has %s of %s" % ("elements or materials" if op.get("materials") is not None else "elements", what, system))
+            given = [w for w, k in (("materials", "materials"), ("profiles", "profiles")) if op.get(k) is not None]
+            raise DataspatiumError("none of the %s has %s of %s" % (" or ".join(["elements"] + given), what, system))
 
     def op_assign(self, op):
         """A storey, a material or both for elements. The spatial structure (site, building, storey, space, zone) and the project take
@@ -7978,6 +8018,8 @@ def facts(model, digits=3):
             system = system.ReferencedSource
         key = " ".join(str(v) for v in (system.Name if system is not None else None, ref.Identification) if v is not None)
         classification.setdefault(key, []).extend(label(o) for o in rel.RelatedResourceObjects if o.is_a("IfcMaterial"))
+        # A profile's class (1.22.0) the same way, named as "<its class> <its ProfileName>".
+        classification[key].extend("%s %s" % (o.is_a(), o.ProfileName) for o in rel.RelatedResourceObjects if o.is_a("IfcProfileDef"))
     classification = {k: sorted(v) for k, v in sorted(classification.items())}
     # The hierarchy (1.7.0): each class that hangs under another, by system and code (its name without one), and the one above it.
     class_parents = {}

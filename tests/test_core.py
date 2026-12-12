@@ -810,6 +810,85 @@ class MaterialClassificationTest(unittest.TestCase):
                 self.assertIn(words, str(caught.exception))
 
 @unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
+class ProfileClassificationTest(unittest.TestCase):
+    """profiles (1.22.0) in set_classification and remove_classification: a class on the model's profiles by ProfileName, through
+    the same IfcExternalReferenceRelationship as a material's, read back by the profile's HasExternalReference."""
+    BASE = RemoveClassificationTest.BASE
+
+    @staticmethod
+    def cls(system, code, name, profiles, materials=None, ids=None):
+        return {"tool": "set_classification", "ids": ids, "materials": materials, "profiles": profiles, "system": system, "code": code, "name": name, "uri": None}
+
+    @staticmethod
+    def rm(system, profiles, code=None, ids=None, materials=None):
+        return {"tool": "remove_classification", "ids": ids, "materials": materials, "profiles": profiles, "system": system, "code": code, "name": None}
+
+    @staticmethod
+    def profile_classes(model, name):
+        out = []
+        for p in model.by_type("IfcProfileDef"):
+            if p.ProfileName != name:
+                continue
+            for rel in p.HasExternalReference or ():
+                r = rel.RelatingReference
+                if r.is_a("IfcClassificationReference"):
+                    out.append((r.ReferencedSource.Name, r.Identification, r.Name))
+        return sorted(out)
+
+    def model(self):
+        model = base_model()
+        cs = core.ChangeSet(model)
+        cs.apply(self.BASE)
+        for name, x, y in (("L40 90x225", 0.09, 0.225), ("C24 45x95", 0.045, 0.095)):
+            model.create_entity("IfcRectangleProfileDef", ProfileType="AREA", ProfileName=name, XDim=x, YDim=y)
+        return model, core.ChangeSet(model)
+
+    def test_set_and_remove(self):
+        model, cs = self.model()
+        cs.apply([self.cls("System P", "P.1", "Glulam beam", ["L40 90x225"], materials=["Concrete"]), self.cls("System P", "P.1", "Glulam beam", ["C24 45x95"])])
+        self.assertEqual(self.profile_classes(model, "L40 90x225"), [("System P", "P.1", "Glulam beam")])
+        self.assertEqual(self.profile_classes(model, "C24 45x95"), [("System P", "P.1", "Glulam beam")])
+        rels = model.by_type("IfcExternalReferenceRelationship")
+        self.assertEqual(len(rels), 1, "the material and both profiles share the class's relationship")
+        self.assertEqual(sorted(x.is_a() for x in rels[0].RelatedResourceObjects), ["IfcMaterial", "IfcRectangleProfileDef", "IfcRectangleProfileDef"])
+        self.assertEqual(core.facts(model)["classification"]["System P P.1"], ["IfcMaterial Concrete", "IfcRectangleProfileDef C24 45x95", "IfcRectangleProfileDef L40 90x225"])
+        changed = [r for r in cs.step_log if r["tool"]][-1]["changed"]
+        self.assertEqual(changed, [p.id() for p in model.by_type("IfcProfileDef") if p.ProfileName == "C24 45x95"], "the step changed the profile")
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        cs.apply([self.rm("System P", ["L40 90x225"], code="P.1")])
+        self.assertEqual(self.profile_classes(model, "L40 90x225"), [])
+        self.assertEqual(self.profile_classes(model, "C24 45x95"), [("System P", "P.1", "Glulam beam")], "the other profile keeps it")
+        cs.apply([self.rm("System P", ["C24 45x95"], materials=["Concrete"])])
+        self.assertEqual(list(model.by_type("IfcExternalReferenceRelationship")), [], "a relationship without resources goes")
+        self.assertEqual(list(model.by_type("IfcClassificationReference")), [], "a class nothing has any more goes")
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
+    def test_ifc2x3(self):
+        """IFC2X3 has no place for a profile's class: a note, and nothing is written."""
+        import ifcopenshell
+        import ifcopenshell.guid
+        model = ifcopenshell.file(schema="IFC2X3")
+        units = model.create_entity("IfcUnitAssignment", Units=[model.create_entity("IfcSIUnit", UnitType="LENGTHUNIT", Name="METRE")])
+        history = model.create_entity("IfcOwnerHistory", ChangeAction="ADDED", CreationDate=0)
+        model.create_entity("IfcProject", GlobalId=ifcopenshell.guid.new(), OwnerHistory=history, Name="P", UnitsInContext=units)
+        model.create_entity("IfcRectangleProfileDef", ProfileType="AREA", ProfileName="R1", XDim=0.1, YDim=0.2)
+        cs = core.ChangeSet(model)
+        cs.apply([self.cls("System P", "P.1", "Beam", ["R1"])])
+        self.assertTrue(any("IFC2X3 has no place for a profile's class" in n for n in cs.notes), cs.notes)
+        self.assertEqual(list(model.by_type("IfcClassificationReference")), [])
+
+    def test_refused(self):
+        model, cs = self.model()
+        for bad, words in ((self.cls("System P", "P.1", "Beam", ["HEA 200"]), "the model has no profile named 'HEA 200'; its profiles are C24 45x95, L40 90x225"),
+                           (self.cls("System P", "P.1", "Beam", []), "profiles must be a list"),
+                           (self.rm("System P", ["C24 45x95"]), "none of the elements or profiles has a class of System P"),
+                           (self.cls("System P", "P.1", "Beam", None), "give ids (elements, types or the spatial structure), materials")):
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([bad])
+                self.assertIn(words, str(caught.exception))
+
+@unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
 class GroupTest(unittest.TestCase):
     """set_group (1.19.0): a zone of spaces and systems of elements, grouped by an IfcRelAssignsToGroup, a system serving its
     building, changed in place by name and taken apart again."""
