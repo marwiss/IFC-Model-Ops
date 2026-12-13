@@ -35,7 +35,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.22.1"
+__version__ = "1.23.0"
 
 
 class ModelOpsError(Exception):
@@ -341,6 +341,29 @@ def _cs_unit(v):
 
 def _cs_dot(u, v):
     return u[0] * v[0] + u[1] * v[1] + u[2] * v[2]
+
+
+def _cs_cross(u, v):
+    return (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
+
+
+def _cs_in_convex(poly, p, eps=1e-6):
+    """Whether the point p lies in the convex polygon poly (x, y) or on its edge, within eps metres."""
+    sign = 0
+    for i in range(len(poly)):
+        a, b = poly[i], poly[(i + 1) % len(poly)]
+        n = math.hypot(b[0] - a[0], b[1] - a[1])
+        if n < 1e-12:
+            continue
+        cr = ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) / n
+        if abs(cr) <= eps:
+            continue
+        s = 1 if cr > 0 else -1
+        if sign == 0:
+            sign = s
+        elif s != sign:
+            return False
+    return True
 
 
 def _cs_turn(m, v):
@@ -875,9 +898,17 @@ class _ChangeSet:
             a gambrel roof (GAMBREL_ROOF; two sides, gable ends) or a mansard roof (MANSARD_ROOF; four sides, hipped), each side a
             steep lower face at lower_pitch from the eaves to a break `break` metres in, and a gentler upper face at pitch above it
             (_cs_roof_tiers); edit_element only lifts them.
+
+    Since 1.23.0 (catalogue 1.19.0; Dataspatium's PLAN AG: dormers), one more operation:
+
+        create_dormer {roof_id, side, center, shape, width, height, setback, pitch, overhang, thickness, wall_thickness,
+                       window_width, window_height, sill, name, status}
+            a gable or shed dormer on a face of a gable, hip or shed roof: an IfcRoof aggregated into the roof (IFC 4.3: a roof
+            aggregates "other included roofs, such as dormers"), with its own roof slabs and its front and cheek walls as its parts,
+            an IfcOpeningElement in the face's slab, and optionally a window in the front wall.
     """
 
-    CREATES = ("create_wall", "create_slab", "create_roof", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type")
+    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
@@ -1316,8 +1347,8 @@ class _ChangeSet:
         pts = []
         for wall in self.m.by_type("IfcWall"):
             container = self.container(wall)
-            if container is None or container.id() != storey.id():
-                continue
+            if container is None or container.id() != storey.id() or getattr(wall, "Decomposes", None):
+                continue  # a part of a whole, such as a dormer's wall, is not one of the storey's walls
             try:
                 m = _cs_placement(wall.ObjectPlacement)
                 rep = wall.Representation
@@ -1518,6 +1549,206 @@ class _ChangeSet:
             self.give_type(slab, typ, "AXIS3", "POSITIVE", 0.0)
         for e in [roof] + slabs:
             self.mark_common(e, op)
+
+    DORMER_SIDES = {"-x": (-1.0, 0.0), "+x": (1.0, 0.0), "-y": (0.0, -1.0), "+y": (0.0, 1.0)}
+
+    def op_create_dormer(self, op):
+        """A dormer on a face of a roof of create_roof's form (gable, hip or shed): an IfcRoof (GABLE_ROOF or SHED_ROOF) aggregated into
+        the roof, as IFC 4.3 places a dormer ("other included roofs, such as dormers (represented by IfcRoof)"), which aggregates its
+        own roof slabs (IfcSlab ROOF) and its front and cheek walls (IfcWall); each part is placed in the dormer's placement and the
+        dormer in the roof's, which IFC asks of an aggregate. The parts are not contained in the storey, so the storey's walls stay those
+        the plan tools read (wall_extent, the topology). An IfcOpeningElement voids the face's slab between the cheek walls, from the
+        front wall back to where the dormer meets the roof, and with window_width a window fills an opening in the front wall
+        (create_opening). side is the direction the face falls toward in the storey's plane (-x, +x, -y or +y); center is where the
+        dormer's middle lies along the eaves, as a coordinate of the storey's plane (x for a face falling along y, else y; null: the
+        middle of the roof); setback is metres in from the wall line (the edge of the roof's rectangle) to the front wall's outer face,
+        width the dormer's outer width and height its front wall's height above the roof's surface there. A gable dormer's ridge runs
+        into the roof at right angles to the eaves and its two faces fall sideways at pitch (default 35 degrees); a shed dormer's face
+        falls toward the eaves at pitch (default 10), at least 2 degrees gentler than the roof's. The dormer's roof reaches overhang
+        beyond its walls (default 0.2 m) and its faces end where they meet the roof's surface. The dormer must lie within its face:
+        below the ridge and between the hips or the ends."""
+        import ifcopenshell.api.aggregate
+        import ifcopenshell.api.feature
+        host = self.entity(op.get("roof_id"))
+        if not host.is_a("IfcRoof"):
+            raise DataspatiumError("roof_id must name a roof (IfcRoof), not %s" % host.is_a())
+        if self.dormer_of(host) is not None:
+            raise DataspatiumError("roof #%d is itself a dormer; put the dormer on the main roof" % host.id())
+        if self.roof_shape(host) not in ("gable", "hip", "shed"):
+            raise DataspatiumError("a dormer goes on a gable, hip or shed roof of create_roof's form, not on roof #%d (%s)"
+                                   % (host.id(), self.roof_shape(host) or "another form"))
+        f = self.roof_frame(host)
+        R = _cs_placement(host.ObjectPlacement)
+        rel = _cs_compose(_cs_invert(f["S"]), R)
+        if abs(rel[0][0] - 1.0) > 1e-6:
+            raise DataspatiumError("roof #%d is turned in its storey; a dormer goes on a roof whose sides run along x and y" % host.id())
+        side = str(op.get("side") or "").strip().lower()
+        if side not in self.DORMER_SIDES:
+            raise DataspatiumError("side must be -x, +x, -y or +y: the direction the roof's face falls toward")
+        fall = self.DORMER_SIDES[side]
+        slab = next((x["slab"] for x in f["faces"] if x["fall"] and x["fall"][0] * fall[0] + x["fall"][1] * fall[1] > 0.999), None)
+        poly = next((c for fl, c in _cs_roof_faces(f["shape"], f["length"], f["width"], 0.0, f["ridge"]) if fl == fall), None)
+        if slab is None or poly is None:
+            raise DataspatiumError("roof #%d has no face that falls toward %s" % (host.id(), side))
+        shape = str(op.get("shape") or "gable").strip().lower()
+        if shape not in ("gable", "shed"):
+            raise DataspatiumError("shape must be gable or shed")
+        L, W, s_ = f["length"], f["width"], self.scale
+        along_y = side in ("-y", "+y")
+        span = L if along_y else W
+        origin = rel[3][0] * s_ if along_y else rel[3][1] * s_
+        c = (_cs_num(op, "center") - origin) if op.get("center") is not None else span / 2.0
+        P = math.radians(f["pitch"])
+        tanP, lift = math.tan(P), f["thickness"] / math.cos(P)
+        pitch = _cs_num(op, "pitch", 35.0 if shape == "gable" else 10.0, unit="degrees")
+        if shape == "gable" and not 5.0 <= pitch <= 75.0:
+            raise DataspatiumError("a gable dormer's pitch must be 5 to 75 degrees")
+        if shape == "shed" and not 0.0 < pitch <= f["pitch"] - 2.0:
+            raise DataspatiumError("a shed dormer's pitch must be more than 0 and at least 2 degrees gentler than the roof's (%g degrees)" % round(f["pitch"], 3))
+        q = math.radians(pitch)
+        tanq = math.tan(q)
+        width = _cs_num(op, "width", 1.8, positive=True)
+        height = _cs_num(op, "height", 1.3, positive=True)
+        setback = _cs_num(op, "setback", 0.5)
+        overhang = _cs_num(op, "overhang", 0.2)
+        thickness = _cs_num(op, "thickness", f["thickness"], positive=True)
+        wall = _cs_num(op, "wall_thickness", 0.15, positive=True)
+        if setback < 0 or overhang < 0:
+            raise DataspatiumError("setback and overhang must be zero or more (metres)")
+        if width < 2 * wall + 0.3:
+            raise DataspatiumError("width must leave at least 0.3 m between the cheek walls (%g m thick)" % wall)
+        hw = width / 2.0
+
+        def ztop(v):  # the roof's surface above the eaves, v metres in from the wall line
+            return v * tanP + lift
+        zb, ze = ztop(setback), ztop(setback) + height
+        if shape == "gable":
+            zr = ze + hw * tanq
+            back = (zr - lift) / tanP  # where the ridge meets the roof
+            end = setback + height / tanP  # where the cheeks' tops meet it
+        else:
+            back = end = setback + height / (tanP - tanq)
+        if end < setback + wall + 0.05:
+            raise DataspatiumError("the dormer is too low for its walls: give a greater height")
+        for u, v in ((c - hw, setback), (c + hw, setback), (c - hw, end), (c + hw, end), (c, back)):
+            if not _cs_in_convex(poly, self.dormer_xy(side, L, W, u, v)):
+                raise DataspatiumError("the dormer does not fit on the roof's face toward %s: keep it below the ridge and between the face's hips or ends; make it narrower or lower, or move center" % side)
+        storey = self.container(host)
+        name = op.get("name") or "Dormer"
+        dormer = self.root("IfcRoof", name)
+        dormer.ObjectPlacement = self.placement(host.ObjectPlacement, 0, 0, 0)
+        kind = "GABLE_ROOF" if shape == "gable" else "SHED_ROOF"
+        if self.m.schema == "IFC2X3":
+            if self.check_enum(dormer, kind, "ShapeType"):
+                dormer.ShapeType = kind
+        else:
+            self.predefined(dormer, kind)
+        self.register(dormer, storey)
+        ax, ay = (1.0, 0.0) if along_y else (0.0, 1.0)  # u's direction in the roof's plane
+        xy = lambda u, v: self.dormer_xy(side, L, W, u, v)  # noqa: E731
+        parts, o = [], overhang
+        if shape == "gable":
+            def vmeet(d):  # where the dormer's face, d in from the ridge, meets the roof's surface
+                return (zr - d * tanq - lift) / tanP
+            if vmeet(hw + o) <= setback - o + 0.01:
+                raise DataspatiumError("the dormer's overhang reaches the roof's surface before its eaves: give a smaller overhang")
+            faces = []
+            for k in (-1.0, 1.0):
+                pts = [(c, setback - o, zr), (c + k * (hw + o), setback - o, zr - (hw + o) * tanq),
+                       (c + k * (hw + o), vmeet(hw + o), zr - (hw + o) * tanq), (c, vmeet(0.0), zr)]
+                faces.append(((k * ax, k * ay), pts))
+        else:
+            def zs(v):
+                return ze + (v - setback) * tanq
+            pts = [(c - hw - o, setback - o, zs(setback - o)), (c + hw + o, setback - o, zs(setback - o)),
+                   (c + hw + o, back, zs(back)), (c - hw - o, back, zs(back))]
+            faces = [(fall, pts)]
+        for i, (fl, pts) in enumerate(faces):
+            corners = [xy(u, v) + (z,) for u, v, z in pts]
+            s = self.root("IfcSlab", "%s %d" % (name, i + 1))
+            s.ObjectPlacement = self.placement(dormer.ObjectPlacement, 0, 0, 0)
+            s.Representation = self.shape(self.face_solid(corners, fl, q, thickness))
+            self.predefined(s, "ROOF")
+            parts.append(s)
+        # The front wall: create_wall's form (a box on its axis, with the axis as 'Axis'), so create_opening can put a window in it;
+        # a gable dormer's wall has the gable's triangle above it as a second solid.
+        fx, fy = xy(c - hw, setback + wall / 2.0)
+        front = self.root("IfcWall", "%s front wall" % name)
+        front.ObjectPlacement = self.placement(dormer.ObjectPlacement, self.u(fx), self.u(fy), self.u(zb), ax, ay)
+        front.Representation = self.box(self.u(width), self.u(wall), self.u(height), 0, -self.u(wall) / 2.0, 0)
+        if shape == "gable":
+            tri = [(0.0, -wall / 2.0, height), (hw, -wall / 2.0, height + hw * tanq), (width, -wall / 2.0, height)]
+            body = front.Representation.Representations[0]
+            body.Items = list(body.Items) + [self.plane_solid(tri, (0.0, 1.0, 0.0), (-1.0, 0.0, 0.0), wall)]
+        line = self.m.createIfcPolyline([self.point(0, 0), self.point(self.u(width), 0)])
+        front.Representation.Representations = list(front.Representation.Representations) + [self.m.createIfcShapeRepresentation(self.axis_context(), "Axis", "Curve2D", [line])]
+        self.predefined(front, "SOLIDWALL")
+        parts.append(front)
+        for k in (-1.0, 1.0):  # the cheek walls, from behind the front wall back to where they meet the roof, thick inward
+            u = c + k * hw
+            v0 = setback + wall
+            top0 = ze if shape == "gable" else ze + wall * tanq
+            top1 = ze if shape == "gable" else ze + (end - setback) * tanq
+            pts = [xy(u, v0) + (ztop(v0),), xy(u, v0) + (top0,), xy(u, end) + (top1,)]
+            n = (-k * ax, -k * ay, 0.0)
+            cheek = self.root("IfcWall", "%s cheek wall %d" % (name, 1 if k < 0 else 2))
+            cheek.ObjectPlacement = self.placement(dormer.ObjectPlacement, 0, 0, 0)
+            cheek.Representation = self.shape(self.plane_solid(pts, n, _cs_cross((0.0, 0.0, 1.0), n), wall))
+            self.predefined(cheek, "SOLIDWALL")
+            parts.append(cheek)
+        ifcopenshell.api.aggregate.assign_object(self.m, products=[dormer], relating_object=host)
+        ifcopenshell.api.aggregate.assign_object(self.m, products=parts, relating_object=dormer)
+        for e in parts:
+            self.register(e, storey, ref=False)
+        # The hole in the roof's face between the cheeks, from the front wall back to where the dormer meets the roof.
+        (x0, y0), (x1, y1) = xy(c - hw + wall, setback), xy(c + hw - wall, end)
+        bx0, by0, bx1, by1 = min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)
+        z0 = setback * tanP - 0.1
+        opening = self.root("IfcOpeningElement", "%s opening" % name)
+        opening.ObjectPlacement = self.placement(slab.ObjectPlacement, 0, 0, 0)
+        opening.Representation = self.box(self.u(bx1 - bx0), self.u(by1 - by0), self.u(ztop(end) + 0.1 - z0), self.u(bx0), self.u(by0), self.u(z0))
+        self.predefined(opening, "OPENING")
+        ifcopenshell.api.feature.add_feature(self.m, feature=opening, element=slab)
+        self.register(opening, storey, ref=False)
+        self.touch(slab)
+        self.touch(host)
+        for e in [dormer] + parts:
+            self.mark_common(e, op)
+        if op.get("window_width") is not None:
+            ww = _cs_num(op, "window_width", positive=True)
+            sill = _cs_num(op, "sill", 0.2)
+            wh = _cs_num(op, "window_height", round(height - sill - 0.15, 3), positive=True)
+            if ww > width - 2 * wall - 0.1 or sill < 0 or sill + wh > height:
+                raise DataspatiumError("the window must fit in the front wall: at most %g m wide and sill + height at most %g m" % (round(width - 2 * wall - 0.1, 3), height))
+            n0, mark = self.n_created, len(self.created)
+            self.op_create_opening({"wall_id": front.id(), "fill": "window", "offset": (width - ww) / 2.0, "width": ww, "height": wh, "sill": sill, "name": "%s window" % name})
+            for rec in self.created[mark:]:  # the window is a part of this step, which has one ref: the dormer's
+                if rec.pop("ref", None) is not None:
+                    self.refs = {k: v for k, v in self.refs.items() if not (k.startswith("new-") and int(k[4:]) > n0)}
+                rec["storey"] = _ifc_text(getattr(storey, "Name", None)) if storey is not None else None
+                e = self.m.by_id(rec["id"])
+                if e.is_a("IfcWindow") and storey is not None:
+                    self.contain(e, storey)
+            self.n_created = n0
+
+    def dormer_xy(self, side, length, width, u, v):
+        """The point of a roof's rectangle (metres in the roof's placement) u along the eaves of its face toward side and v in from the
+        wall line."""
+        return {"-y": (u, v), "+y": (u, width - v), "-x": (v, u), "+x": (length - v, u)}[side]
+
+    def dormer_of(self, e):
+        """The dormer an element is, or is a part of: a roof aggregated into a roof (create_dormer); else None."""
+        for _ in range(3):
+            whole = next((r.RelatingObject for r in (getattr(e, "Decomposes", None) or ())), None)
+            if whole is None:
+                return None
+            if e.is_a("IfcRoof") and whole.is_a("IfcRoof"):
+                return e
+            e = whole
+        return None
+
+    def dormers(self, roof):
+        return [o for rel in (getattr(roof, "IsDecomposedBy", None) or ()) for o in (rel.RelatedObjects or ()) if o.is_a("IfcRoof")]
 
     def op_create_opening(self, op):
         import ifcopenshell.api.feature
@@ -3345,7 +3576,10 @@ class _ChangeSet:
         self.touch(e)
 
     def edit_kind(self, e):
-        """wall, slab, opening (also for a door or a window), roof, "roof slab" for a slab of a roof, or None."""
+        """wall, slab, opening (also for a door or a window), roof, "roof slab" for a slab of a roof, or None (also for a dormer and its
+        parts, which create_dormer fits to its roof)."""
+        if self.dormer_of(e) is not None:
+            return None
         if e.is_a("IfcWall"):
             return "wall"
         if e.is_a("IfcRoof"):
@@ -3785,6 +4019,9 @@ class _ChangeSet:
         new body; a flat roof has no pitch."""
         if self.roof_shape(roof) in ("gambrel", "mansard"):
             return self.lift_roof(roof, op)
+        if self.dormers(roof) and (op.get("pitch") is not None or op.get("overhang") is not None):
+            raise DataspatiumError("roof #%d carries %d dormers, which would not follow new faces: edit_element only lifts it (base), dormers and all; for another pitch or overhang delete the dormers first"
+                                   % (roof.id(), len(self.dormers(roof))))
         f = self.roof_frame(roof)
         flat = f["shape"] == "flat"
         if flat and op.get("pitch") is not None:
@@ -3831,16 +4068,30 @@ class _ChangeSet:
         """The body of one face of a roof over [0, length] x [0, width] in metres, as op_create_roof draws it: the face's outline in its
         own plane (Axis the normal, RefDirection along the eaves), extruded straight up by thickness / cos(pitch). An upper face of a
         gambrel or mansard roof rises from `rise` at the break, `inset` in from the eaves."""
-        sin, cos, tan = math.sin(pitch), math.cos(pitch), math.tan(pitch)
+        tan = math.tan(pitch)
         fx, fy = fall
         eaves = max(x * fx + y * fy for x, y in ((0.0, 0.0), (length, 0.0), (length, width), (0.0, width))) - inset
         pts = [(x, y, rise + (eaves - x * fx - y * fy) * tan) for x, y in corners]  # metres in the roof's placement
-        along, up, normal = (-fy, fx, 0.0), (-fx * cos, -fy * cos, sin), (fx * sin, fy * sin, cos)
+        return self.face_solid(pts, fall, pitch, thickness)
+
+    def face_solid(self, pts, fall, pitch, thickness):
+        """A roof face through 3D points (metres) in a plane that falls toward the horizontal direction fall at pitch (radians): the
+        polygon in its own plane (Axis the normal, RefDirection along the eaves), extruded straight up by thickness / cos(pitch), so
+        that it is thickness thick at right angles."""
+        sin, cos = math.sin(pitch), math.cos(pitch)
+        fx, fy = fall
+        return self.plane_solid(pts, (fx * sin, fy * sin, cos), (-fy, fx, 0.0), thickness / cos, (0.0, sin, cos))
+
+    def plane_solid(self, pts, normal, xdir, depth, direction=(0.0, 0.0, 1.0)):
+        """An IfcExtrudedAreaSolid of a planar polygon through 3D points (metres, in the element's coordinates): the profile in the
+        plane through the first point with Axis normal and RefDirection xdir (its y is normal x xdir), extruded depth metres along
+        direction, given in the plane's axes (default: straight out of the plane, toward normal)."""
+        ydir = _cs_cross(normal, xdir)
         o = pts[0]
-        face = [[self.u(_cs_dot([q[k] - o[k] for k in range(3)], axis)) for axis in (along, up)] for q in pts]
+        face = [[self.u(_cs_dot([q[k] - o[k] for k in range(3)], axis)) for axis in (xdir, ydir)] for q in pts]
         profile = self.m.createIfcArbitraryClosedProfileDef("AREA", None, self.closed(face))
-        position = self.m.createIfcAxis2Placement3D(self.point(self.u(o[0]), self.u(o[1]), self.u(o[2])), self.direction(*normal), self.direction(*along))
-        return self.m.createIfcExtrudedAreaSolid(profile, position, self.direction(0.0, sin, cos), self.u(thickness / cos))
+        position = self.m.createIfcAxis2Placement3D(self.point(self.u(o[0]), self.u(o[1]), self.u(o[2])), self.direction(*normal), self.direction(*xdir))
+        return self.m.createIfcExtrudedAreaSolid(profile, position, self.direction(*direction), self.u(depth))
 
     def parameters(self, e):
         """What edit_element reads of an element, for the read tool get_parameters: its id, GlobalId, class, name and kind (wall, slab,

@@ -19,7 +19,7 @@ for every program that models through them: buttons and the mouse, code and AI, 
 
 - **The catalogue** is `model-ops.json`, version 1.11.0, with the 16 operations of `dataspatium-tools/1` as
   [Dataspatium](https://github.com/marwiss/Dataspatium), the browser client, and [Dataregium](https://github.com/marwiss/Dataregium),
-  the OpenCDE server, applied them when it began, `set_material` since 1.1.0, `remove_classification` since 1.2.0 `set_classification`'s `parents` since 1.3.0, its `materials` since 1.4.0 and its `profiles` since 1.18.0, `set_document` since 1.5.0, `append_type`, `update_type`, `change_type` and `purge_unused` since 1.6.0, `rotate_elements`, `mirror_elements`, `copy_elements` and `lift_type` since 1.7.0, `edit_fill_type` since 1.8.0, `create_element`'s IfcRamp and `ramp` since 1.9.0, `set_group` since 1.15.0, and `set_approval` since 1.17.0. Each operation has the schema of the operation in a change set, the schema of the AI tool's
+  the OpenCDE server, applied them when it began, `set_material` since 1.1.0, `remove_classification` since 1.2.0 `set_classification`'s `parents` since 1.3.0, its `materials` since 1.4.0 and its `profiles` since 1.18.0, `set_document` since 1.5.0, `append_type`, `update_type`, `change_type` and `purge_unused` since 1.6.0, `rotate_elements`, `mirror_elements`, `copy_elements` and `lift_type` since 1.7.0, `edit_fill_type` since 1.8.0, `create_element`'s IfcRamp and `ramp` since 1.9.0, `set_group` since 1.15.0, `set_approval` since 1.17.0, and `create_dormer` since 1.19.0. Each operation has the schema of the operation in a change set, the schema of the AI tool's
   arguments beside it, the limits and value lists it is checked against, and examples made by running the client's own code.
 - **The core** is `ifc_model_ops.py`: the change set (`ChangeSet`), the topology of the walls (`topology`) and the guard of the
   STEP ids, moved here from Dataspatium's `python/dataspatium.py`. It checks the catalogue's limits itself, so a client that skips
@@ -61,9 +61,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   (installed as `ifc_model_ops.json` beside the module), which `ifc_model_ops.catalogue()` reads. It has no dependencies: install
   IfcOpenShell yourself (the core is tested with 0.9.0.post1 and 0.9.1). Lock a tag, for example with uv:
 
-      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.22.1"
+      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.23.0"
 
-  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.22.1"`. The licence's attribution
+  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.23.0"`. The licence's attribution
   (below) applies to every program that installs it.
 - **A material's class** (1.8.0, catalogue 1.4.0): `set_classification` and `remove_classification` take `materials`, the names
   of the model's materials, beside `ids` or instead of them. IfcRelAssociatesClassification relates no resource, and
@@ -139,6 +139,10 @@ for every program that models through them: buttons and the mouse, code and AI, 
   no longer leaves its new group behind.
 - **Profiles classified** (1.22.0, catalogue 1.18.0): `set_classification` and `remove_classification` take `profiles`, the names
   (ProfileName) of the model's profiles, whose class goes through the same IfcExternalReferenceRelationship as a material's.
+- **Dormers** (1.23.0, catalogue 1.19.0): `create_dormer` puts a gable or shed dormer on a face of a gable, hip or shed roof, as an
+  IfcRoof aggregated into the roof (IFC 4.3's "other included roofs, such as dormers") with its own roof slabs and its front and
+  cheek walls as its parts, all placed in the dormer and the dormer in the roof; an IfcOpeningElement voids the face's slab, and a
+  window can fill the front wall. The parts are not contained in the storey, so its walls stay those the plan reads.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

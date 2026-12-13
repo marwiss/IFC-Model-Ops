@@ -1366,7 +1366,7 @@
   }
  ],
  "made_with": {
-  "core": "1.22.1",
+  "core": "1.23.0",
   "ifcopenshell": "0.9.0.post1",
   "python": "3.13"
  },

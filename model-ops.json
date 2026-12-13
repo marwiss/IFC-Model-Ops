@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.18.0",
+  "catalogue": "1.19.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -4149,6 +4149,225 @@
         {
           "tool": {"type": "new-2", "operation": "DOUBLE_DOOR_SINGLE_SWING", "lining_depth": 0.12, "lining_thickness": 0.06, "frame_depth": 0.05, "partitioning": null, "width": null, "height": null},
           "operation": {"tool": "edit_fill_type", "type": "new-2", "operation": "DOUBLE_DOOR_SINGLE_SWING", "lining_depth": 0.12, "lining_thickness": 0.06, "frame_depth": 0.05}
+        }
+      ]
+    },
+    {
+      "name": "create_dormer",
+      "since": "1.19.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Add a gable or shed dormer on a face of a gable, hip or shed roof, with its walls, the hole in the roof and a window.",
+      "description": "Add a dormer on one face of a roof that create_roof made (gable, hip or shed; roof_id is its ref, GlobalId or id). It is an IfcRoof aggregated into the roof, as IFC places a dormer, with its own roof slabs and its front and two cheek walls as its parts; the roof's slab gets an opening between the cheek walls, and with window_width a window fills an opening in the front wall. side is the direction the face falls toward: -x, +x, -y or +y in the storey's plane (a gable roof with its ridge along x has the faces -y and +y). center is where the dormer's middle lies along the eaves, as a coordinate of the storey's plane: x for a face toward -y or +y, else y (null: the middle of the roof). shape is gable (its ridge runs into the roof at right angles to the eaves) or shed (one face falling toward the eaves; default gable). width is the dormer's outer width in metres (default 1.8), height its front wall's height above the roof's surface (default 1.3), setback metres in from the wall line, the edge of the roof's rectangle, to the front wall (default 0.5). pitch is degrees: a gable dormer's 5 to 75 (default 35), a shed dormer's more than 0 and at least 2 gentler than the roof's (default 10). overhang is metres beyond the dormer's walls (default 0.2), thickness its roof's (null: the roof's), wall_thickness its walls' (default 0.15). window_width, window_height and sill (metres, sill from the front wall's foot) give the window; window_width null leaves the front wall without one, window_height null makes it reach 0.15 m below the wall's top, sill null is 0.2. The dormer must stay on its face: below the ridge and between the face's hips or ends. Pitch and overhang of a roof with dormers are not edited any more; edit_element still lifts it with them, and only renames the dormer and its parts. status is NEW, EXISTING, DEMOLISH or TEMPORARY as the brief says, else null. Answers the ref of the dormer.",
+      "operation": {
+        "type": "object",
+        "description": "A gable dormer's pitch is 5 to 75 degrees and a shed dormer's at least 2 degrees gentler than its roof's; width leaves at least 0.3 m between the cheek walls; window_height and sill come only with window_width.",
+        "properties": {
+          "tool": {
+            "const": "create_dormer"
+          },
+          "roof_id": {
+            "type": ["integer", "string"],
+            "minimum": 1,
+            "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"
+          },
+          "side": {
+            "type": "string",
+            "enum": ["-x", "+x", "-y", "+y"]
+          },
+          "center": {
+            "type": ["number", "null"]
+          },
+          "shape": {
+            "type": "string",
+            "enum": ["gable", "shed"]
+          },
+          "width": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "height": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "setback": {
+            "type": "number",
+            "minimum": 0
+          },
+          "pitch": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 75
+          },
+          "overhang": {
+            "type": "number",
+            "minimum": 0
+          },
+          "thickness": {
+            "type": ["number", "null"],
+            "exclusiveMinimum": 0
+          },
+          "wall_thickness": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "window_width": {
+            "type": ["number", "null"],
+            "exclusiveMinimum": 0
+          },
+          "window_height": {
+            "type": ["number", "null"],
+            "exclusiveMinimum": 0
+          },
+          "sill": {
+            "type": ["number", "null"],
+            "minimum": 0
+          },
+          "name": {
+            "type": ["string", "null"],
+            "maxLength": 200
+          },
+          "status": {
+            "type": "string",
+            "enum": ["NEW", "EXISTING", "DEMOLISH", "TEMPORARY"],
+            "x-enum": "statuses"
+          }
+        },
+        "required": ["tool", "roof_id", "side", "center", "shape", "width", "height", "setback", "pitch", "overhang", "thickness", "wall_thickness", "window_width", "window_height", "sill", "name"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "roof_id": {
+            "type": ["integer", "string"]
+          },
+          "side": {
+            "type": "string"
+          },
+          "center": {
+            "type": ["number", "null"]
+          },
+          "shape": {
+            "type": ["string", "null"]
+          },
+          "width": {
+            "type": ["number", "null"]
+          },
+          "height": {
+            "type": ["number", "null"]
+          },
+          "setback": {
+            "type": ["number", "null"]
+          },
+          "pitch": {
+            "type": ["number", "null"]
+          },
+          "overhang": {
+            "type": ["number", "null"]
+          },
+          "thickness": {
+            "type": ["number", "null"]
+          },
+          "wall_thickness": {
+            "type": ["number", "null"]
+          },
+          "window_width": {
+            "type": ["number", "null"]
+          },
+          "window_height": {
+            "type": ["number", "null"]
+          },
+          "sill": {
+            "type": ["number", "null"]
+          },
+          "name": {
+            "type": ["string", "null"]
+          },
+          "status": {
+            "type": ["string", "null"]
+          }
+        }
+      },
+      "limits": ["text_length", "roof_max_pitch"],
+      "examples": [
+        {
+          "tool": {
+            "roof_id": "new-7",
+            "side": "-y",
+            "center": 4,
+            "shape": "gable",
+            "width": 2,
+            "height": 1.4,
+            "setback": 0.6,
+            "pitch": null,
+            "overhang": null,
+            "thickness": null,
+            "wall_thickness": null,
+            "window_width": 1.2,
+            "window_height": null,
+            "sill": null,
+            "name": "Dormer",
+            "status": "NEW"
+          },
+          "operation": {
+            "tool": "create_dormer",
+            "roof_id": "new-7",
+            "side": "-y",
+            "center": 4,
+            "shape": "gable",
+            "width": 2,
+            "height": 1.4,
+            "setback": 0.6,
+            "pitch": 35,
+            "overhang": 0.2,
+            "thickness": null,
+            "wall_thickness": 0.15,
+            "window_width": 1.2,
+            "window_height": null,
+            "sill": null,
+            "name": "Dormer",
+            "status": "NEW"
+          }
+        },
+        {
+          "tool": {
+            "roof_id": "new-7",
+            "side": "+y",
+            "center": null,
+            "shape": "shed",
+            "width": 3,
+            "height": null,
+            "setback": null,
+            "pitch": 12,
+            "overhang": null,
+            "thickness": null,
+            "wall_thickness": null,
+            "window_width": null,
+            "window_height": null,
+            "sill": null,
+            "name": null,
+            "status": null
+          },
+          "operation": {
+            "tool": "create_dormer",
+            "roof_id": "new-7",
+            "side": "+y",
+            "center": null,
+            "shape": "shed",
+            "width": 3,
+            "height": 1.3,
+            "setback": 0.5,
+            "pitch": 12,
+            "overhang": 0.2,
+            "thickness": null,
+            "wall_thickness": 0.15,
+            "window_width": null,
+            "window_height": null,
+            "sill": null,
+            "name": null
+          }
         }
       ]
     }

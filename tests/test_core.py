@@ -8,6 +8,7 @@ The first tests need the standard library alone. Those that apply operations nee
 
 import importlib.util
 import json
+import math
 import os
 import sys
 import unittest
@@ -125,7 +126,9 @@ class CoreTest(unittest.TestCase):
         findings, errors = cs.findings()
         self.assertEqual(errors, 0, findings[:5])
         self.assertEqual(len(model.by_type("IfcBuildingStorey")), 2)
-        self.assertEqual(len(model.by_type("IfcWall")), 2)
+        walls = model.by_type("IfcWall")
+        self.assertEqual(len([w for w in walls if w.ContainedInStructure]), 2, "the storeys' walls")
+        self.assertEqual(len([w for w in walls if cs.dormer_of(w) is not None]), 6, "and the two dormers' front and cheek walls, their parts")
         named = {r for o in examples() if o["tool"] == "delete_elements" for r in o["ids"]}
         gone = [c["id"] for c in cs.created if c.get("ref") in named]
         self.assertTrue(gone, "the delete example names an element the examples made")
@@ -1214,6 +1217,96 @@ class LibraryTest(unittest.TestCase):
                 with self.assertRaises(core.ModelOpsError) as caught:
                     core.ChangeSet(model, libraries=libraries).apply([step])
                 self.assertIn(words, str(caught.exception))
+
+
+@unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
+class DormerTest(unittest.TestCase):
+    """create_dormer (1.23.0): a dormer is an IfcRoof aggregated into the roof, with its slabs and walls as its parts, a hole in the
+    roof's face and a window in its front wall."""
+
+    ROOF = {"tool": "create_roof", "storey": "Plan 1", "shape": "gable", "outline": [[0, 0], [10, 0], [10, 8], [0, 8]], "pitch": 40,
+            "overhang": 0.4, "thickness": 0.25, "ridge": "x", "base": 3, "name": "Roof"}
+
+    @staticmethod
+    def dormer(**kw):
+        op = {"tool": "create_dormer", "roof_id": "new-1", "side": "-y", "center": 4, "shape": "gable", "width": 2, "height": 1.4,
+              "setback": 0.6, "pitch": 35, "overhang": 0.2, "thickness": None, "wall_thickness": 0.15, "window_width": None,
+              "window_height": None, "sill": None, "name": "Dormer"}
+        op.update(kw)
+        return op
+
+    def house(self, *ops):
+        model = base_model()
+        cs = core.ChangeSet(model)
+        cs.apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}], "grid": None}, self.ROOF] + list(ops))
+        return model, cs
+
+    @staticmethod
+    def parts(e):
+        return [o for rel in (e.IsDecomposedBy or ()) for o in rel.RelatedObjects]
+
+    def test_gable(self):
+        model, cs = self.house(self.dormer(window_width=1.0))
+        roof, dormer = cs.refs["new-1"], cs.refs["new-2"]
+        self.assertEqual(sorted(cs.refs), ["new-1", "new-2"], "one ref for the step: the dormer's")
+        self.assertEqual(dormer.PredefinedType, "GABLE_ROOF")
+        self.assertIn(dormer, self.parts(roof), "aggregated into the roof")
+        self.assertEqual(dormer.ObjectPlacement.PlacementRelTo, roof.ObjectPlacement)
+        parts = self.parts(dormer)
+        self.assertEqual(sorted(p.is_a() for p in parts), ["IfcSlab", "IfcSlab", "IfcWall", "IfcWall", "IfcWall"])
+        self.assertTrue(all(p.ObjectPlacement.PlacementRelTo == dormer.ObjectPlacement for p in parts), "placed in the dormer")
+        self.assertTrue(all(not p.ContainedInStructure for p in parts), "not contained in the storey")
+        self.assertEqual(cs.wall_extent(cs.storey("Plan 1")), (None, None), "the storey's walls are still none")
+        south = next(s for s in self.parts(roof) if s.is_a("IfcSlab") and s.HasOpenings)
+        self.assertEqual(len([s for s in self.parts(roof) if s.is_a("IfcSlab") and s.HasOpenings]), 1, "one face holed")
+        self.assertEqual(south.HasOpenings[0].RelatedOpeningElement.PredefinedType, "OPENING")
+        [window] = model.by_type("IfcWindow")
+        self.assertEqual(cs.container(window).Name, "Plan 1", "the window in the storey")
+        front = window.FillsVoids[0].RelatingOpeningElement.VoidsElements[0].RelatingBuildingElement
+        self.assertEqual(front.Name, "Dormer front wall")
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        self.assertIsNone(cs.edit_kind(dormer), "edit_element only renames a dormer")
+        self.assertIsNone(cs.edit_kind(front))
+
+    def test_geometry(self):
+        """Each part a solid of some volume, the dormer's faces meeting the roof's surface below its ridge."""
+        import ifcopenshell.geom
+        model, cs = self.house(self.dormer(), self.dormer(side="+y", shape="shed", center=None, width=3, height=1.2, pitch=12))
+        settings = ifcopenshell.geom.settings()
+        for d in (cs.refs["new-2"], cs.refs["new-3"]):
+            for p in self.parts(d):
+                shape = ifcopenshell.geom.create_shape(settings, p)
+                verts = shape.geometry.verts
+                self.assertGreater(len(verts), 9, p.Name)
+                zs = verts[2::3]
+                self.assertLess(max(zs), 4 * math.tan(math.radians(40)) + 0.5, "below the ridge (%s)" % p.Name)
+
+    def test_refusals(self):
+        cases = {"no face that falls toward +x": self.dormer(side="+x"),
+                 "does not fit on the roof's face": self.dormer(height=3.5),
+                 "at least 2 degrees gentler": self.dormer(shape="shed", pitch=39),
+                 "between the cheek walls": self.dormer(width=0.5),
+                 "must fit in the front wall": self.dormer(window_width=1.9),
+                 "must name a roof": self.dormer(roof_id="new-2")}
+        for words, op in cases.items():
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    extra = [] if op["roof_id"] == "new-1" else [{"tool": "create_wall", "storey": "Plan 1", "start": [0, 0], "end": [4, 0], "thickness": 0.2, "height": 3}]
+                    self.house(*extra, op)
+                self.assertIn(words, str(caught.exception))
+
+    def test_edit_roof(self):
+        model, cs = self.house(self.dormer())
+        with self.assertRaises(core.ModelOpsError) as caught:
+            cs.apply([{"tool": "edit_element", "id": "new-1", "pitch": 30}])
+        self.assertIn("carries 1 dormers", str(caught.exception))
+        roof = cs.refs["new-1"]
+        cs.apply([{"tool": "edit_element", "id": "new-1", "base": 3.5}])
+        self.assertAlmostEqual(cs.roof_frame(roof)["base"], 3.5)
+        self.assertEqual(cs.refs["new-2"].ObjectPlacement.PlacementRelTo, roof.ObjectPlacement, "the dormer follows")
+        cs.apply([{"tool": "delete_elements", "ids": ["new-1"], "confirm": True}])
+        self.assertEqual(len(model.by_type("IfcRoof")), 0, "the roof's dormer goes with it")
+        self.assertEqual(len(model.by_type("IfcWall")), 0)
 
 
 @unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
