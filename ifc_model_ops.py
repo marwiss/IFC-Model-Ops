@@ -35,7 +35,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.23.0"
+__version__ = "1.24.0"
 
 
 class ModelOpsError(Exception):
@@ -906,6 +906,13 @@ class _ChangeSet:
             a gable or shed dormer on a face of a gable, hip or shed roof: an IfcRoof aggregated into the roof (IFC 4.3: a roof
             aggregates "other included roofs, such as dormers"), with its own roof slabs and its front and cheek walls as its parts,
             an IfcOpeningElement in the face's slab, and optionally a window in the front wall.
+
+    Since 1.24.0 (catalogue 1.20.0; Dataspatium's IB-05: transoms of their own), two more fields:
+
+        define_type {kind: curtain_wall, ..., transom_width, transom_depth}
+            the transoms' width in the façade and depth across it (null: member_width and member_depth). When they differ from the
+            mullions', the type gets a second IfcMemberType MULLION of its name with ElementType TRANSOM and their rectangle as its
+            material profile, which types the transoms of its curtain walls; the rows are then spaced by the transoms' width.
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type")
@@ -6200,24 +6207,29 @@ class _ChangeSet:
     CURTAIN_MATERIALS = (("Glass", "glass"), ("Aluminium", "aluminium"))  # the panels' and the members' when no type gives them
 
     def curtain_memo(self):
-        """This change set's curtain walls: {"sizes": {type id: (member width, member depth, panel thickness)}, "facts": {curtain wall
-        id: (length, height, depth)}}, in metres."""
+        """This change set's curtain walls: {"sizes": {type id: (member width, member depth, panel thickness, transom width, transom
+        depth)}, "facts": {curtain wall id: (length, height, depth)}}, in metres."""
         if getattr(self, "_curtain", None) is None:
             self._curtain = {"sizes": {}, "facts": {}}
         return self._curtain
 
     def curtain_sizes(self, op):
-        """(member width, member depth, panel thickness) in metres of a curtain wall type's step, checked, CURTAIN_SIZES for those not
-        given: a panel stands in the middle of the members' depth, so it is thinner."""
+        """(member width, member depth, panel thickness, transom width, transom depth) in metres of a curtain wall type's step,
+        checked, CURTAIN_SIZES for those not given and the members' for the transoms' (1.24.0): a panel stands in the middle of the
+        members' depth, so it is thinner than both."""
         w0, d0, t0 = self.CURTAIN_SIZES
         w = _cs_num(op, "member_width", w0, positive=True)
         d = _cs_num(op, "member_depth", d0, positive=True)
         t = _cs_num(op, "panel_thickness", t0, positive=True)
+        wt = _cs_num(op, "transom_width", w, positive=True)
+        dt = _cs_num(op, "transom_depth", d, positive=True)
         if not 0.02 <= w <= 0.5 or not 0.02 <= d <= 1.0:
             raise DataspatiumError("member_width must be 0.02 to 0.5 m and member_depth 0.02 to 1 m")
-        if not 0.004 <= t < d:
-            raise DataspatiumError("panel_thickness must be at least 0.004 m and less than member_depth (%g m)" % d)
-        return w, d, t
+        if not 0.02 <= wt <= 0.5 or not 0.02 <= dt <= 1.0:
+            raise DataspatiumError("transom_width must be 0.02 to 0.5 m and transom_depth 0.02 to 1 m")
+        if not 0.004 <= t < min(d, dt):
+            raise DataspatiumError("panel_thickness must be at least 0.004 m and less than member_depth and transom_depth (%g m)" % min(d, dt))
+        return w, d, t, wt, dt
 
     @staticmethod
     def type_material(t, cls):
@@ -6233,14 +6245,16 @@ class _ChangeSet:
         IfcMemberType MULLION for the mullions and the transoms alike, since IFC's MULLION is any frame member between panels and
         IfcMemberTypeEnum has no TRANSOM, whose IfcMaterialProfileSet is one rectangle of member_width by member_depth in the frame's
         material (material and material_category, by default Aluminium of the category aluminium); IFC2X3, without profile sets, gives
-        the member type the material alone. A plate or member type of the name in the file is an error."""
+        the member type the material alone. Transoms of another size (transom_width, transom_depth, 1.24.0) get a second
+        IfcMemberType MULLION of the name, told by its ElementType TRANSOM, with their rectangle in the same material. A plate or
+        member type of the name in the file is an error."""
         name = str(t.Name)
         for cls in ("IfcPlateType", "IfcMemberType"):
             twin = next((x for x in self.m.by_type(cls) if str(x.Name or "").strip().lower() == name.lower()), None)
             if twin is not None:
                 raise DataspatiumError("the model has an %s of the same name already (GlobalId %s, id %d), which the curtain wall type's parts would get; choose another name"
                                        % (cls, twin.GlobalId, twin.id()))
-        w, d, thick = self.curtain_sizes(op)
+        w, d, thick, wt, dt = self.curtain_sizes(op)
         old = self.m.schema == "IFC2X3"
         (glass_name, glass_category), (frame_name, frame_category) = self.CURTAIN_MATERIALS
         panel_material = str(op.get("panel_material") or "").strip()[:255]
@@ -6253,25 +6267,48 @@ class _ChangeSet:
         self.predefined(plate, "CURTAIN_PANEL")
         layer = self.m.create_entity("IfcMaterialLayer", Material=glass, LayerThickness=round(self.u(thick), 9))
         self.associate(plate, self.m.create_entity("IfcMaterialLayerSet", MaterialLayers=[layer], LayerSetName=name))
-        member = self.root("IfcMemberType", name)
-        self.predefined(member, "MULLION")
-        if old:
-            self.associate(member, frame)
-        else:
-            profile = self.m.create_entity("IfcRectangleProfileDef", ProfileType="AREA", ProfileName=name, XDim=round(self.u(w), 9), YDim=round(self.u(d), 9))
-            item = self.m.create_entity("IfcMaterialProfile", Material=frame, Profile=profile)
-            self.associate(member, self.m.create_entity("IfcMaterialProfileSet", Name=name, MaterialProfiles=[item]))
-        for x in (plate, member):
+        made = [plate]
+        for width, depth, element_type in ((w, d, None), (wt, dt, self.TRANSOM)):
+            if element_type and (abs(wt - w) < 1e-9 and abs(dt - d) < 1e-9):
+                continue  # transoms as the mullions share their type, as before 1.24.0
+            member = self.root("IfcMemberType", name)
+            self.predefined(member, "MULLION")
+            if element_type:
+                member.ElementType = element_type
+            if old:
+                self.associate(member, frame)
+            else:
+                profile_name = name if not element_type else "%s %s" % (name, element_type.lower())
+                profile = self.m.create_entity("IfcRectangleProfileDef", ProfileType="AREA", ProfileName=profile_name, XDim=round(self.u(width), 9), YDim=round(self.u(depth), 9))
+                item = self.m.create_entity("IfcMaterialProfile", Material=frame, Profile=profile)
+                self.associate(member, self.m.create_entity("IfcMaterialProfileSet", Name=profile_name, MaterialProfiles=[item]))
+            made.append(member)
+        for x in made:
             self.register(x, ref=False)
-        self.curtain_memo()["sizes"][t.id()] = (w, d, thick)
+        self.curtain_memo()["sizes"][t.id()] = (w, d, thick, wt, dt)
+
+    TRANSOM = "TRANSOM"  # the ElementType of a curtain wall type's second member type, its transoms' (1.24.0)
+
+    def member_size(self, member, w, d):
+        """(width, depth) in metres of a member type's rectangle profile; (w, d), with a note, when it gives none."""
+        profiles = self.type_material(member, "IfcMaterialProfileSet") if self.m.schema != "IFC2X3" else None
+        profile = next((p.Profile for p in (profiles.MaterialProfiles or ()) if p.Profile is not None and p.Profile.is_a("IfcRectangleProfileDef")), None) if profiles is not None else None
+        if profile is not None:
+            return float(profile.XDim) * self.scale, float(profile.YDim) * self.scale
+        self.note_once("member type %s gives no rectangle profile, so the members of its curtain walls are %g × %g m" % (_ifc_text(member.Name), w, d))
+        return w, d
 
     def curtain_parts(self, typ):
-        """(plate type, member type, (member width, member depth, panel thickness)) of a curtain wall type: its parts' types of its name
-        (curtain_types), with the sizes this change set gave them or that their layer and profile sets give; None, with a note, when
-        the file has no such pair, and the curtain wall's parts are then made as without a type."""
+        """(plate type, member type, (member width, member depth, panel thickness, transom width, transom depth), transom type or None)
+        of a curtain wall type: its parts' types of its name (curtain_types), the transoms' told by ElementType TRANSOM, with the sizes
+        this change set gave them or that their layer and profile sets give, the transoms' as the mullions' without a type of their
+        own; None, with a note, when the file has no plate and member pair, and the curtain wall's parts are then made as without a
+        type."""
         name = str(typ.Name or "")
         plate = next((x for x in self.m.by_type("IfcPlateType") if str(x.Name or "") == name and str(x.PredefinedType or "") == "CURTAIN_PANEL"), None)
-        member = next((x for x in self.m.by_type("IfcMemberType") if str(x.Name or "") == name and str(x.PredefinedType or "") == "MULLION"), None)
+        mine = [x for x in self.m.by_type("IfcMemberType") if str(x.Name or "") == name and str(x.PredefinedType or "") == "MULLION"]
+        member = next((x for x in mine if str(getattr(x, "ElementType", None) or "").upper() != self.TRANSOM), None)
+        transom = next((x for x in mine if str(getattr(x, "ElementType", None) or "").upper() == self.TRANSOM), None)
         if plate is None or member is None:
             self.note_once("curtain wall type %s has no IfcPlateType CURTAIN_PANEL and IfcMemberType MULLION of its name, so the parts of its curtain walls are untyped, "
                            "with the default sizes and materials" % _ifc_text(typ.Name))
@@ -6282,14 +6319,10 @@ class _ChangeSet:
             layers = self.type_layers(plate)
             if layers is not None and layers.MaterialLayers:
                 thick = sum(float(x.LayerThickness or 0.0) for x in layers.MaterialLayers) * self.scale
-            profiles = self.type_material(member, "IfcMaterialProfileSet") if self.m.schema != "IFC2X3" else None
-            profile = next((p.Profile for p in (profiles.MaterialProfiles or ()) if p.Profile is not None and p.Profile.is_a("IfcRectangleProfileDef")), None) if profiles is not None else None
-            if profile is not None:
-                w, d = float(profile.XDim) * self.scale, float(profile.YDim) * self.scale
-            else:
-                self.note_once("member type %s gives no rectangle profile, so the members of its curtain walls are %g × %g m" % (_ifc_text(member.Name), w, d))
-            sizes = (w, d, thick)
-        return plate, member, sizes
+            w, d = self.member_size(member, w, d)
+            wt, dt = self.member_size(transom, w, d) if transom is not None else (w, d)
+            sizes = (w, d, thick, wt, dt)
+        return plate, member, sizes, transom
 
     def curtain_count(self, c, count_key, spacing_key, span, most):
         """How many bays (or rows) divide `span` metres evenly: curtain's count, else as many as keep each within its spacing (by
@@ -6343,15 +6376,15 @@ class _ChangeSet:
         base = _cs_num(c, "base", 0.0)
         typ = self.element_type(op, "IfcCurtainWall")
         parts = self.curtain_parts(typ) if typ is not None else None
-        w, d, thick = parts[2] if parts is not None else self.CURTAIN_SIZES
+        w, d, thick, wt, dt = parts[2] if parts is not None else self.CURTAIN_SIZES + self.CURTAIN_SIZES[:2]
         n = self.curtain_count(c, "bays", "bay_width", length, self.MAX_BAYS)
         m = self.curtain_count(c, "rows", "row_height", height, self.MAX_ROWS)
         if n * m > self.MAX_PANELS:
             raise DataspatiumError("%d bays by %d rows are %d panels; at most %d in one curtain wall, so give fewer or make several" % (n, m, n * m, self.MAX_PANELS))
-        step, rise = (length - w) / n, (height - w) / m  # between the members' centre lines
-        pw, ph = step - w, rise - w  # a panel between the members
+        step, rise = (length - w) / n, (height - wt) / m  # between the mullions' and the transoms' centre lines
+        pw, ph = step - w, rise - wt  # a panel between the members
         if pw < 0.05 or ph < 0.05:
-            raise DataspatiumError("the panels would be %.3g m wide and %.3g m high between members %g m wide; give fewer bays or rows" % (pw, ph, w))
+            raise DataspatiumError("the panels would be %.3g m wide and %.3g m high between mullions %g m and transoms %g m wide; give fewer bays or rows" % (pw, ph, w, wt))
         name = str(op.get("name") or "").strip()[:255] or "Curtain wall"
         cw = self.root("IfcCurtainWall", name)
         object_type = str(op.get("object_type") or "").strip()[:255]
@@ -6366,18 +6399,18 @@ class _ChangeSet:
         given = op.get("part_names") if isinstance(op.get("part_names"), dict) else {}
         words = {k: str(given.get(k) or "").strip()[:60] or v for k, v in self.CURTAIN_WORDS.items()}
         xs = [w / 2.0 + i * step for i in range(n + 1)]
-        zs = [w / 2.0 + j * rise for j in range(m + 1)]
+        zs = [wt / 2.0 + j * rise for j in range(m + 1)]
         members = [self.curtain_member(cw, "%s %s %d" % (name, words["mullion"], i + 1), xs[i], 0.0, True, height, w, d) for i in range(n + 1)]
-        members += [self.curtain_member(cw, "%s %s %d.%d" % (name, words["transom"], i + 1, j + 1), xs[i] + w / 2.0, zs[j], False, pw, w, d)
+        transoms = [self.curtain_member(cw, "%s %s %d.%d" % (name, words["transom"], i + 1, j + 1), xs[i] + w / 2.0, zs[j], False, pw, wt, dt)
                     for j in range(m + 1) for i in range(n)]
-        panels = [self.curtain_panel(cw, "%s %s %d.%d" % (name, words["panel"], i + 1, j + 1), xs[i] + w / 2.0, zs[j] + w / 2.0, pw, ph, thick)
+        panels = [self.curtain_panel(cw, "%s %s %d.%d" % (name, words["panel"], i + 1, j + 1), xs[i] + w / 2.0, zs[j] + wt / 2.0, pw, ph, thick)
                   for j in range(m) for i in range(n)]
         # One IfcRelAggregates of new parts placed relative to the whole already: aggregate.assign_object would place each anew.
-        self.m.create_entity("IfcRelAggregates", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingObject=cw, RelatedObjects=members + panels)
-        for p in members + panels:
+        self.m.create_entity("IfcRelAggregates", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingObject=cw, RelatedObjects=members + transoms + panels)
+        for p in members + transoms + panels:
             self.register(p, storey, ref=False)
-        self.curtain_materials(cw, typ, parts, members, panels)
-        self.curtain_memo()["facts"][cw.id()] = (length, height, d)
+        self.curtain_materials(cw, typ, parts, members, panels, transoms)
+        self.curtain_memo()["facts"][cw.id()] = (length, height, max(d, dt))
 
     def curtain_member(self, cw, name, x, z, upright, length, w, d):
         """An IfcMember at (x, 0, z) metres in its curtain wall's coordinates: a mullion (upright) with its placement's z up and x
@@ -6413,12 +6446,12 @@ class _ChangeSet:
         else:
             rel.RelatedObjects = list(rel.RelatedObjects or ()) + list(es)
 
-    def curtain_materials(self, cw, typ, parts, members, panels):
+    def curtain_materials(self, cw, typ, parts, members, panels, transoms=()):
         """The kinds and materials of a curtain wall and its parts. A type types the curtain wall. With its parts' types
         (curtain_parts) the panels are typed by the plate type and share one IfcMaterialLayerSetUsage of its layers (AXIS3, through
-        their thickness), and the members by the member type with, in IFC4 and later, one IfcMaterialProfileSetUsage of its profiles
-        (CardinalPoint 5: the profile's centre on the member's axis) and their 'Axis' (member_axis); the kinds are then the types'
-        (OJT001). Without them the panels
+        their thickness), and the mullions by the member type, the transoms by the transom type when it has one (else the member
+        type), each with, in IFC4 and later, one IfcMaterialProfileSetUsage of its type's profiles (CardinalPoint 5: the profile's
+        centre on the member's axis) and their 'Axis' (member_axis); the kinds are then the types' (OJT001). Without them the panels
         are IfcPlate CURTAIN_PANEL of Glass and the members IfcMember MULLION of Aluminium (CURTAIN_MATERIALS), one
         IfcRelAssociatesMaterial each for all of them; IFC2X3 has no PredefinedType on plates and members, which a note says."""
         import ifcopenshell.guid
@@ -6429,30 +6462,34 @@ class _ChangeSet:
         if typ is not None:
             self.relate_type(cw, typ)
         if parts is not None:
-            plate, member, _ = parts
+            plate, member, _, transom = parts
             self.relate_all(panels, plate)
-            self.relate_all(members, member)
             layers = self.type_layers(plate)
             if layers is not None:
                 associate_all(panels, self.m.create_entity("IfcMaterialLayerSetUsage", ForLayerSet=layers, LayerSetDirection="AXIS3", DirectionSense="POSITIVE", OffsetFromReferenceLine=0.0))
-            profiles = self.type_material(member, "IfcMaterialProfileSet") if self.m.schema != "IFC2X3" else None
-            if profiles is not None:
-                associate_all(members, self.m.create_entity("IfcMaterialProfileSetUsage", ForProfileSet=profiles, CardinalPoint=5))
-                for e in members:
-                    self.member_axis(e)
+            groups = [(list(members), member), (list(transoms), transom)] if transom is not None else [(list(members) + list(transoms), member)]
+            for group, member_type in groups:
+                if not group:
+                    continue
+                self.relate_all(group, member_type)
+                profiles = self.type_material(member_type, "IfcMaterialProfileSet") if self.m.schema != "IFC2X3" else None
+                if profiles is not None:
+                    associate_all(group, self.m.create_entity("IfcMaterialProfileSetUsage", ForProfileSet=profiles, CardinalPoint=5))
+                    for e in group:
+                        self.member_axis(e)
             return
         old = self.m.schema == "IFC2X3"
         if old:
             self.note_once("IFC2X3 has no PredefinedType on IfcPlate and IfcMember, so the panels (CURTAIN_PANEL) and the mullions and transoms (MULLION) of "
                            "the curtain walls are told by their classes alone; a curtain wall type (define_type curtain_wall) gives them types that say it")
         else:
-            for parts_of_kind, value in ((panels, "CURTAIN_PANEL"), (members, "MULLION")):
+            for parts_of_kind, value in ((panels, "CURTAIN_PANEL"), (list(members) + list(transoms), "MULLION")):
                 if self.check_enum(parts_of_kind[0], value):
                     for p in parts_of_kind:
                         p.PredefinedType = value
         (glass_name, glass_category), (frame_name, frame_category) = self.CURTAIN_MATERIALS
         associate_all(panels, self.named_material(glass_name, None if old else glass_category))
-        associate_all(members, self.named_material(frame_name, None if old else frame_category))
+        associate_all(list(members) + list(transoms), self.named_material(frame_name, None if old else frame_category))
 
     def member_axis(self, e):
         """The 'Axis' (Curve3D) that IFC4.3 asks of a member with an IfcMaterialProfileSetUsage, added after its body as a wall's is:

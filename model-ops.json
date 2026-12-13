@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.19.0",
+  "catalogue": "1.20.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -143,31 +143,31 @@
       "value": 0.02,
       "unit": "m",
       "applies": "both",
-      "where": "define_type for a curtain wall: member_width"
+      "where": "define_type for a curtain wall: member_width and transom_width"
     },
     "member_max_width": {
       "value": 0.5,
       "unit": "m",
       "applies": "both",
-      "where": "define_type for a curtain wall: member_width"
+      "where": "define_type for a curtain wall: member_width and transom_width"
     },
     "member_min_depth": {
       "value": 0.02,
       "unit": "m",
       "applies": "both",
-      "where": "define_type for a curtain wall: member_depth"
+      "where": "define_type for a curtain wall: member_depth and transom_depth"
     },
     "member_max_depth": {
       "value": 1,
       "unit": "m",
       "applies": "both",
-      "where": "define_type for a curtain wall: member_depth"
+      "where": "define_type for a curtain wall: member_depth and transom_depth"
     },
     "panel_min_thickness": {
       "value": 0.004,
       "unit": "m",
       "applies": "both",
-      "where": "define_type for a curtain wall: panel_thickness, which is also less than member_depth"
+      "where": "define_type for a curtain wall: panel_thickness, which is also less than member_depth and transom_depth"
     },
     "grid_max_bays": {
       "value": 100,
@@ -581,10 +581,10 @@
       "ref": "one",
       "server": true,
       "summary": "Define a wall, slab, roof, covering, column, beam, footing, railing, door, window or curtain wall type.",
-      "description": "Define a type before the elements that use it. kind is wall (an IfcWallType), slab (an IfcSlabType), roof (an IfcSlabType ROOF for the roof slabs of create_roof) or covering (an IfcCoveringType), each with its material layers; or column, beam, footing, railing, door, window or curtain_wall (an IfcColumnType, IfcBeamType, IfcFootingType, IfcRailingType, IfcDoorType, IfcWindowType or IfcCurtainWallType; IfcDoorStyle and IfcWindowStyle in IFC2X3) with layers null and, when known, its material as material and material_category. name is the type's name, such as YV1. layers are its material layers, each {material, thickness in metres, category, role}: for a wall from its right side to its left as seen from its start toward its end (so the outside first when the outer walls run counter-clockwise), for a slab, a roof or a covering from the top down (a cladding from its outer face in). category (and material_category) is the material's IFC category (concrete, steel, aluminium, block, brick, stone, wood, glass, gypsum, plastic or earth) and role the layer's (load_bearing, insulation, inner_finish or outer_finish); give them only when known, else null. predefined_type is the type's PredefinedType from its class's list, such as SOLIDWALL or PARTITIONING for a wall, FLOOR or BASESLAB for a slab, FLOORING, CEILING or CLADDING for a covering, PAD_FOOTING or STRIP_FOOTING for a footing and HANDRAIL or GUARDRAIL for a railing (null: FLOOR for a slab, COLUMN, BEAM, DOOR and WINDOW, NOTDEFINED for the others; a roof type is ROOF). A door type has operation, its OperationType: SINGLE_SWING_LEFT (the default), SINGLE_SWING_RIGHT, DOUBLE_SWING_LEFT, DOUBLE_SWING_RIGHT, DOUBLE_DOOR_SINGLE_SWING, DOUBLE_DOOR_DOUBLE_SWING, SLIDING_TO_LEFT, SLIDING_TO_RIGHT or DOUBLE_DOOR_SLIDING, LEFT with the hinges on the left as seen in the direction it opens. A window type has partitioning, its PartitioningType: SINGLE_PANEL (the default), DOUBLE_PANEL_VERTICAL, DOUBLE_PANEL_HORIZONTAL, TRIPLE_PANEL_VERTICAL, TRIPLE_PANEL_HORIZONTAL, TRIPLE_PANEL_BOTTOM, TRIPLE_PANEL_TOP, TRIPLE_PANEL_LEFT or TRIPLE_PANEL_RIGHT. Both have width and height in metres (null: 0.9 × 2.1 for a door, 1.2 × 1.2 for a window) and lining_depth, the depth of the lining across the wall (at least 0.05 m, the default; the wall's thickness fills the reveal), and get their geometry from these. A curtain wall type's material and material_category are its frame's, the mullions' and transoms' (null: Aluminium), panel_material is its panels' glass (null: Glass), member_width and member_depth the members' width in the façade and depth across it (null: 0.05 and 0.15 m) and panel_thickness the panels' (null: 0.03 m, less than the depth); predefined_type stays null, and the app gives its panels an IfcPlateType CURTAIN_PANEL and its mullions and transoms an IfcMemberType MULLION of its name. A column or beam type can carry its profile as profile, a rectangle, a circle or a section with the fields of create_element's shape (IFC4 and later; null otherwise); its elements then take it with create_element's shape {profile: type, depth, along}. Answers the ref of the type, which create_wall, create_slab, create_roof, create_element and create_opening take as type; put shared properties on the type with set_properties and its ref.",
+      "description": "Define a type before the elements that use it. kind is wall (an IfcWallType), slab (an IfcSlabType), roof (an IfcSlabType ROOF for the roof slabs of create_roof) or covering (an IfcCoveringType), each with its material layers; or column, beam, footing, railing, door, window or curtain_wall (an IfcColumnType, IfcBeamType, IfcFootingType, IfcRailingType, IfcDoorType, IfcWindowType or IfcCurtainWallType; IfcDoorStyle and IfcWindowStyle in IFC2X3) with layers null and, when known, its material as material and material_category. name is the type's name, such as YV1. layers are its material layers, each {material, thickness in metres, category, role}: for a wall from its right side to its left as seen from its start toward its end (so the outside first when the outer walls run counter-clockwise), for a slab, a roof or a covering from the top down (a cladding from its outer face in). category (and material_category) is the material's IFC category (concrete, steel, aluminium, block, brick, stone, wood, glass, gypsum, plastic or earth) and role the layer's (load_bearing, insulation, inner_finish or outer_finish); give them only when known, else null. predefined_type is the type's PredefinedType from its class's list, such as SOLIDWALL or PARTITIONING for a wall, FLOOR or BASESLAB for a slab, FLOORING, CEILING or CLADDING for a covering, PAD_FOOTING or STRIP_FOOTING for a footing and HANDRAIL or GUARDRAIL for a railing (null: FLOOR for a slab, COLUMN, BEAM, DOOR and WINDOW, NOTDEFINED for the others; a roof type is ROOF). A door type has operation, its OperationType: SINGLE_SWING_LEFT (the default), SINGLE_SWING_RIGHT, DOUBLE_SWING_LEFT, DOUBLE_SWING_RIGHT, DOUBLE_DOOR_SINGLE_SWING, DOUBLE_DOOR_DOUBLE_SWING, SLIDING_TO_LEFT, SLIDING_TO_RIGHT or DOUBLE_DOOR_SLIDING, LEFT with the hinges on the left as seen in the direction it opens. A window type has partitioning, its PartitioningType: SINGLE_PANEL (the default), DOUBLE_PANEL_VERTICAL, DOUBLE_PANEL_HORIZONTAL, TRIPLE_PANEL_VERTICAL, TRIPLE_PANEL_HORIZONTAL, TRIPLE_PANEL_BOTTOM, TRIPLE_PANEL_TOP, TRIPLE_PANEL_LEFT or TRIPLE_PANEL_RIGHT. Both have width and height in metres (null: 0.9 × 2.1 for a door, 1.2 × 1.2 for a window) and lining_depth, the depth of the lining across the wall (at least 0.05 m, the default; the wall's thickness fills the reveal), and get their geometry from these. A curtain wall type's material and material_category are its frame's, the mullions' and transoms' (null: Aluminium), panel_material is its panels' glass (null: Glass), member_width and member_depth the members' width in the façade and depth across it (null: 0.05 and 0.15 m), transom_width and transom_depth the transoms' when they differ from the mullions' (null: member_width and member_depth) and panel_thickness the panels' (null: 0.03 m, less than both depths); predefined_type stays null, and the app gives its panels an IfcPlateType CURTAIN_PANEL and its mullions and transoms an IfcMemberType MULLION of its name, with a second one of ElementType TRANSOM for transoms of their own size. A column or beam type can carry its profile as profile, a rectangle, a circle or a section with the fields of create_element's shape (IFC4 and later; null otherwise); its elements then take it with create_element's shape {profile: type, depth, along}. Answers the ref of the type, which create_wall, create_slab, create_roof, create_element and create_opening take as type; put shared properties on the type with set_properties and its ref.",
       "operation": {
         "type": "object",
-        "description": "wall, slab, roof and covering have layers and the rest layers null; a roof type's predefined_type is ROOF or null and a curtain wall type's NOTDEFINED or null. material_category comes with material. A door has operation, width, height and lining_depth, a window partitioning, width, height and lining_depth, and a curtain wall member_width, member_depth and panel_thickness (less than member_depth) and may have panel_material; no other kind has these.",
+        "description": "wall, slab, roof and covering have layers and the rest layers null; a roof type's predefined_type is ROOF or null and a curtain wall type's NOTDEFINED or null. material_category comes with material. A door has operation, width, height and lining_depth, a window partitioning, width, height and lining_depth, and a curtain wall member_width, member_depth, transom_width, transom_depth and panel_thickness (less than member_depth and transom_depth) and may have panel_material; no other kind has these.",
         "properties": {
           "tool": {"const": "define_type"},
           "kind": {
@@ -701,6 +701,8 @@
           "panel_material": {"type": "string", "maxLength": 200, "pattern": "\\S"},
           "member_width": {"type": "number", "minimum": 0.02, "maximum": 0.5},
           "member_depth": {"type": "number", "minimum": 0.02, "maximum": 1},
+          "transom_width": {"type": "number", "minimum": 0.02, "maximum": 0.5, "description": "Catalogue 1.20.0: the transoms' width in the façade (null: member_width)."},
+          "transom_depth": {"type": "number", "minimum": 0.02, "maximum": 1, "description": "Catalogue 1.20.0: the transoms' depth across the façade (null: member_depth)."},
           "panel_thickness": {"type": "number", "minimum": 0.004},
           "profile": {
             "type": ["object", "null"],
@@ -781,6 +783,12 @@
           "member_depth": {
             "type": ["number", "null"]
           },
+          "transom_width": {
+            "type": ["number", "null"]
+          },
+          "transom_depth": {
+            "type": ["number", "null"]
+          },
           "panel_thickness": {
             "type": ["number", "null"]
           },
@@ -836,6 +844,8 @@
             "panel_material": null,
             "member_width": null,
             "member_depth": null,
+            "transom_width": null,
+            "transom_depth": null,
             "panel_thickness": null
           },
           "operation": {
@@ -866,6 +876,8 @@
             "panel_material": null,
             "member_width": null,
             "member_depth": null,
+            "transom_width": null,
+            "transom_depth": null,
             "panel_thickness": null
           },
           "operation": {
@@ -898,6 +910,8 @@
             "panel_material": "Triple glazing",
             "member_width": 0.06,
             "member_depth": null,
+            "transom_width": null,
+            "transom_depth": null,
             "panel_thickness": null
           },
           "operation": {
@@ -909,6 +923,8 @@
             "panel_material": "Triple glazing",
             "member_width": 0.06,
             "member_depth": 0.15,
+            "transom_width": 0.06,
+            "transom_depth": 0.15,
             "panel_thickness": 0.03
           }
         }

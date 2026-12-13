@@ -1514,6 +1514,88 @@ class FillTypeTest(unittest.TestCase):
         self.assertAlmostEqual(cs.fill_type_facts(model.by_guid(guid))["lining_depth"], 0.1)
 
 
+@unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
+class CurtainTransomTest(unittest.TestCase):
+    """define_type curtain_wall with transom_width and transom_depth (1.24.0): a second IfcMemberType MULLION of the name, with
+    ElementType TRANSOM and its own profile, types the transoms, which are as wide and deep as it says."""
+
+    TYPE = {"tool": "define_type", "kind": "curtain_wall", "name": "CW1", "layers": None, "predefined_type": None, "member_width": 0.06,
+            "member_depth": 0.15, "transom_width": 0.1, "transom_depth": 0.12, "panel_thickness": 0.03}
+
+    @staticmethod
+    def wall(type_ref, name="Facade 1"):
+        return {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcCurtainWall", "predefined_type": None, "object_type": None,
+                "name": name, "type": type_ref, "curtain": {"start": [0, 0], "end": [6, 0], "height": 3, "base": 0, "bays": 3,
+                                                           "bay_width": None, "rows": 2, "row_height": None}}
+
+    def build(self, type_op, *more):
+        model = base_model()
+        cs = core.ChangeSet(model)
+        cs.apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}], "grid": None}, type_op,
+                  self.wall("new-1")] + list(more))
+        return model, cs
+
+    @staticmethod
+    def parts(e):
+        return [o for rel in (e.IsDecomposedBy or ()) for o in rel.RelatedObjects]
+
+    @staticmethod
+    def type_of(e):
+        import ifcopenshell.util.element
+        return ifcopenshell.util.element.get_type(e)
+
+    def test_own_type_and_sizes(self):
+        import ifcopenshell.util.element
+        model, cs = self.build(dict(self.TYPE))
+        members = sorted(model.by_type("IfcMemberType"), key=lambda t: str(t.ElementType or ""))
+        self.assertEqual([(t.Name, t.PredefinedType, t.ElementType) for t in members], [("CW1", "MULLION", None), ("CW1", "MULLION", "TRANSOM")])
+        mullion_type, transom_type = members
+        profile = ifcopenshell.util.element.get_material(transom_type).MaterialProfiles[0].Profile
+        self.assertEqual((round(profile.XDim, 6), round(profile.YDim, 6)), (0.1, 0.12))
+        parts = self.parts(cs.refs["new-2"])
+        mullions = [p for p in parts if p.is_a("IfcMember") and "Mullion" in p.Name]
+        transoms = [p for p in parts if p.is_a("IfcMember") and "Transom" in p.Name]
+        self.assertEqual((len(mullions), len(transoms)), (4, 9))
+        self.assertTrue(all(self.type_of(m) == mullion_type for m in mullions))
+        self.assertTrue(all(self.type_of(t) == transom_type for t in transoms))
+        usage = ifcopenshell.util.element.get_material(transoms[0], should_skip_usage=False)
+        self.assertEqual(usage.ForProfileSet, ifcopenshell.util.element.get_material(transom_type))
+        # The rows are spaced by the transoms' width: (3 - 0.1) / 2 between their centre lines, a panel 1.35 high between them.
+        panels = [p for p in parts if p.is_a("IfcPlate")]
+        self.assertEqual(len(panels), 6)
+        zs = sorted({round(t.ObjectPlacement.RelativePlacement.Location.Coordinates[2], 6) for t in transoms})
+        self.assertEqual(zs, [0.05, 1.5, 2.95])
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
+    def test_same_sizes_one_member_type(self):
+        op = dict(self.TYPE, transom_width=None, transom_depth=None)
+        model, cs = self.build(op)
+        [member] = model.by_type("IfcMemberType")
+        self.assertIsNone(member.ElementType)
+        self.assertTrue(all(self.type_of(p) == member for p in self.parts(cs.refs["new-2"]) if p.is_a("IfcMember")))
+
+    def test_read_back_from_the_file(self):
+        """A later change set finds the transom type by its ElementType and its sizes by its profile."""
+        model, cs = self.build(dict(self.TYPE))
+        cw_type = cs.refs["new-1"]
+        cs2 = core.ChangeSet(model)
+        cs2.apply([self.wall(cw_type.GlobalId, "Facade 2")])
+        transom_type = next(t for t in model.by_type("IfcMemberType") if t.ElementType == "TRANSOM")
+        transoms = [p for p in self.parts(cs2.refs["new-1"]) if p.is_a("IfcMember") and "Transom" in p.Name]
+        self.assertTrue(transoms and all(self.type_of(t) == transom_type for t in transoms))
+        zs = sorted({round(t.ObjectPlacement.RelativePlacement.Location.Coordinates[2], 6) for t in transoms})
+        self.assertEqual(zs, [0.05, 1.5, 2.95])
+
+    def test_refused(self):
+        cases = {"transom_width must be 0.02 to 0.5 m": dict(self.TYPE, transom_width=0.6),
+                 "less than member_depth and transom_depth": dict(self.TYPE, transom_depth=0.03)}
+        for words, op in cases.items():
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    self.build(op)
+                self.assertIn(words, str(caught.exception))
+
+
 def _is_guard(e):
     return core._ifc_is_guard(e)
 
