@@ -35,7 +35,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.22.0"
+__version__ = "1.22.1"
 
 
 class ModelOpsError(Exception):
