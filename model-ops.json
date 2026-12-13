@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.20.0",
+  "catalogue": "1.21.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -31,7 +31,7 @@
       "value": 500,
       "unit": "count",
       "applies": "both",
-      "where": "ids of set_properties, set_classification, assign, transform_elements, rotate_elements, mirror_elements, copy_elements, delete_elements, set_document, set_group, set_approval and change_type; materials of set_classification and remove_classification"
+      "where": "ids of set_properties, set_classification, assign, transform_elements, rotate_elements, mirror_elements, copy_elements, delete_elements, set_document, set_group, set_approval, change_type and set_reference_designation (its designations); materials of set_classification and remove_classification"
     },
     "max_parents": {
       "value": 16,
@@ -43,7 +43,7 @@
       "value": 200,
       "unit": "characters",
       "applies": "validator",
-      "where": "the texts the validator cuts to this length: names, descriptions, long names, set_approval's texts, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name"
+      "where": "the texts the validator cuts to this length: names, descriptions, long names, set_approval's texts, set_reference_designation's designations, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name"
     },
     "property_value_length": {
       "value": 1000,
@@ -4383,6 +4383,117 @@
             "window_height": null,
             "sill": null,
             "name": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "set_reference_designation",
+      "since": "1.21.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Give elements and types their reference designations after IEC 81346 in their Tag, or clear them.",
+      "description": "Write each item's reference designation after IEC 81346, such as =VS01-RB001 (function and product aspect) or +B1=A1-QQA1 (location first), in the Tag of the element or type it names (id, GlobalId or ref), where Praxi puts it; null clears the Tag. A designation is aspects that each begin with = (function), - (product), + (location), % (type) or # (other), followed by letters, digits and points, with a terminal after : at the end; spaces are taken out. Its form is checked, not its classes, which follow the table the project uses (such as CoClass or IEC 81346-2); the class itself goes with set_classification. Spaces, zones, systems and storeys have no Tag: give them a property with set_properties. A designation that another object of the model has already is written all the same, and a note says so.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "set_reference_designation"
+          },
+          "designations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": [
+                    "integer",
+                    "string"
+                  ],
+                  "minimum": 1,
+                  "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"
+                },
+                "designation": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 200,
+                  "pattern": "^\\s*(?:[=+%#-]\\s*[A-Za-z0-9.]+\\s*)+(?::\\s*[A-Za-z0-9.]+)?\\s*$"
+                }
+              },
+              "required": [
+                "id",
+                "designation"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 1,
+            "maxItems": 500
+          }
+        },
+        "required": [
+          "tool",
+          "designations"
+        ],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "designations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": [
+                    "integer",
+                    "string"
+                  ]
+                },
+                "designation": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "limits": [
+        "max_ids",
+        "text_length"
+      ],
+      "examples": [
+        {
+          "tool": {
+            "designations": [
+              {
+                "id": "new-1",
+                "designation": "=A1-UAA001"
+              },
+              {
+                "id": "new-2",
+                "designation": "=A1-UAA002"
+              }
+            ]
+          },
+          "operation": {
+            "tool": "set_reference_designation",
+            "designations": [
+              {
+                "id": "new-1",
+                "designation": "=A1-UAA001"
+              },
+              {
+                "id": "new-2",
+                "designation": "=A1-UAA002"
+              }
+            ]
           }
         }
       ]

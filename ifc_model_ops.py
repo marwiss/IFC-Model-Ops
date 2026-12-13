@@ -35,7 +35,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.24.0"
+__version__ = "1.25.0"
 
 
 class ModelOpsError(Exception):
@@ -913,6 +913,14 @@ class _ChangeSet:
             the transoms' width in the façade and depth across it (null: member_width and member_depth). When they differ from the
             mullions', the type gets a second IfcMemberType MULLION of its name with ElementType TRANSOM and their rectangle as its
             material profile, which types the transoms of its curtain walls; the rows are then spaced by the transoms' width.
+
+    Since 1.25.0 (catalogue 1.21.0; Dataspatium's IB-19: reference designations), one more operation:
+
+        set_reference_designation {designations: [{id, designation}]}
+            each element's or type's reference designation after IEC 81346 (such as =VS01-RB001 or +B1=A1-QQA1) in its Tag, where
+            Praxi puts it; null clears the Tag. The designation is checked for its form: aspects that begin with =, -, +, % or #,
+            letters and digits, and a terminal after : at the end. A designation another object of the model has already is
+            written all the same, and a note says so (op_set_reference_designation).
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type")
@@ -4572,6 +4580,44 @@ class _ChangeSet:
                                            Name=name, RelatedObjects=new, RelatingApproval=approval)
                 self.register(rel, ref=False)
         for e in objects:
+            self.touch(e)
+
+    REFERENCE_DESIGNATION = re.compile(r"^(?:[=+%#-][A-Za-z0-9.]+)+(?::[A-Za-z0-9.]+)?$")
+
+    def op_set_reference_designation(self, op):
+        """Reference designations (1.25.0): each item's designation after IEC 81346 in the Tag of the element or type it names (Praxi:
+        IfcElement.Tag, and IfcTypeProduct.Tag for a type), or the Tag cleared with null. Spaces inside a designation are taken out;
+        its form is checked (REFERENCE_DESIGNATION), not its classes, which depend on the table the project uses. An object without
+        a Tag (a space, a zone, a system, a storey) is refused: its designation belongs in a property (set_properties)."""
+        items = op.get("designations")
+        if not isinstance(items, (list, tuple)) or not items:
+            raise DataspatiumError("designations must be a list of {id, designation}")
+        if len(items) > self.MAX_IDS:
+            raise DataspatiumError("at most %d designations in one step" % self.MAX_IDS)
+        planned = []
+        for item in items:
+            if not isinstance(item, dict) or "id" not in item:
+                raise DataspatiumError("each designation is {id, designation}")
+            e = self.entity(item.get("id"))
+            if not hasattr(e, "Tag") or not (e.is_a("IfcElement") or e.is_a("IfcTypeProduct")):
+                raise DataspatiumError("#%d is an %s, which has no Tag for a reference designation; give it a property with set_properties" % (e.id(), e.is_a()))
+            value = item.get("designation")
+            if value is not None:
+                value = re.sub(r"\s+", "", str(value))[:200]
+                if not self.REFERENCE_DESIGNATION.match(value):
+                    raise DataspatiumError("%r is not a reference designation after IEC 81346: aspects that begin with =, -, + or %%, such as =VS01-RB001 or +B1=A1-QQA1" % value)
+            planned.append((e, value or None))
+        mine = {e.id() for e, _ in planned}
+        given = {}
+        for e, value in planned:
+            if value is not None:
+                given.setdefault(value, []).append(e)
+        for value, own in given.items():
+            others = [x for x in self.m.by_type("IfcElement") + self.m.by_type("IfcTypeProduct") if x.id() not in mine and _ifc_text(getattr(x, "Tag", None)) == value]
+            if len(own) > 1 or others:
+                self.notes.append("the reference designation %s is given to more than one object (%s); a designation names one object" % (value, ", ".join(self.element_label(x) for x in (own + others)[:5])))
+        for e, value in planned:
+            e.Tag = value
             self.touch(e)
 
     def calendar_date(self, date):

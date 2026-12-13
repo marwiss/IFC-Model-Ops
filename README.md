@@ -61,9 +61,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   (installed as `ifc_model_ops.json` beside the module), which `ifc_model_ops.catalogue()` reads. It has no dependencies: install
   IfcOpenShell yourself (the core is tested with 0.9.0.post1 and 0.9.1). Lock a tag, for example with uv:
 
-      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.24.0"
+      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.25.0"
 
-  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.24.0"`. The licence's attribution
+  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.25.0"`. The licence's attribution
   (below) applies to every program that installs it.
 - **A material's class** (1.8.0, catalogue 1.4.0): `set_classification` and `remove_classification` take `materials`, the names
   of the model's materials, beside `ids` or instead of them. IfcRelAssociatesClassification relates no resource, and
@@ -147,6 +147,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   `transom_depth`. When they differ from the mullions', the type gets a second IfcMemberType MULLION of its name with ElementType
   TRANSOM and its own profile, which types the transoms; the rows are spaced by the transoms' width, and a later change set finds
   the transom type in the file by its ElementType.
+- **Reference designations** (1.25.0, catalogue 1.21.0): `set_reference_designation` writes an IEC 81346 reference designation
+  (such as `=A1-UAA001`) in the Tag of elements and types, where Praxi places it; a designation of another form is refused, null
+  clears the Tag, and a designation given to more than one object is noted.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

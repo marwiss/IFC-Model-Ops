@@ -955,6 +955,44 @@ class GroupTest(unittest.TestCase):
 
 
 @unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
+class ReferenceDesignationTest(unittest.TestCase):
+    """set_reference_designation (1.25.0): IEC 81346 reference designations in the Tag of elements and types, checked for their
+    form, cleared with null, refused for objects without a Tag, and noted when one names two objects."""
+    BASE = GroupTest.BASE
+
+    @staticmethod
+    def designate(*pairs):
+        return {"tool": "set_reference_designation", "designations": [{"id": i, "designation": d} for i, d in pairs]}
+
+    def test_designations(self):
+        model = base_model()
+        cs = core.ChangeSet(model)
+        cs.apply(self.BASE + [{"tool": "define_type", "kind": "wall", "name": "YV1", "layers": [{"material": "Concrete", "thickness": 0.2, "category": None, "role": None}]}])
+        walls = sorted(model.by_type("IfcWall"), key=lambda w: w.id())
+        cs.apply([self.designate(("new-1", "=A1-UAA001"), ("new-8", " +B1 =VS01 -RB001 "), ("new-9", "%UAA"))])
+        self.assertEqual(walls[0].Tag, "=A1-UAA001")
+        sink = model.by_type("IfcSanitaryTerminal")[0]
+        self.assertEqual(sink.Tag, "+B1=VS01-RB001", "spaces taken out")
+        self.assertEqual(model.by_type("IfcWallType")[0].Tag, "%UAA", "a type's Tag")
+        self.assertEqual(cs.notes, [])
+        # A designation another object has already is written and noted; null clears.
+        cs.apply([self.designate(("new-2", "=A1-UAA001"))])
+        self.assertEqual(walls[1].Tag, "=A1-UAA001")
+        self.assertTrue(any("=A1-UAA001 is given to more than one object" in n for n in cs.notes), cs.notes)
+        cs.apply([self.designate(("new-2", None))])
+        self.assertIsNone(walls[1].Tag)
+        self.assertFalse(model.by_type("IfcPropertySet") and any(p.Name.startswith("SE-") for p in model.by_type("IfcPropertySet")), "no property of its own")
+        for bad, words in ((self.designate(("new-1", "UAA001")), "not a reference designation"),
+                           (self.designate(("new-1", "=A1/UAA")), "not a reference designation"),
+                           (self.designate(("new-6", "=A1")), "has no Tag"),
+                           ({"tool": "set_reference_designation", "designations": []}, "designations must be a list")):
+            with self.subTest(words=words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([bad])
+                self.assertIn(words, str(caught.exception))
+
+
+@unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
 class ApprovalTest(unittest.TestCase):
     """set_approval (1.21.0): an IfcApproval related to the objects it approves by an IfcRelAssociatesApproval, such as a control
     area (a zone) released for construction; changed in place by its identifier or name, taken apart again, and in IFC2X3 with
