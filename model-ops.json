@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.21.0",
+  "catalogue": "1.21.1",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -4393,8 +4393,8 @@
       "effect": "change",
       "ref": "none",
       "server": true,
-      "summary": "Give elements and types their reference designations after IEC 81346 in their Tag, or clear them.",
-      "description": "Write each item's reference designation after IEC 81346, such as =VS01-RB001 (function and product aspect) or +B1=A1-QQA1 (location first), in the Tag of the element or type it names (id, GlobalId or ref), where Praxi puts it; null clears the Tag. A designation is aspects that each begin with = (function), - (product), + (location), % (type) or # (other), followed by letters, digits and points, with a terminal after : at the end; spaces are taken out. Its form is checked, not its classes, which follow the table the project uses (such as CoClass or IEC 81346-2); the class itself goes with set_classification. Spaces, zones, systems and storeys have no Tag: give them a property with set_properties. A designation that another object of the model has already is written all the same, and a note says so.",
+      "summary": "Give elements and types their reference designations in their Tag, or clear them.",
+      "description": "Write each item's reference designation, such as =VS01-RB001 (function and product aspect) or +B1=A1-QQA1 (location first), in the Tag of the element or type it names (id, GlobalId or ref), where Praxi puts it; null clears the Tag. A designation is aspects that each begin with = (function), - (product), + (location), % (type) or # (other), followed by letters, digits and points, with a terminal after : at the end; spaces are taken out. Its form is checked, not its classes, which follow the table the project uses; the class itself goes with set_classification. Spaces, zones, systems and storeys have no Tag: give them a property with set_properties. A designation that another object of the model has already is written all the same, and a note says so.",
       "operation": {
         "type": "object",
         "properties": {

@@ -35,7 +35,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.25.0"
+__version__ = "1.25.1"
 
 
 class ModelOpsError(Exception):
@@ -4605,7 +4605,7 @@ class _ChangeSet:
             if value is not None:
                 value = re.sub(r"\s+", "", str(value))[:200]
                 if not self.REFERENCE_DESIGNATION.match(value):
-                    raise DataspatiumError("%r is not a reference designation after IEC 81346: aspects that begin with =, -, + or %%, such as =VS01-RB001 or +B1=A1-QQA1" % value)
+                    raise DataspatiumError("%r is not a reference designation: aspects that begin with =, -, +, %% or #, such as =VS01-RB001 or +B1=A1-QQA1" % value)
             planned.append((e, value or None))
         mine = {e.id() for e, _ in planned}
         given = {}
