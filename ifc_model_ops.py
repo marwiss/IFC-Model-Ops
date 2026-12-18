@@ -35,7 +35,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.27.0"
+__version__ = "1.28.0"
 
 
 class ModelOpsError(Exception):
@@ -4368,27 +4368,108 @@ class _ChangeSet:
 
     def op_create_footings(self, op):
         """A strip footing under each wall of ids (Bonsai's footing along walls, PLAN 15 b): an IfcFooting STRIP_FOOTING in the wall's
-        storey, width wide and depth deep, from the wall's start to its end, centred under its body with its top at the wall's base,
-        named name or Footing. Answers one ref per wall, in order."""
-        width = _cs_num(op, "width", positive=True)
-        depth = _cs_num(op, "depth", positive=True)
+        storey, width wide and depth deep, centred under the wall's body with its top at the wall's base, named name or Footing.
+        With type (an IfcFootingType whose profile is a rectangle, define_type's) its width and depth are the profile's, it takes the
+        type, its body is the profile swept along it with an IfcMaterialProfileSetUsage and an Axis through the profile's centre, as
+        IFC4.3 asks of a profiled element (IFC4 and later). Footings of this step whose walls meet are joined as walls are (join_walls):
+        at an L the footing of the longer (then older) wall reaches half the other's width past the corner and the other
+        stops half the first's width short of it, at a T the abutting footing stops at the other's side, and each joint gets an
+        IfcRelConnectsPathElements. Answers one ref per wall, in order."""
+        typ = self.element_type(op, "IfcFooting")
+        profile, profiles = None, None
+        if typ is not None:
+            profiles = self.type_material(typ, "IfcMaterialProfileSet") if self.m.schema != "IFC2X3" else None
+            items = list(profiles.MaterialProfiles or ()) if profiles is not None else []
+            profile = items[0].Profile if len(items) == 1 else None
+            if profile is None or not profile.is_a("IfcRectangleProfileDef"):
+                raise DataspatiumError("type %r has no rectangular profile, which gives the footings their width and depth; give define_type a footing type with profile rectangle, or leave type null"
+                                       % _ifc_text(typ.Name))
+            sizes = {"width": float(profile.XDim) * self.scale, "depth": float(profile.YDim) * self.scale}
+            for key, value in sizes.items():
+                if op.get(key) is not None and abs(_cs_num(op, key, positive=True) - value) > 0.0005:
+                    raise DataspatiumError("%s %g m differs from the %g m of the profile of type %r; leave %s null" % (key, _cs_num(op, key), value, _ifc_text(typ.Name), key))
+            width, depth = sizes["width"], sizes["depth"]
+        else:
+            width = _cs_num(op, "width", positive=True)
+            depth = _cs_num(op, "depth", positive=True)
         walls = self.elements(op)
         if len({w.id() for w in walls}) != len(walls):
             raise DataspatiumError("ids must not name a wall twice")
-        frames = []
+        runs = []
         for w in walls:
             if self.edit_kind(w) != "wall":
                 raise DataspatiumError("%s #%d %r is not a wall: create_footings puts footings under walls" % (w.is_a(), w.id(), _ifc_text(getattr(w, "Name", None)) or ""))
-            frames.append(self.wall_frame(w))
-        for w, f in zip(walls, frames):
+            f = self.wall_frame(w)
             a, u, _n, length, off = self.wall_line(f)
+            runs.append({"wall": w, "f": f, "a": a, "u": u, "length": length, "off": off, "cut": [0.0, 0.0], "joints": []})
+        self.footing_joints(runs, width)
+        made = []
+        for r in runs:
+            f, a, u = r["f"], r["a"], r["u"]
+            lo, hi = -r["cut"][0], r["length"] + r["cut"][1]
             storey = f["storey"]
             footing = self.root("IfcFooting", op.get("name") or "Footing")
             footing.ObjectPlacement = self.placement(storey.ObjectPlacement, self.u(a[0]), self.u(a[1]), f["z"], u[0], u[1])
-            footing.Representation = self.box(self.u(length), self.u(width), self.u(depth), 0.0, self.u(off - width / 2.0), f["base"] - self.u(depth))
-            self.predefined(footing, "STRIP_FOOTING")
+            if profile is None:
+                footing.Representation = self.box(self.u(hi - lo), self.u(width), self.u(depth), self.u(lo), self.u(r["off"] - width / 2.0), f["base"] - self.u(depth))
+            else:
+                centre = (self.u(lo), self.u(r["off"]), f["base"] - self.u(depth / 2.0))
+                position = self.m.createIfcAxis2Placement3D(self.point(*centre), self.direction(1, 0, 0), self.direction(0, 1, 0))
+                solid = self.m.createIfcExtrudedAreaSolid(profile, position, self.direction(0, 0, 1), self.u(hi - lo))
+                footing.Representation = self.shape(solid)
+                end = (self.u(hi), centre[1], centre[2])
+                line = self.m.createIfcPolyline([self.point(*centre), self.point(*end)])
+                footing.Representation.Representations = list(footing.Representation.Representations) + [self.m.createIfcShapeRepresentation(self.axis_context(), "Axis", "Curve3D", [line])]
+            if typ is None:
+                self.predefined(footing, "STRIP_FOOTING")
+            else:
+                self.element_predefined(footing, typ, "STRIP_FOOTING" if str(getattr(typ, "PredefinedType", "") or "") in ("", "NOTDEFINED") else None)
             self.contain(footing, storey)
             self.register(footing, storey)
+            if typ is not None:
+                self.relate_type(footing, typ)
+                self.associate(footing, self.m.create_entity("IfcMaterialProfileSetUsage", ForProfileSet=profiles, CardinalPoint=5))
+            made.append(footing)
+        import ifcopenshell.guid
+        for i, r in enumerate(runs):
+            for j, mine, theirs in r["joints"]:
+                self.m.create_entity("IfcRelConnectsPathElements", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingElement=made[i],
+                                     RelatedElement=made[j], RelatingConnectionType=mine, RelatedConnectionType=theirs, RelatingPriorities=[], RelatedPriorities=[])
+
+    FOOTING_REACH = 0.001
+
+    def footing_joints(self, runs, width):
+        """Where the walls of create_footings meet, by their axes in the storey's plane: an end at another's end (not in line) is an L,
+        an end on another's axis between its ends a T. Sets each run's cut (metres added at its start and end, negative to stop
+        short) and joints (other run, this one's and the other's connection type), the relating run holding the joint: at an L the
+        wall that is longer, then older; at a T the abutting one."""
+        tol = self.FOOTING_REACH
+        def ends(r):
+            a, u, l = r["a"], r["u"], r["length"]
+            return ((0, a), (1, (a[0] + u[0] * l, a[1] + u[1] * l)))
+        for i, r in enumerate(runs):
+            for j, q in enumerate(runs):
+                if i >= j or r["f"]["storey"].id() != q["f"]["storey"].id():
+                    continue
+                if abs(r["u"][0] * q["u"][1] - r["u"][1] * q["u"][0]) < 1e-6:
+                    continue  # in line or parallel: no corner
+                for k, p in ends(r):
+                    for m, s in ends(q):
+                        if math.dist(p, s) <= tol:
+                            main, other = (r, q) if (r["length"], -r["wall"].id()) >= (q["length"], -q["wall"].id()) else (q, r)
+                            mk, ok = (k, m) if main is r else (m, k)
+                            main["cut"][mk] += width / 2.0
+                            other["cut"][ok] -= width / 2.0
+                            mi, oi = (i, j) if main is r else (j, i)
+                            main["joints"].append((oi, ("ATSTART", "ATEND")[mk], ("ATSTART", "ATEND")[ok]))
+                for (abut, ai), (through, ti) in (((r, i), (q, j)), ((q, j), (r, i))):
+                    for k, p in ends(abut):
+                        d = (p[0] - through["a"][0], p[1] - through["a"][1])
+                        along = d[0] * through["u"][0] + d[1] * through["u"][1]
+                        across = abs(d[0] * through["u"][1] - d[1] * through["u"][0])
+                        if across <= tol and tol < along < through["length"] - tol:
+                            abut["cut"][k] -= width / 2.0
+                            abut["joints"].append((ti, ("ATSTART", "ATEND")[k], "ATPATH"))
 
     @staticmethod
     def type_of(e):
@@ -5195,11 +5276,12 @@ class _ChangeSet:
                 e.ObjectType = None
 
     def type_profile(self, t, op, kind, name, material, category):
-        """define_type's profile for a column or beam type (IFC4 and later): an IfcMaterialProfileSet of the type's name with one
+        """define_type's profile for a column, beam or footing type (IFC4 and later; a footing's is swept along the wall by
+        create_footings): an IfcMaterialProfileSet of the type's name with one
         IfcMaterialProfile of the material (or none) and the profile, checked as create_element's shape (element_shape) and named by
         its section or the type's name. IFC2X3 has no profile sets, so there a profile is an error."""
-        if kind not in ("column", "beam"):
-            raise DataspatiumError("profile is for a column or beam type; leave it null")
+        if kind not in ("column", "beam", "footing"):
+            raise DataspatiumError("profile is for a column, beam or footing type; leave it null")
         if self.m.schema == "IFC2X3":
             raise DataspatiumError("IFC2X3 has no material profile sets, so a type cannot carry a profile there; give each element its shape")
         given = op.get("profile")

@@ -1620,6 +1620,48 @@ class AlignExtendFootingTest(unittest.TestCase):
                     cs.apply([{"tool": "create_footings", "ids": ids, "width": 0.6, "depth": 0.4, "name": None}])
                 self.assertIn(words, str(caught.exception))
 
+    def test_typed_footings_joined(self):
+        """A footing type with a rectangular profile under a rectangle of walls with a wall across it (1.28.0, catalogue 1.24.0)."""
+        import ifcopenshell.geom
+        model = base_model()
+        cs = core.ChangeSet(model)
+        wall = lambda a, b: {"tool": "create_wall", "storey": "Plan 1", "start": a, "end": b, "thickness": 0.2, "height": 2.5, "name": None}
+        cs.apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}], "grid": None},
+                  wall([0, 0], [6, 0]), wall([6, 0], [6, 4]), wall([6, 4], [0, 4]), wall([0, 4], [0, 0]), wall([3, 0], [3, 4]),
+                  {"tool": "define_type", "kind": "footing", "name": "F60", "layers": None, "predefined_type": None, "material": "Betong",
+                   "material_category": "concrete", "profile": {"profile": "rectangle", "x": 0.6, "y": 0.4}},
+                  {"tool": "create_footings", "ids": ["new-1", "new-2", "new-3", "new-4", "new-5"], "width": None, "depth": None, "name": "Grund", "type": "new-6"}])
+        footings = [cs.refs["new-%d" % i] for i in range(7, 12)]
+        typ = cs.refs["new-6"]
+        self.assertTrue(all(f.IsTypedBy[0].RelatingType == typ and f.PredefinedType == "STRIP_FOOTING" for f in footings))
+        usages = [a.RelatingMaterial for f in footings for a in f.HasAssociations if a.is_a("IfcRelAssociatesMaterial")]
+        self.assertEqual([u.is_a() for u in usages], ["IfcMaterialProfileSetUsage"] * 5)
+        self.assertTrue(all(any(r.RepresentationIdentifier == "Axis" for r in f.Representation.Representations) for f in footings))
+        settings = ifcopenshell.geom.settings()
+        settings.set("use-world-coords", True)
+        boxes = []
+        for f in footings:
+            v = ifcopenshell.geom.create_shape(settings, f).geometry.verts
+            xs, ys, zs = v[0::3], v[1::3], v[2::3]
+            boxes.append([round(x, 6) for x in (min(xs), max(xs), min(ys), max(ys), min(zs), max(zs))])
+        self.assertEqual(boxes, [[-0.3, 6.3, -0.3, 0.3, -0.4, 0.0], [5.7, 6.3, 0.3, 3.7, -0.4, 0.0], [-0.3, 6.3, 3.7, 4.3, -0.4, 0.0],
+                                 [-0.3, 0.3, 0.3, 3.7, -0.4, 0.0], [2.7, 3.3, 0.3, 3.7, -0.4, 0.0]],
+                         "the longer footings reach past the corners, the others and the one across stop at their sides")
+        joints = sorted((r.RelatingElement.id(), r.RelatedElement.id(), r.RelatingConnectionType, r.RelatedConnectionType)
+                        for r in model.by_type("IfcRelConnectsPathElements") if r.RelatingElement.is_a("IfcFooting"))
+        ids = [f.id() for f in footings]
+        self.assertEqual(len(joints), 6, joints)
+        self.assertEqual(sum(1 for j in joints if j[3] == "ATPATH"), 2, "the one across abuts at both ends")
+        self.assertIn((ids[0], ids[1], "ATEND", "ATSTART"), joints)
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        with self.assertRaises(core.ModelOpsError) as caught:
+            cs.apply([{"tool": "create_footings", "ids": ["new-1"], "width": 0.5, "depth": None, "name": None, "type": "new-6"}])
+        self.assertIn("differs", str(caught.exception))
+        cs.apply([{"tool": "define_type", "kind": "footing", "name": "F0", "layers": None, "predefined_type": None, "material": None, "material_category": None}])
+        with self.assertRaises(core.ModelOpsError) as caught:
+            cs.apply([{"tool": "create_footings", "ids": ["new-1"], "width": None, "depth": None, "name": None, "type": "new-12"}])
+        self.assertIn("no rectangular profile", str(caught.exception))
+
 
 class FillTypeTest(unittest.TestCase):
     """edit_fill_type (1.12.0): a door's and a window's lining and panels."""
