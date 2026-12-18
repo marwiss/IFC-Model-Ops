@@ -1663,6 +1663,33 @@ class AlignExtendFootingTest(unittest.TestCase):
                     cs.apply([{"tool": "extend_walls", "ids": [ref], "to": "new-5"}])
                 self.assertIn(words, str(caught.exception))
 
+    def test_wall_base(self):
+        """create_wall's base (1.29.0, catalogue 1.25.0): a basement wall that stands on the underside of the slab whose top is the
+        storey, with a footing under it there; a base beyond 20 m is refused."""
+        import ifcopenshell.geom
+        model = base_model()
+        cs = core.ChangeSet(model)
+        cs.apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Källare", "elevation": -2.6}], "grid": None},
+                  {"tool": "create_wall", "storey": "Källare", "start": [0, 0], "end": [6, 0], "thickness": 0.2, "height": 2.7, "name": "K1", "base": -0.1},
+                  {"tool": "create_footings", "ids": ["new-1"], "width": 0.6, "depth": 0.2, "name": None}])
+        w = cs.refs["new-1"]
+        f = cs.wall_frame(w)
+        self.assertAlmostEqual(f["base"], -0.1, 9)
+        self.assertAlmostEqual(f["height"], 2.7, 9)
+        settings = ifcopenshell.geom.settings()
+        settings.set("use-world-coords", True)
+        zs = ifcopenshell.geom.create_shape(settings, w).geometry.verts[2::3]
+        self.assertEqual((round(min(zs), 6), round(max(zs), 6)), (-2.7, 0.0), "from the slab's underside up 2.7 m")
+        zs = ifcopenshell.geom.create_shape(settings, cs.refs["new-2"]).geometry.verts[2::3]
+        self.assertEqual((round(min(zs), 6), round(max(zs), 6)), (-2.9, -2.7), "the footing under the wall's base")
+        self.assertAlmostEqual(cs.qto_wall(w)["Height"][1], 2.7, 9)
+        cs.apply([{"tool": "edit_element", "id": "new-1", "end": [8, 0]}])
+        self.assertAlmostEqual(cs.wall_frame(w)["base"], -0.1, 9, "an edit keeps the base")
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        with self.assertRaises(core.ModelOpsError) as caught:
+            cs.apply([{"tool": "create_wall", "storey": "Källare", "start": [0, 2], "end": [6, 2], "thickness": 0.2, "height": 2.7, "name": None, "base": 25}])
+        self.assertIn("base must be", str(caught.exception))
+
     def test_footings(self):
         import ifcopenshell.geom
         model, cs = self.house({"tool": "create_footings", "ids": ["new-1", "new-4"], "width": 0.6, "depth": 0.4, "name": "Grund"})

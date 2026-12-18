@@ -937,7 +937,7 @@
       "ref": "one",
       "server": true,
       "summary": "Add a straight wall along an axis on a storey.",
-      "description": "Add a wall on a storey (null: the lowest) from start [x, y] to end [x, y] in metres in the storey's plane, with its thickness centred on that line and its height from the storey. Defaults: thickness 0.2, height 3. partition true makes a non-load-bearing interior wall (PredefinedType PARTITIONING) when the wall has no type; otherwise the wall is SOLIDWALL or takes its PredefinedType from the type. With type (the ref of a define_type wall type, or a wall type's GlobalId or id) the wall takes its thickness from the type's layers, so leave thickness null. Walls whose lines meet at a corner, or that end on another wall's line, are joined by the app when the change set is applied: let them meet on their lines, and never lengthen or overlap them to close a corner. load_bearing is true for a wall that bears load and false for one that does not, as the brief or the person says; null when they do not say, never assumed. status is NEW, EXISTING, DEMOLISH or TEMPORARY as the brief says (EXISTING for a wall of an existing building), else null. The app sets IsExternal itself from the storey's topology. Answers the ref of the wall.",
+      "description": "Add a wall on a storey (null: the lowest) from start [x, y] to end [x, y] in metres in the storey's plane, with its thickness centred on that line and its height from its base, base metres above the storey (catalogue 1.25.0; negative below it, as a basement wall that stands on the underside of the slab whose top is the storey; null: 0, at most 20 m either way). Defaults: thickness 0.2, height 3. partition true makes a non-load-bearing interior wall (PredefinedType PARTITIONING) when the wall has no type; otherwise the wall is SOLIDWALL or takes its PredefinedType from the type. With type (the ref of a define_type wall type, or a wall type's GlobalId or id) the wall takes its thickness from the type's layers, so leave thickness null. Walls whose lines meet at a corner, or that end on another wall's line, are joined by the app when the change set is applied: let them meet on their lines, and never lengthen or overlap them to close a corner. load_bearing is true for a wall that bears load and false for one that does not, as the brief or the person says; null when they do not say, never assumed. status is NEW, EXISTING, DEMOLISH or TEMPORARY as the brief says (EXISTING for a wall of an existing building), else null. The app sets IsExternal itself from the storey's topology. Answers the ref of the wall.",
       "operation": {
         "type": "object",
         "description": "start and end are at least min_wall_length apart. thickness is null only with a type of the model; partition and load_bearing true do not go together.",
@@ -973,6 +973,7 @@
             "minimum": 1,
             "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"
           },
+          "base": {"type": "number", "minimum": -20, "maximum": 20},
           "partition": {"const": true},
           "load_bearing": {"type": "boolean"},
           "status": {
@@ -1009,6 +1010,9 @@
           },
           "type": {
             "type": ["integer", "string", "null"]
+          },
+          "base": {
+            "type": ["number", "null"]
           },
           "partition": {
             "type": ["boolean", "null"]

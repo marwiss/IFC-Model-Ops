@@ -971,6 +971,7 @@ class _ChangeSet:
     MAX_DEPTH = 200.0
     MAX_LAYERS_THICKNESS = 5.0
     MIN_WALL = 0.01
+    MAX_WALL_BASE = 20.0
     GUID_CHARS = frozenset("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$")  # IFC's base 64
 
     MAX_CHANGESET_ID = 200
@@ -1489,9 +1490,12 @@ class _ChangeSet:
             raise DataspatiumError("start and end must be at least %g m apart" % self.MIN_WALL)
         thickness = _cs_num(op, "thickness", 0.2, positive=True)
         height = _cs_num(op, "height", 3.0, positive=True)
+        base = _cs_num(op, "base", 0.0)  # catalogue 1.25.0: the underside above (or below) the storey, as a basement wall on the slab's underside
+        if abs(base) > self.MAX_WALL_BASE:
+            raise DataspatiumError("base must be at most %g m above or below the storey, not %g" % (self.MAX_WALL_BASE, base))
         wall = self.root("IfcWall", op.get("name") or "Wall")
         wall.ObjectPlacement = self.placement(storey.ObjectPlacement, self.u(x1), self.u(y1), 0, (x2 - x1) / length, (y2 - y1) / length)
-        wall.Representation = self.box(self.u(length), self.u(thickness), self.u(height), 0, -self.u(thickness) / 2.0, 0)
+        wall.Representation = self.box(self.u(length), self.u(thickness), self.u(height), 0, -self.u(thickness) / 2.0, self.u(base))
         # The centreline as the wall's 'Axis' (Curve2D), after the body, so that the topology reads it without the geometry kernel.
         axis = self.m.createIfcPolyline([self.point(0, 0), self.point(self.u(length), 0)])
         wall.Representation.Representations = list(wall.Representation.Representations) + [self.m.createIfcShapeRepresentation(self.axis_context(), "Axis", "Curve2D", [axis])]
