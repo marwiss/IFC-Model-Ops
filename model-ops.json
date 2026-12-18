@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.25.0",
+  "catalogue": "1.26.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -31,7 +31,7 @@
       "value": 500,
       "unit": "count",
       "applies": "both",
-      "where": "ids of set_properties, set_classification, assign, transform_elements, rotate_elements, mirror_elements, copy_elements, delete_elements, set_document, set_group, set_approval, change_type, set_reference_designation (its designations), align_walls, extend_walls and create_footings; materials of set_classification and remove_classification"
+      "where": "ids of set_properties, set_classification, assign, transform_elements, rotate_elements, mirror_elements, copy_elements, delete_elements, set_document, set_group, set_approval, change_type, set_reference_designation (its designations), align_walls, extend_walls, create_footings, change_class and set_attributes (its items); materials of set_classification and remove_classification"
     },
     "max_parents": {
       "value": 16,
@@ -43,7 +43,19 @@
       "value": 200,
       "unit": "characters",
       "applies": "validator",
-      "where": "the texts the validator cuts to this length: names, descriptions, long names, set_approval's texts, set_reference_designation's designations, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name"
+      "where": "the texts the validator cuts to this length: names, descriptions, long names, set_approval's texts, set_reference_designation's designations, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name; define_pset_template's names, ifc_class and predefined_type of change_class (set_attributes has attribute_length)"
+    },
+    "attribute_length": {
+      "value": 255,
+      "unit": "characters",
+      "applies": "both",
+      "where": "set_attributes: name, description, long_name, object_type and tag, as IFC's IfcLabel"
+    },
+    "template_properties": {
+      "value": 100,
+      "unit": "count",
+      "applies": "both",
+      "where": "define_pset_template: its properties, and the values of a property"
     },
     "property_value_length": {
       "value": 1000,
@@ -2425,7 +2437,7 @@
       "ref": "none",
       "server": true,
       "summary": "Set properties of one property or quantity set on elements or types.",
-      "description": "Set properties in one property set (pset) on elements or types (ids: ids or refs): properties is a list of {name, value} with string, number or boolean values. Use IFC's own sets first (Pset_… for properties, Qto_… for quantities, such as Pset_WallCommon): the app checks them against the schema's templates when the change set is applied, so give the template's property names; a boolean is true or false, a measure a number without its unit (40, not \"40 dB\"; lengths in metres, areas m², volumes m³, angles degrees), an enumeration one of its values. A set of your own must never start with Pset_ or Qto_: name it country-origin-project_Name (such as SE-ACME-42_Acoustics), its properties in PascalCase without å, ä or ö, and its values without units. Never set IsExternal on walls, doors, windows or roofs, which the app sets from the topology, nor the base quantities, which it computes. Missing sets are created.",
+      "description": "Set properties in one property set (pset) on elements or types (ids: ids or refs): properties is a list of {name, value} with string, number or boolean values. Use IFC's own sets first (Pset_… for properties, Qto_… for quantities, such as Pset_WallCommon): the app checks them against the schema's templates when the change set is applied, so give the template's property names; a boolean is true or false, a measure a number without its unit (40, not \"40 dB\"; lengths in metres, areas m², volumes m³, angles degrees), an enumeration one of its values. A set of your own must never start with Pset_ or Qto_: name it country-origin-project_Name (such as SE-ACME-42_Acoustics), its properties in PascalCase without å, ä or ö, and its values without units. Never set IsExternal on walls, doors, windows or roofs, which the app sets from the topology, nor the base quantities, which it computes. Missing sets are created. Since catalogue 1.26.0 a set whose template the project library holds (define_pset_template) is checked against that template as the Pset_ sets are, only on the classes the template applies to, and related to it by an IfcRelDefinesByTemplate.",
       "operation": {
         "type": "object",
         "description": "pset is not Pset_ or Qto_ alone; a text value is not a number with one of value_units after it.",
@@ -4670,6 +4682,185 @@
         {
           "tool": {"ids": ["new-4", "new-5"], "width": 0.6, "depth": 0.4, "name": "Grund"},
           "operation": {"tool": "create_footings", "ids": ["new-4", "new-5"], "width": 0.6, "depth": 0.4, "name": "Grund"}
+        }
+      ]
+    },
+    {
+      "name": "change_class",
+      "since": "1.26.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Give building elements another IFC class in place, such as a proxy made a door.",
+      "description": "Give elements (ids, each an id, GlobalId or ref) another class (ifc_class, a concrete class of IfcElement such as IfcDoor or IfcSlab, never an opening or another feature, nor a site, storey or space), keeping their GlobalIds and STEP ids, placement, shape, storey or whole, material, classes and every other relationship. predefined_type is a value of the new class's PredefinedType (null keeps the element's when the new class has it); object_type names a user-defined type and makes it USERDEFINED. An element's type must be of a class its new class takes: a type whose every element the step names changes its class with them, keeping its ids, and gets the predefined_type; when the type has other elements the step is refused, unless detach is true, which takes the elements off their type (their material stays; never an element whose shape is its type's, such as a door made with create_opening and a type). The standard property sets IFC does not apply to the new class are taken off: a property goes to the new class's set of the same property (Reference, Status, IsExternal, FireRating ... from Pset_BuildingElementProxyCommon to Pset_DoorCommon), and the rest and the old class's quantity sets are left out, which a note names with their values; sets of the model's own stay. The base quantities are made anew where the app computes them.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "change_class"},
+          "ids": {"type": "array", "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "minItems": 1, "maxItems": 500},
+          "ifc_class": {"type": "string", "maxLength": 200, "pattern": "^Ifc[A-Za-z]+$"},
+          "predefined_type": {"type": ["string", "null"], "maxLength": 200, "pattern": "^[A-Za-z0-9_]+$"},
+          "object_type": {"type": ["string", "null"], "maxLength": 200},
+          "detach": {"type": ["boolean", "null"]}
+        },
+        "required": ["tool", "ids", "ifc_class"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {"type": "array", "items": {"type": ["integer", "string"]}},
+          "ifc_class": {"type": "string"},
+          "predefined_type": {"type": ["string", "null"]},
+          "object_type": {"type": ["string", "null"]},
+          "detach": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": ["max_ids", "text_length"],
+      "examples": [
+        {
+          "tool": {"ids": ["new-11"], "ifc_class": "IfcMember", "predefined_type": "BRACE"},
+          "operation": {"tool": "change_class", "ids": ["new-11"], "ifc_class": "IfcMember", "predefined_type": "BRACE"}
+        },
+        {
+          "tool": {"ids": ["2nDt0Hz0f4ExiTVfXjuMKc"], "ifc_class": "IfcDoor", "predefined_type": null, "object_type": "TRANSOM"},
+          "operation": {"tool": "change_class", "ids": ["2nDt0Hz0f4ExiTVfXjuMKc"], "ifc_class": "IfcDoor", "predefined_type": null, "object_type": "TRANSOM"}
+        }
+      ]
+    },
+    {
+      "name": "define_pset_template",
+      "since": "1.26.0",
+      "effect": "project",
+      "ref": "none",
+      "server": true,
+      "summary": "Define a property set of the project's own as a template in the project library.",
+      "description": "Define a property set of the project's own for when IFC's sets have no place for a property: an IfcPropertySetTemplate named name, with its properties (each an IfcSimplePropertyTemplate: name, description, measure, the IFC measure its values are of, such as IfcLabel, IfcText, IfcBoolean, IfcInteger, IfcLengthMeasure or IfcAreaMeasure (null: IfcLabel), and values, a list of the texts it may take, or null), declared in the model's project library (IfcProjectLibrary, the one named library, made and declared to the project when missing) by an IfcRelDeclares. applicable_entity lists the classes it applies to (IfcSpace, or IfcDoor/GATE with a PredefinedType; null: IfcObject) and template_type whether it goes on occurrences and types (PSET_TYPEDRIVENOVERRIDE, the default), occurrences only (PSET_OCCURRENCEDRIVEN) or types only (PSET_TYPEDRIVENONLY). Never name it Pset_ or Qto_, which are buildingSMART's: name it country-origin-project_Name, such as SE-ACME-42_Cleaning, its properties in PascalCase without å, ä or ö. set_properties then takes the set by its name, checks each value against the template (its measure, without a unit; one of its values) and relates the set to the template by an IfcRelDefinesByTemplate. A template of the same name is changed in place: the properties given are added or changed and the others stay, and once sets are made from it a property keeps its measure and its values (more may be added). IFC4 and later.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "define_pset_template"},
+          "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "description": {"type": ["string", "null"], "maxLength": 1000},
+          "applicable_entity": {"type": ["array", "null"], "items": {"type": "string", "maxLength": 200, "pattern": "^Ifc[A-Za-z]+(/[A-Za-z0-9_]+)?$"}, "minItems": 1, "maxItems": 50},
+          "template_type": {"enum": ["PSET_TYPEDRIVENOVERRIDE", "PSET_OCCURRENCEDRIVEN", "PSET_TYPEDRIVENONLY", null]},
+          "library": {"type": ["string", "null"], "maxLength": 200},
+          "properties": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+                "description": {"type": ["string", "null"], "maxLength": 1000},
+                "measure": {"type": ["string", "null"], "maxLength": 200, "pattern": "^Ifc[A-Za-z]+$"},
+                "values": {"type": ["array", "null"], "items": {"type": "string", "maxLength": 200, "pattern": "\\S"}, "minItems": 1, "maxItems": 100}
+              },
+              "required": ["name"],
+              "additionalProperties": false
+            },
+            "minItems": 1,
+            "maxItems": 100
+          }
+        },
+        "required": ["tool", "name", "properties"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string"},
+          "description": {"type": ["string", "null"]},
+          "applicable_entity": {"type": ["array", "null"], "items": {"type": "string"}},
+          "template_type": {"type": ["string", "null"]},
+          "library": {"type": ["string", "null"]},
+          "properties": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {"type": "string"},
+                "description": {"type": ["string", "null"]},
+                "measure": {"type": ["string", "null"]},
+                "values": {"type": ["array", "null"], "items": {"type": "string"}}
+              }
+            }
+          }
+        }
+      },
+      "limits": ["text_length", "template_properties"],
+      "examples": [
+        {
+          "tool": {"name": "SE-ACME-42_Cleaning", "description": "Cleaning of the rooms", "applicable_entity": ["IfcSpace"], "template_type": null, "library": null,
+                   "properties": [{"name": "CleaningClass", "description": null, "measure": "IfcLabel", "values": ["A", "B", "C"]},
+                                  {"name": "VisitsPerWeek", "description": "How often the room is cleaned", "measure": "IfcCountMeasure", "values": null}]},
+          "operation": {"tool": "define_pset_template", "name": "SE-ACME-42_Cleaning", "description": "Cleaning of the rooms", "applicable_entity": ["IfcSpace"], "template_type": null, "library": null,
+                        "properties": [{"name": "CleaningClass", "description": null, "measure": "IfcLabel", "values": ["A", "B", "C"]},
+                                       {"name": "VisitsPerWeek", "description": "How often the room is cleaned", "measure": "IfcCountMeasure", "values": null}]}
+        }
+      ]
+    },
+    {
+      "name": "set_attributes",
+      "since": "1.26.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Set the name, description, long name, object type or tag of objects, each its own, as a table brought back by GlobalId gives them.",
+      "description": "Set attributes of elements, types and the spatial structure, each item its own (id, a GlobalId, id or ref), as the rows of a table brought back by GlobalId: name (Name), description (Description), long_name (LongName, which a site, building, storey, space or zone has, such as a room's name), object_type (ObjectType, the name of a user-defined type) and tag (Tag), texts of at most 255 characters. \"\" clears an attribute, and null or a field left out keeps it. An attribute the object does not have is refused (a space has no Tag: give it a property), and so is clearing the ObjectType of a USERDEFINED PredefinedType. A reference designation goes with set_reference_designation, which checks its form; properties go with set_properties.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "set_attributes"},
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+                "name": {"type": ["string", "null"], "maxLength": 255},
+                "description": {"type": ["string", "null"], "maxLength": 255},
+                "long_name": {"type": ["string", "null"], "maxLength": 255},
+                "object_type": {"type": ["string", "null"], "maxLength": 255},
+                "tag": {"type": ["string", "null"], "maxLength": 255}
+              },
+              "required": ["id"],
+              "additionalProperties": false
+            },
+            "minItems": 1,
+            "maxItems": 500
+          }
+        },
+        "required": ["tool", "items"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {"type": ["integer", "string"]},
+                "name": {"type": ["string", "null"]},
+                "description": {"type": ["string", "null"]},
+                "long_name": {"type": ["string", "null"]},
+                "object_type": {"type": ["string", "null"]},
+                "tag": {"type": ["string", "null"]}
+              }
+            }
+          }
+        }
+      },
+      "limits": ["max_ids", "attribute_length"],
+      "examples": [
+        {
+          "tool": {"items": [{"id": "new-10", "description": "Steel column, painted", "tag": "C-01"}, {"id": "new-11", "description": "Brace", "object_type": null}]},
+          "operation": {"tool": "set_attributes", "items": [{"id": "new-10", "description": "Steel column, painted", "tag": "C-01"}, {"id": "new-11", "description": "Brace", "object_type": null}]}
+        },
+        {
+          "tool": {"items": [{"id": "1kTvXnbbzCWw8lcMd1dR4o", "name": "101", "long_name": "Kitchen"}]},
+          "operation": {"tool": "set_attributes", "items": [{"id": "1kTvXnbbzCWw8lcMd1dR4o", "name": "101", "long_name": "Kitchen"}]}
         }
       ]
     }

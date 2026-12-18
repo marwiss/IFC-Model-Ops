@@ -26,7 +26,8 @@ CS = core._ChangeSet
 CONSTANTS = {"max_ids": CS.MAX_IDS, "max_parents": CS.MAX_PARENTS, "max_rooms": CS.MAX_ROOMS, "max_outline": CS.MAX_OUTLINE, "max_depth": CS.MAX_DEPTH,
              "curtain_max_height": CS.MAX_DEPTH, "max_layers_thickness": CS.MAX_LAYERS_THICKNESS, "min_wall_length": CS.MIN_WALL,
              "max_layers": CS.MAX_LAYERS, "max_risers": CS.MAX_RISERS, "max_ramp_length": CS.MAX_RAMP_LENGTH, "max_railing_height": CS.MAX_RAILING_HEIGHT, "curtain_max_bays": CS.MAX_BAYS,
-             "curtain_max_rows": CS.MAX_ROWS, "curtain_max_panels": CS.MAX_PANELS}
+             "curtain_max_rows": CS.MAX_ROWS, "curtain_max_panels": CS.MAX_PANELS, "attribute_length": CS.IFC_TEXT,
+             "template_properties": CS.MAX_TEMPLATE_PROPERTIES}
 # The value lists the core keeps, by the catalogue's name.
 VALUE_LISTS = {"roof_shapes": list(CS.ROOF_TYPES), "material_categories": list(CS.MATERIAL_CATEGORIES),
                "layer_roles": list(CS.LAYER_ROLES), "statuses": list(CS.STATUSES), "door_operations": list(CS.DOOR_OPERATIONS),
@@ -108,7 +109,7 @@ def examples():
     for op in CATALOGUE["operations"]:
         for ex in op["examples"]:
             o = ex["operation"]
-            named = [o.get("id")] + list(o.get("ids") or []) + [o.get("wall_id"), o.get("to")]
+            named = [o.get("id")] + list(o.get("ids") or []) + [o.get("wall_id"), o.get("to")] + [i.get("id") for i in o.get("items") or []]
             if o["tool"] == "create_spaces" or o.get("library") is not None or any(n is not None and not str(n).startswith("new-") for n in named):
                 continue
             out.append(o)
@@ -1936,6 +1937,295 @@ class CurtainTransomTest(unittest.TestCase):
                 with self.assertRaises(core.ModelOpsError) as caught:
                     self.build(op)
                 self.assertIn(words, str(caught.exception))
+
+
+def rule_errors(model):
+    """The findings of IfcOpenShell's check of the model with the schema's EXPRESS rules, which IfcOpenShell runs with pytest's
+    assertion rewriting (without pytest the schema alone is checked)."""
+    import ifcopenshell.validate
+    import warnings
+    logger = ifcopenshell.validate.json_logger()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ResourceWarning)
+        ifcopenshell.validate.validate(model, logger, express_rules=importlib.util.find_spec("_pytest") is not None)
+    return [x for x in logger.statements if isinstance(x, dict) and x.get("level", "error") == "error"]
+
+
+@unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
+class ChangeClassTest(unittest.TestCase):
+    """change_class (1.30.0, catalogue 1.26.0): an element gets another class in place, keeping its STEP id, GlobalId and
+    relationships; its type follows as IFC 4.3 requires; the standard sets of the old class move to the new one's or are noted."""
+    STOREY = {"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}], "grid": None}
+
+    @staticmethod
+    def column(name, at, type_ref=None):
+        shape = {"profile": "rectangle", "x": 0.3, "y": 0.3, "depth": 2.5} if type_ref is None else {"profile": "type", "depth": 2.5}
+        return {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcColumn", "name": name, "at": at, "type": type_ref, "shape": shape}
+
+    def test_proxy_made_a_door(self):
+        """The phase's own case: a proxy is made a door, user-defined TRANSOM, keeping its ids, place and storey; its proxy set's
+        Reference and Status go to Pset_DoorCommon and LoadBearing, which a door has no place for, is noted."""
+        import ifcopenshell.util.element as el
+        model = base_model()
+        cs = core.ChangeSet(model)
+        cs.apply([self.STOREY, self.column("Testy", [1, 1])])
+        e = cs.refs["new-1"]
+        guid, step_id, shape, placement = e.GlobalId, e.id(), e.Representation.id(), e.ObjectPlacement.id()
+        cs.apply([{"tool": "change_class", "ids": ["new-1"], "ifc_class": "IfcBuildingElementProxy"},
+                  {"tool": "set_properties", "ids": [guid], "pset": "Pset_BuildingElementProxyCommon",
+                   "properties": {"Reference": "R1", "LoadBearing": False, "Status": "EXISTING"}},
+                  {"tool": "set_properties", "ids": [guid], "pset": "SE-ACME-42_Notes", "properties": {"Note": "kept"}}])
+        self.assertTrue(any("Qto_ColumnBaseQuantities is not a quantity set of IfcBuildingElementProxy" in n for n in cs.notes), cs.notes)
+        cs = core.ChangeSet(model)
+        cs.apply([{"tool": "change_class", "ids": [guid], "ifc_class": "IfcDoor", "object_type": "TRANSOM"}])
+        door = model.by_guid(guid)
+        self.assertEqual((door.is_a(), door.id(), door.GlobalId), ("IfcDoor", step_id, guid), "the STEP id and the GlobalId kept")
+        self.assertEqual(model.by_id(step_id), door)
+        self.assertEqual((door.PredefinedType, door.ObjectType), ("USERDEFINED", "TRANSOM"))
+        self.assertEqual((door.Representation.id(), door.ObjectPlacement.id(), el.get_container(door).Name), (shape, placement, "Plan 1"))
+        psets = el.get_psets(door)
+        self.assertNotIn("Pset_BuildingElementProxyCommon", psets)
+        self.assertEqual((psets["Pset_DoorCommon"]["Reference"], psets["Pset_DoorCommon"]["Status"]), ("R1", ["EXISTING"]))
+        self.assertEqual(psets["SE-ACME-42_Notes"]["Note"], "kept", "a set of the model's own stays")
+        self.assertTrue(any("Reference, Status moved to Pset_DoorCommon" in n and "LoadBearing=False left out" in n for n in cs.notes), cs.notes)
+        self.assertEqual(cs.changed[step_id]["ifc_class"], "IfcDoor")
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        self.assertEqual(rule_errors(model), [])
+
+    def test_type_follows_or_detaches(self):
+        """A type changes its class with its occurrences when the step names them all, keeping its ids and taking the
+        predefined_type; with one of them only the step is refused, and detach takes that one off its type."""
+        import ifcopenshell.util.element as el
+        model = base_model()
+        cs = core.ChangeSet(model)
+        cs.apply([self.STOREY, {"tool": "define_type", "kind": "column", "name": "K1", "layers": None, "material": "Steel", "profile": {"profile": "rectangle", "x": 0.3, "y": 0.3}},
+                  self.column("A", [0, 0], "new-1"), self.column("B", [3, 0], "new-1"),
+                  {"tool": "define_type", "kind": "column", "name": "K2", "layers": None, "material": "Timber", "profile": {"profile": "rectangle", "x": 0.2, "y": 0.2}},
+                  self.column("C", [6, 0], "new-4"), self.column("D", [9, 0], "new-4")])
+        t, a, b = cs.refs["new-1"], cs.refs["new-2"], cs.refs["new-3"]
+        tid, tguid = t.id(), t.GlobalId
+        with self.assertRaises(core.ModelOpsError) as caught:
+            cs.apply([{"tool": "change_class", "ids": [a.GlobalId], "ifc_class": "IfcMember"}])
+        self.assertIn("types 1 more elements that the step does not name (#%d)" % b.id(), str(caught.exception))
+        cs.apply([{"tool": "change_class", "ids": ["new-2", "new-3"], "ifc_class": "IfcMember", "predefined_type": "BRACE"}])
+        t = model.by_id(tid)
+        self.assertEqual((t.is_a(), t.GlobalId, t.PredefinedType), ("IfcMemberType", tguid, "BRACE"), "the type changed with them, its ids kept")
+        for e in (cs.refs["new-2"], cs.refs["new-3"]):
+            self.assertEqual((e.is_a(), el.get_type(e), e.PredefinedType), ("IfcMember", t, None), "the type gives the PredefinedType")
+        self.assertEqual(el.get_material(cs.refs["new-1"]).is_a(), "IfcMaterialProfileSet", "the type's profile set stays")
+        # One of two: detached, keeping its material, and the other stays a column of K2.
+        c, d = cs.refs["new-5"], cs.refs["new-6"]
+        cs.apply([{"tool": "change_class", "ids": [c.GlobalId], "ifc_class": "IfcBeam", "detach": True}])
+        c = model.by_guid(c.GlobalId)
+        self.assertEqual((c.is_a(), el.get_type(c)), ("IfcBeam", None))
+        self.assertEqual([m.Material.Name for m in el.get_material(c).ForProfileSet.MaterialProfiles], ["Timber"], "its usage of the profile set stays")
+        self.assertEqual((d.is_a(), el.get_type(d).Name), ("IfcColumn", "K2"))
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        self.assertEqual(rule_errors(model), [])
+
+    def test_doors_made_windows(self):
+        """Doors whose shape is their type's: one alone cannot leave the type, both make the door type a window type, which keeps
+        its maps; what a window type has no place for is noted, and the windows still fill their openings."""
+        import ifcopenshell.util.element as el
+        model, cs = FillTypeTest.house()
+        left, right = sorted(model.by_type("IfcDoor"), key=lambda d: d.Name)
+        for detach, words in ((None, "name them all"), (True, "has its shape from its type")):
+            with self.subTest(detach=detach):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([{"tool": "change_class", "ids": [left.GlobalId], "ifc_class": "IfcWindow", "detach": detach}])
+                self.assertIn(words, str(caught.exception))
+        t = model.by_type("IfcDoorType")[0]
+        tid, maps = t.id(), [m.id() for m in t.RepresentationMaps]
+        cs = core.ChangeSet(model)
+        cs.apply([{"tool": "change_class", "ids": [left.GlobalId, right.GlobalId], "ifc_class": "IfcWindow"}])
+        t = model.by_id(tid)
+        self.assertEqual((t.is_a(), [m.id() for m in t.RepresentationMaps], t.PartitioningType), ("IfcWindowType", maps, "NOTDEFINED"))
+        windows = [model.by_id(left.id()), model.by_id(right.id())]
+        self.assertTrue(all(w.is_a("IfcWindow") and w.FillsVoids and el.get_type(w) == t for w in windows))
+        self.assertFalse([p for p in t.HasPropertySets if p.Name.startswith("Pset_Door")], "no door sets on a window type")
+        self.assertTrue(any("Pset_DoorLiningProperties is not a set of IfcWindowType: LiningDepth" in n and "moved to Pset_WindowLiningProperties" in n
+                            and "ThresholdDepth=0.08" in n for n in cs.notes), cs.notes)
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        self.assertEqual(rule_errors(model), [])
+
+    def test_wall_made_a_slab(self):
+        """A wall made a slab keeps its joins and layers; Pset_WallCommon's properties go to Pset_SlabCommon."""
+        import ifcopenshell.util.element as el
+        model = base_model()
+        cs = core.ChangeSet(model)
+        cs.apply([self.STOREY, {"tool": "create_wall", "storey": "Plan 1", "start": [0, 0], "end": [4, 0], "thickness": 0.2, "height": 2.5},
+                  {"tool": "create_wall", "storey": "Plan 1", "start": [4, 0], "end": [4, 3], "thickness": 0.2, "height": 2.5},
+                  {"tool": "set_properties", "ids": ["new-1"], "pset": "Pset_WallCommon", "properties": {"FireRating": "EI 60", "ExtendToStructure": True}}])
+        wall = cs.refs["new-1"]
+        wid = wall.id()
+        joins = [r.id() for r in model.by_type("IfcRelConnectsPathElements")]
+        cs.apply([{"tool": "change_class", "ids": [wall.GlobalId], "ifc_class": "IfcSlab", "predefined_type": "FLOOR"}])
+        slab = model.by_id(wid)
+        self.assertEqual((slab.is_a(), slab.PredefinedType), ("IfcSlab", "FLOOR"))
+        self.assertEqual([r.id() for r in model.by_type("IfcRelConnectsPathElements")], joins)
+        self.assertTrue(all(r.RelatingElement.id() == wid or r.RelatedElement.id() == wid for r in model.by_type("IfcRelConnectsPathElements")))
+        self.assertEqual(el.get_psets(slab)["Pset_SlabCommon"]["FireRating"], "EI 60")
+        self.assertTrue(any("ExtendToStructure=True left out" in n for n in cs.notes), cs.notes)
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
+    def test_refused(self):
+        model = base_model()
+        cs = core.ChangeSet(model)
+        cs.apply([self.STOREY, self.column("A", [0, 0])])
+        storey = model.by_type("IfcBuildingStorey")[0].GlobalId
+        for op, words in (({"ifc_class": "IfcElement"}, "abstract"),
+                          ({"ifc_class": "IfcOpeningElement"}, "not a building element"),
+                          ({"ifc_class": "IfcSpace"}, "not a building element"),
+                          ({"ifc_class": "IfcDoorType"}, "not a building element"),
+                          ({"ifc_class": "IfcDor"}, "near: IfcDoor"),
+                          ({"ifc_class": "IfcDoor", "predefined_type": "WINDOW"}, "is not a PredefinedType of IfcDoor"),
+                          ({"ifc_class": "IfcDoor", "predefined_type": "DOOR", "object_type": "X"}, "goes with predefined_type USERDEFINED"),
+                          ({"ifc_class": "IfcDoor", "predefined_type": "USERDEFINED"}, "needs object_type"),
+                          ({"ifc_class": "IfcDoor", "ids": [storey]}, "is not a building element")):
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([dict({"tool": "change_class", "ids": ["new-1"]}, **op)])
+                self.assertIn(words, str(caught.exception))
+        self.assertEqual(cs.refs["new-1"].is_a(), "IfcColumn", "nothing changed")
+
+    def test_ifc2x3(self):
+        """IFC2X3's door has no PredefinedType: the user-defined name goes to ObjectType alone, with a note."""
+        model = base_model("IFC2X3")
+        cs = core.ChangeSet(model)
+        cs.apply([self.STOREY, self.column("A", [0, 0]),
+                  {"tool": "change_class", "ids": ["new-1"], "ifc_class": "IfcDoor", "object_type": "TRANSOM"}])
+        door = cs.refs["new-1"]
+        self.assertEqual((door.is_a(), door.ObjectType), ("IfcDoor", "TRANSOM"))
+        self.assertTrue(any("IfcDoor has no PredefinedType in IFC2X3" in n for n in cs.notes), cs.notes)
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
+
+@unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
+class PsetTemplateTest(unittest.TestCase):
+    """define_pset_template (1.30.0, catalogue 1.26.0): a property set template of the project's own in its project library, which
+    set_properties checks the set against and relates it to; changed in place by its name."""
+    ROOM = {"tool": "define_pset_template", "name": "SE-ACME-42_Cleaning", "applicable_entity": ["IfcSpace"], "description": "Cleaning",
+            "properties": [{"name": "CleaningClass", "values": ["A", "B", "C"]},
+                           {"name": "VisitsPerWeek", "measure": "IfcCountMeasure", "description": "How often"},
+                           {"name": "CeilingHeight", "measure": "IfcPositiveLengthMeasure"},
+                           {"name": "Wet", "measure": "IfcBoolean"}]}
+
+    def test_a_template_fills_a_property(self):
+        import ifcopenshell.util.element as el
+        model = base_model()
+        cs = core.ChangeSet(model)
+        cs.apply(GroupTest.BASE + [self.ROOM])
+        t = model.by_type("IfcPropertySetTemplate")[0]
+        self.assertEqual((t.Name, t.TemplateType, t.ApplicableEntity), ("SE-ACME-42_Cleaning", "PSET_TYPEDRIVENOVERRIDE", "IfcSpace"))
+        q = {x.Name: x for x in t.HasPropertyTemplates}
+        self.assertEqual([(x.TemplateType, x.PrimaryMeasureType) for x in q.values()],
+                         [("P_ENUMERATEDVALUE", "IfcLabel"), ("P_SINGLEVALUE", "IfcCountMeasure"), ("P_SINGLEVALUE", "IfcPositiveLengthMeasure"), ("P_SINGLEVALUE", "IfcBoolean")])
+        enumeration = q["CleaningClass"].Enumerators
+        self.assertEqual([v.wrappedValue for v in enumeration.EnumerationValues], ["A", "B", "C"])
+        library = [r.RelatingContext for r in t.HasContext]
+        self.assertEqual([x.is_a() for x in library], ["IfcProjectLibrary"])
+        self.assertEqual([r.RelatingContext.is_a() for r in library[0].HasContext], ["IfcProject"], "the library declared to the project")
+        self.assertIn(["IfcPropertySetTemplate", 1], cs.step_log[-2]["made"])
+        kitchen = next(s for s in model.by_type("IfcSpace") if s.LongName == "Kök")
+        cs.apply([{"tool": "set_properties", "ids": [kitchen.GlobalId], "pset": "se-acme-42_cleaning",
+                   "properties": {"cleaningclass": "b", "VisitsPerWeek": 5, "CeilingHeight": "2,4", "Wet": "true"}}])
+        pset = next(r.RelatingPropertyDefinition for r in kitchen.IsDefinedBy if r.RelatingPropertyDefinition.Name == "SE-ACME-42_Cleaning")
+        values = {p.Name: p for p in pset.HasProperties}
+        self.assertEqual(values["CleaningClass"].EnumerationReference, enumeration, "the template's own enumeration")
+        self.assertEqual([v.wrappedValue for v in values["CleaningClass"].EnumerationValues], ["B"])
+        self.assertEqual({k: v.NominalValue.is_a() for k, v in values.items() if k != "CleaningClass"},
+                         {"VisitsPerWeek": "IfcCountMeasure", "CeilingHeight": "IfcPositiveLengthMeasure", "Wet": "IfcBoolean"}, "typed by the template")
+        self.assertAlmostEqual(values["CeilingHeight"].NominalValue.wrappedValue, 2.4)
+        self.assertEqual([(r.RelatingTemplate, list(r.RelatedPropertySets)) for r in pset.IsDefinedBy], [(t, [pset])], "IfcRelDefinesByTemplate")
+        for props, words in (({"CeilingHeight": "2.4 m"}, "without its unit"), ({"CleaningClass": "D"}, "takes one of A, B, C"),
+                             ({"VisitsPerWeek": 2.5}, "a whole number"), ({"CeilingHeight": 0}, "above zero"),
+                             ({"Colour": "red"}, "add it to the template with define_pset_template")):
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([{"tool": "set_properties", "ids": [kitchen.GlobalId], "pset": "SE-ACME-42_Cleaning", "properties": props}])
+                self.assertIn(words, str(caught.exception))
+        with self.assertRaises(core.ModelOpsError) as caught:
+            cs.apply([{"tool": "set_properties", "ids": ["new-1"], "pset": "SE-ACME-42_Cleaning", "properties": {"Wet": False}}])
+        self.assertIn("applies to IfcSpace", str(caught.exception))
+        # In place: a property and a value added, the GlobalId kept; a measure that sets hold, and a value they may hold, stay.
+        guid = t.GlobalId
+        cs.apply([{"tool": "define_pset_template", "name": "SE-ACME-42_Cleaning", "applicable_entity": ["IfcSpace"],
+                   "properties": [{"name": "CleaningClass", "values": ["A", "B", "C", "D"]}, {"name": "Remark", "measure": "IfcText"}]}])
+        self.assertEqual((len(model.by_type("IfcPropertySetTemplate")), t.GlobalId, len(t.HasPropertyTemplates)), (1, guid, 5))
+        self.assertEqual([v.wrappedValue for v in enumeration.EnumerationValues], ["A", "B", "C", "D"])
+        for prop, words in (({"name": "VisitsPerWeek", "measure": "IfcReal"}, "keeps its measure"), ({"name": "CleaningClass", "values": ["A"]}, "values B, C, D stay")):
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([{"tool": "define_pset_template", "name": "SE-ACME-42_Cleaning", "properties": [prop]}])
+                self.assertIn(words, str(caught.exception))
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        self.assertEqual(rule_errors(model), [])
+        # The room deleted: the IfcRelDefinesByTemplate left without sets goes, the template stays in the library.
+        cs.apply([{"tool": "delete_elements", "ids": [kitchen.GlobalId], "confirm": True}])
+        self.assertEqual((model.by_type("IfcRelDefinesByTemplate"), len(model.by_type("IfcPropertySetTemplate"))), ((), 1))
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
+    def test_refused(self):
+        model = base_model()
+        cs = core.ChangeSet(model)
+        for op, words in ((dict(self.ROOM, name="Pset_Cleaning"), "buildingSMART's own"),
+                          (dict(self.ROOM, applicable_entity=["IfcRoom"]), "not an object or type class"),
+                          (dict(self.ROOM, applicable_entity=["IfcDoor/WINDOW"]), "not a PredefinedType of IfcDoor"),
+                          (dict(self.ROOM, template_type="QTO_OCCURRENCEDRIVEN"), "template_type must be one of"),
+                          (dict(self.ROOM, properties=[{"name": "A", "measure": "IfcLenghtMeasure"}]), "near: IfcLengthMeasure"),
+                          (dict(self.ROOM, properties=[{"name": "A", "measure": "IfcReal", "values": ["1"]}]), "a list of values is of IfcLabel"),
+                          (dict(self.ROOM, properties=[{"name": "A"}, {"name": "a"}]), "that no other property of the set has")):
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([op])
+                self.assertIn(words, str(caught.exception))
+        with self.assertRaises(core.ModelOpsError) as caught:
+            core.ChangeSet(base_model("IFC2X3")).apply([self.ROOM])
+        self.assertIn("IFC2X3 has no property set templates", str(caught.exception))
+        self.assertEqual(model.by_type("IfcPropertySetTemplate"), ())
+
+    def test_named_library(self):
+        model = base_model("IFC4")
+        cs = core.ChangeSet(model)
+        cs.apply([dict(self.ROOM, library="ACME templates", template_type="PSET_OCCURRENCEDRIVEN", applicable_entity=None)])
+        t = model.by_type("IfcPropertySetTemplate")[0]
+        self.assertEqual(([r.RelatingContext.Name for r in t.HasContext], t.ApplicableEntity), (["ACME templates"], "IfcObject"))
+        self.assertEqual(rule_errors(model), [])
+
+
+@unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
+class AttributesTest(unittest.TestCase):
+    """set_attributes (1.30.0, catalogue 1.26.0): Name, Description, LongName, ObjectType and Tag, each item its own, as a table
+    brought back by GlobalId; "" clears, null keeps, and what an object does not have is refused."""
+
+    def test_rows(self):
+        model = base_model()
+        cs = core.ChangeSet(model)
+        cs.apply(GroupTest.BASE)
+        wall, sink = cs.refs["new-1"], model.by_type("IfcSanitaryTerminal")[0]
+        kitchen = next(s for s in model.by_type("IfcSpace") if s.LongName == "Kök")
+        cs.apply([{"tool": "set_attributes", "items": [
+            {"id": wall.GlobalId, "name": "YV1", "description": "Yttervägg", "object_type": "Bärande", "tag": "W-01"},
+            {"id": kitchen.GlobalId, "name": "101", "long_name": "Kök och matplats", "description": None},
+            {"id": sink.GlobalId, "description": "Diskho", "tag": ""}]}])
+        self.assertEqual((wall.Name, wall.Description, wall.ObjectType, wall.Tag), ("YV1", "Yttervägg", "Bärande", "W-01"))
+        self.assertEqual((kitchen.Name, kitchen.LongName), ("101", "Kök och matplats"))
+        self.assertEqual((sink.Description, sink.Tag), ("Diskho", None), "\"\" clears")
+        self.assertEqual(cs.step_log[-2]["changed"], sorted([wall.id(), kitchen.id(), sink.id()]))
+        cs.apply([{"tool": "set_attributes", "items": [{"id": wall.GlobalId, "description": ""}]}])
+        self.assertEqual((wall.Description, wall.Name), (None, "YV1"), "a field left out kept")
+        cs.apply([{"tool": "change_class", "ids": [sink.GlobalId], "ifc_class": "IfcSanitaryTerminal", "object_type": "TROUGH"}])
+        for item, words in (({"id": wall.GlobalId, "long_name": "x"}, "has no LongName"),
+                            ({"id": kitchen.GlobalId, "tag": "x"}, "has no Tag; give it a property"),
+                            ({"id": wall.GlobalId, "global_id": "x"}, "other attributes are not set here"),
+                            ({"id": wall.GlobalId, "name": "x" * 256}, "at most 255 characters"),
+                            ({"id": wall.GlobalId}, "gives no attribute"),
+                            ({"id": sink.GlobalId, "object_type": ""}, "cannot be cleared")):
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([{"tool": "set_attributes", "items": [item]}])
+                self.assertIn(words, str(caught.exception))
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
 
 
 def _is_guard(e):

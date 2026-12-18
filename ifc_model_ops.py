@@ -35,7 +35,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.29.0"
+__version__ = "1.30.0"
 
 
 class ModelOpsError(Exception):
@@ -959,6 +959,24 @@ class _ChangeSet:
             Praxi puts it; null clears the Tag. The designation is checked for its form: aspects that begin with =, -, +, % or #,
             letters and digits, and a terminal after : at the end. A designation another object of the model has already is
             written all the same, and a note says so (op_set_reference_designation).
+
+    Since 1.30.0 (catalogue 1.26.0; phase K2 of the course rebuild: class, choice and properties), three new operations:
+
+        change_class {ids, ifc_class, predefined_type, object_type, detach}
+            building elements given another concrete class of IfcElement in place, keeping their STEP ids, GlobalIds and every
+            relationship (reclass; IfcOpenShell's reassign_class would change the type's other occurrences too); their type changes
+            its class with them when the step names all its occurrences, else the step is refused unless detach takes them off it;
+            the standard sets IFC does not apply to the new class are taken off, their properties moved to the new class's set of the
+            same property where there is one, and the rest left out with a note (op_change_class, refit_sets).
+        define_pset_template {name, description, applicable_entity, template_type, library, properties: [{name, description,
+                              measure, values}]}
+            a property set template of the project's own (IfcPropertySetTemplate with IfcSimplePropertyTemplates, an enumeration
+            for values) declared in the IfcProjectLibrary by an IfcRelDeclares; set_properties then checks the set of its name
+            against it, on the classes it applies to, and relates each set to it by an IfcRelDefinesByTemplate
+            (op_define_pset_template, property_template, template_fits, link_template).
+        set_attributes {items: [{id, name, description, long_name, object_type, tag}]}
+            Name, Description, LongName, ObjectType and Tag of objects, each item its own, as a table brought back by GlobalId
+            gives them; "" clears, null keeps (op_set_attributes).
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings")
@@ -2513,9 +2531,270 @@ class _ChangeSet:
             raise DataspatiumError("pset and properties (an object of name: value) are required")
         template, name = self.property_template(name)
         values = self.checked_properties(template, name, props)
-        for e in self.elements(op):
-            self.put_properties(e, template, name, values)
+        elements = self.elements(op)
+        own = template is not None and self.project_template(template)
+        if own:
+            for e in elements:
+                self.template_fits(template, e)
+        for e in elements:
+            pset = self.put_properties(e, template, name, values)
+            if own:
+                self.link_template(pset, template)
             self.written.update((e.id(), name, key) for key in values)
+            self.touch(e)
+
+    # -- property set templates of the project's own (1.30.0, catalogue 1.26.0)
+    TEMPLATE_TYPES = ("PSET_TYPEDRIVENOVERRIDE", "PSET_OCCURRENCEDRIVEN", "PSET_TYPEDRIVENONLY")
+    MAX_TEMPLATE_PROPERTIES = 100
+    MAX_ENUMERATION = MAX_TEMPLATE_PROPERTIES  # the catalogue's template_properties holds both
+    IFC_TEXT = 255  # an IfcLabel's and an IfcIdentifier's length
+
+    def op_define_pset_template(self, op):
+        """A property set template of the project's own (IfcPropertySetTemplate) with its properties (IfcSimplePropertyTemplate:
+        name, description, PrimaryMeasureType and, for a list of values, an IfcPropertyEnumeration), declared in the model's
+        IfcProjectLibrary by an IfcRelDeclares (the library made, and declared to the IfcProject, when the model has none). The
+        set's name is the template's, which set_properties then checks values against (property_template); Pset_ and Qto_ are
+        buildingSMART's and refused. A template of the same name is changed in place, keeping its GlobalId: the properties given
+        are added or changed, the others stay; once sets are made from it a property keeps its measure and its values. IFC4 and
+        later: IFC2X3 has no templates."""
+        import ifcopenshell.api.project
+        if self.m.schema == "IFC2X3":
+            raise DataspatiumError("IFC2X3 has no property set templates (IfcPropertySetTemplate came with IFC4)")
+        name = str(op.get("name") or "").strip()
+        if not name or len(name) > self.IFC_TEXT:
+            raise DataspatiumError("name is the property set's name, 1 to %d characters" % self.IFC_TEXT)
+        if name.lower().startswith(("pset_", "qto_")):
+            raise DataspatiumError("%s: names that start with Pset_ or Qto_ are buildingSMART's own sets; name the set of your own "
+                                   "country-origin-project_Name, such as SE-ACME-42_Room" % name)
+        template_type = str(op.get("template_type") or self.TEMPLATE_TYPES[0]).strip().upper()
+        if template_type not in self.TEMPLATE_TYPES:
+            raise DataspatiumError("template_type must be one of %s, or null for %s" % (", ".join(self.TEMPLATE_TYPES), self.TEMPLATE_TYPES[0]))
+        applicable = self.applicable_entity(op.get("applicable_entity"))
+        description = op.get("description")
+        if description is not None and not isinstance(description, str):
+            raise DataspatiumError("description is a text or null")
+        props = self.template_properties(op.get("properties"))
+        found = [t for t in self.m.by_type("IfcPropertySetTemplate") if str(t.Name or "").lower() == name.lower()]
+        t = found[0] if found else None
+        if t is not None:
+            sets = [p for rel in (getattr(t, "Defines", None) or ()) for p in (rel.RelatedPropertySets or ())]
+            held = {str(q.Name).lower(): q for q in (t.HasPropertyTemplates or ())}
+            for p in props:
+                q = held.get(p["name"].lower())
+                if q is None or not sets:
+                    continue
+                if str(q.PrimaryMeasureType or "") != p["measure"]:
+                    raise DataspatiumError("%s.%s is %s, and %d property sets are made from the template: a property keeps its measure once sets hold it"
+                                           % (name, q.Name, q.PrimaryMeasureType, len(sets)))
+                old = [str(getattr(v, "wrappedValue", v)) for v in ((q.Enumerators.EnumerationValues or ()) if q.Enumerators else ())]
+                if old and [v for v in old if v not in (p["values"] or ())]:
+                    raise DataspatiumError("%s.%s: property sets are made from the template, so its values %s stay; values may be added"
+                                           % (name, q.Name, ", ".join(v for v in old if v not in (p["values"] or ()))))
+            t.Name = name
+        else:
+            t = self.root("IfcPropertySetTemplate", name)
+        t.TemplateType = template_type
+        t.ApplicableEntity = applicable
+        if description is not None:
+            t.Description = description.strip() or None
+        held = {str(q.Name).lower(): q for q in (t.HasPropertyTemplates or ())}
+        made = []
+        for p in props:
+            q = held.get(p["name"].lower())
+            if q is None:
+                q = self.root("IfcSimplePropertyTemplate", p["name"])
+                made.append(q)
+            q.Name = p["name"]
+            if p["description"] is not None:
+                q.Description = p["description"] or None
+            q.PrimaryMeasureType = p["measure"]
+            q.TemplateType = "P_ENUMERATEDVALUE" if p["values"] else "P_SINGLEVALUE"
+            q.Enumerators = self.template_enumeration(name, p["name"], p["values"], q.Enumerators)
+        t.HasPropertyTemplates = list(t.HasPropertyTemplates or ()) + made
+        plib = self.project_library(op.get("library"), "the template")
+        if not any(r.RelatingContext == plib for r in (getattr(t, "HasContext", None) or ())):
+            ifcopenshell.api.project.assign_declaration(self.m, definitions=[t], relating_context=plib)
+        if found:
+            self._step_touched.add(t.id())
+        else:
+            self.register(t, ref=False)
+
+    def applicable_entity(self, given):
+        """define_pset_template's applicable_entity as IFC writes ApplicableEntity: the classes (with /PREDEFINEDTYPE, such as
+        IfcDoor/GATE) joined by commas, each an entity of the file's schema under IfcObjectDefinition and its predefined type one of
+        its enumeration; IfcObject for null."""
+        if given is None:
+            return "IfcObject"
+        entries = [given] if isinstance(given, str) else given
+        if not isinstance(entries, (list, tuple)) or not entries or len(entries) > 50:
+            raise DataspatiumError("applicable_entity is a list of 1 to 50 classes, such as [\"IfcSpace\"] or [\"IfcDoor/GATE\"], or null for IfcObject")
+        out = []
+        for entry in entries:
+            cls, _, pre = str(entry).strip().partition("/")
+            decl = _ifc_declaration(self.schema_def(), cls)
+            if decl is None or decl.as_entity() is None or not decl._is("IfcObjectDefinition"):
+                raise DataspatiumError("%s is not an object or type class of %s" % (cls, self.schema_def().name()))
+            if pre:
+                items = _ifc_enum_items(decl)
+                if items is None or pre.upper() not in items:
+                    raise DataspatiumError("%s is not a PredefinedType of %s%s" % (pre, decl.name(), "; it takes " + ", ".join(items) if items else ""))
+            out.append(decl.name() + ("/" + pre.upper() if pre else ""))
+        text = ",".join(dict.fromkeys(out))
+        if len(text) > self.IFC_TEXT:
+            raise DataspatiumError("applicable_entity is at most %d characters joined" % self.IFC_TEXT)
+        return text
+
+    def value_measures(self):
+        """The measures and simple values a property can hold in the file's schema (the leaves of IfcValue) that set_properties writes
+        (texts, numbers and booleans), by their names in lower case."""
+        def leaves(d):
+            select = d.as_select_type()
+            return [d] if select is None else [x for s in select.select_list() for x in leaves(s)]
+        out = {}
+        for d in leaves(self.schema_def().declaration_by_name("IfcValue")):
+            if self.base_type(d.name()) in ("STRING", "DOUBLE", "INT", "BOOL", "LOGICAL"):
+                out[d.name().lower()] = d.name()
+        return out
+
+    def template_properties(self, given):
+        """define_pset_template's properties checked: [{name, description, measure, values}], the names unique, measure one of
+        value_measures (null: IfcLabel), values (a list of values) only for IfcLabel."""
+        if not isinstance(given, (list, tuple)) or not given or len(given) > self.MAX_TEMPLATE_PROPERTIES:
+            raise DataspatiumError("properties is a list of 1 to %d {name, description, measure, values}" % self.MAX_TEMPLATE_PROPERTIES)
+        measures = self.value_measures()
+        out, names = [], set()
+        for i, p in enumerate(given, 1):
+            if not isinstance(p, dict) or set(p) - {"name", "description", "measure", "values"}:
+                raise DataspatiumError("property %d is an object {name, description, measure, values}" % i)
+            name = str(p.get("name") or "").strip()
+            if not name or len(name) > self.IFC_TEXT or name.lower() in names:
+                raise DataspatiumError("property %d needs a name of 1 to %d characters that no other property of the set has" % (i, self.IFC_TEXT))
+            names.add(name.lower())
+            given_measure = str(p.get("measure") or "IfcLabel").strip()
+            measure = measures.get(given_measure.lower())
+            if measure is None:
+                import difflib
+                near = difflib.get_close_matches(given_measure, sorted(measures.values()), 5, 0.6)
+                raise DataspatiumError("%s: %s is not a measure a property takes in %s%s" % (name, given_measure, self.schema_def().name(), "; near: " + ", ".join(near) if near else ""))
+            values = p.get("values")
+            if values is not None:
+                if measure != "IfcLabel":
+                    raise DataspatiumError("%s: a list of values is of IfcLabel, not %s" % (name, measure))
+                if not isinstance(values, (list, tuple)) or not values or len(values) > self.MAX_ENUMERATION:
+                    raise DataspatiumError("%s: values is a list of 1 to %d texts, or null" % (name, self.MAX_ENUMERATION))
+                values = [str(v).strip() for v in values]
+                if any(not v or len(v) > self.IFC_TEXT for v in values) or len({v.lower() for v in values}) != len(values):
+                    raise DataspatiumError("%s: the values are texts of 1 to %d characters, each once" % (name, self.IFC_TEXT))
+            description = p.get("description")
+            if description is not None and not isinstance(description, str):
+                raise DataspatiumError("%s: description is a text or null" % name)
+            out.append({"name": name, "description": description.strip() if description is not None else None, "measure": measure, "values": values})
+        return out
+
+    def template_enumeration(self, pset, prop, values, held):
+        """The IfcPropertyEnumeration of a template's property: None without values; the one it holds with the values written anew;
+        else a new one named <set>.<property>, unique in the file (IFC's rule UR1 on its Name)."""
+        if not values:
+            return None
+        items = [self.m.create_entity("IfcLabel", v) for v in values]
+        if held is not None:
+            held.EnumerationValues = items
+            return held
+        name, n = "%s.%s" % (pset, prop), 1
+        taken = {str(e.Name or "") for e in self.m.by_type("IfcPropertyEnumeration")}
+        while name in taken:
+            n += 1
+            name = "%s.%s %d" % (pset, prop, n)
+        return self.m.create_entity("IfcPropertyEnumeration", Name=name[:self.IFC_TEXT], EnumerationValues=items)
+
+    def project_template(self, template):
+        """Whether a template is one of the model's own (a project template), not one of IfcOpenShell's standard templates."""
+        try:
+            held = self.m.by_id(template.id())
+        except Exception:
+            return False
+        return held is not None and held.is_a("IfcPropertySetTemplate") and getattr(held, "GlobalId", None) == getattr(template, "GlobalId", 1)
+
+    def template_fits(self, template, e):
+        """Refuse an element or a type that a project template does not apply to: its TemplateType (PSET_TYPEDRIVENONLY only types,
+        PSET_OCCURRENCEDRIVEN only occurrences) and its ApplicableEntity (a class, or a class/PREDEFINEDTYPE), a type by the classes
+        of its occurrences too, as IFC's implementer agreement on type-driven templates says."""
+        import ifcopenshell.util.element as el
+        import ifcopenshell.util.type
+        kind = str(template.TemplateType or "")
+        typed = e.is_a("IfcTypeObject")
+        label = "%s %s" % (e.is_a(), self.element_label(e))
+        if (kind == "PSET_TYPEDRIVENONLY" and not typed) or (kind == "PSET_OCCURRENCEDRIVEN" and typed):
+            raise DataspatiumError("%s: the template %s is %s, so it %s" % (label, template.Name, kind, "goes on types only" if typed is False else "goes on occurrences only"))
+        classes = [e.is_a()]
+        if typed and "TYPE" in kind:
+            try:
+                classes += list(ifcopenshell.util.type.get_applicable_entities(e.is_a(), schema=getattr(self.m, "schema_identifier", None) or self.m.schema))
+            except Exception:
+                pass
+        predefined = str(el.get_predefined_type(e) or "")
+        for entry in str(template.ApplicableEntity or "IfcObject").split(","):
+            cls, _, pre = entry.strip().partition("/")
+            if pre and pre.upper() != predefined.upper():
+                continue
+            if any((_ifc_declaration(self.schema_def(), c) is not None and _ifc_declaration(self.schema_def(), c)._is(cls)) for c in classes if _ifc_declaration(self.schema_def(), cls) is not None):
+                return True
+        raise DataspatiumError("%s: the template %s applies to %s" % (label, template.Name, template.ApplicableEntity or "IfcObject"))
+
+    def link_template(self, pset, template):
+        """The property set related to the project template it is made from by an IfcRelDefinesByTemplate, one per template."""
+        import ifcopenshell.guid
+        if pset is None or any(r.RelatingTemplate == template for r in (getattr(pset, "IsDefinedBy", None) or ())):
+            return
+        rel = next(iter(getattr(template, "Defines", None) or ()), None)
+        if rel is None:
+            self.m.create_entity("IfcRelDefinesByTemplate", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedPropertySets=[pset], RelatingTemplate=template)
+        else:
+            rel.RelatedPropertySets = list(rel.RelatedPropertySets or ()) + [pset]
+
+    # -- attributes of objects (1.30.0, catalogue 1.26.0)
+    ATTRIBUTE_FIELDS = (("name", "Name"), ("description", "Description"), ("long_name", "LongName"), ("object_type", "ObjectType"), ("tag", "Tag"))
+
+    def op_set_attributes(self, op):
+        """The attributes of objects and types, each item its own (as the rows of a table brought back by GlobalId): name (Name),
+        description (Description), long_name (LongName, which the spatial structure, such as a room, has), object_type (ObjectType)
+        and tag (Tag), texts of at most 255 characters; "" clears one, null or a field left out keeps it. An attribute the object
+        does not have is refused, and so is clearing the ObjectType that names a USERDEFINED PredefinedType. Tag is written as given;
+        set_reference_designation checks a reference designation's form."""
+        items = op.get("items")
+        if not isinstance(items, (list, tuple)) or not items:
+            raise DataspatiumError("items must be a list of {id, name, description, long_name, object_type, tag}")
+        if len(items) > self.MAX_IDS:
+            raise DataspatiumError("at most %d items in one step" % self.MAX_IDS)
+        allowed = {"id"} | {k for k, _ in self.ATTRIBUTE_FIELDS}
+        plan = []
+        for i, item in enumerate(items, 1):
+            if not isinstance(item, dict) or set(item) - allowed:
+                raise DataspatiumError("item %d is an object of id and %s; other attributes are not set here" % (i, ", ".join(k for k, _ in self.ATTRIBUTE_FIELDS)))
+            e = self.entity(item.get("id"))
+            if not e.is_a("IfcRoot"):
+                raise DataspatiumError("#%d is an %s, which has none of these attributes" % (e.id(), e.is_a()))
+            label = "%s %s" % (e.is_a(), self.element_label(e))
+            given = [(k, a, item[k]) for k, a in self.ATTRIBUTE_FIELDS if item.get(k) is not None]
+            if not given:
+                raise DataspatiumError("item %d gives no attribute to set" % i)
+            names = {a.name() for a in self.schema_def().declaration_by_name(e.is_a()).all_attributes()}
+            for key, attr, value in given:
+                if not isinstance(value, str) or len(value.strip()) > self.IFC_TEXT:
+                    raise DataspatiumError("%s: %s is a text of at most %d characters" % (label, key, self.IFC_TEXT))
+                if attr not in names:
+                    hint = "; give it a property with set_properties" if attr == "Tag" else ""
+                    raise DataspatiumError("%s has no %s%s" % (label, attr, hint))
+                text = value.strip() or None
+                if attr == "ObjectType" and text is None and getattr(e, "PredefinedType", None) == "USERDEFINED":
+                    raise DataspatiumError("%s: its ObjectType names its USERDEFINED PredefinedType, so it cannot be cleared" % label)
+                plan.append((e, attr, text))
+        for e, attr, text in plan:
+            setattr(e, attr, text)
+            if attr == "Name":
+                for rec in self.created:
+                    if rec["id"] == e.id():
+                        rec["name"] = _ifc_text(text)
             self.touch(e)
 
     def op_set_classification(self, op):
@@ -5959,21 +6238,25 @@ class _ChangeSet:
             ifcopenshell.api.project.assign_declaration(self.m, definitions=[t], relating_context=plib)
         self.register(t)
 
-    def project_library(self):
-        """The model's IfcProjectLibrary that a lifted type is declared to: its first (with a note when it has more), else a new one
-        named as the project and declared to it. IFC2X3 has none."""
+    def project_library(self, name=None, what="the type"):
+        """The model's IfcProjectLibrary that a lifted type, or a template (`what`), is declared to: the one of the name given (made
+        when there is none), else its first (with a note when it has more), else a new one named as the project, declared to the
+        project. IFC2X3 has none."""
         if self.m.schema == "IFC2X3":
-            raise DataspatiumError("an IFC2X3 file has no project library (IfcProjectLibrary) to declare a type to")
+            raise DataspatiumError("an IFC2X3 file has no project library (IfcProjectLibrary) to declare %s to" % what)
         libs = sorted(self.m.by_type("IfcProjectLibrary"), key=lambda x: x.id())
+        name = str(name or "").strip()[:self.IFC_TEXT] or None
+        if name is not None:
+            libs = [x for x in libs if str(x.Name or "") == name]
         if libs:
             if len(libs) > 1:
-                self.note_once("the library has %d project libraries; the type is declared to the first, %r" % (len(libs), _ifc_text(libs[0].Name) or ""))
+                self.note_once("the model has %d project libraries; %s is declared to the first, %r" % (len(libs), what, _ifc_text(libs[0].Name) or ""))
             return libs[0]
         import ifcopenshell.api.project
         projects = self.m.by_type("IfcProject")
         if not projects:
-            raise DataspatiumError("the library has no project to declare a project library to")
-        plib = self.root("IfcProjectLibrary", _ifc_text(projects[0].Name) or "Types")
+            raise DataspatiumError("the model has no project to declare a project library to")
+        plib = self.root("IfcProjectLibrary", name or _ifc_text(projects[0].Name) or "Types")
         ifcopenshell.api.project.assign_declaration(self.m, definitions=[plib], relating_context=projects[0])
         self.register(plib, ref=False)
         return plib
@@ -6078,6 +6361,313 @@ class _ChangeSet:
             if getattr(e, "PredefinedType", None) is not None and getattr(t, "PredefinedType", None) not in (None, "NOTDEFINED"):
                 e.PredefinedType = None
             self.touch(e)
+
+    # -- another class for an element, in place (1.30.0, catalogue 1.26.0)
+    # The predefined property sets (IfcPreDefinedPropertySet) that belong to doors and windows alone, by the classes they belong to.
+    FILL_SETS = {"IfcDoorLiningProperties": ("IfcDoor", "IfcDoorType", "IfcDoorStyle"), "IfcDoorPanelProperties": ("IfcDoor", "IfcDoorType", "IfcDoorStyle"),
+                 "IfcWindowLiningProperties": ("IfcWindow", "IfcWindowType", "IfcWindowStyle"), "IfcWindowPanelProperties": ("IfcWindow", "IfcWindowType", "IfcWindowStyle")}
+
+    def op_change_class(self, op):
+        """Elements given another class of IfcElement in place, keeping their STEP ids and GlobalIds, placement, representation,
+        container or whole, material, classes and every other relationship (reclass). Only building elements change, and only
+        into a concrete class of IfcElement: neither features such as openings nor the spatial structure. The type comes along as
+        IFC 4.3 requires, since an occurrence takes only a type of its own class (the rule CorrectTypeAssigned of each class): a
+        type of a class the new class takes stays; a type whose every occurrence the step names changes its class with them
+        (keeping its ids); otherwise the step is refused, unless detach takes the elements off it (never one whose shape is its
+        type's). predefined_type is checked against the new class's enumeration, on the type when the type changes with them, and
+        object_type gives USERDEFINED its name. The standard sets of the old class that IFC does not apply to the new one are taken
+        off (refit_sets): their properties go to the new class's set that has a property of the same name and kind, and the rest,
+        and quantity sets, are left out with a note; sets of the model's own stay."""
+        import ifcopenshell.util.element as el
+        import ifcopenshell.util.type
+        cls = str(op.get("ifc_class") or "").strip()
+        if not cls:
+            raise DataspatiumError("ifc_class is required: the class the elements become, such as IfcDoor")
+        decl = self.check_class(cls)
+        cls = decl.name()
+        if not decl._is("IfcElement") or decl._is("IfcFeatureElement"):
+            raise DataspatiumError("%s is not a building element: change_class gives elements another concrete class of IfcElement, "
+                                   "neither an opening or another feature nor the spatial structure" % cls)
+        predefined = str(op.get("predefined_type") or "").strip().upper() or None
+        object_type = str(op.get("object_type") or "").strip()[:255] or None
+        if object_type and predefined is None:
+            predefined = "USERDEFINED"
+        if object_type and predefined != "USERDEFINED":
+            raise DataspatiumError("object_type names a user-defined type: it goes with predefined_type USERDEFINED or none")
+        if predefined == "USERDEFINED" and not object_type:
+            raise DataspatiumError("predefined_type USERDEFINED needs object_type, the name of the user-defined type")
+        detach = op.get("detach")
+        if detach not in (None, True, False):
+            raise DataspatiumError("detach must be true, false or null")
+        schema = getattr(self.m, "schema_identifier", None) or self.m.schema
+        elements = list({e.id(): e for e in self.elements(op)}.values())
+        ids = {e.id() for e in elements}
+        try:
+            type_classes = list(ifcopenshell.util.type.get_applicable_types(cls, schema=schema))
+        except Exception:
+            type_classes = []
+        plan, follow = [], {}  # [(element, type or None, keep | follow | detach)], type id -> (type, its new class)
+        for e in elements:
+            label = "%s %s" % (e.is_a(), self.element_label(e))
+            if self.spatial(e) or not e.is_a("IfcElement") or e.is_a("IfcFeatureElement"):
+                raise DataspatiumError("%s is not a building element: change_class takes elements, neither openings or other features nor the spatial structure" % label)
+            t = el.get_type(e)
+            if t is None or any(t.is_a(c) for c in type_classes):
+                plan.append((e, t, "keep"))
+                continue
+            others = [o for o in el.get_types(t) if o.id() not in ids]
+            if not others and type_classes:
+                follow[t.id()] = (t, type_classes[0])
+                plan.append((e, t, "follow"))
+                continue
+            if not detach:
+                why = ("%s takes no type" % cls if not type_classes else "its type %r types %d more elements that the step does not name (%s)"
+                       % (_ifc_text(t.Name) or "", len(others), ", ".join("#%d" % o.id() for o in others[:10])))
+                raise DataspatiumError("%s: %s, and an %s cannot keep a type of %s; name them all so that the type changes its class with them, or give detach true to take the element off its type"
+                                       % (label, why, cls, t.is_a()))
+            if self.mapped_from(e, t):
+                raise DataspatiumError("%s has its shape from its type %r, so it cannot leave it: name every element of the type so that the type changes its class with them" % (label, _ifc_text(t.Name) or ""))
+            plan.append((e, t, "detach"))
+        if predefined is not None:
+            for e, t, how in plan:
+                target = self.schema_def().declaration_by_name(follow[t.id()][1]) if how == "follow" else decl
+                self.class_value(target, predefined)
+        gaps = [(decl, e) for e, _, _ in plan] + [(self.schema_def().declaration_by_name(c), t) for t, c in follow.values()]
+        fills = {}
+        for d, x in gaps:
+            fills[x.id()] = self.class_fills(x, d)
+        # The step is checked; now the model changes.
+        for tid, (t, tcls) in list(follow.items()):
+            t = self.reclass(t, tcls, fills[tid])
+            follow[tid] = (t, tcls)
+            if predefined is not None and hasattr(t, "PredefinedType") and _ifc_enum_items(self.schema_def().declaration_by_name(tcls)) is not None:
+                t.PredefinedType = predefined
+                if hasattr(t, "ElementType"):
+                    t.ElementType = object_type if predefined == "USERDEFINED" else t.ElementType
+            elif predefined is not None:
+                self.note_once("%s has no PredefinedType in %s, so %s was left out" % (tcls, self.m.schema, predefined))
+            self.refit_sets(t)
+            self.touch(t)
+        for e, t, how in plan:
+            if how == "detach":
+                self.leave_type(e, t)
+            if e.is_a() != cls:
+                e = self.reclass(e, cls, fills[e.id()])
+            if predefined is not None and how != "follow":
+                if _ifc_enum_items(decl) is None:
+                    self.note_once("%s has no PredefinedType in %s, so %s was left out" % (cls, self.m.schema, predefined))
+                else:
+                    e.PredefinedType = predefined
+                if predefined == "USERDEFINED":
+                    e.ObjectType = object_type
+            elif how == "follow" and predefined is not None and getattr(e, "PredefinedType", None) is not None:
+                e.PredefinedType = None  # the type gives it (IFC: an occurrence's PredefinedType only when its type gives none)
+            self.refit_sets(e)
+            self.touch(e)
+
+    def class_value(self, decl, value):
+        """A PredefinedType checked against a class's enumeration, deprecated values refused; True when the class has one."""
+        items = _ifc_enum_items(decl)
+        if items is None:
+            return False
+        gone = DEPRECATED_VALUES.get(self.m.schema, {}).get(decl.name(), ())
+        allowed = [i for i in items if i not in gone]
+        if value not in allowed:
+            raise DataspatiumError("%s is not a PredefinedType of %s in %s; it takes %s, or USERDEFINED with object_type"
+                                   % (value, decl.name(), self.schema_def().name(), ", ".join(i for i in allowed if i != "USERDEFINED")))
+        return True
+
+    def class_fills(self, e, decl):
+        """{attribute: value} that an instance of decl needs and e does not give: NOTDEFINED for a required enumeration whose value
+        e lacks or the class does not take; a DataspatiumError for any other required attribute e cannot give."""
+        import ifcopenshell.util.attribute as at
+        info = e.get_info(recursive=False)
+        out = {}
+        for a in decl.all_attributes():
+            if a.optional():
+                continue
+            value = info.get(a.name())
+            enum = at.get_primitive_type(a) == "enum"
+            items = list(at.get_enum_items(a)) if enum else ()
+            if value is not None and (not enum or value in items):
+                continue
+            if enum and "NOTDEFINED" in items:
+                out[a.name()] = "NOTDEFINED"
+                continue
+            raise DataspatiumError("%s #%d cannot become an %s: it requires %s, which the element does not have" % (e.is_a(), e.id(), decl.name(), a.name()))
+        return out
+
+    def reclass(self, e, cls, fills=None):
+        """The instance e as one of class cls with the same STEP id: the attributes both classes have (an enumeration's value only
+        when the new class takes it) and fills, and every reference to e, in its place in an ordered list too, to the new one. The
+        refs of the change set follow. IfcOpenShell's reassign_class would change the type's other occurrences as well."""
+        import ifcopenshell
+        import ifcopenshell.util.attribute as at
+        decl = self.schema_def().declaration_by_name(cls)
+        old_id, old_class = e.id(), e.is_a()
+        info = e.get_info(recursive=False)
+        attrs = {}
+        for a in decl.all_attributes():
+            value = info.get(a.name())
+            if value is None or (at.get_primitive_type(a) == "enum" and value not in at.get_enum_items(a)):
+                continue
+            attrs[a.name()] = value
+        attrs.update(fills or {})
+        held, seen = [], set()
+        for inverse, index in self.m.get_inverse(e, allow_duplicate=True, with_attribute_indices=True):
+            if (inverse.id(), index) in seen:
+                continue
+            seen.add((inverse.id(), index))
+            value = inverse[index]
+            if isinstance(value, tuple):
+                held.append((inverse, index, list(value), [isinstance(x, ifcopenshell.entity_instance) and x.id() == old_id for x in value]))
+            else:
+                held.append((inverse, index, None, None))
+        refs = []
+        for k, v in self.refs.items():
+            try:
+                if v.id() == old_id:
+                    refs.append(k)
+            except Exception:
+                continue  # deleted earlier in the change set
+        self.m.remove(e)
+        try:
+            new = self.m.create_entity(cls, id=old_id, **attrs)
+        except Exception as exc:
+            new = self.m.create_entity(old_class, id=old_id, **{k: v for k, v in info.items() if k not in ("id", "type")})
+            cls = None
+            failure = exc
+        for inverse, index, items, marks in held:
+            inverse[index] = new if items is None else [new if m else x for x, m in zip(items, marks)]
+        for k in refs:
+            self.refs[k] = new
+        for rec in self.created:
+            if rec["id"] == old_id and cls is not None:
+                rec["ifc_class"] = cls
+        if cls is None:
+            raise DataspatiumError("#%d could not become an %s: %s" % (old_id, decl.name(), failure))
+        return new
+
+    @staticmethod
+    def mapped_from(e, t):
+        """Whether an element's shape maps one of its type's representation maps."""
+        maps = {m.id() for m in (getattr(t, "RepresentationMaps", None) or ())}
+        reps = (e.Representation.Representations if getattr(e, "Representation", None) else ()) or ()
+        return any(i.is_a("IfcMappedItem") and i.MappingSource.id() in maps for r in reps for i in (r.Items or ()))
+
+    def leave_type(self, e, t):
+        """An element taken off its type for change_class's detach: out of the type's IfcRelDefinesByType (which goes when it
+        relates nothing more), the type's material its own when it has none, and a note naming the type's sets it no longer has."""
+        import ifcopenshell.guid
+        import ifcopenshell.util.element as el
+        for rel in [r for r in (getattr(e, "IsTypedBy", None) or getattr(e, "IsDefinedBy", None) or ()) if r.is_a("IfcRelDefinesByType")]:
+            rest = [o for o in (rel.RelatedObjects or ()) if o.id() != e.id()]
+            if rest:
+                rel.RelatedObjects = rest
+            else:
+                self.m.remove(rel)
+        own = [r for r in (getattr(e, "HasAssociations", None) or ()) if r.is_a("IfcRelAssociatesMaterial")]
+        material = el.get_material(t)
+        if not own and material is not None:
+            self.m.create_entity("IfcRelAssociatesMaterial", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=[e], RelatingMaterial=material)
+        sets = sorted(str(p.Name) for p in (getattr(t, "HasPropertySets", None) or ()) if getattr(p, "Name", None))
+        if sets:
+            self.note_once("%s %s left its type %r and no longer has its sets %s" % (e.is_a(), self.element_label(e), _ifc_text(t.Name) or "", ", ".join(sets)))
+
+    def own_sets(self, x):
+        """The property and quantity sets an element or a type has of its own: [(set, the relationship or None for a type's)]."""
+        if x.is_a("IfcTypeObject"):
+            return [(p, None) for p in (x.HasPropertySets or ())]
+        return [(r.RelatingPropertyDefinition, r) for r in (getattr(x, "IsDefinedBy", None) or ())
+                if r.is_a("IfcRelDefinesByProperties") and hasattr(r.RelatingPropertyDefinition, "is_a")]
+
+    def own_set(self, x, name):
+        """The element's or type's own property set of the name, made its own when it shares it; a new one when it has none."""
+        import ifcopenshell.api.pset
+        for p, rel in self.own_sets(x):
+            if p.is_a("IfcPropertySet") and str(p.Name or "") == name:
+                if rel is not None and len(rel.RelatedObjects or ()) > 1:
+                    p = ifcopenshell.api.pset.unshare_pset(self.m, products=[x], pset=p)[0]
+                return p
+        return ifcopenshell.api.pset.add_pset(self.m, product=x, name=name)
+
+    @staticmethod
+    def property_fits(prop, template):
+        """Whether a property can stand as the template's property of its name: the same kind, and for a single value the template's
+        measure, for an enumerated value values of its enumeration."""
+        kind = str(template.TemplateType or "P_SINGLEVALUE")
+        if prop.is_a("IfcPropertySingleValue"):
+            value = prop.NominalValue
+            return kind == "P_SINGLEVALUE" and (value is None or not template.PrimaryMeasureType or value.is_a() == str(template.PrimaryMeasureType))
+        if prop.is_a("IfcPropertyEnumeratedValue"):
+            items = {str(getattr(v, "wrappedValue", v)) for v in ((template.Enumerators.EnumerationValues or ()) if template.Enumerators else ())}
+            return kind == "P_ENUMERATEDVALUE" and all(str(getattr(v, "wrappedValue", v)) in items for v in (prop.EnumerationValues or ()))
+        return False
+
+    def refit_sets(self, x):
+        """change_class's sets: an element's or type's own standard sets (IfcOpenShell's templates of the file's schema) that IFC
+        does not apply to its new class and PredefinedType are taken off. A property goes to the set IFC applies to the new class
+        that has a property of the same name, kind and measure (a common set's to a common set), when exactly one has; the rest and
+        quantity sets are left out, with a note that names them and their values. Sets of the model's own and sets IFC does not know
+        stay; so do a door's and a window's lining and panel properties on a door or window."""
+        import ifcopenshell.api.pset
+        import ifcopenshell.util.element as el
+        import ifcopenshell.util.pset
+        schema = getattr(self.m, "schema_identifier", None) or self.m.schema
+        known = _cs_pset_templates(schema)
+        try:
+            library = ifcopenshell.util.pset.get_template(schema)
+            applicable = library.get_applicable(x.is_a(), str(el.get_predefined_type(x) or ""), schema=self.m.schema)
+        except Exception:
+            return
+        names = {str(t.Name) for t in applicable}
+        label = "%s %s" % (x.is_a(), self.element_label(x))
+        for p, rel in self.own_sets(x):
+            if p.is_a("IfcPreDefinedPropertySet"):
+                classes = self.FILL_SETS.get(p.is_a())
+                if classes and not any(x.is_a(c) for c in classes if _ifc_declaration(self.schema_def(), c) is not None):
+                    self.note_once("%s: its %s, which only a door or a window has, was left out" % (label, p.is_a()))
+                    ifcopenshell.api.pset.remove_pset(self.m, product=x, pset=p)
+                continue
+            name = str(getattr(p, "Name", None) or "")
+            template = known.get(name.lower())
+            if template is None or str(template.Name) in names:
+                continue
+            if rel is not None and len(rel.RelatedObjects or ()) > 1:
+                p = ifcopenshell.api.pset.unshare_pset(self.m, products=[x], pset=p)[0]
+            if p.is_a("IfcElementQuantity"):
+                self.note_once("%s: %s is not a quantity set of %s, so it was left out" % (label, name, x.is_a()))
+                ifcopenshell.api.pset.remove_pset(self.m, product=x, pset=p)
+                continue
+            moved, dropped = {}, []
+            for prop in list(p.HasProperties or ()) if p.is_a("IfcPropertySet") else ():
+                key = str(prop.Name)
+                hits = [t for t in applicable if str(t.Name).startswith("Pset_") and (not name.endswith("Common") or str(t.Name).endswith("Common"))
+                        and any(str(q.Name) == key and self.property_fits(prop, q) for q in (t.HasPropertyTemplates or ()))]
+                target = str(hits[0].Name) if len(hits) == 1 else None
+                dest = self.own_set(x, target) if target else None
+                if dest is None or any(str(q.Name) == key for q in (dest.HasProperties or ())):
+                    dropped.append("%s=%s" % (key, self.property_text(prop)))
+                    continue
+                p.HasProperties = [q for q in (p.HasProperties or ()) if q.id() != prop.id()]
+                dest.HasProperties = list(dest.HasProperties or ()) + [prop]
+                moved.setdefault(target, []).append(key)
+            ifcopenshell.api.pset.remove_pset(self.m, product=x, pset=p)
+            said = ["%s moved to %s" % (", ".join(keys), target) for target, keys in moved.items()]
+            if dropped:
+                said.append("%s left out, since IFC has no place for %s on an %s" % (", ".join(dropped), "it" if len(dropped) == 1 else "them", x.is_a()))
+            self.note_once("%s: %s is not a set of %s%s" % (label, name, x.is_a(), ": " + "; ".join(said) if said else ""))
+
+    @staticmethod
+    def property_text(prop):
+        """A property's value as a note writes it."""
+        if prop.is_a("IfcPropertySingleValue"):
+            value = getattr(prop.NominalValue, "wrappedValue", None)
+        elif prop.is_a("IfcPropertyEnumeratedValue"):
+            value = "/".join(str(getattr(v, "wrappedValue", v)) for v in (prop.EnumerationValues or ()))
+        else:
+            value = prop.is_a()
+        return repr(value) if isinstance(value, str) and prop.is_a("IfcPropertySingleValue") else str(value)
 
     def op_purge_unused(self, op):
         """What nothing uses removed (see the class's notes); the person confirms it, as delete_elements."""
@@ -7095,6 +7685,16 @@ class _ChangeSet:
                     raise  # a derived GlobalId the model holds already refuses the change set, not this part of it
                 self.notes.append("%s could not be made: %s: %s" % (what, type(exc).__name__, exc))
         self.finish_properties()
+        self.drop_template_links()
+
+    def drop_template_links(self):
+        """An IfcRelDefinesByTemplate left without property sets (their elements deleted or their sets removed) goes, since IFC
+        requires one set at least (1.30.0)."""
+        if self.m.schema == "IFC2X3":
+            return
+        for rel in list(self.m.by_type("IfcRelDefinesByTemplate")):
+            if not rel.RelatedPropertySets:
+                self.m.remove(rel)
 
     def finish_properties(self):
         """After the base quantities: LoadBearing and Status as the create steps gave them (write_marked) and IsExternal from the
@@ -7621,8 +8221,13 @@ class _ChangeSet:
         """(template, name) of a set: for one named Pset_... or Qto_... (in any case) IfcOpenShell's template of that name in the file's
         schema and the name as the template spells it; an IFC2X3 file, whose templates lack Pset_Condition and the Qto_ sets, takes
         IFC4's, with a note. A name the schema does not define is an error with the nearest names: a set of the model's own must not
-        start with Pset_ or Qto_. (None, name) for any other name, a set of the model's own."""
+        start with Pset_ or Qto_. For any other name the model's own template of the name (IfcPropertySetTemplate, made by
+        define_pset_template) and its spelling there, else (None, name), a set of the model's own without a template."""
         if not name.lower().startswith(("pset_", "qto_")):
+            # A set of the project's own whose template the model holds (define_pset_template, 1.30.0) is checked against it.
+            own = [t for t in (self.m.by_type("IfcPropertySetTemplate") if self.m.schema != "IFC2X3" else ()) if str(t.Name or "").lower() == name.lower()]
+            if own:
+                return own[0], str(own[0].Name)
             return None, name
         known = _cs_pset_templates(getattr(self.m, "schema_identifier", None) or self.m.schema)
         template = known.get(name.lower())
@@ -7657,8 +8262,9 @@ class _ChangeSet:
                 import difflib
                 names = [str(p.Name) for p in template.HasPropertyTemplates or () if p.Name]
                 near = difflib.get_close_matches(key, names, 3, 0.6)
-                raise DataspatiumError("%s has no property %s%s; its properties are %s; put another property in a set of your own, whose name does "
-                                       "not start with Pset_ or Qto_" % (name, key, " (nearest: %s)" % ", ".join(near) if near else "", ", ".join(names)))
+                instead = ("add it to the template with define_pset_template" if self.project_template(template) else
+                           "put another property in a set of your own, whose name does not start with Pset_ or Qto_")
+                raise DataspatiumError("%s has no property %s%s; its properties are %s; %s" % (name, key, " (nearest: %s)" % ", ".join(near) if near else "", ", ".join(names), instead))
             out[str(prop.Name)] = self.property_value(name, prop, value)
         return out
 
@@ -7777,7 +8383,8 @@ class _ChangeSet:
     def put_properties(self, e, template, name, values):
         """Checked values on one element or type: a Qto_ set as an IfcElementQuantity (add_qto, edit_qto), another as an IfcPropertySet.
         The element's own set of the name is edited, never its type's, and one it shares with other elements is first made its own
-        (unshare_pset); an enumeration is written as an IfcPropertyEnumeratedValue unless the set holds it as a single value already."""
+        (unshare_pset); an enumeration is written as an IfcPropertyEnumeratedValue unless the set holds it as a single value already.
+        Returns the set written."""
         import ifcopenshell.api.pset
         import ifcopenshell.util.element as el
         qto = template is not None and name.lower().startswith("qto_")
@@ -7790,7 +8397,7 @@ class _ChangeSet:
         if qto:
             pset = pset or ifcopenshell.api.pset.add_qto(self.m, product=e, name=name)
             ifcopenshell.api.pset.edit_qto(self.m, qto=pset, properties=values)
-            return
+            return pset
         pset = pset or ifcopenshell.api.pset.add_pset(self.m, product=e, name=name)
         held = {str(p.Name): p for p in (getattr(pset, "HasProperties", None) or ())}
         out = {}
@@ -7807,6 +8414,7 @@ class _ChangeSet:
                                                  EnumerationReference=self.enumeration(enum_name, measure, items))
             out[key] = value
         ifcopenshell.api.pset.edit_pset(self.m, pset=pset, properties=out)
+        return pset
 
     def enumeration(self, name, measure, items):
         """The file's IfcPropertyEnumeration of the name and values, made once: its name is unique in the file."""
