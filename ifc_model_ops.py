@@ -35,7 +35,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.30.0"
+__version__ = "1.31.0"
 
 
 class ModelOpsError(Exception):
@@ -977,9 +977,25 @@ class _ChangeSet:
         set_attributes {items: [{id, name, description, long_name, object_type, tag}]}
             Name, Description, LongName, ObjectType and Tag of objects, each item its own, as a table brought back by GlobalId
             gives them; "" clears, null keeps (op_set_attributes).
+
+    Since 1.31.0 (catalogue 1.27.0; phase K3 of the course rebuild: assemblies, rows and recesses), three new operations and a field:
+
+        create_assembly {ids, name, predefined_type, object_type, type_name}
+            an IfcElementAssembly with a ref whose parts are the elements given, aggregated by an IfcRelAggregates; it is contained in
+            their storey and they no longer are, and their placements are made relative to its, keeping where they lie; type_name
+            types it with an IfcElementAssemblyType of that name, so that alike assemblies share it (op_create_assembly,
+            join_assembly).
+        remove_assembly {ids}
+            assemblies dissolved: their parts contained in the storey again, placed relative to it where they lie (op_remove_assembly).
+        array_elements {ids, count, dx, dy, dz, assembly}
+            a row of count elements along a line, the elements given and count - 1 ordinary copies (copy_elements), the k-th moved k
+            steps; with assembly they are its parts. Nothing records the row, as IFC has no place for it (op_array_elements).
+        create_opening {..., depth, side}
+            with depth an IfcOpeningElement RECESS (IFC2X3: ObjectType Recess) that deep into the wall from its left face (side right:
+            its right face), not through it; the wall's net volume loses the recess and its side area does not (recess_depth).
     """
 
-    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings")
+    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
@@ -1833,6 +1849,7 @@ class _ChangeSet:
         fill = op.get("fill")
         if fill not in (None, "", "door", "window"):
             raise DataspatiumError("fill must be door, window or null")
+        recess = self.recess_depth(op, wall, fill)
         typed = self.fill_type(op, fill or None)  # a door or window type gives the fill, its size and its geometry
         if typed is not None:
             fill = typed["fill"]
@@ -1842,11 +1859,17 @@ class _ChangeSet:
         sill = _cs_num(op, "sill", 0.0)
         thickness = self.wall_thickness(wall)
         storey = self.container(wall)
-        opening = self.root("IfcOpeningElement", op.get("name") or "Opening")
+        opening = self.root("IfcOpeningElement", op.get("name") or ("Recess" if recess else "Opening"))
         opening.ObjectPlacement = self.placement(wall.ObjectPlacement, self.u(offset), 0, self.u(sill))
         margin = self.u(0.02)
-        opening.Representation = self.box(self.u(width), thickness + 2 * margin, self.u(height), 0, -thickness / 2.0 - margin, 0)
-        self.predefined(opening, "OPENING")
+        if recess is None:
+            opening.Representation = self.box(self.u(width), thickness + 2 * margin, self.u(height), 0, -thickness / 2.0 - margin, 0)
+        else:  # from the face on its side into the wall, and out past that face as an opening through reaches past both
+            depth, face, left = recess
+            opening.Representation = self.box(self.u(width), depth + margin, self.u(height), 0, face - depth if left else face - margin, 0)
+        if recess is not None and self.m.schema == "IFC2X3":
+            opening.ObjectType = "Recess"  # IFC2X3 has no PredefinedType here; its documentation names the kind in ObjectType
+        self.predefined(opening, "RECESS" if recess else "OPENING")
         ifcopenshell.api.feature.add_feature(self.m, feature=opening, element=wall)
         self.touch(wall)
         if not fill:
@@ -1876,6 +1899,33 @@ class _ChangeSet:
             outline = self.space_outline(b.RelatingSpace) if b.RelatingSpace.is_a("IfcSpace") else None
             if mid is not None and outline is not None and outline.boundary.distance(_topo_point(mid)) <= thickness * self.scale / 2.0 + 0.05:
                 self.bound(b.RelatingSpace, e, b.InternalOrExternalBoundary == "EXTERNAL")
+
+    def recess_depth(self, op, wall, fill):
+        """create_opening's depth (1.31.0): None for an opening through the wall; for a recess, an IfcOpeningElement RECESS that deep
+        into the wall from its left face (side right: its right face), (depth, the face's y in the wall's coordinates, left) in file
+        units."""
+        if op.get("depth") is None:
+            return None
+        if fill or op.get("type") not in (None, ""):
+            raise DataspatiumError("a recess holds no door or window; leave fill and type null, or depth null for an opening through the wall")
+        depth = _cs_num(op, "depth", positive=True)
+        body = self.wall_box(wall)
+        if body is None:
+            raise DataspatiumError("wall #%d is not drawn as create_wall draws a wall, so its faces cannot be found for a recess" % wall.id())
+        t = float(body.SweptArea.YDim)
+        if self.u(depth) >= t - self.u(0.001):
+            raise DataspatiumError("a recess %g m deep does not stop inside wall #%d, %g m thick; leave depth null for an opening through it" % (depth, wall.id(), t * self.scale))
+        side = op.get("side") or "left"
+        if side not in ("left", "right"):
+            raise DataspatiumError("side is left or right, the face of the wall the recess is cut from")
+        cy = float(body.SweptArea.Position.Location.Coordinates[1])
+        return self.u(depth), cy + t / 2.0 if side == "left" else cy - t / 2.0, side == "left"
+
+    @staticmethod
+    def is_recess(opening):
+        """Whether an opening is a recess: PredefinedType RECESS, or in IFC2X3, which has none, ObjectType Recess."""
+        value = getattr(opening, "PredefinedType", None) if hasattr(opening, "PredefinedType") else getattr(opening, "ObjectType", None)
+        return str(value or "").upper() == "RECESS"
 
     # -- spaces and their boundaries
     # First-level boundaries (IFC4: IfcRelSpaceBoundary1stLevel; IFC2X3, which has no such class: IfcRelSpaceBoundary named '1stLevel',
@@ -2124,7 +2174,7 @@ class _ChangeSet:
         out = []
         for v in (getattr(wall, "HasOpenings", None) or ()):
             o = v.RelatedOpeningElement
-            if str(getattr(o, "PredefinedType", None) or "") == "RECESS":
+            if self.is_recess(o):
                 continue
             fills = [f.RelatedBuildingElement for f in (getattr(o, "HasFillings", None) or ()) if f.RelatedBuildingElement.is_a("IfcDoor") or f.RelatedBuildingElement.is_a("IfcWindow")]
             if fills:
@@ -3441,8 +3491,12 @@ class _ChangeSet:
         top = int(self.m.get_max_id() or 0)
         new = ifcopenshell.api.root.copy_class(self.m, product=e)
         copies[e.id()] = new
+        whole = next((r for r in (getattr(e, "Decomposes", None) or ()) if r.is_a("IfcRelAggregates")), None)
+        if whole is not None and self.whole_of(new) is None and not getattr(new, "ContainedInStructure", None):
+            whole.RelatedObjects = list(whole.RelatedObjects) + [new]  # a part's copy is a part of its whole, as copy_class makes it
         if getattr(e, "Representation", None) is not None:
             new.Representation = el.copy_deep(self.m, e.Representation, exclude=["IfcGeometricRepresentationContext", "IfcRepresentationMap"])
+            self.share_profiles(e.Representation, new.Representation)
         for rel in list(self.m.get_inverse(new)):
             if rel.id() > top and rel.is_a("IfcRelConnects") and not any(rel.is_a(c) for c in ("IfcRelContainedInSpatialStructure", "IfcRelReferencedInSpatialStructure", "IfcRelFillsElement", "IfcRelVoidsElement")):
                 self.m.remove(rel)
@@ -3479,6 +3533,16 @@ class _ChangeSet:
             if parts:
                 self.m.create_entity("IfcRelAggregates", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingObject=new, RelatedObjects=parts)
         return new
+
+    def share_profiles(self, old, new):
+        """A copied shape (1.31.0) swept from the original's profile where a material profile set holds that profile, as the body of an
+        element with an IfcMaterialProfileSetUsage is (IFC 4.3), instead of the copy copy_deep made of it."""
+        for ro, rn in zip(old.Representations, new.Representations):
+            for io, inew in zip(ro.Items, rn.Items):
+                if io.is_a("IfcSweptAreaSolid") and inew.is_a("IfcSweptAreaSolid") and inew.SweptArea != io.SweptArea \
+                        and any(x.is_a("IfcMaterialProfile") for x in self.m.get_inverse(io.SweptArea)):
+                    copied, inew.SweptArea = inew.SweptArea, io.SweptArea
+                    self.drop(copied)
 
     # -- moving and changing in place: placements, points and items that only the element uses
     @staticmethod
@@ -3649,7 +3713,10 @@ class _ChangeSet:
             return "reach past the ends of %s (%.4g to %.4g m along it, whose body runs from %.4g to %.4g m)" % (label, box[0] * s, box[1] * s, x0 * s, x1 * s)
         if box[2] < z0 - tol or box[3] > z0 + float(body.Depth) + tol:
             return "reach above or below %s (%.4g to %.4g m up in a body from %.4g to %.4g m)" % (label, box[2] * s, box[3] * s, z0 * s, (z0 + float(body.Depth)) * s)
-        if oy - float(q.YDim) / 2.0 > cy - float(p.YDim) / 2.0 + tol or oy + float(q.YDim) / 2.0 < cy + float(p.YDim) / 2.0 - tol:
+        low, high = oy - float(q.YDim) / 2.0 > cy - float(p.YDim) / 2.0 + tol, oy + float(q.YDim) / 2.0 < cy + float(p.YDim) / 2.0 - tol
+        if self.is_recess(opening) and low and high:
+            return "no longer reach a face of %s, %.4g m off its axis" % (label, (oy - cy) * s)
+        if not self.is_recess(opening) and (low or high):
             return "no longer go through %s, %.4g m off its axis" % (label, (oy - cy) * s)
         return None
 
@@ -4059,7 +4126,7 @@ class _ChangeSet:
         new_line = [(0.0, 0.0), (self.u(length), 0.0)] if moving else line
         lo, hi = min(new_line[0][0], new_line[1][0]), max(new_line[0][0], new_line[1][0])
         top, tol = f["base"] + self.u(height), self.u(0.001)
-        plan = []
+        plan, faces = [], {}
         for rel in getattr(wall, "HasOpenings", None) or ():
             o = rel.RelatedOpeningElement
             box, item, opl = self.opening_box(o, wall), self.wall_box(o), getattr(o, "ObjectPlacement", None)
@@ -4070,6 +4137,8 @@ class _ChangeSet:
                     raise DataspatiumError("%s in wall #%d is not drawn and placed as create_opening does, so the wall's start, end and thickness cannot change with it; change its height or name, or ask the person what to do with the opening" % (label, wall.id()))
                 continue
             ox, oy, oz = ([float(c) for c in opl.RelativePlacement.Location.Coordinates] + [0.0, 0.0, 0.0])[:3]
+            if self.is_recess(o):  # the side of the wall's middle it is cut from, so it keeps its face and depth
+                faces[o.id()] = 1.0 if oy + float(item.SweptArea.Position.Location.Coordinates[1]) > float(f["box"].SweptArea.Position.Location.Coordinates[1]) else -1.0
             nx, ny = ox, oy
             if moving and mirror:  # its box runs as far from the new start as it ran from the old end
                 sense = 1.0 if line[1][0] >= line[0][0] else -1.0
@@ -4104,7 +4173,12 @@ class _ChangeSet:
             if moving:
                 self.set_point(self.own(o.ObjectPlacement, "RelativePlacement"), "Location", [round(c, 9) for c in at])
                 self.follow(o, before, loose)
-            if resizing:
+            if resizing and self.is_recess(o):  # as deep as it was, from the face it was cut from
+                q = self.own(item, "SweptArea")
+                c = [float(v) for v in q.Position.Location.Coordinates]
+                c[1] += faces[o.id()] * (self.u(thickness) - self.u(f["thickness"])) / 2.0
+                self.set_point(self.own(q, "Position"), "Location", [round(v, 9) for v in c])
+            elif resizing:
                 q = self.own(item, "SweptArea")
                 q.YDim = round(float(q.YDim) + self.u(thickness) - self.u(f["thickness"]), 9)
             if moving or resizing:
@@ -4957,6 +5031,194 @@ class _ChangeSet:
         for r in (getattr(opening, "VoidsElements", None) or ()):
             r.RelatingBuildingElement = new
         self.touch(opening)
+
+    # -- assemblies and rows (1.31.0, catalogue 1.27.0; phase K3 of the course rebuild)
+    MAX_ARRAY = 200  # the most elements in a row of array_elements, the original included
+
+    @staticmethod
+    def whole_of(e):
+        """The element e is a part of (IfcRelAggregates), or None."""
+        return next((r.RelatingObject for r in (getattr(e, "Decomposes", None) or ()) if r.is_a("IfcRelAggregates")), None)
+
+    def reparent(self, e, target):
+        """e's placement made relative to the placement `target`, keeping where e lies in the world."""
+        pl = e.ObjectPlacement
+        if pl.PlacementRelTo is not None and pl.PlacementRelTo.id() == target.id():
+            return
+        world = _cs_placement(pl)
+        pl.PlacementRelTo = target
+        self.set_local(pl, _cs_compose(_cs_invert(_cs_placement(target)), world))
+
+    def assembly_parts(self, parts, storey, assembly=None):
+        """The elements that can be parts of an assembly in the storey, each once: elements of that storey that are parts of no whole,
+        neither an opening nor a door or window in one, and not the assembly or a whole it is a part of."""
+        done = []
+        for e in parts:
+            label = "%s #%d %r" % (e.is_a(), e.id(), _ifc_text(getattr(e, "Name", None)) or "")
+            if not e.is_a("IfcElement") or e.is_a("IfcFeatureElement") or getattr(e, "FillsVoids", None):
+                raise DataspatiumError("%s is not made a part: an assembly has elements as parts, not openings, nor the doors and windows that fill them (they go with their wall)" % label)
+            if assembly is not None and (e.id() == assembly.id() or any(w.id() == e.id() for w in self.wholes(assembly))):
+                raise DataspatiumError("%s is the assembly or a whole it is a part of, so it cannot be a part of it" % label)
+            whole = self.whole_of(e)
+            if whole is not None:
+                raise DataspatiumError("%s is a part of the %s %r already%s" % (label, whole.is_a(), _ifc_text(whole.Name) or "",
+                                       "; take it out with remove_assembly first" if whole.is_a("IfcElementAssembly") else ", which keeps its parts"))
+            c = self.container(e)
+            if c is None or storey is None or c.id() != storey.id():
+                raise DataspatiumError("%s lies in %s, not in %s, where the assembly stands; an assembly's parts share its storey" % (
+                    label, _ifc_text(getattr(c, "Name", None)) or "no storey", _ifc_text(getattr(storey, "Name", None)) or "no storey"))
+            if not self.movable(e):
+                raise DataspatiumError("%s has no local placement to place in the assembly" % label)
+            if all(e.id() != x.id() for x in done):
+                done.append(e)
+        return done
+
+    def join_assembly(self, assembly, parts):
+        """Make elements parts of an assembly (assembly_parts): taken out of their storey, which they stand in through the assembly
+        (IFC: a part of an aggregate is not contained itself), aggregated by its IfcRelAggregates in the order given, and their
+        placements made relative to the assembly's, keeping where they lie (one placed in another part's stays so)."""
+        import ifcopenshell.guid
+        done = self.assembly_parts(parts, self.container(assembly), assembly)
+        for e in done:
+            for r in list(getattr(e, "ContainedInStructure", None) or ()):
+                rest = [x for x in r.RelatedElements if x.id() != e.id()]
+                if rest:
+                    r.RelatedElements = rest
+                else:
+                    self.m.remove(r)
+        ids = {e.id() for e in done}
+        for e in done:
+            if not any(y.id() in ids and y.id() != e.id() and e.ObjectPlacement.PlacementRelTo == y.ObjectPlacement for y in done):
+                self.reparent(e, assembly.ObjectPlacement)
+            self.touch(e)
+        rel = next((r for r in (getattr(assembly, "IsDecomposedBy", None) or ()) if r.is_a("IfcRelAggregates")), None)
+        if rel is None:
+            self.m.create_entity("IfcRelAggregates", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingObject=assembly, RelatedObjects=done)
+        else:
+            rel.RelatedObjects = list(rel.RelatedObjects) + done
+
+    def wholes(self, e):
+        """The wholes e is a part of, the nearest first."""
+        out = []
+        w = self.whole_of(e)
+        while w is not None and len(out) < 64:
+            out.append(w)
+            w = self.whole_of(w)
+        return out
+
+    def assembly_of(self, ref):
+        """The IfcElementAssembly a step names (a ref, id or GlobalId)."""
+        a = self.entity(ref)
+        if not a.is_a("IfcElementAssembly"):
+            raise DataspatiumError("%s #%d %r is not an assembly (IfcElementAssembly); make one with create_assembly" % (a.is_a(), a.id(), _ifc_text(getattr(a, "Name", None)) or ""))
+        return a
+
+    def assembly_type(self, name, value, object_type):
+        """The model's IfcElementAssemblyType of the name, else a new one with the predefined type (null: NOTDEFINED); IFC2X3 has none."""
+        if self.m.schema == "IFC2X3":
+            raise DataspatiumError("IFC2X3 has no IfcElementAssemblyType; leave type_name null")
+        t = next((t for t in self.m.by_type("IfcElementAssemblyType") if str(t.Name or "") == name), None)
+        if t is not None:
+            return t
+        t = self.root("IfcElementAssemblyType", name)
+        if value == "USERDEFINED":
+            t.ElementType = object_type
+        try:
+            self.predefined(t, value or "NOTDEFINED")
+        except DataspatiumError:
+            self.m.remove(t)
+            raise
+        self.register(t, None, ref=False)
+        return t
+
+    def op_create_assembly(self, op):
+        """An IfcElementAssembly with a ref whose parts are the elements given (join_assembly): contained in their storey and placed in
+        it at the first part's origin, with the storey's axes, without a body of its own. predefined_type is a value of
+        IfcElementAssemblyTypeEnum (null: NOTDEFINED; USERDEFINED names object_type); type_name types it with the model's
+        IfcElementAssemblyType of that name, or a new one, so that assemblies that are alike, such as copies of a floor's joists,
+        share their type (IFC4 and later)."""
+        parts = self.elements(op)
+        storey = self.container(parts[0])
+        if storey is None:
+            raise DataspatiumError("%s #%d lies in no storey; an assembly is made of elements contained in one" % (parts[0].is_a(), parts[0].id()))
+        s, w = _cs_placement(storey.ObjectPlacement), _cs_placement(getattr(parts[0], "ObjectPlacement", None))
+        if s is None or w is None or parts[0].ObjectPlacement is None:
+            raise DataspatiumError("the placement of %s #%d or of its storey cannot be read, so the assembly cannot be placed" % (parts[0].is_a(), parts[0].id()))
+        at = _cs_at(_cs_invert(s), w[3])
+        self.assembly_parts(parts, storey)
+        value = str(op.get("predefined_type") or "").strip().upper() or None
+        object_type = str(op.get("object_type") or "").strip()[:255]
+        e = self.root("IfcElementAssembly", str(op.get("name") or "").strip()[:255] or "Assembly")
+        if object_type:
+            e.ObjectType = object_type
+        name = str(op.get("type_name") or "").strip()[:255]
+        try:
+            typ = self.assembly_type(name, value, object_type) if name else None
+            self.element_predefined(e, typ, value)
+        except DataspatiumError:
+            self.m.remove(e)  # a refused step leaves no assembly behind
+            raise
+        e.ObjectPlacement = self.placement(storey.ObjectPlacement, *[round(c, 9) + 0.0 for c in at])
+        self.contain(e, storey)
+        self.register(e, storey)
+        if typ is not None:
+            self.relate_type(e, typ)
+        self.join_assembly(e, parts)
+
+    def op_remove_assembly(self, op):
+        """Assemblies dissolved: their parts contained in the assembly's storey again, their placements made relative to the storey's,
+        keeping where they lie, and the assembly removed with its IfcRelAggregates (its type stays, for purge_unused). An assembly
+        that is a part of a whole, or that an opening voids, is refused."""
+        import ifcopenshell.api.root
+        import ifcopenshell.guid
+        for a in [self.assembly_of(x.id()) for x in self.elements(op)]:
+            label = "assembly #%d %r" % (a.id(), _ifc_text(a.Name) or "")
+            storey = self.container(a)
+            if self.whole_of(a) is not None or storey is None:
+                raise DataspatiumError("%s is %s, so its parts would have no storey of their own; dissolve the whole first" % (label, "a part of a whole" if self.whole_of(a) is not None else "in no storey"))
+            if getattr(a, "HasOpenings", None):
+                raise DataspatiumError("%s has openings or recesses of its own; delete them, or give them to its parts, first" % label)
+            parts = [p for r in (getattr(a, "IsDecomposedBy", None) or ()) if r.is_a("IfcRelAggregates") for p in r.RelatedObjects]
+            for p in parts:
+                if getattr(p, "ObjectPlacement", None) is not None and p.ObjectPlacement.is_a("IfcLocalPlacement") and p.ObjectPlacement.PlacementRelTo == a.ObjectPlacement:
+                    self.reparent(p, storey.ObjectPlacement)
+            for r in [r for r in (getattr(a, "IsDecomposedBy", None) or ()) if r.is_a("IfcRelAggregates")]:
+                self.m.remove(r)
+            if parts:
+                rel = next(iter(getattr(storey, "ContainsElements", None) or ()), None)
+                if rel is None:
+                    self.m.create_entity("IfcRelContainedInSpatialStructure", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingStructure=storey, RelatedElements=parts)
+                else:
+                    rel.RelatedElements = list(rel.RelatedElements) + parts
+            for p in parts:
+                self.touch(p)
+            self.deleted.append(self.record(a, storey))
+            self.changed.pop(a.id(), None)
+            ifcopenshell.api.root.remove_product(self.m, product=a)
+
+    def op_array_elements(self, op):
+        """A row of `count` elements along a line: each element given and count - 1 copies of it, the k-th moved k times (dx, dy, dz)
+        metres in its storey's plane, made as copy_elements makes them: ordinary elements with their own GlobalIds and the same
+        type, material usage, storey or whole, classes and groups. Nothing records the row (no property set of the core's own), so
+        each copy can be changed on its own. With assembly the elements given are made its parts first (join_assembly), so their
+        copies are too; copies of a part of any whole are parts of it. Each copy gets a ref: the first copies of the elements given
+        first, then the second ones, and so on."""
+        count = op.get("count")
+        if isinstance(count, bool) or not isinstance(count, (int, float)) or count != int(count) or not 2 <= count <= self.MAX_ARRAY:
+            raise DataspatiumError("count is the elements in the row, the original included: a whole number from 2 to %d" % self.MAX_ARRAY)
+        count = int(count)
+        step = [_cs_num(op, k, 0.0) for k in ("dx", "dy", "dz")]
+        if math.hypot(*step) < 0.001:
+            raise DataspatiumError("the step dx, dy, dz is 0, so the copies would lie on the elements; give the distance from one to the next")
+        given = self.elements(op)
+        if (count - 1) * len(given) > self.MAX_IDS:
+            raise DataspatiumError("at most %d copies in one step; this row makes %d" % (self.MAX_IDS, (count - 1) * len(given)))
+        if op.get("assembly") not in (None, ""):
+            a = self.assembly_of(op.get("assembly"))
+            self.join_assembly(a, [e for e in given if self.whole_of(e) is None or self.whole_of(e).id() != a.id()])
+            self.touch(a)
+        for k in range(1, count):
+            self.op_copy_elements({"ids": [e.id() for e in given], "dx": k * step[0], "dy": k * step[1], "dz": k * step[2]})
 
     def op_delete_elements(self, op):
         """Delete elements; the doors and windows in an element's openings go with it, and so do the parts of a whole (parts_of), so
@@ -8017,16 +8279,24 @@ class _ChangeSet:
             side = sum((xs[k + 1] - xs[k]) * ((tops[k] - z0) + (tops[k + 1] - z0)) / 2.0 for k in range(len(xs) - 1)) * s * s
         values = {"Length": ("length", length), "Width": ("length", width), "Height": ("length", height),
                   "GrossFootprintArea": ("area", foot), "GrossSideArea": ("area", side), "GrossVolume": ("volume", side * width)}
-        cut = through = 0.0
+        cut = through = hollow = 0.0
         for rel in getattr(wall, "HasOpenings", None) or ():
             box = self.opening_box(rel.RelatedOpeningElement, wall)
             if box is None:
                 return values
             w = max(0.0, min(x1, box[1]) - max(x0, box[0])) * s
-            cut += w * max(0.0, min(z1, box[3]) - max(z0, box[2])) * s
+            h = max(0.0, min(z1, box[3]) - max(z0, box[2])) * s
+            if self.is_recess(rel.RelatedOpeningElement):  # only its volume within the wall's thickness: the side stays whole
+                o = rel.RelatedOpeningElement
+                oy = _cs_compose(_cs_invert(_cs_placement(wall.ObjectPlacement)), _cs_placement(o.ObjectPlacement))[3][1]
+                oy += float(self.wall_box(o).SweptArea.Position.Location.Coordinates[1])
+                cy, half, qh = float(p.Position.Location.Coordinates[1]), float(p.YDim) / 2.0, float(self.wall_box(o).SweptArea.YDim) / 2.0
+                hollow += w * h * max(0.0, min(cy + half, oy + qh) - max(cy - half, oy - qh)) * s
+                continue
+            cut += w * h
             if box[2] <= z0 + 1e-9 and box[3] >= z1 - 1e-9:
                 through += w * width
-        values.update({"NetFootprintArea": ("area", foot - through), "NetSideArea": ("area", side - cut), "NetVolume": ("volume", (side - cut) * width)})
+        values.update({"NetFootprintArea": ("area", foot - through), "NetSideArea": ("area", side - cut), "NetVolume": ("volume", (side - cut) * width - hollow)})
         return values
 
     def opening_box(self, opening, wall):

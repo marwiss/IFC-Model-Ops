@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.26.0",
+  "catalogue": "1.27.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -31,7 +31,7 @@
       "value": 500,
       "unit": "count",
       "applies": "both",
-      "where": "ids of set_properties, set_classification, assign, transform_elements, rotate_elements, mirror_elements, copy_elements, delete_elements, set_document, set_group, set_approval, change_type, set_reference_designation (its designations), align_walls, extend_walls, create_footings, change_class and set_attributes (its items); materials of set_classification and remove_classification"
+      "where": "ids of set_properties, set_classification, assign, transform_elements, rotate_elements, mirror_elements, copy_elements, delete_elements, set_document, set_group, set_approval, change_type, set_reference_designation (its designations), align_walls, extend_walls, create_footings, change_class, set_attributes (its items), create_assembly, remove_assembly and array_elements (its ids, and the copies of one step); materials of set_classification and remove_classification"
     },
     "max_parents": {
       "value": 16,
@@ -43,7 +43,7 @@
       "value": 200,
       "unit": "characters",
       "applies": "validator",
-      "where": "the texts the validator cuts to this length: names, descriptions, long names, set_approval's texts, set_reference_designation's designations, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name; define_pset_template's names, ifc_class and predefined_type of change_class (set_attributes has attribute_length)"
+      "where": "the texts the validator cuts to this length: names, descriptions, long names, set_approval's texts, set_reference_designation's designations, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name; define_pset_template's names, ifc_class and predefined_type of change_class, create_assembly's name, predefined_type, object_type and type_name (set_attributes has attribute_length)"
     },
     "attribute_length": {
       "value": 255,
@@ -56,6 +56,12 @@
       "unit": "count",
       "applies": "both",
       "where": "define_pset_template: its properties, and the values of a property"
+    },
+    "max_array": {
+      "value": 200,
+      "unit": "count",
+      "applies": "both",
+      "where": "array_elements: count, the elements in a row, the original included"
     },
     "property_value_length": {
       "value": 1000,
@@ -1367,10 +1373,10 @@
       "ref": "one",
       "server": true,
       "summary": "Cut an opening in a wall, filled with a door or a window or empty.",
-      "description": "Cut an opening in a wall (wall_id: its id or ref), offset metres from the wall's start, width by height metres, sill metres above the storey, and fill it with a door or a window (fill: door, window or null). Defaults: width 0.9, height 2.1, sill 0. With type (the ref of a define_type door or window type, or such a type's GlobalId or id, with fill door or window) the door or window takes its width, height and geometry from the type, so leave width and height null; it stands flush with the wall's left face as seen from the wall's start toward its end (the inside of an outer wall drawn counter-clockwise), and a door opens toward that side, a LEFT door with its hinges at the opening's side nearest the wall's start; side right turns it around, flush with the right face and opening toward it (side null: left). Answers the ref of the door or window, or of the opening.",
+      "description": "Cut an opening in a wall (wall_id: its id or ref), offset metres from the wall's start, width by height metres, sill metres above the storey, and fill it with a door or a window (fill: door, window or null). Defaults: width 0.9, height 2.1, sill 0. With type (the ref of a define_type door or window type, or such a type's GlobalId or id, with fill door or window) the door or window takes its width, height and geometry from the type, so leave width and height null; it stands flush with the wall's left face as seen from the wall's start toward its end (the inside of an outer wall drawn counter-clockwise), and a door opens toward that side, a LEFT door with its hinges at the opening's side nearest the wall's start; side right turns it around, flush with the right face and opening toward it (side null: left). Answers the ref of the door or window, or of the opening. Since catalogue 1.27.0 depth (metres, less than the wall's thickness) makes the opening a recess (IfcOpeningElement RECESS) cut that deep into the wall from its left face (side right: its right face), not through it, such as a pocket for a ledger or a niche; it holds no door or window (fill and type null), and the wall's net volume loses it while its side area stays whole.",
       "operation": {
         "type": "object",
-        "description": "type and side come together, and fill is then door or window; width and height are null only with a type of the model.",
+        "description": "type and side come together, and fill is then door or window; width and height are null only with a type of the model. depth comes with fill null and no type, and side then names the face it is cut from.",
         "properties": {
           "tool": {"const": "create_opening"},
           "wall_id": {
@@ -1404,6 +1410,10 @@
           "side": {
             "type": "string",
             "enum": ["left", "right"]
+          },
+          "depth": {
+            "type": ["number", "null"],
+            "exclusiveMinimum": 0
           }
         },
         "required": ["tool", "wall_id", "offset", "width", "height", "sill", "fill", "name"],
@@ -1438,6 +1448,9 @@
           },
           "side": {
             "type": ["string", "null"]
+          },
+          "depth": {
+            "type": ["number", "null"]
           }
         }
       },
@@ -1490,6 +1503,10 @@
             "type": "new-2",
             "side": "right"
           }
+        },
+        {
+          "tool": {"wall_id": "3vBq9xK2T1HwJm4NcR7sLp", "offset": 1.2, "width": 3.6, "height": 0.24, "sill": 2.36, "fill": null, "name": "Ledger recess", "type": null, "side": "left", "depth": 0.05},
+          "operation": {"tool": "create_opening", "wall_id": "3vBq9xK2T1HwJm4NcR7sLp", "offset": 1.2, "width": 3.6, "height": 0.24, "sill": 2.36, "fill": null, "name": "Ledger recess", "side": "left", "depth": 0.05}
         }
       ]
     },
@@ -4861,6 +4878,117 @@
         {
           "tool": {"items": [{"id": "1kTvXnbbzCWw8lcMd1dR4o", "name": "101", "long_name": "Kitchen"}]},
           "operation": {"tool": "set_attributes", "items": [{"id": "1kTvXnbbzCWw8lcMd1dR4o", "name": "101", "long_name": "Kitchen"}]}
+        }
+      ]
+    },
+    {
+      "name": "create_assembly",
+      "since": "1.27.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Group elements of one storey into an assembly (IfcElementAssembly), such as a floor's joists and sheathing.",
+      "description": "Make an assembly (IfcElementAssembly) whose parts are the elements given (ids: ids, GlobalIds or refs), such as a floor's joists and its sheathing, a truss or a wall with its studs. The parts must lie in one storey, be parts of no other whole, and be neither openings nor doors or windows in them. As IFC prescribes, the assembly aggregates them (IfcRelAggregates) and is contained in their storey, and they are no longer contained there themselves; their placements become relative to the assembly's, which lies at the first part's origin, so nothing moves. The assembly has no shape of its own. predefined_type is a value of IFC's IfcElementAssemblyTypeEnum (such as BEAM_GRID, TRUSS, RIGID_FRAME, BRACED_FRAME, SLAB_FIELD, GIRDER; null: NOTDEFINED); USERDEFINED needs object_type. type_name types it with the model's IfcElementAssemblyType of that name, or a new one with the predefined type, so that assemblies that are alike, such as copies of one floor assembly, share their type (not in IFC2X3). A wall that is a part no longer counts as a storey's wall in the plan's topology. copy_elements copies an assembly with its parts; remove_assembly dissolves it again. Answers the ref of the assembly.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "create_assembly"},
+          "ids": {"type": "array", "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "minItems": 1, "maxItems": 500},
+          "name": {"type": ["string", "null"], "maxLength": 200},
+          "predefined_type": {"type": ["string", "null"], "maxLength": 200, "pattern": "^[A-Za-z0-9_]+$"},
+          "object_type": {"type": ["string", "null"], "maxLength": 200},
+          "type_name": {"type": ["string", "null"], "maxLength": 200}
+        },
+        "required": ["tool", "ids"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {"type": "array", "items": {"type": ["integer", "string"]}},
+          "name": {"type": ["string", "null"]},
+          "predefined_type": {"type": ["string", "null"]},
+          "object_type": {"type": ["string", "null"]},
+          "type_name": {"type": ["string", "null"]}
+        }
+      },
+      "limits": ["max_ids", "text_length"],
+      "examples": [
+        {
+          "tool": {"ids": ["new-10", "new-16", "new-11"], "name": "Frame 1", "predefined_type": "BRACED_FRAME", "object_type": null, "type_name": "Braced frame"},
+          "operation": {"tool": "create_assembly", "ids": ["new-10", "new-16", "new-11"], "name": "Frame 1", "predefined_type": "BRACED_FRAME", "object_type": null, "type_name": "Braced frame"}
+        }
+      ]
+    },
+    {
+      "name": "array_elements",
+      "since": "1.27.0",
+      "effect": "create",
+      "ref": "per_item",
+      "server": true,
+      "summary": "Repeat elements along a line as ordinary copies, such as joists at a spacing.",
+      "description": "Make a row of count elements along a line (count: the elements in the row, the original included, 2 or more): each element given (ids: ids, GlobalIds or refs) and count - 1 copies of it, the k-th moved k times dx, dy, dz metres in its storey's plane, such as joists 0.6 m apart. The copies are made as copy_elements makes them: ordinary elements with their own GlobalIds, the same type, material and material usage, storey, classes and groups, a wall with its openings and a whole with its parts. Nothing in the model records the row (IFC has no place for it, and no property set of the app's own is written), so each copy can later be moved, changed or deleted on its own; to change the row, delete the copies and make it anew. With assembly (an IfcElementAssembly: its id, GlobalId or ref) the elements given are made its parts first, as create_assembly does, and their copies are parts of it too; copies of a part of any whole are parts of that whole. Each copy gets a ref, the first copies of all the elements given first, then the second ones, and so on.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "array_elements"},
+          "ids": {"type": "array", "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "minItems": 1, "maxItems": 500},
+          "count": {"type": "integer", "minimum": 2, "maximum": 200},
+          "dx": {"type": "number"},
+          "dy": {"type": "number"},
+          "dz": {"type": "number"},
+          "assembly": {"type": ["integer", "string", "null"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}
+        },
+        "required": ["tool", "ids", "count", "dx", "dy", "dz"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {"type": "array", "items": {"type": ["integer", "string"]}},
+          "count": {"type": "integer"},
+          "dx": {"type": ["number", "null"]},
+          "dy": {"type": ["number", "null"]},
+          "dz": {"type": ["number", "null"]},
+          "assembly": {"type": ["integer", "string", "null"]}
+        }
+      },
+      "limits": ["max_ids", "max_array"],
+      "examples": [
+        {
+          "tool": {"ids": ["new-11"], "count": 3, "dx": 0, "dy": 0.6, "dz": null, "assembly": null},
+          "operation": {"tool": "array_elements", "ids": ["new-11"], "count": 3, "dx": 0, "dy": 0.6, "dz": 0, "assembly": null}
+        }
+      ]
+    },
+    {
+      "name": "remove_assembly",
+      "since": "1.27.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Dissolve assemblies, putting their parts back in the storey.",
+      "description": "Dissolve assemblies (ids: the IfcElementAssembly's id, GlobalId or ref): their parts are contained in the assembly's storey again, their placements made relative to the storey's where they lie, and the assembly and its IfcRelAggregates are removed; the parts keep their GlobalIds and everything else. The assembly's type stays, for purge_unused. An assembly that is itself a part of a whole, or that an opening or recess voids, is refused.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "remove_assembly"},
+          "ids": {"type": "array", "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "minItems": 1, "maxItems": 500}
+        },
+        "required": ["tool", "ids"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {"type": "array", "items": {"type": ["integer", "string"]}}
+        }
+      },
+      "limits": ["max_ids"],
+      "examples": [
+        {
+          "tool": {"ids": ["1Fh0Qz8WmE2uYdKb5cXa9t"]},
+          "operation": {"tool": "remove_assembly", "ids": ["1Fh0Qz8WmE2uYdKb5cXa9t"]}
         }
       ]
     }

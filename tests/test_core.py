@@ -27,7 +27,7 @@ CONSTANTS = {"max_ids": CS.MAX_IDS, "max_parents": CS.MAX_PARENTS, "max_rooms": 
              "curtain_max_height": CS.MAX_DEPTH, "max_layers_thickness": CS.MAX_LAYERS_THICKNESS, "min_wall_length": CS.MIN_WALL,
              "max_layers": CS.MAX_LAYERS, "max_risers": CS.MAX_RISERS, "max_ramp_length": CS.MAX_RAMP_LENGTH, "max_railing_height": CS.MAX_RAILING_HEIGHT, "curtain_max_bays": CS.MAX_BAYS,
              "curtain_max_rows": CS.MAX_ROWS, "curtain_max_panels": CS.MAX_PANELS, "attribute_length": CS.IFC_TEXT,
-             "template_properties": CS.MAX_TEMPLATE_PROPERTIES}
+             "template_properties": CS.MAX_TEMPLATE_PROPERTIES, "max_array": CS.MAX_ARRAY}
 # The value lists the core keeps, by the catalogue's name.
 VALUE_LISTS = {"roof_shapes": list(CS.ROOF_TYPES), "material_categories": list(CS.MATERIAL_CATEGORIES),
                "layer_roles": list(CS.LAYER_ROLES), "statuses": list(CS.STATUSES), "door_operations": list(CS.DOOR_OPERATIONS),
@@ -2226,6 +2226,176 @@ class AttributesTest(unittest.TestCase):
                     cs.apply([{"tool": "set_attributes", "items": [item]}])
                 self.assertIn(words, str(caught.exception))
         self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
+
+@unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
+class AssemblyArrayRecessTest(unittest.TestCase):
+    """create_assembly, remove_assembly, array_elements and create_opening's depth (1.31.0, catalogue 1.27.0; phase K3)."""
+    STOREY = {"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 0", "elevation": 0}, {"name": "Plan 1", "elevation": 2.7}], "grid": None}
+    INCH = 0.0254
+
+    def floor(self, changeset_id=None):
+        """The course's floor (section 083, which Bonsai makes with BBIM_Array): a joist of a typed 9 1/2" profile, the sheathing as a
+        slab, the two an assembly, and the joist repeated ten times 16" apart (refs: type new-1, joist new-2, slab new-3, assembly
+        new-4, copies new-5 to new-13)."""
+        i = self.INCH
+        model = base_model()
+        cs = core.ChangeSet(model, changeset_id=changeset_id)
+        cs.apply([self.STOREY,
+                  {"tool": "define_type", "kind": "beam", "name": "TJI 9 1/2", "predefined_type": "JOIST", "layers": None, "material": "Wood",
+                   "profile": {"profile": "i", "x": 1.75 * i, "y": 9.5 * i, "wall": 0.375 * i, "flange": 1.375 * i, "fillet": None, "section": "TJI 9 1/2"}},
+                  {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcBeam", "name": "Joist", "type": "new-1", "at": [0, 0.1], "z": -9.5 * i,
+                   "shape": {"profile": "type", "depth": 4.4, "along": "x"}},
+                  {"tool": "create_slab", "storey": "Plan 1", "outline": [[0, 0], [4.4, 0], [4.4, 3.8], [0, 3.8]], "thickness": 0.75 * i, "name": "Sheathing"},
+                  {"tool": "create_assembly", "ids": ["new-2", "new-3"], "name": "Floor assembly", "predefined_type": "BEAM_GRID", "type_name": "Floor 1"},
+                  {"tool": "array_elements", "ids": ["new-2"], "count": 10, "dx": 0, "dy": 16 * i, "dz": 0}])
+        return model, cs
+
+    @staticmethod
+    def world(e):
+        return [round(c, 6) for c in core._cs_placement(e.ObjectPlacement)[3]]
+
+    def test_floor(self):
+        import ifcopenshell.util.element as el
+        model, cs = self.floor("k3")
+        self.assertEqual(cs.global_ids(), self.floor("k3")[1].global_ids(), "the same GlobalIds wherever the change set is applied")
+        a, slab = cs.refs["new-4"], cs.refs["new-3"]
+        joists = [cs.refs["new-2"]] + [cs.refs["new-%d" % n] for n in range(5, 14)]
+        self.assertEqual((a.is_a(), a.PredefinedType, a.IsTypedBy[0].RelatingType.PredefinedType), ("IfcElementAssembly", None, "BEAM_GRID"), "the type's kind")
+        self.assertEqual(cs.container(a).Name, "Plan 1")
+        [rel] = a.IsDecomposedBy
+        self.assertEqual([p.id() for p in rel.RelatedObjects], [x.id() for x in [joists[0], slab] + joists[1:]])
+        for p in rel.RelatedObjects:
+            self.assertEqual((p.ContainedInStructure, p.ObjectPlacement.PlacementRelTo), ((), a.ObjectPlacement), "a part stands in the storey through its whole")
+        self.assertEqual([self.world(j)[1] for j in joists], [round(0.1 + k * 16 * self.INCH, 6) for k in range(10)], "16 inches apart")
+        self.assertEqual({self.world(j)[2] for j in joists}, {round(2.7 - 9.5 * self.INCH, 6)})
+        self.assertEqual(self.world(slab), [0.0, 0.0, 2.7], "the slab lies where it lay")
+        self.assertEqual(len({j.GlobalId for j in joists}), 10)
+        profile = joists[0].IsTypedBy[0].RelatingType.HasAssociations[0].RelatingMaterial.MaterialProfiles[0].Profile
+        for j in joists:
+            usage = el.get_material(j, should_skip_usage=False)
+            self.assertEqual((j.IsTypedBy[0].RelatingType.Name, usage.is_a(), usage.ForProfileSet.MaterialProfiles[0].Profile), ("TJI 9 1/2", "IfcMaterialProfileSetUsage", profile))
+            body = next(r for r in j.Representation.Representations if r.RepresentationIdentifier == "Body")
+            self.assertEqual(body.Items[0].SweptArea, profile, "swept from the type's profile, not a copy of it")
+        names = {p.Name for p in model.by_type("IfcPropertySet")} | {q.Name for q in model.by_type("IfcElementQuantity")}
+        self.assertTrue(all(n.startswith(("Pset_", "Qto_")) for n in names), "nothing outside IFC: %s" % sorted(names))
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        # The course's other floor assemblies are copies; in IFC they share the assembly's type.
+        cs.apply([{"tool": "copy_elements", "ids": ["new-4"], "dx": 4.4, "dy": 0, "dz": 0}])
+        b = cs.refs["new-14"]
+        self.assertEqual((b.IsTypedBy[0].RelatingType, len(b.IsDecomposedBy[0].RelatedObjects), cs.container(b).Name), (a.IsTypedBy[0].RelatingType, 11, "Plan 1"))
+        self.assertEqual(sorted(self.world(p)[0] for p in b.IsDecomposedBy[0].RelatedObjects)[0], 4.4)
+        self.assertEqual(len(model.by_type("IfcBeam")), 20)
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        # Dissolved, the parts are contained again where they lie; the type stays.
+        cs.apply([{"tool": "remove_assembly", "ids": [a.GlobalId]}])
+        self.assertEqual(len(model.by_type("IfcElementAssembly")), 1)
+        self.assertEqual([(cs.container(j).Name, self.world(j)[1], j.Decomposes) for j in joists[:2]],
+                         [("Plan 1", 0.1, ()), ("Plan 1", round(0.1 + 16 * self.INCH, 6), ())])
+        self.assertEqual(joists[0].ObjectPlacement.PlacementRelTo, cs.storey("Plan 1").ObjectPlacement)
+        self.assertEqual(len(model.by_type("IfcElementAssemblyType")), 1)
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
+    def test_array_refs_and_assembly(self):
+        model = base_model()
+        cs = core.ChangeSet(model)
+        col = lambda name, at: {"tool": "create_element", "storey": "Plan 0", "ifc_class": "IfcColumn", "name": name, "at": at,  # noqa: E731
+                                "shape": {"profile": "rectangle", "x": 0.2, "y": 0.2, "depth": 2.5}}
+        cs.apply([self.STOREY, col("A", [0, 0]), col("B", [0, 3]), col("C", [9, 9]),
+                  {"tool": "create_assembly", "ids": ["new-3"], "name": "Frame", "predefined_type": "RIGID_FRAME"},
+                  {"tool": "array_elements", "ids": ["new-1", "new-2"], "count": 3, "dx": 2, "dy": 0, "dz": None, "assembly": "new-4"}])
+        a = cs.refs["new-4"]
+        self.assertEqual((a.PredefinedType, a.IsTypedBy), ("RIGID_FRAME", ()))
+        made = [(cs.refs["new-%d" % n].Name, self.world(cs.refs["new-%d" % n])[:2]) for n in range(5, 9)]
+        self.assertEqual(made, [("A", [2.0, 0.0]), ("B", [2.0, 3.0]), ("A", [4.0, 0.0]), ("B", [4.0, 3.0])], "the first copies first")
+        self.assertEqual(len(a.IsDecomposedBy[0].RelatedObjects), 7, "C, the originals and their copies")
+        self.assertEqual(self.world(cs.refs["new-1"])[:2], [0.0, 0.0])
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        for op, words in (({"count": 1}, "from 2 to 200"), ({"count": 201}, "from 2 to 200"), ({"count": 2.5}, "whole number"),
+                          ({"dx": 0}, "the step dx, dy, dz is 0"), ({"assembly": "new-1"}, "not an assembly"),
+                          ({"count": 200, "ids": ["new-1", "new-2", "new-3"]}, "at most 500 copies")):
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([dict({"tool": "array_elements", "ids": ["new-1"], "count": 3, "dx": 1, "dy": 0, "dz": 0}, **op)])
+                self.assertIn(words, str(caught.exception))
+
+    def test_refused(self):
+        model = base_model()
+        cs = core.ChangeSet(model)
+        cs.apply([self.STOREY,
+                  {"tool": "create_wall", "storey": "Plan 0", "start": [0, 0], "end": [6, 0], "thickness": 0.2, "height": 2.7, "name": "W"},
+                  {"tool": "create_opening", "wall_id": "new-1", "offset": 1, "width": 1, "height": 2.1, "sill": 0, "fill": "door", "name": "D"},
+                  {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcColumn", "name": "C", "at": [0, 0], "shape": {"profile": "rectangle", "x": 0.2, "y": 0.2, "depth": 2.5}},
+                  {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcColumn", "name": "D", "at": [1, 0], "shape": {"profile": "rectangle", "x": 0.2, "y": 0.2, "depth": 2.5}},
+                  {"tool": "create_assembly", "ids": ["new-3"], "name": "One"}])
+        door = cs.refs["new-2"]
+        opening = door.FillsVoids[0].RelatingOpeningElement
+        for op, words in (({"ids": ["new-1", "new-4"]}, "not in Plan 0"), ({"ids": [door.id()]}, "doors and windows"),
+                          ({"ids": [opening.id()]}, "not openings"), ({"ids": ["new-3"]}, "remove_assembly first"),
+                          ({"ids": ["new-1"], "predefined_type": "WALL"}, "not a PredefinedType"),
+                          ({"ids": ["new-1"], "predefined_type": "USERDEFINED"}, "needs ObjectType")):
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([dict({"tool": "create_assembly"}, **op)])
+                self.assertIn(words, str(caught.exception))
+        self.assertEqual(len(model.by_type("IfcElementAssembly")), 1, "a refused step leaves no assembly behind")
+        with self.assertRaises(core.ModelOpsError) as caught:
+            cs.apply([{"tool": "remove_assembly", "ids": ["new-1"]}])
+        self.assertIn("not an assembly", str(caught.exception))
+        # An assembly may be a part of another; dissolved, the outer one gives its parts back to the storey.
+        cs.apply([{"tool": "create_assembly", "ids": ["new-5"], "name": "Outer"}])
+        with self.assertRaises(core.ModelOpsError) as caught:
+            cs.apply([{"tool": "remove_assembly", "ids": ["new-5"]}])
+        self.assertIn("a part of a whole", str(caught.exception))
+        cs.apply([{"tool": "remove_assembly", "ids": ["new-6"]}])
+        self.assertEqual((cs.refs["new-5"].ContainedInStructure[0].RelatingStructure.Name, cs.refs["new-3"].Decomposes[0].RelatingObject.Name), ("Plan 1", "One"))
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
+    def test_recess(self):
+        import ifcopenshell.util.element as el
+        model = base_model()
+        cs = core.ChangeSet(model)
+        cs.apply([self.STOREY,
+                  {"tool": "create_wall", "storey": "Plan 0", "start": [0, 0], "end": [6, 0], "thickness": 0.2, "height": 3, "name": "W"},
+                  {"tool": "create_opening", "wall_id": "new-1", "offset": 1, "width": 2, "height": 0.3, "sill": 2.4, "fill": None, "name": "Ledger", "depth": 0.05},
+                  {"tool": "create_opening", "wall_id": "new-1", "offset": 4, "width": 1, "height": 1, "sill": 1, "fill": None, "name": "Niche", "depth": 0.08, "side": "right"}])
+        wall, left, right = cs.refs["new-1"], cs.refs["new-2"], cs.refs["new-3"]
+
+        def across(o):  # the recess's extent across the wall, from its right face (y -0.1) to its left (0.1), in metres
+            p = o.Representation.Representations[0].Items[0].SweptArea
+            c = float(p.Position.Location.Coordinates[1])
+            return round(c - p.YDim / 2, 6), round(c + p.YDim / 2, 6)
+        self.assertEqual([(o.PredefinedType, o.VoidsElements[0].RelatingBuildingElement) for o in (left, right)], [("RECESS", wall)] * 2)
+        self.assertEqual((across(left), across(right)), ((0.05, 0.12), (-0.12, -0.02)), "from the left face and the right one, past it as an opening is")
+        q = el.get_psets(wall)["Qto_WallBaseQuantities"]
+        self.assertEqual((q["NetSideArea"], round(q["NetVolume"], 6)), (18.0, round(3.6 - 2 * 0.3 * 0.05 - 1 * 1 * 0.08, 6)), "the side stays whole")
+        cs.apply([{"tool": "edit_element", "id": "new-1", "thickness": 0.3}])
+        self.assertEqual((across(left), across(right)), ((0.1, 0.17), (-0.17, -0.07)), "as deep as before, from the face it was cut from")
+        cs.apply([{"tool": "copy_elements", "ids": ["new-1"], "dx": 0, "dy": 5, "dz": 0}])
+        self.assertEqual(sorted(o.RelatedOpeningElement.PredefinedType for o in cs.refs["new-4"].HasOpenings), ["RECESS", "RECESS"])
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        for op, words in (({"depth": 0.3}, "does not stop inside"), ({"depth": 0.05, "fill": "window"}, "holds no door or window"),
+                          ({"depth": 0.05, "side": "up"}, "side is left or right")):
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([dict({"tool": "create_opening", "wall_id": "new-1", "offset": 1, "width": 1, "height": 1, "sill": 0, "fill": None, "name": None}, **op)])
+                self.assertIn(words, str(caught.exception))
+
+    def test_ifc2x3(self):
+        """IFC2X3 has IfcElementAssembly (PredefinedType required) but no IfcElementAssemblyType, and names a recess in ObjectType."""
+        model = base_model("IFC2X3")
+        cs = core.ChangeSet(model)
+        cs.apply([self.STOREY,
+                  {"tool": "create_wall", "storey": "Plan 0", "start": [0, 0], "end": [6, 0], "thickness": 0.2, "height": 3, "name": "W"},
+                  {"tool": "create_opening", "wall_id": "new-1", "offset": 1, "width": 2, "height": 0.3, "sill": 2.4, "fill": None, "name": None, "depth": 0.05},
+                  {"tool": "create_element", "storey": "Plan 0", "ifc_class": "IfcBeam", "name": "B", "at": [0, 1], "z": 2.5, "shape": {"profile": "rectangle", "x": 0.1, "y": 0.2, "depth": 4, "along": "x"}},
+                  {"tool": "create_assembly", "ids": ["new-3"], "name": "Grid"},
+                  {"tool": "array_elements", "ids": ["new-3"], "count": 2, "dx": 0, "dy": 0.6, "dz": 0}])
+        self.assertEqual((cs.refs["new-2"].ObjectType, cs.refs["new-4"].PredefinedType, len(cs.refs["new-4"].IsDecomposedBy[0].RelatedObjects)), ("Recess", "NOTDEFINED", 2))
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        with self.assertRaises(core.ModelOpsError) as caught:
+            cs.apply([{"tool": "create_assembly", "ids": ["new-1"], "type_name": "T"}])
+        self.assertIn("IFC2X3 has no IfcElementAssemblyType", str(caught.exception))
 
 
 def _is_guard(e):
