@@ -19,7 +19,7 @@ for every program that models through them: buttons and the mouse, code and AI, 
 
 - **The catalogue** is `model-ops.json`, version 1.11.0, with the 16 operations of `dataspatium-tools/1` as
   [Dataspatium](https://github.com/marwiss/Dataspatium), the browser client, and [Dataregium](https://github.com/marwiss/Dataregium),
-  the OpenCDE server, applied them when it began, `set_material` since 1.1.0, `remove_classification` since 1.2.0 `set_classification`'s `parents` since 1.3.0, its `materials` since 1.4.0 and its `profiles` since 1.18.0, `set_document` since 1.5.0, `append_type`, `update_type`, `change_type` and `purge_unused` since 1.6.0, `rotate_elements`, `mirror_elements`, `copy_elements` and `lift_type` since 1.7.0, `edit_fill_type` since 1.8.0, `create_element`'s IfcRamp and `ramp` since 1.9.0, `set_group` since 1.15.0, `set_approval` since 1.17.0, and `create_dormer` since 1.19.0. Each operation has the schema of the operation in a change set, the schema of the AI tool's
+  the OpenCDE server, applied them when it began, `set_material` since 1.1.0, `remove_classification` since 1.2.0 `set_classification`'s `parents` since 1.3.0, its `materials` since 1.4.0 and its `profiles` since 1.18.0, `set_document` since 1.5.0, `append_type`, `update_type`, `change_type` and `purge_unused` since 1.6.0, `rotate_elements`, `mirror_elements`, `copy_elements` and `lift_type` since 1.7.0, `edit_fill_type` since 1.8.0, `create_element`'s IfcRamp and `ramp` since 1.9.0, `set_group` since 1.15.0, `set_approval` since 1.17.0, `create_dormer` since 1.19.0, and `split_wall` and `merge_walls` since 1.22.0. Each operation has the schema of the operation in a change set, the schema of the AI tool's
   arguments beside it, the limits and value lists it is checked against, and examples made by running the client's own code.
 - **The core** is `ifc_model_ops.py`: the change set (`ChangeSet`), the topology of the walls (`topology`) and the guard of the
   STEP ids, moved here from Dataspatium's `python/dataspatium.py`. It checks the catalogue's limits itself, so a client that skips
@@ -61,9 +61,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   (installed as `ifc_model_ops.json` beside the module), which `ifc_model_ops.catalogue()` reads. It has no dependencies: install
   IfcOpenShell yourself (the core is tested with 0.9.0.post1 and 0.9.1). Lock a tag, for example with uv:
 
-      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.25.1"
+      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.26.0"
 
-  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.25.1"`. The licence's attribution
+  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.26.0"`. The licence's attribution
   (below) applies to every program that installs it.
 - **A material's class** (1.8.0, catalogue 1.4.0): `set_classification` and `remove_classification` take `materials`, the names
   of the model's materials, beside `ids` or instead of them. IfcRelAssociatesClassification relates no resource, and
@@ -152,6 +152,10 @@ for every program that models through them: buttons and the mouse, code and AI, 
   clears the Tag, and a designation given to more than one object is noted.
 - **Licensed systems unnamed** (1.25.1, catalogue 1.21.1): the tool text and the refusal of `set_reference_designation` name no
   classification system that needs a licence; the form of a designation is checked as before.
+- **Split and merge walls** (1.26.0, catalogue 1.22.0): `split_wall` splits a wall at a distance from its start into the wall,
+  which keeps its GlobalId, and a new one with its type, material, properties and classes; `merge_walls` merges two walls that
+  meet end to end on one line into the first. Openings move to the wall they lie in, with their doors and windows, keeping their
+  place and GlobalIds; an opening across the split, and walls that differ or run opposite ways, are refused.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

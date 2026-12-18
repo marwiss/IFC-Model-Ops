@@ -35,7 +35,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.25.1"
+__version__ = "1.26.0"
 
 
 class ModelOpsError(Exception):
@@ -923,7 +923,7 @@ class _ChangeSet:
             written all the same, and a note says so (op_set_reference_designation).
     """
 
-    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type")
+    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
@@ -4155,6 +4155,132 @@ class _ChangeSet:
                 if p.is_a("IfcElement"):
                     out += [p] + _ChangeSet.parts_of(p)
         return out
+
+    def op_split_wall(self, op):
+        """Split a wall of create_wall's form in two at `at` metres from its start (Bonsai's Split, PLAN 15 b). The wall keeps its
+        GlobalId and runs from its start to the split; the new wall (the step's ref) runs on from there to the old end, a copy of it
+        (copy_product: the same name, type, material usage, property sets, classes, groups and storey) without its openings. Each
+        opening lies wholly on one side of the split: those beyond it move to the new wall with their doors and windows, keeping their
+        place and GlobalIds (rehost), and one across it is refused. The two walls are joined anew where they meet."""
+        import ifcopenshell.api.root
+        wall = self.entity(op.get("id"))
+        if self.edit_kind(wall) != "wall":
+            raise DataspatiumError("%s #%d %r is not a wall: split_wall splits walls" % (wall.is_a(), wall.id(), _ifc_text(getattr(wall, "Name", None)) or ""))
+        f = self.wall_frame(wall)
+        length = math.dist(f["start"], f["end"])
+        at = _cs_num(op, "at", positive=True)
+        if at < self.MIN_WALL or at > length - self.MIN_WALL:
+            raise DataspatiumError("at must leave at least %g m of wall #%d on each side: from %g to %.4g m along its %.4g m"
+                                   % (self.MIN_WALL, wall.id(), self.MIN_WALL, length - self.MIN_WALL, length))
+        u = ((f["end"][0] - f["start"][0]) / length, (f["end"][1] - f["start"][1]) / length)
+        point = [f["start"][0] + u[0] * at, f["start"][1] + u[1] * at]
+        line = f["line"]
+        sense = 1.0 if line[1][0] >= line[0][0] else -1.0
+        cut, tol = line[0][0] + sense * self.u(at), self.u(0.001)
+        later = []
+        for rel in list(getattr(wall, "HasOpenings", None) or ()):
+            o = rel.RelatedOpeningElement
+            label = "opening #%d %r" % (o.id(), _ifc_text(o.Name) or "")
+            box = self.opening_box(o, wall)
+            if box is None:
+                raise DataspatiumError("%s in wall #%d is not a box along the wall, so which part it goes with cannot be told; ask the person what to do with it" % (label, wall.id()))
+            a, b = sorted(((box[0] - cut) * sense, (box[1] - cut) * sense))
+            if b <= tol:
+                continue
+            if a >= -tol:
+                later.append(o)
+                continue
+            raise DataspatiumError("%s reaches across %.4g m along wall #%d, where it would be split: split it elsewhere, or move the opening first with edit_element (offset)"
+                                   % (label, at, wall.id()))
+        new = self.copy_product(wall, {})
+        for rel in list(getattr(new, "HasOpenings", None) or ()):  # the copy's openings: the wall's own move over instead
+            o = rel.RelatedOpeningElement
+            for fr in list(getattr(o, "HasFillings", None) or ()):
+                ifcopenshell.api.root.remove_product(self.m, product=fr.RelatedBuildingElement)
+            ifcopenshell.api.root.remove_product(self.m, product=o)
+        for o in later:
+            self.rehost(o, wall, new)
+        self.edit_wall(wall, {"end": point})
+        self.edit_wall(new, {"start": point})
+        self.register(new, self.container(new))
+
+    def op_merge_walls(self, op):
+        """Merge two walls of create_wall's form into the first (Bonsai's Merge, PLAN 15 b): they lie on one line, run the same way,
+        meet end to end and have the same storey, thickness, height, base, type and layers' side. The first keeps its GlobalId and
+        reaches over both; the second's openings move to it with their doors and windows, keeping their place and GlobalIds
+        (rehost), and the second is deleted with its own property sets, classes and groups. A wall that runs the other way is
+        refused: mirror it first across its own axis (mirror_elements) so that its layers lie on the same side."""
+        import ifcopenshell.api.root
+        ids = op.get("ids")
+        if not isinstance(ids, (list, tuple)) or len(ids) != 2:
+            raise DataspatiumError("ids must be two walls: the one that stays, then the one merged into it")
+        a, b = self.elements(op)
+        if a.id() == b.id():
+            raise DataspatiumError("ids must be two different walls")
+        for w in (a, b):
+            if self.edit_kind(w) != "wall":
+                raise DataspatiumError("%s #%d %r is not a wall: merge_walls merges walls" % (w.is_a(), w.id(), _ifc_text(getattr(w, "Name", None)) or ""))
+        fa, fb = self.wall_frame(a), self.wall_frame(b)
+        la = math.dist(fa["start"], fa["end"])
+        ua = ((fa["end"][0] - fa["start"][0]) / la, (fa["end"][1] - fa["start"][1]) / la)
+        lb = math.dist(fb["start"], fb["end"])
+        ub = ((fb["end"][0] - fb["start"][0]) / lb, (fb["end"][1] - fb["start"][1]) / lb)
+        what = "walls #%d and #%d" % (a.id(), b.id())
+        if fa["storey"] is not fb["storey"] and fa["storey"].id() != fb["storey"].id():
+            raise DataspatiumError("%s are on different storeys" % what)
+        same = [("thickness", abs(fa["thickness"] - fb["thickness"]) <= 1e-6), ("height", abs(fa["height"] - fb["height"]) <= 1e-6),
+                ("base", abs(fa["base"] - fb["base"]) * self.scale <= 1e-6 and abs(fa["z"] - fb["z"]) * self.scale <= 1e-6),
+                ("type", self.type_of(a) == self.type_of(b)), ("layers' side", abs(fa["off"] - fb["off"]) * self.scale <= 1e-6)]
+        differ = [k for k, ok in same if not ok]
+        if differ:
+            raise DataspatiumError("%s differ in %s: change one with edit_element first" % (what, ", ".join(differ)))
+        dot = ua[0] * ub[0] + ua[1] * ub[1]
+        off = max(abs((p[0] - fa["start"][0]) * ua[1] - (p[1] - fa["start"][1]) * ua[0]) for p in (fb["start"], fb["end"]))
+        if abs(dot) < 1.0 - 1e-6 or off > 0.001:
+            raise DataspatiumError("%s do not lie on one line" % what)
+        if dot < 0:
+            raise DataspatiumError("wall #%d runs the other way from wall #%d: mirror it first across its own axis with mirror_elements (start and end on its axis), so that its layers lie on the same side" % (b.id(), a.id()))
+        t0 = (fb["start"][0] - fa["start"][0]) * ua[0] + (fb["start"][1] - fa["start"][1]) * ua[1]
+        t1 = t0 + lb
+        if not (abs(t0 - la) <= 0.001 or abs(t1) <= 0.001):
+            raise DataspatiumError("%s do not meet end to end: %.4g m lie between them, or they overlap" % (what, max(t0 - la, -t1)))
+        lo, hi = min(0.0, t0), max(la, t1)
+        start = [fa["start"][0] + ua[0] * lo, fa["start"][1] + ua[1] * lo]
+        end = [fa["start"][0] + ua[0] * hi, fa["start"][1] + ua[1] * hi]
+        for rel in list(getattr(b, "HasOpenings", None) or ()):
+            self.rehost(rel.RelatedOpeningElement, b, a)
+        rec = self.record(b, self.container(b))
+        rec["with"] = a.id()
+        self.deleted.append(rec)
+        self.changed.pop(b.id(), None)
+        self.unbounded.update(x.RelatingSpace.id() for x in (getattr(b, "ProvidesBoundaries", None) or ()) if x.RelatingSpace is not None)
+        self.moving_wall(b)
+        self.unjoin(b)
+        ifcopenshell.api.root.remove_product(self.m, product=b)
+        self.edit_wall(a, {"start": start, "end": end})
+
+    @staticmethod
+    def type_of(e):
+        """The id of an element's type, or None."""
+        return next((r.RelatingType.id() for r in (getattr(e, "IsTypedBy", None) or ()) if r.RelatingType is not None), None)
+
+    def rehost(self, opening, old, new):
+        """Move an opening with its doors and windows from the wall old to the wall new, keeping its place in the world and its
+        GlobalId: its IfcRelVoidsElement names new, and its placement, and a door's or window's placed in old, are written relative
+        to new's."""
+        target = new.ObjectPlacement
+        inv = _cs_invert(_cs_placement(target))
+        for x in [opening] + [fr.RelatedBuildingElement for fr in (getattr(opening, "HasFillings", None) or ())]:
+            pl = getattr(x, "ObjectPlacement", None)
+            if pl is None or not pl.is_a("IfcLocalPlacement") or pl.PlacementRelTo is None or pl.PlacementRelTo.id() != old.ObjectPlacement.id():
+                continue
+            world = _cs_placement(pl)
+            pl.PlacementRelTo = target
+            self.set_local(pl, _cs_compose(inv, world))
+            self.touch(x)
+        for r in (getattr(opening, "VoidsElements", None) or ()):
+            r.RelatingBuildingElement = new
+        self.touch(opening)
 
     def op_delete_elements(self, op):
         """Delete elements; the doors and windows in an element's openings go with it, and so do the parts of a whole (parts_of), so

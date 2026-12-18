@@ -1448,6 +1448,79 @@ class CopyTurnMirrorTest(unittest.TestCase):
         self.assertIn("holds", str(caught.exception))
 
 
+@unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
+class SplitMergeTest(unittest.TestCase):
+    """split_wall and merge_walls (1.26.0, catalogue 1.22.0)."""
+
+    house, axis = staticmethod(CopyTurnMirrorTest.house), staticmethod(CopyTurnMirrorTest.axis)
+
+    @staticmethod
+    def doors(cs, wall):
+        """Each door's opening along the wall, from its start, in metres, with the door's GlobalId."""
+        out = []
+        for rel in getattr(wall, "HasOpenings", None) or ():
+            o = rel.RelatedOpeningElement
+            box = cs.opening_box(o, wall)
+            out.append((round(box[0] * cs.scale, 6), round(box[1] * cs.scale, 6), o.HasFillings[0].RelatedBuildingElement.GlobalId))
+        return sorted(out)
+
+    def test_split(self):
+        model, cs = self.house()
+        wall = cs.refs["new-1"]
+        guid, door = wall.GlobalId, wall.HasOpenings[0].RelatedOpeningElement.HasFillings[0].RelatedBuildingElement.GlobalId
+        cs.apply([{"tool": "split_wall", "id": "new-1", "at": 3}])
+        new = cs.refs["new-4"]
+        self.assertEqual((wall.GlobalId, self.axis(cs, wall)), (guid, [(0.0, 0.0), (3.0, 0.0)]), "the wall keeps its GlobalId and its start")
+        self.assertEqual(self.axis(cs, new), [(3.0, 0.0), (6.0, 0.0)])
+        self.assertEqual((new.Name, cs.container(new).Name), ("W1", "Plan 1"))
+        self.assertEqual(self.doors(cs, wall), [(1.0, 2.0, door)], "the door before the split stays")
+        self.assertEqual(self.doors(cs, new), [], "the copy's openings are not kept")
+        self.assertEqual((len(model.by_type("IfcDoor")), len(model.by_type("IfcOpeningElement"))), (1, 1))
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        # Split again before the door: the door moves to the new wall with its GlobalId, where it lay.
+        cs.apply([{"tool": "split_wall", "id": guid, "at": 0.5}])
+        newer = cs.refs["new-5"]
+        self.assertEqual(self.doors(cs, newer), [(0.5, 1.5, door)])
+        self.assertEqual(self.doors(cs, wall), [])
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        for at, words in ((1.0, "reaches across"), (0.005, "at least"), (2.999, "at least")):
+            with self.subTest(at=at):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([{"tool": "split_wall", "id": "new-5" if at == 1.0 else guid, "at": at}])
+                self.assertIn(words, str(caught.exception))
+        with self.assertRaises(core.ModelOpsError) as caught:
+            cs.apply([{"tool": "split_wall", "id": "new-3", "at": 1}])
+        self.assertIn("not a wall", str(caught.exception))
+
+    def test_merge(self):
+        model, cs = self.house()
+        wall = cs.refs["new-1"]
+        guid, door = wall.GlobalId, wall.HasOpenings[0].RelatedOpeningElement.HasFillings[0].RelatedBuildingElement.GlobalId
+        cs.apply([{"tool": "split_wall", "id": "new-1", "at": 0.5}])
+        cs.apply([{"tool": "merge_walls", "ids": ["new-1", "new-4"]}])
+        self.assertEqual((wall.GlobalId, self.axis(cs, wall)), (guid, [(0.0, 0.0), (6.0, 0.0)]), "one wall again, with its GlobalId")
+        self.assertEqual(len(model.by_type("IfcWall")), 1)
+        self.assertEqual(self.doors(cs, wall), [(1.0, 2.0, door)], "the door back in it, where it lay")
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        # The later wall given first: it reaches back over the earlier one.
+        cs.apply([{"tool": "split_wall", "id": "new-1", "at": 4}])
+        later = cs.refs["new-5"]
+        cs.apply([{"tool": "merge_walls", "ids": ["new-5", "new-1"]}])
+        self.assertEqual(self.axis(cs, later), [(0.0, 0.0), (6.0, 0.0)])
+        self.assertEqual(self.doors(cs, later), [(1.0, 2.0, door)])
+        self.assertEqual(len(model.by_type("IfcWall")), 1)
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        cs.apply([{"tool": "create_wall", "storey": "Plan 1", "start": [6, 1], "end": [9, 1], "thickness": 0.2, "height": 3},
+                  {"tool": "create_wall", "storey": "Plan 1", "start": [9, 0], "end": [6, 0], "thickness": 0.2, "height": 3},
+                  {"tool": "create_wall", "storey": "Plan 1", "start": [7, 0], "end": [9, 0], "thickness": 0.2, "height": 3},
+                  {"tool": "create_wall", "storey": "Plan 1", "start": [6, 0], "end": [9, 0], "thickness": 0.3, "height": 3}])
+        for other, words in (("new-6", "one line"), ("new-7", "other way"), ("new-8", "end to end"), ("new-9", "thickness"), ("new-5", "two different")):
+            with self.subTest(other=other):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([{"tool": "merge_walls", "ids": ["new-5", other]}])
+                self.assertIn(words, str(caught.exception))
+
+
 @unittest.skipUnless(HAS_IFCOPENSHELL, "IfcOpenShell is not installed")
 class FillTypeTest(unittest.TestCase):
     """edit_fill_type (1.12.0): a door's and a window's lining and panels."""

@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.21.1",
+  "catalogue": "1.22.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -4495,6 +4495,70 @@
               }
             ]
           }
+        }
+      ]
+    },
+    {
+      "name": "split_wall",
+      "since": "1.22.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Split a wall in two at a distance from its start.",
+      "description": "Split a wall that create_wall made (id is its id, GlobalId or ref) in two at at metres from its start. The wall keeps its GlobalId and runs from its start to the split; the new wall, the step's ref, runs on to the old end with the same name, type, material, property sets, classes, groups and storey. Each opening must lie wholly on one side of the split: the openings beyond it move to the new wall with their doors and windows, keeping their place and GlobalIds, and an opening across the split is refused. at leaves at least 0.01 m on each side. The two walls are joined where they meet. Answers the ref of the new wall.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "split_wall"},
+          "id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "at": {"type": "number", "exclusiveMinimum": 0}
+        },
+        "required": ["tool", "id", "at"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {"type": ["integer", "string"]},
+          "at": {"type": "number"}
+        }
+      },
+      "limits": ["min_wall_length"],
+      "examples": [
+        {
+          "tool": {"id": "new-4", "at": 4},
+          "operation": {"tool": "split_wall", "id": "new-4", "at": 4}
+        }
+      ]
+    },
+    {
+      "name": "merge_walls",
+      "since": "1.22.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Merge two walls that meet end to end on one line into the first.",
+      "description": "Merge two walls that create_wall made into the first of ids (each an id, GlobalId or ref): they lie on one line, run the same way, meet end to end and have the same storey, thickness, height, base, type and side of their layers. The first keeps its GlobalId and reaches over both; the second's openings move to it with their doors and windows, keeping their place and GlobalIds, and the second is deleted with its own property sets, classes and groups. A wall that runs the other way is refused: mirror it first across its own axis with mirror_elements, so that its layers lie on the same side.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "merge_walls"},
+          "ids": {"type": "array", "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "minItems": 2, "maxItems": 2}
+        },
+        "required": ["tool", "ids"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {"type": "array", "items": {"type": ["integer", "string"]}}
+        }
+      },
+      "limits": [],
+      "examples": [
+        {
+          "tool": {"ids": ["new-4", "new-19"]},
+          "operation": {"tool": "merge_walls", "ids": ["new-4", "new-19"]}
         }
       ]
     }
