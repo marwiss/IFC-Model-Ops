@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.22.0",
+  "catalogue": "1.23.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -31,7 +31,7 @@
       "value": 500,
       "unit": "count",
       "applies": "both",
-      "where": "ids of set_properties, set_classification, assign, transform_elements, rotate_elements, mirror_elements, copy_elements, delete_elements, set_document, set_group, set_approval, change_type and set_reference_designation (its designations); materials of set_classification and remove_classification"
+      "where": "ids of set_properties, set_classification, assign, transform_elements, rotate_elements, mirror_elements, copy_elements, delete_elements, set_document, set_group, set_approval, change_type, set_reference_designation (its designations), align_walls, extend_walls and create_footings; materials of set_classification and remove_classification"
     },
     "max_parents": {
       "value": 16,
@@ -4559,6 +4559,111 @@
         {
           "tool": {"ids": ["new-4", "new-19"]},
           "operation": {"tool": "merge_walls", "ids": ["new-4", "new-19"]}
+        }
+      ]
+    },
+    {
+      "name": "align_walls",
+      "since": "1.23.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Move walls across their axes so that a face lines up with a face of a parallel wall.",
+      "description": "Align walls that create_wall made (ids, each an id, GlobalId or ref) with the wall to on the same storey, which they must be parallel to: each moves across its own axis, keeping its length, direction, GlobalId and openings, so that its face on side lies on that face of to. side is left or right of to seen from its start toward its end, or centre for the middle of the thickness; for walls drawn counter-clockwise around a building, right is outside. Walls already in line are left as they are. Joins are made anew.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "align_walls"},
+          "ids": {"type": "array", "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "minItems": 1, "maxItems": 500},
+          "to": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "side": {"enum": ["left", "centre", "right"]}
+        },
+        "required": ["tool", "ids", "to", "side"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {"type": "array", "items": {"type": ["integer", "string"]}},
+          "to": {"type": ["integer", "string"]},
+          "side": {"type": "string"}
+        }
+      },
+      "limits": ["max_ids"],
+      "examples": [
+        {
+          "tool": {"ids": [212, 230], "to": 177, "side": "right"},
+          "operation": {"tool": "align_walls", "ids": [212, 230], "to": 177, "side": "right"}
+        }
+      ]
+    },
+    {
+      "name": "extend_walls",
+      "since": "1.23.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Extend walls up to the underside of a slab above them.",
+      "description": "Extend walls that create_wall made (ids, each an id, GlobalId or ref) up to the underside of the slab to (an id, GlobalId or ref of a slab create_slab made, on their storey or one above), which must lie above each wall and over it: each gets the height that takes its top to the slab, its openings staying where they are and within it, and an IfcRelConnectsElements from the wall to the slab, which replaces one the wall had to another slab or roof. A roof is refused for now, since its faces slope: change the walls' height with edit_element instead.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "extend_walls"},
+          "ids": {"type": "array", "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "minItems": 1, "maxItems": 500},
+          "to": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}
+        },
+        "required": ["tool", "ids", "to"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {"type": "array", "items": {"type": ["integer", "string"]}},
+          "to": {"type": ["integer", "string"]}
+        }
+      },
+      "limits": ["max_ids", "min_wall_length"],
+      "examples": [
+        {
+          "tool": {"ids": ["new-4", "new-5"], "to": "2O2Fr$t4X7Zf8NOew3FLOS"},
+          "operation": {"tool": "extend_walls", "ids": ["new-4", "new-5"], "to": "2O2Fr$t4X7Zf8NOew3FLOS"}
+        }
+      ]
+    },
+    {
+      "name": "create_footings",
+      "since": "1.23.0",
+      "effect": "create",
+      "ref": "per_item",
+      "server": true,
+      "summary": "Put a strip footing under each of the walls given.",
+      "description": "Put a strip footing (IfcFooting STRIP_FOOTING) under each wall that create_wall made (ids, each an id, GlobalId or ref): width wide and depth deep in metres, from the wall's start to its end, centred under the wall's body with its top at the wall's base, in the wall's storey, named name (null: Footing). Each wall given gets a ref to its footing, in the order given.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "create_footings"},
+          "ids": {"type": "array", "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "minItems": 1, "maxItems": 500},
+          "width": {"type": "number", "exclusiveMinimum": 0},
+          "depth": {"type": "number", "exclusiveMinimum": 0},
+          "name": {"type": ["string", "null"], "maxLength": 200}
+        },
+        "required": ["tool", "ids", "width", "depth", "name"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {"type": "array", "items": {"type": ["integer", "string"]}},
+          "width": {"type": "number"},
+          "depth": {"type": "number"},
+          "name": {"type": ["string", "null"]}
+        }
+      },
+      "limits": ["max_ids", "text_length"],
+      "examples": [
+        {
+          "tool": {"ids": ["new-4", "new-5"], "width": 0.6, "depth": 0.4, "name": "Grund"},
+          "operation": {"tool": "create_footings", "ids": ["new-4", "new-5"], "width": 0.6, "depth": 0.4, "name": "Grund"}
         }
       ]
     }

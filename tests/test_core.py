@@ -108,7 +108,7 @@ def examples():
     for op in CATALOGUE["operations"]:
         for ex in op["examples"]:
             o = ex["operation"]
-            named = [o.get("id")] + list(o.get("ids") or []) + [o.get("wall_id")]
+            named = [o.get("id")] + list(o.get("ids") or []) + [o.get("wall_id"), o.get("to")]
             if o["tool"] == "create_spaces" or o.get("library") is not None or any(n is not None and not str(n).startswith("new-") for n in named):
                 continue
             out.append(o)
@@ -1522,6 +1522,105 @@ class SplitMergeTest(unittest.TestCase):
 
 
 @unittest.skipUnless(HAS_IFCOPENSHELL, "IfcOpenShell is not installed")
+class AlignExtendFootingTest(unittest.TestCase):
+    """align_walls, extend_walls and create_footings (1.27.0, catalogue 1.23.0)."""
+
+    axis = staticmethod(CopyTurnMirrorTest.axis)
+
+    @staticmethod
+    def house(*ops):
+        """Plan 1 at 0 m and Plan 2 at 3 m; W1 from (0, 0) to (6, 0), 0.2 m thick and 2.5 m high with a door 1 m from its start (new-1,
+        new-2), W2 from (8, 3) to (12, 3), 0.3 m thick (new-3), and W3 from (18, 5) back to (14, 5), 0.1 m thick (new-4)."""
+        model = base_model()
+        cs = core.ChangeSet(model)
+        wall = lambda name, a, b, t: {"tool": "create_wall", "storey": "Plan 1", "start": a, "end": b, "thickness": t, "height": 2.5, "name": name}
+        cs.apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}, {"name": "Plan 2", "elevation": 3}], "grid": None},
+                  wall("W1", [0, 0], [6, 0], 0.2),
+                  {"tool": "create_opening", "wall_id": "new-1", "offset": 1, "width": 1, "height": 2.1, "sill": 0, "fill": "door", "name": "D1"},
+                  wall("W2", [8, 3], [12, 3], 0.3), wall("W3", [18, 5], [14, 5], 0.1)] + list(ops))
+        return model, cs
+
+    def test_align(self):
+        model, cs = self.house()
+        w2, w3 = cs.refs["new-3"], cs.refs["new-4"]
+        guid = w2.GlobalId
+        cs.apply([{"tool": "align_walls", "ids": ["new-3", "new-4"], "to": "new-1", "side": "left"}])
+        self.assertEqual(self.axis(cs, w2), [(8.0, -0.05), (12.0, -0.05)], "W2's left face on W1's, at 0.1 m")
+        self.assertEqual(self.axis(cs, w3), [(18.0, 0.05), (14.0, 0.05)], "W3 runs the other way: its face toward +y on W1's")
+        self.assertEqual(w2.GlobalId, guid)
+        cs.apply([{"tool": "align_walls", "ids": ["new-3"], "to": "new-1", "side": "centre"}])
+        self.assertEqual(self.axis(cs, w2), [(8.0, 0.0), (12.0, 0.0)])
+        cs.apply([{"tool": "align_walls", "ids": ["new-3", "new-4"], "to": "new-1", "side": "right"}])
+        self.assertEqual(self.axis(cs, w2), [(8.0, 0.05), (12.0, 0.05)], "W2's right face on W1's, at -0.1 m")
+        self.assertEqual(self.axis(cs, w3), [(18.0, -0.05), (14.0, -0.05)])
+        # W1 with its door, aligned with W2: the door keeps its place along it.
+        cs.apply([{"tool": "align_walls", "ids": ["new-1"], "to": "new-3", "side": "centre"}])
+        w1 = cs.refs["new-1"]
+        self.assertEqual(self.axis(cs, w1), [(0.0, 0.05), (6.0, 0.05)])
+        self.assertEqual(CopyTurnMirrorTest.door_box(cs, w1), (1.0, 2.0))
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        cs.apply([{"tool": "create_wall", "storey": "Plan 1", "start": [20, 0], "end": [20, 4], "thickness": 0.2, "height": 2.5, "name": "W4"},
+                  {"tool": "create_wall", "storey": "Plan 2", "start": [0, 6], "end": [6, 6], "thickness": 0.2, "height": 2.5, "name": "W5"}])
+        for ids, to, side, words in ((["new-5"], "new-1", "left", "not parallel"), (["new-6"], "new-1", "left", "another storey"),
+                                     (["new-1", "new-3"], "new-1", "left", "must not hold"), (["new-3"], "new-1", "outside", "side must be"),
+                                     (["new-3", "new-3"], "new-1", "left", "twice"), (["new-2"], "new-1", "left", "not a wall")):
+            with self.subTest(words=words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([{"tool": "align_walls", "ids": ids, "to": to, "side": side}])
+                self.assertIn(words, str(caught.exception))
+
+    @staticmethod
+    def connected(wall):
+        return [(r.is_a(), r.RelatedElement.Name) for r in (wall.ConnectedTo or ()) if r.is_a() == "IfcRelConnectsElements"]
+
+    def test_extend(self):
+        floor = lambda name, storey: {"tool": "create_slab", "storey": storey, "outline": [[-1, -1], [7, -1], [7, 4], [-1, 4]], "thickness": 0.25, "name": name}
+        model, cs = self.house(floor("S2", "Plan 2"), floor("S1", "Plan 1"))
+        w1 = cs.refs["new-1"]
+        cs.apply([{"tool": "extend_walls", "ids": ["new-1"], "to": "new-5"}])
+        self.assertAlmostEqual(cs.wall_frame(w1)["height"], 2.75, 9, "up to the underside of S2, 3 m less its 0.25 m")
+        self.assertEqual(self.connected(w1), [("IfcRelConnectsElements", "S2")])
+        self.assertEqual(CopyTurnMirrorTest.door_box(cs, w1), (1.0, 2.0), "the door stays")
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        cs.apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 3", "elevation": 6}], "grid": None}, floor("S3", "Plan 3"),
+                  {"tool": "extend_walls", "ids": ["new-1"], "to": "new-7"}])
+        self.assertAlmostEqual(cs.wall_frame(w1)["height"], 5.75, 9)
+        self.assertEqual(self.connected(w1), [("IfcRelConnectsElements", "S3")], "the connection to S2 is replaced")
+        cs.apply([{"tool": "create_roof", "storey": "Plan 2", "shape": "flat", "outline": [[-1, -1], [7, -1], [7, 4], [-1, 4]], "pitch": None,
+                   "overhang": None, "thickness": None, "ridge": None, "base": None, "name": "R"}])
+        for ids, to, words in ((["new-1"], "new-6", "does not lie above"), (["new-3"], "new-5", "does not stand under"),
+                               (["new-1"], "new-8", "is a roof"), (["new-5"], "new-5", "not a wall"), (["new-1"], "new-2", "not a slab")):
+            with self.subTest(words=words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([{"tool": "extend_walls", "ids": ids, "to": to}])
+                self.assertIn(words, str(caught.exception))
+        # A slab whose underside lies below the door's top: the door would reach beyond the wall.
+        cs.apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Mezzanine", "elevation": 2}], "grid": None}, floor("M", "Mezzanine")])
+        with self.assertRaises(core.ModelOpsError) as caught:
+            cs.apply([{"tool": "extend_walls", "ids": ["new-1"], "to": "new-9"}])
+        self.assertIn("reach beyond", str(caught.exception))
+
+    def test_footings(self):
+        import ifcopenshell.geom
+        model, cs = self.house({"tool": "create_footings", "ids": ["new-1", "new-4"], "width": 0.6, "depth": 0.4, "name": "Grund"})
+        footings = [cs.refs["new-5"], cs.refs["new-6"]]
+        self.assertEqual([(f.is_a(), f.PredefinedType, f.Name, cs.container(f).Name) for f in footings], [("IfcFooting", "STRIP_FOOTING", "Grund", "Plan 1")] * 2)
+        settings = ifcopenshell.geom.settings()
+        settings.set("use-world-coords", True)
+        boxes = []
+        for f in footings:
+            v = ifcopenshell.geom.create_shape(settings, f).geometry.verts
+            xs, ys, zs = v[0::3], v[1::3], v[2::3]
+            boxes.append([round(x, 6) for x in (min(xs), max(xs), min(ys), max(ys), min(zs), max(zs))])
+        self.assertEqual(boxes, [[0.0, 6.0, -0.3, 0.3, -0.4, 0.0], [14.0, 18.0, 4.7, 5.3, -0.4, 0.0]], "under each wall, centred, its top at the wall's base")
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        for ids, words in ((["new-2"], "not a wall"), (["new-1", "new-1"], "twice")):
+            with self.subTest(words=words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([{"tool": "create_footings", "ids": ids, "width": 0.6, "depth": 0.4, "name": None}])
+                self.assertIn(words, str(caught.exception))
+
+
 class FillTypeTest(unittest.TestCase):
     """edit_fill_type (1.12.0): a door's and a window's lining and panels."""
 

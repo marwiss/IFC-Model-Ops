@@ -35,7 +35,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.26.0"
+__version__ = "1.27.0"
 
 
 class ModelOpsError(Exception):
@@ -364,6 +364,21 @@ def _cs_in_convex(poly, p, eps=1e-6):
         elif s != sign:
             return False
     return True
+
+
+def _cs_in_or_near(poly, p, tol):
+    """Whether the point p lies in the polygon poly (x, y; any simple polygon) or within tol of its edge."""
+    inside = False
+    for i in range(len(poly)):
+        a, b = poly[i], poly[(i + 1) % len(poly)]
+        if (a[1] > p[1]) != (b[1] > p[1]) and p[0] < a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]):
+            inside = not inside
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        n2 = dx * dx + dy * dy
+        t = 0.0 if n2 < 1e-24 else max(0.0, min(1.0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / n2))
+        if math.dist(p, (a[0] + t * dx, a[1] + t * dy)) <= tol:
+            return True
+    return inside
 
 
 def _cs_turn(m, v):
@@ -923,7 +938,7 @@ class _ChangeSet:
             written all the same, and a note says so (op_set_reference_designation).
     """
 
-    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall")
+    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
@@ -4258,6 +4273,122 @@ class _ChangeSet:
         self.unjoin(b)
         ifcopenshell.api.root.remove_product(self.m, product=b)
         self.edit_wall(a, {"start": start, "end": end})
+
+    WALL_SIDES = ("left", "centre", "right")
+
+    def wall_line(self, f):
+        """A wall frame's start (metres), unit direction u from start to end, left normal n, length (metres) and the offset of its
+        body's centre from its axis along n (metres), read in the storey's plane whichever way its Axis runs."""
+        s = self.scale
+        length = math.dist(f["start"], f["end"])
+        u = ((f["end"][0] - f["start"][0]) / length, (f["end"][1] - f["start"][1]) / length)
+        n = (-u[1], u[0])
+        line = f["line"]
+        c = _cs_at(f["rel"], (line[0][0], line[0][1] + f["off"], 0.0))
+        off = (c[0] * s - f["start"][0]) * n[0] + (c[1] * s - f["start"][1]) * n[1]
+        return f["start"], u, n, length, off
+
+    def op_align_walls(self, op):
+        """Align walls with a reference wall (Bonsai's Align exterior, centre and interior, PLAN 15 b): each wall of ids, parallel to
+        the wall `to` and on its storey, moves across its own axis so that its face on side (left or right of `to` seen from its
+        start toward its end) lies on that face of `to`, or with centre its body's centre on that of `to`. Each keeps its length,
+        GlobalId, openings and place along its line, and its joins are made anew (edit_wall)."""
+        side = op.get("side")
+        if side not in self.WALL_SIDES:
+            raise DataspatiumError("side must be left, centre or right: the face of the wall to, seen from its start toward its end")
+        ref = self.entity(op.get("to"))
+        walls = self.elements(op)
+        for w in [ref] + walls:
+            if self.edit_kind(w) != "wall":
+                raise DataspatiumError("%s #%d %r is not a wall: align_walls aligns walls" % (w.is_a(), w.id(), _ifc_text(getattr(w, "Name", None)) or ""))
+        if any(w.id() == ref.id() for w in walls):
+            raise DataspatiumError("ids must not hold the wall to, which the others are aligned with")
+        if len({w.id() for w in walls}) != len(walls):
+            raise DataspatiumError("ids must not name a wall twice")
+        fr = self.wall_frame(ref)
+        a, u, n, _l, off = self.wall_line(fr)
+        sign = {"left": 1.0, "centre": 0.0, "right": -1.0}[side]
+        target = a[0] * n[0] + a[1] * n[1] + off + sign * fr["thickness"] / 2.0
+        moves = []
+        for w in walls:
+            f = self.wall_frame(w)
+            if f["storey"].id() != fr["storey"].id():
+                raise DataspatiumError("wall #%d is on another storey than wall #%d" % (w.id(), ref.id()))
+            b, v, m, _lw, offw = self.wall_line(f)
+            if abs(u[0] * v[1] - u[1] * v[0]) > 1e-6:
+                raise DataspatiumError("wall #%d is not parallel to wall #%d" % (w.id(), ref.id()))
+            centre = b[0] * n[0] + b[1] * n[1] + offw * (m[0] * n[0] + m[1] * n[1])
+            shift = target - (centre + sign * f["thickness"] / 2.0)
+            if abs(shift) > 1e-9:
+                moves.append((w, f, shift))
+        for w, f, shift in moves:
+            d = (n[0] * shift, n[1] * shift)
+            self.edit_wall(w, {"start": [f["start"][0] + d[0], f["start"][1] + d[1]], "end": [f["end"][0] + d[0], f["end"][1] + d[1]]})
+
+    def op_extend_walls(self, op):
+        """Extend walls up to the underside of a slab above them (Bonsai's extend to slab, PLAN 15 b): each wall of ids, of
+        create_wall's form and standing under the slab `to`, gets the height that takes its top to the slab's underside, its openings
+        staying where they are and within it (edit_wall), and an IfcRelConnectsElements from the wall to the slab, which replaces one
+        the wall had to another slab or roof. A roof, whose faces slope, is refused for now."""
+        import ifcopenshell.guid
+        slab = self.entity(op.get("to"))
+        kind = self.edit_kind(slab)
+        if kind in ("roof", "roof slab"):
+            raise DataspatiumError("%s #%d is a roof, whose faces slope: extend the walls to a slab, or change their height with edit_element" % (slab.is_a(), slab.id()))
+        if kind != "slab":
+            raise DataspatiumError("%s #%d %r is not a slab: extend_walls extends walls to a slab" % (slab.is_a(), slab.id(), _ifc_text(getattr(slab, "Name", None)) or ""))
+        g = self.slab_frame(slab)
+        P = _cs_placement(slab.ObjectPlacement)
+        walls = self.elements(op)
+        if len({w.id() for w in walls}) != len(walls):
+            raise DataspatiumError("ids must not name a wall twice")
+        plan = []
+        for w in walls:
+            if self.edit_kind(w) != "wall":
+                raise DataspatiumError("%s #%d %r is not a wall: extend_walls extends walls" % (w.is_a(), w.id(), _ifc_text(getattr(w, "Name", None)) or ""))
+            f = self.wall_frame(w)
+            B = _cs_compose(_cs_compose(_cs_invert(f["S"]), P), _cs_axes(g["item"].Position))  # the slab's body in the wall's storey
+            under = B[3][2]
+            T = _cs_compose(_cs_invert(f["S"]), _cs_placement(self.container(slab).ObjectPlacement))
+            outline = [(q[0] * self.scale, q[1] * self.scale) for q in (_cs_at(T, (x / self.scale, y / self.scale, 0.0)) for x, y in g["outline"])]
+            mid = ((f["start"][0] + f["end"][0]) / 2.0, (f["start"][1] + f["end"][1]) / 2.0)
+            if not _cs_in_or_near(outline, mid, f["thickness"] / 2.0 + 0.001):
+                raise DataspatiumError("wall #%d does not stand under slab #%d" % (w.id(), slab.id()))
+            height = (under - f["z"] - f["base"]) * self.scale
+            if height < self.MIN_WALL:
+                raise DataspatiumError("slab #%d does not lie above wall #%d: its underside is %.4g m above the wall's base" % (slab.id(), w.id(), height))
+            plan.append((w, height))
+        for w, height in plan:
+            self.edit_wall(w, {"height": height})
+            for r in list(getattr(w, "ConnectedTo", None) or ()):
+                if r.is_a() == "IfcRelConnectsElements" and r.RelatedElement is not None and (r.RelatedElement.is_a("IfcSlab") or r.RelatedElement.is_a("IfcRoof")):
+                    self.m.remove(r)
+            self.m.create_entity("IfcRelConnectsElements", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingElement=w, RelatedElement=slab)
+            self.touch(w)
+
+    def op_create_footings(self, op):
+        """A strip footing under each wall of ids (Bonsai's footing along walls, PLAN 15 b): an IfcFooting STRIP_FOOTING in the wall's
+        storey, width wide and depth deep, from the wall's start to its end, centred under its body with its top at the wall's base,
+        named name or Footing. Answers one ref per wall, in order."""
+        width = _cs_num(op, "width", positive=True)
+        depth = _cs_num(op, "depth", positive=True)
+        walls = self.elements(op)
+        if len({w.id() for w in walls}) != len(walls):
+            raise DataspatiumError("ids must not name a wall twice")
+        frames = []
+        for w in walls:
+            if self.edit_kind(w) != "wall":
+                raise DataspatiumError("%s #%d %r is not a wall: create_footings puts footings under walls" % (w.is_a(), w.id(), _ifc_text(getattr(w, "Name", None)) or ""))
+            frames.append(self.wall_frame(w))
+        for w, f in zip(walls, frames):
+            a, u, _n, length, off = self.wall_line(f)
+            storey = f["storey"]
+            footing = self.root("IfcFooting", op.get("name") or "Footing")
+            footing.ObjectPlacement = self.placement(storey.ObjectPlacement, self.u(a[0]), self.u(a[1]), f["z"], u[0], u[1])
+            footing.Representation = self.box(self.u(length), self.u(width), self.u(depth), 0.0, self.u(off - width / 2.0), f["base"] - self.u(depth))
+            self.predefined(footing, "STRIP_FOOTING")
+            self.contain(footing, storey)
+            self.register(footing, storey)
 
     @staticmethod
     def type_of(e):
