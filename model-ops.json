@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.27.0",
+  "catalogue": "1.28.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -31,7 +31,7 @@
       "value": 500,
       "unit": "count",
       "applies": "both",
-      "where": "ids of set_properties, set_classification, assign, transform_elements, rotate_elements, mirror_elements, copy_elements, delete_elements, set_document, set_group, set_approval, change_type, set_reference_designation (its designations), align_walls, extend_walls, create_footings, change_class, set_attributes (its items), create_assembly, remove_assembly and array_elements (its ids, and the copies of one step); materials of set_classification and remove_classification"
+      "where": "ids of set_properties, set_classification, assign, transform_elements, rotate_elements, mirror_elements, copy_elements, delete_elements, set_document, set_group, set_approval, change_type, set_reference_designation (its designations), align_walls, extend_walls, create_footings, change_class, set_attributes (its items), create_assembly, remove_assembly, array_elements (its ids, and the copies of one step) and create_coverings; materials of set_classification and remove_classification"
     },
     "max_parents": {
       "value": 16,
@@ -43,7 +43,7 @@
       "value": 200,
       "unit": "characters",
       "applies": "validator",
-      "where": "the texts the validator cuts to this length: names, descriptions, long names, set_approval's texts, set_reference_designation's designations, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name; define_pset_template's names, ifc_class and predefined_type of change_class, create_assembly's name, predefined_type, object_type and type_name (set_attributes has attribute_length)"
+      "where": "the texts the validator cuts to this length: names, descriptions, long names, set_approval's texts, set_reference_designation's designations, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name; define_pset_template's names, ifc_class and predefined_type of change_class, create_assembly's name, predefined_type, object_type and type_name, create_coverings' name (set_attributes has attribute_length)"
     },
     "attribute_length": {
       "value": 255,
@@ -131,7 +131,7 @@
       "value": 5,
       "unit": "m",
       "applies": "both",
-      "where": "define_type: the layers' thicknesses together"
+      "where": "define_type: the layers' thicknesses together; create_coverings: thickness"
     },
     "fill_min_size": {
       "value": 0.3,
@@ -205,7 +205,7 @@
       "applies": "both",
       "where": "create_roof: the bounding box of the outline, or of the storey's walls, along x and along y"
     },
-    "max_depth": {"value": 200, "unit": "m", "applies": "both", "where": "create_element: shape.depth"},
+    "max_depth": {"value": 200, "unit": "m", "applies": "both", "where": "create_element: shape.depth; create_coverings: height"},
     "min_risers": {
       "value": 2,
       "unit": "count",
@@ -3349,7 +3349,7 @@
       "ref": "none",
       "server": true,
       "summary": "Delete elements with what depends on them.",
-      "description": "Delete elements (ids or refs) with what depends on them. Only when the person asked for it in this conversation; confirm must be true to say so, and the person confirms again before approval.",
+      "description": "Delete elements (ids or refs) with what depends on them. Since catalogue 1.28.0 that includes the coverings of a space or an element (those a space contains, and those an IfcRelCoversSpaces or IfcRelCoversBldgElements relates to it), as it includes the parts of a whole. Only when the person asked for it in this conversation; confirm must be true to say so, and the person confirms again before approval.",
       "operation": {
         "type": "object",
         "properties": {
@@ -4888,7 +4888,7 @@
       "ref": "one",
       "server": true,
       "summary": "Group elements of one storey into an assembly (IfcElementAssembly), such as a floor's joists and sheathing.",
-      "description": "Make an assembly (IfcElementAssembly) whose parts are the elements given (ids: ids, GlobalIds or refs), such as a floor's joists and its sheathing, a truss or a wall with its studs. The parts must lie in one storey, be parts of no other whole, and be neither openings nor doors or windows in them. As IFC prescribes, the assembly aggregates them (IfcRelAggregates) and is contained in their storey, and they are no longer contained there themselves; their placements become relative to the assembly's, which lies at the first part's origin, so nothing moves. The assembly has no shape of its own. predefined_type is a value of IFC's IfcElementAssemblyTypeEnum (such as BEAM_GRID, TRUSS, RIGID_FRAME, BRACED_FRAME, SLAB_FIELD, GIRDER; null: NOTDEFINED); USERDEFINED needs object_type. type_name types it with the model's IfcElementAssemblyType of that name, or a new one with the predefined type, so that assemblies that are alike, such as copies of one floor assembly, share their type (not in IFC2X3). A wall that is a part no longer counts as a storey's wall in the plan's topology. copy_elements copies an assembly with its parts; remove_assembly dissolves it again. Answers the ref of the assembly.",
+      "description": "Make an assembly (IfcElementAssembly) whose parts are the elements given (ids: ids, GlobalIds or refs), such as a floor's joists and its sheathing, a truss or a wall with its studs. The parts must lie in one storey, be parts of no other whole, and be neither openings nor doors or windows in them. As IFC prescribes, the assembly aggregates them (IfcRelAggregates) and is contained in their storey, and they are no longer contained there themselves; their placements become relative to the assembly's, which lies at the first part's origin, so nothing moves. The assembly has no shape of its own. predefined_type is a value of IFC's IfcElementAssemblyTypeEnum (such as BEAM_GRID, TRUSS, RIGID_FRAME, BRACED_FRAME, SLAB_FIELD, GIRDER; null: NOTDEFINED); USERDEFINED needs object_type. type_name types it with the model's IfcElementAssemblyType of that name, or a new one with the predefined type, so that assemblies that are alike, such as copies of one floor assembly, share their type (not in IFC2X3). A wall that is a part no longer counts as a storey's wall in the plan's topology. Since catalogue 1.28.0 it counts again: a wall that is a part of an assembly contained in a storey (or of an assembly in such an assembly) is one of that storey's walls for the topology, the joins, IsExternal, create_spaces and create_coverings, as a wall with its ledger still encloses its rooms; the parts of other wholes, such as a dormer's walls, are not. copy_elements copies an assembly with its parts; remove_assembly dissolves it again. Answers the ref of the assembly.",
       "operation": {
         "type": "object",
         "properties": {
@@ -4989,6 +4989,57 @@
         {
           "tool": {"ids": ["1Fh0Qz8WmE2uYdKb5cXa9t"]},
           "operation": {"tool": "remove_assembly", "ids": ["1Fh0Qz8WmE2uYdKb5cXa9t"]}
+        }
+      ]
+    },
+    {
+      "name": "create_coverings",
+      "since": "1.28.0",
+      "effect": "create",
+      "ref": "per_item",
+      "server": true,
+      "summary": "Cover rooms with a flooring or a ceiling, or walls' outer faces with cladding (IfcCovering).",
+      "description": "Make a covering (IfcCovering) for each space or wall given (ids: ids, GlobalIds or refs), such as a room's floor finish and ceiling, or a facade's cladding. predefined_type FLOORING or CEILING covers spaces (IfcSpace), CLADDING covers walls that create_wall made; null takes the type's when it is one of the three. type (null: none) is a covering type (IfcCoveringType, such as define_type's covering): the coverings take it, their thickness is its layers' (thickness null, or the same) and they get its layers as an IfcMaterialLayerSetUsage with the first layer at the exposed face (a flooring's top, a ceiling's underside, a cladding's outside); a type of FLOORING, CEILING or CLADDING carries the kind and must be the one asked for. Without a type thickness (metres) is required. A flooring or ceiling takes the space's own outline less the footprints of its storey's walls, so it reaches the walls' faces: a flooring lies on the space's floor, thickness up; a ceiling's underside is height metres above the floor, or with height null it hangs under the lowest slab above that covers at least half of it (the space's top without one). A cladding lies on the wall's outer face, the side away from the rooms its storey's walls enclose, or on side (left or right seen from the wall's start toward its end; needed for a wall that bounds no room or bounds rooms on both sides), from the wall's base up its height (or height metres), with holes where its openings go through (recesses stay covered) and under the roof a wall reaches by extend_walls; it runs along the face over the end faces of walls joined to it, and past the corner at the wall's end by its thickness where the face turns away, so that walls drawn one after another clad each outer corner once. The covering covers its host as IFC prescribes: in IFC4 and later it is contained in the space (IfcRelContainedInSpatialStructure) or is a part of the wall (IfcRelAggregates), since IfcRelCoversSpaces and IfcRelCoversBldgElements are deprecated there (buildingSMART's rule IFC102); in IFC2X3 it is contained in the storey and related by IfcRelCoversSpaces or IfcRelCoversBldgElements. Each gets Qto_CoveringBaseQuantities (Width, GrossArea, NetArea), and a cladding on the outer face Pset_CoveringCommon.IsExternal true. Deleting the space or the wall deletes its coverings. The covering is made once and does not follow later changes of the room or the wall; delete it and make it anew. Each space or wall given gets a ref to its covering, in the order given.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "create_coverings"},
+          "ids": {"type": "array", "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "minItems": 1, "maxItems": 500},
+          "predefined_type": {"type": ["string", "null"], "enum": ["FLOORING", "CEILING", "CLADDING", null]},
+          "type": {"type": ["integer", "string", "null"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "thickness": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 5},
+          "height": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 200},
+          "side": {"type": ["string", "null"], "enum": ["left", "right", null]},
+          "name": {"type": ["string", "null"], "maxLength": 200}
+        },
+        "required": ["tool", "ids"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {"type": "array", "items": {"type": ["integer", "string"]}},
+          "predefined_type": {"type": ["string", "null"]},
+          "type": {"type": ["integer", "string", "null"]},
+          "thickness": {"type": ["number", "null"]},
+          "height": {"type": ["number", "null"]},
+          "side": {"type": ["string", "null"]},
+          "name": {"type": ["string", "null"]}
+        }
+      },
+      "limits": ["max_ids", "max_layers_thickness", "max_depth", "text_length"],
+      "examples": [
+        {
+          "tool": {"ids": ["2kXq7Tn0b4Bv9sWcR1dYpL", "0Mf3uJx8Q2HwZr6NeA5tKc"], "predefined_type": null, "type": "3Hd9pLs2W7Cn0bQyV4rXeG", "thickness": null, "height": null, "side": null, "name": null},
+          "operation": {"tool": "create_coverings", "ids": ["2kXq7Tn0b4Bv9sWcR1dYpL", "0Mf3uJx8Q2HwZr6NeA5tKc"], "predefined_type": null, "type": "3Hd9pLs2W7Cn0bQyV4rXeG", "thickness": null, "height": null, "side": null, "name": null}
+        },
+        {
+          "tool": {"ids": ["2kXq7Tn0b4Bv9sWcR1dYpL"], "predefined_type": "CEILING", "type": null, "thickness": 0.013, "height": 2.4, "side": null, "name": "Gypsum ceiling"},
+          "operation": {"tool": "create_coverings", "ids": ["2kXq7Tn0b4Bv9sWcR1dYpL"], "predefined_type": "CEILING", "type": null, "thickness": 0.013, "height": 2.4, "side": null, "name": "Gypsum ceiling"}
+        },
+        {
+          "tool": {"ids": ["new-4"], "predefined_type": "CLADDING", "type": null, "thickness": 0.022, "height": null, "side": "right", "name": "Cladding"},
+          "operation": {"tool": "create_coverings", "ids": ["new-4"], "predefined_type": "CLADDING", "type": null, "thickness": 0.022, "height": null, "side": "right", "name": "Cladding"}
         }
       ]
     }

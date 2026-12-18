@@ -2397,6 +2397,217 @@ class AssemblyArrayRecessTest(unittest.TestCase):
             cs.apply([{"tool": "create_assembly", "ids": ["new-1"], "type_name": "T"}])
         self.assertIn("IFC2X3 has no IfcElementAssemblyType", str(caught.exception))
 
+    def test_walls_in_an_assembly_stay_the_storeys(self):
+        """Four walls of a closed outline made parts of an assembly (a wall with its ledger) are still the storey's walls: the topology
+        finds them closed, IsExternal is written on them as before, and create_spaces finds the room they enclose (1.32.0)."""
+        import ifcopenshell.util.element as el
+        model = base_model()
+        cs = core.ChangeSet(model)
+        corners = [[0, 0], [6, 0], [6, 4], [0, 4], [0, 0]]
+        cs.apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Basement", "elevation": 0}], "grid": None}]
+                 + [{"tool": "create_wall", "storey": "Basement", "start": a, "end": b, "thickness": 0.2, "height": 2.4, "name": "B%d" % i}
+                    for i, (a, b) in enumerate(zip(corners, corners[1:]))]
+                 + [{"tool": "create_opening", "wall_id": "new-1", "offset": 0.5, "width": 5, "height": 0.24, "sill": 2.1, "fill": None, "name": "Ledger", "depth": 0.05},
+                    {"tool": "create_assembly", "ids": ["new-1", "new-2", "new-3", "new-4"], "name": "Wall with ledger"}])
+        walls = [cs.refs["new-%d" % n] for n in range(1, 5)]
+        self.assertEqual([w.ContainedInStructure for w in walls], [()] * 4, "parts of the assembly")
+        [storey] = core.topology(model)
+        self.assertEqual((storey["walls"], storey["dangles"], storey["closed"], len(storey["rooms"])), (4, [], True, 1))
+        self.assertEqual([el.get_pset(w, "Pset_WallCommon", "IsExternal") for w in walls], [True] * 4)
+        self.assertFalse([n for n in cs.notes if "IsExternal was left out" in n], cs.notes)
+        cs.apply([{"tool": "edit_element", "id": "new-2", "height": 2.5},
+                  {"tool": "create_spaces", "storey": "Basement", "rooms": [{"at": [3, 2], "name": "Store"}]}])
+        self.assertFalse([n for n in cs.notes if "IsExternal was left out" in n], cs.notes)
+        space = next(s for s in model.by_type("IfcSpace"))
+        self.assertEqual(sorted(b.RelatedBuildingElement.id() for b in space.BoundedBy if b.RelatedBuildingElement.is_a("IfcWall")), sorted(w.id() for w in walls))
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
+
+@unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
+class CoveringTest(unittest.TestCase):
+    """create_coverings (1.32.0, catalogue 1.28.0; phase K4): a room's flooring and ceiling, and cladding on outer walls."""
+    STOREYS = {"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 0", "elevation": 0}, {"name": "Plan 1", "elevation": 2.7}], "grid": None}
+    CORNERS = [[0, 0], [6, 0], [6, 4], [0, 4], [0, 0]]
+    EDGE = [[-0.1, -0.1], [6.1, -0.1], [6.1, 4.1], [-0.1, 4.1]]
+
+    def house(self, schema="IFC4X3_ADD2", changeset_id=None):
+        """A room of four walls drawn counter-clockwise (refs new-1 to new-4), 0.2 m thick, on a slab under Plan 1's slab (new-5,
+        new-6, 0.25 m thick), a window in the first wall (new-7), the room's space (new-8) and a flooring type of two layers (new-9)."""
+        model = base_model(schema)
+        cs = core.ChangeSet(model, changeset_id=changeset_id)
+        cs.apply([self.STOREYS]
+                 + [{"tool": "create_wall", "storey": "Plan 0", "start": a, "end": b, "thickness": 0.2, "height": 2.7, "name": "W%d" % i}
+                    for i, (a, b) in enumerate(zip(self.CORNERS, self.CORNERS[1:]))]
+                 + [{"tool": "create_slab", "storey": "Plan 0", "outline": self.EDGE, "thickness": 0.25, "name": "Floor"},
+                    {"tool": "create_slab", "storey": "Plan 1", "outline": self.EDGE, "thickness": 0.25, "name": "Ceiling slab"},
+                    {"tool": "create_opening", "wall_id": "new-1", "offset": 2, "width": 1.2, "height": 1.2, "sill": 0.9, "fill": "window", "name": "Win"},
+                    {"tool": "create_spaces", "storey": "Plan 0", "rooms": [{"at": [3, 2], "name": "Room"}]},
+                    {"tool": "define_type", "kind": "covering", "name": "Oak 22", "predefined_type": "FLOORING",
+                     "layers": [{"material": "Oak", "thickness": 0.014, "category": "wood", "role": "outer_finish"},
+                                {"material": "Underlay", "thickness": 0.008, "category": "plastic", "role": None}]}])
+        return model, cs
+
+    def extent(self, cs, e):
+        """The world's bounding box of a covering's body, rounded to millimetres: ((x0, y0, z0), (x1, y1, z1))."""
+        pts = cs.world_points(e)
+        return tuple(tuple(round(f(p[i] for p in pts), 3) + 0.0 for i in range(3)) for f in (min, max))
+
+    def test_floor_and_ceiling(self):
+        import ifcopenshell.util.element as el
+        model, cs = self.house(changeset_id="k4")
+        cs.apply([{"tool": "create_coverings", "ids": ["new-8"], "predefined_type": None, "type": "new-9", "thickness": None, "height": None, "side": None, "name": None},
+                  {"tool": "create_coverings", "ids": ["new-8"], "predefined_type": "CEILING", "thickness": 0.013},
+                  {"tool": "create_coverings", "ids": ["new-8"], "predefined_type": "CEILING", "thickness": 0.013, "height": 2.4, "name": "Lowered"}])
+        space, floor, ceiling, lowered = cs.refs["new-8"], cs.refs["new-10"], cs.refs["new-11"], cs.refs["new-12"]
+        self.assertEqual([(c.is_a(), el.get_predefined_type(c), c.Name) for c in (floor, ceiling, lowered)],
+                         [("IfcCovering", "FLOORING", "Oak 22"), ("IfcCovering", "CEILING", "Ceiling"), ("IfcCovering", "CEILING", "Lowered")])
+        self.assertEqual((floor.PredefinedType, floor.IsTypedBy[0].RelatingType), (None, cs.refs["new-9"]), "the type carries the kind (OJT001)")
+        for c in (floor, ceiling, lowered):
+            self.assertEqual(c.ContainedInStructure[0].RelatingStructure, space, "IFC4 and later: contained in the space it covers")
+            self.assertEqual(c.ObjectPlacement.PlacementRelTo, space.ObjectPlacement)
+        self.assertEqual((len(model.by_type("IfcRelCoversSpaces")), len(model.by_type("IfcRelCoversBldgElements"))), (0, 0), "deprecated (IFC102)")
+        self.assertEqual(self.extent(cs, floor), ((0.1, 0.1, 0.0), (5.9, 3.9, 0.022)), "inside the walls' faces, on the floor")
+        self.assertEqual(self.extent(cs, ceiling), ((0.1, 0.1, 2.437), (5.9, 3.9, 2.45)), "under the slab above")
+        self.assertEqual(self.extent(cs, lowered)[0][2], 2.4)
+        usage = el.get_material(floor, should_skip_usage=False)
+        self.assertEqual((usage.is_a(), usage.LayerSetDirection, usage.DirectionSense, round(usage.OffsetFromReferenceLine, 6), usage.ForLayerSet.MaterialLayers[0].Material.Name),
+                         ("IfcMaterialLayerSetUsage", "AXIS3", "NEGATIVE", 0.022, "Oak"), "the oak at the top")
+        q = el.get_psets(floor)["Qto_CoveringBaseQuantities"]
+        self.assertEqual((q["Width"], round(q["NetArea"], 6), round(q["GrossArea"], 6)), (0.022, 22.04, 22.04), "5.8 by 3.8 m inside the faces")
+        self.assertEqual(el.get_psets(ceiling)["Qto_CoveringBaseQuantities"]["Width"], 0.013)
+        self.assertFalse([n for n in cs.notes if "past" in n], "the lowered ceiling stays under the slab")
+        cs.apply([{"tool": "create_coverings", "ids": ["new-8"], "predefined_type": "CEILING", "thickness": 0.013, "height": 2.6}])
+        self.assertIn("past the slab above at 2.45 m", cs.notes[-1])
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        # A space goes with its coverings.
+        cs.apply([{"tool": "delete_elements", "ids": ["new-8"], "confirm": True}])
+        self.assertEqual((len(model.by_type("IfcCovering")), len(model.by_type("IfcSpace"))), (0, 0))
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
+    def test_global_ids(self):
+        ops = [{"tool": "create_coverings", "ids": ["new-8"], "predefined_type": "FLOORING", "type": "new-9"},
+               {"tool": "create_coverings", "ids": ["new-1", "new-2"], "predefined_type": "CLADDING", "thickness": 0.022}]
+        made = []
+        for _ in range(2):
+            model, cs = self.house(changeset_id="k4")
+            cs.apply(ops)
+            made.append(cs.global_ids())
+        self.assertEqual(made[0], made[1], "the same GlobalIds wherever the change set is applied")
+
+    def test_cladding(self):
+        import ifcopenshell.util.element as el
+        model, cs = self.house()
+        cs.apply([{"tool": "create_coverings", "ids": ["new-1", "new-2", "new-3", "new-4"], "predefined_type": "CLADDING", "thickness": 0.022, "name": "Panel"}])
+        walls = [cs.refs["new-%d" % n] for n in range(1, 5)]
+        clad = [cs.refs["new-%d" % n] for n in range(10, 14)]
+        for w, c in zip(walls, clad):
+            self.assertEqual((el.get_predefined_type(c), c.Decomposes[0].RelatingObject, c.ContainedInStructure), ("CLADDING", w, ()), "a part of the wall it clads")
+            self.assertEqual(c.ObjectPlacement.PlacementRelTo, w.ObjectPlacement)
+            self.assertEqual(el.get_pset(c, "Pset_CoveringCommon", "IsExternal"), True)
+        # On the outer faces, round the corners once: each covers the end faces of the walls joined to it and the corner at its end.
+        self.assertEqual([self.extent(cs, c) for c in clad],
+                         [((-0.1, -0.122, 0.0), (6.122, -0.1, 2.7)), ((6.1, -0.1, 0.0), (6.122, 4.122, 2.7)),
+                          ((-0.122, 4.1, 0.0), (6.1, 4.122, 2.7)), ((-0.122, -0.122, 0.0), (-0.1, 4.1, 2.7))])
+        q = el.get_psets(clad[0])["Qto_CoveringBaseQuantities"]
+        self.assertEqual((q["Width"], round(q["GrossArea"], 4), round(q["NetArea"], 4)), (0.022, round(6.222 * 2.7, 4), round(6.222 * 2.7 - 1.44, 4)), "less the window")
+        body = clad[0].Representation.Representations[0].Items[0].SweptArea
+        self.assertEqual((body.is_a(), len(body.InnerCurves)), ("IfcArbitraryProfileDefWithVoids", 1), "a hole where the window goes through")
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        # A wall goes with its cladding, its part.
+        cs.apply([{"tool": "delete_elements", "ids": ["new-2"], "confirm": True}])
+        self.assertEqual(len(model.by_type("IfcCovering")), 3)
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
+    def test_gable_cladding(self):
+        """A gable wall that extend_walls fitted under a roof gets a cladding of its gable's outline, up to the wall's top."""
+        model, cs = self.house()
+        cs.apply([{"tool": "create_roof", "storey": "Plan 1", "shape": "gable", "outline": self.EDGE, "pitch": 30, "overhang": 0.3, "thickness": 0.2,
+                   "ridge": "x", "base": None, "name": "Roof", "status": None},
+                  {"tool": "extend_walls", "ids": ["new-2"], "to": "new-10"},
+                  {"tool": "create_coverings", "ids": ["new-2"], "predefined_type": "CLADDING", "thickness": 0.022}])
+        clad, wall = cs.refs["new-11"], cs.refs["new-2"]
+        self.assertEqual(self.extent(cs, clad)[1][2], self.extent(cs, wall)[1][2], "as high as the gable")
+        curve = clad.Representation.Representations[0].Items[0].SweptArea.OuterCurve
+        self.assertEqual(len(curve.Points), 6, "five corners, closed on the first")
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
+    def test_typed_cladding_and_side(self):
+        import ifcopenshell.util.element as el
+        model, cs = self.house()
+        cs.apply([{"tool": "define_type", "kind": "covering", "name": "Board", "predefined_type": "CLADDING",
+                   "layers": [{"material": "Spruce", "thickness": 0.022, "category": "wood", "role": "outer_finish"},
+                              {"material": "Battens", "thickness": 0.028, "category": "wood", "role": None}]},
+                  {"tool": "create_coverings", "ids": ["new-3"], "type": "new-10"},
+                  {"tool": "create_coverings", "ids": ["new-3"], "predefined_type": "CLADDING", "thickness": 0.013, "side": "left", "name": "Gypsum"}])
+        outside, inside = cs.refs["new-11"], cs.refs["new-12"]
+        self.assertEqual(self.extent(cs, outside), ((-0.15, 4.1, 0.0), (6.1, 4.15, 2.7)), "the third wall from the second's end face, and the corner at its end")
+        usage = el.get_material(outside, should_skip_usage=False)
+        self.assertEqual((usage.LayerSetDirection, usage.DirectionSense, round(usage.OffsetFromReferenceLine, 6)), ("AXIS2", "POSITIVE", -0.15), "the spruce outermost, on the wall's right")
+        self.assertEqual(self.extent(cs, inside)[0][1:], (3.887, 0.0), "side left: the room's face")
+        self.assertIsNone(el.get_pset(inside, "Pset_CoveringCommon", "IsExternal"), "the side was given, so the core does not say")
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
+    def test_refused(self):
+        import ifcopenshell.api.aggregate
+        import ifcopenshell.api.root
+        model, cs = self.house()
+        cs.apply([{"tool": "create_wall", "storey": "Plan 0", "start": [8, 0], "end": [10, 0], "thickness": 0.2, "height": 2.7, "name": "Alone"},
+                  {"tool": "define_type", "kind": "covering", "name": "Tiles", "predefined_type": "CLADDING",
+                   "layers": [{"material": "Tile", "thickness": 0.01, "category": None, "role": None}]}])
+        bare = ifcopenshell.api.root.create_entity(model, ifc_class="IfcSpace", name="Bare")
+        ifcopenshell.api.aggregate.assign_object(model, products=[bare], relating_object=cs.storey("Plan 0"))
+        before = len(model.by_type("IfcCovering"))
+        for op, words in (({"ids": ["new-1"], "predefined_type": "FLOORING"}, "is not a space"),
+                          ({"ids": ["new-8"], "predefined_type": "CLADDING"}, "is not a wall"),
+                          ({"ids": ["new-8"], "predefined_type": "ROOFING"}, "FLOORING, CEILING or CLADDING"),
+                          ({"ids": ["new-8"], "thickness": None, "predefined_type": "FLOORING"}, "thickness is required"),
+                          ({"ids": ["new-8"], "type": "new-11", "predefined_type": "CEILING"}, "not CEILING"),
+                          ({"ids": ["new-8"], "type": "new-9", "thickness": 0.03}, "differs from the 0.022 m"),
+                          ({"ids": ["new-8"], "type": "new-1"}, "IfcCoveringType"),
+                          ({"ids": ["new-8"], "predefined_type": "FLOORING", "height": 1}, "lies on the space's floor"),
+                          ({"ids": ["new-8"], "predefined_type": "CEILING", "side": "left"}, "for CLADDING only"),
+                          ({"ids": ["new-8", "new-8"], "predefined_type": "FLOORING"}, "twice"),
+                          ({"ids": [bare.GlobalId], "predefined_type": "FLOORING"}, "no body"),
+                          ({"ids": ["new-10"], "predefined_type": "CLADDING"}, "not an outer wall"),
+                          ({"ids": ["new-1", "new-10"], "predefined_type": "CLADDING"}, "give side"),
+                          ({"ids": ["new-1"], "predefined_type": "CLADDING", "side": "up"}, "side is left or right")):
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([dict({"tool": "create_coverings", "thickness": 0.02}, **op)])
+                self.assertIn(words, str(caught.exception))
+        self.assertEqual(len(model.by_type("IfcCovering")), before, "a refused step leaves nothing behind")
+        cs.apply([{"tool": "create_coverings", "ids": ["new-10"], "predefined_type": "CLADDING", "thickness": 0.02, "side": "right"}])
+        self.assertEqual(len(model.by_type("IfcCovering")), before + 1, "a wall of no room takes the side given")
+
+    def test_ifc2x3(self):
+        """IFC2X3 relates the coverings by IfcRelCoversSpaces (RelatedSpace) and IfcRelCoversBldgElements, and contains them in the
+        storey."""
+        model, cs = self.house("IFC2X3")
+        cs.apply([{"tool": "create_coverings", "ids": ["new-8"], "predefined_type": "FLOORING", "type": "new-9"},
+                  {"tool": "create_coverings", "ids": ["new-1"], "predefined_type": "CLADDING", "thickness": 0.022}])
+        floor, clad = cs.refs["new-10"], cs.refs["new-11"]
+        [spaces] = model.by_type("IfcRelCoversSpaces")
+        [walls] = model.by_type("IfcRelCoversBldgElements")
+        self.assertEqual((spaces.RelatedSpace, spaces.RelatedCoverings), (cs.refs["new-8"], (floor,)))
+        self.assertEqual((walls.RelatingBuildingElement, walls.RelatedCoverings), (cs.refs["new-1"], (clad,)))
+        self.assertEqual([c.ContainedInStructure[0].RelatingStructure.Name for c in (floor, clad)], ["Plan 0", "Plan 0"])
+        self.assertEqual(self.extent(cs, floor), ((0.1, 0.1, 0.0), (5.9, 3.9, 0.022)))
+        self.assertEqual(self.extent(cs, clad), ((-0.1, -0.122, 0.0), (6.122, -0.1, 2.7)))
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        cs.apply([{"tool": "delete_elements", "ids": ["new-8", "new-1"], "confirm": True}])
+        self.assertEqual(len(model.by_type("IfcCovering")), 0)
+
+    def test_space_properties(self):
+        """A room's properties of the standard's own sets, as the course gives them, go on through set_properties."""
+        import ifcopenshell.util.element as el
+        model, cs = self.house()
+        cs.apply([{"tool": "set_properties", "ids": ["new-8"], "pset": "Pset_SpaceCoveringRequirements",
+                   "properties": {"FloorCovering": "Oak 22", "CeilingCovering": "Gypsum", "SkirtingBoard": "Oak"}},
+                  {"tool": "set_properties", "ids": ["new-8"], "pset": "Pset_SpaceOccupancyRequirements", "properties": {"OccupancyType": "Habitable"}}])
+        psets = el.get_psets(cs.refs["new-8"])
+        self.assertEqual((psets["Pset_SpaceCoveringRequirements"]["FloorCovering"], psets["Pset_SpaceOccupancyRequirements"]["OccupancyType"]), ("Oak 22", "Habitable"))
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
 
 def _is_guard(e):
     return core._ifc_is_guard(e)

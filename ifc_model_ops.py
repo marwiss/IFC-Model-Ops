@@ -35,7 +35,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.31.0"
+__version__ = "1.32.0"
 
 
 class ModelOpsError(Exception):
@@ -993,9 +993,24 @@ class _ChangeSet:
         create_opening {..., depth, side}
             with depth an IfcOpeningElement RECESS (IFC2X3: ObjectType Recess) that deep into the wall from its left face (side right:
             its right face), not through it; the wall's net volume loses the recess and its side area does not (recess_depth).
+
+    Since 1.32.0 (catalogue 1.28.0; phase K4 of the course rebuild: rooms and coverings), one new operation:
+
+        create_coverings {ids, predefined_type, type, thickness, height, side, name}
+            an IfcCovering with a ref for each space or wall given: FLOORING on a space's floor and CEILING under its ceiling (at
+            height above the floor, else under the lowest slab above it), from the space's outline less its storey's walls'
+            footprints (covering_space); CLADDING on a wall's outer face (side, or the side away from its storey's rooms), with holes
+            where its openings go through, round the corners once (covering_wall, cladding_run). Its thickness is its covering type's
+            layers', which it gets as an IfcMaterialLayerSetUsage from the exposed face, or thickness. It covers its host as cover
+            writes it: in IFC4 and later contained in the space or aggregated by the wall, in IFC2X3 contained in the storey with
+            IfcRelCoversSpaces or IfcRelCoversBldgElements; with Qto_CoveringBaseQuantities (make_covering). delete_elements takes a
+            space's or an element's coverings with it (coverings_of).
+
+    Walls that are parts of an IfcElementAssembly contained in a storey count as that storey's walls again (_storey_walls): for the
+    topology, the joins, IsExternal, the spaces and their boundaries, as a wall with its ledger still encloses its rooms.
     """
 
-    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements")
+    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
@@ -1433,10 +1448,7 @@ class _ChangeSet:
             return None, None
         back = _cs_invert(frame)
         pts = []
-        for wall in self.m.by_type("IfcWall"):
-            container = self.container(wall)
-            if container is None or container.id() != storey.id() or getattr(wall, "Decomposes", None):
-                continue  # a part of a whole, such as a dormer's wall, is not one of the storey's walls
+        for wall in _storey_walls(storey):  # a part of another whole, such as a dormer's wall, is not one of the storey's walls
             try:
                 m = _cs_placement(wall.ObjectPlacement)
                 rep = wall.Representation
@@ -2099,7 +2111,7 @@ class _ChangeSet:
         from shapely.geometry import LineString
         from shapely.ops import unary_union
         out = []
-        for w in (e for rel in (getattr(storey, "ContainsElements", None) or ()) for e in (rel.RelatedElements or ()) if e.is_a("IfcWall")):
+        for w in _storey_walls(storey):
             try:
                 line = _topo_axis(w, self.scale)
                 width = _topo_thickness(w, self.scale) if line else None
@@ -4567,6 +4579,15 @@ class _ChangeSet:
                     out += [p] + _ChangeSet.parts_of(p)
         return out
 
+    @staticmethod
+    def coverings_of(e):
+        """The coverings that depend on a space or an element, with their parts: those a space contains (IFC4 and later, cover) and
+        those IfcRelCoversSpaces or IfcRelCoversBldgElements relate to it (HasCoverings, as IFC2X3 writes them)."""
+        out = [c for rel in (getattr(e, "HasCoverings", None) or ()) for c in (rel.RelatedCoverings or ())]
+        if e.is_a("IfcSpace"):
+            out += [c for rel in (getattr(e, "ContainsElements", None) or ()) for c in (rel.RelatedElements or ()) if c.is_a("IfcCovering")]
+        return [x for c in out for x in [c] + _ChangeSet.parts_of(c)]
+
     def op_split_wall(self, op):
         """Split a wall of create_wall's form in two at `at` metres from its start (Bonsai's Split, PLAN 15 b). The wall keeps its
         GlobalId and runs from its start to the split; the new wall (the step's ref) runs on from there to the old end, a copy of it
@@ -5220,9 +5241,305 @@ class _ChangeSet:
         for k in range(1, count):
             self.op_copy_elements({"ids": [e.id() for e in given], "dx": k * step[0], "dy": k * step[1], "dz": k * step[2]})
 
+    # -- coverings of rooms and walls (1.32.0, catalogue 1.28.0; phase K4 of the course rebuild: rooms and coverings)
+    COVERING_KINDS = ("FLOORING", "CEILING", "CLADDING")
+    MIN_COVERING_PIECE = 0.01  # m²: a piece of a room's outline between walls smaller than this, or under 1 cm wide, gets no covering
+
+    def op_create_coverings(self, op):
+        """A covering (IfcCovering) for each space or wall of ids, with a ref each in their order: FLOORING on a space's floor and
+        CEILING under its ceiling, each from the space's own outline less the footprints of its storey's walls (covering_space), or
+        CLADDING on a wall's outer face, with holes where its openings go through (covering_wall). Its thickness is that of its type's
+        layers (an IfcCoveringType, define_type's covering) or `thickness`; its PredefinedType is predefined_type, or its type's.
+        The covering covers its host as cover writes it: in IFC4 and later contained in the space (the deprecated IfcRelCoversSpaces
+        and IfcRelCoversBldgElements are not written, rule IFC102) or aggregated by the wall it clads, and in IFC2X3 contained in the
+        storey with IfcRelCoversSpaces or IfcRelCoversBldgElements. A typed covering gets the type's layers as an
+        IfcMaterialLayerSetUsage with its first layer at the exposed face, and every covering Qto_CoveringBaseQuantities. Every host is
+        read before anything is made, so a refused step leaves nothing behind."""
+        hosts = self.elements(op)
+        if len({e.id() for e in hosts}) != len(hosts):
+            raise DataspatiumError("ids must not name a space or a wall twice")
+        typ = self.element_type(op, "IfcCovering")
+        own = str(getattr(typ, "PredefinedType", None) or "") if typ is not None else ""
+        kind = str(op.get("predefined_type") or "").strip().upper() or (own if own in self.COVERING_KINDS else "")
+        if kind not in self.COVERING_KINDS:
+            raise DataspatiumError("predefined_type must be FLOORING, CEILING or CLADDING%s"
+                                   % ((", since type %r is %s" % (_ifc_text(typ.Name), own or "NOTDEFINED")) if typ is not None and not op.get("predefined_type") else ""))
+        if own not in ("", "NOTDEFINED", kind):
+            raise DataspatiumError("type %r is a covering of %s, not %s; give a type of %s or NOTDEFINED, or leave predefined_type null" % (_ifc_text(typ.Name), own, kind, kind))
+        layers = self.type_layers(typ) if typ is not None else None
+        total = round(sum(float(x.LayerThickness or 0.0) for x in (layers.MaterialLayers if layers is not None else ())) * self.scale, 9)
+        if total > 0:
+            if op.get("thickness") is not None and abs(_cs_num(op, "thickness", positive=True) - total) > 0.0005:
+                raise DataspatiumError("thickness %g m differs from the %g m of the layers of type %r; leave thickness null" % (_cs_num(op, "thickness"), total, _ifc_text(typ.Name)))
+            thickness = total
+        else:
+            if op.get("thickness") is None:
+                raise DataspatiumError("thickness is required (metres) without a covering type with material layers")
+            thickness = _cs_num(op, "thickness", positive=True)
+        if thickness > self.MAX_LAYERS_THICKNESS:
+            raise DataspatiumError("thickness is at most %g m" % self.MAX_LAYERS_THICKNESS)
+        height = None if op.get("height") is None else _cs_num(op, "height", positive=True)
+        if height is not None and kind == "FLOORING":
+            raise DataspatiumError("a flooring lies on the space's floor; height is for CEILING (its underside above the floor) and CLADDING")
+        if height is not None and height > self.MAX_DEPTH:
+            raise DataspatiumError("height is at most %g m" % self.MAX_DEPTH)
+        side = op.get("side")
+        if side is not None and (kind != "CLADDING" or side not in ("left", "right")):
+            raise DataspatiumError("side is left or right, for CLADDING only: the face of the wall seen from its start toward its end; null takes its outer face")
+        name = str(op.get("name") or "").strip()[:255] or (_ifc_text(typ.Name) if typ is not None and typ.Name else kind.capitalize())
+        ctx, sides = self.bound_context(), {}
+        plans = [self.covering_wall(e, thickness, height, side, sides) if kind == "CLADDING" else self.covering_space(e, kind, thickness, height, ctx)
+                 for e in hosts]
+        for plan in plans:
+            self.make_covering(plan, kind, typ, layers, thickness, name)
+
+    @staticmethod
+    def polygons(geometry):
+        """The polygons of a shapely geometry (a polygon, or the polygons of a collection)."""
+        if geometry.is_empty:
+            return []
+        if geometry.geom_type == "Polygon":
+            return [geometry]
+        return [g for part in getattr(geometry, "geoms", ()) for g in _ChangeSet.polygons(part)]
+
+    def covering_pieces(self, geometry, unit=1.0):
+        """The pieces of an outline that get a covering: those of at least MIN_COVERING_PIECE and 1 cm wide, largest first; `unit` is
+        metres per unit of the geometry."""
+        tol = 1e-6 / unit  # opened by a micrometre, so that the rounding of a difference leaves no spike of no width
+        geometry = geometry.buffer(-tol, join_style=2).buffer(tol, join_style=2).simplify(tol, preserve_topology=True)
+        out = [p for p in self.polygons(geometry) if p.area * unit * unit >= self.MIN_COVERING_PIECE and not p.buffer(-0.005 / unit).is_empty]
+        return sorted(out, key=lambda p: -p.area)
+
+    def covering_space(self, space, kind, thickness, height, ctx):
+        """What create_coverings makes on a space, before anything is made: the outline in the world's plan (metres), the space's
+        outline (prism_of) less the footprints of the walls of its storey that stand at its height (their bodies, or the band the
+        topology reads), so that the covering reaches the walls' faces; a flooring's underside at the space's floor, a ceiling's at
+        `height` above it or else under the lowest slab above that covers at least half of it (the space's top without one)."""
+        from shapely.ops import unary_union
+        label = "%s #%d %r" % (space.is_a(), space.id(), _ifc_text(getattr(space, "Name", None)) or "")
+        if not space.is_a("IfcSpace"):
+            raise DataspatiumError("%s is not a space: FLOORING and CEILING cover spaces (IfcSpace), CLADDING covers walls" % label)
+        storey = self.space_storey(space)
+        if storey is None:
+            raise DataspatiumError("%s lies in no storey, so its covering would have none" % label)
+        got = self.prism_of(space)
+        if got is None:
+            raise DataspatiumError("%s has no body of one outline extruded straight up, so it has no outline to cover; make it with create_spaces" % label)
+        outline, bottom, top = got
+        feet = []
+        for w in self.ctx_walls(ctx, storey):
+            prism = self.prism_of(w["e"])
+            z0, z1 = (prism[1], prism[2]) if prism is not None else (w["z"] or (bottom, top))
+            if z0 < top - 1e-6 and z1 > bottom + 1e-6:
+                feet.append(prism[0] if prism is not None else w["band"])
+        feet = unary_union([x.buffer(1e-6, join_style=2) for x in feet]).buffer(-1e-6, join_style=2) if feet else None  # walls that meet as one
+        pieces = self.covering_pieces(outline.difference(feet) if feet is not None else outline)
+        if not pieces:
+            raise DataspatiumError("nothing of %s's outline lies inside its walls' faces, so there is nothing to cover" % label)
+        note = None
+        if kind == "FLOORING":
+            z0 = bottom
+        else:
+            net = unary_union(pieces)
+            under = [s["z0"] for s in self.ctx_slabs(ctx) if s["z0"] > bottom + 0.1 and s["foot"].intersection(net).area >= net.area / 2.0]
+            level = min(under) if under else top
+            z0 = bottom + height if height is not None else level - thickness
+            if z0 <= bottom + 1e-6:
+                raise DataspatiumError("the ceiling of %s would lie on its floor: the room is %g m high under %s and the ceiling %g m thick; give height"
+                                       % (label, round(level - bottom, 3), "the slab above" if under else "its top", thickness))
+            if height is not None and z0 + thickness > level + 0.0005:
+                note = "the ceiling of %s reaches %g m above its floor, past %s at %g m" % (label, round(height + thickness, 3), "the slab above" if under else "the space's top", round(level - bottom, 3))
+        parent = space if self.m.schema != "IFC2X3" else storey
+        P = _cs_placement(getattr(parent, "ObjectPlacement", None))
+        if P is None or abs(P[2][2] - 1.0) > 1e-6:
+            raise DataspatiumError("the placement of %s does not stand upright in the world, so the covering cannot be placed in it" % ("space %s" % label if parent is space else "its storey"))
+        return {"host": space, "storey": storey, "parent": parent, "P": P, "pieces": pieces, "z0": z0, "note": note}
+
+    def covering_wall(self, wall, thickness, height, side, sides):
+        """What create_coverings makes on a wall of create_wall's form (wall_frame), before anything is made: the cladding's outline in
+        the wall's own vertical plane (x along it, z up, file units), from end to end of its body and from its base up its height (or
+        `height`), less the openings through it (create_opening's boxes; recesses are left whole) and clipped under the roof planes a
+        wall that extend_walls fitted under a roof has, at the cladding's middle; on `side` of the wall, or on its outer face as the
+        topology of its storey finds it (outer_side)."""
+        from shapely.geometry import Polygon, box
+        label = "%s #%d %r" % (wall.is_a(), wall.id(), _ifc_text(getattr(wall, "Name", None)) or "")
+        if self.edit_kind(wall) != "wall":
+            raise DataspatiumError("%s is not a wall: CLADDING covers walls (IfcWall), FLOORING and CEILING cover spaces" % label)
+        f = self.wall_frame(wall)
+        p, depth = f["box"].SweptArea, float(f["box"].Depth)
+        cx, cy = (float(c) for c in p.Position.Location.Coordinates[:2])
+        x0, x1 = cx - float(p.XDim) / 2.0, cx + float(p.XDim) / 2.0
+        zb = f["base"]
+        zt = zb + (self.u(height) if height is not None else depth)
+        external = side is None
+        side = side or self.outer_side(wall, f, sides, label)
+        t = self.u(thickness)
+        face = cy - float(p.YDim) / 2.0 if side == "right" else cy + float(p.YDim) / 2.0
+        middle = face - t / 2.0 if side == "right" else face + t / 2.0
+        x0, x1 = self.cladding_run(wall, f, x0, x1, face, -1.0 if side == "right" else 1.0, t, sides)
+        whole = box(x0, zb, x1, zt)
+        for q, n in self.wall_clips(wall):
+            low = zb - (zt - zb) - 1.0
+            a, b = x0 - 1.0, x1 + 1.0
+            whole = whole.intersection(Polygon([(a, low), (b, low), (b, _cs_plane_z(q, n, b, middle)), (a, _cs_plane_z(q, n, a, middle))]))
+        net, unread = whole, 0
+        for v in (getattr(wall, "HasOpenings", None) or ()):
+            o = v.RelatedOpeningElement
+            if self.is_recess(o):
+                continue
+            b = self.opening_box(o, wall)
+            if b is None:
+                unread += 1
+                continue
+            net = net.difference(box(b[0], b[2], b[1], b[3]))
+        pieces = self.covering_pieces(net, self.scale)
+        if not pieces:
+            raise DataspatiumError("nothing of %s's %s face is left to clad" % (label, side))
+        note = ("the cladding of %s covers %d opening%s whose body is not create_opening's box" % (label, unread, "" if unread == 1 else "s")) if unread else None
+        return {"host": wall, "storey": f["storey"], "f": f, "pieces": pieces, "gross": whole.area, "side": side, "face": face, "external": external, "note": note}
+
+    def cladding_run(self, wall, f, x0, x1, face, out, t, cache):
+        """From where to where along a wall (its x, file units) its cladding runs: along the stretch of its face where the walls of
+        its storey (their bodies' footprints) lie behind the face and none in front of it, so that it also covers the end faces of
+        the walls joined to it at a corner, and past the corner at the wall's end by the cladding's thickness where the face turns
+        away, so that walls drawn one after another clad each outer corner once. `out` is +1 when the face looks toward the wall's
+        +y (left), -1 toward -y (right)."""
+        from shapely.affinity import affine_transform
+        from shapely.geometry import LineString, Point
+        from shapely.ops import linemerge, unary_union
+        storey, s = f["storey"], self.scale
+        key = ("feet", storey.id())
+        if key not in cache:
+            feet = [self.prism_of(w) for w in _storey_walls(storey)]
+            # closed over the rounding between walls that meet, so that the walls of a corner read as one outline
+            cache[key] = unary_union([x[0].buffer(1e-6, join_style=2) for x in feet if x is not None]).buffer(-1e-6, join_style=2)
+        W = _cs_placement(wall.ObjectPlacement)
+        if cache[key].is_empty or W is None:
+            return x0, x1
+        inv = _cs_invert(W)
+        o, ex, ey = (_cs_at(inv, (x / s, y / s, 0.0)) for x, y in ((0.0, 0.0), (1.0, 0.0), (0.0, 1.0)))
+        feet = affine_transform(cache[key], [ex[0] - o[0], ey[0] - o[0], ex[1] - o[1], ey[1] - o[1], o[0], o[1]])  # into the wall's own plan
+        eps, reach = self.u(0.001), (x1 - x0) + self.u(1000.0)
+        inner = face - out * eps
+
+        def covered(y):
+            return feet.intersection(LineString([(x0 - reach, y), (x1 + reach, y)]))
+        run = covered(inner).difference(covered(face + out * eps).buffer(eps / 2.0))
+        if run.geom_type == "MultiLineString":
+            run = linemerge(run)  # the pieces that meet, such as the end face of a wall joined at a corner and the face itself, as one
+        own = LineString([(x0, inner), (x1, inner)])
+        parts = [g for g in getattr(run, "geoms", [run]) if g.geom_type == "LineString" and not g.is_empty]
+        mine = max(parts, key=lambda g: g.intersection(own).length, default=None)
+        if mine is None or mine.intersection(own).length <= eps:
+            return x0, x1
+        lo, hi = min(c[0] for c in mine.coords), max(c[0] for c in mine.coords)
+        line = f["line"]
+        forward = line[1][0] >= line[0][0]
+        if not feet.contains(Point((hi + eps) if forward else (lo - eps), inner)):
+            hi, lo = (hi + t, lo) if forward else (hi, lo - t)
+        return lo, hi
+
+    def outer_side(self, wall, f, sides, label):
+        """The side (left or right, seen from the wall's start toward its end) on which a wall's outer face lies: the side away from the
+        rooms its storey's topology finds, for a wall that topology finds external; a refusal that asks for side otherwise."""
+        from shapely.geometry import Point
+        from shapely.ops import unary_union
+        storey = f["storey"]
+        if storey.id() not in sides:
+            try:
+                rec = next((r for r in _ifc_topology(self.m, storeys={_ifc_text(storey.Name)}, shapes=True) if r["_storey"].id() == storey.id()), None)
+            except DataspatiumError:
+                rec = None
+            rooms = [r["polygon"] for r in rec["rooms"]] if rec else []
+            sides[storey.id()] = (unary_union(rooms) if rooms else None, {x["wall"] for x in rec["external"]} if rec else set())
+        rooms, external = sides[storey.id()]
+        if rooms is None:
+            raise DataspatiumError("the walls of storey %r enclose no room, so the outer face of %s is not known; give side, left or right seen from its start toward its end" % (_ifc_text(storey.Name), label))
+        if wall.id() not in external:
+            raise DataspatiumError("%s is not an outer wall of the rooms of storey %r; give side, left or right seen from its start toward its end, for the face to clad" % (label, _ifc_text(storey.Name)))
+        a, u, n, length, off = self.wall_line(f)
+        d = f["thickness"] / 2.0 + 0.05
+        inside = []
+        for k in (1.0, -1.0):
+            x, y = a[0] + u[0] * length / 2.0 + n[0] * (off + k * d), a[1] + u[1] * length / 2.0 + n[1] * (off + k * d)
+            w = _cs_at(f["S"], (x / self.scale, y / self.scale, 0.0))
+            inside.append(rooms.contains(Point(w[0] * self.scale, w[1] * self.scale)))
+        if inside == [True, False]:
+            return "right"
+        if inside == [False, True]:
+            return "left"
+        raise DataspatiumError("the rooms of storey %r lie on %s side of %s, so its outer face is not known; give side, left or right seen from its start toward its end"
+                               % (_ifc_text(storey.Name), "both" if all(inside) else "neither", label))
+
+    def matrix_placement(self, parent, m):
+        """An IfcLocalPlacement relative to `parent` (a placement) with the axes and origin of the matrix m (file units)."""
+        r = [[round(c, 9) + 0.0 for c in v] for v in m]
+        return self.m.createIfcLocalPlacement(parent, self.m.createIfcAxis2Placement3D(self.point(*r[3]), self.direction(*r[2]), self.direction(*r[0])))
+
+    def covering_profile(self, poly, at):
+        """An IfcArbitraryClosedProfileDef of a shapely polygon (IfcArbitraryProfileDefWithVoids with its holes), each point mapped by
+        `at` to the profile's plane in file units."""
+        from shapely.geometry.polygon import orient
+        poly = orient(poly, sign=1.0)
+
+        def curve(ring):
+            return self.closed([tuple(round(c, 9) + 0.0 for c in at(x, y)) for x, y in ring.coords])
+        if poly.interiors:
+            return self.m.createIfcArbitraryProfileDefWithVoids("AREA", None, curve(poly.exterior), [curve(r) for r in poly.interiors])
+        return self.m.createIfcArbitraryClosedProfileDef("AREA", None, curve(poly.exterior))
+
+    def make_covering(self, plan, kind, typ, layers, thickness, name):
+        """A covering of create_coverings from its plan (covering_space, covering_wall): the IfcCovering with its body of one swept
+        solid per piece, its place, its type and layer usage, how it covers its host (cover) and its base quantities."""
+        from shapely.geometry import Polygon
+        e = self.root("IfcCovering", name)
+        self.element_predefined(e, typ, kind)
+        t, s = self.u(thickness), self.scale
+        if kind == "CLADDING":
+            f, wall = plan["f"], plan["host"]
+            # In the wall's own coordinates: placed as the wall is, relative to it as its part (IFC4 and later) or in its storey.
+            e.ObjectPlacement = (self.m.createIfcLocalPlacement(wall.ObjectPlacement, self.axis3(0, 0, 0)) if self.m.schema != "IFC2X3"
+                                 else self.matrix_placement(f["storey"].ObjectPlacement, f["rel"]))
+            start = plan["face"] if plan["side"] == "right" else plan["face"] + t  # extruded toward the wall's right, so the profile's y is up
+            position = self.m.createIfcAxis2Placement3D(self.point(0.0, round(start, 9) + 0.0, 0.0), self.direction(0, -1, 0), self.direction(1, 0, 0))
+            items = [self.m.createIfcExtrudedAreaSolid(self.covering_profile(p, lambda x, z: (x, z)), position, self.direction(0, 0, 1), t) for p in plan["pieces"]]
+            outer = plan["face"] - t if plan["side"] == "right" else plan["face"] + t
+            usage = ("AXIS2", "POSITIVE" if plan["side"] == "right" else "NEGATIVE", outer)
+            gross, net = plan["gross"] * s * s, sum(p.area for p in plan["pieces"]) * s * s
+        else:
+            P = plan["P"]
+            back = _cs_invert(P)
+            z = (plan["z0"] / s) - P[3][2]
+            e.ObjectPlacement = self.placement(plan["parent"].ObjectPlacement, 0.0, 0.0, round(z, 9) + 0.0)
+
+            def at(x, y):
+                return _cs_at(back, (x / s, y / s, P[3][2]))[:2]
+            items = [self.m.createIfcExtrudedAreaSolid(self.covering_profile(p, at), self.axis3(0, 0, 0), self.direction(0, 0, 1), t) for p in plan["pieces"]]
+            # The exposed face first: a flooring's top, a ceiling's underside (define_type's covering lists its layers from it inward).
+            usage = ("AXIS3", "NEGATIVE", t) if kind == "FLOORING" else ("AXIS3", "POSITIVE", 0.0)
+            gross = sum(Polygon(p.exterior).area for p in plan["pieces"])
+            net = sum(p.area for p in plan["pieces"])
+        rep = self.m.createIfcShapeRepresentation(self.body(), "Body", "SweptSolid", items)
+        e.Representation = self.m.createIfcProductDefinitionShape(None, None, [rep])
+        self.contain(e, plan["storey"])
+        self.cover_host(plan["host"], e)
+        self.register(e, plan["storey"])
+        if typ is not None:
+            self.relate_type(e, typ)
+            if layers is not None:
+                self.associate(e, self.m.create_entity("IfcMaterialLayerSetUsage", ForLayerSet=layers, LayerSetDirection=usage[0], DirectionSense=usage[1],
+                                                       OffsetFromReferenceLine=round(usage[2], 9) + 0.0))
+        self.write_qto(e, "Qto_CoveringBaseQuantities", {"Width": ("length", thickness), "GrossArea": ("area", gross), "NetArea": ("area", net)})
+        if kind == "CLADDING" and plan["external"] and self.m.schema != "IFC2X3":
+            import ifcopenshell.api.pset
+            pset = ifcopenshell.api.pset.add_pset(self.m, product=e, name="Pset_CoveringCommon")
+            ifcopenshell.api.pset.edit_pset(self.m, pset=pset, properties={"IsExternal": True})
+        if plan["note"]:
+            self.notes.append(plan["note"])
+
     def op_delete_elements(self, op):
-        """Delete elements; the doors and windows in an element's openings go with it, and so do the parts of a whole (parts_of), so
-        nothing is left hanging in the air."""
+        """Delete elements; the doors and windows in an element's openings go with it, and so do the parts of a whole (parts_of) and,
+        since 1.32.0, the coverings of a space or an element (coverings_of), so nothing is left hanging in the air."""
         import ifcopenshell.api.root
         if op.get("confirm") is not True:
             raise DataspatiumError("deleting needs confirm: true, which the person gives")
@@ -5235,7 +5552,7 @@ class _ChangeSet:
                 for f in (getattr(opening, "HasFillings", None) or ()):
                     if f.RelatedBuildingElement.id() not in ids:
                         fillings.append(f.RelatedBuildingElement)
-            parts = [p for p in self.parts_of(e) if p.id() not in ids]
+            parts = list({p.id(): p for p in self.parts_of(e) + self.coverings_of(e) if p.id() not in ids}.values())
             ids |= {p.id() for p in parts}
             for f in fillings + parts + [e]:
                 rec = self.record(f, self.container(f))
@@ -7274,10 +7591,13 @@ class _ChangeSet:
         in IFC2X3), one relationship per host; nothing without a host. IFC4 deprecates both relationships (buildingSMART's rule
         IFC102): there the covering is part of the element it covers (IfcRelAggregates, and so in no storey of its own, SPS007), or
         contained in the space it covers."""
-        import ifcopenshell.guid
         if host_ref is None or str(host_ref).strip() == "":
             return
-        host = self.entity(host_ref)
+        self.cover_host(self.entity(host_ref), covering)
+
+    def cover_host(self, host, covering):
+        """cover with the host itself (create_element's host, create_coverings' spaces and walls)."""
+        import ifcopenshell.guid
         if self.m.schema != "IFC2X3" and (host.is_a("IfcSpace") or (host.is_a("IfcElement") and not host.is_a("IfcFeatureElement") and not host.is_a("IfcCovering"))):
             import ifcopenshell.api.aggregate
             import ifcopenshell.api.spatial
@@ -8001,7 +8321,7 @@ class _ChangeSet:
         done = {frozenset((r.RelatingElement.id(), r.RelatedElement.id())) for r in self.m.by_type("IfcRelConnectsPathElements")
                 if r.RelatingElement is not None and r.RelatedElement is not None}
         for s in storeys.values():
-            walls = [self.join_wall(e, e.id() in new) for rel in (getattr(s, "ContainsElements", None) or ()) for e in (rel.RelatedElements or ()) if e.is_a("IfcWall")]
+            walls = [self.join_wall(e, e.id() in new) for e in _storey_walls(s)]
             walls = sorted((w for w in walls if w is not None), key=lambda w: w["id"])
             if len(walls) > 1:
                 self.join_storey(walls, max([w["t"] for w in walls if w["t"] <= 1.0] or [0.2]) / 2.0 + 0.05, done)
@@ -9460,6 +9780,27 @@ def _topo_plan(walls, tol, north=(1.0, 0.0, "model"), shapes=False):
     return {"rooms": out_rooms, "external": external, "dangles": dangles, "closed": bool(rooms) and not dangles, "dangling": dangling}
 
 
+def _storey_elements(storey):
+    """The elements a storey contains, and the parts of the element assemblies among them (and of the assemblies among those), which
+    stand in the storey through their assembly (create_assembly, 1.32.0): a wall with its ledger is still one of the storey's walls.
+    The parts of another whole, such as a roof's dormer walls or a curtain wall's members, are not."""
+    out, todo, seen = [], [e for rel in (getattr(storey, "ContainsElements", None) or ()) for e in (rel.RelatedElements or ())], set()
+    while todo:
+        e = todo.pop(0)
+        if e.id() in seen:
+            continue
+        seen.add(e.id())
+        out.append(e)
+        if e.is_a("IfcElementAssembly"):
+            todo += [p for r in (getattr(e, "IsDecomposedBy", None) or ()) if r.is_a("IfcRelAggregates") for p in (r.RelatedObjects or ())]
+    return out
+
+
+def _storey_walls(storey):
+    """The walls of a storey (_storey_elements)."""
+    return [e for e in _storey_elements(storey) if e.is_a("IfcWall")]
+
+
 def _topo_elevation(storey, scale):
     if storey.Elevation is not None:
         return float(storey.Elevation) * scale
@@ -9495,7 +9836,7 @@ def _ifc_topology(model, tolerance=None, storeys=None, shapes=False):
     for s in model.by_type("IfcBuildingStorey"):
         if storeys is not None and _ifc_text(s.Name) not in storeys:
             continue
-        chosen.append((s, [e for rel in (getattr(s, "ContainsElements", None) or ()) for e in (rel.RelatedElements or ()) if e.is_a("IfcWall") or _topo_curtain(e, scale)]))
+        chosen.append((s, [e for e in _storey_elements(s) if e.is_a("IfcWall") or _topo_curtain(e, scale)]))
     total = sum(len(walls) for _, walls in chosen)
     if total > TOPOLOGY_MAX_WALLS:
         raise DataspatiumError("the topology reads at most %d walls; there are %d" % (TOPOLOGY_MAX_WALLS, total))

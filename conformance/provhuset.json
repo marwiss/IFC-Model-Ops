@@ -1366,9 +1366,9 @@
   }
  ],
  "made_with": {
-  "core": "1.31.0",
+  "core": "1.32.0",
   "ifcopenshell": "0.9.0.post1",
-  "python": "3.14"
+  "python": "3.13"
  },
  "facts": {
   "schema": "IFC4X3_ADD2",
