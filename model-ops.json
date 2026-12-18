@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.24.0",
+  "catalogue": "1.25.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -4603,8 +4603,8 @@
       "effect": "change",
       "ref": "none",
       "server": true,
-      "summary": "Extend walls up to the underside of a slab above them.",
-      "description": "Extend walls that create_wall made (ids, each an id, GlobalId or ref) up to the underside of the slab to (an id, GlobalId or ref of a slab create_slab made, on their storey or one above), which must lie above each wall and over it: each gets the height that takes its top to the slab, its openings staying where they are and within it, and an IfcRelConnectsElements from the wall to the slab, which replaces one the wall had to another slab or roof. A roof is refused for now, since its faces slope: change the walls' height with edit_element instead.",
+      "summary": "Extend walls up to the underside of a slab or a roof above them.",
+      "description": "Extend walls that create_wall made (ids, each an id, GlobalId or ref) up to the underside of the slab to (an id, GlobalId or ref of a slab create_slab made, on their storey or one above), which must lie above each wall and over it: each gets the height that takes its top to the slab, its openings staying where they are and within it, and an IfcRelConnectsElements from the wall to the slab, which replaces one the wall had to another slab or roof. Since catalogue 1.25.0 to may also be a roof create_roof made, or one of its roof slabs, which stands for the roof: each wall must stand wholly under it, gets the height that takes its top to the highest point of the roof's underside over it, and its body is clipped along the underside of each face that comes below that (an IfcBooleanClippingResult with an IfcHalfSpaceSolid per face, the representation Clipping), its openings staying below the faces; the IfcRelConnectsElements goes to the IfcRoof. A wall so fitted is fitted under the roof again when it is moved, mirrored, split or merged, and loses the cut and the connection when edit_element gives it a height.",
       "operation": {
         "type": "object",
         "properties": {

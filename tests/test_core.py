@@ -1589,7 +1589,7 @@ class AlignExtendFootingTest(unittest.TestCase):
         cs.apply([{"tool": "create_roof", "storey": "Plan 2", "shape": "flat", "outline": [[-1, -1], [7, -1], [7, 4], [-1, 4]], "pitch": None,
                    "overhang": None, "thickness": None, "ridge": None, "base": None, "name": "R"}])
         for ids, to, words in ((["new-1"], "new-6", "does not lie above"), (["new-3"], "new-5", "does not stand under"),
-                               (["new-1"], "new-8", "is a roof"), (["new-5"], "new-5", "not a wall"), (["new-1"], "new-2", "not a slab")):
+                               (["new-5"], "new-5", "not a wall"), (["new-1"], "new-2", "not a slab")):
             with self.subTest(words=words):
                 with self.assertRaises(core.ModelOpsError) as caught:
                     cs.apply([{"tool": "extend_walls", "ids": ids, "to": to}])
@@ -1599,6 +1599,69 @@ class AlignExtendFootingTest(unittest.TestCase):
         with self.assertRaises(core.ModelOpsError) as caught:
             cs.apply([{"tool": "extend_walls", "ids": ["new-1"], "to": "new-9"}])
         self.assertIn("reach beyond", str(caught.exception))
+
+    def test_extend_to_roof(self):
+        """extend_walls to a roof (1.29.0, catalogue 1.25.0): a gable roof over four walls; each wall reaches the roof's underside and is
+        clipped along the faces that come below its top, and follows the roof when it is split, merged, mirrored or moved."""
+        import ifcopenshell.geom
+        model = base_model()
+        cs = core.ChangeSet(model)
+        wall = lambda a, b, name, storey="Plan 1", height=2.5: {"tool": "create_wall", "storey": storey, "start": a, "end": b, "thickness": 0.2, "height": height, "name": name}
+        cs.apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}], "grid": None},
+                  wall([0, 0], [6, 0], "S"), wall([6, 0], [6, 4], "E"), wall([6, 4], [0, 4], "N"), wall([0, 4], [0, 0], "W"),
+                  {"tool": "create_roof", "storey": "Plan 1", "shape": "gable", "outline": None, "pitch": 30, "overhang": 0.4, "thickness": 0.2,
+                   "ridge": "x", "base": None, "name": "R"}])
+        south, east, west, roof = (cs.refs[r] for r in ("new-1", "new-2", "new-4", "new-5"))
+        face = roof.IsDecomposedBy[0].RelatedObjects[0]
+        cs.apply([{"tool": "extend_walls", "ids": ["new-1", "new-2", "new-3", "new-4"], "to": face.GlobalId}])  # a roof slab stands for its roof
+        ridge = 2.5 + 2.1 * math.tan(math.radians(30))  # the walls' outer faces span 4.2 m, the ridge in the middle
+        for w, height, cuts in ((south, 2.5 + 0.2 * math.tan(math.radians(30)), 1), (east, ridge, 2), (west, ridge, 2)):
+            with self.subTest(wall=w.Name):
+                rep, item = cs.body_item(w)
+                self.assertEqual((rep.RepresentationType, item.is_a(), len(cs.wall_clips(w))), ("Clipping", "IfcBooleanClippingResult", cuts))
+                self.assertAlmostEqual(cs.wall_frame(w)["height"], height, 6, "up to the highest point of the underside over the wall")
+                self.assertEqual(self.connected(w), [("IfcRelConnectsElements", "R")])
+        settings = ifcopenshell.geom.settings()
+        settings.set("use-world-coords", True)
+        v = ifcopenshell.geom.create_shape(settings, east).geometry.verts
+        self.assertAlmostEqual(max(v[2::3]), ridge, 4, "the gable wall reaches the ridge")
+        self.assertEqual(sorted({round(z, 4) for z in v[2::3]}), [0.0, round(2.5 + 0.2 * math.tan(math.radians(30)), 4), round(ridge, 4)], "its top follows both faces")
+        quantities = cs.qto_wall(east)
+        self.assertAlmostEqual(quantities["Height"][1], ridge, 6)
+        self.assertAlmostEqual(quantities["GrossSideArea"][1], 3.8 * (2.5 + 0.2 * math.tan(math.radians(30))) + 3.8 * 1.9 * math.tan(math.radians(30)) / 2.0, 6, "a rectangle and the gable's triangle")
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        # Split under the roof: both parts are fitted under it; merged again: one wall under both faces.
+        guid = east.GlobalId
+        cs.apply([{"tool": "split_wall", "id": guid, "at": 2}])
+        part = cs.refs["new-6"]
+        for w in (east, part):
+            self.assertEqual((len(cs.wall_clips(w)), self.connected(w)), (1, [("IfcRelConnectsElements", "R")]), w.Name)
+            self.assertAlmostEqual(cs.wall_frame(w)["height"], ridge, 6)
+        cs.apply([{"tool": "merge_walls", "ids": [guid, "new-6"]}])
+        self.assertEqual((len(cs.wall_clips(east)), self.connected(east)), (2, [("IfcRelConnectsElements", "R")]))
+        self.assertAlmostEqual(cs.wall_frame(east)["height"], ridge, 6)
+        # Mirrored on its own axis and moved half a metre in: fitted under the roof again.
+        cs.apply([{"tool": "mirror_elements", "ids": [guid], "start": [6, 0], "end": [6, 4]}])
+        self.assertEqual(len(cs.wall_clips(east)), 2)
+        cs.apply([{"tool": "edit_element", "id": guid, "start": [5.5, 0], "end": [5.5, 4]}])
+        self.assertEqual((len(cs.wall_clips(east)), self.connected(east)), (2, [("IfcRelConnectsElements", "R")]))
+        v = ifcopenshell.geom.create_shape(settings, east).geometry.verts
+        self.assertAlmostEqual(max(v[2::3]), ridge, 4)
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        # A height of its own: no cut and no connection, and a note says so.
+        cs.apply([{"tool": "edit_element", "id": guid, "height": 3.0}])
+        rep, item = cs.body_item(east)
+        self.assertEqual((rep.RepresentationType, item.is_a(), self.connected(east)), ("SweptSolid", "IfcExtrudedAreaSolid", []))
+        self.assertTrue(any("no longer follows roof" in n for n in cs.notes), cs.notes)
+        # Refused: a wall beside the roof, one the roof comes down to, and one whose window would reach above the underside.
+        cs.apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Vind", "elevation": 2.6}], "grid": None},
+                  wall([10, 0], [12, 0], "X1"), wall([1, 0], [3, 0], "X2", "Vind"), wall([3, 0.5], [3, 3.5], "X3", height=3.6),
+                  {"tool": "create_opening", "wall_id": "new-9", "offset": 0.1, "width": 0.4, "height": 0.9, "sill": 2.5, "fill": "window", "name": "F1"}])
+        for ref, words in (("new-7", "does not stand under"), ("new-8", "comes down"), ("new-9", "reach above")):
+            with self.subTest(words=words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([{"tool": "extend_walls", "ids": [ref], "to": "new-5"}])
+                self.assertIn(words, str(caught.exception))
 
     def test_footings(self):
         import ifcopenshell.geom
