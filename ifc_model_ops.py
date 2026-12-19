@@ -1041,6 +1041,11 @@ class _ChangeSet:
             its 'Axis' a Curve2D line and nothing else. The topology reads it as a wall of no thickness (_topo_line, _storey_bounds;
             its storeys count it in "lines"), so it closes or divides rooms, and the spaces it bounds get a VIRTUAL first-level
             boundary to it (ctx_walls, space_faces).
+    and new fields:
+        copy_elements {..., angle, about}
+            the copies turned by angle degrees about the vertical line through about before they are moved by dx, dy, dz, as
+            rotate_elements turns (turn); without angle nothing turns. In IFC2X3 the owner histories copy_class copied with the
+            copies' sets (and with them a second IfcApplication) are dropped for the change set's own (owner_copies).
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line")
@@ -3725,8 +3730,18 @@ class _ChangeSet:
         a curtain wall) with its parts, a door or window with its opening in the same wall, where it must stay within the wall; a
         space is copied too. Connections are not copied: walls are joined anew where they meet (join_walls) and spaces get their
         boundaries anew. The spatial structure, types and anything but a product are refused. Each element given gets a ref to its
-        copy, in the order given; what is copied with it is listed as created too."""
+        copy, in the order given; what is copied with it is listed as created too. Since 1.33.0 the copies can be turned by angle
+        degrees, counter-clockwise seen from above, about the vertical line through about ([x, y] metres in the storey's plane), as
+        rotate_elements turns, before they are moved by dx, dy, dz; a whole turn turns nothing."""
         dx, dy, dz = _cs_num(op, "dx", 0.0), _cs_num(op, "dy", 0.0), _cs_num(op, "dz", 0.0)
+        angle = _cs_num(op, "angle", 0.0, unit="degrees")
+        if not math.isfinite(angle):
+            raise DataspatiumError("angle is not a number of degrees")
+        turns = abs(math.remainder(angle, 360.0)) >= 1e-9
+        if op.get("about") is not None:
+            about = _cs_xy(op.get("about"), "about")
+        elif turns:
+            raise DataspatiumError("about is missing: the copies turn about the vertical line through a point [x, y] (metres) in the storey's plane")
         given, group = [], []
         for e in self.elements(op):
             if not e.is_a("IfcProduct") or (e.is_a("IfcSpatialStructureElement") and not e.is_a("IfcSpace")) or e.is_a("IfcSpatialZone") or e.is_a("IfcAnnotation") or e.is_a("IfcGrid"):
@@ -3744,17 +3759,21 @@ class _ChangeSet:
         for e in group:
             if not self.movable(e):
                 raise DataspatiumError("element %d has no local placement to copy" % e.id())
-        if not (dx or dy or dz):
+        if not (dx or dy or dz or turns):
             self.note_once("the copies lie where the elements they were copied from lie: move or mirror them next")
         d = (self.u(dx), self.u(dy), self.u(dz))
         top, copies = int(self.m.get_max_id() or 0), {}
         for e in tops:
             self.copy_product(e, copies)
-        if dx or dy or dz:
+        self.owner_copies(top)
+        if dx or dy or dz or turns:
             made = list(copies.values())
             for new in made:
                 if not any(y.id() != new.id() and self.placed_in(new, y) for y in made):
-                    self.shift(new, self.plane_of(new), d)
+                    if turns:
+                        self.turn(new, self.plane_of(new), (self.u(about[0]), self.u(about[1])), math.radians(angle))
+                    if dx or dy or dz:
+                        self.shift(new, self.plane_of(new), d)
         for e in given:
             new = copies.get(e.id())
             if new is not None:
@@ -3776,6 +3795,23 @@ class _ChangeSet:
                         raise DataspatiumError("the copy of opening #%d %r would %s; copy it to a place within the wall, or copy the wall with it"
                                                % (e.id(), _ifc_text(e.Name) or "", why))
                     self.touch(wall)  # the host's net quantities
+
+    def owner_copies(self, top):
+        """The owner histories (IFC2X3) that copy_class copied with a copy's property and quantity sets, with copies of their user and
+        application, made after the instance `top`: what they own gets the change set's owner history instead and the copies are
+        dropped, so that the file keeps one IfcApplication (IfcApplication's UR1 and UR2) (1.33.0)."""
+        for h in [h for h in self.m.by_type("IfcOwnerHistory") if h.id() > top]:
+            app = h.OwningApplication
+            if app is None or app.id() <= top:
+                continue  # made anew by IfcOpenShell for the copy, naming the file's own application
+            keep = self.owner if self.owner is not None and self.owner.id() <= top else next(
+                (x for x in self.m.by_type("IfcOwnerHistory") if x.id() <= top), None)
+            if keep is None:
+                continue
+            for x in list(self.m.get_inverse(h)):
+                if x.is_a("IfcRoot") and x.OwnerHistory == h:
+                    x.OwnerHistory = keep
+            self.drop(h)
 
     def copy_product(self, e, copies):
         """A copy of the product e (copy_class) with a copy of its shape (copy_deep, sharing the contexts and the types' maps), in

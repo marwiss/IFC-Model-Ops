@@ -4092,7 +4092,7 @@
       "ref": "per_item",
       "server": true,
       "summary": "Copy elements, moved by a displacement in their storey's plane.",
-      "description": "Copy elements (ids or refs) by dx, dy, dz metres in their storey's plane (null: 0), each copy with new GlobalIds, its own placement, shape and property sets and the same type, material, storey, classes and groups. A wall is copied with its openings, doors and windows, a whole (a roof, a stair, a curtain wall) with its parts, and a door or window with its opening in the same wall, where the copy must stay within the wall. Spaces can be copied too. Connections are made anew: copied walls are joined where they meet other walls, and spaces get their boundaries. Each element given gets a ref to its copy, in the order given, for later steps. With dx, dy and dz all 0 the copies lie on the originals, to be mirrored or turned next. The site, the building, the storeys, grids and types are never copied.",
+      "description": "Copy elements (ids or refs) by dx, dy, dz metres in their storey's plane (null: 0), each copy with new GlobalIds, its own placement, shape and property sets and the same type, material, storey, classes and groups. A wall is copied with its openings, doors and windows, a whole (a roof, a stair, a curtain wall) with its parts, and a door or window with its opening in the same wall, where the copy must stay within the wall. Spaces can be copied too. Connections are made anew: copied walls are joined where they meet other walls, and spaces get their boundaries. Each element given gets a ref to its copy, in the order given, for later steps. With dx, dy and dz all 0 the copies lie on the originals, to be mirrored or turned next. The site, the building, the storeys, grids and types are never copied. Since catalogue 1.29.0 the copies can also be turned: angle degrees, counter-clockwise seen from above, about the vertical line through about ([x, y] metres in the storey's plane), as rotate_elements turns, before they are moved by dx, dy and dz, so that a wing, a stair or a bay can be copied to a turned place in one step. Without angle (null or 0, or a whole turn) nothing turns and about may be left out; with a turn about is required.",
       "operation": {
         "type": "object",
         "properties": {
@@ -4100,7 +4100,9 @@
           "ids": {"type": "array", "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "minItems": 1, "maxItems": 500},
           "dx": {"type": "number"},
           "dy": {"type": "number"},
-          "dz": {"type": "number"}
+          "dz": {"type": "number"},
+          "angle": {"type": ["number", "null"]},
+          "about": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 2, "maxItems": 2}
         },
         "required": ["tool", "ids", "dx", "dy", "dz"],
         "additionalProperties": false
@@ -4111,7 +4113,9 @@
           "ids": {"type": "array", "items": {"type": ["integer", "string"]}},
           "dx": {"type": ["number", "null"]},
           "dy": {"type": ["number", "null"]},
-          "dz": {"type": ["number", "null"]}
+          "dz": {"type": ["number", "null"]},
+          "angle": {"type": ["number", "null"]},
+          "about": {"type": ["array", "null"], "items": {"type": "number"}}
         }
       },
       "limits": ["max_ids"],
@@ -4119,6 +4123,10 @@
         {
           "tool": {"ids": ["new-10"], "dx": 3, "dy": null, "dz": null},
           "operation": {"tool": "copy_elements", "ids": ["new-10"], "dx": 3, "dy": 0, "dz": 0}
+        },
+        {
+          "tool": {"ids": ["2Wq7Hn0xK4vBc9Ls1Df3gT"], "dx": 0, "dy": 8, "dz": null, "angle": 90, "about": [6, 0]},
+          "operation": {"tool": "copy_elements", "ids": ["2Wq7Hn0xK4vBc9Ls1Df3gT"], "dx": 0, "dy": 8, "dz": 0, "angle": 90, "about": [6, 0]}
         }
       ]
     },

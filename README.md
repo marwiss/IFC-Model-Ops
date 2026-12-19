@@ -215,7 +215,8 @@ for every program that models through them: buttons and the mouse, code and AI, 
   type to the project (IFC4 and later). Copies of the element are then occurrences of the type.
   `create_separation_line` draws a room separation line, an IfcVirtualElement (BOUNDARY in IFC 4.3) with the line as its 'Axis',
   which the topology and `create_spaces` read as a wall of no thickness: it closes or divides rooms, and the spaces get a virtual
-  first-level boundary to it.
+  first-level boundary to it. `copy_elements` takes `angle` and `about` too, turning the copies about a point before they are
+  moved, as `rotate_elements` turns.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

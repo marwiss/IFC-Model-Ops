@@ -1353,10 +1353,10 @@ class CopyTurnMirrorTest(unittest.TestCase):
     """copy_elements, rotate_elements, mirror_elements and lift_type (1.11.0)."""
 
     @staticmethod
-    def house():
+    def house(schema="IFC4X3_ADD2", changeset_id=None):
         """A wall W1 from (0, 0) to (6, 0) with a door 1 m wide 1 m from its start (refs new-1 and new-2) and a slab S1 (new-3)."""
-        model = base_model()
-        cs = core.ChangeSet(model)
+        model = base_model(schema)
+        cs = core.ChangeSet(model, changeset_id=changeset_id)
         cs.apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}], "grid": None},
                   {"tool": "create_wall", "storey": "Plan 1", "start": [0, 0], "end": [6, 0], "thickness": 0.2, "height": 3, "name": "W1"},
                   {"tool": "create_opening", "wall_id": "new-1", "offset": 1, "width": 1, "height": 2.1, "sill": 0, "fill": "door", "name": "D1"},
@@ -1395,6 +1395,40 @@ class CopyTurnMirrorTest(unittest.TestCase):
         with self.assertRaises(core.ModelOpsError) as caught:
             cs.apply([{"tool": "copy_elements", "ids": [door.GlobalId], "dx": 9, "dy": 0, "dz": 0}])
         self.assertIn("within the wall", str(caught.exception))
+
+    def test_copy_turned(self):
+        """copy_elements with angle and about (1.33.0): the copy of the wall with its door is turned about the point, then moved; the
+        original stays, a whole turn turns nothing, a turn without about is refused before anything is copied, and the GlobalIds are
+        the same wherever the change set runs, in IFC 4.3 and IFC2X3."""
+        import ifcopenshell.util.placement as up
+        made = []
+        for schema in ("IFC4X3_ADD2", "IFC2X3", "IFC4X3_ADD2"):
+            model, cs = self.house(schema, "k5")
+            wall = cs.refs["new-1"]
+            cs.apply([{"tool": "copy_elements", "ids": ["new-1", "new-3"], "dx": 1, "dy": 0, "dz": None, "angle": 90, "about": [6, 0]}])
+            copy, slab = cs.refs["new-4"], cs.refs["new-5"]
+            self.assertEqual(self.axis(cs, copy), [(7.0, -6.0), (7.0, 0.0)], "turned a quarter about (6, 0), then 1 m along x")
+            self.assertEqual(self.axis(cs, wall), [(0.0, 0.0), (6.0, 0.0)], "the original stays")
+            self.assertEqual(self.door_box(cs, copy), (1.0, 2.0), "the door with its wall")
+            door = copy.HasOpenings[0].RelatedOpeningElement.HasFillings[0].RelatedBuildingElement
+            x_axis = [round(float(v), 6) + 0.0 for v in up.get_local_placement(door.ObjectPlacement)[:3, 0]]
+            self.assertEqual(x_axis, [0.0, 1.0, 0.0], "the door turned with it")
+            corners = sorted(tuple(round(v, 6) + 0.0 for v in p) for p in cs.slab_frame(slab)["outline"])
+            self.assertEqual(corners, [(3.0, -6.0), (3.0, 0.0), (7.0, -6.0), (7.0, 0.0)])
+            self.assertEqual(cs.container(copy).Name, "Plan 1")
+            self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+            made.append((schema, cs.global_ids()))
+            # A whole turn is no turn: the copy lies as dx alone puts it.
+            cs.apply([{"tool": "copy_elements", "ids": ["new-1"], "dx": 0, "dy": 5, "dz": 0, "angle": 360, "about": [6, 0]}])
+            self.assertEqual(self.axis(cs, cs.refs["new-6"]), [(0.0, 5.0), (6.0, 5.0)])
+            # A turn needs its point, and nothing is copied when it is missing.
+            walls = len(model.by_type("IfcWall"))
+            for bad, why in (({"angle": 90}, "about is missing"), ({"angle": 90, "about": [1]}, "about"), ({"angle": "x", "about": [0, 0]}, "angle")):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([dict({"tool": "copy_elements", "ids": ["new-1"], "dx": 0, "dy": 0, "dz": 0}, **bad)])
+                self.assertIn(why, str(caught.exception))
+            self.assertEqual(len(model.by_type("IfcWall")), walls)
+        self.assertEqual(made[0][1], made[2][1], "the same GlobalIds wherever the change set is applied")
 
     def test_rotate(self):
         model, cs = self.house()
