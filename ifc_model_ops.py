@@ -35,7 +35,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.35.0"
+__version__ = "1.36.0"
 
 
 class _NotMirrored(Exception):
@@ -1294,6 +1294,27 @@ class _ChangeSet:
         copy_elements, array_elements, split_wall and copy_building
             the copies' derived GlobalIds are the same wherever the change set is applied: copy_class meets an element's
             relationships in the order of their ids (copy_class), not in a set's order, which changes from one run to the next.
+
+    Since 1.36.0 (catalogue 1.32.0; phase K8 of the course rebuild: the fixes a check of the course's files proposes), three new
+    operations and new optional fields:
+
+        remove_psets {ids, psets, confirm}
+            property sets of the names taken off the objects and types of ids, or of every object and type with ids null, removed
+            with their properties when nothing else has them (drop_pset); Pset_ and Qto_ only off objects named (op_remove_psets).
+        tidy_owner_history {anonymise, confirm}
+            alike owner histories, applications, people, organisations, roles and addresses merged (owner_key, merge_into), the
+            applications made to keep IfcApplication's UR1 and UR2 (merge_applications), the people made the neutral user without
+            addresses with anonymise (anonymise_people), and what nothing uses removed (drop_unowned); every change keeps its history.
+        tidy_relations {confirm}
+            a part of an element taken out of a spatial container of its own, its whole contained there when it is in none
+            (op_tidy_relations).
+        purge_unused
+            also distribution ports nothing nests or connects, and relationships that relate no object (purge_ports_and_relations).
+        set_material {..., rename, description}
+            the materials renamed (unless another has the name) and given IfcMaterial.Description.
+        mirror_elements and copy_building's mirror
+            a door or window of a type that states its hand (handed) takes a type of the other hand (hand_type: a copy with its maps
+            mirrored, named by hand_name, made once and found again) and becomes its exact mirror image (give_hand).
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building")
@@ -1351,6 +1372,7 @@ class _ChangeSet:
         self.slid = set()  # ids of doors and windows that moved along a wall that stayed, for fit_spaces
         self.fill_sizes = {}  # (width, height) in metres of the door and window types this change set defines, by STEP id
         self.unbounded = set()  # ids of spaces a deleted element bounded, whose other faces space_boundaries writes anew
+        self._hands = {}  # door and window type id -> its type of the other hand, made once (hand_type, 1.36.0)
 
     # -- units, lookups and bookkeeping
     def u(self, metres):
@@ -3693,7 +3715,10 @@ class _ChangeSet:
         the convention of an address that names the version: there the library's name is the reference's Description, and the
         IfcLibraryInformation is written only when the reference's address does not name the library's version. IFC2X3 has neither
         the category nor a place for a material's references, which a note says; its density goes to IfcExtendedMaterialProperties.
-        Every material of the name takes the facts; nothing is fetched, the facts come from the call."""
+        Every material of the name takes the facts; nothing is fetched, the facts come from the call. Since 1.36.0 `rename` gives the
+        materials a new name (refused when another material has it) and `description` their IfcMaterial.Description (an empty text
+        clears it; IFC2X3 has none, which a note says), so that a specification another program wrote into the name can move into
+        the description."""
         name = str(op.get("material") or "").strip()
         if not name:
             raise DataspatiumError("material (the name of one of the model's materials) is required")
@@ -3706,12 +3731,22 @@ class _ChangeSet:
             if not 0 < density <= self.MAX_DENSITY:
                 raise DataspatiumError("density is kg/m³ above 0 and at most %g, not %g" % (self.MAX_DENSITY, density))
         resource = self.resource_of(op.get("resource"))
-        if category is None and density is None and resource is None:
-            raise DataspatiumError("give a category, a density, a resource or more of them")
+        rename, description = op.get("rename"), op.get("description")  # catalogue 1.32.0
+        for key, value in (("rename", rename), ("description", description)):
+            if value is not None and (not isinstance(value, str) or len(value) > self.IFC_TEXT or (key == "rename" and not value.strip())):
+                raise DataspatiumError("%s is a text of %s to %d characters, or null" % (key, "1" if key == "rename" else "0", self.IFC_TEXT))
+        rename = rename.strip() if rename is not None else None
+        if category is None and density is None and resource is None and rename is None and description is None:
+            raise DataspatiumError("give a category, a density, a resource, a new name, a description or more of them")
         materials = [x for x in self.m.by_type("IfcMaterial") if str(x.Name or "") == name]
         if not materials:
             names = sorted({str(x.Name) for x in self.m.by_type("IfcMaterial") if x.Name})
             raise DataspatiumError("the model has no material named %r; its materials are %s" % (name, ", ".join(names[:30]) or "none"))
+        if rename is not None and rename != name and any(str(x.Name or "") == rename for x in self.m.by_type("IfcMaterial")):
+            raise DataspatiumError("the model has a material named %r already; a material's name names one material" % rename)
+        if description is not None and self.m.schema == "IFC2X3":
+            self.note_once("IFC2X3's IfcMaterial has no Description, so the description of %s was left out" % name)
+            description = None
         if self.m.schema == "IFC2X3":
             left = [w for w, v in (("the category", category), ("the resource", resource)) if v is not None]
             if left:
@@ -3728,6 +3763,10 @@ class _ChangeSet:
                 self.put_properties(mat, template, pset, values)
             if resource is not None:
                 self.refer(mat, resource)
+            if description is not None:
+                mat.Description = description.strip() or None
+            if rename is not None:
+                mat.Name = rename
             self._step_touched.add(mat.id())  # the material is what the step changed
 
     def resource_of(self, given):
@@ -3990,6 +4029,9 @@ class _ChangeSet:
         ax, ay = self.u(a[0]), self.u(a[1])
         reflection = [[c2, s2, 0.0], [s2, -c2, 0.0], [0.0, 0.0, 1.0], [ax - c2 * ax - s2 * ay, ay - s2 * ax + c2 * ay, 0.0]]  # file units
         ids = {e.id() for e in group}
+        carried = list(group) + [f.RelatedBuildingElement for e in group for r in (getattr(e, "HasOpenings", None) or ())
+                                 for f in (getattr(r.RelatedOpeningElement, "HasFillings", None) or ())]
+        fills = {e.id(): (e, _cs_placement(e.ObjectPlacement)) for e in carried if (e.is_a("IfcDoor") or e.is_a("IfcWindow")) and self.movable(e)}
         for e in group:
             if e.is_a("IfcOpeningElement") or e.is_a("IfcDoor") or e.is_a("IfcWindow"):
                 opening = e if e.is_a("IfcOpeningElement") else next((r.RelatingOpeningElement for r in (getattr(e, "FillsVoids", None) or ())), None)
@@ -4002,8 +4044,6 @@ class _ChangeSet:
             if e.is_a("IfcWall"):
                 f = self.wall_frame(e)
                 self.edit_wall(e, {"start": mirrored(f["end"]), "end": mirrored(f["start"])}, mirror=True)
-                if any(getattr(r.RelatedOpeningElement, "HasFillings", None) for r in (getattr(e, "HasOpenings", None) or ())):
-                    self.note_once("doors and windows keep their types, whose shapes are not mirrored: a mirrored door opens to the side its type gives")
             elif self.edit_kind(e) == "slab":
                 f = self.slab_frame(e)
                 holes = self.slab_holes(e)
@@ -4019,6 +4059,15 @@ class _ChangeSet:
                 self.mirror_placement(e, self.plane_of(e), reflection)
                 self.note_once("%s is turned to lie as its mirror image would; its own shape is not mirrored" % self.element_label(e))
             self.touch(e)
+        # Since 1.36.0 a door or window of a type that states its hand becomes its exact mirror image with the type of the other
+        # hand (give_hand); any other keeps its type and its shape, which goes with its wall.
+        for e, before in fills.values():
+            plane = self.plane_of(e)
+            if self.give_hand(e, _cs_compose(plane, _cs_compose(reflection, _cs_invert(plane))), before):
+                self.touch(e)
+            else:
+                self.note_once("doors and windows without a type that states a hand keep their types and shapes, which are not mirrored: such a "
+                               "mirrored door opens to the side its type gives")
 
     def mirror_placement(self, e, plane, reflection):
         """Place e (movable, upright in its plane) where `reflection` (a matrix of the plane whose absolute matrix is `plane`) takes
@@ -7613,6 +7662,9 @@ class _ChangeSet:
         world = {e.id(): _cs_placement(e.ObjectPlacement) for e in things}
         runs = {e.id(): self.mirror_run(e) for e in things}
         for e in things:
+            if self.give_hand(e, R, world[e.id()]):  # a door or window of a handed type takes the type of the other hand (1.36.0)
+                self.touch(e)
+                continue
             c = runs[e.id()]
             M = [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [2.0 * c, 0.0, 0.0]]
             pl = e.ObjectPlacement
@@ -7651,6 +7703,161 @@ class _ChangeSet:
             theirs = getattr(typ, attribute, None) if typ is not None else None
             if value is None and isinstance(theirs, str) and ("LEFT" in theirs or "RIGHT" in theirs):
                 self.note_once("%s %r states %s; the mirrored copies of its doors and windows open to the other hand" % (typ.is_a(), _ifc_text(typ.Name) or "", theirs))
+
+    @staticmethod
+    def hand_swapped(value):
+        """A value with LEFT and RIGHT swapped (SINGLE_SWING_LEFT and SINGLE_SWING_RIGHT, SIDEHUNGLEFTHAND, ...); None for one that
+        names neither."""
+        if not isinstance(value, str) or ("LEFT" not in value and "RIGHT" not in value):
+            return None
+        return value.replace("LEFT", "\0").replace("RIGHT", "LEFT").replace("\0", "RIGHT")
+
+    @staticmethod
+    def hand_name(name):
+        """The name of a type of the other hand: Left and Right swapped where the name says one (keeping their case), else the name
+        with " (mirrored)", or without it where it has it already, so that a type mirrored back is named as it was."""
+        text = str(name or "Type")
+        if text.endswith(" (mirrored)"):
+            return text[:-len(" (mirrored)")]
+        if re.search(r"(?i)\b(left|right)\b", text):
+            def swap(m):
+                w = m.group(0)
+                other = "right" if w.lower() == "left" else "left"
+                return other.upper() if w.isupper() else other.capitalize() if w[0].isupper() else other
+            return re.sub(r"(?i)\b(left|right)\b", swap, text)
+        return text + " (mirrored)"
+
+    def handed(self, typ):
+        """The attribute and the value a door or window type states its hand in (OperationType, PartitioningType; IFC4 and later), or
+        (None, None)."""
+        if typ is None or self.m.schema == "IFC2X3" or not (typ.is_a("IfcDoorType") or typ.is_a("IfcWindowType")):
+            return None, None
+        for attribute in ("OperationType", "PartitioningType"):
+            if self.hand_swapped(getattr(typ, attribute, None)) is not None:
+                return attribute, getattr(typ, attribute)
+        return None, None
+
+    def hand_type(self, typ):
+        """The type of the other hand of a door or window type that states one (1.36.0, phase K8): made once per change set and
+        found again in the model (a type of typ's class and predefined type, named hand_name(typ.Name), stating the other hand). It is
+        typ's mirror image: a copy (copy_class, with its property sets and material, its classes and its declaration, but not its
+        library's reference, since the library holds typ) named hand_name, its OperationType or PartitioningType and its panels'
+        PanelPosition and OperationType of the other hand, and its representation maps made anew with their items mirrored across
+        the middle of the type's extent along its x (mirror_item), so that its shape lies where typ's lies. None when typ states no
+        hand or an item of its maps has a form mirror_item does not mirror; what an attempt made is then removed."""
+        attribute, value = self.handed(typ)
+        if attribute is None:
+            return None
+        if typ.id() in self._hands:
+            return self._hands[typ.id()]
+        name, other = self.hand_name(typ.Name), self.hand_swapped(value)
+        for t in self.m.by_type(typ.is_a()):
+            if t != typ and t.Name == name and getattr(t, attribute, None) == other and getattr(t, "PredefinedType", None) == getattr(typ, "PredefinedType", None):
+                self._hands[typ.id()] = t
+                return t
+        import ifcopenshell.util.element as el
+        maps = list(typ.RepresentationMaps or ())
+        xs = [p[0] for rm in maps for i in (rm.MappedRepresentation.Items or ()) for p in _cs_item_points(i)]
+        c = (min(xs) + max(xs)) / 2.0 if xs else 0.0
+        top, memo, made = int(self.m.get_max_id() or 0), {}, []
+        try:
+            for rm in maps:
+                r = rm.MappedRepresentation
+                items = [self.mirror_item(i, c, memo) for i in (r.Items or ())]
+                origin = el.copy_deep(self.m, rm.MappingOrigin) if rm.MappingOrigin is not None else None
+                made.append(self.m.createIfcRepresentationMap(origin, self.m.createIfcShapeRepresentation(
+                    r.ContextOfItems, r.RepresentationIdentifier, r.RepresentationType, items)))
+        except _NotMirrored as why:
+            for i in range(int(self.m.get_max_id() or 0), top, -1):
+                try:
+                    self.m.remove(self.m.by_id(i))
+                except RuntimeError:
+                    pass
+            self.note_once("%s %r states %s, but its shape holds an %s, which the app does not mirror item by item, so its mirrored doors "
+                           "and windows keep it and open to the other hand" % (typ.is_a(), _ifc_text(typ.Name) or "", value, why))
+            self._hands[typ.id()] = None
+            return None
+        new = self.copy_class(typ)
+        new.Name = name
+        setattr(new, attribute, other)
+        new.RepresentationMaps = made or None
+        for pset in new.HasPropertySets or ():
+            if pset.is_a("IfcDoorPanelProperties") or pset.is_a("IfcWindowPanelProperties"):
+                for key in ("PanelPosition", "OperationType"):
+                    swapped = self.hand_swapped(getattr(pset, key, None))
+                    if swapped is not None:
+                        setattr(pset, key, swapped)
+        for rel in list(getattr(new, "HasAssociations", None) or ()):
+            if rel.is_a("IfcRelAssociatesLibrary"):  # the library holds typ, not its mirror image
+                rest = [x for x in rel.RelatedObjects if x != new]
+                if rest:
+                    rel.RelatedObjects = rest
+                else:
+                    self.remove_relation(rel)
+        self.share_material(typ, new)
+        self.register(new, ref=False)
+        self._hands[typ.id()], self._hands[new.id()] = new, typ
+        return new
+
+    def give_hand(self, e, R, W0):
+        """A door or window of a type that states its hand (handed), mirrored by R (a reflection, world matrix) from where its world
+        frame was W0, made the exact mirror image of what it was with the type of the other hand (hand_type, 1.36.0): its shape maps
+        the new type's maps through the operators it had, its placement is R W0 X, X = T O M O⁻¹ T⁻¹ (T its operator, O the map's
+        origin, M the type's mirror), a right-handed frame relative to its parent, so that it lies where its mirror image lies; its
+        own OperationType or PartitioningType states the other hand, and it is typed by the new type. Only when every representation
+        maps one of the type's maps through one operator of scale 1; returns whether it did, else e is left as it was."""
+        import ifcopenshell.util.element as el
+        import ifcopenshell.guid
+        if not (e.is_a("IfcDoor") or e.is_a("IfcWindow")) or not self.movable(e):
+            return False
+        typ = el.get_type(e)
+        if self.handed(typ)[0] is None:
+            return False
+        maps = list(typ.RepresentationMaps or ())
+        rep = getattr(e, "Representation", None)
+        reps = list(rep.Representations or ()) if rep is not None else []
+        items = [i for r in reps for i in (r.Items or ())]
+        if not items or any(not i.is_a("IfcMappedItem") or i.MappingSource not in maps or i.MappingTarget is None
+                            or i.MappingTarget.is_a() != "IfcCartesianTransformationOperator3D" for i in items):
+            return False
+        frames = set()
+        for i in items:
+            T, scale = _cs_operator(i.MappingTarget)
+            if abs(scale - 1.0) > 1e-9 or (i.MappingSource.MappingOrigin is not None and not i.MappingSource.MappingOrigin.is_a("IfcAxis2Placement3D")):
+                return False
+            frames.add(tuple(round(v, 9) for row in _cs_compose(T, _cs_axes(i.MappingSource.MappingOrigin)) for v in row))
+        if len(frames) != 1:
+            return False
+        new = self.hand_type(typ)
+        if new is None:
+            return False
+        xs = [p[0] for rm in maps for i in (rm.MappedRepresentation.Items or ()) for p in _cs_item_points(i)]
+        c = (min(xs) + max(xs)) / 2.0 if xs else 0.0
+        TO = [list(v) for v in zip(*[iter(next(iter(frames)))] * 3)]
+        X = _cs_compose(TO, _cs_compose([[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [2.0 * c, 0.0, 0.0]], _cs_invert(TO)))
+        pl = e.ObjectPlacement
+        self.set_local(pl, _cs_compose(_cs_invert(_cs_placement(pl.PlacementRelTo)), _cs_compose(R, _cs_compose(W0, X))))
+        pairs = dict(zip([m.id() for m in maps], new.RepresentationMaps or ()))
+        for r in reps:
+            for i in list(r.Items or ()):
+                self.replace_item(r, i, self.m.createIfcMappedItem(pairs[i.MappingSource.id()], el.copy_deep(self.m, i.MappingTarget)))
+        for attribute in ("OperationType", "PartitioningType"):
+            swapped = self.hand_swapped(getattr(e, attribute, None))
+            if swapped is not None:
+                setattr(e, attribute, swapped)
+        for rel in list(getattr(e, "IsTypedBy", None) or getattr(e, "IsDefinedBy", None) or ()):
+            if rel.is_a("IfcRelDefinesByType") and rel.RelatingType == typ:
+                rest = [x for x in rel.RelatedObjects if x != e]
+                if rest:
+                    rel.RelatedObjects = rest
+                else:
+                    self.remove_relation(rel)
+        held = next((r for r in (getattr(new, "Types", None) or ()) if r.is_a("IfcRelDefinesByType")), None)
+        if held is not None:
+            held.RelatedObjects = list(held.RelatedObjects) + [e]
+        else:
+            self.m.create_entity("IfcRelDefinesByType", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=[e], RelatingType=new)
+        return True
 
     def mirror_shape(self, e, c):
         """Mirror each of e's shape representations in its own coordinates by x to 2c - x (mirror_item): its items made anew as their
@@ -9622,6 +9829,7 @@ class _ChangeSet:
         if op.get("confirm") is not True:
             raise DataspatiumError("purging needs confirm: true, which the person gives")
         counts = {"types": 0, "material sets": 0, "materials": 0, "profiles": 0}
+        ports, empty = self.purge_ports_and_relations()  # first (1.36.0), so that a type whose relationship was empty has no occurrence
 
         def declared(x):
             return any(r.RelatingContext.is_a("IfcProjectLibrary") for r in (getattr(x, "HasContext", None) or ()))
@@ -9671,7 +9879,320 @@ class _ChangeSet:
                 self.m.remove(x)
                 counts["profiles"] += 1
         self.notes.append("purge_unused removed %d types, %d material sets, %d materials and %d profiles"
-                          % (counts["types"], counts["material sets"], counts["materials"], counts["profiles"]))
+                          % (counts["types"], counts["material sets"], counts["materials"], counts["profiles"])
+                          + (", and %d distribution ports and %d relationships without objects" % (ports, empty) if ports or empty else ""))
+
+    # The relationships purge_unused removes when they relate no object (1.36.0), with the attribute that holds the objects.
+    EMPTY_RELATIONS = (("IfcRelNests", "RelatedObjects"), ("IfcRelAggregates", "RelatedObjects"),
+                       ("IfcRelContainedInSpatialStructure", "RelatedElements"), ("IfcRelDefinesByType", "RelatedObjects"),
+                       ("IfcRelDefinesByProperties", "RelatedObjects"), ("IfcRelAssociates", "RelatedObjects"))
+
+    def purge_ports_and_relations(self):
+        """purge_unused's first part (1.36.0): distribution ports that nothing nests (IfcRelNests), connects to another port
+        (IfcRelConnectsPorts) or to an element (IfcRelConnectsPortToElement), removed with their placement, shape and property sets,
+        each listed as deleted; then the relationships of EMPTY_RELATIONS that relate no object, such as a program leaves when it
+        deletes what they related, and the property set an empty IfcRelDefinesByProperties held when nothing else has it. Returns
+        (ports, relationships) removed."""
+        import ifcopenshell.api.root
+        ports = 0
+        for p in list(self.m.by_type("IfcDistributionPort")):
+            if any(r.is_a(k) for r in self.m.get_inverse(p) for k in ("IfcRelNests", "IfcRelConnectsPorts", "IfcRelConnectsPortToElement")):
+                continue
+            self.deleted.append(self.record(p))
+            self.changed.pop(p.id(), None)
+            ifcopenshell.api.root.remove_product(self.m, product=p)
+            ports += 1
+        empty, held = 0, {}
+        for cls, attribute in self.EMPTY_RELATIONS:
+            for rel in list(self.m.by_type(cls)):
+                if getattr(rel, attribute, None):
+                    continue
+                if rel.is_a("IfcRelDefinesByProperties"):
+                    d = rel.RelatingPropertyDefinition
+                    held.update((p.id(), p) for p in (d if isinstance(d, (list, tuple)) else [d]) if p is not None)
+                self.remove_relation(rel)
+                empty += 1
+        for pset in held.values():  # once no empty relationship is left to read, so that none is read once it is removed
+            if not self.pset_used(pset):
+                self.drop_pset(pset)
+        return ports, empty
+
+    def remove_relation(self, rel):
+        """A relationship removed, and its owner history when nothing else has it (never the change set's own)."""
+        history = getattr(rel, "OwnerHistory", None)
+        self.m.remove(rel)
+        self.drop_history(history)
+
+    def drop_history(self, history):
+        """An owner history nothing has any more removed with what only it uses (its user, application, people and organisations),
+        unless it is the change set's own (self.owner)."""
+        if history is not None and history != self.owner and not self.m.get_total_inverses(history):
+            import ifcopenshell.util.element
+            ifcopenshell.util.element.remove_deep2(self.m, history, do_not_delete={self.owner} if self.owner is not None else set())
+
+    def pset_used(self, pset):
+        """Whether an object or a type still has the property set (an IfcRelDefinesByProperties relating objects, a type's
+        HasPropertySets)."""
+        for x in self.m.get_inverse(pset):
+            if x.is_a("IfcRelDefinesByProperties") and x.RelatedObjects:
+                return True
+            if x.is_a("IfcTypeObject") and pset in (x.HasPropertySets or ()):
+                return True
+        return False
+
+    def drop_pset(self, pset):
+        """A property set (or quantity set) nothing has any more removed with its properties (those no other set has), taken out of
+        the IfcRelDefinesByTemplate that related it to its template (removed when it relates nothing else), and its owner history
+        when nothing else has it. The template itself stays: it is the project's definition."""
+        import ifcopenshell.util.element
+        for x in list(self.m.get_inverse(pset)):
+            if x.is_a("IfcRelDefinesByTemplate"):
+                rest = [p for p in x.RelatedPropertySets if p != pset]
+                if rest:
+                    x.RelatedPropertySets = rest
+                else:
+                    self.remove_relation(x)
+            elif x.is_a("IfcRelDefinesByProperties"):
+                d = x.RelatingPropertyDefinition
+                rest = [p for p in d if p != pset] if isinstance(d, (list, tuple)) else []
+                if rest:
+                    x.RelatingPropertyDefinition = rest
+                else:
+                    self.remove_relation(x)
+            elif x.is_a("IfcTypeObject"):
+                x.HasPropertySets = [p for p in (x.HasPropertySets or ()) if p != pset] or None
+        if not self.m.get_total_inverses(pset):
+            ifcopenshell.util.element.remove_deep2(self.m, pset, do_not_delete={self.owner} if self.owner is not None else set())
+
+    # -- tidying what another program wrote (1.36.0, catalogue 1.32.0; phase K8: the faults the course's Bonsai files showed)
+    MAX_PSETS = 50  # remove_psets' names in one step
+
+    def op_remove_psets(self, op):
+        """Property sets (and quantity sets) of the names given taken off objects and types, such as a program's own set once what it
+        held is written the standard's way (BBIM_Array, EPset_Status): from the objects and types of ids, or with ids null from every
+        object and type that has one. A set that no other object or type has goes with its properties (drop_pset); one shared with
+        others stays theirs. A standard set (Pset_, Qto_) is taken only off the objects named, never off the whole model at once. The
+        person confirms it, as delete_elements. The objects are changed, and a note gives the counts."""
+        if op.get("confirm") is not True:
+            raise DataspatiumError("removing property sets needs confirm: true, which the person gives")
+        names = op.get("psets")
+        if not isinstance(names, (list, tuple)) or not names or len(names) > self.MAX_PSETS:
+            raise DataspatiumError("psets must be a list of 1 to %d names of property sets" % self.MAX_PSETS)
+        if any(not isinstance(n, str) or not n.strip() or len(n) > self.IFC_TEXT for n in names):
+            raise DataspatiumError("each name in psets is a text of 1 to %d characters" % self.IFC_TEXT)
+        wanted = {n.strip() for n in names}
+        objects = None
+        if op.get("ids") is not None:
+            objects = self.elements(op)
+            for e in objects:
+                if not e.is_a("IfcObjectDefinition"):
+                    raise DataspatiumError("#%d is an %s: property sets are taken off objects and types" % (e.id(), e.is_a()))
+        else:
+            standard = sorted(n for n in wanted if n.startswith(("Pset_", "Qto_")))
+            if standard:
+                raise DataspatiumError("%s %s buildingSMART's standard; name the objects to take it off in ids, never the whole model at once"
+                                       % (", ".join(standard), "is" if len(standard) == 1 else "are"))
+        found, owners = {}, {}
+        for pset in self.m.by_type("IfcPropertySetDefinition"):
+            if str(getattr(pset, "Name", None) or "") not in wanted:
+                continue
+            for x in self.m.get_inverse(pset):
+                holders = list(x.RelatedObjects or ()) if x.is_a("IfcRelDefinesByProperties") else [x] if x.is_a("IfcTypeObject") and pset in (x.HasPropertySets or ()) else []
+                for o in holders:
+                    if objects is None or o in objects:
+                        found[pset.id()] = pset
+                        owners.setdefault(pset.id(), {})[o.id()] = o
+        if not found:
+            raise DataspatiumError("no %s has a property set named %s" % ("object" if objects is None else "object of ids", ", ".join(sorted(wanted))))
+        removed = 0
+        changed = {}
+        for pid, pset in found.items():
+            gone = owners[pid]
+            for x in list(self.m.get_inverse(pset)):
+                if x.is_a("IfcTypeObject") and x.id() in gone:
+                    x.HasPropertySets = [p for p in (x.HasPropertySets or ()) if p != pset] or None
+                elif x.is_a("IfcRelDefinesByProperties") and any(o.id() in gone for o in x.RelatedObjects or ()):
+                    keep = [o for o in x.RelatedObjects if o.id() not in gone]
+                    taken = [o for o in x.RelatedObjects if o.id() in gone]
+                    d = x.RelatingPropertyDefinition
+                    others = [p for p in d if p != pset] if isinstance(d, (list, tuple)) else []
+                    if keep:
+                        x.RelatedObjects = keep
+                        if others:  # the objects taken off keep the other sets of the relationship's set of sets
+                            import ifcopenshell.guid
+                            self.m.create_entity("IfcRelDefinesByProperties", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner,
+                                                 RelatedObjects=taken, RelatingPropertyDefinition=others)
+                    elif others:
+                        x.RelatingPropertyDefinition = others
+                    else:
+                        self.remove_relation(x)
+            changed.update(gone)
+            if not self.pset_used(pset):
+                self.drop_pset(pset)
+                removed += 1
+        for o in changed.values():
+            self.touch(o)
+        self.notes.append("remove_psets took %s off %d objects and types and removed %d sets that nothing else had"
+                          % (", ".join(sorted(wanted)), len(changed), removed))
+
+    # The classes of the owner histories, from what refers to nothing of them to what refers to the others, in the order
+    # tidy_owner_history merges them, so that what they refer to is merged first.
+    OWNER_MERGE = ("IfcActorRole", "IfcAddress", "IfcOrganization", "IfcPerson", "IfcPersonAndOrganization", "IfcApplication", "IfcOwnerHistory")
+    ANONYMOUS = ("user", "User")  # an anonymised person's Identification and FamilyName: the neutral user of stamp_history (neutral_user)
+
+    def op_tidy_owner_history(self, op):
+        """The owner histories and what they name made one of each (1.36.0): IfcActorRole, IfcAddress, IfcOrganization, IfcPerson,
+        IfcPersonAndOrganization, IfcApplication and IfcOwnerHistory instances that are alike in every attribute (what they refer to
+        merged first, owner_key) become the first of them, as a program that writes a new history for every change leaves thousands
+        of the same. Applications that share an identifier and a version, or a full name and a version, are one application, as IFC's
+        rules UR1 and UR2 of IfcApplication make them; one that shares only its identifier, with another version, is identified with
+        its version too ("Bonsai 0.8.1"), as history_application identifies the change set's own. An owner history is kept for each
+        change, its user, application, dates and action, since they are the model's record of who changed what and when: only alike
+        ones merge, and none is taken off an object (IFC4's OwnerHistory is optional, but dropping it would lose that record). With
+        anonymise every person becomes the neutral user the core writes itself (Identification "user", FamilyName "User", no other
+        names), which IfcPerson's rule IdentifiablePerson takes, and loses its addresses (telephone, e-mail, post), so that the
+        persons merge into one; organisations stay as they are. Last, what of these nothing refers to any more is removed. The person
+        confirms it. A note gives the counts."""
+        if op.get("confirm") is not True:
+            raise DataspatiumError("tidying the owner histories needs confirm: true, which the person gives")
+        anonymise = op.get("anonymise")
+        if anonymise is not None and not isinstance(anonymise, bool):
+            raise DataspatiumError("anonymise must be true or false")
+        before = {c: len(self.m.by_type(c)) for c in ("IfcOwnerHistory", "IfcApplication", "IfcPerson", "IfcOrganization")}
+        people = addresses = 0
+        if anonymise:
+            people, addresses = self.anonymise_people()
+        for cls in self.OWNER_MERGE:
+            if cls == "IfcApplication":
+                self.merge_applications()
+            self.merge_alike(cls)
+        self.drop_unowned()
+        after = {c: len(self.m.by_type(c)) for c in before}
+        self.notes.append("tidy_owner_history kept %d of %d owner histories, %d of %d applications, %d of %d persons and %d of %d organisations%s"
+                          % (after["IfcOwnerHistory"], before["IfcOwnerHistory"], after["IfcApplication"], before["IfcApplication"],
+                             after["IfcPerson"], before["IfcPerson"], after["IfcOrganization"], before["IfcOrganization"],
+                             "; it anonymised %d persons and removed %d of their addresses" % (people, addresses) if anonymise else ""))
+
+    def anonymise_people(self):
+        """Every IfcPerson as the neutral user (ANONYMOUS): Identification (Id in IFC2X3) and FamilyName those of the neutral user, its
+        other names and titles none, its addresses taken off and removed when nothing else has them. Returns (persons, addresses)."""
+        people = addresses = 0
+        for p in self.m.by_type("IfcPerson"):
+            gone = list(p.Addresses or ())
+            p[0], p.FamilyName = self.ANONYMOUS
+            for attribute in ("GivenName", "MiddleNames", "PrefixTitles", "SuffixTitles", "Addresses"):
+                setattr(p, attribute, None)
+            for a in gone:
+                if not self.m.get_total_inverses(a):
+                    self.m.remove(a)
+                    addresses += 1
+            people += 1
+        return people, addresses
+
+    def owner_key(self, x):
+        """What makes an instance of OWNER_MERGE the same as another: its class and every attribute, an instance it refers to by its
+        id (merged before it), a list by its items."""
+        def plain(v):
+            if isinstance(v, (list, tuple)):
+                return tuple(plain(y) for y in v)
+            if hasattr(v, "is_a") and hasattr(v, "id"):
+                return ("#", v.id())
+            return v
+        return (x.is_a(),) + tuple(plain(v) for v in x)
+
+    def merge_into(self, old, new):
+        """Every reference to old made to new, and old removed (an owner history's, a person's, an application's)."""
+        def same(y):
+            return hasattr(y, "is_a") and y == old
+        for inverse in self.m.get_inverse(old):
+            for i, v in enumerate(inverse):
+                if isinstance(v, (list, tuple)) and any(same(y) for y in v):
+                    out = []
+                    for y in v:  # a set (an organisation's roles, say) holds new once
+                        y = new if same(y) else y
+                        if not (hasattr(y, "is_a") and any(hasattr(z, "is_a") and z == y for z in out)):
+                            out.append(y)
+                    inverse[i] = out
+                elif same(v):
+                    inverse[i] = new
+        if self.owner is not None and old == self.owner:
+            self.owner = new
+        self.m.remove(old)
+
+    def merge_alike(self, cls):
+        """The instances of cls (with its subtypes) alike in every attribute (owner_key) merged into the first of them."""
+        first = {}
+        for x in sorted(self.m.by_type(cls), key=lambda e: e.id()):
+            key = self.owner_key(x)
+            if key in first:
+                self.merge_into(x, first[key])
+            else:
+                first[key] = x
+
+    def merge_applications(self):
+        """IfcApplication's rules made to hold: applications of the same identifier and version, or of the same full name and version,
+        merged into the first (UR1, UR2); then each further one of an identifier, with another version, identified as "<identifier>
+        <version>" (as history_application identifies the change set's own)."""
+        apps = sorted(self.m.by_type("IfcApplication"), key=lambda e: e.id())
+        by_id, by_name, kept = {}, {}, []
+        for a in apps:
+            one = by_id.get((a.ApplicationIdentifier, a.Version)) or by_name.get((a.ApplicationFullName, a.Version))
+            if one is not None:
+                self.merge_into(a, one)
+                continue
+            by_id[(a.ApplicationIdentifier, a.Version)] = by_name[(a.ApplicationFullName, a.Version)] = a
+            kept.append(a)
+        taken = set()
+        for a in kept:
+            identifier = a.ApplicationIdentifier
+            if identifier in taken:
+                identifier = ("%s %s" % (identifier, a.Version))[:self.HISTORY_TEXT]
+                n = 2
+                while identifier in taken:
+                    identifier = ("%s %s (%d)" % (a.ApplicationIdentifier, a.Version, n))[:self.HISTORY_TEXT]
+                    n += 1
+                a.ApplicationIdentifier = identifier
+            taken.add(identifier)
+
+    def drop_unowned(self):
+        """What of OWNER_MERGE nothing refers to any more removed, from the owner histories down, but never the change set's own
+        history (self.owner)."""
+        for cls in reversed(self.OWNER_MERGE):
+            for x in list(self.m.by_type(cls)):
+                if x != self.owner and not self.m.get_total_inverses(x):
+                    self.m.remove(x)
+
+    def op_tidy_relations(self, op):
+        """The spatial relationships made as IFC prescribes them (1.36.0): a part of a whole (IfcRelAggregates, its whole an element,
+        such as a stair's flight or an assembly's member) is in its storey through its whole alone, so it is taken out of a spatial
+        container of its own (IfcRelContainedInSpatialStructure, removed when it contains nothing else); a whole that is in none, and
+        is no part itself, is contained where its first such part was. A reference to a structure (IfcRelReferencedInSpatialStructure)
+        stays. The person confirms it. The parts and wholes are changed, and a note gives the count."""
+        import ifcopenshell.api.spatial
+        if op.get("confirm") is not True:
+            raise DataspatiumError("tidying the relationships needs confirm: true, which the person gives")
+        parts = 0
+        for rel in sorted(self.m.by_type("IfcRelAggregates"), key=lambda r: r.id()):
+            whole = rel.RelatingObject
+            if whole is None or not whole.is_a("IfcElement"):
+                continue
+            for part in rel.RelatedObjects or ():
+                held = [r for r in (getattr(part, "ContainedInStructure", None) or ()) if r.is_a("IfcRelContainedInSpatialStructure")]
+                if not part.is_a("IfcElement") or not held:
+                    continue
+                structure = held[0].RelatingStructure
+                for r in held:
+                    rest = [x for x in r.RelatedElements if x != part]
+                    if rest:
+                        r.RelatedElements = rest
+                    else:
+                        self.remove_relation(r)
+                if not getattr(whole, "ContainedInStructure", None) and not getattr(whole, "Decomposes", None):
+                    ifcopenshell.api.spatial.assign_container(self.m, products=[whole], relating_structure=structure)
+                    self.touch(whole)
+                self.touch(part)
+                parts += 1
+        self.notes.append("tidy_relations took %d parts out of a spatial container of their own; their wholes hold them" % parts)
 
     def op_create_element(self, op):
         """A building element of ELEMENT_CLASSES with a ref: its class (element_class), PredefinedType and ObjectType checked against

@@ -30,9 +30,9 @@ class CatalogueTest(unittest.TestCase):
     def test_real_catalogue_is_clean(self):
         self.assertEqual(check_catalogue.check(self.catalogue), [])
 
-    def test_fifty_three_operations_each_with_an_example(self):
+    def test_fifty_six_operations_each_with_an_example(self):
         ops = self.catalogue["operations"]
-        self.assertEqual(len(ops), 53)
+        self.assertEqual(len(ops), 56)
         self.assertTrue(all(o["examples"] for o in ops))
 
     def test_missing_required_key(self):

@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.31.0",
+  "catalogue": "1.32.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -31,7 +31,7 @@
       "value": 500,
       "unit": "count",
       "applies": "both",
-      "where": "ids of set_properties, set_classification, assign, transform_elements, rotate_elements, mirror_elements, copy_elements, delete_elements, set_document, set_group, set_approval, change_type, set_reference_designation (its designations), align_walls, extend_walls, create_footings, change_class, set_attributes (its items), create_assembly, remove_assembly, array_elements (its ids, and the copies of one step) and create_coverings; materials of set_classification and remove_classification"
+      "where": "ids of set_properties, set_classification, assign, transform_elements, rotate_elements, mirror_elements, copy_elements, delete_elements, set_document, set_group, set_approval, change_type, set_reference_designation (its designations), align_walls, extend_walls, create_footings, change_class, set_attributes (its items), create_assembly, remove_assembly, array_elements (its ids, and the copies of one step) and create_coverings; materials of set_classification and remove_classification, and remove_psets"
     },
     "max_parents": {
       "value": 16,
@@ -273,7 +273,8 @@
     "max_terrain_slope": {"value": 10, "unit": "ratio", "applies": "both", "where": "cut_terrain: slope, the gradient of the ground round the level as a ratio of rise to run"},
     "max_keep": {"value": 100, "unit": "count", "applies": "both", "where": "cut_terrain: keep, the outlines whose ground the band leaves as it is"},
     "max_mesh_points": {"value": 20000, "unit": "count", "applies": "both", "where": "create_existing_building: the points of mesh"},
-    "max_mesh_triangles": {"value": 40000, "unit": "count", "applies": "both", "where": "create_existing_building: the triangles of mesh"}
+    "max_mesh_triangles": {"value": 40000, "unit": "count", "applies": "both", "where": "create_existing_building: the triangles of mesh"},
+    "max_psets": {"value": 50, "unit": "count", "applies": "both", "where": "remove_psets: psets, the names of the property sets taken off"}
   },
   "enums": {
     "roof_shapes": {
@@ -2939,10 +2940,10 @@
       "ref": "none",
       "server": true,
       "summary": "Give a material of the model its category, its density or the library resource it stands for.",
-      "description": "Facts of the model's material of that name (every material of the name): category is its IFC category (concrete, steel, aluminium, block, brick, stone, wood, glass, gypsum, plastic or earth) and replaces the one it has; density is kg/m³, written as Pset_MaterialCommon.MassDensity; resource is the entry of a library or database the material stands for, such as a building product of a climate database: library is the library's name, version and date (YYYY-MM-DD) its edition, library_uri its address, code the entry's identifier in it, name the entry's name and uri its own address. A resource replaces the material's earlier one from the same library. Give at least one of category, density and resource, the others null. Never invent a resource, a version or a density; take them from the library.",
+      "description": "Facts of the model's material of that name (every material of the name): category is its IFC category (concrete, steel, aluminium, block, brick, stone, wood, glass, gypsum, plastic or earth) and replaces the one it has; density is kg/m³, written as Pset_MaterialCommon.MassDensity; resource is the entry of a library or database the material stands for, such as a building product of a climate database: library is the library's name, version and date (YYYY-MM-DD) its edition, library_uri its address, code the entry's identifier in it, name the entry's name and uri its own address. A resource replaces the material's earlier one from the same library. Give at least one of category, density and resource, the others null. Never invent a resource, a version or a density; take them from the library. Since catalogue 1.32.0 rename gives every material of the name a new name, refused when another material has it, and description its IfcMaterial.Description (an empty text clears it; IFC2X3 has none, which a note says), so that a specification another program wrote into a material's name, such as Concrete C30/37 XC4, can move into its description. Give at least one of category, density, resource, rename and description.",
       "operation": {
         "type": "object",
-        "description": "category, density or resource is not null.",
+        "description": "category, density, resource, rename or description is not null.",
         "properties": {
           "tool": {"const": "set_material"},
           "material": {
@@ -3009,6 +3010,15 @@
             },
             "required": ["library", "version", "date", "library_uri", "code", "name", "uri"],
             "additionalProperties": false
+          },
+          "rename": {
+            "type": ["string", "null"],
+            "maxLength": 200,
+            "pattern": "\\S"
+          },
+          "description": {
+            "type": ["string", "null"],
+            "maxLength": 200
           }
         },
         "required": ["tool", "material", "category", "density", "resource"],
@@ -3051,6 +3061,12 @@
                 "type": ["string", "null"]
               }
             }
+          },
+          "rename": {
+            "type": ["string", "null"]
+          },
+          "description": {
+            "type": ["string", "null"]
           }
         }
       },
@@ -3086,6 +3102,10 @@
               "uri": null
             }
           }
+        },
+        {
+          "tool": {"material": "Steel S355", "category": null, "density": null, "resource": null, "rename": "Steel", "description": "S355J2 to EN 10025-2"},
+          "operation": {"tool": "set_material", "material": "Steel S355", "category": null, "density": null, "resource": null, "rename": "Steel", "description": "S355J2 to EN 10025-2"}
         }
       ]
     },
@@ -3997,7 +4017,7 @@
       "ref": "none",
       "server": true,
       "summary": "Remove types, material sets, materials and profiles that nothing uses.",
-      "description": "Remove what nothing in the model uses any more: types without occurrences that no library declares, material layer, profile and constituent sets and material lists, then materials that only their own properties, representations or references point to, then profiles. Only when the person asked for it in this conversation; confirm must be true to say so, and the person confirms again before approval. Each type removed is listed as deleted, and a note gives the counts.",
+      "description": "Remove what nothing in the model uses any more: types without occurrences that no library declares, material layer, profile and constituent sets and material lists, then materials that only their own properties, representations or references point to, then profiles. Only when the person asked for it in this conversation; confirm must be true to say so, and the person confirms again before approval. Each type removed is listed as deleted, and a note gives the counts. Since catalogue 1.32.0 it first removes distribution ports (IfcDistributionPort) that nothing nests, connects to another port or connects to an element, and relationships that relate no object: IfcRelNests, IfcRelAggregates, IfcRelContainedInSpatialStructure, IfcRelDefinesByType, IfcRelDefinesByProperties (with its property set when nothing else has it) and IfcRelAssociates of every kind; each port removed is listed as deleted.",
       "operation": {
         "type": "object",
         "properties": {
@@ -4064,7 +4084,7 @@
       "ref": "none",
       "server": true,
       "summary": "Mirror elements in place across a line in their storey's plane.",
-      "description": "Mirror elements (ids or refs) in place, keeping their GlobalIds, in the vertical plane through the line from start to end ([x, y] metres in their storey's plane). A wall made as create_wall makes it then runs from the mirror image of its end to that of its start, so that its layers lie on the mirrored side, and its openings, doors and windows lie where their mirror images lie along it; a slab and a space made as create_slab and create_spaces make them get their outlines mirrored. A door or window keeps its type, whose shape is not mirrored, so it opens as its type does; a door, window or opening is mirrored only with its wall. Any other element, such as a column or a stair, is turned to lie as its mirror image would, its shape not mirrored, which a note says. Mirrored walls are joined anew, and the spaces along them follow the rooms. To keep the original as well, copy_elements first with dx, dy and dz 0 and mirror the copies. The site, the building and the storeys are never mirrored.",
+      "description": "Mirror elements (ids or refs) in place, keeping their GlobalIds, in the vertical plane through the line from start to end ([x, y] metres in their storey's plane). A wall made as create_wall makes it then runs from the mirror image of its end to that of its start, so that its layers lie on the mirrored side, and its openings, doors and windows lie where their mirror images lie along it; a slab and a space made as create_slab and create_spaces make them get their outlines mirrored. A door or window keeps its type, whose shape is not mirrored, so it opens as its type does; a door, window or opening is mirrored only with its wall. Any other element, such as a column or a stair, is turned to lie as its mirror image would, its shape not mirrored, which a note says. Mirrored walls are joined anew, and the spaces along them follow the rooms. To keep the original as well, copy_elements first with dx, dy and dz 0 and mirror the copies. The site, the building and the storeys are never mirrored. Since catalogue 1.32.0 a door or window whose type states its hand (OperationType or PartitioningType with LEFT or RIGHT, such as SINGLE_SWING_LEFT, DOUBLE_SWING_LEFT or SLIDING_TO_LEFT; IFC4 and later) becomes its exact mirror image: it takes a type of the other hand, made once and found again by its name, a copy of its type named with Left and Right swapped where the name says one and with (mirrored) after it otherwise, stating the other hand, with its panels' positions swapped and its shape mirrored; the door then maps that shape as it mapped its type's, and states the other hand itself where it states one. A type whose shape the app cannot mirror item by item stays, with a note.",
       "operation": {
         "type": "object",
         "description": "start and end are not the same point.",
@@ -5494,7 +5514,7 @@
       "ref": "one",
       "server": true,
       "summary": "Copy a building with its storeys and everything in them to another place on the site, mirrored if asked (IfcBuilding).",
-      "description": "Copy a building (id: its name, GlobalId, id or a ref of create_building), such as one housing type laid out again on a plot: a new IfcBuilding named name (required, unique among the model's buildings, without a slash), aggregated in the IfcSite and placed as create_building places one, its origin at at [x, y] (null: [0, 0]) and elevation metres (null: 0) in the project's coordinates and its x axis turned rotation degrees counter-clockwise (null: 0), with the original's other attributes, property sets and classes. Each storey of the original gets a copy of the same name, attributes and property sets, placed in the new building as the original stands in its own, so that the copy stands at at and elevation, turned by rotation. Everything contained in the storeys or in the building itself is copied into the copies, with new GlobalIds: walls with their openings, doors and windows, slabs with their openings, roofs and other wholes with their parts (a dormer's too), assemblies with their parts, coverings, columns, stairs, railings and the rest, and the spaces aggregated in the storeys with what they contain; each copy has its original's place relative to the copy of what its original is placed in. Types are shared, not copied (the copies are occurrences of the same types), and so are materials (a material set an element has of its own too), classes and groups; property sets and quantities are copied; owner histories are the change set's. Walls are joined anew and spaces bounded anew; a connection between two copied elements (IfcRelConnectsElements, and IfcRelConnectsPathElements between elements other than walls, such as joined footings) is made between their copies. mirror true makes every copy the exact mirror image of its original in the vertical plane through the new building's local y axis (its x turned to -x): each is placed in the mirror image of its original's frame and its shape is mirrored item by item in its own coordinates (points, profiles, extrusions, clippings, face sets and breps), so that walls with their joins and openings, slabs, roofs, columns, beams, footings, coverings, spaces and the parts of assemblies lie where their mirror images lie. A wall runs from the mirror image of its end to that of its start, keeping create_wall's form with its layers on the mirrored side, and its connections at start and end are swapped. A door or window maps its type's shape through a mirroring transformation operator (IfcCartesianTransformationOperator3D with its x axis negated), and one with a shape of its own has that shape mirrored, so that a door that opened to the left opens to the right; an occurrence that states its hand states the other one, and a type that states one stays shared as it is, which a note says. A shape with an item of another form (such as an L profile) is mapped mirrored as a whole through such an operator, with a note. Grids, and spatial elements in the building other than storeys, are not copied (a note). A building with nothing in it is refused. Answers the ref of the new building, and a note lists each original's GlobalId with its copy's.",
+      "description": "Copy a building (id: its name, GlobalId, id or a ref of create_building), such as one housing type laid out again on a plot: a new IfcBuilding named name (required, unique among the model's buildings, without a slash), aggregated in the IfcSite and placed as create_building places one, its origin at at [x, y] (null: [0, 0]) and elevation metres (null: 0) in the project's coordinates and its x axis turned rotation degrees counter-clockwise (null: 0), with the original's other attributes, property sets and classes. Each storey of the original gets a copy of the same name, attributes and property sets, placed in the new building as the original stands in its own, so that the copy stands at at and elevation, turned by rotation. Everything contained in the storeys or in the building itself is copied into the copies, with new GlobalIds: walls with their openings, doors and windows, slabs with their openings, roofs and other wholes with their parts (a dormer's too), assemblies with their parts, coverings, columns, stairs, railings and the rest, and the spaces aggregated in the storeys with what they contain; each copy has its original's place relative to the copy of what its original is placed in. Types are shared, not copied (the copies are occurrences of the same types), and so are materials (a material set an element has of its own too), classes and groups; property sets and quantities are copied; owner histories are the change set's. Walls are joined anew and spaces bounded anew; a connection between two copied elements (IfcRelConnectsElements, and IfcRelConnectsPathElements between elements other than walls, such as joined footings) is made between their copies. mirror true makes every copy the exact mirror image of its original in the vertical plane through the new building's local y axis (its x turned to -x): each is placed in the mirror image of its original's frame and its shape is mirrored item by item in its own coordinates (points, profiles, extrusions, clippings, face sets and breps), so that walls with their joins and openings, slabs, roofs, columns, beams, footings, coverings, spaces and the parts of assemblies lie where their mirror images lie. A wall runs from the mirror image of its end to that of its start, keeping create_wall's form with its layers on the mirrored side, and its connections at start and end are swapped. A door or window maps its type's shape through a mirroring transformation operator (IfcCartesianTransformationOperator3D with its x axis negated), and one with a shape of its own has that shape mirrored, so that a door that opened to the left opens to the right; an occurrence that states its hand states the other one, and a type that states one stays shared as it is, which a note says. A shape with an item of another form (such as an L profile) is mapped mirrored as a whole through such an operator, with a note. Grids, and spatial elements in the building other than storeys, are not copied (a note). A building with nothing in it is refused. Answers the ref of the new building, and a note lists each original's GlobalId with its copy's. Since catalogue 1.32.0 a mirrored door or window whose type states its hand takes a type of the other hand instead, as mirror_elements gives one, and maps its shape as it mapped its type's; the original type stays the original building's.",
       "operation": {
         "type": "object",
         "properties": {
@@ -5529,6 +5549,114 @@
         {
           "tool": {"id": "Building", "name": "House 3", "at": [40, 40], "elevation": null, "rotation": 180, "mirror": true},
           "operation": {"tool": "copy_building", "id": "Building", "name": "House 3", "at": [40, 40], "rotation": 180, "mirror": true}
+        }
+      ]
+    },
+    {
+      "name": "remove_psets",
+      "since": "1.32.0",
+      "effect": "delete",
+      "ref": "none",
+      "server": true,
+      "summary": "Take property sets of given names off objects and types, such as a program's own set once its content is written IFC's way.",
+      "description": "Take the property sets (or quantity sets) named in psets off the objects and types of ids (elements, types, the spatial structure), or with ids null off every object and type that has one, such as a modelling program's own set (BBIM_Array, EPset_Status) once what it held is written the standard's way. A set that no other object or type has is removed with its properties and its relationships; one that others share stays theirs. A standard set of buildingSMART (a name that begins with Pset_ or Qto_) is taken only off the objects named in ids, never off the whole model at once. A name no object has is no error as long as one of them is found; none found is refused. Only when the person asked for it in this conversation; confirm must be true to say so, and the person confirms again before approval. A note gives the counts.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "remove_psets"},
+          "ids": {
+            "type": ["array", "null"],
+            "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+            "minItems": 1,
+            "maxItems": 500
+          },
+          "psets": {"type": "array", "items": {"type": "string", "maxLength": 200, "pattern": "\\S"}, "minItems": 1, "maxItems": 50},
+          "confirm": {"const": true}
+        },
+        "required": ["tool", "psets", "confirm"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {"type": ["array", "null"], "items": {"type": ["integer", "string"]}},
+          "psets": {"type": "array", "items": {"type": "string"}},
+          "confirm": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": ["max_ids", "max_psets", "text_length"],
+      "examples": [
+        {
+          "tool": {"ids": null, "psets": ["SE-ACME-42_Structure"], "confirm": true},
+          "operation": {"tool": "remove_psets", "psets": ["SE-ACME-42_Structure"], "confirm": true}
+        },
+        {
+          "tool": {"ids": ["new-4"], "psets": ["Pset_WallCommon"], "confirm": true},
+          "operation": {"tool": "remove_psets", "ids": ["new-4"], "psets": ["Pset_WallCommon"], "confirm": true}
+        }
+      ]
+    },
+    {
+      "name": "tidy_owner_history",
+      "since": "1.32.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Merge alike owner histories, applications, people and organisations, and anonymise the people if asked.",
+      "description": "Make the model's owner histories and what they name one of each: IfcOwnerHistory, IfcApplication, IfcPersonAndOrganization, IfcPerson, IfcOrganization, IfcActorRole and IfcAddress instances alike in every attribute become one, as a program that writes a new owner history for every change leaves thousands of the same. Applications of the same identifier and version, or of the same full name and version, are one application, as IFC's rules UR1 and UR2 of IfcApplication make them; an application that shares its identifier with another but has another version is identified with its version too (such as Bonsai 0.8.1). An owner history is kept for every change, its user, application, dates and action, since they record who changed what and when; only alike ones merge, and no object loses its owner history. anonymise true (null: false) makes every person the neutral user the core writes itself: Identification user, FamilyName User, no other names or titles, as IfcPerson's rule IdentifiablePerson takes it, and removes the people's addresses (telephone, e-mail and post); organisations stay as they are, and the people then merge into one. What of these nothing refers to any more is removed. Only when the person asked for it in this conversation; confirm must be true to say so, and the person confirms again before approval. A note gives the counts.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "tidy_owner_history"},
+          "anonymise": {"type": ["boolean", "null"]},
+          "confirm": {"const": true}
+        },
+        "required": ["tool", "confirm"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "anonymise": {"type": ["boolean", "null"]},
+          "confirm": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": [],
+      "examples": [
+        {
+          "tool": {"anonymise": true, "confirm": true},
+          "operation": {"tool": "tidy_owner_history", "anonymise": true, "confirm": true}
+        }
+      ]
+    },
+    {
+      "name": "tidy_relations",
+      "since": "1.32.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Take the parts of an element out of a spatial container of their own, as IFC keeps a part in its whole alone.",
+      "description": "Make the model's spatial relationships as IFC prescribes them: a part of an element (aggregated by an IfcRelAggregates whose whole is an element, such as an assembly's member, a stair's flight or a roof's slab) is in its storey through its whole alone, so it is taken out of a spatial container of its own (IfcRelContainedInSpatialStructure, removed when it contains nothing else). A whole that is in no spatial structure and is no part itself is contained where its first such part was. A reference to a spatial structure (IfcRelReferencedInSpatialStructure) stays. Only when the person asked for it in this conversation; confirm must be true to say so, and the person confirms again before approval. The parts are listed as changed, and a note gives the count.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "tidy_relations"},
+          "confirm": {"const": true}
+        },
+        "required": ["tool", "confirm"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "confirm": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": [],
+      "examples": [
+        {
+          "tool": {"confirm": true},
+          "operation": {"tool": "tidy_relations", "confirm": true}
         }
       ]
     }

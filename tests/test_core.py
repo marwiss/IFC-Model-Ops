@@ -32,7 +32,7 @@ CONSTANTS = {"max_ids": CS.MAX_IDS, "max_parents": CS.MAX_PARENTS, "max_rooms": 
              "max_layers": CS.MAX_LAYERS, "max_risers": CS.MAX_RISERS, "max_ramp_length": CS.MAX_RAMP_LENGTH, "max_railing_height": CS.MAX_RAILING_HEIGHT, "curtain_max_bays": CS.MAX_BAYS,
              "curtain_max_rows": CS.MAX_ROWS, "curtain_max_panels": CS.MAX_PANELS, "attribute_length": CS.IFC_TEXT,
              "template_properties": CS.MAX_TEMPLATE_PROPERTIES, "max_array": CS.MAX_ARRAY,
-             "max_terrain_points": CS.MAX_TERRAIN_POINTS, "max_terrain_triangles": CS.MAX_TERRAIN_TRIANGLES}
+             "max_terrain_points": CS.MAX_TERRAIN_POINTS, "max_terrain_triangles": CS.MAX_TERRAIN_TRIANGLES, "max_psets": CS.MAX_PSETS}
 # The value lists the core keeps, by the catalogue's name.
 VALUE_LISTS = {"roof_shapes": list(CS.ROOF_TYPES), "material_categories": list(CS.MATERIAL_CATEGORIES),
                "layer_roles": list(CS.LAYER_ROLES), "statuses": list(CS.STATUSES), "door_operations": list(CS.DOOR_OPERATIONS),
@@ -4213,8 +4213,8 @@ class CopyBuildingTest(unittest.TestCase):
         reads them, within a tenth of a millimetre: the joined walls with their openings, the doors with and without a type, the
         window, the slab, the roof, the column, the footings, the beams (the L's through a mirroring map, with a note), the parts of
         an assembly, the space, its floor and its ceiling. Every wall runs from the mirror image of its end to that of its start in
-        create_wall's form, its left side (where its layers lie) the mirror image of the original's, and the typed door maps its type's
-        shape through a mirroring operator, its type shared, with a note that it opens to the other hand."""
+        create_wall's form, its left side (where its layers lie) the mirror image of the original's, and the typed door, of a type that
+        opens to the left, maps the shape of a type of the other hand made for it (1.36.0), its type's mirror image, as it is."""
         import ifcopenshell.util.element as el
         for schema in ("IFC4X3_ADD2", "IFC4"):
             for history in (False, True):
@@ -4243,10 +4243,18 @@ class CopyBuildingTest(unittest.TestCase):
                             self.assertEqual([round(v, 9) + 0.0 for v in yc], [round(v, 9) + 0.0 for v in (-yo[1], -yo[0], 0.0)], "its left side mirrored")
                             self.assertEqual(getattr(el.get_material(c), "ForLayerSet", None), getattr(el.get_material(o), "ForLayerSet", None), "its layers shared")
                     door = next(c for o, c in pairs if c.is_a("IfcDoor") and el.get_type(c) is not None)
-                    target = door.Representation.Representations[0].Items[0].MappingTarget
-                    self.assertEqual([tuple(target.Axis1.DirectionRatios), tuple(target.Axis2.DirectionRatios)], [(-1.0, 0.0, 0.0), (0.0, 1.0, 0.0)])
-                    self.assertEqual(el.get_type(door).Name, "D1", "its type shared")
-                    self.assertTrue(any("'D1' states SINGLE_SWING_LEFT" in n for n in cs.notes), cs.notes)
+                    original = next(o for o, c in pairs if c == door)
+                    item = door.Representation.Representations[0].Items[0]
+                    target = item.MappingTarget
+                    self.assertEqual([tuple(target.Axis1.DirectionRatios), tuple(target.Axis2.DirectionRatios)], [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0)],
+                                     "the type's shape mapped as it was, not through a mirror")
+                    hand = el.get_type(door)
+                    self.assertEqual((hand.Name, hand.OperationType, el.get_type(original).Name, el.get_type(original).OperationType),
+                                     ("D1 (mirrored)", "SINGLE_SWING_RIGHT", "D1", "SINGLE_SWING_LEFT"), "a type of the other hand, made once")
+                    self.assertEqual(len(model.by_type("IfcDoorType")), 2)
+                    self.assertIn(item.MappingSource, hand.RepresentationMaps)
+                    self.assertEqual([r.RelatingContext for r in hand.HasContext], [r.RelatingContext for r in el.get_type(original).HasContext], "declared as D1 is")
+                    self.assertFalse(any("'D1' states SINGLE_SWING_LEFT" in n for n in cs.notes), cs.notes)
                     self.assertTrue(any("'Angle' holds an IfcLShapeProfileDef" in n for n in cs.notes), cs.notes)
                     self.assertFalse(any("is turned" in n or "not mirrored" in n for n in cs.notes))
                     for rel in model.by_type("IfcRelConnectsPathElements"):  # the copies' joins at the walls' ends, swapped as their ends are
@@ -4318,6 +4326,225 @@ class CopyBuildingTest(unittest.TestCase):
 
 def _is_guard(e):
     return core._ifc_is_guard(e)
+
+
+@unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
+class TidyTest(unittest.TestCase):
+    """remove_psets, tidy_owner_history, tidy_relations, purge_unused's ports and empty relationships, set_material's rename and
+    description, and doors of the other hand (1.36.0, catalogue 1.32.0; phase K8, the fixes for the faults of the course's files)."""
+
+    @staticmethod
+    def house(schema="IFC4X3_ADD2", history=False, door="SINGLE_SWING_LEFT", name="D9 left"):
+        """Plan 1, a wall W1 from (0, 0) to (6, 0) (new-2) with a door of the type `name` (new-1) 1 m from its start, and a column
+        C1 (new-4)."""
+        model = core.new_model(schema) if history else base_model(schema)
+        cs = core.ChangeSet(model, history={"application": HistoryTest.APP, "time": 1000} if history else None)
+        cs.apply([{"tool": "define_type", "kind": "door", "name": name, "layers": None, "operation": door, "width": 0.9, "height": 2.1},
+                  {"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}], "grid": None},
+                  {"tool": "create_wall", "storey": "Plan 1", "start": [0, 0], "end": [6, 0], "thickness": 0.2, "height": 3, "name": "W1"},
+                  {"tool": "create_opening", "wall_id": "new-2", "offset": 1, "width": 0.9, "height": 2.1, "sill": 0, "fill": "door",
+                   "name": "Door", "type": "new-1"},
+                  {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcColumn", "predefined_type": "COLUMN", "name": "C1", "at": [3, 3],
+                   "z": 0, "rotation": 0, "shape": {"profile": "rectangle", "x": 0.3, "y": 0.3, "depth": 3}}])
+        return model, cs
+
+    def test_remove_psets(self):
+        """A program's own set taken off every object and type that has it, with its properties; a standard set only off the objects
+        named; a set shared through one relationship stays the others'."""
+        import ifcopenshell.util.element as el
+        model, cs = self.house()
+        wall, column, door_type = cs.refs["new-2"], cs.refs["new-4"], cs.refs["new-1"]
+        cs.apply([{"tool": "set_properties", "ids": ["new-2", "new-4", "new-1"], "pset": "BBIM_Array", "properties": {"Count": 3}},
+                  {"tool": "set_properties", "ids": ["new-2", "new-4"], "pset": "Pset_WallCommon", "properties": {"FireRating": "EI 60"}},
+                  {"tool": "set_properties", "ids": ["new-2"], "pset": "EPset_Status", "properties": {"Status": "NEW"}}])
+        shared = model.by_type("IfcRelDefinesByProperties")
+        status = next(r for r in shared if r.RelatingPropertyDefinition.Name == "EPset_Status")
+        status.RelatedObjects = [wall, column]  # one set, shared by the wall and the column
+        props = len(model.by_type("IfcPropertySingleValue"))
+        with self.assertRaises(core.ModelOpsError) as caught:
+            cs.apply([{"tool": "remove_psets", "psets": ["Pset_WallCommon"], "confirm": True}])
+        self.assertIn("never the whole model at once", str(caught.exception))
+        with self.assertRaises(core.ModelOpsError) as caught:
+            cs.apply([{"tool": "remove_psets", "psets": ["BBIM_Array"]}])
+        self.assertIn("confirm", str(caught.exception))
+        with removed_instances_refused():
+            cs.apply([{"tool": "remove_psets", "ids": None, "psets": ["BBIM_Array"], "confirm": True}])
+        self.assertEqual([x for x in model.by_type("IfcPropertySet") if x.Name == "BBIM_Array"], [], "gone from the wall, the column and the type")
+        self.assertNotIn("BBIM_Array", el.get_psets(door_type))
+        self.assertLess(len(model.by_type("IfcPropertySingleValue")), props, "with its properties")
+        with removed_instances_refused():
+            cs.apply([{"tool": "remove_psets", "ids": [wall.GlobalId], "psets": ["Pset_WallCommon", "EPset_Status"], "confirm": True}])
+        self.assertEqual((sorted(el.get_psets(wall)), sorted(el.get_psets(column))), (["Qto_WallBaseQuantities"], ["EPset_Status", "Pset_WallCommon", "Qto_ColumnBaseQuantities"]),
+                         "the column keeps its own and the shared set")
+        self.assertEqual(status.RelatedObjects, (column,))
+        self.assertTrue(any("remove_psets took EPset_Status, Pset_WallCommon off 1 objects" in n for n in cs.notes), cs.notes)
+        with self.assertRaises(core.ModelOpsError) as caught:
+            cs.apply([{"tool": "remove_psets", "ids": None, "psets": ["BBIM_Array"], "confirm": True}])
+        self.assertIn("no object has a property set named BBIM_Array", str(caught.exception))
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        self.assertEqual(rule_errors(model), [])
+
+    def people(self, model, n):
+        """n owner histories of a program that writes one for every element, all the same person with an e-mail, in two versions of
+        the program: as many applications, people and organisations, alike but for the versions."""
+        import ifcopenshell.guid
+        roots = [e for e in model.by_type("IfcRoot") if not e.is_a("IfcProject")][:n]
+        for k, e in enumerate(roots):
+            mail = model.create_entity("IfcTelecomAddress", Purpose="OFFICE", ElectronicMailAddresses=["someone@example.org"])
+            person = model.create_entity("IfcPerson", "someone@example.org", "Someone", "Some", Addresses=[mail])
+            org = model.create_entity("IfcOrganization", None, "Example office")
+            dev = model.create_entity("IfcOrganization", None, "Example developer")
+            app = model.create_entity("IfcApplication", dev, "0.8.%d" % (k % 2), "Example modeller", "Example")
+            user = model.create_entity("IfcPersonAndOrganization", person, org)
+            e.OwnerHistory = model.create_entity("IfcOwnerHistory", user, app, None, "ADDED", 1000 + k % 3, None, None, 1000 + k % 3)
+        return roots, ifcopenshell.guid
+
+    def test_tidy_owner_history(self):
+        """Twenty owner histories of three times and two versions become six, the applications two (the second identified with its
+        version), the developer and the office one each; anonymised, the people become the neutral user without addresses."""
+        for anonymise in (False, True):
+            with self.subTest(anonymise=anonymise):
+                model, cs = self.house()
+                roots, _ = self.people(model, 20)
+                cs = core.ChangeSet(model)
+                with self.assertRaises(core.ModelOpsError):
+                    cs.apply([{"tool": "tidy_owner_history", "anonymise": anonymise}])
+                with removed_instances_refused():
+                    cs.apply([{"tool": "tidy_owner_history", "anonymise": anonymise, "confirm": True}])
+                self.assertEqual(len(model.by_type("IfcOwnerHistory")), 6, "one for each time and version")
+                apps = sorted((a.ApplicationIdentifier, a.Version) for a in model.by_type("IfcApplication"))
+                self.assertEqual(apps, [("Example", "0.8.0"), ("Example 0.8.1", "0.8.1")], "UR1: one identifier, one application")
+                self.assertEqual(sorted(o.Name for o in model.by_type("IfcOrganization")), ["Example developer", "Example office"])
+                self.assertEqual(len(model.by_type("IfcPerson")), 1)
+                self.assertTrue(all(e.OwnerHistory is not None for e in roots), "no object loses its owner history")
+                person = model.by_type("IfcPerson")[0]
+                if anonymise:
+                    self.assertEqual((person.Identification, person.FamilyName, person.GivenName, person.Addresses), ("user", "User", None, None))
+                    self.assertEqual(list(model.by_type("IfcTelecomAddress")), [])
+                else:
+                    self.assertEqual((person.Identification, len(model.by_type("IfcTelecomAddress"))), ("someone@example.org", 1))
+                self.assertTrue(any("kept 6 of 20 owner histories, 2 of 20 applications, 1 of 20 persons and 2 of 40 organisations" in n for n in cs.notes), cs.notes)
+                self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+                self.assertEqual(rule_errors(model), [])
+
+    def test_tidy_owner_history_ifc2x3(self):
+        """IFC2X3, where every IfcRoot has an owner history: the change set's own, merged away, is the one kept, and what the next
+        step makes has it."""
+        model = base_model("IFC2X3")
+        cs = core.ChangeSet(model)
+        cs.apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}], "grid": None}])
+        first = model.by_type("IfcOwnerHistory")[0]
+        twin = model.create_entity("IfcOwnerHistory", *list(first))
+        model.by_type("IfcBuildingStorey")[0].OwnerHistory = twin
+        cs = core.ChangeSet(model)
+        cs.apply([{"tool": "tidy_owner_history", "anonymise": True, "confirm": True},
+                  {"tool": "create_wall", "storey": "Plan 1", "start": [0, 0], "end": [4, 0], "thickness": 0.2, "height": 3}])
+        self.assertEqual(len(model.by_type("IfcOwnerHistory")), 1)
+        self.assertTrue(all(e.OwnerHistory == model.by_type("IfcOwnerHistory")[0] for e in model.by_type("IfcRoot")))
+        self.assertEqual(model.by_type("IfcPerson")[0][0], "user")
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
+    def test_tidy_relations(self):
+        """A column made a part of an assembly and contained in the storey as well is taken out of the storey; an assembly in no
+        storey is contained where its part was."""
+        import ifcopenshell.guid
+        import ifcopenshell.util.element as el
+        model, cs = self.house()
+        column = cs.refs["new-4"]
+        storey = model.by_type("IfcBuildingStorey")[0]
+        cs.apply([{"tool": "create_assembly", "ids": ["new-4"], "name": "Frame", "predefined_type": None, "object_type": None, "type_name": None}])
+        frame = cs.refs["new-5"]
+        model.create_entity("IfcRelContainedInSpatialStructure", GlobalId=ifcopenshell.guid.new(), RelatedElements=[column], RelatingStructure=storey)
+        for rel in list(frame.ContainedInStructure):
+            model.remove(rel)
+        with removed_instances_refused():
+            cs.apply([{"tool": "tidy_relations", "confirm": True}])
+        self.assertEqual((column.ContainedInStructure, el.get_aggregate(column), el.get_container(frame)), ((), frame, storey))
+        self.assertTrue(any("took 1 parts" in n for n in cs.notes), cs.notes)
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        self.assertEqual(rule_errors(model), [])
+
+    def test_purge_ports_and_relations(self):
+        """purge_unused removes a port that nothing nests or connects, and relationships that relate nothing (with the set an empty
+        one held); a port nested in an element stays."""
+        import ifcopenshell.api.root
+        import ifcopenshell.api.system
+        import ifcopenshell.guid
+        model, cs = self.house()
+        column = cs.refs["new-4"]
+        loose = ifcopenshell.api.root.create_entity(model, ifc_class="IfcDistributionPort", name="Loose")
+        kept = ifcopenshell.api.root.create_entity(model, ifc_class="IfcDistributionPort", name="Kept")
+        ifcopenshell.api.system.assign_port(model, element=column, port=kept)
+        pset = model.create_entity("IfcPropertySet", GlobalId=ifcopenshell.guid.new(), Name="Orphan",
+                                   HasProperties=[model.create_entity("IfcPropertySingleValue", "A", None, model.create_entity("IfcLabel", "x"))])
+        model.create_entity("IfcRelDefinesByProperties", GlobalId=ifcopenshell.guid.new(), RelatedObjects=[], RelatingPropertyDefinition=pset)
+        model.create_entity("IfcRelAggregates", GlobalId=ifcopenshell.guid.new(), RelatingObject=column, RelatedObjects=[])
+        model.create_entity("IfcRelDefinesByProperties", GlobalId=ifcopenshell.guid.new(), RelatedObjects=[], RelatingPropertyDefinition=pset)
+        loose_id = loose.id()
+        with removed_instances_refused():
+            cs.apply([{"tool": "purge_unused", "confirm": True}])
+        self.assertEqual([p.Name for p in model.by_type("IfcDistributionPort")], ["Kept"])
+        self.assertIn(loose_id, [d["id"] for d in cs.deleted])
+        self.assertEqual([x for x in model.by_type("IfcPropertySet") if x.Name == "Orphan"], [])
+        self.assertEqual([r for r in model.by_type("IfcRelAggregates") if not r.RelatedObjects], [])
+        self.assertTrue(any("1 distribution ports and 3 relationships without objects" in n for n in cs.notes), cs.notes)
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
+    def test_material_rename(self):
+        """set_material's rename and description: a specification moved out of the name; another material's name is refused, and
+        IFC2X3 notes that it has no description."""
+        for schema in ("IFC4X3_ADD2", "IFC2X3"):
+            with self.subTest(schema):
+                model = base_model(schema)
+                cs = core.ChangeSet(model)
+                cs.apply([{"tool": "define_type", "kind": "wall", "name": "YV", "predefined_type": None,
+                           "layers": [{"material": "Concrete C30/37 XC4", "thickness": 0.2, "category": None, "role": None},
+                                      {"material": "Mineral wool", "thickness": 0.1, "category": None, "role": None}]},
+                          {"tool": "set_material", "material": "Concrete C30/37 XC4", "category": "concrete", "density": None, "resource": None,
+                           "rename": "Concrete", "description": "C30/37, exposure class XC4"}])
+                [mat] = [m for m in model.by_type("IfcMaterial") if m.Name == "Concrete"]
+                self.assertEqual(getattr(mat, "Description", None), None if schema == "IFC2X3" else "C30/37, exposure class XC4")
+                self.assertEqual(any("IFC2X3's IfcMaterial has no Description" in n for n in cs.notes), schema == "IFC2X3")
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([{"tool": "set_material", "material": "Concrete", "category": None, "density": None, "resource": None, "rename": "Mineral wool"}])
+                self.assertIn("has a material named 'Mineral wool' already", str(caught.exception))
+                self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
+    def test_mirror_door_hand(self):
+        """mirror_elements across a line at right angles to the wall: the door of a left-hand type becomes its exact mirror image, as
+        IfcOpenShell's geometry reads it, with a type of the other hand (D9 right), made once; mirrored back it takes D9 left again,
+        and a type without Left or Right in its name gets (mirrored)."""
+        import ifcopenshell.util.element as el
+        for schema, name, other in (("IFC4X3_ADD2", "D9 left", "D9 right"), ("IFC4", "D9", "D9 (mirrored)")):
+            for history in (False, True):
+                with self.subTest(schema=schema, history=history):
+                    model, cs = self.house(schema, history, name=name)
+                    door = model.by_type("IfcDoor")[0]
+                    before = _shape(door)[0]
+                    with removed_instances_refused():
+                        cs.apply([{"tool": "mirror_elements", "ids": ["new-2"], "start": [3, -1], "end": [3, 5]}])
+                    after = _shape(door)[0]
+                    want = sorted((round(6 - x, 4) + 0.0, y, z) for x, y, z in before)
+                    self.assertLess(max(min(math.dist(p, q) for q in after) for p in want), 1e-4)
+                    self.assertLess(max(min(math.dist(p, q) for q in want) for p in after), 1e-4)
+                    hand = el.get_type(door)
+                    self.assertEqual((hand.Name, hand.OperationType), (other, "SINGLE_SWING_RIGHT"))
+                    self.assertEqual([i.MappingSource in hand.RepresentationMaps for r in door.Representation.Representations for i in r.Items],
+                                     [True] * sum(len(r.Items) for r in door.Representation.Representations))
+                    self.assertFalse(any("keep their types" in n for n in cs.notes), cs.notes)
+                    cs.apply([{"tool": "mirror_elements", "ids": ["new-2"], "start": [3, -1], "end": [3, 5]}])
+                    back = _shape(door)[0]
+                    self.assertLess(max(min(math.dist(p, q) for q in back) for p in before), 1e-4, "where it was")
+                    self.assertEqual((el.get_type(door).Name, len(model.by_type("IfcDoorType"))), (name, 2), "its first type again")
+                    self.assertEqual(el.get_type(door).OperationType, "SINGLE_SWING_LEFT")
+                    self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+                    self.assertEqual(rule_errors(model), [])
+
+    def test_hand_names(self):
+        self.assertEqual([CS.hand_name(n) for n in ("D9 left", "Door LEFT 9x21", "Right door", "D10", None)],
+                         ["D9 right", "Door RIGHT 9x21", "Left door", "D10 (mirrored)", "Type (mirrored)"])
+        self.assertEqual([CS.hand_swapped(v) for v in ("SLIDING_TO_LEFT", "DOUBLE_SWING_RIGHT", "SIDEHUNGLEFTHAND", "DOUBLE_DOOR_SINGLE_SWING")],
+                         ["SLIDING_TO_RIGHT", "DOUBLE_SWING_LEFT", "SIDEHUNGRIGHTHAND", None])
 
 
 if __name__ == "__main__":

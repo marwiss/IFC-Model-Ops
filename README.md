@@ -19,7 +19,7 @@ for every program that models through them: buttons and the mouse, code and AI, 
 
 - **The catalogue** is `model-ops.json`, version 1.11.0, with the 16 operations of `dataspatium-tools/1` as
   [Dataspatium](https://github.com/marwiss/Dataspatium), the browser client, and [Dataregium](https://github.com/marwiss/Dataregium),
-  the OpenCDE server, applied them when it began, `set_material` since 1.1.0, `remove_classification` since 1.2.0 `set_classification`'s `parents` since 1.3.0, its `materials` since 1.4.0 and its `profiles` since 1.18.0, `set_document` since 1.5.0, `append_type`, `update_type`, `change_type` and `purge_unused` since 1.6.0, `rotate_elements`, `mirror_elements`, `copy_elements` and `lift_type` since 1.7.0, `edit_fill_type` since 1.8.0, `create_element`'s IfcRamp and `ramp` since 1.9.0, `set_group` since 1.15.0, `set_approval` since 1.17.0, `create_dormer` since 1.19.0, `split_wall` and `merge_walls` since 1.22.0, `align_walls`, `extend_walls` and `create_footings` since 1.23.0, and `create_footings`'s `type` and footing types' `profile` since 1.24.0, and `extend_walls` to a roof and `create_wall`'s `base` since 1.25.0, and `change_class`, `define_pset_template` and `set_attributes` since 1.26.0, and `create_assembly`, `remove_assembly`, `array_elements` and `create_opening`'s `depth` since 1.27.0, and `create_coverings` since 1.28.0, and `create_slab_opening`, `define_type_from_element` and `create_separation_line` since 1.29.0, and `create_terrain`, `cut_terrain`, `create_building`, `create_existing_building`, `create_property_line` and `create_storeys_and_grid`'s `building` since 1.30.0, and `copy_building`, `cut_terrain`'s `slope`, `margin`, `within` and `keep` and `create_existing_building`'s `roof`, `mesh` and a named `building` since 1.31.0. Each operation has the schema of the operation in a change set, the schema of the AI tool's
+  the OpenCDE server, applied them when it began, `set_material` since 1.1.0, `remove_classification` since 1.2.0 `set_classification`'s `parents` since 1.3.0, its `materials` since 1.4.0 and its `profiles` since 1.18.0, `set_document` since 1.5.0, `append_type`, `update_type`, `change_type` and `purge_unused` since 1.6.0, `rotate_elements`, `mirror_elements`, `copy_elements` and `lift_type` since 1.7.0, `edit_fill_type` since 1.8.0, `create_element`'s IfcRamp and `ramp` since 1.9.0, `set_group` since 1.15.0, `set_approval` since 1.17.0, `create_dormer` since 1.19.0, `split_wall` and `merge_walls` since 1.22.0, `align_walls`, `extend_walls` and `create_footings` since 1.23.0, and `create_footings`'s `type` and footing types' `profile` since 1.24.0, and `extend_walls` to a roof and `create_wall`'s `base` since 1.25.0, and `change_class`, `define_pset_template` and `set_attributes` since 1.26.0, and `create_assembly`, `remove_assembly`, `array_elements` and `create_opening`'s `depth` since 1.27.0, and `create_coverings` since 1.28.0, and `create_slab_opening`, `define_type_from_element` and `create_separation_line` since 1.29.0, and `create_terrain`, `cut_terrain`, `create_building`, `create_existing_building`, `create_property_line` and `create_storeys_and_grid`'s `building` since 1.30.0, and `copy_building`, `cut_terrain`'s `slope`, `margin`, `within` and `keep` and `create_existing_building`'s `roof`, `mesh` and a named `building` since 1.31.0, and `remove_psets`, `tidy_owner_history`, `tidy_relations`, `purge_unused`'s ports and empty relationships and `set_material`'s `rename` and `description` since 1.32.0. Each operation has the schema of the operation in a change set, the schema of the AI tool's
   arguments beside it, the limits and value lists it is checked against, and examples made by running the client's own code.
 - **The core** is `ifc_model_ops.py`: the change set (`ChangeSet`), the topology of the walls (`topology`) and the guard of the
   STEP ids, moved here from Dataspatium's `python/dataspatium.py`. It checks the catalogue's limits itself, so a client that skips
@@ -61,9 +61,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   (installed as `ifc_model_ops.json` beside the module), which `ifc_model_ops.catalogue()` reads. It has no dependencies: install
   IfcOpenShell yourself (the core is tested with 0.9.0.post1 and 0.9.1). Lock a tag, for example with uv:
 
-      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.35.0"
+      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.36.0"
 
-  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.35.0"`. The licence's attribution
+  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.36.0"`. The licence's attribution
   (below) applies to every program that installs it.
 - **A material's class** (1.8.0, catalogue 1.4.0): `set_classification` and `remove_classification` take `materials`, the names
   of the model's materials, beside `ids` or instead of them. IfcRelAssociatesClassification relates no resource, and
@@ -259,6 +259,24 @@ for every program that models through them: buttons and the mouse, code and AI, 
   item (or mapped through a mirroring IfcCartesianTransformationOperator3D where an item has another form), so a wall keeps
   `create_wall`'s form with its layers on the mirrored side, doors and windows with or without a type open the other way, and the
   parts of assemblies, coverings and spaces lie where their mirror images lie.
+- **Tidying what another program wrote** (1.36.0, catalogue 1.32.0): the fixes a check of a model's faults can propose, such as
+  those of files written by a modelling program that keeps its own records. `remove_psets` takes property sets of given names off
+  the objects and types named, or off every object and type that has one, such as a program's own set once what it held is written
+  the standard's way; a set nothing else has goes with its properties, and a standard set (Pset_, Qto_) is taken only off objects
+  named. `tidy_owner_history` merges owner histories, applications, people, organisations, roles and addresses that are alike in
+  every attribute, makes the applications keep IfcApplication's rules UR1 and UR2 (one of the same identifier and version; another
+  version of an identifier identified with its version, as the change set's own is), and with `anonymise` makes every person the
+  neutral user the core writes itself (Identification `user`, FamilyName `User`, which IfcPerson's rule IdentifiablePerson takes)
+  without addresses; organisations stay. Every change keeps its owner history, since it records who changed what and when: only
+  alike ones merge, and none is dropped although IFC4 makes it optional. `tidy_relations` takes a part of an element out of a
+  spatial container of its own, since IFC keeps a part in its storey through its whole alone. `purge_unused` also removes
+  distribution ports that nothing nests or connects and relationships that relate no object, and `set_material`'s `rename` and
+  `description` move a specification out of a material's name into IfcMaterial.Description. A door or window whose type states its
+  hand (SINGLE_SWING_LEFT, DOUBLE_SWING_LEFT, SLIDING_TO_LEFT and the like), mirrored by `mirror_elements` or by `copy_building`'s
+  `mirror`, now takes a type of the other hand: a copy of its type, named with Left and Right swapped where its name says one and
+  with " (mirrored)" after it otherwise (a type mirrored back is found again), stating the other hand, with its panels' positions
+  swapped and its shape mirrored item by item, made once; the door maps that shape as it mapped its type's and is its original's
+  exact mirror image. A type whose shape holds an item the core does not mirror stays, with a note, as before.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
