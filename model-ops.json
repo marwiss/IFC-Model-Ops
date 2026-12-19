@@ -43,7 +43,7 @@
       "value": 200,
       "unit": "characters",
       "applies": "validator",
-      "where": "the texts the validator cuts to this length: names, descriptions, long names, set_approval's texts, set_reference_designation's designations, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name; define_pset_template's names, ifc_class and predefined_type of change_class, create_assembly's name, predefined_type, object_type and type_name, create_coverings' name, create_slab_opening's name (set_attributes has attribute_length)"
+      "where": "the texts the validator cuts to this length: names, descriptions, long names, set_approval's texts, set_reference_designation's designations, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name; define_pset_template's names, ifc_class and predefined_type of change_class, create_assembly's name, predefined_type, object_type and type_name, create_coverings' name, create_slab_opening's name, define_type_from_element's name (set_attributes has attribute_length)"
     },
     "attribute_length": {
       "value": 255,
@@ -5090,6 +5090,43 @@
         {
           "tool": {"slab_id": "1Fq8Wc3xT0vNb6Lr2Hk9sD", "outline": [[1, 1], [3.4, 1], [3.4, 2.2], [1, 2.2]], "at": null, "width": null, "length": null, "depth": 0.05, "side": "top", "name": "Floor recess"},
           "operation": {"tool": "create_slab_opening", "slab_id": "1Fq8Wc3xT0vNb6Lr2Hk9sD", "outline": [[1, 1], [3.4, 1], [3.4, 2.2], [1, 2.2]], "at": null, "width": null, "length": null, "depth": 0.05, "side": "top", "name": "Floor recess"}
+        }
+      ]
+    },
+    {
+      "name": "define_type_from_element",
+      "since": "1.29.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Make a type of an element, with its shape and material, which the element then takes (Bonsai's convert to type).",
+      "description": "Make a type of an element that has none (id: its id, GlobalId or ref), so that more of it can be copied or placed as occurrences of one type: the type class IFC gives the element's class (such as IfcFurnitureType for an IfcFurniture, IfcBuildingElementProxyType for a proxy, IfcColumnType for a column; IfcDoorStyle and IfcWindowStyle in IFC2X3), named name (null: the element's name), with the element's PredefinedType (USERDEFINED with its ObjectType as the type's ElementType; one the type's class lacks becomes NOTDEFINED, with a note). The element's shape moves to the type: each of its representations becomes one of the type's representation maps, in the element's own coordinates, and the element, keeping its GlobalId and STEP id, maps it by an IfcMappedItem, so that it lies where it lay. The element's material moves to the type; an element whose material is a layer or profile set usage keeps its usage and its own shape, which IFC derives from them, and the type gets the layer or profile set. The type is related to the element by an IfcRelDefinesByType and carries its kind (the element's PredefinedType and ObjectType are cleared), and in IFC4 and later it is declared to the project by an IfcRelDeclares. Copies of the element (copy_elements, array_elements) are occurrences of the same type, mapping the same shape. Refused: an element that has a type already (change_type gives it another), an opening, a wall or slab drawn by create_wall or create_slab without layers (give it a layered type with define_type and edit_element's type), an element without a shape of its own, and a shape that other elements share or that maps a shape already. Answers the ref of the type.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "define_type_from_element"},
+          "id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "name": {"type": ["string", "null"], "maxLength": 200}
+        },
+        "required": ["tool", "id"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {"type": ["integer", "string"]},
+          "name": {"type": ["string", "null"]}
+        }
+      },
+      "limits": ["text_length"],
+      "examples": [
+        {
+          "tool": {"id": "new-10", "name": "C1 300x300"},
+          "operation": {"tool": "define_type_from_element", "id": "new-10", "name": "C1 300x300"}
+        },
+        {
+          "tool": {"id": "0kT4cYq9W3Rb7Hn2Ls5VxE", "name": null},
+          "operation": {"tool": "define_type_from_element", "id": "0kT4cYq9W3Rb7Hn2Ls5VxE", "name": null}
         }
       ]
     }

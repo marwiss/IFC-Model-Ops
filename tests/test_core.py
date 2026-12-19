@@ -2742,6 +2742,130 @@ def _world_axis(e, item):
     return core._cs_unit(core._cs_turn(m, [float(c) for c in item.ExtrudedDirection.DirectionRatios]))
 
 
+@unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
+class TypeFromElementTest(unittest.TestCase):
+    """define_type_from_element (1.33.0, catalogue 1.29.0; phase K5, the course's section 058): an element made a type, its shape the
+    type's representation maps and its material the type's."""
+    STOREY = {"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 0", "elevation": 0}], "grid": None}
+
+    def counter(self, schema="IFC4X3_ADD2", changeset_id=None):
+        """A kitchen counter (new-1), an IfcFurniture of oak turned 30 degrees, made a type (new-2)."""
+        model = base_model(schema)
+        cs = core.ChangeSet(model, changeset_id=changeset_id)
+        cs.apply([self.STOREY,
+                  {"tool": "create_element", "storey": "Plan 0", "ifc_class": "IfcFurniture", "predefined_type": None if schema == "IFC2X3" else "TABLE",
+                   "name": "Counter", "at": [1, 1], "z": 0, "rotation": 30, "shape": {"profile": "rectangle", "x": 2.4, "y": 0.6, "depth": 0.9, "along": "z"}},
+                  {"tool": "assign", "ids": ["new-1"], "storey": None, "material": "Oak", "category": None}])
+        return model, cs
+
+    def test_furniture(self):
+        import ifcopenshell.util.element as el
+        model, cs = self.counter()
+        e = cs.refs["new-1"]
+        guid, step, body, before = e.GlobalId, e.id(), e.Representation.Representations[0], sorted(map(tuple, cs.world_points(e)))
+        cs.apply([{"tool": "define_type_from_element", "id": "new-1", "name": "Kitchen counter"}])
+        t = cs.refs["new-2"]
+        self.assertEqual((t.is_a(), t.Name, t.PredefinedType, e.PredefinedType), ("IfcFurnitureType", "Kitchen counter", "TABLE", None), "the type carries the kind")
+        self.assertEqual((e.GlobalId, e.id(), e.IsTypedBy[0].RelatingType), (guid, step, t))
+        [m] = t.RepresentationMaps
+        self.assertEqual((m.MappedRepresentation, m.MappingOrigin.Location.Coordinates), (body, (0.0, 0.0, 0.0)), "the element's body, in its own coordinates")
+        [rep] = e.Representation.Representations
+        self.assertEqual((rep.RepresentationIdentifier, rep.RepresentationType, rep.ContextOfItems), ("Body", "MappedRepresentation", body.ContextOfItems))
+        [item] = rep.Items
+        self.assertEqual((item.is_a(), item.MappingSource, item.MappingTarget.LocalOrigin.Coordinates), ("IfcMappedItem", m, (0.0, 0.0, 0.0)))
+        self.assertEqual(sorted(map(tuple, cs.world_points(e))), before, "it lies where it lay")
+        self.assertEqual((e.HasAssociations, el.get_material(t).Name, el.get_material(e).Name), ((), "Oak", "Oak"), "the material is the type's")
+        [declares] = model.by_type("IfcRelDeclares")
+        self.assertEqual((declares.RelatingContext, declares.RelatedDefinitions), (model.by_type("IfcProject")[0], (t,)))
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        self.assertEqual(rule_errors(model), [])
+        # A copy is another occurrence of the type, mapping the same shape.
+        cs.apply([{"tool": "array_elements", "ids": ["new-1"], "count": 3, "dx": 3, "dy": 0, "dz": 0}])
+        for c in (cs.refs["new-3"], cs.refs["new-4"]):
+            self.assertEqual((el.get_type(c), c.Representation.Representations[0].Items[0].MappingSource), (t, m))
+        self.assertEqual(len(t.Types[0].RelatedObjects), 3)
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
+    def test_global_ids(self):
+        made = []
+        for _ in range(2):
+            model, cs = self.counter(changeset_id="k5")
+            cs.apply([{"tool": "define_type_from_element", "id": "new-1", "name": None}])
+            made.append(cs.global_ids())
+        self.assertEqual(made[0], made[1], "the same GlobalIds wherever the change set is applied")
+        self.assertEqual(cs.refs["new-2"].Name, "Counter", "null: the element's name")
+
+    def test_proxy_userdefined(self):
+        """A proxy of a kind of its own gives a type USERDEFINED whose ElementType is the proxy's ObjectType."""
+        model, cs = self.counter()
+        cs.apply([{"tool": "change_class", "ids": ["new-1"], "ifc_class": "IfcBuildingElementProxy", "predefined_type": "USERDEFINED", "object_type": "Fireplace"},
+                  {"tool": "define_type_from_element", "id": "new-1", "name": "Fireplace 1"}])
+        e, t = cs.refs["new-1"], cs.refs["new-2"]
+        self.assertEqual((t.is_a(), t.PredefinedType, t.ElementType, e.PredefinedType, e.ObjectType), ("IfcBuildingElementProxyType", "USERDEFINED", "Fireplace", None, None))
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        self.assertEqual(rule_errors(model), [])
+
+    def test_door_and_ifc2x3(self):
+        """An untyped door gives an IfcDoorType (IfcDoorStyle in IFC2X3) whose required attributes are filled; the element keeps its
+        place in its opening."""
+        for schema, cls in (("IFC4X3_ADD2", "IfcDoorType"), ("IFC4", "IfcDoorType"), ("IFC2X3", "IfcDoorStyle")):
+            with self.subTest(schema):
+                model = base_model(schema)
+                cs = core.ChangeSet(model)
+                cs.apply([self.STOREY, {"tool": "create_wall", "storey": "Plan 0", "start": [0, 0], "end": [5, 0], "thickness": 0.2, "height": 2.7, "name": "W"},
+                          {"tool": "create_opening", "wall_id": "new-1", "offset": 1, "width": 0.9, "height": 2.1, "sill": 0, "fill": "door", "name": "D"},
+                          {"tool": "define_type_from_element", "id": "new-2", "name": "D9x21"}])
+                door, t = cs.refs["new-2"], cs.refs["new-3"]
+                self.assertEqual((t.is_a(), t.OperationType, door.FillsVoids[0].RelatingOpeningElement.VoidsElements[0].RelatingBuildingElement), (cls, "NOTDEFINED", cs.refs["new-1"]))
+                if schema != "IFC2X3":  # which has no IfcRelDeclares
+                    self.assertEqual(len(model.by_type("IfcRelDeclares")), 1)
+                self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
+    def test_profile_usage(self):
+        """A column whose material is a profile set usage keeps its usage and its own shape; the type gets the profile set."""
+        import ifcopenshell.util.element as el
+        model = base_model()
+        cs = core.ChangeSet(model)
+        cs.apply([self.STOREY,
+                  {"tool": "define_type", "kind": "column", "name": "KVH", "predefined_type": None, "layers": None, "material": "Spruce",
+                   "profile": {"profile": "rectangle", "x": 0.12, "y": 0.12, "section": None}},
+                  {"tool": "create_element", "storey": "Plan 0", "ifc_class": "IfcColumn", "name": "Post", "type": "new-1", "at": [0, 0], "shape": {"profile": "type", "depth": 2.5}}])
+        post = cs.refs["new-2"]
+        usage = el.get_material(post, should_skip_usage=False)
+        rel = post.IsTypedBy[0]
+        model.remove(rel)  # a column whose type another program left out
+        cs.apply([{"tool": "define_type_from_element", "id": "new-2", "name": "Post 120"}])
+        t = cs.refs["new-3"]
+        self.assertEqual((el.get_material(post, should_skip_usage=False), el.get_material(t), t.RepresentationMaps), (usage, usage.ForProfileSet, None))
+        self.assertEqual(post.Representation.Representations[0].RepresentationType, "SweptSolid", "its own shape")
+        self.assertTrue(any("keeps its own shape" in n for n in cs.notes))
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
+    def test_refused(self):
+        import ifcopenshell.api.root
+        model, cs = self.counter()
+        cs.apply([{"tool": "create_wall", "storey": "Plan 0", "start": [0, 0], "end": [5, 0], "thickness": 0.2, "height": 2.7, "name": "W"},
+                  {"tool": "create_opening", "wall_id": "new-2", "offset": 1, "width": 1, "height": 1, "sill": 1, "fill": None, "name": "O"},
+                  {"tool": "create_slab", "storey": "Plan 0", "outline": [[0, 0], [5, 0], [5, 4]], "thickness": 0.2, "name": "S"},
+                  {"tool": "define_type_from_element", "id": "new-1", "name": "Counter"},
+                  {"tool": "create_element", "storey": "Plan 0", "ifc_class": "IfcFurniture", "name": "Chair", "at": [3, 3], "shape": {"profile": "rectangle", "x": 0.5, "y": 0.5, "depth": 0.9}}])
+        bare = ifcopenshell.api.root.create_entity(model, ifc_class="IfcFurniture", name="Bare")
+        before = len(model.by_type("IfcTypeObject"))
+        for op, words in (({"id": "new-1"}, "has a type already"), ({"id": "new-3"}, "not a building element"), ({"id": "new-2"}, "keeps its own shape"),
+                          ({"id": "new-4"}, "keeps its own shape"), ({"id": "new-6", "name": "counter"}, "same name already"),
+                          ({"id": bare.GlobalId}, "no shape of its own"), ({"id": "new-5"}, "not a building element")):
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([dict({"tool": "define_type_from_element"}, **op)])
+                self.assertIn(words, str(caught.exception))
+        self.assertEqual(len(model.by_type("IfcTypeObject")), before, "a refused step leaves nothing behind")
+        shared = ifcopenshell.api.root.create_entity(model, ifc_class="IfcFurniture", name="Twin")
+        shared.Representation = cs.refs["new-6"].Representation
+        with self.assertRaises(core.ModelOpsError) as caught:
+            cs.apply([{"tool": "define_type_from_element", "id": "new-6"}])
+        self.assertIn("shares its shape", str(caught.exception))
+
+
 def _is_guard(e):
     return core._ifc_is_guard(e)
 

@@ -509,6 +509,18 @@ def _cs_item_points(item, depth=0):
         return []
     if item.is_a("IfcBooleanResult"):
         return _cs_item_points(item.FirstOperand, depth + 1)
+    if item.is_a("IfcMappedItem"):  # a type's shape (1.33.0): its map's items through the map's origin and the item's target
+        src, op = item.MappingSource, item.MappingTarget
+        origin = _cs_axes(src.MappingOrigin) if src.MappingOrigin is not None and src.MappingOrigin.is_a("IfcAxis2Placement3D") else _cs_axes(None)
+        axes = [_cs_unit([float(c) for c in a.DirectionRatios] + [0.0] * (3 - len(a.DirectionRatios))) if a is not None else None
+                for a in (op.Axis1, op.Axis2, getattr(op, "Axis3", None))]
+        x = axes[0] or [1.0, 0.0, 0.0]
+        z = axes[2] or [0.0, 0.0, 1.0]
+        y = axes[1] or list(_cs_cross(z, x))
+        k = float(op.Scale) if getattr(op, "Scale", None) is not None else 1.0
+        target = [[c * k for c in x], [c * k for c in y], [c * k for c in z], ([float(c) for c in op.LocalOrigin.Coordinates] + [0.0])[:3]]
+        m = _cs_compose(target, origin)
+        return [_cs_at(m, p) for i in (src.MappedRepresentation.Items or ()) for p in _cs_item_points(i, depth + 1)]
     if item.is_a("IfcExtrudedAreaSolid"):
         d = _cs_unit([float(c) for c in item.ExtrudedDirection.DirectionRatios])
         m = _cs_axes(item.Position)
@@ -1017,9 +1029,16 @@ class _ChangeSet:
             of the slab's profile and extruded along that plane's normal, OPENING through the slab, or with depth RECESS (IFC2X3:
             ObjectType Recess) from its top or, side bottom, its underside (slab_plane, slab_hole_body). The slab's net area and volume
             lose it (slab_net); edit_element and mirror_elements draw it anew where it lies in the plan (slab_holes, refit_slab_holes).
+        define_type_from_element {id, name}
+            a type with a ref made from an element without one, of the class IFC gives its class (type_class_of), with its
+            PredefinedType (USERDEFINED: its ObjectType as ElementType) and required attributes (fill_required): each representation of
+            the element becomes a representation map of the type in its own coordinates, which it maps by an IfcMappedItem, keeping
+            its GlobalId and STEP id; its material goes to the type, or with a layer or profile set usage the set while it keeps the
+            usage and its shape; IfcRelDefinesByType relates them, and the type is declared to the project (declare). An IfcMappedItem's
+            corners are read through its map (_cs_item_points).
     """
 
-    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening")
+    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
@@ -7186,6 +7205,125 @@ class _ChangeSet:
     # The predefined property sets (IfcPreDefinedPropertySet) that belong to doors and windows alone, by the classes they belong to.
     FILL_SETS = {"IfcDoorLiningProperties": ("IfcDoor", "IfcDoorType", "IfcDoorStyle"), "IfcDoorPanelProperties": ("IfcDoor", "IfcDoorType", "IfcDoorStyle"),
                  "IfcWindowLiningProperties": ("IfcWindow", "IfcWindowType", "IfcWindowStyle"), "IfcWindowPanelProperties": ("IfcWindow", "IfcWindowType", "IfcWindowStyle")}
+
+    def op_define_type_from_element(self, op):
+        """A type made from an element (Bonsai's conversion of an occurrence to a type; the course's section 058), with a ref: the
+        class IFC gives the element's types (type_class_of), named name (null: the element's), with the element's PredefinedType
+        (USERDEFINED with its ObjectType as the type's ElementType; a value the type's class lacks gives NOTDEFINED and a note).
+        Its shape goes to the type: each representation of the element becomes a representation map of the type in the element's own
+        coordinates, and the element, keeping its GlobalId and STEP id, maps it by an IfcMappedItem in an IfcShapeRepresentation
+        MappedRepresentation of the same identifier and context. Its material goes to the type, the element's association moved; a
+        material layer or profile set usage gives the type its set and stays the element's with the element's own shape, which IFC
+        derives from them. The type relates the element by an IfcRelDefinesByType and carries the kind (OJT001), and in IFC4 and later
+        it is declared to the project by the project's IfcRelDeclares (declare). Refused: an element typed already, an opening, a wall
+        or slab of create_wall's or create_slab's form without layers, and a shape that is shared or maps one already."""
+        import ifcopenshell.util.element as el
+        e = self.entity(op.get("id"))
+        label = "%s %s" % (e.is_a(), self.element_label(e))
+        if not e.is_a("IfcElement") or e.is_a("IfcFeatureElement"):
+            raise DataspatiumError("%s is not a building element: a type is made from an element, not from an opening, the spatial structure or a type" % label)
+        old = el.get_type(e)
+        if old is not None:
+            raise DataspatiumError("%s has a type already, %s %r; change_type gives it another" % (label, old.is_a(), _ifc_text(old.Name) or ""))
+        cls = self.type_class_of(e)
+        name = str(op.get("name") or getattr(e, "Name", None) or "").strip()[:255]
+        if not name:
+            raise DataspatiumError("the type needs a name: give name, or name the element first")
+        twin = next((t for t in self.m.by_type(cls) if str(t.Name or "").strip().lower() == name.lower()), None)
+        if twin is not None:
+            raise DataspatiumError("the model has an %s of the same name already (GlobalId %s, id %d); give the element that type with change_type, or choose another name"
+                                   % (cls, twin.GlobalId, twin.id()))
+        rels = [r for r in (getattr(e, "HasAssociations", None) or ()) if r.is_a("IfcRelAssociatesMaterial")]
+        material = rels[0].RelatingMaterial if rels else None
+        usage = material if material is not None and (material.is_a("IfcMaterialLayerSetUsage") or material.is_a("IfcMaterialProfileSetUsage")) else None
+        reps = list(e.Representation.Representations or ()) if getattr(e, "Representation", None) is not None else []
+        if usage is None:
+            if self.edit_kind(e) in ("wall", "slab", "roof slab"):
+                raise DataspatiumError("%s keeps its own shape, which the app edits and IFC derives from material layers: give it a layered type with define_type and edit_element's type" % label)
+            if not reps:
+                raise DataspatiumError("%s has no shape of its own to give a type" % label)
+            if len(getattr(e.Representation, "ShapeOfProduct", None) or ()) > 1:
+                raise DataspatiumError("%s shares its shape with other elements" % label)
+            for r in reps:
+                if not r.is_a("IfcShapeRepresentation") or any(i.is_a("IfcMappedItem") for i in (r.Items or ())):
+                    raise DataspatiumError("%s maps a shape already, or has a representation that is not a shape; its shape cannot become a type's" % label)
+        value, values = getattr(e, "PredefinedType", None), _ifc_enum_items(self.check_class(cls))
+        object_type = str(getattr(e, "ObjectType", None) or "").strip() if hasattr(e, "ObjectType") else ""
+        if values is not None and (value not in values or (value == "USERDEFINED" and not object_type)):
+            if value not in (None, "NOTDEFINED"):
+                self.notes.append("type %s: %s is not a PredefinedType of %s in %s, so it is NOTDEFINED" % (name, value, cls, self.m.schema))
+            value = "NOTDEFINED"
+        # Made from here on: what is refused is refused above.
+        t = self.root(cls, name)
+        if values is not None:
+            if value == "USERDEFINED":
+                t.ElementType = object_type[:255]
+            self.check_enum(t, value)
+            t.PredefinedType = value
+        self.fill_required(t, e)
+        if usage is None and reps:
+            maps, mapped = [], []
+            for r in reps:
+                m = self.m.createIfcRepresentationMap(self.axis3(0, 0, 0), r)
+                maps.append(m)
+                target = self.m.createIfcCartesianTransformationOperator3D(None, None, self.point(0, 0, 0), None, None)
+                mapped.append(self.m.createIfcShapeRepresentation(r.ContextOfItems, r.RepresentationIdentifier, "MappedRepresentation",
+                                                                  [self.m.createIfcMappedItem(m, target)]))
+            e.Representation.Representations = mapped
+            t.RepresentationMaps = maps
+        if usage is not None:
+            self.associate(t, usage.ForLayerSet if usage.is_a("IfcMaterialLayerSetUsage") else usage.ForProfileSet)
+            self.note_once("%s keeps its own shape and its material usage, from which IFC derives it; type %s has its material set" % (label, name))
+        elif material is not None:
+            self.associate(t, material)
+            for r in rels:
+                if len(r.RelatedObjects) > 1:
+                    r.RelatedObjects = [x for x in r.RelatedObjects if x.id() != e.id()]
+                else:
+                    self.m.remove(r)
+        self.relate_type(e, t)
+        self.declare(t)
+        self.register(t)
+        self.touch(e)
+
+    def type_class_of(self, e):
+        """The class of type IFC gives an element of e's class in the file's schema: its own name with Type when that is one of them
+        (IfcFurnitureType for IfcFurniture), else the first (IfcDoorStyle for an IfcDoor in IFC2X3); refused when IFC gives none."""
+        import ifcopenshell.util.type
+        try:
+            classes = list(ifcopenshell.util.type.get_applicable_types(e.is_a(), schema=getattr(self.m, "schema_identifier", None) or self.m.schema))
+        except Exception:
+            classes = []
+        if not classes:
+            raise DataspatiumError("IFC gives an %s no type in %s" % (e.is_a(), self.m.schema))
+        return e.is_a() + "Type" if e.is_a() + "Type" in classes else classes[0]
+
+    def fill_required(self, t, e):
+        """A new type's attributes that its schema requires and that are still empty: an enumeration the element's attribute of the
+        same name (such as a door's OperationType), else NOTDEFINED, else its first value; a boolean or logical false."""
+        import ifcopenshell.util.attribute as at
+        for a in self.check_class(t.is_a()).all_attributes():
+            if a.optional() or getattr(t, a.name()) is not None:
+                continue
+            kind = at.get_primitive_type(a)
+            if kind == "enum":
+                items = list(at.get_enum_items(a))
+                own = getattr(e, a.name(), None) if hasattr(e, a.name()) else None
+                setattr(t, a.name(), own if own in items else "NOTDEFINED" if "NOTDEFINED" in items else items[0])
+            elif kind in ("boolean", "logical"):
+                setattr(t, a.name(), False)
+
+    def declare(self, t):
+        """Declare a type to the project by the project's IfcRelDeclares, made when it has none (IFC4 and later; IFC2X3 has none)."""
+        import ifcopenshell.guid
+        projects = self.m.by_type("IfcProject") if self.m.schema != "IFC2X3" else []
+        if not projects:
+            return
+        rel = next(iter(getattr(projects[0], "Declares", None) or ()), None)
+        if rel is None:
+            self.m.create_entity("IfcRelDeclares", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingContext=projects[0], RelatedDefinitions=[t])
+        else:
+            rel.RelatedDefinitions = list(rel.RelatedDefinitions or ()) + [t]
 
     def op_change_class(self, op):
         """Elements given another class of IfcElement in place, keeping their STEP ids and GlobalIds, placement, representation,
