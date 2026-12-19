@@ -20,7 +20,7 @@ ENUM = ("values", "where")
 OPERATION = ("name", "since", "effect", "ref", "server", "summary", "description", "operation", "tool", "limits", "examples")
 EXAMPLE = ("tool", "operation")
 TOOL = ("name", "summary", "description", "tool")
-UNITS = ("m", "deg", "count", "characters")
+UNITS = ("m", "deg", "count", "characters", "ratio")
 APPLIES = ("validator", "core", "both")
 EFFECTS = ("create", "change", "delete", "project")
 REFS = ("one", "per_item", "none")
@@ -262,20 +262,25 @@ REF = re.compile(r"^new-([1-9][0-9]*)$")
 # The fields that name an element, as the examples use them.
 NAMING = ("id", "ids", "wall_id", "slab_id", "to")
 # What a ref names, by the operation that made it; every other operation that gives refs makes elements.
-MAKES = {"define_type": "type", "append_type": "type", "lift_type": "type", "define_type_from_element": "type", "create_building": "building",
+MAKES = {"define_type": "type", "append_type": "type", "lift_type": "type", "define_type_from_element": "type", "create_building": "building", "copy_building": "building",
          "create_terrain": "terrain", "create_property_line": "annotation"}
 # The kinds a ref may name, by field, and by operation and field where the operation takes fewer or more.
 TAKES = {"type": ("type",)}
-TAKES_BY_OPERATION = {("cut_terrain", "id"): ("terrain",), ("set_reference_designation", "designations.id"): ("type", "element", "terrain", "building")}
+TAKES_BY_OPERATION = {("cut_terrain", "id"): ("terrain",), ("copy_building", "id"): ("building",), ("create_existing_building", "building"): ("building",), ("set_reference_designation", "designations.id"): ("type", "element", "terrain", "building")}
 ELEMENTS = ("element", "terrain")
+
+
+GUID = re.compile(r"^[0-9A-Za-z_$]{22}$")
 
 
 def in_change_set(operation):
     """Whether an example is of the examples' change set: not one that names an element of another model by its GlobalId or
-    STEP id, takes a type from a library, or makes rooms (create_spaces needs walls that close)."""
+    STEP id, takes a type from a library, or makes rooms (create_spaces needs walls that close). A name, as copy_building's id may
+    be, is the change set's."""
     o = operation
     named = [o.get(k) for k in NAMING if k != "ids"] + list(o.get("ids") or []) + [i.get("id") for i in o.get("items") or [] if isinstance(i, dict)]
-    return not (o.get("tool") == "create_spaces" or o.get("library") is not None or any(n is not None and not REF.match(str(n)) for n in named))
+    foreign = [n for n in named if isinstance(n, int) or (isinstance(n, str) and GUID.match(n) and not REF.match(n))]
+    return not (o.get("tool") == "create_spaces" or o.get("library") is not None or foreign)
 
 
 def refs_made(operation, ref):

@@ -19,7 +19,7 @@ for every program that models through them: buttons and the mouse, code and AI, 
 
 - **The catalogue** is `model-ops.json`, version 1.11.0, with the 16 operations of `dataspatium-tools/1` as
   [Dataspatium](https://github.com/marwiss/Dataspatium), the browser client, and [Dataregium](https://github.com/marwiss/Dataregium),
-  the OpenCDE server, applied them when it began, `set_material` since 1.1.0, `remove_classification` since 1.2.0 `set_classification`'s `parents` since 1.3.0, its `materials` since 1.4.0 and its `profiles` since 1.18.0, `set_document` since 1.5.0, `append_type`, `update_type`, `change_type` and `purge_unused` since 1.6.0, `rotate_elements`, `mirror_elements`, `copy_elements` and `lift_type` since 1.7.0, `edit_fill_type` since 1.8.0, `create_element`'s IfcRamp and `ramp` since 1.9.0, `set_group` since 1.15.0, `set_approval` since 1.17.0, `create_dormer` since 1.19.0, `split_wall` and `merge_walls` since 1.22.0, `align_walls`, `extend_walls` and `create_footings` since 1.23.0, and `create_footings`'s `type` and footing types' `profile` since 1.24.0, and `extend_walls` to a roof and `create_wall`'s `base` since 1.25.0, and `change_class`, `define_pset_template` and `set_attributes` since 1.26.0, and `create_assembly`, `remove_assembly`, `array_elements` and `create_opening`'s `depth` since 1.27.0, and `create_coverings` since 1.28.0, and `create_slab_opening`, `define_type_from_element` and `create_separation_line` since 1.29.0, and `create_terrain`, `cut_terrain`, `create_building`, `create_existing_building`, `create_property_line` and `create_storeys_and_grid`'s `building` since 1.30.0. Each operation has the schema of the operation in a change set, the schema of the AI tool's
+  the OpenCDE server, applied them when it began, `set_material` since 1.1.0, `remove_classification` since 1.2.0 `set_classification`'s `parents` since 1.3.0, its `materials` since 1.4.0 and its `profiles` since 1.18.0, `set_document` since 1.5.0, `append_type`, `update_type`, `change_type` and `purge_unused` since 1.6.0, `rotate_elements`, `mirror_elements`, `copy_elements` and `lift_type` since 1.7.0, `edit_fill_type` since 1.8.0, `create_element`'s IfcRamp and `ramp` since 1.9.0, `set_group` since 1.15.0, `set_approval` since 1.17.0, `create_dormer` since 1.19.0, `split_wall` and `merge_walls` since 1.22.0, `align_walls`, `extend_walls` and `create_footings` since 1.23.0, and `create_footings`'s `type` and footing types' `profile` since 1.24.0, and `extend_walls` to a roof and `create_wall`'s `base` since 1.25.0, and `change_class`, `define_pset_template` and `set_attributes` since 1.26.0, and `create_assembly`, `remove_assembly`, `array_elements` and `create_opening`'s `depth` since 1.27.0, and `create_coverings` since 1.28.0, and `create_slab_opening`, `define_type_from_element` and `create_separation_line` since 1.29.0, and `create_terrain`, `cut_terrain`, `create_building`, `create_existing_building`, `create_property_line` and `create_storeys_and_grid`'s `building` since 1.30.0, and `copy_building`, `cut_terrain`'s `slope` and `margin` and `create_existing_building`'s `roof`, `mesh` and a named `building` since 1.31.0. Each operation has the schema of the operation in a change set, the schema of the AI tool's
   arguments beside it, the limits and value lists it is checked against, and examples made by running the client's own code.
 - **The core** is `ifc_model_ops.py`: the change set (`ChangeSet`), the topology of the walls (`topology`) and the guard of the
   STEP ids, moved here from Dataspatium's `python/dataspatium.py`. It checks the catalogue's limits itself, so a client that skips
@@ -61,9 +61,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   (installed as `ifc_model_ops.json` beside the module), which `ifc_model_ops.catalogue()` reads. It has no dependencies: install
   IfcOpenShell yourself (the core is tested with 0.9.0.post1 and 0.9.1). Lock a tag, for example with uv:
 
-      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.34.0"
+      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.35.0"
 
-  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.34.0"`. The licence's attribution
+  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.35.0"`. The licence's attribution
   (below) applies to every program that installs it.
 - **A material's class** (1.8.0, catalogue 1.4.0): `set_classification` and `remove_classification` take `materials`, the names
   of the model's materials, beside `ids` or instead of them. IfcRelAssociatesClassification relates no resource, and
@@ -240,6 +240,19 @@ for every program that models through them: buttons and the mouse, code and AI, 
   IFC 4.3 with ObjectType PROPERTYLINE or SETBACK, a Curve2D in the Plan context's Annotation sub-context, and writes the property's
   designation in the site's Pset_LandRegistration.LandID; the IfcSite itself keeps no shape, which buildingSMART's rule SPS008
   asks of it although IFC's text of IfcSite names a FootPrint.
+- **More of the site** (1.35.0, catalogue 1.31.0): `cut_terrain`'s `slope` (rise over run, at most 10) or `margin` (metres) shape
+  the ground round a `level`: the outline offset outward is cut into the surface as a line of it, and each point in the band gets its
+  height by its distance from the outline, rising or falling from the level at the slope until it meets the ground, or in a straight
+  line from the level to the ground at the band's edge. The surface stays closed and keeps its GlobalId.
+  `create_existing_building`'s `roof` (`shape` flat, gable or hip, `eaves`, `ridge_along` long or short) draws the walls to the
+  eaves and the roof up to the top, the ridge along the longer or the shorter side of the footprint's smallest enclosing rectangle,
+  as an extrusion clipped by the roof's faces; only for (nearly) rectangular footprints. Its `mesh` (points in metres and triangles)
+  gives any other volume as a closed IfcTriangulatedFaceSet (an IfcFacetedBrep in IFC2X3), turned outward, and an open mesh is
+  refused. Its `building` may name a building the model has, to add another volume to it.
+  `copy_building` copies a building to another place on the site, placed and turned as `create_building` places one, optionally
+  mirrored in its own y axis: a new IfcBuilding with copies of its storeys (the same names) and of everything in them, walls with
+  their openings, doors and windows, slabs, roofs, coverings, spaces and assemblies with their parts; types and materials are shared.
+  A mirrored wall keeps its layers on the right side and a mirrored door or window opens the other way.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

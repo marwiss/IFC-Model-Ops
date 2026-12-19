@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.30.0",
+  "catalogue": "1.31.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -43,7 +43,7 @@
       "value": 200,
       "unit": "characters",
       "applies": "validator",
-      "where": "the texts the validator cuts to this length: names, descriptions, long names, set_approval's texts, set_reference_designation's designations, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name; define_pset_template's names, ifc_class and predefined_type of change_class, create_assembly's name, predefined_type, object_type and type_name, create_coverings' name, create_slab_opening's name, define_type_from_element's name, create_separation_line's storey and name, create_terrain's name, create_building's name, long_name and description, create_storeys_and_grid's building, create_existing_building's name, create_property_line's name and land_id (set_attributes has attribute_length)"
+      "where": "the texts the validator cuts to this length: names, descriptions, long names, set_approval's texts, set_reference_designation's designations, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name; define_pset_template's names, ifc_class and predefined_type of change_class, create_assembly's name, predefined_type, object_type and type_name, create_coverings' name, create_slab_opening's name, define_type_from_element's name, create_separation_line's storey and name, create_terrain's name, create_building's name, long_name and description, create_storeys_and_grid's building, create_existing_building's name and building, create_property_line's name and land_id, copy_building's id and name (set_attributes has attribute_length)"
     },
     "attribute_length": {
       "value": 255,
@@ -205,7 +205,7 @@
       "applies": "both",
       "where": "create_roof: the bounding box of the outline, or of the storey's walls, along x and along y"
     },
-    "max_depth": {"value": 200, "unit": "m", "applies": "both", "where": "create_element: shape.depth; create_coverings: height; create_building: elevation, above or below; create_existing_building: the height from base to top"},
+    "max_depth": {"value": 200, "unit": "m", "applies": "both", "where": "create_element: shape.depth; create_coverings: height; create_building and copy_building: elevation, above or below; create_existing_building: the height from base to top, and a mesh's from its lowest point to its highest; cut_terrain: margin"},
     "min_risers": {
       "value": 2,
       "unit": "count",
@@ -269,7 +269,10 @@
     "max_latitude": {"value": 90, "unit": "deg", "applies": "both", "where": "set_site: latitude, from -90 to 90"},
     "max_longitude": {"value": 180, "unit": "deg", "applies": "both", "where": "set_site: longitude, from -180 to 180"},
     "max_terrain_points": {"value": 100000, "unit": "count", "applies": "both", "where": "create_terrain: the points of the terrain, a grid's heights with its nulls counted"},
-    "max_terrain_triangles": {"value": 200000, "unit": "count", "applies": "both", "where": "create_terrain: the triangles of the terrain"}
+    "max_terrain_triangles": {"value": 200000, "unit": "count", "applies": "both", "where": "create_terrain: the triangles of the terrain"},
+    "max_terrain_slope": {"value": 10, "unit": "ratio", "applies": "both", "where": "cut_terrain: slope, the gradient of the ground round the level as a ratio of rise to run"},
+    "max_mesh_points": {"value": 20000, "unit": "count", "applies": "both", "where": "create_existing_building: the points of mesh"},
+    "max_mesh_triangles": {"value": 40000, "unit": "count", "applies": "both", "where": "create_existing_building: the triangles of mesh"}
   },
   "enums": {
     "roof_shapes": {
@@ -5257,14 +5260,16 @@
       "ref": "none",
       "server": true,
       "summary": "Take the ground away under a building's footprint, or lay it flat there, in a terrain (IfcGeographicElement TERRAIN).",
-      "description": "Cut a terrain (id: create_terrain's ref, or the id or GlobalId of an IfcGeographicElement TERRAIN whose body is one triangulated surface) along an outline [[x, y]] in metres in the project's plan, such as a building's footprint, in place: it keeps its GlobalId. The triangles the outline crosses are split along it, the new points on the triangles' own planes so that the ground keeps its shape, and a triangle beside them that a new point lies on the edge of is divided at it, so that the surface stays closed. level null takes the ground inside away: in IFC 4.3 the triangles inside stay, flagged -2, the void that IFC's IfcTriangulatedIrregularNetwork gives the ground under a building, and in IFC4 they are left out. A level (metres in the project's height, as create_terrain's heights) lays the ground inside flat at that height: the points inside and on the outline are moved to it, and the triangles outside slope from the ground to it. The breaklines of a triangle that is split are not kept in its pieces. The outline may not cross itself, must cover part of the terrain and may not lie inside a single triangle; cutting all of it away is refused (delete the terrain instead).",
+      "description": "Cut a terrain (id: create_terrain's ref, or the id or GlobalId of an IfcGeographicElement TERRAIN whose body is one triangulated surface) along an outline [[x, y]] in metres in the project's plan, such as a building's footprint, in place: it keeps its GlobalId. The triangles the outline crosses are split along it, the new points on the triangles' own planes so that the ground keeps its shape, and a triangle beside them that a new point lies on the edge of is divided at it, so that the surface stays closed. level null takes the ground inside away: in IFC 4.3 the triangles inside stay, flagged -2, the void that IFC's IfcTriangulatedIrregularNetwork gives the ground under a building, and in IFC4 they are left out. A level (metres in the project's height, as create_terrain's heights) lays the ground inside flat at that height: the points inside and on the outline are moved to it, and the triangles outside slope from the ground to it. The breaklines of a triangle that is split are not kept in its pieces. The outline may not cross itself, must cover part of the terrain and may not lie inside a single triangle; cutting all of it away is refused (delete the terrain instead). Since catalogue 1.31.0 slope or margin, given with a level, shapes the ground round it instead of letting it reach the ground at the next triangle's edge: the outline is offset outward (with rounded corners) by margin metres, or as far as a slope of slope (a gradient, rise over run, such as 0.33 for 1:3) from the level needs to meet the ground, and that offset line is cut into the surface as the outline is, so that the band between them is a part of the surface of its own. Each point in the band gets its height by its distance d from the outline: with margin, from the level at the outline in a straight line to the ground's height at the band's outer edge; with slope, the level plus or minus slope times d, up where the ground is higher and down where it is lower, until it meets the ground, where it keeps the ground's height. The surface stays closed, no triangle overlaps another seen from above, and the terrain keeps its GlobalId; between the points the band is as fine as its triangles, so the line where a slope meets the ground runs straight across a triangle. Give slope or margin, not both, and only with a level.",
       "operation": {
         "type": "object",
         "properties": {
           "tool": {"const": "cut_terrain"},
           "id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
           "outline": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "minItems": 3, "maxItems": 500},
-          "level": {"type": ["number", "null"]}
+          "level": {"type": ["number", "null"]},
+          "slope": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 10},
+          "margin": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 200}
         },
         "required": ["tool", "id", "outline"],
         "additionalProperties": false
@@ -5274,10 +5279,12 @@
         "properties": {
           "id": {"type": ["integer", "string"]},
           "outline": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
-          "level": {"type": ["number", "null"]}
+          "level": {"type": ["number", "null"]},
+          "slope": {"type": ["number", "null"]},
+          "margin": {"type": ["number", "null"]}
         }
       },
-      "limits": ["max_outline"],
+      "limits": ["max_outline", "max_terrain_slope", "max_depth"],
       "examples": [
         {
           "tool": {"id": "new-31", "outline": [[0, 0], [12, 0], [12, 8], [0, 8]], "level": null},
@@ -5286,6 +5293,14 @@
         {
           "tool": {"id": "new-32", "outline": [[33, 3], [37, 3], [37, 7], [33, 7]], "level": 1},
           "operation": {"tool": "cut_terrain", "id": "new-32", "outline": [[33, 3], [37, 3], [37, 7], [33, 7]], "level": 1}
+        },
+        {
+          "tool": {"id": "new-31", "outline": [[14, 2], [17, 2], [17, 6], [14, 6]], "level": -0.1, "slope": 0.33, "margin": null},
+          "operation": {"tool": "cut_terrain", "id": "new-31", "outline": [[14, 2], [17, 2], [17, 6], [14, 6]], "level": -0.1, "slope": 0.33}
+        },
+        {
+          "tool": {"id": "new-31", "outline": [[-5, 2], [-2, 2], [-2, 5], [-5, 5]], "level": -0.3, "slope": null, "margin": 1.5},
+          "operation": {"tool": "cut_terrain", "id": "new-31", "outline": [[-5, 2], [-2, 2], [-2, 5], [-5, 5]], "level": -0.3, "margin": 1.5}
         }
       ]
     },
@@ -5337,35 +5352,68 @@
       "ref": "one",
       "server": true,
       "summary": "Add a building that stands already, such as a neighbour's house, as a simple volume with its status (IfcBuildingElementProxy).",
-      "description": "Add a building that stands already, such as a neighbour's house or a shed that is to be demolished, as a simple volume from its footprint and its height, as a map gives them: an IfcBuildingElementProxy whose body is outline [[x, y]] (metres in the project's plan, at least three corners, not crossing itself) extruded from base to its top. base (null: the lowest height of the site's terrain at the outline's corners, else 0) and top are metres in the project's height, as create_terrain's heights; give height (metres above base) or top, one of them; it is 0.1 to max_depth metres high. status (null: EXISTING) is NEW, EXISTING, DEMOLISH or TEMPORARY, written in Pset_BuildingElementProxyCommon.Status, the proxy's common set (IFC2X3's has no Status, which a note says); the proxy gets Qto_BuildingElementProxyQuantities NetVolume and NetSurfaceArea. With building true or null it is contained in an IfcBuilding of its own named name, aggregated in the IfcSite and placed at the footprint, so that the building is found by its name; name is then unique among the model's buildings and has no slash. With building false it is contained in the IfcSite itself. Deleting the volume deletes its building too when nothing else is in it. Answers the ref of the volume.",
+      "description": "Add a building that stands already, such as a neighbour's house or a shed that is to be demolished, as a simple volume from its footprint and its height, as a map gives them: an IfcBuildingElementProxy whose body is outline [[x, y]] (metres in the project's plan, at least three corners, not crossing itself) extruded from base to its top. base (null: the lowest height of the site's terrain at the outline's corners, else 0) and top are metres in the project's height, as create_terrain's heights; give height (metres above base) or top, one of them; it is 0.1 to max_depth metres high. status (null: EXISTING) is NEW, EXISTING, DEMOLISH or TEMPORARY, written in Pset_BuildingElementProxyCommon.Status, the proxy's common set (IFC2X3's has no Status, which a note says); the proxy gets Qto_BuildingElementProxyQuantities NetVolume and NetSurfaceArea. With building true or null it is contained in an IfcBuilding of its own named name, aggregated in the IfcSite and placed at the footprint, so that the building is found by its name; name is then unique among the model's buildings and has no slash. With building false it is contained in the IfcSite itself. Deleting the volume deletes its building too when nothing else is in it. Answers the ref of the volume. Since catalogue 1.31.0 roof {shape, eaves, ridge_along} gives the volume a roof as a map gives its eaves and ridge: shape gable (null) or hip, eaves the project's height of the eaves (at least 0.1 m above base and below the top), the top being the ridge; the walls stand to the eaves and the roof's faces rise from them to the ridge, which runs along the longer side of the footprint's smallest rotated rectangle (ridge_along long or null) or along its shorter side (short; a gable roof only). A hip roof has the same pitch on all four sides, so its ridge is shorter than the rectangle by the rectangle's width. The body is the outline extruded from base to top and clipped by the roof's faces (an IfcBooleanClippingResult with an IfcHalfSpaceSolid per face, the representation Clipping), and the quantities count the roof. A gable or hip roof needs a footprint that is (nearly) its rectangle, leaving at most 1 % of it out; any other shape is refused, to be given as a mesh. shape flat is the volume without a roof, as before, with eaves and ridge_along null. Since catalogue 1.31.0 mesh {points [[x, y, z]], triangles [[i, j, k]]} gives the volume itself instead of outline, base, height, top and roof, which are then null, such as a building of a 3D city model, in metres in the project's coordinates: points within a micrometre of each other are one, every triangle needs an area, and the triangles must close the volume, every edge belonging to exactly two of them (an open set is refused; one that crosses itself is not looked for). They are turned so that they all face outward. The body is an IfcTriangulatedFaceSet with Closed true (Tessellation), in IFC2X3 an IfcFacetedBrep (Brep); the volume is placed at the lowest corner of the points' box, and its quantities are the mesh's volume and area. At most max_mesh_points points and max_mesh_triangles triangles. Since catalogue 1.31.0 building may also name a building the model has, by its name, GlobalId, id or a ref of create_building, to add this volume to it, such as a lower wing beside a neighbour's house: the volume is contained in that building and placed relative to it, and its name need not be unique.",
       "operation": {
         "type": "object",
         "properties": {
           "tool": {"const": "create_existing_building"},
           "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
-          "outline": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "minItems": 3, "maxItems": 500},
+          "outline": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "minItems": 3, "maxItems": 500},
           "base": {"type": ["number", "null"], "minimum": -200, "maximum": 200},
           "height": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 200},
           "top": {"type": ["number", "null"], "minimum": -200, "maximum": 400},
           "status": {"type": ["string", "null"], "enum": ["NEW", "EXISTING", "DEMOLISH", "TEMPORARY", null], "x-enum": "statuses"},
-          "building": {"type": ["boolean", "null"]}
+          "building": {"type": ["boolean", "null", "string", "integer"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "roof": {
+            "type": ["object", "null"],
+            "properties": {
+              "shape": {"type": ["string", "null"], "enum": ["flat", "gable", "hip", null]},
+              "eaves": {"type": ["number", "null"], "minimum": -200, "maximum": 400},
+              "ridge_along": {"type": ["string", "null"], "enum": ["long", "short", null]}
+            },
+            "additionalProperties": false
+          },
+          "mesh": {
+            "type": ["object", "null"],
+            "properties": {
+              "points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, "minItems": 4, "maxItems": 20000},
+              "triangles": {"type": "array", "items": {"type": "array", "items": {"type": "integer", "minimum": 0}, "minItems": 3, "maxItems": 3}, "minItems": 4, "maxItems": 40000}
+            },
+            "required": ["points", "triangles"],
+            "additionalProperties": false
+          }
         },
-        "required": ["tool", "name", "outline"],
+        "required": ["tool", "name"],
         "additionalProperties": false
       },
       "tool": {
         "type": "object",
         "properties": {
           "name": {"type": "string"},
-          "outline": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+          "outline": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}}},
           "base": {"type": ["number", "null"]},
           "height": {"type": ["number", "null"]},
           "top": {"type": ["number", "null"]},
           "status": {"type": ["string", "null"], "enum": ["NEW", "EXISTING", "DEMOLISH", "TEMPORARY", null], "x-enum": "statuses"},
-          "building": {"type": ["boolean", "null"]}
+          "building": {"type": ["boolean", "null", "string", "integer"]},
+          "roof": {
+            "type": ["object", "null"],
+            "properties": {
+              "shape": {"type": ["string", "null"], "enum": ["flat", "gable", "hip", null]},
+              "eaves": {"type": ["number", "null"]},
+              "ridge_along": {"type": ["string", "null"], "enum": ["long", "short", null]}
+            }
+          },
+          "mesh": {
+            "type": ["object", "null"],
+            "properties": {
+              "points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+              "triangles": {"type": "array", "items": {"type": "array", "items": {"type": "integer"}}}
+            }
+          }
         }
       },
-      "limits": ["text_length", "max_outline", "max_depth"],
+      "limits": ["text_length", "max_outline", "max_depth", "max_mesh_points", "max_mesh_triangles"],
       "examples": [
         {
           "tool": {"name": "Neighbour's house", "outline": [[-5, 11], [-1, 11], [-1, 16], [-5, 16]], "base": null, "height": 6.5, "top": null, "status": null, "building": null},
@@ -5374,6 +5422,20 @@
         {
           "tool": {"name": "Old shed", "outline": [[14, 10], [17, 10], [17, 12.5], [14, 12.5]], "base": 0.4, "height": null, "top": 3, "status": "DEMOLISH", "building": false},
           "operation": {"tool": "create_existing_building", "name": "Old shed", "outline": [[14, 10], [17, 10], [17, 12.5], [14, 12.5]], "base": 0.4, "height": null, "top": 3, "status": "DEMOLISH", "building": false}
+        },
+        {
+          "tool": {"name": "House across the street", "outline": [[2, -14], [12, -14], [12, -8], [2, -8]], "base": -0.5, "height": null, "top": 7.2, "status": null, "building": null,
+                   "roof": {"shape": "gable", "eaves": 3.8, "ridge_along": null}, "mesh": null},
+          "operation": {"tool": "create_existing_building", "name": "House across the street", "outline": [[2, -14], [12, -14], [12, -8], [2, -8]], "base": -0.5, "top": 7.2,
+                        "roof": {"shape": "gable", "eaves": 3.8}}
+        },
+        {
+          "tool": {"name": "Garage across the street", "outline": null, "base": null, "height": null, "top": null, "status": null, "building": "House across the street", "roof": null,
+                   "mesh": {"points": [[12, -13, -0.4], [16, -13, -0.4], [16, -9, -0.4], [12, -9, -0.4], [12, -13, 2.6], [16, -13, 2.6], [16, -9, 2.6], [12, -9, 2.6]],
+                            "triangles": [[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7]]}},
+          "operation": {"tool": "create_existing_building", "name": "Garage across the street", "building": "House across the street",
+                        "mesh": {"points": [[12, -13, -0.4], [16, -13, -0.4], [16, -9, -0.4], [12, -9, -0.4], [12, -13, 2.6], [16, -13, 2.6], [16, -9, 2.6], [12, -9, 2.6]],
+                                 "triangles": [[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7]]}}
         }
       ]
     },
@@ -5417,6 +5479,51 @@
         {
           "tool": {"outline": null, "points": [[-8, -2], [24, -2]], "kind": "setback", "name": "Building line, street", "land_id": null},
           "operation": {"tool": "create_property_line", "outline": null, "points": [[-8, -2], [24, -2]], "kind": "setback", "name": "Building line, street", "land_id": null}
+        }
+      ]
+    },
+    {
+      "name": "copy_building",
+      "since": "1.31.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Copy a building with its storeys and everything in them to another place on the site, mirrored if asked (IfcBuilding).",
+      "description": "Copy a building (id: its name, GlobalId, id or a ref of create_building), such as one housing type laid out again on a plot: a new IfcBuilding named name (required, unique among the model's buildings, without a slash), aggregated in the IfcSite and placed as create_building places one, its origin at at [x, y] (null: [0, 0]) and elevation metres (null: 0) in the project's coordinates and its x axis turned rotation degrees counter-clockwise (null: 0), with the original's other attributes, property sets and classes. Each storey of the original gets a copy of the same name, attributes and property sets, placed in the new building as the original stands in its own, so that the copy stands at at and elevation, turned by rotation. Everything contained in the storeys or in the building itself is copied into the copies, with new GlobalIds: walls with their openings, doors and windows, slabs with their openings, roofs and other wholes with their parts (a dormer's too), assemblies with their parts, coverings, columns, stairs, railings and the rest, and the spaces aggregated in the storeys with what they contain; each copy has its original's place relative to the copy of what its original is placed in. Types are shared, not copied (the copies are occurrences of the same types), and so are materials (a material set an element has of its own too), classes and groups; property sets and quantities are copied; owner histories are the change set's. Walls are joined anew and spaces bounded anew; a connection between two copied elements (IfcRelConnectsElements, and IfcRelConnectsPathElements between elements other than walls, such as joined footings) is made between their copies. mirror true mirrors the copies in the vertical plane through the new building's local y axis (its x turned to -x), as mirror_elements mirrors in each storey: walls run the other way so that their layers stay on the mirrored side, slabs and spaces get their outlines mirrored, openings lie where their mirror images lie, and doors and windows that map their type's shape are placed as their mirror images and map it through a mirroring transformation operator (IfcCartesianTransformationOperator3D with its x axis negated), so that a door that opened to the left opens to the right while its type stays shared; any other element, such as a roof, a covering or a column, is turned to lie as its mirror image would but keeps its own shape, which a note says, as does a door or window with a shape of its own. Grids, and spatial elements in the building other than storeys, are not copied (a note). A building with nothing in it is refused. Answers the ref of the new building, and a note lists each original's GlobalId with its copy's.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "copy_building"},
+          "id": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "name": {"type": "string", "maxLength": 200, "pattern": "^[^/]*\\S[^/]*$"},
+          "at": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+          "elevation": {"type": ["number", "null"], "minimum": -200, "maximum": 200},
+          "rotation": {"type": ["number", "null"]},
+          "mirror": {"type": ["boolean", "null"]}
+        },
+        "required": ["tool", "id", "name"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {"type": ["integer", "string"]},
+          "name": {"type": "string"},
+          "at": {"type": ["array", "null"], "items": {"type": "number"}},
+          "elevation": {"type": ["number", "null"]},
+          "rotation": {"type": ["number", "null"]},
+          "mirror": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": ["text_length", "max_depth"],
+      "examples": [
+        {
+          "tool": {"id": "Building", "name": "House 2", "at": [40, 0], "elevation": -0.4, "rotation": 0, "mirror": null},
+          "operation": {"tool": "copy_building", "id": "Building", "name": "House 2", "at": [40, 0], "elevation": -0.4}
+        },
+        {
+          "tool": {"id": "Building", "name": "House 3", "at": [40, 40], "elevation": null, "rotation": 180, "mirror": true},
+          "operation": {"tool": "copy_building", "id": "Building", "name": "House 3", "at": [40, 40], "rotation": 180, "mirror": true}
         }
       ]
     }

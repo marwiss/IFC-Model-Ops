@@ -136,10 +136,18 @@ class CoreTest(unittest.TestCase):
                 return None
         self.assertEqual([t for i, (t, k) in enumerate(counted) if kept("new-%d" % (i + 1)) is not None and not kept("new-%d" % (i + 1)).is_a(what[k])], [],
                          "and of the kinds it counts")
-        self.assertEqual(len(model.by_type("IfcBuildingStorey")), 2)
-        walls = model.by_type("IfcWall")
+        first = model.by_type("IfcBuilding")[0]
+        self.assertEqual(len(cs.storeys_of(first)), 2)
+        self.assertEqual(len(model.by_type("IfcBuildingStorey")), 6, "and copy_building's two copies of them")
+
+        def home(e):  # the building an element stands in, through the wholes it is a part of
+            while not e.ContainedInStructure and e.Decomposes:
+                e = e.Decomposes[0].RelatingObject
+            return cs.building_of(cs.container(e))
+        walls = [w for w in model.by_type("IfcWall") if home(w) == first]
         self.assertEqual(len([w for w in walls if w.ContainedInStructure]), 2, "the storeys' walls")
         self.assertEqual(len([w for w in walls if cs.dormer_of(w) is not None]), 6, "and the two dormers' front and cheek walls, their parts")
+        self.assertEqual(len(model.by_type("IfcWall")), 3 * 8, "the copies of all of them in the two copies of the building")
         named = {r for o in examples() if o["tool"] == "delete_elements" for r in o["ids"]}
         gone = [c["id"] for c in cs.created if c.get("ref") in named]
         self.assertTrue(gone, "the delete example names an element the examples made")
@@ -3710,6 +3718,447 @@ class PropertyLineTest(unittest.TestCase):
         model, cs = self.plot(crs=False)
         self.assertEqual(len(model.by_type("IfcMapConversion")), 0)
         self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
+
+def _shape(e):
+    """The world's vertices (metres, rounded to a tenth of a millimetre) and volume of an element's body as IfcOpenShell's geometry
+    gives it."""
+    import ifcopenshell.geom
+    settings = ifcopenshell.geom.settings()
+    settings.set("use-world-coords", True)
+    g = ifcopenshell.geom.create_shape(settings, e).geometry
+    v, f = g.verts, g.faces
+    pts = [tuple(v[i:i + 3]) for i in range(0, len(v), 3)]
+    volume = sum(_dot(pts[a], _cross(pts[b], pts[c])) for a, b, c in (f[i:i + 3] for i in range(0, len(f), 3))) / 6.0
+    return {tuple(round(c, 4) + 0.0 for c in p) for p in pts}, volume
+
+
+def _dot(u, v):
+    return sum(a * b for a, b in zip(u, v))
+
+
+def _cross(u, v):
+    return (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
+
+
+@unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
+class TerrainBandTest(unittest.TestCase):
+    """cut_terrain's slope and margin (1.35.0, catalogue 1.31.0; the gaps of phase K5): the ground round a level shaped as a band, the
+    outline offset outward and cut into the surface, its points set by their distance from the outline."""
+    ORIGIN, STEP, LEVEL = (-2.0, -1.0), 1.0, 10.6
+    OUTLINE = [[3.3, 3.3], [9.5, 3.3], [9.5, 8.6], [3.3, 8.6]]
+
+    @staticmethod
+    def rows():
+        return TerrainTest.rows(21, 21)
+
+    def z_at(self, x, y):
+        """The original ground's height at (x, y) on create_terrain's triangles of the grid."""
+        rows = self.rows()
+        u, v = (x - self.ORIGIN[0]) / self.STEP, (y - self.ORIGIN[1]) / self.STEP
+        j, i = min(int(math.floor(u)), len(rows[0]) - 2), min(int(math.floor(v)), len(rows) - 2)
+        fu, fv = u - j, v - i
+        z00, z01, z11, z10 = rows[i][j], rows[i][j + 1], rows[i + 1][j + 1], rows[i + 1][j]
+        if fu >= fv:  # the triangle (i, j), (i, j + 1), (i + 1, j + 1)
+            return z00 + fu * (z01 - z00) + fv * (z11 - z01)
+        return z00 + fv * (z10 - z00) + fu * (z11 - z10)
+
+    def cut(self, schema="IFC4X3_ADD2", changeset_id=None, history=False, **band):
+        model = core.new_model(schema) if history else base_model(schema)
+        cs = core.ChangeSet(model, changeset_id=changeset_id, history={"application": HistoryTest.APP, "time": 1000} if history else None)
+        cs.apply([{"tool": "create_terrain", "grid": {"origin": list(self.ORIGIN), "step": self.STEP, "rows": self.rows()}, "name": "Ground"},
+                  dict({"tool": "cut_terrain", "id": "new-1", "outline": self.OUTLINE, "level": self.LEVEL}, **band)])
+        return model, cs, cs.refs["new-1"]
+
+    def check_surface(self, t):
+        """Closed and not overlapping seen from above: every triangle counter-clockwise, no edge of three, the plan's area the grid's and
+        the border the grid's alone."""
+        item, pts, tris = TerrainTest.surface(t)
+        self.assertTrue(all(TerrainTest.area(pts, x) > 0 for x in tris))
+        self.assertAlmostEqual(sum(TerrainTest.area(pts, x) for x in tris), 400, 6)
+        self.assertEqual(TerrainTest.open_edges(self, pts, tris), 80.0)
+        return item, pts, tris
+
+    def test_slope(self):
+        """A slope of 1:2 from the level: each point d from the outline at level plus or minus d / 2 toward the ground until it meets
+        it, the ground beyond as it was, the pad at the level."""
+        from shapely.geometry import Point, Polygon
+        pad = Polygon(self.OUTLINE)
+        for schema in ("IFC4X3_ADD2", "IFC4"):
+            for history in (False, True):
+                with self.subTest(schema=schema, history=history):
+                    model, cs, t = self.cut(schema, history=history, slope=0.5)
+                    item, pts, tris = self.check_surface(t)
+                    sloped = met = 0
+                    for x, y, z in pts:
+                        d, z0 = pad.exterior.distance(Point(x, y)), self.z_at(x, y)
+                        if pad.covers(Point(x, y)) or d < 1e-9:
+                            self.assertAlmostEqual(z, self.LEVEL, 9)
+                        elif abs(z0 - self.LEVEL) > 0.5 * d:
+                            self.assertAlmostEqual(z, self.LEVEL + math.copysign(0.5 * d, z0 - self.LEVEL), 6, (x, y))
+                            sloped += 1
+                        else:
+                            self.assertAlmostEqual(z, z0, 6, (x, y))
+                            met += d < 3
+                    self.assertGreater(sloped, 10, "points on the slope")
+                    self.assertGreater(met, 10, "and points where it has met the ground")
+                    self.assertEqual(set(item.Flags) if schema == "IFC4X3_ADD2" else {0}, {0})
+                    self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+                    self.assertEqual(rule_errors(model), [])
+
+    def test_margin(self):
+        """A band 2 m wide (its corners rounded in four chords): from the level at the outline in a straight line to the ground at the
+        band's edge, the ground beyond as it was; the band's edge is a line of the surface."""
+        from shapely.geometry import Point, Polygon
+        pad = Polygon(self.OUTLINE)
+        band = Polygon(pad.buffer(2.0, 4).exterior)
+        model, cs, t = self.cut(margin=2)
+        item, pts, tris = self.check_surface(t)
+        edge = 0
+        for x, y, z in pts:
+            at = Point(x, y)
+            d, e, z0 = pad.exterior.distance(at), band.exterior.distance(at), self.z_at(x, y)
+            if pad.covers(at):
+                want = self.LEVEL
+            elif band.covers(at) and e > 1e-9:
+                want = self.LEVEL + (z0 - self.LEVEL) * d / (d + e)
+            else:
+                want, edge = z0, edge + (e < 1e-9)
+            self.assertAlmostEqual(z, want, 6, (x, y))
+        self.assertGreater(edge, 20, "the offset outline's corners and the points where it crosses the triangles, on the ground")
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        self.assertEqual(rule_errors(model), [])
+
+    def test_global_ids(self):
+        def run():
+            model, cs, t = self.cut(changeset_id="k7", slope=0.33)
+            return cs.global_ids(), [tuple(p) for p in t.Representation.Representations[0].Items[0].Coordinates.CoordList]
+        self.assertEqual(run(), run(), "the same GlobalIds and the same surface wherever the change set is applied")
+
+    def test_refused(self):
+        model, cs, t = self.cut()
+        item = t.Representation.Representations[0].Items[0]
+        for band, words in (({"slope": 0.5, "margin": 1}, "not both"), ({"slope": 0.5, "level": None}, "give level too"),
+                            ({"slope": 0}, "slope must be a number greater than 0 and at most 10"), ({"slope": 11}, "at most 10"),
+                            ({"margin": -1}, "margin must be"), ({"margin": "wide"}, "margin must be")):
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([dict({"tool": "cut_terrain", "id": "new-1", "outline": [[1, 1], [2, 1], [2, 2]], "level": 10}, **band)])
+                self.assertIn(words, str(caught.exception))
+        self.assertEqual(t.Representation.Representations[0].Items[0].id(), item.id(), "a refused cut leaves the terrain as it was")
+
+
+@unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
+class ExistingRoofMeshTest(unittest.TestCase):
+    """create_existing_building's roof, mesh and building (1.35.0, catalogue 1.31.0; the gaps of phase K5): a volume with a gable or
+    hip roof from a map's eaves and ridge, a closed mesh, and a second volume in a building of the model."""
+    CUBE = {"points": [[0, 0, 0], [4, 0, 0], [4, 3, 0], [0, 3, 0], [0, 0, 5], [4, 0, 5], [4, 3, 5], [0, 3, 5]],
+            "triangles": [[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7]]}
+
+    @classmethod
+    def cube(cls, dx=20, dy=30, dz=1, high=5):
+        """The cube moved, as high as given, with every third triangle turned the wrong way."""
+        return {"points": [[x + dx, y + dy, (high if z else 0) + dz] for x, y, z in cls.CUBE["points"]],
+                "triangles": [t[::-1] if i % 3 == 0 else t for i, t in enumerate(cls.CUBE["triangles"])]}
+
+    def site(self, schema="IFC4X3_ADD2", changeset_id=None, history=False):
+        """A gable house (new-1), the same with its ridge along the short side (new-2), a hip-roofed house (new-3), a turned gable house
+        (new-4), a box of a mesh in a building of its own (new-5) and a lower wing of a mesh in that building (new-6)."""
+        model = core.new_model(schema) if history else base_model(schema)
+        cs = core.ChangeSet(model, changeset_id=changeset_id, history={"application": HistoryTest.APP, "time": 1000} if history else None)
+        cs.apply([{"tool": "create_existing_building", "name": "Gable", "outline": [[0, 0], [10, 0], [10, 6], [0, 6]], "base": 0, "top": 7, "roof": {"shape": "gable", "eaves": 4}},
+                  {"tool": "create_existing_building", "name": "Gable across", "outline": [[20, 0], [30, 0], [30, 6], [20, 6]], "base": 0, "top": 7,
+                   "roof": {"eaves": 4, "ridge_along": "short"}},
+                  {"tool": "create_existing_building", "name": "Hip", "outline": [[0, 10], [10, 10], [10, 16], [0, 16]], "base": 0, "top": 7, "roof": {"shape": "hip", "eaves": 4}},
+                  {"tool": "create_existing_building", "name": "Turned", "outline": [[0, 20], [8, 26], [5, 30], [-3, 24]], "base": 1, "height": 6, "roof": {"shape": "gable", "eaves": 4}},
+                  {"tool": "create_existing_building", "name": "Box", "mesh": self.cube()},
+                  {"tool": "create_existing_building", "name": "Box wing", "mesh": self.cube(24, 30, 1, 2), "building": "Box", "status": "DEMOLISH"}])
+        return model, cs
+
+    def test_roofs(self):
+        """The walls to the eaves and the roof to the ridge, the ridge where ridge_along puts it, as IfcOpenShell's geometry reads the
+        clipped body; the quantities count the roof."""
+        import ifcopenshell.util.element as el
+        for schema in ("IFC4X3_ADD2", "IFC4", "IFC2X3"):
+            for history in ((False, True) if schema != "IFC2X3" else (False,)):
+                with self.subTest(schema=schema, history=history):
+                    model, cs = self.site(schema, history=history)
+                    found = {}
+                    for ref, volume, surface, planes in (("new-1", 330, 60 + 128 + 18 + 60 * math.sqrt(2), 2), ("new-2", 330, 60 + 128 + 30 + 60 * math.hypot(5, 3) / 5, 2),
+                                                         ("new-3", 312, 60 + 128 + 60 * math.sqrt(2), 4), ("new-4", 225, 50 + 90 + 15 + 50 * math.hypot(2.5, 3) / 2.5, 2)):
+                        e = cs.refs[ref]
+                        rep = e.Representation.Representations[0]
+                        self.assertEqual((rep.RepresentationType, rep.Items[0].is_a()), ("Clipping", "IfcBooleanClippingResult"))
+                        self.assertEqual(len(core._cs_clip_chain(rep.Items[0])[1]), planes)
+                        pts, v = _shape(e)
+                        self.assertAlmostEqual(v, volume, 4, ref)
+                        q = el.get_psets(e)["Qto_BuildingElementProxyQuantities"]
+                        self.assertAlmostEqual(q["NetVolume"], volume, 6)
+                        self.assertAlmostEqual(q["NetSurfaceArea"], surface, 6)
+                        found[ref] = pts
+                    self.assertEqual({p[:2] for p in found["new-1"] if p[2] == 7}, {(0.0, 3.0), (10.0, 3.0)}, "the ridge along the long side")
+                    self.assertEqual({p[:2] for p in found["new-2"] if p[2] == 7}, {(25.0, 0.0), (25.0, 6.0)}, "and along the short side")
+                    self.assertEqual({p[:2] for p in found["new-3"] if p[2] == 7}, {(3.0, 13.0), (7.0, 13.0)}, "a hip roof's ridge, shorter by the width")
+                    self.assertEqual({p[:2] for p in found["new-1"] if p[2] == 4}, {(0.0, 0.0), (10.0, 0.0), (10.0, 6.0), (0.0, 6.0)}, "the eaves")
+                    self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+                    self.assertEqual(rule_errors(model), [])
+
+    def test_mesh_and_building(self):
+        """A closed IfcTriangulatedFaceSet (an IfcFacetedBrep in IFC2X3) with every triangle facing outward, placed at the lowest
+        corner; a second volume in the building of the first, which stays until its last volume is deleted."""
+        import ifcopenshell.util.element as el
+        for schema in ("IFC4X3_ADD2", "IFC4", "IFC2X3"):
+            with self.subTest(schema):
+                model, cs = self.site(schema)
+                box, wing = cs.refs["new-5"], cs.refs["new-6"]
+                holder = el.get_container(box)
+                self.assertEqual((holder.is_a(), holder.Name, el.get_container(wing)), ("IfcBuilding", "Box", holder))
+                self.assertEqual(len(model.by_type("IfcBuilding")), 6, "the base's, five of their own, none for the wing")
+                for e, volume, area, low in ((box, 60, 94, (20, 30, 1)), (wing, 24, 52, (24, 30, 1))):
+                    item = e.Representation.Representations[0].Items[0]
+                    pts, v = _shape(e)
+                    self.assertAlmostEqual(v, volume, 6)
+                    self.assertEqual(min(pts), tuple(float(c) for c in low))
+                    self.assertEqual(core._cs_placement(e.ObjectPlacement)[3], [float(c) for c in low], "placed at the lowest corner")
+                    q = el.get_psets(e)["Qto_BuildingElementProxyQuantities"]
+                    self.assertAlmostEqual(q["NetVolume"], volume, 6)
+                    self.assertAlmostEqual(q["NetSurfaceArea"], area, 6)
+                    if schema == "IFC2X3":
+                        self.assertEqual((item.is_a(), item.Outer.is_a(), len(item.Outer.CfsFaces)), ("IfcFacetedBrep", "IfcClosedShell", 12))
+                        continue
+                    self.assertEqual((item.is_a(), item.Closed, e.Representation.Representations[0].RepresentationType), ("IfcTriangulatedFaceSet", True, "Tessellation"))
+                    c = [tuple(p) for p in item.Coordinates.CoordList]
+                    faces = [tuple(i - 1 for i in t) for t in item.CoordIndex]
+                    self.assertTrue(all(_dot(_cross([c[b][k] - c[a][k] for k in range(3)], [c[cc][k] - c[a][k] for k in range(3)]),
+                                             [c[a][k] - sum(p[k] for p in c) / len(c) for k in range(3)]) > 0 for a, b, cc in faces), "every face outward")
+                self.assertEqual(el.get_psets(wing).get("Pset_BuildingElementProxyCommon", {}).get("Status"), None if schema == "IFC2X3" else ["DEMOLISH"])
+                self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+                self.assertEqual(rule_errors(model), [])
+                with removed_instances_refused():
+                    cs.apply([{"tool": "delete_elements", "ids": ["new-6"], "confirm": True}])
+                self.assertIn("Box", [b.Name for b in model.by_type("IfcBuilding")], "the building keeps its other volume")
+                with removed_instances_refused():
+                    cs.apply([{"tool": "delete_elements", "ids": ["new-5"], "confirm": True}])
+                self.assertNotIn("Box", [b.Name for b in model.by_type("IfcBuilding")], "and goes with its last")
+                self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
+    def test_global_ids(self):
+        self.assertEqual(self.site(changeset_id="k7")[1].global_ids(), self.site(changeset_id="k7")[1].global_ids(),
+                         "the same GlobalIds wherever the change set is applied")
+
+    def test_refused(self):
+        model, cs = self.site()
+        house = {"name": "Other", "outline": [[0, 40], [10, 40], [10, 46], [0, 46]], "base": 0, "top": 7}
+        open_box = dict(self.cube(0, 50), triangles=self.CUBE["triangles"][:-1])
+        flat = dict(self.cube(0, 50), triangles=[[0, 1, 1]] + self.CUBE["triangles"][1:])
+        cases = (({"roof": {"shape": "gable", "eaves": 4}, "outline": [[0, 40], [10, 40], [10, 43], [5, 43], [5, 46], [0, 46]]}, "give the volume as a mesh"),
+                 ({"roof": {"shape": "gable", "eaves": 6.95}}, "below the top"), ({"roof": {"shape": "gable"}}, "needs eaves"),
+                 ({"roof": {"shape": "hip", "eaves": 4, "ridge_along": "short"}}, "runs along the longer side"),
+                 ({"roof": {"shape": "flat", "eaves": 4}}, "no eaves"), ({"roof": {"shape": "dome", "eaves": 4}}, "flat, gable or hip"),
+                 ({"roof": {"eaves": 4, "pitch": 30}}, "not pitch"),
+                 ({"outline": None, "base": None, "top": None, "mesh": open_box}, "does not close a volume"),
+                 ({"outline": None, "base": None, "top": None, "mesh": flat}, "has no area"),
+                 ({"mesh": self.cube(0, 50)}, "a mesh is the whole volume"),
+                 ({"outline": None, "base": None, "top": None, "mesh": {"points": [[0, 0, 0]] * 4, "triangles": [[0, 1, 4]] * 4}}, "three indices"),
+                 ({"building": "Nowhere"}, "no building named 'Nowhere'"), ({"building": "new-1"}, "must name a building"),
+                 ({"name": "Gable"}, "named 'Gable' already"))
+        for op, words in cases:
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([dict({"tool": "create_existing_building"}, **dict(house, **op))])
+                self.assertIn(words, str(caught.exception))
+        self.assertEqual((len(model.by_type("IfcBuildingElementProxy")), len(model.by_type("IfcBuilding"))), (6, 6), "a refused step leaves nothing behind")
+        cs.apply([dict({"tool": "create_existing_building"}, **dict(house, name="Gable", building="Gable"))])
+        self.assertEqual(len(model.by_type("IfcBuildingElementProxy")), 7, "the name of a building's other volume need not be unique")
+
+
+@unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
+class CopyBuildingTest(unittest.TestCase):
+    """copy_building (1.35.0, catalogue 1.31.0; the gaps of phase K5): a house copied to another place on the site, turned, and
+    mirrored, with its storeys and everything in them, types and materials shared."""
+    C = [[0, 0], [8, 0], [8, 5], [0, 5], [0, 0]]
+    HOUSE = ([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}, {"name": "Plan 2", "elevation": 3}], "grid": None},
+              {"tool": "define_type", "kind": "door", "name": "D1", "layers": None, "operation": "SINGLE_SWING_LEFT", "width": 1, "height": 2.1, "lining_depth": 0.08},
+              {"tool": "define_type", "kind": "wall", "name": "YV", "predefined_type": None,
+               "layers": [{"material": "Brick", "thickness": 0.12, "category": None, "role": None}, {"material": "Insulation", "thickness": 0.1, "category": None, "role": None}]}]
+             + [{"tool": "create_wall", "storey": "Plan 1", "start": a, "end": b, "type": "new-2", "height": 2.7} for a, b in zip(C, C[1:])]
+             + [{"tool": "create_opening", "wall_id": "new-3", "offset": 1, "width": 1, "height": 2.1, "sill": 0, "fill": "door", "type": "new-1", "name": "Entrance"},
+                {"tool": "create_opening", "wall_id": "new-3", "offset": 5, "width": 1.2, "height": 1.2, "sill": 0.9, "fill": "window", "name": "Win"},
+                {"tool": "create_slab", "storey": "Plan 1", "outline": [[-0.2, -0.2], [8.2, -0.2], [8.2, 5.2], [3, 5.2], [3, 7], [-0.2, 7]], "thickness": 0.25, "name": "Floor"},
+                {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcColumn", "predefined_type": "COLUMN", "name": "C1", "at": [2, 3],
+                 "z": 0, "rotation": 0, "shape": {"profile": "rectangle", "x": 0.3, "y": 0.3, "depth": 2.7}},
+                {"tool": "create_footings", "ids": ["new-3", "new-4"], "width": 0.6, "depth": 0.4, "name": "Footing"},
+                {"tool": "create_roof", "storey": "Plan 2", "shape": "gable", "outline": [[0, 0], [8, 0], [8, 5], [0, 5]], "pitch": 30, "overhang": 0.3,
+                 "thickness": 0.2, "ridge": "x", "base": 0, "name": "Roof"},
+                {"tool": "create_spaces", "storey": "Plan 1", "rooms": [{"at": [3, 2], "name": "Room"}]}])
+    AT, ELEVATION, ROTATION = (20.0, 0.0), 0.5, 90.0
+
+    def house(self, schema="IFC4X3_ADD2", history=False, changeset_id=None):
+        model = core.new_model(schema) if history else base_model(schema)
+        cs = core.ChangeSet(model, changeset_id=changeset_id, history={"application": HistoryTest.APP, "time": 1000} if history else None)
+        cs.apply(self.HOUSE)
+        if schema != "IFC2X3":
+            cs.apply([{"tool": "create_coverings", "ids": [model.by_type("IfcSpace")[0].GlobalId], "predefined_type": "FLOORING", "thickness": 0.02}])
+        return model, cs
+
+    def copy(self, model, mirror=False, changeset_id=None, history=False):
+        cs = core.ChangeSet(model, changeset_id=changeset_id, history={"application": HistoryTest.APP, "time": 2000} if history else None)
+        with removed_instances_refused():
+            cs.apply([{"tool": "copy_building", "id": "Building", "name": "House B", "at": list(self.AT), "elevation": self.ELEVATION,
+                       "rotation": self.ROTATION, "mirror": mirror}])
+        return cs
+
+    def to_copy(self, p, mirror=False):
+        """Where the copy of the original's point p (metres, the world's) lies: the building turned a quarter about the origin and
+        moved to AT and ELEVATION, mirrored first in its own y axis (x to -x) if asked."""
+        x, y, z = p
+        if mirror:
+            x = -x
+        return (round(self.AT[0] - y, 4) + 0.0, round(self.AT[1] + x, 4) + 0.0, round(z + self.ELEVATION, 4) + 0.0)
+
+    @staticmethod
+    def pairs(model, cs):
+        """The originals and their copies by the GlobalIds the note lists."""
+        note = next(n for n in cs.notes if n.startswith("copy_building copied"))
+        return [(model.by_guid(a), model.by_guid(b)) for a, b in (x.split(" > ") for x in note.rsplit("copy's: ", 1)[1].split(", "))]
+
+    def test_copy(self):
+        import ifcopenshell.util.element as el
+        for schema in ("IFC4X3_ADD2", "IFC4"):
+            for history in (False, True):
+                with self.subTest(schema=schema, history=history):
+                    model, cs0 = self.house(schema, history)
+                    first = model.by_type("IfcBuilding")[0]
+                    before = {c: len(model.by_type(c)) for c in ("IfcWall", "IfcDoor", "IfcWindow", "IfcOpeningElement", "IfcSlab", "IfcRoof", "IfcColumn",
+                                                                 "IfcFooting", "IfcSpace", "IfcCovering", "IfcBuildingStorey")}
+                    shared = {c: len(model.by_type(c)) for c in ("IfcDoorType", "IfcWallType", "IfcMaterial", "IfcMaterialLayerSet", "IfcMaterialLayer")}
+                    cs = self.copy(model, history=history)
+                    nb = cs.refs["new-1"]
+                    self.assertEqual((nb.is_a(), nb.Name, el.get_aggregate(nb)), ("IfcBuilding", "House B", model.by_type("IfcSite")[0]))
+                    self.assertEqual({c: len(model.by_type(c)) for c in before}, {c: 2 * n for c, n in before.items()}, "everything copied once")
+                    self.assertEqual({c: len(model.by_type(c)) for c in shared}, shared, "types and materials shared, not copied")
+                    self.assertEqual(sorted(s.Name for s in cs.storeys_of(nb)), ["Plan 1", "Plan 2"])
+                    self.assertEqual(sorted(round(core._cs_placement(s.ObjectPlacement)[3][2], 6) for s in cs.storeys_of(nb)), [0.5, 3.5])
+                    pairs = self.pairs(model, cs)
+                    self.assertEqual(len(pairs), 3 + 4 + 2 + 1 + 1 + 1 + 2 + 1 + 1 + 2 + 1 + 1, "the building, its storeys, walls, openings, door, window, "
+                                     "slab, the roof with its two slabs, column, footings, space and covering")
+                    for o, c in pairs:
+                        self.assertNotEqual(o.GlobalId, c.GlobalId)
+                        if o.is_a("IfcBuilding"):
+                            continue
+                        self.assertEqual((o.is_a(), o.Name), (c.is_a(), c.Name))
+                        self.assertEqual(el.get_type(c), el.get_type(o))
+                        home = el.get_container(c) or el.get_aggregate(c)
+                        if home is not None and home.is_a("IfcSpatialElement"):
+                            if not home.is_a("IfcBuilding"):
+                                home = cs.building_of(cs.space_storey(home) if home.is_a("IfcSpace") else home)
+                            self.assertEqual(home, nb, c.Name)
+                        if c.is_a("IfcProduct") and c.Representation is not None:
+                            self.assertEqual(sorted(self.to_copy(p) for p in _shape(o)[0]), sorted(_shape(c)[0]), c.Name)
+                    door = next(c for o, c in pairs if c.is_a("IfcDoor"))
+                    self.assertEqual(el.get_type(door).Name, "D1")
+                    wall = next(c for o, c in pairs if c.is_a("IfcWall"))
+                    usage = el.get_material(wall)
+                    self.assertEqual((usage.is_a(), usage.ForLayerSet.LayerSetName), ("IfcMaterialLayerSetUsage", "YV"))
+                    joins = [r for r in model.by_type("IfcRelConnectsPathElements") if r.RelatingElement.is_a("IfcWall") and cs.building_of(el.get_container(r.RelatingElement)) == nb]
+                    self.assertEqual(len(joins), 4, "the copied walls joined at their corners")
+                    footings = [c for o, c in pairs if c.is_a("IfcFooting")]
+                    self.assertTrue(any({r.RelatingElement, r.RelatedElement} == set(footings) for r in model.by_type("IfcRelConnectsPathElements")),
+                                    "the footings' joint made between their copies")
+                    space = next(c for o, c in pairs if c.is_a("IfcSpace"))
+                    self.assertTrue(space.BoundedBy, "the copied space bounded anew")
+                    covering = next(c for o, c in pairs if c.is_a("IfcCovering"))
+                    self.assertEqual(el.get_container(covering), space, "the covering in the copied space")
+                    self.assertEqual([s.Name for s in cs.storeys_of(first)], ["Plan 1", "Plan 2"], "the original as it was")
+                    if history:
+                        self.assertEqual(len(model.by_type("IfcApplication")), 1)
+                        made = [e for e in model.by_type("IfcRoot") if e.id() > cs._top_before]
+                        self.assertEqual([e.id() for e in made if e.OwnerHistory is None or e.OwnerHistory.ChangeAction != "ADDED"], [])
+                    self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+                    self.assertEqual(rule_errors(model), [])
+
+    def test_mirror(self):
+        """Mirrored in the building's own y axis: every wall runs from the mirror image of its end to that of its start, its left side
+        (where its layers lie) the mirror image of the original's, the slab and the space mirrored, and the typed door the mirror image of
+        the original, opening to the other hand; the window and the column only turned, with notes."""
+        import ifcopenshell.util.element as el
+        for schema in ("IFC4X3_ADD2", "IFC4"):
+            with self.subTest(schema):
+                model, cs0 = self.house(schema)
+                cs = self.copy(model, mirror=True)
+                pairs = self.pairs(model, cs)
+                for o, c in pairs:
+                    if o.is_a("IfcWall"):
+                        fo, fc = cs.wall_frame(o), cs.wall_frame(c)
+                        self.assertEqual([round(v, 6) + 0.0 for v in fc["start"]], [round(-fo["end"][0], 6) + 0.0, round(fo["end"][1], 6) + 0.0],
+                                         "from the mirror image of its end, in its storey's plane")
+                        self.assertEqual([round(v, 6) + 0.0 for v in fc["end"]], [round(-fo["start"][0], 6) + 0.0, round(fo["start"][1], 6) + 0.0])
+                        yo, yc = core._cs_placement(o.ObjectPlacement)[1], core._cs_placement(c.ObjectPlacement)[1]
+                        self.assertEqual([round(v, 9) + 0.0 for v in yc], [round(v, 9) + 0.0 for v in (-yo[1], -yo[0], 0.0)], "its left side mirrored")
+                    if o.is_a("IfcDoor") or o.is_a("IfcSlab") and not o.Decomposes or o.is_a("IfcSpace") or o.is_a("IfcWall"):
+                        self.assertEqual(sorted(self.to_copy(p, True) for p in _shape(o)[0]), sorted(_shape(c)[0]), c.Name)
+                door = next(o for o, c in pairs if o.is_a("IfcDoor"))
+                pts = _shape(door)[0]
+                mid = (min(p[0] for p in pts) + max(p[0] for p in pts)) / 2.0
+                self.assertNotEqual({(round(2 * mid - x, 4) + 0.0, y, z) for x, y, z in pts}, pts, "the door is not its own mirror image")
+                target = next(c for o, c in pairs if o.is_a("IfcDoor")).Representation.Representations[0].Items[0].MappingTarget
+                self.assertEqual([tuple(target.Axis1.DirectionRatios), tuple(target.Axis2.DirectionRatios)], [(-1.0, 0.0, 0.0), (0.0, 1.0, 0.0)])
+                self.assertEqual(el.get_type(next(c for o, c in pairs if o.is_a("IfcDoor"))).Name, "D1", "its type shared")
+                self.assertTrue(any("'Win' has a shape of its own" in n for n in cs.notes))
+                self.assertTrue(any("'C1' is turned" in n for n in cs.notes))
+                self.assertFalse(any("doors and windows keep their types" in n for n in cs.notes))
+                self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+                self.assertEqual(rule_errors(model), [])
+
+    def test_ifc2x3(self):
+        """IFC2X3: the same copy, mirrored too, with the file's owner history on what it makes."""
+        for mirror in (False, True):
+            with self.subTest(mirror=mirror):
+                model, cs0 = self.house("IFC2X3")
+                cs = self.copy(model, mirror=mirror)
+                self.assertEqual(len(model.by_type("IfcWall")), 8)
+                self.assertTrue(all(e.OwnerHistory is not None for e in model.by_type("IfcRoot")))
+                self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+                self.assertEqual(rule_errors(model), [])
+
+    def test_global_ids(self):
+        def run():
+            model = self.house(changeset_id="k7-house")[0]
+            return self.copy(model, mirror=True, changeset_id="k7").global_ids()
+        self.assertEqual(run(), run(), "the same GlobalIds wherever the change set is applied")
+
+    def test_refused(self):
+        model, cs0 = self.house()
+        cs = core.ChangeSet(model)
+        cs.apply([{"tool": "create_building", "name": "Empty"}])
+        top, count = int(model.get_max_id()), len(list(model))
+        for op, words in (({"id": None}, "id names the building to copy"), ({"id": "Nowhere"}, "no building named 'Nowhere'"),
+                          ({"id": model.by_type("IfcWall")[0].GlobalId}, "id must name a building"), ({"name": "building"}, "already"),
+                          ({"name": "A/B"}, "slash"), ({"mirror": "yes"}, "mirror must be"), ({"id": "Empty"}, "holds no storeys"),
+                          ({"elevation": 300}, "at most 200 m")):
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([dict({"tool": "copy_building", "id": "Building", "name": "House B"}, **op)])
+                self.assertIn(words, str(caught.exception))
+        self.assertEqual((int(model.get_max_id()), len(list(model))), (top, count), "a refused step leaves nothing behind")
+        # A copy that fails once it has begun takes back what it made.
+        original = core._ChangeSet.mirror_building
+
+        def failing(cs, *args):
+            raise core.ModelOpsError("mirroring failed")
+        core._ChangeSet.mirror_building = failing
+        try:
+            created = len(cs.created)
+            with self.assertRaises(core.ModelOpsError):
+                cs.apply([{"tool": "copy_building", "id": "Building", "name": "House B", "mirror": True}])
+        finally:
+            core._ChangeSet.mirror_building = original
+        self.assertEqual(len(list(model)), count, "nothing of the copy left")
+        self.assertEqual(len(cs.created), created)
+        self.assertEqual([b.Name for b in model.by_type("IfcBuilding")], ["Building", "Empty"])
+        cs.apply([{"tool": "copy_building", "id": "Building", "name": "House B"}])
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        self.assertEqual(rule_errors(model), [])
 
 
 def _is_guard(e):
