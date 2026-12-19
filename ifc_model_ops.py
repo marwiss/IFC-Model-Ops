@@ -1049,7 +1049,8 @@ class _ChangeSet:
     and fixes:
         create_coverings CLADDING
             the walls in front of a face are compared on the face's own line (cladding_run), so that a wall set back in line with
-            its neighbours' bodies, or running on in line with an inner wall, is clad only where nothing stands in front of it.
+            its neighbours' bodies, or running on in line with an inner wall, is clad only where nothing stands in front of it; the
+            walls of the change set are joined before the coverings read them (join_now), so its corners are clad too.
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line")
@@ -5616,6 +5617,11 @@ class _ChangeSet:
         if side is not None and (kind != "CLADDING" or side not in ("left", "right")):
             raise DataspatiumError("side is left or right, for CLADDING only: the face of the wall seen from its start toward its end; null takes its outer face")
         name = str(op.get("name") or "").strip()[:255] or (_ifc_text(typ.Name) if typ is not None and typ.Name else kind.capitalize())
+        for e in hosts:
+            if (self.edit_kind(e) != "wall") if kind == "CLADDING" else not e.is_a("IfcSpace"):
+                break  # refused below, before anything is joined
+        else:
+            self.join_now()
         ctx, sides = self.bound_context(), {}
         plans = [self.covering_wall(e, thickness, height, side, sides) if kind == "CLADDING" else self.covering_space(e, kind, thickness, height, ctx)
                  for e in hosts]
@@ -8778,6 +8784,19 @@ class _ChangeSet:
             walls = sorted((w for w in walls if w is not None), key=lambda w: w["id"])
             if len(walls) > 1:
                 self.join_storey(walls, max([w["t"] for w in walls if w["t"] <= 1.0] or [0.2]) / 2.0 + 0.05, done)
+
+    def join_now(self):
+        """Join the walls this change set has created or moved so far (join_walls) before a step reads their bodies, as
+        create_coverings does, rather than at the end of apply: a corner of two walls drawn in the same change set is then closed
+        when the step reads it. Walls joined are not joined again at the end; a fault becomes a note, as in finish (1.33.0)."""
+        if not any(r.get("ifc_class") == "IfcWall" for r in self.created) and not self.rejoin:
+            return
+        try:
+            self.join_walls()
+        except Exception as exc:
+            if getattr(exc, "global_id", None):
+                raise
+            self.note_once("the wall joins could not be made before the coverings: %s: %s" % (type(exc).__name__, exc))
 
     def join_wall(self, wall, new):
         """A wall as join_walls reads it: its axis in the world's plan in metres, the axis's direction and length, its thickness, its

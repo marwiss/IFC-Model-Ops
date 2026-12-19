@@ -2592,6 +2592,19 @@ class CoveringTest(unittest.TestCase):
         self.assertEqual(self.extent(cs, cs.refs["new-8"]), ((-0.1, -0.122, 0.0), (5.9, -0.1, 2.7)), "not on along the inner wall's face")
         self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
 
+    def test_cladding_in_the_walls_change_set(self):
+        """1.33.0: walls drawn in the same change set as their cladding are joined before it is read (join_now), so the cladding goes
+        round the outer corners as it does on walls joined before, and the walls are not joined twice."""
+        model = base_model()
+        cs = core.ChangeSet(model, changeset_id="k5")
+        cs.apply([self.STOREYS] + self.walls(self.CORNERS[:-1])
+                 + [{"tool": "create_coverings", "ids": ["new-1", "new-2", "new-3", "new-4"], "predefined_type": "CLADDING", "thickness": 0.022}])
+        self.assertEqual([self.extent(cs, cs.refs["new-%d" % n]) for n in range(5, 9)],
+                         [((-0.1, -0.122, 0.0), (6.122, -0.1, 2.7)), ((6.1, -0.1, 0.0), (6.122, 4.122, 2.7)),
+                          ((-0.122, 4.1, 0.0), (6.1, 4.122, 2.7)), ((-0.122, -0.122, 0.0), (-0.1, 4.1, 2.7))])
+        self.assertEqual(len(model.by_type("IfcRelConnectsPathElements")), 4, "four corners, each joined once")
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
     def test_typed_cladding_and_side(self):
         import ifcopenshell.util.element as el
         model, cs = self.house()
