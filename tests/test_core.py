@@ -2565,6 +2565,33 @@ class CoveringTest(unittest.TestCase):
         self.assertEqual(len(curve.Points), 6, "five corners, closed on the first")
         self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
 
+    @staticmethod
+    def walls(points, closed=True, extra=()):
+        """create_wall steps on Plan 0 along the points (closed back to the first), 0.2 m thick, and the extra (start, end) pairs."""
+        ring = list(points) + ([points[0]] if closed else [])
+        return [{"tool": "create_wall", "storey": "Plan 0", "start": a, "end": b, "thickness": 0.2, "height": 2.7, "name": "W%d" % i}
+                for i, (a, b) in enumerate(list(zip(ring, ring[1:])) + list(extra))]
+
+    def test_cladding_set_back(self):
+        """1.33.0: what stands in front of a face is compared on the face's own line, so that the cladding of a wall set back in a
+        recess stops at the faces of the walls beside it, not inside their bodies, and the cladding of a wall that runs on in line
+        with an inner wall stops where the outer wall that turns away stands in front."""
+        model = base_model()
+        cs = core.ChangeSet(model)
+        cs.apply([self.STOREYS] + self.walls([[0, 0], [4, 0], [4, 1], [6, 1], [6, 0], [10, 0], [10, 6], [0, 6]]))
+        cs.apply([{"tool": "create_coverings", "ids": ["new-%d" % i for i in range(1, 9)], "predefined_type": "CLADDING", "thickness": 0.022}])
+        self.assertEqual([self.extent(cs, cs.refs["new-%d" % i]) for i in range(9, 13)],
+                         [((-0.1, -0.122, 0.0), (4.122, -0.1, 2.7)), ((4.1, -0.1, 0.0), (4.122, 0.9, 2.7)),
+                          ((4.1, 0.878, 0.0), (5.9, 0.9, 2.7)), ((5.878, -0.122, 0.0), (5.9, 0.9, 2.7))],
+                         "round the recess's outer corners once, and stopping at its inner corners")
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        model = base_model()
+        cs = core.ChangeSet(model)
+        cs.apply([self.STOREYS] + self.walls([[0, 0], [6, 0], [6, -3], [10, -3], [10, 6], [0, 6]], extra=[([6, 0], [10, 0])]))
+        cs.apply([{"tool": "create_coverings", "ids": ["new-1"], "predefined_type": "CLADDING", "thickness": 0.022}])
+        self.assertEqual(self.extent(cs, cs.refs["new-8"]), ((-0.1, -0.122, 0.0), (5.9, -0.1, 2.7)), "not on along the inner wall's face")
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
     def test_typed_cladding_and_side(self):
         import ifcopenshell.util.element as el
         model, cs = self.house()

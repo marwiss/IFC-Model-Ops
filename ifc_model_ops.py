@@ -1046,6 +1046,10 @@ class _ChangeSet:
             the copies turned by angle degrees about the vertical line through about before they are moved by dx, dy, dz, as
             rotate_elements turns (turn); without angle nothing turns. In IFC2X3 the owner histories copy_class copied with the
             copies' sets (and with them a second IfcApplication) are dropped for the change set's own (owner_copies).
+    and fixes:
+        create_coverings CLADDING
+            the walls in front of a face are compared on the face's own line (cladding_run), so that a wall set back in line with
+            its neighbours' bodies, or running on in line with an inner wall, is clad only where nothing stands in front of it.
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line")
@@ -5729,7 +5733,7 @@ class _ChangeSet:
         the walls joined to it at a corner, and past the corner at the wall's end by the cladding's thickness where the face turns
         away, so that walls drawn one after another clad each outer corner once. `out` is +1 when the face looks toward the wall's
         +y (left), -1 toward -y (right)."""
-        from shapely.affinity import affine_transform
+        from shapely.affinity import affine_transform, translate
         from shapely.geometry import LineString, Point
         from shapely.ops import linemerge, unary_union
         storey, s = f["storey"], self.scale
@@ -5749,7 +5753,9 @@ class _ChangeSet:
 
         def covered(y):
             return feet.intersection(LineString([(x0 - reach, y), (x1 + reach, y)]))
-        run = covered(inner).difference(covered(face + out * eps).buffer(eps / 2.0))
+        # What stands in front, brought onto the line behind the face (2 eps away) before it is taken off, so that a face set back in
+        # line with its neighbours' bodies, or running on along an inner wall, stops where they stand in front (1.33.0).
+        run = covered(inner).difference(translate(covered(face + out * eps), yoff=-2.0 * out * eps).buffer(eps / 2.0, cap_style=2))
         if run.geom_type == "MultiLineString":
             run = linemerge(run)  # the pieces that meet, such as the end face of a wall joined at a corner and the face itself, as one
         own = LineString([(x0, inner), (x1, inner)])
