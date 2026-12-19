@@ -1054,6 +1054,13 @@ class _ChangeSet:
             the walls in front of a face are compared on the face's own line (cladding_run), so that a wall set back in line with
             its neighbours' bodies, or running on in line with an inner wall, is clad only where nothing stands in front of it; the
             walls of the change set are joined before the coverings read them (join_now), so its corners are clad too.
+    and a changed behaviour (decision B-145):
+        create_spaces
+            a space's body reaches the walls' inner faces, as IFC defines a space: the room the walls' axes enclose less the walls'
+            bodies (room_inside, wall_feet), so that it does not overlap them, and Qto_SpaceBaseQuantities are measured on it
+            (space_values: GrossFloorArea and NetFloorArea alike, GrossPerimeter along the faces); before, the outline and the gross
+            quantities followed the axes. The topology still reads the axes; fit_spaces fits a space to the faces again, also one
+            drawn to the axes before.
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line")
@@ -2756,12 +2763,13 @@ class _ChangeSet:
         return room, number, name
 
     def make_space(self, storey, frame, room, name, long_name, height):
-        """An IfcSpace with the room's outline (holes as voids) in the storey's plane, extruded height metres up from the storey."""
+        """An IfcSpace with the room's outline inside the walls' faces (room["inside"], room_inside; holes as voids) in the storey's
+        plane, extruded height metres up from the storey."""
         back = _cs_invert(frame)
 
         def curve(ring):
             return self.closed([_cs_at(back, (c[0] / self.scale, c[1] / self.scale, frame[3][2]))[:2] for c in ring.coords])
-        poly = room["polygon"]
+        poly = room["inside"]
         if poly.interiors:
             profile = self.m.createIfcArbitraryProfileDefWithVoids("AREA", None, curve(poly.exterior), [curve(r) for r in poly.interiors])
         else:
@@ -2788,7 +2796,7 @@ class _ChangeSet:
         return space
 
     def space_quantities(self, space, room, height):
-        """Qto_SpaceBaseQuantities in the file's units: the outline's area and perimeter, the area inside the walls' faces, the volumes."""
+        """Qto_SpaceBaseQuantities in the file's units (space_values): the area and perimeter inside the walls' faces, the volumes."""
         import ifcopenshell.api.pset
         import ifcopenshell.util.unit
 
@@ -2798,16 +2806,16 @@ class _ChangeSet:
             except Exception:
                 return 1.0
         area, volume = per("AREAUNIT"), per("VOLUMEUNIT")
-        gross, net = room["polygon"].area, room["net_area"]
+        values = self.space_values(room, height)
         qto = ifcopenshell.api.pset.add_qto(self.m, product=space, name="Qto_SpaceBaseQuantities")
         ifcopenshell.api.pset.edit_qto(self.m, qto=qto, properties={
-            "Height": self.u(height), "GrossPerimeter": self.u(room["polygon"].length), "GrossFloorArea": gross / area, "NetFloorArea": net / area,
-            "GrossVolume": gross * height / volume, "NetVolume": net * height / volume})
+            k: self.u(v) if kind == "length" else v / area if kind == "area" else v / volume for k, (kind, v) in values.items()})
 
     def op_create_spaces(self, op):
         """The rooms the walls enclose as spaces, from the topology of the file as it stands at this step, so that walls made earlier
-        in the change set count: per room an IfcSpace aggregated in its storey, with the room's outline extruded to the height (by
-        default up to the next storey, or to the top of the walls), Qto_SpaceBaseQuantities, and first-level physical space boundaries
+        in the change set count: per room an IfcSpace aggregated in its storey, with the room's outline inside the walls' faces
+        (room_inside; since 1.33.0, B-145) extruded to the height (by default up to the next storey, or to the top of the walls),
+        Qto_SpaceBaseQuantities measured on it, and first-level physical space boundaries
         with their faces (bound_space) to the walls along its edge (external where the topology finds the wall external) and to the
         doors, windows and openings in their faces toward it; the slabs below and above get theirs at the end of apply
         (space_boundaries), as do walls made later. Listed rooms need the storey and get a ref each, in their order; without a list
@@ -2838,9 +2846,15 @@ class _ChangeSet:
             if frame is None:
                 raise DataspatiumError("the placement of storey %r cannot be followed" % _ifc_text(s.Name))
             chosen = self.pick_rooms(topo, rooms, frame) if listed else [(r, template.replace("{n}", str(r["index"])), None) for r in topo["rooms"]]
+            h = height or self.storey_height(s)
+            external = {e["wall"] for e in topo["external"]}
+            ctx = self.bound_context({s.id(): (external, {w for r in topo["rooms"] for w in r["walls"]})})
+            z = frame[3][2] * self.scale
+            for room, _, _ in chosen:
+                room["inside"] = self.room_inside(room, s, ctx, z, z + h)
             # The storey's spaces so far: a room one of them covers is not made twice, and a name is not given twice.
             others = [(p, self.space_outline(p)) for rel in (getattr(s, "IsDecomposedBy", None) or ()) for p in rel.RelatedObjects if p.is_a("IfcSpace")]
-            covered = [(room, name, next((p for p, o in others if o is not None and o.contains(room["polygon"].representative_point())), None)) for room, name, _ in chosen]
+            covered = [(room, name, next((p for p, o in others if o is not None and o.contains(room["inside"].representative_point())), None)) for room, name, _ in chosen]
             for room, name, space in covered:
                 if space is not None and listed:
                     raise DataspatiumError("room %d on storey %r lies in the space %r already" % (room["index"], _ifc_text(s.Name), _ifc_text(space.Name)))
@@ -2853,9 +2867,6 @@ class _ChangeSet:
             if not chosen:
                 continue
             made += len(chosen)
-            h = height or self.storey_height(s)
-            external = {e["wall"] for e in topo["external"]}
-            ctx = self.bound_context({s.id(): (external, {w for r in topo["rooms"] for w in r["walls"]})})
             spaces = [self.make_space(s, frame, room, name, long_name, h) for room, name, long_name in chosen]
             ifcopenshell.api.aggregate.assign_object(self.m, products=spaces, relating_object=s)
             for space, (room, _, _) in zip(spaces, chosen):
@@ -4130,6 +4141,7 @@ class _ChangeSet:
             if bounded & set(walls) or (edge is not None and any(self.runs_along(x, edge, meets) for pair in lines.values() for x in pair)):
                 affected.append((p, outline))
         rooms = topo["rooms"]
+        ctx = self.bound_context()
         best = {}
         for p, outline in affected:
             top = max(((outline.intersection(r["polygon"]).area, k) for k, r in enumerate(rooms)), default=(0.0, None)) if outline is not None else (0.0, None)
@@ -4144,8 +4156,12 @@ class _ChangeSet:
                 why = "the walls no longer enclose a room there"
             elif others:
                 why = "it now lies in one room with space %s" % ", ".join(self.element_label(q) for q in others)
-            elif outline.symmetric_difference(Polygon(rooms[k]["polygon"].exterior)).difference(zone).area > 1e-4:
-                why = "its outline does not follow the walls' axes where they stayed, as create_spaces draws it"
+            else:
+                prism = self.prism_of(p)
+                rooms[k]["inside"] = self.room_inside(rooms[k], s, ctx, prism[1], prism[2]) if prism is not None else rooms[k]["polygon"]
+                # drawn to the walls' faces (1.33.0) or, as before, to their axes
+                if all(outline.symmetric_difference(Polygon(x.exterior)).difference(zone).area > 1e-4 for x in (rooms[k]["inside"], rooms[k]["polygon"])):
+                    why = "its outline does not follow the walls' faces where they stayed, as create_spaces draws it"
             if why is None:
                 self.fit_space(p, body, outline, rooms[k], topo, any(walls[i][2] for i in rooms[k]["walls"] if i in walls))
             else:
@@ -4188,17 +4204,19 @@ class _ChangeSet:
 
     @staticmethod
     def space_values(room, height):
-        """Qto_SpaceBaseQuantities of a room of the topology `height` metres high, as space_quantities gives them, for write_qto."""
-        gross, net = room["polygon"].area, room["net_area"]
-        return {"Height": ("length", height), "GrossPerimeter": ("length", room["polygon"].length), "GrossFloorArea": ("area", gross),
-                "NetFloorArea": ("area", net), "GrossVolume": ("volume", gross * height), "NetVolume": ("volume", net * height)}
+        """Qto_SpaceBaseQuantities of a room `height` metres high, in metres, for space_quantities and write_qto: measured on its
+        outline inside the walls' faces (room["inside"], room_inside; since 1.33.0, B-145), as IFC defines a space's quantities, so
+        that the gross and the net floor area are the same (no columns or other elements inside are taken off)."""
+        poly = room["inside"]
+        return {"Height": ("length", height), "GrossPerimeter": ("length", poly.length), "GrossFloorArea": ("area", poly.area),
+                "NetFloorArea": ("area", poly.area), "GrossVolume": ("volume", poly.area * height), "NetVolume": ("volume", poly.area * height)}
 
     def fit_space(self, space, body, outline, room, topo, resized):
         """A space fitted to its room: its profile drawn anew when its outline differs (with a note), its boundaries made anew when they
         differ (rebound), and its quantities when either changed or a wall along it changed its thickness; the space keeps its
         GlobalId, its height and everything else."""
         item, frame = body
-        poly = room["polygon"]
+        poly = room["inside"]
         from shapely.geometry import Polygon
         reshaped = outline.symmetric_difference(Polygon(poly.exterior)).area > 1e-4 or bool(poly.interiors) != bool(getattr(item.SweptArea, "InnerCurves", None))
         if reshaped:
@@ -5674,13 +5692,7 @@ class _ChangeSet:
         if got is None:
             raise DataspatiumError("%s has no body of one outline extruded straight up, so it has no outline to cover; make it with create_spaces" % label)
         outline, bottom, top = got
-        feet = []
-        for w in self.ctx_walls(ctx, storey):
-            prism = self.prism_of(w["e"])
-            z0, z1 = (prism[1], prism[2]) if prism is not None else (w["z"] or (bottom, top))
-            if z0 < top - 1e-6 and z1 > bottom + 1e-6:
-                feet.append(prism[0] if prism is not None else w["band"])
-        feet = unary_union([x.buffer(1e-6, join_style=2) for x in feet]).buffer(-1e-6, join_style=2) if feet else None  # walls that meet as one
+        feet = self.wall_feet(ctx, storey, bottom, top)
         pieces = self.covering_pieces(outline.difference(feet) if feet is not None else outline)
         if not pieces:
             raise DataspatiumError("nothing of %s's outline lies inside its walls' faces, so there is nothing to cover" % label)
@@ -5702,6 +5714,42 @@ class _ChangeSet:
         if P is None or abs(P[2][2] - 1.0) > 1e-6:
             raise DataspatiumError("the placement of %s does not stand upright in the world, so the covering cannot be placed in it" % ("space %s" % label if parent is space else "its storey"))
         return {"host": space, "storey": storey, "parent": parent, "P": P, "pieces": pieces, "z0": z0, "note": note}
+
+    def wall_feet(self, ctx, storey, bottom, top):
+        """The footprints (world's plan, metres) of the walls of a storey that stand between the heights bottom and top (metres in the
+        world): their bodies (prism_of), or the band the topology reads, as one shapely geometry closed over the rounding where they
+        meet; None without any. A room separation line has no footprint. Kept in ctx for the step's other rooms."""
+        from shapely.ops import unary_union
+        key = (storey.id(), round(bottom, 6), round(top, 6))
+        if key in ctx.setdefault("feet", {}):
+            return ctx["feet"][key]
+        feet = []
+        for w in self.ctx_walls(ctx, storey):
+            if w["w"] <= 0:
+                continue
+            prism = self.prism_of(w["e"])
+            z0, z1 = (prism[1], prism[2]) if prism is not None else (w["z"] or (bottom, top))
+            if z0 < top - 1e-6 and z1 > bottom + 1e-6:
+                feet.append(prism[0] if prism is not None else w["band"])
+        ctx["feet"][key] = unary_union([x.buffer(1e-6, join_style=2) for x in feet]).buffer(-1e-6, join_style=2) if feet else None  # walls that meet as one
+        return ctx["feet"][key]
+
+    def room_inside(self, room, storey, ctx, bottom, top):
+        """The outline of a room's space (B-145, 1.33.0): the room the topology reads from the walls' axes (room["polygon"]) less the
+        footprints of the storey's walls that stand between bottom and top (wall_feet), so that the space reaches the walls' inner
+        faces and does not overlap them, as IFC defines a space's floor area; the largest piece, counter-clockwise. The room's own
+        polygon when nothing of it is left inside the walls (a room the walls' bodies fill)."""
+        from shapely.geometry.polygon import orient
+        poly = room["polygon"]
+        feet = self.wall_feet(ctx, storey, bottom, top)
+        if feet is None:
+            return poly
+        tol = 1e-6  # opened by a micrometre, so that the rounding of a difference leaves no spike of no width
+        rest = poly.difference(feet).buffer(-tol, join_style=2).buffer(tol, join_style=2).simplify(tol, preserve_topology=True)
+        pieces = [g for g in self.polygons(rest) if g.area > TOPOLOGY_MIN_ROOM / 10.0]
+        if not pieces:
+            return poly
+        return orient(max(pieces, key=lambda g: g.area), sign=1.0)
 
     def covering_wall(self, wall, thickness, height, side, sides, levels=None):
         """What create_coverings makes on a wall of create_wall's form (wall_frame), before anything is made: the cladding's outline in

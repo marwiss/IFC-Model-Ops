@@ -2185,9 +2185,9 @@
     "long_name": "Living room",
     "storey": "Plan 1",
     "quantities": {
-     "Qto_SpaceBaseQuantities.GrossFloorArea": 48.0,
-     "Qto_SpaceBaseQuantities.GrossPerimeter": 28.0,
-     "Qto_SpaceBaseQuantities.GrossVolume": 144.0,
+     "Qto_SpaceBaseQuantities.GrossFloorArea": 44.29,
+     "Qto_SpaceBaseQuantities.GrossPerimeter": 26.884,
+     "Qto_SpaceBaseQuantities.GrossVolume": 132.87,
      "Qto_SpaceBaseQuantities.Height": 3.0,
      "Qto_SpaceBaseQuantities.NetFloorArea": 44.29,
      "Qto_SpaceBaseQuantities.NetVolume": 132.87
@@ -2213,9 +2213,9 @@
     "long_name": "Kitchen",
     "storey": "Plan 1",
     "quantities": {
-     "Qto_SpaceBaseQuantities.GrossFloorArea": 32.0,
-     "Qto_SpaceBaseQuantities.GrossPerimeter": 24.0,
-     "Qto_SpaceBaseQuantities.GrossVolume": 96.0,
+     "Qto_SpaceBaseQuantities.GrossFloorArea": 28.97,
+     "Qto_SpaceBaseQuantities.GrossPerimeter": 22.884,
+     "Qto_SpaceBaseQuantities.GrossVolume": 86.91,
      "Qto_SpaceBaseQuantities.Height": 3.0,
      "Qto_SpaceBaseQuantities.NetFloorArea": 28.97,
      "Qto_SpaceBaseQuantities.NetVolume": 86.91
@@ -2241,9 +2241,9 @@
     "long_name": "Bedroom 1",
     "storey": "Plan 2",
     "quantities": {
-     "Qto_SpaceBaseQuantities.GrossFloorArea": 48.0,
-     "Qto_SpaceBaseQuantities.GrossPerimeter": 28.0,
-     "Qto_SpaceBaseQuantities.GrossVolume": 132.0,
+     "Qto_SpaceBaseQuantities.GrossFloorArea": 44.29,
+     "Qto_SpaceBaseQuantities.GrossPerimeter": 26.884,
+     "Qto_SpaceBaseQuantities.GrossVolume": 121.798,
      "Qto_SpaceBaseQuantities.Height": 2.75,
      "Qto_SpaceBaseQuantities.NetFloorArea": 44.29,
      "Qto_SpaceBaseQuantities.NetVolume": 121.798
@@ -2267,9 +2267,9 @@
     "long_name": "Bedroom 2",
     "storey": "Plan 2",
     "quantities": {
-     "Qto_SpaceBaseQuantities.GrossFloorArea": 32.0,
-     "Qto_SpaceBaseQuantities.GrossPerimeter": 24.0,
-     "Qto_SpaceBaseQuantities.GrossVolume": 88.0,
+     "Qto_SpaceBaseQuantities.GrossFloorArea": 28.97,
+     "Qto_SpaceBaseQuantities.GrossPerimeter": 22.884,
+     "Qto_SpaceBaseQuantities.GrossVolume": 79.668,
      "Qto_SpaceBaseQuantities.Height": 2.75,
      "Qto_SpaceBaseQuantities.NetFloorArea": 28.97,
      "Qto_SpaceBaseQuantities.NetVolume": 79.668

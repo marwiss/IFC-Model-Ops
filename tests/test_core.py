@@ -3060,6 +3060,82 @@ class SeparationLineTest(unittest.TestCase):
         self.assertEqual(len(model.by_type("IfcVirtualElement")), 0, "a refused step leaves nothing behind")
 
 
+@unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
+class SpaceInsideTest(unittest.TestCase):
+    """B-145 (1.33.0, catalogue 1.29.0): a space's body and quantities reach the walls' inner faces, not their axes, and its body does
+    not overlap them; the topology still reads the rooms from the axes."""
+    CORNERS = [[0, 0], [6, 0], [6, 4], [0, 4], [0, 0]]
+
+    def house(self, schema="IFC4X3_ADD2", inner=True):
+        """Four walls 0.2 m thick round 0..6 by 0..4 m (refs new-1 to new-4), with an inner wall 0.1 m thick at x = 4 (new-5) and
+        its two rooms as spaces (new-6 west, new-7 east), all in one change set."""
+        model = base_model(schema)
+        cs = core.ChangeSet(model, changeset_id="b145")
+        cs.apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}], "grid": None}]
+                 + [{"tool": "create_wall", "storey": "Plan 1", "start": a, "end": b, "thickness": 0.2, "height": 2.7, "name": "W%d" % i}
+                    for i, (a, b) in enumerate(zip(self.CORNERS, self.CORNERS[1:]))]
+                 + [{"tool": "create_wall", "storey": "Plan 1", "start": [4, 0], "end": [4, 4], "thickness": 0.1, "height": 2.7, "name": "Inner"},
+                    {"tool": "create_spaces", "storey": "Plan 1", "rooms": [{"at": [2, 2], "name": "West"}, {"at": [5, 2], "name": "East"}], "height": 2.5}])
+        return model, cs
+
+    @staticmethod
+    def bounds(cs, space):
+        return tuple(round(v, 6) + 0.0 for v in cs.space_outline(space).bounds)
+
+    def test_inside_the_faces(self):
+        import ifcopenshell.util.element as el
+        from shapely.ops import unary_union
+        for schema in ("IFC4X3_ADD2", "IFC4", "IFC2X3"):
+            with self.subTest(schema):
+                model, cs = self.house(schema)
+                west, east = cs.refs["new-6"], cs.refs["new-7"]
+                self.assertEqual(self.bounds(cs, west), (0.1, 0.1, 3.95, 3.9), "to the outer walls' and the inner wall's faces")
+                self.assertEqual(self.bounds(cs, east), (4.05, 0.1, 5.9, 3.9))
+                feet = unary_union([cs.prism_of(w)[0] for w in model.by_type("IfcWall")])
+                for s in (west, east):
+                    self.assertLess(cs.space_outline(s).intersection(feet).area, 1e-9, "the body does not overlap the walls")
+                q = el.get_psets(west)["Qto_SpaceBaseQuantities"]
+                area = 3.85 * 3.8
+                self.assertEqual({k: round(v, 6) for k, v in q.items() if k != "id"},
+                                 {"Height": 2.5, "GrossPerimeter": round(2 * (3.85 + 3.8), 6), "GrossFloorArea": round(area, 6), "NetFloorArea": round(area, 6),
+                                  "GrossVolume": round(area * 2.5, 6), "NetVolume": round(area * 2.5, 6)})
+                walls = sorted(b.RelatedBuildingElement.Name for b in west.BoundedBy if b.RelatedBuildingElement.is_a("IfcWall"))
+                self.assertEqual(walls, ["Inner", "W0", "W2", "W3"], "bounded by its walls' faces")
+                self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+                topo = core._ifc_topology(model)
+                self.assertEqual([r["area"] for r in topo[0]["rooms"]], [16.0, 8.0], "the topology still reads the axes")
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([{"tool": "create_spaces", "storey": "Plan 1", "rooms": [{"at": [2, 2], "name": "Again"}]}])
+                self.assertIn("lies in the space", str(caught.exception))
+
+    def test_moved_and_thicker_walls(self):
+        """A moved wall and a thicker one take the spaces' faces with them (fit_spaces), to the faces again."""
+        import ifcopenshell.util.element as el
+        model, cs = self.house()
+        west, east = cs.refs["new-6"], cs.refs["new-7"]
+        cs.apply([{"tool": "transform_elements", "ids": ["new-5"], "dx": -1, "dy": 0, "dz": 0}])
+        self.assertEqual((self.bounds(cs, west), self.bounds(cs, east)), ((0.1, 0.1, 2.95, 3.9), (3.05, 0.1, 5.9, 3.9)))
+        self.assertEqual(round(el.get_psets(east)["Qto_SpaceBaseQuantities"]["GrossFloorArea"], 6), round(2.85 * 3.8, 6))
+        cs.apply([{"tool": "edit_element", "id": "new-5", "thickness": 0.3}])
+        self.assertEqual((self.bounds(cs, west), self.bounds(cs, east)), ((0.1, 0.1, 2.85, 3.9), (3.15, 0.1, 5.9, 3.9)))
+        self.assertEqual(round(el.get_psets(west)["Qto_SpaceBaseQuantities"]["NetFloorArea"], 6), round(2.75 * 3.8, 6))
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
+    def test_space_drawn_to_the_axes(self):
+        """A space drawn to the axes, as before 1.33.0, is fitted to the faces when a wall along it moves."""
+        model, cs = self.house()
+        west = cs.refs["new-6"]
+        item, frame = cs.space_body(west)
+        old = item.SweptArea
+        from shapely.geometry import box
+        item.SweptArea = cs.room_profile(frame, box(0, 0, 4, 4))
+        cs.drop(old)
+        self.assertEqual(self.bounds(cs, west), (0.0, 0.0, 4.0, 4.0))
+        cs.apply([{"tool": "transform_elements", "ids": ["new-5"], "dx": -1, "dy": 0, "dz": 0}])
+        self.assertEqual(self.bounds(cs, west), (0.1, 0.1, 2.95, 3.9))
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
+
 def _is_guard(e):
     return core._ifc_is_guard(e)
 

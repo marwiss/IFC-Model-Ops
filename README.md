@@ -218,6 +218,8 @@ for every program that models through them: buttons and the mouse, code and AI, 
   first-level boundary to it. `copy_elements` takes `angle` and `about` too, turning the copies about a point before they are
   moved, as `rotate_elements` turns. `create_coverings` clads between two levels (`base`, `top`), such as a sheet metal band at a
   basement wall's top, joins the change set's walls before it reads them, and stops a cladding where another wall stands in front.
+  `create_spaces` draws a space to the walls' inner faces, not their axes, and measures its quantities there (its GrossFloorArea
+  is now its NetFloorArea), as IFC defines a space.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
