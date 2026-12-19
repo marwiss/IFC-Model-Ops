@@ -263,11 +263,12 @@ REF = re.compile(r"^new-([1-9][0-9]*)$")
 NAMING = ("id", "ids", "wall_id", "slab_id", "to")
 # What a ref names, by the operation that made it; every other operation that gives refs makes elements.
 MAKES = {"define_type": "type", "append_type": "type", "lift_type": "type", "define_type_from_element": "type", "create_building": "building", "copy_building": "building",
-         "create_terrain": "terrain", "create_property_line": "annotation", "create_drawing": "annotation"}
+         "create_terrain": "terrain", "create_property_line": "annotation", "create_drawing": "annotation", "create_phase": "phase"}
 # The kinds a ref may name, by field, and by operation and field where the operation takes fewer or more.
 TAKES = {"type": ("type",)}
 TAKES_BY_OPERATION = {("cut_terrain", "id"): ("terrain",), ("copy_building", "id"): ("building",), ("create_existing_building", "building"): ("building",), ("set_reference_designation", "designations.id"): ("type", "element", "terrain", "building"),
-                      ("update_drawing", "id"): ("annotation",), ("remove_drawing", "id"): ("annotation",)}
+                      ("update_drawing", "id"): ("annotation",), ("remove_drawing", "id"): ("annotation",),
+                      ("create_phase", "sequence_after"): ("phase",), ("assign_phase", "phase"): ("phase",), ("remove_phase", "id"): ("phase",)}
 ELEMENTS = ("element", "terrain")
 
 

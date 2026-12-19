@@ -39,7 +39,8 @@ CONSTANTS = {"max_ids": CS.MAX_IDS, "max_parents": CS.MAX_PARENTS, "max_rooms": 
 VALUE_LISTS = {"roof_shapes": list(CS.ROOF_TYPES), "material_categories": list(CS.MATERIAL_CATEGORIES),
                "layer_roles": list(CS.LAYER_ROLES), "statuses": list(CS.STATUSES), "door_operations": list(CS.DOOR_OPERATIONS),
                "window_partitions": list(CS.WINDOW_PARTITIONS), "element_classes": list(CS.ELEMENT_CLASSES),
-               "drawing_views": list(CS.DRAWING_VIEWS), "document_statuses": list(CS.DOCUMENT_STATUSES)}
+               "drawing_views": list(CS.DRAWING_VIEWS), "document_statuses": list(CS.DOCUMENT_STATUSES),
+               "element_statuses": list(CS.ELEMENT_STATUSES), "task_types": list(CS.TASK_TYPES)}
 
 
 class CatalogueTest(unittest.TestCase):
@@ -129,7 +130,7 @@ class CoreTest(unittest.TestCase):
         kinds = {o["name"]: o["ref"] for o in CATALOGUE["operations"]}
         counted = [(o["tool"], check_catalogue.MAKES.get(o["tool"], "element")) for o in examples() for _ in range(check_catalogue.refs_made(o, kinds[o["tool"]]))]
         self.assertEqual(len(cs.refs), len(counted), "the refs check_catalogue counts are the ones the core gives")
-        what = {"type": "IfcTypeObject", "building": "IfcBuilding", "terrain": "IfcGeographicElement", "annotation": "IfcAnnotation", "element": "IfcElement"}
+        what = {"type": "IfcTypeObject", "building": "IfcBuilding", "terrain": "IfcGeographicElement", "annotation": "IfcAnnotation", "phase": "IfcTask", "element": "IfcElement"}
         held = {r["ref"]: r["id"] for r in cs.created if r.get("ref")}
 
         def kept(ref):  # what a later example deleted or merged away is not read again
@@ -5076,6 +5077,216 @@ class ShapesTest(unittest.TestCase):
                 with self.assertRaises(core.ModelOpsError) as caught:
                     core.ChangeSet(base_model()).apply([self.STOREYS, op])
                 self.assertIn(words, str(caught.exception))
+
+
+@unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
+class RenovationTest(unittest.TestCase):
+    """set_status, create_phase, assign_phase, remove_phase and phase_facts (1.39.0, catalogue 1.35.0): what stands, what is built
+    and what is taken down, and when, as IFC4 and later hold it: Status in each element's common set, the phases as IfcTask in an
+    IfcWorkSchedule, the elements they operate on by an IfcRelAssignsToProcess."""
+    BOX = [[0, 0], [8, 0], [8, 6], [0, 6], [0, 0]]
+
+    def model(self, schema="IFC4X3_ADD2", changeset_id=None):
+        """Four walls round a room (new-1 to new-4, the first EXISTING by its create step), a door in the first (new-5), a slab
+        (new-6), a column (new-7), a shed that stands already (new-8, a proxy) and the room (new-9)."""
+        model = base_model(schema)
+        cs = core.ChangeSet(model, changeset_id=changeset_id)
+        ops = [{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}], "grid": None}]
+        ops += [{"tool": "create_wall", "storey": "Plan 1", "start": a, "end": b, "thickness": 0.2, "height": 3, "name": "W%d" % (i + 1)}
+                for i, (a, b) in enumerate(zip(self.BOX, self.BOX[1:]))]
+        ops[1]["status"] = "EXISTING"
+        ops += [{"tool": "create_opening", "wall_id": "new-1", "offset": 2, "width": 0.9, "height": 2.1, "sill": 0, "fill": "door", "name": "D1"},
+                {"tool": "create_slab", "storey": "Plan 1", "outline": self.BOX[:4], "thickness": 0.25, "name": "Floor"},
+                {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcColumn", "predefined_type": "COLUMN", "object_type": None, "name": "C1", "at": [4, 3], "z": 0,
+                 "rotation": 0, "shape": {"profile": "rectangle", "x": 0.3, "y": 0.3, "radius": None, "outline": None, "depth": 3, "along": "z"}, "stair": None, "part_of": None, "host": None},
+                {"tool": "create_existing_building", "name": "Shed", "outline": [[12, 0], [15, 0], [15, 3], [12, 3]], "base": 0, "height": 2.5, "top": None, "status": None, "building": None},
+                {"tool": "create_spaces", "storey": "Plan 1", "rooms": [{"at": [2, 2], "name": "Room"}]}]
+        cs.apply(ops)
+        return model, cs
+
+    PHASES = [{"tool": "create_phase", "name": "Demolition", "identification": "E1", "schedule": "Renovation", "predefined_type": "DEMOLITION",
+               "start": "2027-03-01", "finish": "2027-03-31"},
+              {"tool": "create_phase", "name": "New build", "identification": "E2", "description": "The extension", "schedule": "Renovation",
+               "predefined_type": "CONSTRUCTION", "start": "2027-04-01", "finish": "2027-09-30", "sequence_after": "new-10"}]
+
+    @staticmethod
+    def status(e):
+        import ifcopenshell.util.element as el
+        return {k: v["Status"] for k, v in el.get_psets(e, psets_only=True).items() if "Status" in v}
+
+    def test_status(self):
+        for schema in ("IFC4X3_ADD2", "IFC4"):
+            with self.subTest(schema):
+                model, cs = self.model(schema)
+                r = cs.refs
+                door = r["new-5"]
+                self.assertTrue(door.is_a("IfcDoor") or door.is_a("IfcOpeningElement"), door)
+                cs.apply([{"tool": "set_status", "ids": ["new-1", "new-5", "new-6", "new-7", "new-8"], "status": "demolish"},
+                          {"tool": "set_status", "ids": ["new-2"], "status": "NEW"}])
+                self.assertEqual(self.status(r["new-1"]), {"Pset_WallCommon": ["DEMOLISH"]}, "over the create step's EXISTING")
+                self.assertEqual(self.status(r["new-2"]), {"Pset_WallCommon": ["NEW"]})
+                self.assertEqual(self.status(r["new-6"]), {"Pset_SlabCommon": ["DEMOLISH"]})
+                self.assertEqual(self.status(r["new-7"]), {"Pset_ColumnCommon": ["DEMOLISH"]})
+                self.assertEqual(self.status(r["new-8"]), {"Pset_BuildingElementProxyCommon": ["DEMOLISH"]}, "over its EXISTING")
+                self.assertEqual(list(self.status(door).values()), [["DEMOLISH"]])
+                self.assertEqual(cs.status_of(r["new-3"]), None, "a wall no step gave a status")
+                for e in (r["new-1"], r["new-8"]):
+                    [prop] = [p for rel in e.IsDefinedBy if rel.is_a("IfcRelDefinesByProperties")
+                              for p in getattr(rel.RelatingPropertyDefinition, "HasProperties", ()) if p.Name == "Status"]
+                    self.assertEqual((prop.is_a(), prop.EnumerationReference.Name), ("IfcPropertyEnumeratedValue", "PEnum_ElementStatus"))
+                self.assertEqual(len(model.by_type("IfcPropertyEnumeration")), 1, "one enumeration, shared")
+                self.assertEqual(rule_errors(model), [])
+                for op, words in (({"ids": ["new-9"], "status": "NEW"}, "#%d IfcSpace has no property set with Status" % r["new-9"].id()),
+                                  ({"ids": ["new-1"], "status": "RENOVATED"}, "status must be one of NEW, EXISTING")):
+                    with self.assertRaises(core.ModelOpsError) as caught:
+                        cs.apply([dict(op, tool="set_status")])
+                    self.assertIn(words, str(caught.exception))
+        model, _ = self.model()
+        t = core.ChangeSet(model)
+        t.apply([{"tool": "define_type", "kind": "wall", "name": "T", "predefined_type": None, "layers": [{"material": "Concrete", "thickness": 0.2, "category": None, "role": None}]}])
+        with self.assertRaises(core.ModelOpsError) as caught:
+            t.apply([{"tool": "set_status", "ids": ["new-1"], "status": "NEW"}])
+        self.assertIn("is a type", str(caught.exception))
+
+    def test_status_sets(self):
+        """status_set walks up the class hierarchy and takes a TypeCommon set where IFC keeps Status there (furniture, terminals)."""
+        import ifcopenshell.api.root
+        for schema, cases in (("IFC4X3_ADD2", {"IfcWall": "Pset_WallCommon", "IfcFurniture": "Pset_FurnitureTypeCommon", "IfcSanitaryTerminal": "Pset_SanitaryTerminalTypeCommon",
+                                                "IfcFooting": "Pset_FootingCommon", "IfcCovering": "Pset_CoveringCommon", "IfcSpace": None, "IfcAnnotation": None}),
+                              ("IFC4", {"IfcWallStandardCase": "Pset_WallCommon", "IfcDoorStandardCase": "Pset_DoorCommon", "IfcFurniture": "Pset_FurnitureTypeCommon",
+                                        "IfcBuildingStorey": None}),
+                              ("IFC2X3", {"IfcWall": None, "IfcBuildingElementProxy": None})):
+            model = base_model(schema)
+            cs = core.ChangeSet(model)
+            for cls, name in cases.items():
+                e = ifcopenshell.api.root.create_entity(model, ifc_class=cls)
+                self.assertEqual(cs.status_set(e), name, (schema, cls))
+        two = base_model("IFC2X3")
+        with self.assertRaises(core.ModelOpsError) as caught:
+            core.ChangeSet(two).apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}], "grid": None},
+                                       {"tool": "create_wall", "storey": "Plan 1", "start": [0, 0], "end": [4, 0], "thickness": 0.2, "height": 3},
+                                       {"tool": "set_status", "ids": ["new-1"], "status": "NEW"}])
+        self.assertIn("IFC2X3's common property sets have no Status", str(caught.exception))
+
+    def test_phases(self):
+        for schema in ("IFC4X3_ADD2", "IFC4"):
+            with self.subTest(schema):
+                model, cs = self.model(schema)
+                cs.apply(self.PHASES + [{"tool": "assign_phase", "ids": ["new-1", "new-5", "new-8"], "phase": "new-10"},
+                                        {"tool": "assign_phase", "ids": ["new-2", "new-9"], "phase": "New build"},
+                                        {"tool": "assign_phase", "ids": ["new-2", "new-3"], "phase": "new-11"},
+                                        {"tool": "set_status", "ids": ["new-1", "new-5", "new-8"], "status": "DEMOLISH"},
+                                        {"tool": "set_status", "ids": ["new-2", "new-3"], "status": "NEW"}])
+                demolition, build = cs.refs["new-10"], cs.refs["new-11"]
+                [schedule] = model.by_type("IfcWorkSchedule")
+                self.assertEqual((schedule.Name, schedule.PredefinedType, schedule.StartTime, schedule.FinishTime),
+                                 ("Renovation", "PLANNED", "2027-03-01T00:00:00", "2027-09-30T23:59:59"))
+                [declares] = [r for r in schedule.HasContext]
+                self.assertEqual((declares.is_a(), declares.RelatingContext.is_a()), ("IfcRelDeclares", "IfcProject"))
+                [control] = schedule.Controls
+                self.assertEqual((control.is_a(), list(control.RelatedObjects)), ("IfcRelAssignsToControl", [demolition, build]))
+                self.assertEqual((demolition.Name, demolition.Identification, demolition.PredefinedType, demolition.IsMilestone), ("Demolition", "E1", "DEMOLITION", False))
+                tt = demolition.TaskTime
+                self.assertEqual((tt.ScheduleStart, tt.ScheduleFinish, tt.ScheduleDuration, tt.DurationType), ("2027-03-01T00:00:00", "2027-03-31T23:59:59", "P31D", "ELAPSEDTIME"))
+                [seq] = build.IsSuccessorFrom
+                self.assertEqual((seq.RelatingProcess, seq.SequenceType), (demolition, "FINISH_START"))
+                [on] = build.OperatesOn
+                self.assertEqual((on.is_a(), [e.Name for e in on.RelatedObjects]), ("IfcRelAssignsToProcess", ["W2", "Room", "W3"]), "one assignment, W2 once")
+                facts = cs.phase_facts()
+                g = lambda ref: cs.refs[ref].GlobalId  # noqa: E731
+                self.assertEqual(facts["schedules"], [{"id": schedule.GlobalId, "name": "Renovation", "identification": None, "predefined_type": "PLANNED",
+                                                       "start": "2027-03-01", "finish": "2027-09-30", "phases": [demolition.GlobalId, build.GlobalId]}])
+                self.assertEqual(facts["phases"][1], {"id": build.GlobalId, "name": "New build", "identification": "E2", "predefined_type": "CONSTRUCTION",
+                                                      "schedule": schedule.GlobalId, "parent": None, "start": "2027-04-01", "finish": "2027-09-30",
+                                                      "after": [demolition.GlobalId], "elements": [g("new-2"), g("new-9"), g("new-3")]})
+                self.assertEqual(facts["elements"][g("new-1")], {"status": "DEMOLISH", "phases": [demolition.GlobalId]})
+                self.assertEqual(facts["elements"][g("new-2")], {"status": "NEW", "phases": [build.GlobalId]})
+                self.assertEqual(facts["elements"][g("new-9")], {"status": None, "phases": [build.GlobalId]}, "a space has no status")
+                self.assertNotIn(g("new-4"), facts["elements"], "neither a status nor a phase")
+                self.assertEqual(rule_errors(model), [])
+                # A step taken out again, and a refusal for what a phase cannot take.
+                cs.apply([{"tool": "assign_phase", "ids": ["new-9"], "phase": "New build", "remove": True}])
+                self.assertEqual([e.Name for e in build.OperatesOn[0].RelatedObjects], ["W2", "W3"])
+                for op, words in (({"tool": "create_phase", "name": "New build", "schedule": "Renovation", "predefined_type": "CONSTRUCTION"}, "has a phase named 'New build' already"),
+                                  ({"tool": "create_phase", "name": "X", "predefined_type": "PAINTING"}, "predefined_type must be one of"),
+                                  ({"tool": "create_phase", "name": "X", "predefined_type": "MOVE", "start": "2027-05-01", "finish": "2027-04-01"}, "is before start"),
+                                  ({"tool": "create_phase", "name": "X", "predefined_type": "MOVE", "start": "1 May"}, "must be a date YYYY-MM-DD"),
+                                  ({"tool": "create_phase", "name": "X", "predefined_type": "MOVE", "sequence_after": "Nothing"}, "no phase named 'Nothing'"),
+                                  ({"tool": "assign_phase", "ids": [schedule.id()], "phase": "Demolition"}, "not a product a phase can build"),
+                                  ({"tool": "assign_phase", "ids": ["new-1"], "phase": cs.refs["new-1"].GlobalId}, "not a phase (an IfcTask)"),
+                                  ({"tool": "delete_elements", "ids": [demolition.GlobalId], "confirm": True}, "remove a phase with remove_phase"),
+                                  ({"tool": "remove_phase", "id": "Demolition"}, "confirm must be true")):
+                    with self.assertRaises(core.ModelOpsError, msg=op) as caught:
+                        cs.apply([op])
+                    self.assertIn(words, str(caught.exception))
+        model, cs = self.model("IFC4")
+        with self.assertRaises(core.ModelOpsError) as caught:
+            cs.apply([{"tool": "create_phase", "name": "Check", "predefined_type": "INSPECTION"}])
+        self.assertIn("INSPECTION is not a PredefinedType of IfcTask in IFC4", str(caught.exception))
+        with self.assertRaises(core.ModelOpsError) as caught:
+            core.ChangeSet(base_model("IFC2X3")).apply([{"tool": "create_phase", "name": "Demolition", "predefined_type": "DEMOLITION"}])
+        self.assertIn("IFC2X3 has none of them", str(caught.exception))
+        self.assertEqual(core.ChangeSet(base_model("IFC2X3")).phase_facts(), {"schedules": [], "phases": [], "elements": {}}, "read in IFC2X3 too")
+
+    def test_default_schedule_and_names(self):
+        """Without a schedule the model's one schedule, or a new one named Phases; a name two phases share is refused."""
+        model, cs = self.model()
+        cs.apply([{"tool": "create_phase", "name": "Stage 1", "predefined_type": "CONSTRUCTION"},
+                  {"tool": "create_phase", "name": "Stage 2", "predefined_type": "CONSTRUCTION"},
+                  {"tool": "create_phase", "name": "Stage 1", "schedule": "Other", "predefined_type": "CONSTRUCTION"}])
+        self.assertEqual(sorted(s.Name for s in model.by_type("IfcWorkSchedule")), ["Other", "Phases"])
+        self.assertEqual(cs.refs["new-11"].TaskTime, None, "no dates, no task time")
+        self.assertEqual(len(cs.phase_tasks(cs.schedule_named("Phases", False))), 2)
+        for op, words in (({"tool": "assign_phase", "ids": ["new-1"], "phase": "Stage 1"}, "2 phases are named 'Stage 1'"),
+                          ({"tool": "create_phase", "name": "Stage 3", "predefined_type": "CONSTRUCTION"}, "the model has 2 work schedules")):
+            with self.assertRaises(core.ModelOpsError) as caught:
+                cs.apply([op])
+            self.assertIn(words, str(caught.exception))
+        self.assertEqual(rule_errors(model), [])
+
+    def test_remove_phase(self):
+        """remove_phase takes the task with its time, sequences, assignments and the tasks another program nested in it; a schedule
+        left without tasks goes with its declaration; the elements stay."""
+        import ifcopenshell.api.sequence
+        model, cs = self.model()
+        cs.apply(self.PHASES + [{"tool": "assign_phase", "ids": ["new-1", "new-8"], "phase": "new-10"}, {"tool": "assign_phase", "ids": ["new-2"], "phase": "new-11"}])
+        demolition, build = cs.refs["new-10"], cs.refs["new-11"]
+        ifcopenshell.api.sequence.add_task(model, parent_task=demolition, name="Strip-out")  # as another program nests one
+        ifcopenshell.api.sequence.assign_product(model, relating_product=cs.refs["new-3"], related_object=build)  # Bonsai's output
+        self.assertEqual(cs.phase_facts()["phases"][2]["parent"], demolition.GlobalId)
+        self.assertEqual(cs.phase_facts()["phases"][1]["elements"], [cs.refs["new-2"].GlobalId, cs.refs["new-3"].GlobalId], "outputs too")
+        top = len(model.by_type("IfcRelAssignsToProcess"))
+        cs.apply([{"tool": "remove_phase", "id": "Demolition", "confirm": True}])
+        self.assertEqual([t.Name for t in model.by_type("IfcTask")], ["New build"])
+        self.assertEqual((len(model.by_type("IfcTaskTime")), len(model.by_type("IfcRelSequence")), len(model.by_type("IfcRelNests")),
+                          len(model.by_type("IfcRelAssignsToProcess"))), (1, 0, 0, top - 1))
+        self.assertEqual(sorted(d["name"] for d in cs.deleted if d["ifc_class"] == "IfcTask"), ["Demolition", "Strip-out"])
+        self.assertIsNotNone(model.by_id(cs.refs["new-1"].id()), "the elements stay")
+        self.assertEqual(rule_errors(model), [])
+        cs.apply([{"tool": "remove_phase", "id": "new-11", "confirm": True}])
+        self.assertEqual([list(model.by_type(k)) for k in ("IfcWorkSchedule", "IfcTask", "IfcRelDeclares", "IfcRelAssignsToControl", "IfcRelAssignsToProcess", "IfcRelAssignsToProduct")],
+                         [[], [], [], [], [], []], "the schedule went with its last phase")
+        self.assertEqual(rule_errors(model), [])
+
+    def test_delete_copy_and_derived(self):
+        """A deleted element leaves its phases (an assignment left empty goes), a copy is in its original's phases, and the GlobalIds
+        of the schedule, the phases and their relationships are derived."""
+        model, cs = self.model(changeset_id="renovation")
+        cs.apply(self.PHASES + [{"tool": "assign_phase", "ids": ["new-8"], "phase": "new-10"}, {"tool": "assign_phase", "ids": ["new-2", "new-3"], "phase": "new-11"},
+                                {"tool": "copy_elements", "ids": ["new-2"], "dx": 0, "dy": 1, "dz": 0},
+                                {"tool": "delete_elements", "ids": ["new-8"], "confirm": True}])
+        copy = cs.refs["new-12"]
+        self.assertEqual([e.Name for e in cs.refs["new-11"].OperatesOn[0].RelatedObjects], ["W2", "W3", copy.Name])
+        self.assertEqual(cs.refs["new-10"].OperatesOn, (), "the shed's assignment went with it")
+        self.assertEqual(rule_errors(model), [])
+        guids = lambda m: sorted(x.GlobalId for k in ("IfcWorkSchedule", "IfcTask", "IfcRelAssignsToControl", "IfcRelSequence", "IfcRelDeclares") for x in m.by_type(k))  # noqa: E731
+        made = []
+        for _ in range(2):
+            again, cs2 = self.model(changeset_id="renovation")
+            cs2.apply(self.PHASES)
+            made.append(guids(again))
+        self.assertEqual(made[0], made[1], "the same steps give the same GlobalIds")
+        self.assertEqual(len(made[0]), 6, "the schedule, two phases, the control, the sequence and the declaration")
 
 
 if __name__ == "__main__":

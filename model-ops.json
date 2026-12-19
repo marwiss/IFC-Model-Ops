@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.34.0",
+  "catalogue": "1.35.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -31,7 +31,7 @@
       "value": 500,
       "unit": "count",
       "applies": "both",
-      "where": "ids of set_properties, set_classification, assign, transform_elements, rotate_elements, mirror_elements, copy_elements, delete_elements, set_document, set_group, set_approval, change_type, set_reference_designation (its designations), align_walls, extend_walls, create_footings, change_class, set_attributes (its items), create_assembly, remove_assembly, array_elements (its ids, and the copies of one step) and create_coverings; materials of set_classification and remove_classification, and remove_psets"
+      "where": "ids of set_properties, set_classification, assign, transform_elements, rotate_elements, mirror_elements, copy_elements, delete_elements, set_document, set_group, set_approval, change_type, set_reference_designation (its designations), align_walls, extend_walls, create_footings, change_class, set_attributes (its items), create_assembly, remove_assembly, array_elements (its ids, and the copies of one step), create_coverings, set_status and assign_phase; materials of set_classification and remove_classification, and remove_psets"
     },
     "max_parents": {
       "value": 16,
@@ -43,7 +43,7 @@
       "value": 200,
       "unit": "characters",
       "applies": "validator",
-      "where": "the texts the validator cuts to this length: names, descriptions, long names, set_approval's texts, set_reference_designation's designations, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name; define_pset_template's names, ifc_class and predefined_type of change_class, create_assembly's name, predefined_type, object_type and type_name, create_coverings' name, create_slab_opening's name, define_type_from_element's name, create_separation_line's storey and name, create_terrain's name, create_building's name, long_name and description, create_storeys_and_grid's building, create_existing_building's name and building, create_property_line's name and land_id, copy_building's id and name (set_attributes has attribute_length)"
+      "where": "the texts the validator cuts to this length: names, descriptions, long names, set_approval's texts, set_reference_designation's designations, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name; define_pset_template's names, ifc_class and predefined_type of change_class, create_assembly's name, predefined_type, object_type and type_name, create_coverings' name, create_slab_opening's name, define_type_from_element's name, create_separation_line's storey and name, create_terrain's name, create_building's name, long_name and description, create_storeys_and_grid's building, create_existing_building's name and building, create_property_line's name and land_id, copy_building's id and name, create_phase's name, identification, description, schedule and sequence_after, assign_phase's phase and remove_phase's id (set_attributes has attribute_length)"
     },
     "attribute_length": {
       "value": 255,
@@ -516,6 +516,14 @@
     "document_statuses": {
       "values": ["DRAFT", "FINALDRAFT", "FINAL", "REVISION", "NOTDEFINED"],
       "where": "create_drawing and update_drawing: sheet.status, the sheet's IfcDocumentInformation.Status (IfcDocumentStatusEnum)"
+    },
+    "element_statuses": {
+      "values": ["NEW", "EXISTING", "DEMOLISH", "TEMPORARY", "OTHER", "NOTKNOWN", "UNSET"],
+      "where": "set_status: status, IFC's PEnum_ElementStatus in the element's common property set (catalogue 1.35.0)"
+    },
+    "task_types": {
+      "values": ["ADJUSTMENT", "ATTENDANCE", "CALIBRATION", "CONSTRUCTION", "DEMOLITION", "DISMANTLE", "DISPOSAL", "EMERGENCY", "INSPECTION", "INSTALLATION", "LOGISTIC", "MAINTENANCE", "MOVE", "OPERATION", "REMOVAL", "RENOVATION", "SAFETY", "SHUTDOWN", "STARTUP", "TESTING", "TROUBLESHOOTING", "NOTDEFINED"],
+      "where": "create_phase: predefined_type, the IfcTask's PredefinedType (IfcTaskTypeEnum of IFC 4.3 without USERDEFINED; IFC4 lacks ADJUSTMENT, CALIBRATION, EMERGENCY, INSPECTION, SAFETY, SHUTDOWN, STARTUP, TESTING and TROUBLESHOOTING)"
     }
   },
   "operations": [
@@ -3672,7 +3680,7 @@
       "ref": "none",
       "server": true,
       "summary": "Delete elements with what depends on them.",
-      "description": "Delete elements (ids or refs) with what depends on them. Since catalogue 1.28.0 that includes the coverings of a space or an element (those a space contains, and those an IfcRelCoversSpaces or IfcRelCoversBldgElements relates to it), as it includes the parts of a whole. Only when the person asked for it in this conversation; confirm must be true to say so, and the person confirms again before approval. Since catalogue 1.33.0 a drawing (create_drawing) is refused: remove_drawing removes it with its group, labels and documents; a deleted element leaves the drawings that showed or labelled it.",
+      "description": "Delete elements (ids or refs) with what depends on them. Since catalogue 1.28.0 that includes the coverings of a space or an element (those a space contains, and those an IfcRelCoversSpaces or IfcRelCoversBldgElements relates to it), as it includes the parts of a whole. Only when the person asked for it in this conversation; confirm must be true to say so, and the person confirms again before approval. Since catalogue 1.33.0 a drawing (create_drawing) is refused: remove_drawing removes it with its group, labels and documents; a deleted element leaves the drawings that showed or labelled it. Since catalogue 1.35.0 a phase (create_phase) or its work schedule is refused: remove_phase removes a phase with its dates, sequences and assignments; a deleted element leaves the phases it was in.",
       "operation": {
         "type": "object",
         "properties": {
@@ -4415,7 +4423,7 @@
       "ref": "per_item",
       "server": true,
       "summary": "Copy elements, moved by a displacement in their storey's plane.",
-      "description": "Copy elements (ids or refs) by dx, dy, dz metres in their storey's plane (null: 0), each copy with new GlobalIds, its own placement, shape and property sets and the same type, material, storey, classes and groups. A wall is copied with its openings, doors and windows, a whole (a roof, a stair, a curtain wall) with its parts, and a door or window with its opening in the same wall, where the copy must stay within the wall. Spaces can be copied too. Connections are made anew: copied walls are joined where they meet other walls, and spaces get their boundaries. Each element given gets a ref to its copy, in the order given, for later steps. With dx, dy and dz all 0 the copies lie on the originals, to be mirrored or turned next. The site, the building, the storeys, grids and types are never copied. Since catalogue 1.29.0 the copies can also be turned: angle degrees, counter-clockwise seen from above, about the vertical line through about ([x, y] metres in the storey's plane), as rotate_elements turns, before they are moved by dx, dy and dz, so that a wing, a stair or a bay can be copied to a turned place in one step. Without angle (null or 0, or a whole turn) nothing turns and about may be left out; with a turn about is required. Since catalogue 1.33.0 a copy joins none of the drawings (create_drawing) its original is a member of, and no label names it.",
+      "description": "Copy elements (ids or refs) by dx, dy, dz metres in their storey's plane (null: 0), each copy with new GlobalIds, its own placement, shape and property sets and the same type, material, storey, classes and groups. A wall is copied with its openings, doors and windows, a whole (a roof, a stair, a curtain wall) with its parts, and a door or window with its opening in the same wall, where the copy must stay within the wall. Spaces can be copied too. Connections are made anew: copied walls are joined where they meet other walls, and spaces get their boundaries. Each element given gets a ref to its copy, in the order given, for later steps. With dx, dy and dz all 0 the copies lie on the originals, to be mirrored or turned next. The site, the building, the storeys, grids and types are never copied. Since catalogue 1.29.0 the copies can also be turned: angle degrees, counter-clockwise seen from above, about the vertical line through about ([x, y] metres in the storey's plane), as rotate_elements turns, before they are moved by dx, dy and dz, so that a wing, a stair or a bay can be copied to a turned place in one step. Without angle (null or 0, or a whole turn) nothing turns and about may be left out; with a turn about is required. Since catalogue 1.33.0 a copy joins none of the drawings (create_drawing) its original is a member of, and no label names it. Since catalogue 1.35.0 a copy is in the phases (assign_phase) its original is in, as it has its status.",
       "operation": {
         "type": "object",
         "properties": {
@@ -6395,6 +6403,220 @@
         {
           "tool": {"material": "Mineral wool", "target_view": "PLAN_VIEW", "target_scale": 100, "curve": {"colour": "#000000", "width": 0.25}, "hatching": null, "fill": "#f2f2f2", "remove": null},
           "operation": {"tool": "set_material_style", "material": "Mineral wool", "target_view": "PLAN_VIEW", "target_scale": 100, "curve": {"colour": "#000000", "width": 0.25}, "fill": "#f2f2f2"}
+        }
+      ]
+    },
+    {
+      "name": "set_status",
+      "since": "1.35.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Mark elements as new, existing, to be demolished or temporary, in each one's common property set.",
+      "description": "The status of elements (ids or refs) in a renovation or a rebuilding: status is IFC's PEnum_ElementStatus, NEW (to be built), EXISTING (stands and stays), DEMOLISH (stands and is taken down), TEMPORARY (stands for a while, such as a site hut), OTHER, NOTKNOWN or UNSET. It is written as Status in each element's own common property set, whichever its class has, so walls, doors, windows, slabs, roofs, stairs, railings, coverings and proxies are marked in one step: from the element's class up through its superclasses, the first Pset_<Class>Common, else Pset_<Class>TypeCommon (distribution elements and furniture), whose template has Status, such as Pset_WallCommon, Pset_DoorCommon or Pset_BuildingElementProxyCommon. It is set_properties with the set found for each element: the element's own set is written, never its type's, and it stays over a create step's status. A type (which stands for elements of every status), an element whose class has no such set (a space, a storey, an annotation) and an IFC2X3 model, whose common sets have no Status, are refused. The doors and windows of a wall are not marked with it: give them too. A drawing of a phase shows elements by their status (phase_facts).",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "set_status"},
+          "ids": {
+            "type": "array",
+            "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+            "minItems": 1,
+            "maxItems": 500
+          },
+          "status": {
+            "type": "string",
+            "enum": ["NEW", "EXISTING", "DEMOLISH", "TEMPORARY", "OTHER", "NOTKNOWN", "UNSET"],
+            "x-enum": "element_statuses"
+          }
+        },
+        "required": ["tool", "ids", "status"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {"type": "array", "items": {"type": ["integer", "string"]}},
+          "status": {
+            "type": "string",
+            "enum": ["NEW", "EXISTING", "DEMOLISH", "TEMPORARY", "OTHER", "NOTKNOWN", "UNSET"],
+            "x-enum": "element_statuses"
+          }
+        }
+      },
+      "limits": ["max_ids"],
+      "examples": [
+        {"tool": {"ids": ["new-39"], "status": "DEMOLISH"}, "operation": {"tool": "set_status", "ids": ["new-39"], "status": "DEMOLISH"}},
+        {
+          "tool": {"ids": ["new-4", "new-11"], "status": "EXISTING"},
+          "operation": {"tool": "set_status", "ids": ["new-4", "new-11"], "status": "EXISTING"}
+        }
+      ]
+    },
+    {
+      "name": "create_phase",
+      "since": "1.35.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Create a phase of the work, such as the demolition before a rebuilding, as a task of the project's work schedule.",
+      "description": "A phase of the work (B3: what is built, kept and taken down, and when), as IFC4 and later hold one: an IfcTask named name (such as Demolition or Stage 1), with identification (such as E1) and description, or null; predefined_type is its IfcTaskTypeEnum, such as DEMOLITION, DISMANTLE, REMOVAL, CONSTRUCTION, INSTALLATION or RENOVATION (NOTDEFINED for none; IFC4 lacks ADJUSTMENT, CALIBRATION, EMERGENCY, INSPECTION, SAFETY, SHUTDOWN, STARTUP, TESTING and TROUBLESHOOTING). start and finish are its scheduled days as YYYY-MM-DD, or null, written as an IfcTaskTime (ScheduleStart at the start of the first day, ScheduleFinish at the end of the last, ScheduleDuration the days between them). schedule names the IfcWorkSchedule it belongs to as a root task (by an IfcRelAssignsToControl); null is the model's one schedule, or a new one named Phases when it has none, and a schedule of a name the model lacks is made: PredefinedType PLANNED, declared to the IfcProject by an IfcRelDeclares, its StartTime and FinishTime spanning its phases. sequence_after names the phase it follows (its GlobalId, id, ref or name), by an IfcRelSequence FINISH_START, or null. The ref is the phase. A schedule takes one phase of a name. Give elements to the phase with assign_phase and their status with set_status. IFC2X3 is refused.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "create_phase"},
+          "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "identification": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 200},
+          "schedule": {"type": ["string", "null"], "maxLength": 200},
+          "predefined_type": {
+            "type": "string",
+            "enum": ["ADJUSTMENT", "ATTENDANCE", "CALIBRATION", "CONSTRUCTION", "DEMOLITION", "DISMANTLE", "DISPOSAL", "EMERGENCY", "INSPECTION", "INSTALLATION", "LOGISTIC", "MAINTENANCE", "MOVE", "OPERATION", "REMOVAL", "RENOVATION", "SAFETY", "SHUTDOWN", "STARTUP", "TESTING", "TROUBLESHOOTING", "NOTDEFINED"],
+            "x-enum": "task_types"
+          },
+          "start": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+          "finish": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+          "sequence_after": {"type": ["integer", "string", "null"], "minimum": 1, "maxLength": 200, "pattern": "\\S"}
+        },
+        "required": ["tool", "name", "predefined_type"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string"},
+          "identification": {"type": ["string", "null"]},
+          "description": {"type": ["string", "null"]},
+          "schedule": {"type": ["string", "null"]},
+          "predefined_type": {
+            "type": "string",
+            "enum": ["ADJUSTMENT", "ATTENDANCE", "CALIBRATION", "CONSTRUCTION", "DEMOLITION", "DISMANTLE", "DISPOSAL", "EMERGENCY", "INSPECTION", "INSTALLATION", "LOGISTIC", "MAINTENANCE", "MOVE", "OPERATION", "REMOVAL", "RENOVATION", "SAFETY", "SHUTDOWN", "STARTUP", "TESTING", "TROUBLESHOOTING", "NOTDEFINED"],
+            "x-enum": "task_types"
+          },
+          "start": {"type": ["string", "null"]},
+          "finish": {"type": ["string", "null"]},
+          "sequence_after": {"type": ["integer", "string", "null"]}
+        }
+      },
+      "limits": ["text_length"],
+      "examples": [
+        {
+          "tool": {
+            "name": "Demolition",
+            "identification": "E1",
+            "description": null,
+            "schedule": "Renovation",
+            "predefined_type": "DEMOLITION",
+            "start": "2027-03-01",
+            "finish": "2027-03-31",
+            "sequence_after": null
+          },
+          "operation": {
+            "tool": "create_phase",
+            "name": "Demolition",
+            "identification": "E1",
+            "schedule": "Renovation",
+            "predefined_type": "DEMOLITION",
+            "start": "2027-03-01",
+            "finish": "2027-03-31"
+          }
+        },
+        {
+          "tool": {
+            "name": "New build",
+            "identification": "E2",
+            "description": "The extension and the garage",
+            "schedule": "Renovation",
+            "predefined_type": "CONSTRUCTION",
+            "start": "2027-04-01",
+            "finish": "2027-09-30",
+            "sequence_after": "new-48"
+          },
+          "operation": {
+            "tool": "create_phase",
+            "name": "New build",
+            "identification": "E2",
+            "description": "The extension and the garage",
+            "schedule": "Renovation",
+            "predefined_type": "CONSTRUCTION",
+            "start": "2027-04-01",
+            "finish": "2027-09-30",
+            "sequence_after": "new-48"
+          }
+        }
+      ]
+    },
+    {
+      "name": "assign_phase",
+      "since": "1.35.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Give elements to a phase, the one that builds or takes them down, or take them out of it.",
+      "description": "Give elements (ids or refs: walls, doors, slabs, proxies, spaces and other products) to a phase (phase: its GlobalId, id, ref or name, as create_phase made it or another program wrote it): the phase's IfcTask operates on them by an IfcRelAssignsToProcess, one for each phase, as IFC relates the objects a process operates on. An element may be in more than one phase, such as one built in one phase and taken down in a later one. With remove true the elements leave the phase, and an assignment left without elements goes. Types, processes, controls and drawings are refused. What the phase does with an element is its status (set_status): DEMOLISH in a demolition, NEW in a construction. IFC2X3 is refused.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "assign_phase"},
+          "ids": {
+            "type": "array",
+            "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+            "minItems": 1,
+            "maxItems": 500
+          },
+          "phase": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "remove": {"type": ["boolean", "null"]}
+        },
+        "required": ["tool", "ids", "phase"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {"type": "array", "items": {"type": ["integer", "string"]}},
+          "phase": {"type": ["integer", "string"]},
+          "remove": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": ["max_ids", "text_length"],
+      "examples": [
+        {
+          "tool": {"ids": ["new-39"], "phase": "new-48", "remove": null},
+          "operation": {"tool": "assign_phase", "ids": ["new-39"], "phase": "new-48"}
+        },
+        {
+          "tool": {"ids": ["new-5", "new-6"], "phase": "New build", "remove": null},
+          "operation": {"tool": "assign_phase", "ids": ["new-5", "new-6"], "phase": "New build"}
+        }
+      ]
+    },
+    {
+      "name": "remove_phase",
+      "since": "1.35.0",
+      "effect": "delete",
+      "ref": "none",
+      "server": true,
+      "summary": "Remove a phase with its dates, its sequences and its assignments; the elements stay.",
+      "description": "Remove a phase (id: the GlobalId, id or ref of its IfcTask, or its name) with what is its own: its IfcTaskTime, the IfcRelSequence relationships to the phases before and after it, its place in its schedule (IfcRelAssignsToControl), its assignment of elements (IfcRelAssignsToProcess) and the tasks nested in it (IfcRelNests), as another program may have made them. The elements stay, with their status. A schedule left without phases goes too, when nothing but its declaration refers to it. Only when the person asked for it in this conversation; confirm must be true to say so, and the person confirms again before approval. The phase is listed as deleted. IFC2X3 is refused.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "remove_phase"},
+          "id": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "confirm": {"const": true}
+        },
+        "required": ["tool", "id", "confirm"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {"id": {"type": ["integer", "string"]}, "confirm": {"type": ["boolean", "null"]}}
+      },
+      "limits": ["text_length"],
+      "examples": [
+        {
+          "tool": {"id": "2Qb7Lm0Xr9TfHw4kNc1vZa", "confirm": true},
+          "operation": {"tool": "remove_phase", "id": "2Qb7Lm0Xr9TfHw4kNc1vZa", "confirm": true}
         }
       ]
     }

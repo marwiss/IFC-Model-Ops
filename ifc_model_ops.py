@@ -35,7 +35,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.38.0"
+__version__ = "1.39.0"
 
 
 class _NotMirrored(Exception):
@@ -1360,9 +1360,27 @@ class _ChangeSet:
             a roof follows an outline that is not a rectangle along x and y: flat and shed over any outline, gable and hip over a
             convex one (roof_outline, roof_outline_faces), and direction turns a gable's ridge or a shed's fall any way;
             edit_element only lifts such a roof (roof_follows_outline).
+
+    Since 1.39.0 (catalogue 1.35.0; renovation, B3: what stands, what is built and what is taken down, and when), four new
+    operations:
+
+        set_status {ids, status}
+            Status (PEnum_ElementStatus: NEW, EXISTING, DEMOLISH, TEMPORARY, OTHER, NOTKNOWN, UNSET) in each element's own common
+            set, whichever its class has (status_set: Pset_<Class>Common, else Pset_<Class>TypeCommon, up the class hierarchy);
+            types, classes without one and IFC2X3 are refused.
+        create_phase {name, identification, description, schedule, predefined_type, start, finish, sequence_after}
+            an IfcTask with a ref (IfcTaskTypeEnum, IfcTaskTime), a root task of an IfcWorkSchedule PLANNED by an
+            IfcRelAssignsToControl, the schedule made and declared to the IfcProject (IfcRelDeclares) when the model has none of the
+            name (schedule_named), following another phase by an IfcRelSequence FINISH_START. IFC2X3 is refused (phase_schema).
+        assign_phase {ids, phase, remove}
+            the products the phase operates on, by one IfcRelAssignsToProcess of the task.
+        remove_phase {id, confirm}
+            the task with its time, relationships and nested tasks (detach); a schedule left without tasks goes too.
+    and a reader, phase_facts, which gives the schedules, the phases and each element's status and phases. delete_elements refuses
+    a phase and removes an assignment left without elements, and a copied product is in its original's phases (share_phases).
     """
 
-    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing")
+    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
@@ -4482,7 +4500,15 @@ class _ChangeSet:
         finally:
             del m.get_inverse
         self.unshare_drawings(copy)
+        self.share_phases(e, copy)
         return copy
+
+    def share_phases(self, e, copy):
+        """A copy of a product is in the phases its original is in (1.39.0), as it has its status: copy_class copies no
+        IfcRelAssignsToProcess."""
+        for r in list(getattr(e, "HasAssignments", None) or ()):
+            if r.is_a("IfcRelAssignsToProcess") and r.RelatingProcess.is_a("IfcTask") and copy not in r.RelatedObjects:
+                r.RelatedObjects = list(r.RelatedObjects) + [copy]
 
     def unshare_drawings(self, copy):
         """A copy is no member of the drawings its original is a member of, and no label of theirs names it (1.37.0): a drawing shows
@@ -6652,6 +6678,8 @@ class _ChangeSet:
         for e in targets:
             if self.is_drawing(e):  # since 1.37.0: its group, labels and documents go with it there
                 raise DataspatiumError("#%d %r is a drawing: remove it with remove_drawing" % (e.id(), _ifc_text(e.Name) or ""))
+            if e.is_a("IfcTask") or e.is_a("IfcWorkControl"):  # since 1.39.0: its time, sequences and assignments go with it there
+                raise DataspatiumError("#%d %r is a phase or its schedule: remove a phase with remove_phase" % (e.id(), _ifc_text(e.Name) or ""))
         ids = {e.id() for e in targets}
         left, holders, going = [], {}, []  # ids of placements and IFC2X3 covering relationships the deleted products used, for afterwards
         for e in targets:
@@ -6688,6 +6716,9 @@ class _ChangeSet:
             except RuntimeError:
                 continue  # removed with a product before it (an opening with its wall)
             ifcopenshell.api.root.remove_product(self.m, product=f)  # with its space boundaries (IfcOpenShell's remove_boundary)
+        for rel in list(self.m.by_type("IfcRelAssignsToProcess")):  # 1.39.0: a phase's assignment left without elements goes
+            if not rel.RelatedObjects:
+                self.remove_relation(rel)
         for hid, (holder, eid) in holders.items():  # 1.34.0: the building of create_existing_building goes with its volume
             if hid not in ids and not any(r.RelatedElements for r in holder.ContainsElements or ()) and not holder.IsDecomposedBy:
                 rec = self.record(holder, self.container(holder))
@@ -9310,6 +9341,369 @@ class _ChangeSet:
                 self.register(rel, ref=False)
         for e in objects:
             self.touch(e)
+
+    # -- renovation: an element's status and the phases of the work (1.39.0, catalogue 1.35.0)
+    ELEMENT_STATUSES = ("NEW", "EXISTING", "DEMOLISH", "TEMPORARY", "OTHER", "NOTKNOWN", "UNSET")  # PEnum_ElementStatus, IFC4 and later
+    TASK_TYPES = ("ADJUSTMENT", "ATTENDANCE", "CALIBRATION", "CONSTRUCTION", "DEMOLITION", "DISMANTLE", "DISPOSAL", "EMERGENCY", "INSPECTION",
+                  "INSTALLATION", "LOGISTIC", "MAINTENANCE", "MOVE", "OPERATION", "REMOVAL", "RENOVATION", "SAFETY", "SHUTDOWN", "STARTUP",
+                  "TESTING", "TROUBLESHOOTING", "NOTDEFINED")  # IfcTaskTypeEnum of IFC 4.3 without USERDEFINED; IFC4 lacks ADJUSTMENT and eight more
+    PHASE_SCHEDULE = "Phases"  # the work schedule create_phase makes when the model has none and none is named
+
+    def status_set(self, e):
+        """The name of the property set that holds an element's Status in the file's schema, or None: from the element's class up
+        through its superclasses (IfcWallStandardCase, IfcWall, IfcBuildingElement ...), the first Pset_<Class>Common, else
+        Pset_<Class>TypeCommon (where IFC keeps it for distribution elements and furniture), whose template has Status and applies
+        to the element's class, as Dataspatium's report of the model looks for it. Spaces, storeys and annotations have none."""
+        cache = self.__dict__.setdefault("_status_sets", {})
+        if e.is_a() in cache:
+            return cache[e.is_a()]
+        templates = _cs_pset_templates(getattr(self.m, "schema_identifier", None) or self.m.schema)
+        decl, found = _ifc_declaration(self.schema_def(), e.is_a()), None
+        while decl is not None and found is None:
+            for name in ("Pset_%sCommon" % decl.name()[3:], "Pset_%sTypeCommon" % decl.name()[3:]):
+                t = templates.get(name.lower())
+                applies = [c.split("/")[0].strip() for c in str(getattr(t, "ApplicableEntity", None) or "").split(",")]
+                if t is not None and any(str(p.Name) == "Status" for p in t.HasPropertyTemplates or ()) and any(c and e.is_a(c) for c in applies):
+                    found = str(t.Name)
+                    break
+            decl = decl.supertype()
+        cache[e.is_a()] = found
+        return found
+
+    def status_of(self, e):
+        """An element's Status as IFC states it (its own common set, else its type's), or None."""
+        import ifcopenshell.util.element as el
+        name = self.status_set(e) if e.is_a("IfcProduct") else None
+        if name is None:
+            return None
+        value = self.plain((el.get_psets(e, psets_only=True).get(name) or {}).get("Status"))
+        return str(value) if value is not None else None
+
+    def op_set_status(self, op):
+        """The status of elements (1.39.0): NEW, EXISTING, DEMOLISH, TEMPORARY, OTHER, NOTKNOWN or UNSET (PEnum_ElementStatus) in the
+        Status of each element's own common set, whichever its class has (status_set), so that walls, doors, windows, slabs,
+        stairs and proxies are marked in one step. An element whose class has no set with Status (a space, a storey) or a type
+        (a type stands for elements of every status) is refused, and so is IFC2X3, whose common sets have none. Like set_properties
+        it writes the element's own set, never its type's, and what it writes stays over a create step's status."""
+        if self.m.schema == "IFC2X3":
+            raise DataspatiumError("IFC2X3's common property sets have no Status (it came with IFC4), so upgrade the model to IFC4 or IFC 4.3 first")
+        status = str(op.get("status") or "").strip().upper()
+        if status not in self.ELEMENT_STATUSES:
+            raise DataspatiumError("status must be one of %s (IFC's PEnum_ElementStatus)" % ", ".join(self.ELEMENT_STATUSES))
+        elements = self.elements(op)
+        types = [e for e in elements if e.is_a("IfcTypeObject")]
+        if types:
+            raise DataspatiumError("%s is a type: a status is an element's own, since a type stands for elements of every status; give its elements"
+                                   % ", ".join("#%d %s" % (t.id(), t.is_a()) for t in types[:5]))
+        without = [e for e in elements if self.status_set(e) is None]
+        if without:
+            raise DataspatiumError("%s %s no property set with Status in %s (Pset_<Class>Common or Pset_<Class>TypeCommon); a status goes on "
+                                   "building elements, distribution elements, furniture and proxies, not on spaces, the spatial structure or annotations"
+                                   % (", ".join("#%d %s" % (e.id(), e.is_a()) for e in without[:5]) + (" and %d more" % (len(without) - 5) if len(without) > 5 else ""),
+                                      "has" if len(without) == 1 else "have", self.m.schema))
+        for e in elements:
+            template, name = self.property_template(self.status_set(e))
+            self.put_properties(e, template, name, self.checked_properties(template, name, {"Status": status}))
+            self.written.add((e.id(), name, "Status"))
+            self.marks["Status"].pop(e.id(), None)  # it stays over the create step's (write_marked), as set_properties' does
+            self.touch(e)
+
+    def phase_schema(self):
+        if self.m.schema == "IFC2X3":
+            raise DataspatiumError("phases are written as IFC4 and later write them (IfcTask's PredefinedType and IfcTaskTime, the schedule "
+                                   "declared by an IfcRelDeclares); IFC2X3 has none of them, so upgrade the model to IFC4 or IFC 4.3 first")
+
+    @staticmethod
+    def phase_date(value):
+        """A date YYYY-MM-DD checked, or None for null."""
+        import datetime
+        if value is None:
+            return None
+        try:
+            return datetime.date.fromisoformat(value).isoformat() if isinstance(value, str) and len(value.strip()) == 10 else None
+        except ValueError:
+            return None
+
+    def phase_dates(self, op):
+        """create_phase's start and finish as (date, date), each YYYY-MM-DD or None; the finish not before the start."""
+        out = []
+        for key in ("start", "finish"):
+            day = self.phase_date(op.get(key))
+            if op.get(key) is not None and day is None:
+                raise DataspatiumError("%s must be a date YYYY-MM-DD, such as 2027-03-01, or null" % key)
+            out.append(day)
+        if out[0] and out[1] and out[1] < out[0]:
+            raise DataspatiumError("finish %s is before start %s" % (out[1], out[0]))
+        return tuple(out)
+
+    def phase_now(self):
+        """The time a schedule is made (its CreationDate, IfcDateTime): the change set's history time when it has one, else now (UTC)."""
+        import time
+        when = self.history["time"] if self.history and self.history.get("time") is not None else time.time()
+        return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(int(when)))
+
+    def schedules(self):
+        return list(self.m.by_type("IfcWorkSchedule"))
+
+    def schedule_named(self, given, make):
+        """create_phase's schedule: the IfcWorkSchedule of the name (null: the model's one schedule, or with none PHASE_SCHEDULE),
+        made with make when the model has none of the name: PredefinedType PLANNED, declared to the IfcProject by an IfcRelDeclares
+        as IFC4 and later declare a work schedule, and its StartTime its phases' first start (phase_span)."""
+        import ifcopenshell.api.project
+        schedules = self.schedules()
+        name = str(given or "").strip()[:self.IFC_TEXT]
+        if not name:
+            if len(schedules) == 1:
+                return schedules[0]
+            if len(schedules) > 1:
+                raise DataspatiumError("the model has %d work schedules (%s): name one in schedule" % (len(schedules), ", ".join(repr(_ifc_text(s.Name)) for s in schedules)))
+            name = self.PHASE_SCHEDULE
+        for exact in (True, False):
+            found = [s for s in schedules if (_ifc_text(s.Name) or "") == name or (not exact and (_ifc_text(s.Name) or "").lower() == name.lower())]
+            if found:
+                return found[0]
+        if not make:
+            raise DataspatiumError("no work schedule named %r; the schedules are %s" % (name, ", ".join(repr(_ifc_text(s.Name)) for s in schedules) or "none"))
+        now = self.phase_now()
+        s = self.root("IfcWorkSchedule", name)
+        s.CreationDate, s.StartTime, s.PredefinedType = now, now, "PLANNED"
+        projects = self.m.by_type("IfcProject")
+        if projects:
+            ifcopenshell.api.project.assign_declaration(self.m, definitions=[s], relating_context=projects[0])
+        self.register(s, ref=False)
+        return s
+
+    @staticmethod
+    def phase_tasks(schedule):
+        """The root tasks a schedule controls (IfcRelAssignsToControl), in order."""
+        return [o for r in (getattr(schedule, "Controls", None) or ()) if r.is_a("IfcRelAssignsToControl") for o in r.RelatedObjects if o.is_a("IfcTask")]
+
+    def schedule_of(self, task):
+        """The IfcWorkSchedule that controls a task, or the one that controls the task it is nested in; None for none."""
+        seen = set()
+        while task is not None and task.id() not in seen:
+            seen.add(task.id())
+            for r in getattr(task, "HasAssignments", None) or ():
+                if r.is_a("IfcRelAssignsToControl") and r.RelatingControl.is_a("IfcWorkControl"):
+                    return r.RelatingControl
+            task = next((r.RelatingObject for r in (getattr(task, "Nests", None) or ()) if r.is_a("IfcRelNests")), None)
+        return None
+
+    def phase_span(self, schedule):
+        """A schedule's StartTime and FinishTime made to span its tasks' scheduled dates, where they have them."""
+        starts, finishes = [], []
+        for t in self.phase_tasks(schedule):
+            tt = getattr(t, "TaskTime", None)
+            if tt is not None and tt.ScheduleStart:
+                starts.append(str(tt.ScheduleStart))
+            if tt is not None and tt.ScheduleFinish:
+                finishes.append(str(tt.ScheduleFinish))
+        if starts:
+            schedule.StartTime = min(starts)
+        schedule.FinishTime = max(finishes) if finishes else schedule.FinishTime
+
+    def phase_of(self, given, key="phase"):
+        """A phase, an IfcTask, by its GlobalId, STEP id or ref, or by its name (the model's only task of that name)."""
+        if given is None or (isinstance(given, str) and not given.strip()):
+            raise DataspatiumError("%s is required: the phase's GlobalId, id, ref or name" % key)
+        text = str(given).strip()
+        if isinstance(given, int) or text in self.refs or text.isdigit() or (len(text) == 22 and self.GUID_CHARS.issuperset(text)):
+            e = self.entity(given)
+            if not e.is_a("IfcTask"):
+                raise DataspatiumError("%s names %s #%d, not a phase (an IfcTask)" % (key, e.is_a(), e.id()))
+            return e
+        tasks = self.m.by_type("IfcTask")
+        for exact in (True, False):
+            found = [t for t in tasks if (_ifc_text(t.Name) or "") == text or (not exact and (_ifc_text(t.Name) or "").lower() == text.lower())]
+            if len(found) > 1:
+                raise DataspatiumError("%d phases are named %r; name the one meant by its GlobalId (%s)" % (len(found), text, ", ".join(t.GlobalId for t in found)))
+            if found:
+                return found[0]
+        raise DataspatiumError("no phase named %r; the phases are %s" % (text, ", ".join(repr(_ifc_text(t.Name)) for t in tasks) or "none"))
+
+    def op_create_phase(self, op):
+        """A phase of the work (1.39.0), such as the demolition before a rebuilding, as IFC4 and later hold one: an IfcTask of the
+        name, its Identification and its PredefinedType (IfcTaskTypeEnum: CONSTRUCTION, DEMOLITION, DISMANTLE, RENOVATION ...;
+        not USERDEFINED), not a milestone, with an IfcTaskTime of its scheduled start and finish (days, ELAPSEDTIME, its
+        ScheduleDuration the days from start to finish), assigned to an IfcWorkSchedule by an IfcRelAssignsToControl as a root task
+        of it (schedule_named), and following another phase by an IfcRelSequence FINISH_START (sequence_after). The step's ref is
+        the task. A schedule takes one phase of a name. IFC2X3 is refused (phase_schema)."""
+        import ifcopenshell.guid
+        self.phase_schema()
+        name = str(op.get("name") or "").strip()
+        if not name or len(name) > self.IFC_TEXT:
+            raise DataspatiumError("name is the phase's name, such as Demolition, 1 to %d characters" % self.IFC_TEXT)
+        identification = str(op.get("identification") or "").strip() or None
+        description = str(op.get("description") or "").strip() or None
+        for key, value in (("identification", identification), ("description", description)):
+            if value is not None and len(value) > self.IFC_TEXT:
+                raise DataspatiumError("%s is at most %d characters" % (key, self.IFC_TEXT))
+        kind = str(op.get("predefined_type") or "").strip().upper()
+        if kind not in self.TASK_TYPES:
+            raise DataspatiumError("predefined_type must be one of %s (IFC's IfcTaskTypeEnum)" % ", ".join(self.TASK_TYPES))
+        start, finish = self.phase_dates(op)
+        after = self.phase_of(op.get("sequence_after"), "sequence_after") if op.get("sequence_after") is not None else None
+        schedule = self.schedule_named(op.get("schedule"), make=True)
+        if any((_ifc_text(t.Name) or "").lower() == name.lower() for t in self.phase_tasks(schedule)):
+            raise DataspatiumError("the schedule %r has a phase named %r already; give its elements to it with assign_phase" % (_ifc_text(schedule.Name), name))
+        task = self.root("IfcTask", name)
+        task.Identification, task.Description, task.IsMilestone = identification, description, False
+        self.predefined(task, kind)  # checked against the file's schema: IFC4 lacks ADJUSTMENT, CALIBRATION and the others IFC 4.3 added
+        if start or finish:
+            import datetime
+            days = (datetime.date.fromisoformat(finish) - datetime.date.fromisoformat(start)).days + 1 if start and finish else None
+            task.TaskTime = self.m.create_entity("IfcTaskTime", DurationType="ELAPSEDTIME", ScheduleDuration="P%dD" % days if days else None,
+                                                 ScheduleStart=start + "T00:00:00" if start else None, ScheduleFinish=finish + "T23:59:59" if finish else None)
+        rel = next((r for r in (schedule.Controls or ()) if r.is_a("IfcRelAssignsToControl")), None)
+        if rel is not None:
+            rel.RelatedObjects = list(rel.RelatedObjects) + [task]
+        else:
+            rel = self.m.create_entity("IfcRelAssignsToControl", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=[task], RelatingControl=schedule)
+        if after is not None:
+            self.m.create_entity("IfcRelSequence", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingProcess=after, RelatedProcess=task, SequenceType="FINISH_START")
+            was = getattr(after.TaskTime, "ScheduleFinish", None) if after.TaskTime is not None else None
+            if was and start and str(was)[:10] >= start:
+                self.note_once("phase %r starts %s, before %r finishes (%s), which it follows" % (name, start, _ifc_text(after.Name), str(was)[:10]))
+        self.phase_span(schedule)
+        if schedule.id() not in {c["id"] for c in self.created}:
+            self.touch(schedule)
+        self.register(task)
+
+    def op_assign_phase(self, op):
+        """Elements given to a phase (1.39.0): an IfcRelAssignsToProcess from the phase's IfcTask to the products it operates on,
+        those it builds or takes down, one for each task, as IFC relates the objects a process operates on (IfcProcess.OperatesOn).
+        An element may be in more than one phase, such as one built in one and taken down in another. With remove true the
+        elements leave the phase, and a relationship left without elements goes. Spaces and other products may be given; types,
+        processes and controls not."""
+        import ifcopenshell.guid
+        self.phase_schema()
+        task = self.phase_of(op.get("phase"))
+        elements = self.elements(op)
+        wrong = [e for e in elements if not e.is_a("IfcProduct") or e.is_a("IfcAnnotation")]
+        if wrong:
+            raise DataspatiumError("%s is not a product a phase can build or take down (an element, a space); give elements"
+                                   % ", ".join("#%d %s" % (e.id(), e.is_a()) for e in wrong[:5]))
+        rels = [r for r in (getattr(task, "OperatesOn", None) or ()) if r.is_a("IfcRelAssignsToProcess")]
+        held = {o.id() for r in rels for o in r.RelatedObjects}
+        if op.get("remove") is True:
+            gone = {e.id() for e in elements}
+            outside = [e for e in elements if e.id() not in held]
+            if outside:
+                self.note_once("%s %s not in phase %r" % (", ".join("#%d" % e.id() for e in outside[:5]), "is" if len(outside) == 1 else "are", _ifc_text(task.Name)))
+            for r in rels:
+                left = [o for o in r.RelatedObjects if o.id() not in gone]
+                if left:
+                    r.RelatedObjects = left
+                else:
+                    self.remove_relation(r)
+        else:
+            new = [e for e in dict.fromkeys(elements) if e.id() not in held]
+            if new and rels:
+                rels[0].RelatedObjects = list(rels[0].RelatedObjects) + new
+            elif new:
+                self.m.create_entity("IfcRelAssignsToProcess", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=new, RelatingProcess=task)
+        for e in elements:
+            self.touch(e)
+        self.touch(task)
+
+    def detach(self, x):
+        """Every relationship of x removed or x taken out of it: one that names x alone, or as its single side, goes (a property set
+        it held that nothing else has goes with it); from a list x is taken out, and a list left empty takes its relationship."""
+        for rel in list(self.m.get_inverse(x)):
+            if not rel.is_a("IfcRelationship"):
+                continue
+            info = rel.get_info(include_identifier=False, recursive=False)
+            lists = [k for k, v in info.items() if isinstance(v, tuple) and x in v]
+            if lists and not any(v == x for v in info.values()):
+                for k in lists:
+                    setattr(rel, k, [o for o in getattr(rel, k) if o != x])
+                if all(getattr(rel, k) for k in lists):
+                    continue
+            held = rel.RelatingPropertyDefinition if rel.is_a("IfcRelDefinesByProperties") else None
+            self.remove_relation(rel)
+            for p in (held if isinstance(held, (list, tuple)) else [held] if held is not None else []):
+                if not self.pset_used(p):
+                    self.drop_pset(p)
+
+    def op_remove_phase(self, op):
+        """A phase removed (1.39.0) with its task time, its sequences, its place in its schedule and its assignment of elements, and
+        the tasks nested in it (IfcRelNests), as another program may have made; the elements stay, with their status. A schedule left
+        without tasks goes too, when nothing but its declaration refers to it."""
+        self.phase_schema()
+        if op.get("confirm") is not True:
+            raise DataspatiumError("confirm must be true: remove a phase only when the person asked for it")
+        task = self.phase_of(op.get("id"), "id")
+        schedule = self.schedule_of(task)
+        going, todo = [], [task]
+        while todo:
+            t = todo.pop()
+            going.append(t)
+            todo += [o for r in (getattr(t, "IsNestedBy", None) or ()) for o in r.RelatedObjects if o.is_a("IfcTask") and o not in going]
+        for t in going:
+            for e in [o for r in (getattr(t, "OperatesOn", None) or ()) for o in r.RelatedObjects]:
+                self.touch(e)
+            time_ = getattr(t, "TaskTime", None)
+            history = t.OwnerHistory
+            self.detach(t)
+            self.deleted.append(self.record(t))
+            self.changed.pop(t.id(), None)
+            self.m.remove(t)
+            self.drop_history(history)
+            if time_ is not None and not self.m.get_total_inverses(time_):
+                self.m.remove(time_)
+        if schedule is not None and not self.phase_tasks(schedule) and all(r.is_a("IfcRelDeclares") or (r.is_a("IfcRelAssignsToControl") and not r.RelatedObjects)
+                                                                            for r in self.m.get_inverse(schedule)):
+            history = schedule.OwnerHistory
+            self.detach(schedule)
+            self.deleted.append(self.record(schedule))
+            self.changed.pop(schedule.id(), None)
+            self.m.remove(schedule)
+            self.drop_history(history)
+        elif schedule is not None:
+            self.phase_span(schedule)
+            self.touch(schedule)
+
+    def phase_facts(self):
+        """The phases and statuses of the model (1.39.0), so that a program can draw what a phase builds, keeps or takes down:
+        {schedules: [{id, name, identification, predefined_type, start, finish, phases}], phases: [{id, name, identification,
+        predefined_type, schedule, parent, start, finish, after, elements}], elements: {GlobalId: {status, phases}}}. The ids are
+        GlobalIds; a phase's after the phases it follows (IfcRelSequence), its parent the task it is nested in, its elements the
+        products it operates on (IfcRelAssignsToProcess) and those assigned to it as its outputs by an IfcRelAssignsToProduct, as
+        Bonsai writes them; the dates YYYY-MM-DD. elements holds every element with a status (status_of: NEW, EXISTING, DEMOLISH ...)
+        or a phase, its phases in the model's order; one without either is not listed. Any program's tasks are read, in IFC2X3 too."""
+        tasks = list(self.m.by_type("IfcTask"))
+        day = lambda v: str(v)[:10] if v else None  # noqa: E731
+        phases, elements = [], {}
+        for t in tasks:
+            tt = getattr(t, "TaskTime", None)
+            schedule = self.schedule_of(t)
+            parent = next((r.RelatingObject for r in (getattr(t, "Nests", None) or ()) if r.is_a("IfcRelNests")), None)
+            on = [o for r in (getattr(t, "OperatesOn", None) or ()) if r.is_a("IfcRelAssignsToProcess") for o in r.RelatedObjects if o.is_a("IfcProduct")]
+            on += [r.RelatingProduct for r in (getattr(t, "HasAssignments", None) or ()) if r.is_a("IfcRelAssignsToProduct") and r.RelatingProduct.is_a("IfcProduct")]
+            on = list(dict.fromkeys(on))
+            phases.append({"id": t.GlobalId, "name": _ifc_text(t.Name), "identification": _ifc_text(getattr(t, "Identification", None) or getattr(t, "TaskId", None)),
+                           "predefined_type": getattr(t, "PredefinedType", None), "schedule": schedule.GlobalId if schedule is not None else None,
+                           "parent": parent.GlobalId if parent is not None else None,
+                           "start": day(getattr(tt, "ScheduleStart", None)) if tt is not None else None,
+                           "finish": day(getattr(tt, "ScheduleFinish", None)) if tt is not None else None,
+                           "after": [r.RelatingProcess.GlobalId for r in (getattr(t, "IsSuccessorFrom", None) or ())],
+                           "elements": [o.GlobalId for o in on]})
+            for o in on:
+                elements.setdefault(o.GlobalId, {"status": None, "phases": [], "_e": o})["phases"].append(t.GlobalId)
+        if self.m.schema != "IFC2X3":
+            for e in self.m.by_type("IfcElement"):
+                status = self.status_of(e)
+                if status is not None:
+                    elements.setdefault(e.GlobalId, {"status": None, "phases": [], "_e": e})["status"] = status
+        for rec in elements.values():
+            e = rec.pop("_e")
+            if rec["status"] is None and self.m.schema != "IFC2X3":
+                rec["status"] = self.status_of(e)
+        schedules = [{"id": s.GlobalId, "name": _ifc_text(s.Name), "identification": _ifc_text(getattr(s, "Identification", None) or getattr(s, "Identifier", None)),
+                      "predefined_type": getattr(s, "PredefinedType", None), "start": day(s.StartTime) if isinstance(s.StartTime, str) else None,
+                      "finish": day(s.FinishTime) if isinstance(s.FinishTime, str) else None, "phases": [t.GlobalId for t in self.phase_tasks(s)]}
+                     for s in self.schedules()]
+        return {"schedules": schedules, "phases": phases, "elements": elements}
 
     REFERENCE_DESIGNATION = re.compile(r"^(?:[=+%#-][A-Za-z0-9.]+)+(?::[A-Za-z0-9.]+)?$")
 

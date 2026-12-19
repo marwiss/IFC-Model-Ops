@@ -19,7 +19,7 @@ for every program that models through them: buttons and the mouse, code and AI, 
 
 - **The catalogue** is `model-ops.json`, version 1.11.0, with the 16 operations of `dataspatium-tools/1` as
   [Dataspatium](https://github.com/marwiss/Dataspatium), the browser client, and [Dataregium](https://github.com/marwiss/Dataregium),
-  the OpenCDE server, applied them when it began, `set_material` since 1.1.0, `remove_classification` since 1.2.0 `set_classification`'s `parents` since 1.3.0, its `materials` since 1.4.0 and its `profiles` since 1.18.0, `set_document` since 1.5.0, `append_type`, `update_type`, `change_type` and `purge_unused` since 1.6.0, `rotate_elements`, `mirror_elements`, `copy_elements` and `lift_type` since 1.7.0, `edit_fill_type` since 1.8.0, `create_element`'s IfcRamp and `ramp` since 1.9.0, `set_group` since 1.15.0, `set_approval` since 1.17.0, `create_dormer` since 1.19.0, `split_wall` and `merge_walls` since 1.22.0, `align_walls`, `extend_walls` and `create_footings` since 1.23.0, and `create_footings`'s `type` and footing types' `profile` since 1.24.0, and `extend_walls` to a roof and `create_wall`'s `base` since 1.25.0, and `change_class`, `define_pset_template` and `set_attributes` since 1.26.0, and `create_assembly`, `remove_assembly`, `array_elements` and `create_opening`'s `depth` since 1.27.0, and `create_coverings` since 1.28.0, and `create_slab_opening`, `define_type_from_element` and `create_separation_line` since 1.29.0, and `create_terrain`, `cut_terrain`, `create_building`, `create_existing_building`, `create_property_line` and `create_storeys_and_grid`'s `building` since 1.30.0, and `copy_building`, `cut_terrain`'s `slope`, `margin`, `within` and `keep` and `create_existing_building`'s `roof`, `mesh` and a named `building` since 1.31.0, and `remove_psets`, `tidy_owner_history`, `tidy_relations`, `purge_unused`'s ports and empty relationships and `set_material`'s `rename` and `description` since 1.32.0, and `create_drawing`, `update_drawing`, `remove_drawing` and `set_material_style` since 1.33.0, and `create_element`'s stair `rise`, `max_riser` and `end` and railing `sides` and `inset` along a stair, `create_slab`'s `slope` and `create_roof`'s `direction` and outlines followed since 1.34.0. Each operation has the schema of the operation in a change set, the schema of the AI tool's
+  the OpenCDE server, applied them when it began, `set_material` since 1.1.0, `remove_classification` since 1.2.0 `set_classification`'s `parents` since 1.3.0, its `materials` since 1.4.0 and its `profiles` since 1.18.0, `set_document` since 1.5.0, `append_type`, `update_type`, `change_type` and `purge_unused` since 1.6.0, `rotate_elements`, `mirror_elements`, `copy_elements` and `lift_type` since 1.7.0, `edit_fill_type` since 1.8.0, `create_element`'s IfcRamp and `ramp` since 1.9.0, `set_group` since 1.15.0, `set_approval` since 1.17.0, `create_dormer` since 1.19.0, `split_wall` and `merge_walls` since 1.22.0, `align_walls`, `extend_walls` and `create_footings` since 1.23.0, and `create_footings`'s `type` and footing types' `profile` since 1.24.0, and `extend_walls` to a roof and `create_wall`'s `base` since 1.25.0, and `change_class`, `define_pset_template` and `set_attributes` since 1.26.0, and `create_assembly`, `remove_assembly`, `array_elements` and `create_opening`'s `depth` since 1.27.0, and `create_coverings` since 1.28.0, and `create_slab_opening`, `define_type_from_element` and `create_separation_line` since 1.29.0, and `create_terrain`, `cut_terrain`, `create_building`, `create_existing_building`, `create_property_line` and `create_storeys_and_grid`'s `building` since 1.30.0, and `copy_building`, `cut_terrain`'s `slope`, `margin`, `within` and `keep` and `create_existing_building`'s `roof`, `mesh` and a named `building` since 1.31.0, and `remove_psets`, `tidy_owner_history`, `tidy_relations`, `purge_unused`'s ports and empty relationships and `set_material`'s `rename` and `description` since 1.32.0, and `create_drawing`, `update_drawing`, `remove_drawing` and `set_material_style` since 1.33.0, and `create_element`'s stair `rise`, `max_riser` and `end` and railing `sides` and `inset` along a stair, `create_slab`'s `slope` and `create_roof`'s `direction` and outlines followed since 1.34.0, and `set_status`, `create_phase`, `assign_phase` and `remove_phase` since 1.35.0. Each operation has the schema of the operation in a change set, the schema of the AI tool's
   arguments beside it, the limits and value lists it is checked against, and examples made by running the client's own code.
 - **The core** is `ifc_model_ops.py`: the change set (`ChangeSet`), the topology of the walls (`topology`) and the guard of the
   STEP ids, moved here from Dataspatium's `python/dataspatium.py`. It checks the catalogue's limits itself, so a client that skips
@@ -61,9 +61,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   (installed as `ifc_model_ops.json` beside the module), which `ifc_model_ops.catalogue()` reads. It has no dependencies: install
   IfcOpenShell yourself (the core is tested with 0.9.0.post1 and 0.9.1). Lock a tag, for example with uv:
 
-      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.38.0"
+      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.39.0"
 
-  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.38.0"`. The licence's attribution
+  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.39.0"`. The licence's attribution
   (below) applies to every program that installs it.
 - **A material's class** (1.8.0, catalogue 1.4.0): `set_classification` and `remove_classification` take `materials`, the names
   of the model's materials, beside `ids` or instead of them. IfcRelAssociatesClassification relates no resource, and
@@ -317,6 +317,23 @@ for every program that models through them: buttons and the mouse, code and AI, 
   outline, and `extend_walls` takes walls up under it. IFC4X3, IFC4 and IFC2X3 all take the four, and the examples' handrail of
   Stair 1 is now its part, as meant (it named the beam). Curtain walls were there already (`create_element`'s IfcCurtainWall);
   curved walls are left for later, since every tool that reads a wall reads a straight axis.
+- **Renovation: status and phases** (1.39.0, catalogue 1.35.0), what stands, what is built and what is taken down, and when.
+  `set_status` marks elements NEW, EXISTING, DEMOLISH, TEMPORARY, OTHER, NOTKNOWN or UNSET (PEnum_ElementStatus) in each one's own
+  common set, whichever its class has: from its class up through its superclasses, the first Pset_<Class>Common, else
+  Pset_<Class>TypeCommon (where IFC keeps it for distribution elements and furniture), whose template has Status, as Dataspatium's
+  report looks for it. Walls, doors, slabs, columns and proxies are marked in one step, which `set_properties` needed a step per set
+  for; a type, a class without such a set (a space, a storey) and IFC2X3, whose common sets have no Status, are refused. A phase is
+  an IfcTask as IFC4 and later hold one: `create_phase` makes it with its name, identification, PredefinedType (IfcTaskTypeEnum:
+  DEMOLITION, CONSTRUCTION, RENOVATION ...) and its days as an IfcTaskTime, a root task of an IfcWorkSchedule PLANNED by an
+  IfcRelAssignsToControl (the schedule made and declared to the IfcProject by an IfcRelDeclares when the model has none of the
+  name, its start and finish spanning its phases), and following another phase by an IfcRelSequence FINISH_START. `assign_phase`
+  gives it the elements it builds or takes down by one IfcRelAssignsToProcess, the relationship of the objects a process operates
+  on; an element may be in two phases. `remove_phase` removes a phase with its time, sequences, assignments and the tasks another
+  program nested in it, and a schedule left without phases. `ChangeSet.phase_facts` reads the schedules, the phases (with the
+  elements Bonsai assigns as a task's outputs too) and each element's status and phases, so that a program can draw a phase.
+  `delete_elements` refuses a phase and leaves no empty assignment, and a copied element is in its original's phases, as it has
+  its status. No IfcWorkPlan is written: the schedule declared to the project is enough, and a plan of schedules is for later.
+  IFC2X3 is refused for the phases, whose tasks have neither PredefinedType nor IfcTaskTime there.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
