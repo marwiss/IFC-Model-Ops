@@ -109,7 +109,7 @@ def examples():
     for op in CATALOGUE["operations"]:
         for ex in op["examples"]:
             o = ex["operation"]
-            named = [o.get("id")] + list(o.get("ids") or []) + [o.get("wall_id"), o.get("to")] + [i.get("id") for i in o.get("items") or []]
+            named = [o.get("id")] + list(o.get("ids") or []) + [o.get("wall_id"), o.get("slab_id"), o.get("to")] + [i.get("id") for i in o.get("items") or []]
             if o["tool"] == "create_spaces" or o.get("library") is not None or any(n is not None and not str(n).startswith("new-") for n in named):
                 continue
             out.append(o)
@@ -2607,6 +2607,139 @@ class CoveringTest(unittest.TestCase):
         psets = el.get_psets(cs.refs["new-8"])
         self.assertEqual((psets["Pset_SpaceCoveringRequirements"]["FloorCovering"], psets["Pset_SpaceOccupancyRequirements"]["OccupancyType"]), ("Oak 22", "Habitable"))
         self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
+
+@unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
+class SlabOpeningTest(unittest.TestCase):
+    """create_slab_opening (1.33.0, catalogue 1.29.0; phase K5): a stairwell and recesses in a floor, and a hole square through a
+    roof's slope."""
+    STOREYS = {"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 0", "elevation": 0}, {"name": "Plan 1", "elevation": 2.7}], "grid": None}
+    OUTLINE = [[0, 0], [6, 0], [6, 4], [0, 4]]
+
+    def floor(self, schema="IFC4X3_ADD2", changeset_id=None):
+        """A slab on Plan 1 (new-1, 0.25 m thick) with a stairwell (new-2), a recess from the top (new-3) and a triangular one from the
+        underside (new-4)."""
+        model = base_model(schema)
+        cs = core.ChangeSet(model, changeset_id=changeset_id)
+        cs.apply([self.STOREYS,
+                  {"tool": "create_slab", "storey": "Plan 1", "outline": self.OUTLINE, "thickness": 0.25, "name": "Floor"},
+                  {"tool": "create_slab_opening", "slab_id": "new-1", "outline": None, "at": [1, 1], "width": 1, "length": 2.5, "depth": None, "side": None, "name": "Stairwell"},
+                  {"tool": "create_slab_opening", "slab_id": "new-1", "outline": [[4, 1], [5, 1], [5, 2], [4, 2]], "depth": 0.05, "name": "Pocket"},
+                  {"tool": "create_slab_opening", "slab_id": "new-1", "outline": [[4, 3], [5, 3], [5, 3.5], [4, 3]], "depth": 0.05, "side": "bottom"}])
+        return model, cs
+
+    @staticmethod
+    def extent(cs, e):
+        pts = cs.world_points(e)
+        return tuple(tuple(round(f(p[i] for p in pts), 3) + 0.0 for i in range(3)) for f in (min, max))
+
+    def test_floor(self):
+        import ifcopenshell.util.element as el
+        model, cs = self.floor()
+        slab, well, pocket, under = (cs.refs["new-%d" % n] for n in range(1, 5))
+        self.assertEqual([(o.is_a(), o.PredefinedType, o.Name, o.VoidsElements[0].RelatingBuildingElement) for o in (well, pocket, under)],
+                         [("IfcOpeningElement", "OPENING", "Stairwell", slab), ("IfcOpeningElement", "RECESS", "Pocket", slab), ("IfcOpeningElement", "RECESS", "Recess", slab)])
+        for o in (well, pocket, under):
+            self.assertEqual((o.ObjectPlacement.PlacementRelTo, o.ContainedInStructure), (slab.ObjectPlacement, ()), "placed in the slab it voids")
+        self.assertEqual(self.extent(cs, well), ((1.0, 1.0, 2.43), (2.0, 3.5, 2.72)), "through the slab and 0.02 m past both faces")
+        self.assertEqual(self.extent(cs, pocket), ((4.0, 1.0, 2.65), (5.0, 2.0, 2.72)), "0.05 m down from the top")
+        self.assertEqual(self.extent(cs, under), ((4.0, 3.0, 2.43), (5.0, 3.5, 2.5)), "0.05 m up from the underside")
+        q = el.get_psets(slab)["Qto_SlabBaseQuantities"]
+        self.assertEqual((q["GrossArea"], q["NetArea"], round(q["NetVolume"], 6)), (24.0, 21.5, round(21.5 * 0.25 - 0.05 - 0.0125, 6)),
+                         "the stairwell off the area, the recesses off the volume only")
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        self.assertEqual(rule_errors(model), [])
+        # Thicker, its top where it was: the stairwell still goes through and the recesses are as deep from their faces.
+        cs.apply([{"tool": "edit_element", "id": "new-1", "thickness": 0.3}])
+        self.assertEqual((self.extent(cs, well)[0][2], self.extent(cs, pocket)[0][2], self.extent(cs, under)[1][2]), (2.38, 2.65, 2.45))
+        self.assertEqual(round(el.get_psets(slab)["Qto_SlabBaseQuantities"]["NetVolume"], 6), round(21.5 * 0.3 - 0.0625, 6))
+        # Mirrored with the slab, copied with it, and gone with it.
+        cs.apply([{"tool": "mirror_elements", "ids": ["new-1"], "start": [3, 0], "end": [3, 4]}])
+        self.assertEqual(self.extent(cs, well)[0][:2], (4.0, 1.0))
+        self.assertEqual(self.extent(cs, pocket)[1][:2], (2.0, 2.0))
+        cs.apply([{"tool": "copy_elements", "ids": ["new-1"], "dx": 0, "dy": 10, "dz": 0}])
+        copy = cs.refs["new-5"]
+        held = [r.RelatedOpeningElement for r in copy.HasOpenings]
+        self.assertEqual(sorted(o.Name for o in held), ["Pocket", "Recess", "Stairwell"])
+        self.assertTrue(all(o.ObjectPlacement.PlacementRelTo == copy.ObjectPlacement and o.Representation != well.Representation for o in held))
+        self.assertEqual(self.extent(cs, next(o for o in held if o.Name == "Stairwell"))[0][:2], (4.0, 11.0))
+        self.assertEqual(el.get_psets(copy)["Qto_SlabBaseQuantities"]["NetArea"], 21.5)
+        cs.apply([{"tool": "delete_elements", "ids": ["new-1"], "confirm": True}])
+        self.assertEqual(len(model.by_type("IfcOpeningElement")), 3, "the copy's")
+        # An opening deleted on its own gives its area back to the slab.
+        cs.apply([{"tool": "delete_elements", "ids": [next(o for o in held if o.Name == "Stairwell").id()], "confirm": True}])
+        self.assertEqual(el.get_psets(copy)["Qto_SlabBaseQuantities"]["NetArea"], 24.0)
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
+    def test_global_ids(self):
+        self.assertEqual(self.floor(changeset_id="k5")[1].global_ids(), self.floor(changeset_id="k5")[1].global_ids(),
+                         "the same GlobalIds wherever the change set is applied")
+
+    def test_roof(self):
+        """A hole for a roof window in a gable roof's slab: square through the slope, where the plan says, and still there when the
+        roof gets another pitch."""
+        import ifcopenshell.util.element as el
+        model = base_model()
+        cs = core.ChangeSet(model)
+        cs.apply([self.STOREYS, {"tool": "create_roof", "storey": "Plan 1", "shape": "gable", "outline": self.OUTLINE, "pitch": 30, "overhang": 0.3,
+                                 "thickness": 0.2, "ridge": "x", "base": None, "name": "Roof", "status": None}])
+        roof = cs.refs["new-1"]
+        face = next(p for p in cs.parts_of(roof) if p.Name == "Roof 1")
+        cs.apply([{"tool": "create_slab_opening", "slab_id": face.GlobalId, "at": [2, 0.5], "width": 0.8, "length": 1, "name": "Roof window"}])
+        hole = cs.refs["new-2"]
+        item = hole.Representation.Representations[0].Items[0]
+        f = cs.slab_plane(face)
+        normal = [round(c, 6) + 0.0 for c in _world_axis(hole, item)]
+        self.assertEqual(normal, [round(c, 6) + 0.0 for c in f["world"][2]], "extruded along the slab's normal")
+        self.assertAlmostEqual(abs(normal[1]), math.sin(math.radians(30)), 6)
+        self.assertEqual(sorted({(round(x, 3), round(y, 3)) for x, y in (cs.slab_hole(hole, face, f)[0].exterior.coords)}),
+                         sorted({tuple(round(c, 3) for c in cs.plane_point(f, p)) for p in [(2, 0.5), (2.8, 0.5), (2.8, 1.5), (2, 1.5)]}), "the plan's rectangle on the slab")
+        q = el.get_psets(face)["Qto_SlabBaseQuantities"]
+        self.assertAlmostEqual(q["GrossArea"] - q["NetArea"], 0.8 / math.cos(math.radians(30)), 6, "the hole's area in the slope")
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        cs.apply([{"tool": "edit_element", "id": "new-1", "pitch": 40}])
+        f = cs.slab_plane(face)
+        corners = [cs.plane_point(f, p) for p in [(2, 0.5), (2.8, 0.5), (2.8, 1.5), (2, 1.5)]]
+        got = cs.slab_hole(hole, face, f)
+        self.assertEqual(sorted((round(x, 6), round(y, 6)) for x, y in list(got[0].exterior.coords)[:-1]), sorted((round(x, 6), round(y, 6)) for x, y in corners))
+        self.assertAlmostEqual(el.get_psets(face)["Qto_SlabBaseQuantities"]["Width"], 0.2, 6)
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
+    def test_refused(self):
+        import ifcopenshell.api.root
+        model, cs = self.floor()
+        cs.apply([{"tool": "create_wall", "storey": "Plan 0", "start": [0, 0], "end": [6, 0], "thickness": 0.2, "height": 2.7, "name": "W"},
+                  {"tool": "create_roof", "storey": "Plan 1", "shape": "flat", "outline": self.OUTLINE, "thickness": 0.2, "base": 3, "name": "Flat", "status": None}])
+        before = len(model.by_type("IfcOpeningElement"))
+        at = {"at": [1, 1], "width": 1, "length": 1}
+        for op, words in (({"slab_id": "new-6"}, "name the roof slab"), ({"slab_id": "new-5"}, "not IfcWall"),
+                          (dict(at, outline=[[0, 0], [1, 0], [1, 1]]), "not both"), ({"at": None}, "give outline"),
+                          ({"at": [1, 1], "width": 1}, "length is required"), ({"outline": [[0, 0], [1, 1]]}, "at least three"),
+                          ({"outline": [[0, 0], [1, 1], [1, 0], [0, 1]]}, "crosses itself"), (dict(at, at=[10, 10]), "lies outside"),
+                          (dict(at, depth=0.25), "does not stop inside"), (dict(at, side="top"), "give depth too"),
+                          (dict(at, depth=0.05, side="up"), "top or bottom"), (dict(at, outline=None, at=[1]), "at must be [x, y]")):
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([dict({"tool": "create_slab_opening", "slab_id": "new-1"}, **op)])
+                self.assertIn(words, str(caught.exception))
+        self.assertEqual(len(model.by_type("IfcOpeningElement")), before, "a refused step leaves nothing behind")
+        proxy = ifcopenshell.api.root.create_entity(model, ifc_class="IfcSlab", name="Bare")
+        with self.assertRaises(core.ModelOpsError) as caught:
+            cs.apply([{"tool": "create_slab_opening", "slab_id": proxy.GlobalId, **at}])
+        self.assertIn("cannot take an opening", str(caught.exception))
+
+    def test_ifc2x3(self):
+        """IFC2X3 has no PredefinedType on IfcOpeningElement: a recess is named in ObjectType."""
+        model, cs = self.floor("IFC2X3")
+        self.assertEqual([cs.refs["new-%d" % n].ObjectType for n in (2, 3, 4)], [None, "Recess", "Recess"])
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        self.assertEqual(rule_errors(model), [])
+
+
+def _world_axis(e, item):
+    """The extrusion direction of an element's body item in the world."""
+    m = core._cs_compose(core._cs_placement(e.ObjectPlacement), core._cs_axes(item.Position))
+    return core._cs_unit(core._cs_turn(m, [float(c) for c in item.ExtrudedDirection.DirectionRatios]))
 
 
 def _is_guard(e):

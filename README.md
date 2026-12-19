@@ -19,7 +19,7 @@ for every program that models through them: buttons and the mouse, code and AI, 
 
 - **The catalogue** is `model-ops.json`, version 1.11.0, with the 16 operations of `dataspatium-tools/1` as
   [Dataspatium](https://github.com/marwiss/Dataspatium), the browser client, and [Dataregium](https://github.com/marwiss/Dataregium),
-  the OpenCDE server, applied them when it began, `set_material` since 1.1.0, `remove_classification` since 1.2.0 `set_classification`'s `parents` since 1.3.0, its `materials` since 1.4.0 and its `profiles` since 1.18.0, `set_document` since 1.5.0, `append_type`, `update_type`, `change_type` and `purge_unused` since 1.6.0, `rotate_elements`, `mirror_elements`, `copy_elements` and `lift_type` since 1.7.0, `edit_fill_type` since 1.8.0, `create_element`'s IfcRamp and `ramp` since 1.9.0, `set_group` since 1.15.0, `set_approval` since 1.17.0, `create_dormer` since 1.19.0, `split_wall` and `merge_walls` since 1.22.0, `align_walls`, `extend_walls` and `create_footings` since 1.23.0, and `create_footings`'s `type` and footing types' `profile` since 1.24.0, and `extend_walls` to a roof and `create_wall`'s `base` since 1.25.0, and `change_class`, `define_pset_template` and `set_attributes` since 1.26.0, and `create_assembly`, `remove_assembly`, `array_elements` and `create_opening`'s `depth` since 1.27.0, and `create_coverings` since 1.28.0. Each operation has the schema of the operation in a change set, the schema of the AI tool's
+  the OpenCDE server, applied them when it began, `set_material` since 1.1.0, `remove_classification` since 1.2.0 `set_classification`'s `parents` since 1.3.0, its `materials` since 1.4.0 and its `profiles` since 1.18.0, `set_document` since 1.5.0, `append_type`, `update_type`, `change_type` and `purge_unused` since 1.6.0, `rotate_elements`, `mirror_elements`, `copy_elements` and `lift_type` since 1.7.0, `edit_fill_type` since 1.8.0, `create_element`'s IfcRamp and `ramp` since 1.9.0, `set_group` since 1.15.0, `set_approval` since 1.17.0, `create_dormer` since 1.19.0, `split_wall` and `merge_walls` since 1.22.0, `align_walls`, `extend_walls` and `create_footings` since 1.23.0, and `create_footings`'s `type` and footing types' `profile` since 1.24.0, and `extend_walls` to a roof and `create_wall`'s `base` since 1.25.0, and `change_class`, `define_pset_template` and `set_attributes` since 1.26.0, and `create_assembly`, `remove_assembly`, `array_elements` and `create_opening`'s `depth` since 1.27.0, and `create_coverings` since 1.28.0, and `create_slab_opening` since 1.29.0. Each operation has the schema of the operation in a change set, the schema of the AI tool's
   arguments beside it, the limits and value lists it is checked against, and examples made by running the client's own code.
 - **The core** is `ifc_model_ops.py`: the change set (`ChangeSet`), the topology of the walls (`topology`) and the guard of the
   STEP ids, moved here from Dataspatium's `python/dataspatium.py`. It checks the catalogue's limits itself, so a client that skips
@@ -61,9 +61,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   (installed as `ifc_model_ops.json` beside the module), which `ifc_model_ops.catalogue()` reads. It has no dependencies: install
   IfcOpenShell yourself (the core is tested with 0.9.0.post1 and 0.9.1). Lock a tag, for example with uv:
 
-      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.32.0"
+      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.33.0"
 
-  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.32.0"`. The licence's attribution
+  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.33.0"`. The licence's attribution
   (below) applies to every program that installs it.
 - **A material's class** (1.8.0, catalogue 1.4.0): `set_classification` and `remove_classification` take `materials`, the names
   of the model's materials, beside `ids` or instead of them. IfcRelAssociatesClassification relates no resource, and
@@ -202,6 +202,12 @@ for every program that models through them: buttons and the mouse, code and AI, 
   space's or a wall's coverings with it. A room's own properties (Pset_SpaceCoveringRequirements,
   Pset_SpaceOccupancyRequirements, Pset_SpaceCommon) are set with `set_properties`. Walls that are parts of an assembly in a
   storey count as the storey's walls again, for the topology, the joins, IsExternal and the spaces.
+- **Openings in slabs and roofs** (1.33.0, catalogue 1.29.0): `create_slab_opening` cuts an opening through a slab or a roof's
+  slab, such as a stairwell, or a recess into it from its top or underside (`depth`, `side`), as an IfcOpeningElement OPENING or
+  RECESS that voids the slab by an IfcRelVoidsElement and is placed in it: an `outline` in the storey's plane, or a rectangle from
+  `at`, projected straight down onto the slab and extruded at right angles to its faces, so that it goes square through a roof's
+  slope. The slab's net area loses an opening through it and its net volume recesses too; the opening keeps its place in the plan
+  when `edit_element` changes the slab or the roof, is mirrored and copied with the slab, and goes with it.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

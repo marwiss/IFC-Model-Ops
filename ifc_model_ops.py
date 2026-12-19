@@ -35,7 +35,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.32.0"
+__version__ = "1.33.0"
 
 
 class ModelOpsError(Exception):
@@ -1008,9 +1008,18 @@ class _ChangeSet:
 
     Walls that are parts of an IfcElementAssembly contained in a storey count as that storey's walls again (_storey_walls): for the
     topology, the joins, IsExternal, the spaces and their boundaries, as a wall with its ledger still encloses its rooms.
+
+    Since 1.33.0 (catalogue 1.29.0; phase K5 of the course rebuild: what K3 and K4 lacked), new operations:
+
+        create_slab_opening {slab_id, outline, at, width, length, depth, side, name}
+            an IfcOpeningElement with a ref that voids a slab, a roof's slab too (IfcRelVoidsElement), placed in the slab: the outline
+            (or the rectangle from at, width along x and length along y) in the storey's plane projected straight down onto the plane
+            of the slab's profile and extruded along that plane's normal, OPENING through the slab, or with depth RECESS (IFC2X3:
+            ObjectType Recess) from its top or, side bottom, its underside (slab_plane, slab_hole_body). The slab's net area and volume
+            lose it (slab_net); edit_element and mirror_elements draw it anew where it lies in the plan (slab_holes, refit_slab_holes).
     """
 
-    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings")
+    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
@@ -1938,6 +1947,227 @@ class _ChangeSet:
         """Whether an opening is a recess: PredefinedType RECESS, or in IFC2X3, which has none, ObjectType Recess."""
         value = getattr(opening, "PredefinedType", None) if hasattr(opening, "PredefinedType") else getattr(opening, "ObjectType", None)
         return str(value or "").upper() == "RECESS"
+
+    # -- openings and recesses in slabs and roofs (1.33.0, phase K5 of the course rebuild)
+    SLAB_MARGIN = 0.02  # metres an opening through a slab reaches past its faces, as one through a wall does
+
+    def op_create_slab_opening(self, op):
+        """An opening or a recess in a slab, a roof's slab too: an IfcOpeningElement that voids it (IfcRelVoidsElement), placed in the
+        slab, whose body is the outline given in the storey's plane (or the rectangle of at, width and length) projected straight down
+        onto the plane of the slab's profile and extruded along that plane's normal (slab_plane, slab_hole_body): OPENING through the
+        slab, or with depth RECESS (IFC2X3: ObjectType Recess) that deep into it from its top or, side bottom, its underside. The slab's
+        net quantities lose it (qto_slab), and edit_element and mirror_elements keep it where it lies in the plan (refit_slab_holes)."""
+        import ifcopenshell.api.feature
+        from shapely.geometry import Polygon
+        slab = self.entity(op.get("slab_id"))
+        if slab.is_a("IfcRoof"):
+            raise DataspatiumError("slab_id names roof #%d %r; name the roof slab (IfcSlab ROOF) the opening goes through, one of its parts"
+                                   % (slab.id(), _ifc_text(slab.Name) or ""))
+        if not slab.is_a("IfcSlab"):
+            raise DataspatiumError("slab_id must name a slab (IfcSlab, a roof's slab too), not %s; an opening in a wall is create_opening's" % slab.is_a())
+        f = self.slab_plane(slab)
+        local = [self.plane_point(f, p) for p in self.slab_opening_plan(op)]
+        hole, area = Polygon(local), self.scale * self.scale
+        if not hole.is_valid or hole.area * area < 1e-6:
+            raise DataspatiumError("the opening's outline crosses itself or encloses no area")
+        if hole.intersection(f["outline"]).area * area < 1e-6:
+            raise DataspatiumError("the opening lies outside slab #%d %r, as seen from above" % (slab.id(), _ifc_text(slab.Name) or ""))
+        side = op.get("side")
+        if op.get("depth") is None:
+            if side not in (None, ""):
+                raise DataspatiumError("side is the face a recess is cut from: give depth too, or leave side null for an opening through the slab")
+            kind, depth = "through", None
+        else:
+            depth = _cs_num(op, "depth", positive=True)
+            low, high = f["faces"]
+            if self.u(depth) >= abs(high - low) - self.u(0.001):
+                raise DataspatiumError("a recess %g m deep does not stop inside slab #%d, %g m thick; leave depth null for an opening through it"
+                                       % (depth, slab.id(), round(abs(high - low) * self.scale, 6)))
+            kind = side or "top"
+            if kind not in ("top", "bottom"):
+                raise DataspatiumError("side is top or bottom, the face of the slab the recess is cut from")
+            depth = self.u(depth)
+        recess = kind != "through"
+        opening = self.root("IfcOpeningElement", op.get("name") or ("Recess" if recess else "Opening"))
+        opening.ObjectPlacement = self.placement(slab.ObjectPlacement, 0, 0, 0)
+        opening.Representation = self.shape(self.slab_hole_body(f, local, kind, depth))
+        if recess and self.m.schema == "IFC2X3":
+            opening.ObjectType = "Recess"  # IFC2X3 has no PredefinedType here; its documentation names the kind in ObjectType
+        self.predefined(opening, "RECESS" if recess else "OPENING")
+        ifcopenshell.api.feature.add_feature(self.m, feature=opening, element=slab)
+        self.touch(slab)
+        self.register(opening, f["storey"])
+
+    def slab_opening_plan(self, op):
+        """create_slab_opening's outline as (x, y) corners in metres in the storey's plane: outline, or the rectangle from at (its
+        corner of the least x and y) width along x and length along y."""
+        outline, at = op.get("outline"), op.get("at")
+        if outline is not None and (at is not None or op.get("width") is not None or op.get("length") is not None):
+            raise DataspatiumError("give outline, or at with width and length, not both")
+        if outline is not None:
+            if not isinstance(outline, (list, tuple)) or len(outline) < 3:
+                raise DataspatiumError("outline must be at least three [x, y] points")
+            pts = [_cs_xy(p, "outline") for p in outline]
+            while len(pts) > 1 and pts[-1] == pts[0]:
+                pts.pop()
+            if len(set(pts)) < 3:
+                raise DataspatiumError("an outline needs at least three different corners")
+            if len(pts) > self.MAX_OUTLINE:
+                raise DataspatiumError("an outline has at most %d corners" % self.MAX_OUTLINE)
+            return pts
+        if at is None:
+            raise DataspatiumError("give outline, or at with width and length")
+        x, y = _cs_xy(at, "at")
+        w, length = _cs_num(op, "width", positive=True), _cs_num(op, "length", positive=True)
+        return [(x, y), (x + w, y), (x + w, y + length), (x, y + length)]
+
+    def slab_plane(self, slab, refuse=True):
+        """A slab's body as an opening in it reads it: one IfcExtrudedAreaSolid (under Boolean results, their first operand) of a profile
+        with straight edges whose plane does not stand on edge, in a storey (the roof's, for a roof's slab): {"plane": the matrix of
+        the profile's plane in the slab's coordinates, "world": its absolute matrix, "faces": (underside, top), their offsets along the
+        plane's normal, "outline": the profile (shapely) in the plane, all in file units, "storey", "S": the storey's absolute matrix}.
+        A slab of another form is refused, or with refuse false gives None."""
+        from shapely.geometry import Polygon
+        rep = getattr(slab, "Representation", None)
+        bodies = [r for r in (rep.Representations if rep is not None else ()) if (r.RepresentationIdentifier or "") == "Body"]
+        items = list(bodies[0].Items or ()) if len(bodies) == 1 else []
+        item = items[0] if len(items) == 1 else None
+        while item is not None and item.is_a("IfcBooleanResult"):
+            item = item.FirstOperand
+        storey, e = self.container(slab), slab
+        for _ in range(4):
+            if storey is not None:
+                break
+            e = next((r.RelatingObject for r in (getattr(e, "Decomposes", None) or ()) if r.is_a("IfcRelAggregates")), None)
+            if e is None:
+                break
+            storey = self.container(e)
+        P = _cs_placement(getattr(slab, "ObjectPlacement", None))
+        S = _cs_placement(storey.ObjectPlacement) if storey is not None else None
+        why, pts, d = None, [], None
+        if item is None or not item.is_a("IfcExtrudedAreaSolid"):
+            why = "its body is not one extruded profile"
+        else:
+            pts = _cs_profile_points(item.SweptArea)
+            d = _cs_unit([float(c) for c in item.ExtrudedDirection.DirectionRatios])
+        if why is None and (P is None or S is None):
+            why = "it is in no storey, or its placement cannot be read"
+        elif why is None and len(pts) < 3:
+            why = "its profile is not drawn with straight edges"
+        elif why is None and (d is None or abs(d[2]) < 1e-6):
+            why = "its body is not extruded out of its profile's plane"
+        W = _cs_compose(P, _cs_axes(item.Position)) if why is None else None
+        if why is None and abs(W[2][2]) < 0.05:
+            why = "its faces stand on edge"
+        if why is not None:
+            if not refuse:
+                return None
+            raise DataspatiumError("slab #%d %r cannot take an opening: %s" % (slab.id(), _ifc_text(slab.Name) or "", why))
+        outline = Polygon(pts)
+        if not outline.is_valid:
+            outline = outline.buffer(0)
+        t = float(item.Depth) * d[2]
+        faces = (0.0, t) if t * W[2][2] > 0 else (t, 0.0)
+        return {"plane": _cs_axes(item.Position), "world": W, "faces": faces, "outline": outline, "storey": storey, "S": S}
+
+    def plane_point(self, f, p):
+        """A point (x, y) of the storey's plane in metres, projected straight down onto the plane of a slab's profile (slab_plane):
+        (x, y) in that plane's coordinates, in file units."""
+        q = _cs_at(f["S"], (self.u(p[0]), self.u(p[1]), 0.0))
+        W = f["world"]
+        n, o = W[2], W[3]
+        q[2] += _cs_dot([o[i] - q[i] for i in range(3)], n) / n[2]
+        local = _cs_at(_cs_invert(W), q)
+        return round(local[0], 9), round(local[1], 9)
+
+    def slab_hole_body(self, f, local, kind, depth):
+        """The body of an opening in a slab (slab_plane f), in the slab's coordinates: the outline local ((x, y) in the profile's plane,
+        file units) extruded along the plane's normal through the slab and SLAB_MARGIN past both faces (kind through), or depth (file
+        units) into it from its top or bottom face and SLAB_MARGIN out past that face."""
+        low, high = f["faces"]
+        up = 1.0 if high >= low else -1.0
+        m = self.u(self.SLAB_MARGIN)
+        if kind == "through":
+            a, b = low - up * m, high + up * m
+        elif kind == "top":
+            a, b = high - up * depth, high + up * m
+        else:
+            a, b = low - up * m, low + up * depth
+        w0, w1 = min(a, b), max(a, b)
+        P = f["plane"]
+        position = self.m.createIfcAxis2Placement3D(self.point(*[round(c, 9) for c in _cs_at(P, (0.0, 0.0, w0))]),
+                                                    self.direction(*[round(c, 12) for c in P[2]]), self.direction(*[round(c, 12) for c in P[0]]))
+        profile = self.m.createIfcArbitraryClosedProfileDef("AREA", None, self.closed(local))
+        return self.m.createIfcExtrudedAreaSolid(profile, position, self.direction(0, 0, 1), round(w1 - w0, 9))
+
+    def slab_holes(self, slab):
+        """The openings of create_slab_opening's form in a slab, as refit_slab_holes keeps them: [{"opening", "plan": its outline in the
+        storey's plane in metres, "kind": through, top or bottom, "depth": a recess's, file units}], the profile read in the slab's
+        plane (slab_hole); an opening of another form is left out."""
+        f = self.slab_plane(slab, refuse=False)
+        out = []
+        for rel in (getattr(slab, "HasOpenings", None) or ()) if f is not None else ():
+            o = rel.RelatedOpeningElement
+            got = self.slab_hole(o, slab, f)
+            if got is None:
+                continue
+            poly, w0, w1 = got
+            up = 1.0 if f["faces"][1] >= f["faces"][0] else -1.0  # heights along the normal, from the underside up
+            low, high = up * f["faces"][0], up * f["faces"][1]
+            h0, h1, tol = min(up * w0, up * w1), max(up * w0, up * w1), self.u(0.001)
+            if h0 <= low + tol and h1 >= high - tol:
+                kind, depth = "through", None
+            elif h1 >= high - tol:
+                kind, depth = "top", high - h0
+            else:
+                kind, depth = "bottom", h1 - low
+            W, s = f["world"], self.scale
+            plan = []
+            for x, y in list(poly.exterior.coords)[:-1]:
+                q = _cs_at(_cs_invert(f["S"]), _cs_at(W, (x, y, 0.0)))
+                plan.append((round(q[0] * s, 9), round(q[1] * s, 9)))
+            out.append({"opening": o, "plan": plan, "kind": kind, "depth": depth})
+        return out
+
+    def slab_hole(self, opening, slab, f):
+        """(outline, w0, w1) of an opening in a slab (slab_plane f) whose body is one profile with straight edges extruded at right
+        angles to the slab's profile plane: the outline (shapely, in the plane's coordinates) and the stretch along the plane's normal
+        it fills, in file units; None for another form."""
+        from shapely.geometry import Polygon
+        rep = getattr(opening, "Representation", None)
+        bodies = [r for r in (rep.Representations if rep is not None else ()) if (r.RepresentationIdentifier or "") == "Body"]
+        items = list(bodies[0].Items or ()) if len(bodies) == 1 else []
+        Po, Ps = _cs_placement(getattr(opening, "ObjectPlacement", None)), _cs_placement(getattr(slab, "ObjectPlacement", None))
+        if len(items) != 1 or not items[0].is_a("IfcExtrudedAreaSolid") or Po is None or Ps is None:
+            return None
+        item = items[0]
+        X = _cs_compose(_cs_invert(f["world"]), _cs_compose(Po, _cs_axes(item.Position)))
+        d = _cs_unit(_cs_turn(X, [float(c) for c in item.ExtrudedDirection.DirectionRatios]))
+        if d is None or abs(abs(X[2][2]) - 1.0) > 1e-6 or abs(abs(d[2]) - 1.0) > 1e-6:
+            return None
+        pts = [_cs_at(X, (x, y, 0.0)) for x, y in _cs_profile_points(item.SweptArea)]
+        if len(pts) < 3:
+            return None
+        poly = Polygon([(p[0], p[1]) for p in pts])
+        if not poly.is_valid or poly.area <= 0:
+            return None
+        z0 = X[3][2]
+        z1 = z0 + float(item.Depth) * d[2]
+        return poly, min(z0, z1), max(z0, z1)
+
+    def refit_slab_holes(self, slab, holes):
+        """Draw the openings of slab_holes anew in a slab that edit_element or mirror_elements changed, where their outlines lie in the
+        storey's plan, through it or as deep from the same face as before; a note for those it cannot."""
+        f = self.slab_plane(slab, refuse=False) if holes else None
+        for h in holes:
+            o = h["opening"]
+            if f is None:
+                self.note_once("opening %s keeps its body: slab %s is no longer of a form the app reads" % (self.element_label(o), self.element_label(slab)))
+                continue
+            old = o.Representation
+            o.Representation = self.shape(self.slab_hole_body(f, [self.plane_point(f, p) for p in h["plan"]], h["kind"], h["depth"]))
+            self.drop(old)
+            self.touch(o)
 
     # -- spaces and their boundaries
     # First-level boundaries (IFC4: IfcRelSpaceBoundary1stLevel; IFC2X3, which has no such class: IfcRelSpaceBoundary named '1stLevel',
@@ -3391,7 +3621,11 @@ class _ChangeSet:
                     self.note_once("doors and windows keep their types, whose shapes are not mirrored: a mirrored door opens to the side its type gives")
             elif self.edit_kind(e) == "slab":
                 f = self.slab_frame(e)
+                holes = self.slab_holes(e)
                 self.edit_slab(e, {"outline": [mirrored(p) for p in reversed(f["outline"])]})
+                for h in holes:  # its openings where their mirror images lie (1.33.0)
+                    h["plan"] = [mirrored(p) for p in reversed(h["plan"])]
+                self.refit_slab_holes(e, holes)
             elif e.is_a("IfcSpace") and self.space_body(e) is not None and self.space_storey(e) is not None:
                 self.mirror_space(e, _cs_placement(self.space_storey(e).ObjectPlacement), reflection)
             else:
@@ -3982,7 +4216,11 @@ class _ChangeSet:
         if "name" in fields and not e.is_a("IfcRoot"):
             raise DataspatiumError("%s #%d has no name to change" % (e.is_a(), e.id()))
         if measures:
+            hosts = [e] if kind == "slab" else [p for p in self.parts_of(e) if p.is_a("IfcSlab")] if kind == "roof" else []
+            holes = [(x, self.slab_holes(x)) for x in hosts if getattr(x, "HasOpenings", None)]
             getattr(self, "edit_" + kind)(e, op)
+            for x, held in holes:  # openings in a slab or a roof's slabs stay where they lie in the plan (1.33.0)
+                self.refit_slab_holes(x, held)
         if "name" in fields:
             e.Name = str(op["name"]).strip()[:255]
             for rec in self.created:
@@ -5561,6 +5799,9 @@ class _ChangeSet:
                 self.deleted.append(rec)
                 self.changed.pop(f.id(), None)
                 self.unbounded.update(b.RelatingSpace.id() for b in (getattr(f, "ProvidesBoundaries", None) or ()) if b.RelatingSpace is not None)
+                for v in getattr(f, "VoidsElements", None) or ():
+                    if v.RelatingBuildingElement.id() not in ids:
+                        self.touch(v.RelatingBuildingElement)  # the host's net quantities without the opening (1.33.0)
                 ifcopenshell.api.root.remove_product(self.m, product=f)  # with its space boundaries (IfcOpenShell's remove_boundary)
 
     def op_set_site(self, op):
@@ -8676,7 +8917,8 @@ class _ChangeSet:
 
     def qto_slab(self, slab):
         """A slab of one extruded profile (slab_face): Width its thickness, Perimeter, Length and Depth when the profile is a
-        rectangle, the profile's area and the volume; Net as Gross when it has no openings (the write tools cut none in slabs)."""
+        rectangle, the profile's area and the volume; Net as Gross when it has no openings, and since 1.33.0 less those of
+        create_slab_opening's form (slab_net), else without the net values."""
         face = self.slab_face(slab)
         if face is None:
             return None
@@ -8686,7 +8928,37 @@ class _ChangeSet:
             values.update({"Length": ("length", rect[0]), "Depth": ("length", rect[1])})
         if not (getattr(slab, "HasOpenings", None) or ()):
             values.update({"NetArea": ("area", area), "NetVolume": ("volume", area * width)})
+        else:
+            net = self.slab_net(slab, area, width)
+            if net is not None:
+                values.update({"NetArea": ("area", net[0]), "NetVolume": ("volume", net[1])})
         return values
+
+    def slab_net(self, slab, area, width):
+        """(net area m², net volume m³) of a slab whose openings are all of create_slab_opening's form (slab_hole), from its gross area
+        and thickness: an opening through it takes its area within the profile from both, a recess only its volume within the slab;
+        None when an opening is of another form."""
+        from shapely.ops import unary_union
+        f = self.slab_plane(slab, refuse=False)
+        if f is None:
+            return None
+        low, high = sorted(f["faces"])
+        through, recesses = [], []
+        for rel in getattr(slab, "HasOpenings", None) or ():
+            got = self.slab_hole(rel.RelatedOpeningElement, slab, f)
+            if got is None:
+                return None
+            poly, w0, w1 = got
+            part = poly.intersection(f["outline"])
+            if w0 <= low + 1e-9 and w1 >= high - 1e-9:
+                through.append(part)
+            else:
+                recesses.append((part, max(0.0, min(w1, high) - max(w0, low))))
+        s = self.scale
+        cut = unary_union(through) if through else None
+        holes = cut.area * s * s if cut is not None else 0.0
+        hollow = sum((p.difference(cut) if cut is not None else p).area * d for p, d in recesses) * s * s * s
+        return area - holes, (area - holes) * width - hollow
 
     def qto_plate(self, plate):
         """A plate, such as a curtain wall's panel, as a slab (qto_slab): Width its thickness, Perimeter, the area of its face and the

@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.28.0",
+  "catalogue": "1.29.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -43,7 +43,7 @@
       "value": 200,
       "unit": "characters",
       "applies": "validator",
-      "where": "the texts the validator cuts to this length: names, descriptions, long names, set_approval's texts, set_reference_designation's designations, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name; define_pset_template's names, ifc_class and predefined_type of change_class, create_assembly's name, predefined_type, object_type and type_name, create_coverings' name (set_attributes has attribute_length)"
+      "where": "the texts the validator cuts to this length: names, descriptions, long names, set_approval's texts, set_reference_designation's designations, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name; define_pset_template's names, ifc_class and predefined_type of change_class, create_assembly's name, predefined_type, object_type and type_name, create_coverings' name, create_slab_opening's name (set_attributes has attribute_length)"
     },
     "attribute_length": {
       "value": 255,
@@ -112,7 +112,7 @@
       "value": 500,
       "unit": "count",
       "applies": "both",
-      "where": "create_element: the corners of shape.outline"
+      "where": "create_element: the corners of shape.outline; create_slab_opening: the corners of outline"
     },
     "min_wall_length": {
       "value": 0.01,
@@ -5040,6 +5040,56 @@
         {
           "tool": {"ids": ["new-4"], "predefined_type": "CLADDING", "type": null, "thickness": 0.022, "height": null, "side": "right", "name": "Cladding"},
           "operation": {"tool": "create_coverings", "ids": ["new-4"], "predefined_type": "CLADDING", "type": null, "thickness": 0.022, "height": null, "side": "right", "name": "Cladding"}
+        }
+      ]
+    },
+    {
+      "name": "create_slab_opening",
+      "since": "1.29.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Cut an opening or a recess in a slab or a roof's slab, such as a stairwell (IfcOpeningElement).",
+      "description": "Cut an opening through a slab, or a recess into it, such as a stairwell, a shaft or a pocket in a floor build-up (slab_id: the id, GlobalId or ref of an IfcSlab; for a roof, one of its roof slabs, not the IfcRoof). The opening is outline, its [x, y] corners in metres in the plane of the slab's storey (a roof's slab: the roof's storey), or the rectangle from at (its corner of the least x and y) width metres along x and length metres along y; give one or the other. It is seen from above: the outline is projected straight down onto the slab, and the opening's body (an IfcOpeningElement that voids the slab by an IfcRelVoidsElement, placed in the slab) is extruded at right angles to the slab's faces, so that in a sloping roof slab it goes square through the slope. With depth null it goes through the slab (PredefinedType OPENING); with depth (metres, less than the slab's thickness) it is a recess (RECESS; IFC2X3: ObjectType Recess) cut that deep from the slab's top, or with side bottom from its underside. The slab's net area loses an opening through it, and its net volume both openings and recesses (Qto_SlabBaseQuantities). The opening keeps its place in the plan when edit_element changes the slab's outline or thickness or the roof's pitch, overhang or base, and is mirrored with the slab; it moves, turns and is copied with the slab, and goes when the slab is deleted. Answers the ref of the opening.",
+      "operation": {
+        "type": "object",
+        "description": "outline, or at with width and length; side only with depth.",
+        "properties": {
+          "tool": {"const": "create_slab_opening"},
+          "slab_id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "outline": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "minItems": 3, "maxItems": 500},
+          "at": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+          "width": {"type": ["number", "null"], "exclusiveMinimum": 0},
+          "length": {"type": ["number", "null"], "exclusiveMinimum": 0},
+          "depth": {"type": ["number", "null"], "exclusiveMinimum": 0},
+          "side": {"type": ["string", "null"], "enum": ["top", "bottom", null]},
+          "name": {"type": ["string", "null"], "maxLength": 200}
+        },
+        "required": ["tool", "slab_id"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "slab_id": {"type": ["integer", "string"]},
+          "outline": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}}},
+          "at": {"type": ["array", "null"], "items": {"type": "number"}},
+          "width": {"type": ["number", "null"]},
+          "length": {"type": ["number", "null"]},
+          "depth": {"type": ["number", "null"]},
+          "side": {"type": ["string", "null"]},
+          "name": {"type": ["string", "null"]}
+        }
+      },
+      "limits": ["max_outline", "text_length"],
+      "examples": [
+        {
+          "tool": {"slab_id": "new-6", "outline": null, "at": [8, 6], "width": 1.2, "length": 3, "depth": null, "side": null, "name": "Stairwell"},
+          "operation": {"tool": "create_slab_opening", "slab_id": "new-6", "outline": null, "at": [8, 6], "width": 1.2, "length": 3, "depth": null, "side": null, "name": "Stairwell"}
+        },
+        {
+          "tool": {"slab_id": "1Fq8Wc3xT0vNb6Lr2Hk9sD", "outline": [[1, 1], [3.4, 1], [3.4, 2.2], [1, 2.2]], "at": null, "width": null, "length": null, "depth": 0.05, "side": "top", "name": "Floor recess"},
+          "operation": {"tool": "create_slab_opening", "slab_id": "1Fq8Wc3xT0vNb6Lr2Hk9sD", "outline": [[1, 1], [3.4, 1], [3.4, 2.2], [1, 2.2]], "at": null, "width": null, "length": null, "depth": 0.05, "side": "top", "name": "Floor recess"}
         }
       ]
     }
