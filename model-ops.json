@@ -43,7 +43,7 @@
       "value": 200,
       "unit": "characters",
       "applies": "validator",
-      "where": "the texts the validator cuts to this length: names, descriptions, long names, set_approval's texts, set_reference_designation's designations, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name; define_pset_template's names, ifc_class and predefined_type of change_class, create_assembly's name, predefined_type, object_type and type_name, create_coverings' name, create_slab_opening's name, define_type_from_element's name, create_separation_line's storey and name (set_attributes has attribute_length)"
+      "where": "the texts the validator cuts to this length: names, descriptions, long names, set_approval's texts, set_reference_designation's designations, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name; define_pset_template's names, ifc_class and predefined_type of change_class, create_assembly's name, predefined_type, object_type and type_name, create_coverings' name, create_slab_opening's name, define_type_from_element's name, create_separation_line's storey and name, create_terrain's name, create_building's name, long_name and description, create_storeys_and_grid's building (set_attributes has attribute_length)"
     },
     "attribute_length": {
       "value": 255,
@@ -504,7 +504,7 @@
       "ref": "none",
       "server": true,
       "summary": "Add building storeys, a rectangular grid or both.",
-      "description": "Add building storeys (name and elevation in metres above the first) and/or a grid to the change set. Name the storeys with one numbering for the whole project that follows their height from the lowest up (such as Plan 1, Plan 2 …, a basement below them), and say the entrance level in the description, such as \"Plan 2 (Entré)\"; description and long_name (a longer name) are optional, null when not given. The grid has x_count bays of x_spacing metres along X (axes A, B, …) and y_count bays of y_spacing along Y (axes 1, 2, …), with A1 at (0, 0). A storey that already exists is kept, and gets the description and long_name given. Either may be null.",
+      "description": "Add building storeys (name and elevation in metres above the first) and/or a grid to the change set. Name the storeys with one numbering for the whole project that follows their height from the lowest up (such as Plan 1, Plan 2 …, a basement below them), and say the entrance level in the description, such as \"Plan 2 (Entré)\"; description and long_name (a longer name) are optional, null when not given. The grid has x_count bays of x_spacing metres along X (axes A, B, …) and y_count bays of y_spacing along Y (axes 1, 2, …), with A1 at (0, 0). A storey that already exists is kept, and gets the description and long_name given. Either may be null. Since catalogue 1.30.0 building (null: the model's first building, made under the site when it has none) names the building the storeys go into, by its name, GlobalId, id or a ref of create_building; a storey exists already when that building has one of its name. Storeys of different buildings may have the same name; an operation that takes a storey then names it as building/storey, such as \"House B/Plan 1\", or by its GlobalId, and a name that storeys of two buildings have is refused. Elevations are metres above the building's own placement.",
       "operation": {
         "type": "object",
         "description": "storeys is not empty, or grid is not null.",
@@ -524,6 +524,7 @@
               "additionalProperties": false
             }
           },
+          "building": {"type": ["string", "integer", "null"], "minimum": 1, "maxLength": 200},
           "grid": {
             "type": ["object", "null"],
             "properties": {
@@ -560,6 +561,7 @@
               "additionalProperties": false
             }
           },
+          "building": {"type": ["string", "integer", "null"]},
           "grid": {
             "type": ["object", "null"],
             "properties": {
@@ -5284,6 +5286,47 @@
         {
           "tool": {"id": "new-32", "outline": [[33, 3], [37, 3], [37, 7], [33, 7]], "level": 1},
           "operation": {"tool": "cut_terrain", "id": "new-32", "outline": [[33, 3], [37, 3], [37, 7], [33, 7]], "level": 1}
+        }
+      ]
+    },
+    {
+      "name": "create_building",
+      "since": "1.30.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Add another building on the site, with its own place and storeys (IfcBuilding).",
+      "description": "Add a building of its own on the site, such as a second house, a garage or one of several housing types laid out on a plot: an IfcBuilding aggregated in the IfcSite (made when the model has none), placed with its origin at at [x, y] (null: [0, 0]) and elevation metres (null: 0) in the project's coordinates, its x axis turned rotation degrees counter-clockwise (null: 0) from the project's. Give it storeys with create_storeys_and_grid's building; each storey's plane is then the building's, so that walls, slabs and everything else drawn on them in that plane lie where the building stands, turned with it. name is required and unique among the model's buildings, without a slash, since a storey of a building is named building/storey (such as \"House B/Plan 1\") where storeys of two buildings have the same name; long_name and description (optional) are the building's LongName and Description. In IFC4 and IFC2X3 the building gets ElevationOfRefHeight from the site's elevation that set_site gave. Answers the ref of the building.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "create_building"},
+          "name": {"type": "string", "maxLength": 200, "pattern": "^[^/]*\\S[^/]*$"},
+          "long_name": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 200},
+          "at": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+          "elevation": {"type": ["number", "null"], "minimum": -200, "maximum": 200},
+          "rotation": {"type": ["number", "null"]}
+        },
+        "required": ["tool", "name"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string"},
+          "long_name": {"type": ["string", "null"]},
+          "description": {"type": ["string", "null"]},
+          "at": {"type": ["array", "null"], "items": {"type": "number"}},
+          "elevation": {"type": ["number", "null"]},
+          "rotation": {"type": ["number", "null"]}
+        }
+      },
+      "limits": ["text_length"],
+      "examples": [
+        {
+          "tool": {"name": "Garage", "long_name": "Garage and store", "description": null, "at": [20, 2], "elevation": -0.3, "rotation": 90},
+          "operation": {"tool": "create_building", "name": "Garage", "long_name": "Garage and store", "description": null, "at": [20, 2], "elevation": -0.3, "rotation": 90}
         }
       ]
     }

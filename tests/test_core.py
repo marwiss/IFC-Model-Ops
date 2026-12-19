@@ -3370,6 +3370,95 @@ class TerrainTest(unittest.TestCase):
         self.assertIn("'Facetation'", str(caught.exception))
 
 
+@unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
+class BuildingTest(unittest.TestCase):
+    """create_building and create_storeys_and_grid's building (1.34.0, catalogue 1.30.0; phase K5, the course's sections 128 and
+    129): a second house on the site, placed and turned, with storeys of the same names as the first's."""
+    STOREYS = [{"name": "Plan 1", "elevation": 0}, {"name": "Plan 2", "elevation": 2.8}]
+
+    @staticmethod
+    def box(storey):
+        c = [[0, 0], [8, 0], [8, 5], [0, 5], [0, 0]]
+        return [{"tool": "create_wall", "storey": storey, "start": a, "end": b, "thickness": 0.2, "height": 2.7} for a, b in zip(c, c[1:])]
+
+    def site(self, schema="IFC4X3_ADD2", changeset_id=None):
+        """The base building with Plan 1 and Plan 2 and four walls (new-1 to new-4), and House B (new-5) at (40, 10), 1 m down and
+        turned a quarter, with its own Plan 1 and Plan 2 and four walls (new-6 to new-9)."""
+        model = base_model(schema)
+        cs = core.ChangeSet(model, changeset_id=changeset_id)
+        cs.apply([{"tool": "create_storeys_and_grid", "storeys": self.STOREYS, "grid": None}] + self.box("Plan 1")
+                 + [{"tool": "create_building", "name": "House B", "long_name": "Housing type B", "at": [40, 10], "elevation": -1, "rotation": 90},
+                    {"tool": "create_storeys_and_grid", "building": "new-5", "storeys": self.STOREYS, "grid": None}] + self.box("House B/Plan 1"))
+        return model, cs
+
+    def test_second_house(self):
+        import ifcopenshell.util.element as el
+        model, cs = self.site()
+        site, first, b = model.by_type("IfcSite")[0], model.by_type("IfcBuilding")[0], cs.refs["new-5"]
+        self.assertEqual((b.is_a(), b.Name, b.LongName, b.CompositionType, el.get_aggregate(b)), ("IfcBuilding", "House B", "Housing type B", "ELEMENT", site))
+        self.assertEqual(b.ObjectPlacement.PlacementRelTo, site.ObjectPlacement)
+        m = core._cs_placement(b.ObjectPlacement)
+        self.assertEqual([[round(c, 9) + 0.0 for c in v] for v in m], [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [40.0, 10.0, -1.0]])
+        own = cs.storeys_of(b)
+        self.assertEqual(([s.Name for s in own], [s.Name for s in cs.storeys_of(first)]), (["Plan 1", "Plan 2"], ["Plan 1", "Plan 2"]), "storeys of their own")
+        wall = cs.refs["new-6"]
+        self.assertEqual(el.get_container(wall), own[0])
+        self.assertEqual(sorted({tuple(round(c, 6) + 0.0 for c in p[:2]) for p in cs.world_points(wall)})[:2], [(39.9, 9.9), (39.9, 18.1)],
+                         "drawn from (0, 0) to (8, 0) in the turned building: from (40, 10) to (40, 18)")
+        self.assertEqual(min(round(p[2], 6) for p in cs.world_points(wall)), -1.0)
+        # A storey both buildings have is refused by its name alone, and taken as building/storey or by its GlobalId.
+        with self.assertRaises(core.ModelOpsError) as caught:
+            cs.apply([{"tool": "create_spaces", "storey": "Plan 1", "rooms": None}])
+        self.assertIn("building/storey (Building/Plan 1, House B/Plan 1)", str(caught.exception))
+        cs.apply([{"tool": "create_spaces", "storey": "house b/plan 1", "rooms": None}, {"tool": "create_spaces", "storey": cs.storeys_of(first)[0].GlobalId, "rooms": None}])
+        ours = [s for s in model.by_type("IfcSpace") if el.get_aggregate(s) == own[0]]
+        self.assertEqual(len(ours), 1)
+        self.assertAlmostEqual(el.get_psets(ours[0])["Qto_SpaceBaseQuantities"]["Height"], 2.8, 6, "up to House B's own Plan 2")
+        self.assertEqual(cs.storey(None), cs.storeys_of(first)[0], "without a name: the first building's lowest storey")
+        self.assertEqual([(s["storey"], s["closed"]) for s in core.topology(model)][:2], [("Plan 1", True), ("Plan 1", True)])
+        # An existing storey is found in the building named, not in another.
+        cs.apply([{"tool": "create_storeys_and_grid", "building": "House B", "storeys": [{"name": "Plan 2", "elevation": 2.8, "description": "Upper"}], "grid": None}])
+        self.assertEqual(([s.Description for s in cs.storeys_of(b)], [s.Description for s in cs.storeys_of(first)]), ([None, "Upper"], [None, None]))
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        self.assertEqual(rule_errors(model), [])
+
+    def test_global_ids(self):
+        self.assertEqual(self.site(changeset_id="k5")[1].global_ids(), self.site(changeset_id="k5")[1].global_ids(),
+                         "the same GlobalIds wherever the change set is applied")
+
+    def test_ifc4_and_ifc2x3(self):
+        """The height above the sea that set_site gave goes to the new building's ElevationOfRefHeight, which IFC 4.3 deprecates."""
+        for schema in ("IFC4", "IFC2X3", "IFC4X3_ADD2"):
+            with self.subTest(schema):
+                model = base_model(schema)
+                cs = core.ChangeSet(model)
+                cs.apply([{"tool": "set_site", "latitude": 59.3, "longitude": 18.0, "elevation": 12.5},
+                          {"tool": "create_building", "name": "Shed", "at": [5, 5], "elevation": -0.5}])
+                b = cs.refs["new-1"]
+                self.assertEqual(b.ElevationOfRefHeight, None if schema == "IFC4X3_ADD2" else 12.0)
+                self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+                self.assertEqual(rule_errors(model), [])
+
+    def test_refused(self):
+        model, cs = self.site()
+        for op, words in (({"name": " "}, "needs a name"), ({"name": "A/B"}, "cannot have a slash"), ({"name": "house b"}, "already"),
+                          ({"name": "C", "elevation": 300}, "at most 200 m"), ({"name": "C", "at": [1]}, "at must be [x, y]")):
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([dict({"tool": "create_building"}, **op)])
+                self.assertIn(words, str(caught.exception))
+        self.assertEqual(len(model.by_type("IfcBuilding")), 2, "a refused step leaves nothing behind")
+        for building, words in (("new-6", "must name a building"), ("House C", "no building named 'House C'")):
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([{"tool": "create_storeys_and_grid", "building": building, "storeys": [{"name": "Plan 9", "elevation": 9}], "grid": None}])
+                self.assertIn(words, str(caught.exception))
+        self.assertEqual(len(model.by_type("IfcBuildingStorey")), 4)
+        with self.assertRaises(core.ModelOpsError) as caught:
+            cs.apply(self.box("House B/Plan 9"))
+        self.assertIn("House B/Plan 2", str(caught.exception), "the storeys listed with their buildings")
+
+
 def _is_guard(e):
     return core._ifc_is_guard(e)
 

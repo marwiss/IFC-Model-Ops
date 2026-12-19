@@ -1150,9 +1150,21 @@ class _ChangeSet:
             the terrain under an outline in the project's plan, in place: the triangles it crosses split along it on their own planes
             and their neighbours divided at the new points, so that the surface stays closed (terrain_split, _terrain_ears); level null
             flags the ground inside -2, a void, in IFC 4.3 and leaves it out in IFC4, and a level lays it flat at that height.
+        create_building {name, long_name, description, at, elevation, rotation}
+            an IfcBuilding with a ref aggregated in the site, its origin at `at` and `elevation` in the project's coordinates and turned
+            `rotation` degrees (project_placement); its name is unique among the buildings and has no slash.
+    and new fields:
+        create_storeys_and_grid {..., building}
+            the building the storeys go into (building_named: a name, GlobalId, STEP id or ref; null the first, as before); a storey of
+            that name in it is the one that exists.
+    and a changed behaviour:
+        storey
+            the storey an operation names: a name that storeys of two buildings have is refused, and building/storey or the storey's
+            GlobalId names one; without a name, the lowest of the first building that has storeys. A space's default height and a
+            slab's IsExternal look at the storeys of its own building (storeys_beside).
     """
 
-    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain")
+    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
@@ -1331,19 +1343,89 @@ class _ChangeSet:
         return [self.entity(x) for x in ids]
 
     def storey(self, name, top=False):
-        """A storey by its name; without one the lowest, or with top the highest."""
+        """A storey by its name; without one the lowest, or with top the highest. Since 1.34.0 a model may hold more than one building
+        (create_building): a name is looked for among all the storeys, and a name that storeys of two buildings have is refused, to
+        be given as "building/storey" (the building's name, a slash and the storey's) or as the storey's GlobalId, which are taken
+        too; without a name the storey is the lowest (or highest) of the first building that has storeys."""
         storeys = self.m.by_type("IfcBuildingStorey")
         if not storeys:
             raise DataspatiumError("the model has no storey; create one with create_storeys_and_grid first")
         if name is None or str(name).strip() == "":
-            ordered = sorted(storeys, key=lambda s: _topo_elevation(s, self.scale))  # IFC4.3's storeys have their height in the placement
+            pool = next((own for own in (self.storeys_of(b) for b in self.m.by_type("IfcBuilding")) if own), storeys)
+            ordered = sorted(pool, key=lambda s: _topo_elevation(s, self.scale))  # IFC4.3's storeys have their height in the placement
             return ordered[-1] if top else ordered[0]
+        text = str(name)
+        if len(text) == 22 and self.GUID_CHARS.issuperset(text):
+            try:
+                e = self.m.by_guid(text)
+            except Exception:
+                e = None
+            if e is not None and e.is_a("IfcBuildingStorey"):
+                return e
+
+        def same(a, b, exact):
+            a, b = str(a or "").strip(), str(b or "").strip()
+            return a == b if exact else a.lower() == b.lower()
         for exact in (True, False):
-            for s in storeys:
-                a, b = str(s.Name or ""), str(name)
-                if (a == b) if exact else (a.lower() == b.lower()):
-                    return s
-        raise DataspatiumError("no storey named %r; the storeys are %s" % (name, ", ".join(str(s.Name) for s in storeys)))
+            found = [s for s in storeys if same(s.Name, text, exact)]
+            owners = {}
+            for s in found:
+                owners.setdefault(self.building_of(s), s)
+            if len(owners) > 1:
+                raise DataspatiumError("storeys of %d buildings are named %r; give the storey as building/storey (%s) or by its GlobalId"
+                                       % (len(owners), text, ", ".join("%s/%s" % (_ifc_text(b.Name) if b is not None else "?", _ifc_text(s.Name)) for b, s in owners.items())))
+            if found:
+                return found[0]
+        for exact in (True, False):
+            for k in [k for k, c in enumerate(text) if c == "/"]:
+                for b in self.m.by_type("IfcBuilding"):
+                    if same(b.Name, text[:k], exact):
+                        for s in self.storeys_of(b):
+                            if same(s.Name, text[k + 1:], exact):
+                                return s
+        raise DataspatiumError("no storey named %r; the storeys are %s" % (name, ", ".join(self.storey_label(s) for s in storeys)))
+
+    def building_of(self, storey):
+        """The IfcBuilding a storey (or a part of one) is aggregated in, or None."""
+        e = storey
+        for _ in range(8):
+            e = next((r.RelatingObject for r in (getattr(e, "Decomposes", None) or ()) if r.is_a("IfcRelAggregates")), None)
+            if e is None or e.is_a("IfcBuilding"):
+                return e
+        return None
+
+    def storeys_of(self, building):
+        """The storeys of a building, in the file's order."""
+        return [s for s in self.m.by_type("IfcBuildingStorey") if self.building_of(s) == building]
+
+    def storeys_beside(self, storey):
+        """The storeys of the storey's building (all the model's when it is in none), which its height is measured against."""
+        b = self.building_of(storey)
+        return self.storeys_of(b) if b is not None else self.m.by_type("IfcBuildingStorey")
+
+    def storey_label(self, s):
+        """A storey's name, after its building's when the model has more than one building."""
+        if len(self.m.by_type("IfcBuilding")) > 1 and self.building_of(s) is not None:
+            return "%s/%s" % (_ifc_text(self.building_of(s).Name), _ifc_text(s.Name))
+        return str(s.Name)
+
+    def building_named(self, given):
+        """create_storeys_and_grid's building: an IfcBuilding by its name, GlobalId, STEP id or ref; null is the model's first
+        building, made under the site when it has none (building)."""
+        if given is None or str(given).strip() == "":
+            return self.building()
+        text = str(given).strip()
+        if isinstance(given, int) or text in self.refs or (len(text) == 22 and self.GUID_CHARS.issuperset(text) and not text.isdigit()):
+            e = self.entity(given)
+            if not e.is_a("IfcBuilding"):
+                raise DataspatiumError("building must name a building (IfcBuilding), not %s #%d" % (e.is_a(), e.id()))
+            return e
+        buildings = self.m.by_type("IfcBuilding")
+        for exact in (True, False):
+            found = [b for b in buildings if (str(b.Name or "") == text if exact else str(b.Name or "").lower() == text.lower())]
+            if found:
+                return found[0]
+        raise DataspatiumError("no building named %r; the buildings are %s" % (text, ", ".join(str(b.Name) for b in buildings) or "none"))
 
     def container(self, e):
         import ifcopenshell.util.element as el
@@ -1614,12 +1696,12 @@ class _ChangeSet:
         grid = op.get("grid")
         if not storeys and not grid:
             raise DataspatiumError("give storeys, a grid or both")
-        building = self.building()
+        if any(not isinstance(s, dict) or not str(s.get("name") or "").strip() for s in storeys):
+            raise DataspatiumError("every storey needs a name")
+        building = self.building_named(op.get("building"))  # catalogue 1.30.0: the building the storeys go into
         made = []
         for s in storeys:
-            if not isinstance(s, dict) or not str(s.get("name") or "").strip():
-                raise DataspatiumError("every storey needs a name")
-            existing = [x for x in self.m.by_type("IfcBuildingStorey") if str(x.Name or "") == str(s["name"])]
+            existing = [x for x in self.storeys_of(building) if str(x.Name or "") == str(s["name"])]
             if existing:
                 self.storey_texts(existing[0], s, touch=True)
                 made.append(existing[0])
@@ -2563,7 +2645,7 @@ class _ChangeSet:
             kind = str(getattr(slab, "PredefinedType", None) or "")
         if kind == "ROOF" or (floor and kind == "BASESLAB"):
             return True
-        levels = [_topo_elevation(s, self.scale) for s in self.m.by_type("IfcBuildingStorey")]
+        levels = [_topo_elevation(s, self.scale) for s in self.storeys_beside(storey)]
         z = _topo_elevation(storey, self.scale)
         return z <= min(levels) + 1e-6 if floor else z >= max(levels) - 1e-6
 
@@ -2794,7 +2876,7 @@ class _ChangeSet:
     def storey_height(self, storey):
         """The default height of a storey's spaces in metres: up to the next storey, else to the top of its walls, else 3."""
         z = _topo_elevation(storey, self.scale)
-        above = sorted(e for e in (_topo_elevation(s, self.scale) for s in self.m.by_type("IfcBuildingStorey")) if e > z + 1e-6)
+        above = sorted(e for e in (_topo_elevation(s, self.scale) for s in self.storeys_beside(storey)) if e > z + 1e-6)
         if above:
             return above[0] - z
         top = self.wall_extent(storey)[1]
@@ -6262,12 +6344,19 @@ class _ChangeSet:
         self.register(e, site)
 
     def terrain_frame(self, site):
-        """A placement relative to the site's whose coordinates are the project's: the site's own placement turned back, so that a
-        point of the terrain is where the project's coordinates put it however the site is placed."""
-        frame = _cs_placement(site.ObjectPlacement)
+        """A placement relative to the site's whose coordinates are the project's (project_placement)."""
+        return self.project_placement(site.ObjectPlacement, 0.0, 0.0, 0.0)
+
+    def project_placement(self, parent, x, y, z, angle=0.0):
+        """A placement relative to `parent` whose origin lies at (x, y, z) metres in the project's coordinates, its x axis turned angle
+        degrees counter-clockwise from the project's: the parent's own placement turned back, so that it lies there however the
+        parent is placed."""
+        frame = _cs_placement(parent)
         if frame is None:
-            raise DataspatiumError("the site's placement cannot be followed; place the IfcSite with an IfcLocalPlacement")
-        return self.matrix_placement(site.ObjectPlacement, _cs_invert(frame))
+            raise DataspatiumError("the placement of the site cannot be followed; place it with an IfcLocalPlacement")
+        a = math.radians(angle)
+        m = [[math.cos(a), math.sin(a), 0.0], [-math.sin(a), math.cos(a), 0.0], [0.0, 0.0, 1.0], [self.u(x), self.u(y), self.u(z)]]
+        return self.matrix_placement(parent, _cs_compose(_cs_invert(frame), m))
 
     def terrain_input(self, op):
         """create_terrain's heights as ([(x, y, z)] in file units, [(i, j, k)] counter-clockwise seen from above, from 0), every point
@@ -6523,6 +6612,40 @@ class _ChangeSet:
                     out_tris.append(f)
                     out_flags.append(out_flags[n])
         return pts, out_tris, out_flags, inside
+
+    # -- more buildings on the site (1.34.0, phase K5 of the course rebuild: the course's sections 128 and 129)
+    def op_create_building(self, op):
+        """A building of its own on the site (the course's housing types laid out on the site): an IfcBuilding with a ref, aggregated in
+        the IfcSite (made when the model has none), placed at `at` and `elevation` in the project's coordinates and turned `rotation`
+        degrees (project_placement), so that its storeys (create_storeys_and_grid's building) and everything drawn in their planes
+        lie where the building is put. Its name is unique among the model's buildings, so that "building/storey" names a storey
+        (storey). In IFC4 and IFC2X3 it gets ElevationOfRefHeight from the site's RefElevation, as set_site gives the others."""
+        import ifcopenshell.api.aggregate
+        name = str(op.get("name") or "").strip()
+        if not name:
+            raise DataspatiumError("a building needs a name")
+        if "/" in name:
+            raise DataspatiumError("a building's name cannot have a slash, which names a storey as building/storey")
+        taken = [b for b in self.m.by_type("IfcBuilding") if str(b.Name or "").strip().lower() == name.lower()]
+        if taken:
+            raise DataspatiumError("the model has a building named %r already (#%d); give the new one another name" % (name, taken[0].id()))
+        x, y = _cs_xy(op.get("at") if op.get("at") is not None else [0, 0], "at")
+        z = _cs_num(op, "elevation", 0.0)
+        if abs(z) > self.MAX_DEPTH:
+            raise DataspatiumError("elevation must be at most %g m above or below the project's zero" % self.MAX_DEPTH)
+        angle = _cs_num(op, "rotation", 0.0, unit="degrees")
+        site = self.site()
+        b = self.root("IfcBuilding", name)
+        b.CompositionType = "ELEMENT"
+        for key, attribute in (("long_name", "LongName"), ("description", "Description")):
+            value = str(op.get(key) or "").strip()[:self.IFC_TEXT]
+            if value:
+                setattr(b, attribute, value)
+        b.ObjectPlacement = self.project_placement(site.ObjectPlacement, x, y, z, angle)
+        if self.m.schema != "IFC4X3" and site.RefElevation is not None:
+            b.ElevationOfRefHeight = float(site.RefElevation) + _cs_placement(b.ObjectPlacement)[3][2]
+        ifcopenshell.api.aggregate.assign_object(self.m, products=[b], relating_object=site)
+        self.register(b, site)
 
     # -- the model's responsible party (recommendation 8 of the study of the IFC and BCF guidelines)
     def op_set_document(self, op):
