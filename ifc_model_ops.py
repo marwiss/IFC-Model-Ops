@@ -1153,6 +1153,12 @@ class _ChangeSet:
         create_building {name, long_name, description, at, elevation, rotation}
             an IfcBuilding with a ref aggregated in the site, its origin at `at` and `elevation` in the project's coordinates and turned
             `rotation` degrees (project_placement); its name is unique among the buildings and has no slash.
+        create_existing_building {name, outline, base, height, top, status, building}
+            a building that stands already as a simple volume: an IfcBuildingElementProxy with a ref, the outline extruded from base
+            (null: the lowest height of the terrain at its corners, existing_base) to base + height or top, all in the project's
+            coordinates, its status (null: EXISTING) in Pset_BuildingElementProxyCommon.Status (IFC2X3's set has none: a note) and
+            Qto_BuildingElementProxyQuantities; contained in an IfcBuilding of its own of the name (building true or null) or in the
+            site. delete_elements takes a building left with nothing in it along with the element it held.
     and new fields:
         create_storeys_and_grid {..., building}
             the building the storeys go into (building_named: a name, GlobalId, STEP id or ref; null the first, as before); a storey of
@@ -1164,7 +1170,7 @@ class _ChangeSet:
             slab's IsExternal look at the storeys of its own building (storeys_beside).
     """
 
-    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building")
+    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
@@ -6175,7 +6181,7 @@ class _ChangeSet:
             raise DataspatiumError("deleting needs confirm: true, which the person gives")
         targets = self.elements(op)
         ids = {e.id() for e in targets}
-        left = []  # ids of placements and IFC2X3 covering relationships the deleted products used, for afterwards
+        left, holders = [], {}  # ids of placements and IFC2X3 covering relationships the deleted products used, for afterwards
         for e in targets:
             fillings = []
             for rel in (getattr(e, "HasOpenings", None) or ()):
@@ -6197,8 +6203,19 @@ class _ChangeSet:
                         self.touch(v.RelatingBuildingElement)  # the host's net quantities without the opening (1.33.0)
                 left += [x.id() for x in [getattr(f, "ObjectPlacement", None)] + list(self.m.get_inverse(f))
                          if x is not None and (x.is_a("IfcObjectPlacement") or x.is_a("IfcRelCoversBldgElements") or x.is_a("IfcRelCoversSpaces"))]
+                holder = self.container(f)
+                if holder is not None and holder.is_a("IfcBuilding"):
+                    holders[holder.id()] = (holder, e)
                 ifcopenshell.api.root.remove_product(self.m, product=f)  # with its space boundaries (IfcOpenShell's remove_boundary)
-        self.sweep_left(left)
+        for holder, e in holders.values():  # 1.34.0: the building of create_existing_building goes with its volume
+            if not any(r.RelatedElements for r in holder.ContainsElements or ()) and not holder.IsDecomposedBy and holder.id() not in ids:
+                rec = self.record(holder, self.container(holder))
+                rec["with"] = e.id()
+                self.deleted.append(rec)
+                self.changed.pop(holder.id(), None)
+                left.append(holder.ObjectPlacement.id() if holder.ObjectPlacement is not None else 0)
+                ifcopenshell.api.root.remove_product(self.m, product=holder)
+        self.sweep_left([i for i in left if i])
 
     def sweep_left(self, ids):
         """After delete_elements (1.33.0): a placement a deleted product had that nothing uses any more (one that a deleted opening
@@ -6646,6 +6663,100 @@ class _ChangeSet:
             b.ElevationOfRefHeight = float(site.RefElevation) + _cs_placement(b.ObjectPlacement)[3][2]
         ifcopenshell.api.aggregate.assign_object(self.m, products=[b], relating_object=site)
         self.register(b, site)
+
+    # -- buildings that stand already, the neighbours' too (1.34.0, phase K5 of the course rebuild: the course's section 128)
+    def op_create_existing_building(self, op):
+        """A building that stands already, such as a neighbour's house or a shed to be demolished, as a simple volume (the course models
+        them as cubes): an IfcBuildingElementProxy with a ref, its body the outline extruded from its base to its top, its status
+        (EXISTING unless given) in Pset_BuildingElementProxyCommon.Status, where IFC keeps the status of a proxy (IFC2X3's set has no
+        Status, which a note says), and Qto_BuildingElementProxyQuantities (NetVolume, NetSurfaceArea). With building (the default)
+        it is contained in an IfcBuilding of its own of the name, aggregated in the site, since IFC's building is where a building
+        is named and found, and its common set has no status; without, it is contained in the site itself. The outline and the heights
+        are the project's; base null is the lowest height of the site's terrain at the outline's corners (existing_base), else 0."""
+        import ifcopenshell.api.aggregate
+        from shapely.geometry import Polygon
+        name = str(op.get("name") or "").strip()
+        if not name:
+            raise DataspatiumError("an existing building needs a name")
+        own = op.get("building") is not False
+        if own and "/" in name:
+            raise DataspatiumError("a building's name cannot have a slash, which names a storey as building/storey")
+        if own and any(str(b.Name or "").strip().lower() == name.lower() for b in self.m.by_type("IfcBuilding")):
+            raise DataspatiumError("the model has a building named %r already; give the existing building another name" % name)
+        outline = op.get("outline")
+        if not isinstance(outline, (list, tuple)) or len(outline) < 3:
+            raise DataspatiumError("outline must be at least three [x, y] points")
+        if len(outline) > self.MAX_OUTLINE:
+            raise DataspatiumError("an outline has at most %d corners" % self.MAX_OUTLINE)
+        pts = [_cs_xy(p, "outline") for p in outline]
+        while len(pts) > 1 and pts[-1] == pts[0]:
+            pts.pop()
+        poly = Polygon(pts)
+        if len(set(pts)) < 3 or not poly.is_valid or poly.area < 0.01:
+            raise DataspatiumError("the outline crosses itself or encloses no area")
+        status = str(op.get("status") or "EXISTING").strip().upper()
+        if status not in self.STATUSES:
+            raise DataspatiumError("status must be %s, or null for EXISTING" % ", ".join(self.STATUSES))
+        if (op.get("height") is None) == (op.get("top") is None):
+            raise DataspatiumError("give height (metres above the base) or top (the project's height of the top), one of them")
+        base = _cs_num(op, "base") if op.get("base") is not None else self.existing_base(poly)
+        top = _cs_num(op, "top") if op.get("top") is not None else base + _cs_num(op, "height", positive=True)
+        if top - base < 0.1 or top - base > self.MAX_DEPTH:
+            raise DataspatiumError("the building must be 0.1 to %g m high; from %g m to %g m it is not" % (self.MAX_DEPTH, round(base, 3), round(top, 3)))
+        x0, y0 = poly.bounds[0], poly.bounds[1]
+        site = self.site()
+        e = self.root("IfcBuildingElementProxy", name)
+        if own:
+            holder = self.root("IfcBuilding", name)
+            holder.CompositionType = "ELEMENT"
+            holder.ObjectPlacement = self.project_placement(site.ObjectPlacement, x0, y0, base)
+            ifcopenshell.api.aggregate.assign_object(self.m, products=[holder], relating_object=site)
+            self.register(holder, site, ref=False)
+            e.ObjectPlacement = self.placement(holder.ObjectPlacement, 0, 0, 0)
+        else:
+            holder = site
+            e.ObjectPlacement = self.project_placement(site.ObjectPlacement, x0, y0, base)
+        if _ifc_enum_items(self.check_class("IfcBuildingElementProxy")) is not None:
+            self.predefined(e, "NOTDEFINED")
+        e.Representation = self.prism([(self.u(x - x0), self.u(y - y0)) for x, y in pts], self.u(top - base))
+        self.contain(e, holder)
+        template, pset = self.property_template("Pset_BuildingElementProxyCommon")
+        if template is not None and any(str(p.Name) == "Status" for p in template.HasPropertyTemplates or ()):
+            self.put_properties(e, template, pset, self.checked_properties(template, pset, {"Status": status}))
+        else:
+            self.note_once("Pset_BuildingElementProxyCommon has no Status in %s, so the status %s of %r was left out" % (self.m.schema, status, name))
+        height = top - base
+        self.write_qto(e, "Qto_BuildingElementProxyQuantities", {"NetVolume": ("volume", poly.area * height),
+                                                                 "NetSurfaceArea": ("area", 2 * poly.area + poly.length * height)})
+        self.register(e, holder)
+
+    def existing_base(self, poly):
+        """The lowest height (metres, the project's) of the site's terrain at the corners of a plan polygon, on the triangles that are
+        not void; 0 when the model has no terrain there."""
+        found = []
+        for t in self.m.by_type("IfcGeographicElement") if self.m.schema != "IFC2X3" else ():
+            try:
+                rep, item, points, triangles, flags = self.terrain_of(t)
+            except DataspatiumError:
+                continue
+            frame = _cs_placement(t.ObjectPlacement)
+            if frame is None or abs(frame[2][2] - 1.0) > 1e-9:
+                continue
+            back = _cs_invert(frame)
+            corners = [_cs_at(back, [self.u(x), self.u(y), 0.0]) for x, y in list(poly.exterior.coords)[:-1]]
+            lo = [min(c[k] for c in corners) for k in (0, 1)]
+            hi = [max(c[k] for c in corners) for k in (0, 1)]
+            for k, tri in enumerate(triangles):
+                if flags[k] < 0:
+                    continue
+                a, b, c = (points[i] for i in tri)
+                if max(a[0], b[0], c[0]) < lo[0] or min(a[0], b[0], c[0]) > hi[0] or max(a[1], b[1], c[1]) < lo[1] or min(a[1], b[1], c[1]) > hi[1]:
+                    continue
+                plane = _terrain_plane(a, b, c)
+                for p in corners:
+                    if _cs_in_convex([a[:2], b[:2], c[:2]], p[:2], 1e-9):
+                        found.append(_cs_at(frame, [p[0], p[1], plane(p[0], p[1])])[2] * self.scale)
+        return min(found) if found else 0.0
 
     # -- the model's responsible party (recommendation 8 of the study of the IFC and BCF guidelines)
     def op_set_document(self, op):

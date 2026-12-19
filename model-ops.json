@@ -43,7 +43,7 @@
       "value": 200,
       "unit": "characters",
       "applies": "validator",
-      "where": "the texts the validator cuts to this length: names, descriptions, long names, set_approval's texts, set_reference_designation's designations, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name; define_pset_template's names, ifc_class and predefined_type of change_class, create_assembly's name, predefined_type, object_type and type_name, create_coverings' name, create_slab_opening's name, define_type_from_element's name, create_separation_line's storey and name, create_terrain's name, create_building's name, long_name and description, create_storeys_and_grid's building (set_attributes has attribute_length)"
+      "where": "the texts the validator cuts to this length: names, descriptions, long names, set_approval's texts, set_reference_designation's designations, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name; define_pset_template's names, ifc_class and predefined_type of change_class, create_assembly's name, predefined_type, object_type and type_name, create_coverings' name, create_slab_opening's name, define_type_from_element's name, create_separation_line's storey and name, create_terrain's name, create_building's name, long_name and description, create_storeys_and_grid's building, create_existing_building's name (set_attributes has attribute_length)"
     },
     "attribute_length": {
       "value": 255,
@@ -205,7 +205,7 @@
       "applies": "both",
       "where": "create_roof: the bounding box of the outline, or of the storey's walls, along x and along y"
     },
-    "max_depth": {"value": 200, "unit": "m", "applies": "both", "where": "create_element: shape.depth; create_coverings: height"},
+    "max_depth": {"value": 200, "unit": "m", "applies": "both", "where": "create_element: shape.depth; create_coverings: height; create_building: elevation, above or below; create_existing_building: the height from base to top"},
     "min_risers": {
       "value": 2,
       "unit": "count",
@@ -318,7 +318,7 @@
     },
     "statuses": {
       "values": ["NEW", "EXISTING", "DEMOLISH", "TEMPORARY"],
-      "where": "Status in the element's common property set: status of create_wall, create_slab and create_roof"
+      "where": "Status in the element's common property set: status of create_wall, create_slab and create_roof, and of create_existing_building (Pset_BuildingElementProxyCommon)"
     },
     "door_operations": {
       "values": [
@@ -5327,6 +5327,53 @@
         {
           "tool": {"name": "Garage", "long_name": "Garage and store", "description": null, "at": [20, 2], "elevation": -0.3, "rotation": 90},
           "operation": {"tool": "create_building", "name": "Garage", "long_name": "Garage and store", "description": null, "at": [20, 2], "elevation": -0.3, "rotation": 90}
+        }
+      ]
+    },
+    {
+      "name": "create_existing_building",
+      "since": "1.30.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Add a building that stands already, such as a neighbour's house, as a simple volume with its status (IfcBuildingElementProxy).",
+      "description": "Add a building that stands already, such as a neighbour's house or a shed that is to be demolished, as a simple volume from its footprint and its height, as a map gives them: an IfcBuildingElementProxy whose body is outline [[x, y]] (metres in the project's plan, at least three corners, not crossing itself) extruded from base to its top. base (null: the lowest height of the site's terrain at the outline's corners, else 0) and top are metres in the project's height, as create_terrain's heights; give height (metres above base) or top, one of them; it is 0.1 to max_depth metres high. status (null: EXISTING) is NEW, EXISTING, DEMOLISH or TEMPORARY, written in Pset_BuildingElementProxyCommon.Status, the proxy's common set (IFC2X3's has no Status, which a note says); the proxy gets Qto_BuildingElementProxyQuantities NetVolume and NetSurfaceArea. With building true or null it is contained in an IfcBuilding of its own named name, aggregated in the IfcSite and placed at the footprint, so that the building is found by its name; name is then unique among the model's buildings and has no slash. With building false it is contained in the IfcSite itself. Deleting the volume deletes its building too when nothing else is in it. Answers the ref of the volume.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "create_existing_building"},
+          "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "outline": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "minItems": 3, "maxItems": 500},
+          "base": {"type": ["number", "null"], "minimum": -200, "maximum": 200},
+          "height": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 200},
+          "top": {"type": ["number", "null"], "minimum": -200, "maximum": 400},
+          "status": {"type": ["string", "null"], "enum": ["NEW", "EXISTING", "DEMOLISH", "TEMPORARY", null], "x-enum": "statuses"},
+          "building": {"type": ["boolean", "null"]}
+        },
+        "required": ["tool", "name", "outline"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string"},
+          "outline": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+          "base": {"type": ["number", "null"]},
+          "height": {"type": ["number", "null"]},
+          "top": {"type": ["number", "null"]},
+          "status": {"type": ["string", "null"], "enum": ["NEW", "EXISTING", "DEMOLISH", "TEMPORARY", null], "x-enum": "statuses"},
+          "building": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": ["text_length", "max_outline", "max_depth"],
+      "examples": [
+        {
+          "tool": {"name": "Neighbour's house", "outline": [[-5, 11], [-1, 11], [-1, 16], [-5, 16]], "base": null, "height": 6.5, "top": null, "status": null, "building": null},
+          "operation": {"tool": "create_existing_building", "name": "Neighbour's house", "outline": [[-5, 11], [-1, 11], [-1, 16], [-5, 16]], "base": null, "height": 6.5, "top": null, "status": null, "building": null}
+        },
+        {
+          "tool": {"name": "Old shed", "outline": [[14, 10], [17, 10], [17, 12.5], [14, 12.5]], "base": 0.4, "height": null, "top": 3, "status": "DEMOLISH", "building": false},
+          "operation": {"tool": "create_existing_building", "name": "Old shed", "outline": [[14, 10], [17, 10], [17, 12.5], [14, 12.5]], "base": 0.4, "height": null, "top": 3, "status": "DEMOLISH", "building": false}
         }
       ]
     }

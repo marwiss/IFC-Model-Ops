@@ -3459,6 +3459,83 @@ class BuildingTest(unittest.TestCase):
         self.assertIn("House B/Plan 2", str(caught.exception), "the storeys listed with their buildings")
 
 
+@unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
+class ExistingBuildingTest(unittest.TestCase):
+    """create_existing_building (1.34.0, catalogue 1.30.0; phase K5, the course's section 128): the neighbours' houses and a shed to
+    be demolished as simple volumes with their status."""
+    GROUND = {"tool": "create_terrain", "grid": {"origin": [-10, -10], "step": 5, "rows": [[i + 0.1 * j for j in range(7)] for i in range(7)]}, "name": "Ground"}
+    HOUSE = [[2, 3], [9, 3], [9, 8], [2, 8]]
+
+    def site(self, schema="IFC4X3_ADD2", changeset_id=None):
+        """A terrain (new-1) rising 0.2 m a metre along y, a neighbour's house (new-2) standing on it and a shed (new-3) in the site."""
+        model = base_model(schema)
+        cs = core.ChangeSet(model, changeset_id=changeset_id)
+        ops = [{"tool": "create_existing_building", "name": "Neighbour", "outline": self.HOUSE, "height": 6},
+               {"tool": "create_existing_building", "name": "Shed", "outline": [[-4, -4], [-1, -4], [-1, -2], [-4, -2], [-4, -4]], "base": 0.5,
+                "top": 3, "status": "DEMOLISH", "building": False}]
+        cs.apply(([self.GROUND] if schema != "IFC2X3" else [{"tool": "set_site", "latitude": 59.3, "longitude": 18.0}]) + ops)
+        return model, cs
+
+    def test_neighbour_and_shed(self):
+        import ifcopenshell.util.element as el
+        model, cs = self.site()
+        site = model.by_type("IfcSite")[0]
+        house, shed = cs.refs["new-2"], cs.refs["new-3"]
+        holder = el.get_container(house)
+        self.assertEqual((house.is_a(), house.Name, house.PredefinedType, holder.is_a(), holder.Name, el.get_aggregate(holder)),
+                         ("IfcBuildingElementProxy", "Neighbour", "NOTDEFINED", "IfcBuilding", "Neighbour", site))
+        self.assertEqual((el.get_container(shed), shed.Name), (site, "Shed"), "without a building of its own: in the site")
+        self.assertEqual(el.get_psets(house)["Pset_BuildingElementProxyCommon"]["Status"], ["EXISTING"])
+        self.assertEqual(el.get_psets(shed)["Pset_BuildingElementProxyCommon"]["Status"], ["DEMOLISH"])
+        low = 2.6  # the terrain at the house's lowest corner, (2, 3): row 2.6, column 2.4 of the 5 m grid from (-10, -10)
+        pts = cs.world_points(house)
+        self.assertEqual([round(f(p[k] for p in pts), 6) + 0.0 for f in (min, max) for k in range(3)], [2.0, 3.0, round(13 / 5 + 0.1 * 12 / 5, 6), 9.0, 8.0, round(13 / 5 + 0.1 * 12 / 5 + 6, 6)])
+        self.assertAlmostEqual(min(p[2] for p in pts), low + 0.24, 6)
+        q = el.get_psets(house)["Qto_BuildingElementProxyQuantities"]
+        self.assertAlmostEqual(q["NetVolume"], 35 * 6, 6)
+        self.assertAlmostEqual(q["NetSurfaceArea"], 2 * 35 + 24 * 6, 6)
+        self.assertEqual([round(f(p[2] for p in cs.world_points(shed)), 6) for f in (min, max)], [0.5, 3.0])
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        self.assertEqual(rule_errors(model), [])
+        # Deleted, the volume takes its building with it; the shed's site stays.
+        cs.apply([{"tool": "delete_elements", "ids": ["new-2", "new-3"], "confirm": True}])
+        self.assertEqual([b.Name for b in model.by_type("IfcBuilding")], ["Building"])
+        self.assertEqual([d["ifc_class"] for d in cs.deleted], ["IfcBuildingElementProxy", "IfcBuildingElementProxy", "IfcBuilding"])
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        self.assertEqual(rule_errors(model), [])
+
+    def test_global_ids(self):
+        self.assertEqual(self.site(changeset_id="k5")[1].global_ids(), self.site(changeset_id="k5")[1].global_ids(),
+                         "the same GlobalIds wherever the change set is applied")
+
+    def test_ifc4_and_ifc2x3(self):
+        """IFC4 as IFC 4.3; IFC2X3's Pset_BuildingElementProxyCommon has no Status, which a note says, and its site has no terrain."""
+        for schema in ("IFC4", "IFC2X3"):
+            with self.subTest(schema):
+                model, cs = self.site(schema)
+                house = cs.refs["new-1" if schema == "IFC2X3" else "new-2"]
+                import ifcopenshell.util.element as el
+                status = el.get_psets(house).get("Pset_BuildingElementProxyCommon", {}).get("Status")
+                self.assertEqual(status, None if schema == "IFC2X3" else ["EXISTING"])
+                self.assertEqual(any("no Status in IFC2X3" in n for n in cs.notes), schema == "IFC2X3")
+                self.assertEqual(round(min(p[2] for p in cs.world_points(house)), 6), 0.0 if schema == "IFC2X3" else 2.84, "on the ground, or at 0 without a terrain")
+                self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+                self.assertEqual(rule_errors(model), [])
+
+    def test_refused(self):
+        model, cs = self.site()
+        ok = {"name": "Other", "outline": self.HOUSE, "height": 5}
+        for op, words in (({"name": ""}, "needs a name"), ({"name": "neighbour"}, "already"), ({"name": "A/B"}, "slash"),
+                          ({"outline": [[0, 0], [1, 1]]}, "at least three"), ({"outline": [[0, 0], [2, 2], [2, 0], [0, 2]]}, "crosses itself"),
+                          ({"top": 9}, "one of them"), ({"height": None}, "one of them"), ({"height": 0.05}, "0.1 to 200 m high"),
+                          ({"height": None, "top": 1, "base": 2}, "0.1 to 200 m high"), ({"status": "OLD"}, "status must be")):
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([dict({"tool": "create_existing_building"}, **dict(ok, **op))])
+                self.assertIn(words, str(caught.exception))
+        self.assertEqual((len(model.by_type("IfcBuildingElementProxy")), len(model.by_type("IfcBuilding"))), (2, 2), "a refused step leaves nothing behind")
+
+
 def _is_guard(e):
     return core._ifc_is_guard(e)
 
