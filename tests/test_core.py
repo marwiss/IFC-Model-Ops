@@ -2639,6 +2639,64 @@ class CoveringTest(unittest.TestCase):
                 self.assertIn(words, str(caught.exception))
         self.assertEqual(len(model.by_type("IfcCovering")), before, "a refused step leaves nothing behind")
 
+    def test_insulation_and_membrane(self):
+        """1.33.0: INSULATION and MEMBRANE on a slab's top or underside, a roof's sloped slab too, at right angles to it, with holes
+        where its openings go through; a part of the slab (IFC4 and later) or contained in its storey with IfcRelCoversBldgElements
+        (IFC2X3), with its quantities and its type's layers."""
+        import ifcopenshell.util.element as el
+        for schema in ("IFC4X3_ADD2", "IFC2X3"):
+            with self.subTest(schema):
+                model, cs = self.house(schema, changeset_id="k5")
+                cs.apply([{"tool": "create_slab_opening", "slab_id": "new-6", "outline": [[1, 1], [2, 1], [2, 2], [1, 2]], "name": "Hatch"},
+                          {"tool": "define_type", "kind": "covering", "name": "Wool 200", "predefined_type": "INSULATION",
+                           "layers": [{"material": "Mineral wool", "thickness": 0.2, "category": None, "role": None}]},
+                          {"tool": "create_coverings", "ids": ["new-6"], "type": "new-11"},
+                          {"tool": "create_coverings", "ids": ["new-5"], "predefined_type": "MEMBRANE", "thickness": 0.002, "side": "bottom"},
+                          {"tool": "create_roof", "storey": "Plan 1", "shape": "gable", "outline": self.EDGE, "pitch": 30, "overhang": 0.3, "thickness": 0.2,
+                           "ridge": "x", "base": None, "name": "Roof", "status": None}])
+                slab, wool, membrane, roof = cs.refs["new-6"], cs.refs["new-12"], cs.refs["new-13"], cs.refs["new-14"]
+                face = next(p for p in cs.parts_of(roof) if p.Name == "Roof 1")
+                cs.apply([{"tool": "create_coverings", "ids": [face.GlobalId], "predefined_type": "MEMBRANE", "thickness": 0.01, "side": "top", "name": "Underlay"},
+                          {"tool": "create_coverings", "ids": [face.GlobalId], "predefined_type": "INSULATION", "thickness": 0.1, "side": "bottom"}])
+                underlay, under = cs.refs["new-15"], cs.refs["new-16"]
+                self.assertEqual([(el.get_predefined_type(c), c.Name) for c in (wool, membrane, underlay, under)],
+                                 [("INSULATION", "Wool 200"), ("MEMBRANE", "Membrane"), ("MEMBRANE", "Underlay"), ("INSULATION", "Insulation")])
+                self.assertEqual(self.extent(cs, wool), ((-0.1, -0.1, 2.7), (6.1, 4.1, 2.9)), "on the slab's top")
+                self.assertEqual(self.extent(cs, membrane), ((-0.1, -0.1, -0.252), (6.1, 4.1, -0.25)), "under the base slab")
+                q = el.get_psets(wool)["Qto_CoveringBaseQuantities"]
+                self.assertEqual((q["Width"], round(q["GrossArea"], 4), round(q["NetArea"], 4)), (0.2, 26.04, 25.04), "less the hatch")
+                usage = el.get_material(wool, should_skip_usage=False)
+                self.assertEqual((usage.LayerSetDirection, usage.DirectionSense, round(usage.OffsetFromReferenceLine, 6)), ("AXIS3", "NEGATIVE", 0.2))
+                if schema == "IFC2X3":
+                    rel = next(r for r in model.by_type("IfcRelCoversBldgElements") if r.RelatingBuildingElement == slab)
+                    self.assertEqual(rel.RelatedCoverings, (wool,))
+                    self.assertEqual(wool.ContainedInStructure[0].RelatingStructure.Name, "Plan 1")
+                else:
+                    self.assertEqual((wool.Decomposes[0].RelatingObject, under.Decomposes[0].RelatingObject), (slab, face), "a part of its slab")
+                # On the roof's slab, at right angles to its slope: as wide as the slab, the underlay over it and the insulation under it.
+                normal = [round(v, 6) for v in core._cs_placement(underlay.ObjectPlacement)[2]]
+                slope = core._cs_compose(core._cs_placement(face.ObjectPlacement), core._cs_axes(face.Representation.Representations[0].Items[0].Position))
+                self.assertEqual(normal, [round(abs(v) if i == 2 else v * (1 if slope[2][2] > 0 else -1), 6) for i, v in enumerate(slope[2])])
+                self.assertAlmostEqual(abs(normal[2]), round(math.cos(math.radians(30)), 6), 5)
+                top = el.get_psets(face)["Qto_SlabBaseQuantities"]
+                for c in (underlay, under):
+                    self.assertAlmostEqual(el.get_psets(c)["Qto_CoveringBaseQuantities"]["GrossArea"], top["GrossArea"], 4)
+                self.assertGreater(self.extent(cs, underlay)[1][2], self.extent(cs, face)[1][2])
+                self.assertLess(self.extent(cs, under)[0][2], self.extent(cs, face)[0][2])
+                self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+                for op, words in (({"ids": ["new-1"], "predefined_type": "INSULATION"}, "is not a slab"),
+                                  ({"ids": ["new-6"], "predefined_type": "MEMBRANE", "side": "left"}, "side is top or bottom"),
+                                  ({"ids": ["new-6"], "predefined_type": "INSULATION", "height": 1}, "height is for CEILING"),
+                                  ({"ids": ["new-6"], "predefined_type": "CLADDING", "side": "top"}, "for CLADDING only"),
+                                  ({"ids": ["new-6"], "predefined_type": "INSULATION", "base": 1}, "for CLADDING only")):
+                    with self.assertRaises(core.ModelOpsError) as caught:
+                        cs.apply([dict({"tool": "create_coverings", "thickness": 0.05}, **op)])
+                    self.assertIn(words, str(caught.exception))
+                # A slab goes with its coverings.
+                cs.apply([{"tool": "delete_elements", "ids": ["new-6"], "confirm": True}])
+                self.assertEqual(len([c for c in model.by_type("IfcCovering") if el.get_predefined_type(c) == "INSULATION"]), 1)
+                self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
     def test_typed_cladding_and_side(self):
         import ifcopenshell.util.element as el
         model, cs = self.house()
@@ -2704,6 +2762,7 @@ class CoveringTest(unittest.TestCase):
         self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
         cs.apply([{"tool": "delete_elements", "ids": ["new-8", "new-1"], "confirm": True}])
         self.assertEqual(len(model.by_type("IfcCovering")), 0)
+        self.assertEqual(cs.findings()[1], 0, "no relationship or placement left behind (1.33.0)")
 
     def test_space_properties(self):
         """A room's properties of the standard's own sets, as the course gives them, go on through set_properties."""

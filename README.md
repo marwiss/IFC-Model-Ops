@@ -220,6 +220,7 @@ for every program that models through them: buttons and the mouse, code and AI, 
   basement wall's top, joins the change set's walls before it reads them, and stops a cladding where another wall stands in front.
   `create_spaces` draws a space to the walls' inner faces, not their axes, and measures its quantities there (its GrossFloorArea
   is now its NetFloorArea), as IFC defines a space.
+  `create_coverings` also lays INSULATION or a MEMBRANE on a slab's top or underside, a roof's slab too.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
