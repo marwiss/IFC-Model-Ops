@@ -43,7 +43,7 @@
       "value": 200,
       "unit": "characters",
       "applies": "validator",
-      "where": "the texts the validator cuts to this length: names, descriptions, long names, set_approval's texts, set_reference_designation's designations, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name; define_pset_template's names, ifc_class and predefined_type of change_class, create_assembly's name, predefined_type, object_type and type_name, create_coverings' name, create_slab_opening's name, define_type_from_element's name, create_separation_line's storey and name, create_terrain's name, create_building's name, long_name and description, create_storeys_and_grid's building, create_existing_building's name (set_attributes has attribute_length)"
+      "where": "the texts the validator cuts to this length: names, descriptions, long names, set_approval's texts, set_reference_designation's designations, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name; define_pset_template's names, ifc_class and predefined_type of change_class, create_assembly's name, predefined_type, object_type and type_name, create_coverings' name, create_slab_opening's name, define_type_from_element's name, create_separation_line's storey and name, create_terrain's name, create_building's name, long_name and description, create_storeys_and_grid's building, create_existing_building's name, create_property_line's name and land_id (set_attributes has attribute_length)"
     },
     "attribute_length": {
       "value": 255,
@@ -112,7 +112,7 @@
       "value": 500,
       "unit": "count",
       "applies": "both",
-      "where": "create_element: the corners of shape.outline; create_slab_opening: the corners of outline"
+      "where": "create_element: the corners of shape.outline; create_slab_opening: the corners of outline; cut_terrain, create_existing_building and create_property_line: the corners of outline or points"
     },
     "min_wall_length": {
       "value": 0.01,
@@ -5374,6 +5374,49 @@
         {
           "tool": {"name": "Old shed", "outline": [[14, 10], [17, 10], [17, 12.5], [14, 12.5]], "base": 0.4, "height": null, "top": 3, "status": "DEMOLISH", "building": false},
           "operation": {"tool": "create_existing_building", "name": "Old shed", "outline": [[14, 10], [17, 10], [17, 12.5], [14, 12.5]], "base": 0.4, "height": null, "top": 3, "status": "DEMOLISH", "building": false}
+        }
+      ]
+    },
+    {
+      "name": "create_property_line",
+      "since": "1.30.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Draw the plot's boundary or a setback line on the site (IfcAnnotation SURVEY).",
+      "description": "Draw a line of the plot on the site, as the cadastral map or the detailed plan gives it: kind boundary (null) is the property boundary, kind setback a line buildings keep behind, such as a building line or the edge of land that may not be built on. outline [[x, y]] is a closed line, such as the boundary round the plot, and points [[x, y]] an open one, such as a setback along one side; give one of them, in metres in the project's plan. It is an IfcAnnotation contained in the IfcSite, placed in the project's coordinates, with ObjectType PROPERTYLINE or SETBACK by kind and, in IFC 4.3, PredefinedType SURVEY (annotation of survey lines and areas); IFC4 and IFC2X3 have no PredefinedType there. Its shape is an 'Annotation' representation of type Curve2D, a polyline in the 'Annotation' sub-context (PLAN_VIEW) of the Plan context, which is made when the model has none, with the model context's map conversion. The IfcSite itself gets no shape, which buildingSMART's rule SPS008 forbids it. land_id (optional), the property's designation in the land register, is written in the site's Pset_LandRegistration.LandID (IFC4 and later; IFC2X3 has no such set, which a note says). name null: Property boundary or Setback line. Answers the ref of the line.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "create_property_line"},
+          "outline": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "minItems": 3, "maxItems": 500},
+          "points": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "minItems": 2, "maxItems": 500},
+          "kind": {"type": ["string", "null"], "enum": ["boundary", "setback", null]},
+          "name": {"type": ["string", "null"], "maxLength": 200},
+          "land_id": {"type": ["string", "null"], "maxLength": 200}
+        },
+        "required": ["tool"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "outline": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}}},
+          "points": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}}},
+          "kind": {"type": ["string", "null"], "enum": ["boundary", "setback", null]},
+          "name": {"type": ["string", "null"]},
+          "land_id": {"type": ["string", "null"]}
+        }
+      },
+      "limits": ["text_length", "max_outline"],
+      "examples": [
+        {
+          "tool": {"outline": [[-8, -6], [24, -6], [24, 20], [-8, 20]], "points": null, "kind": "boundary", "name": null, "land_id": "Exampleton 1:1"},
+          "operation": {"tool": "create_property_line", "outline": [[-8, -6], [24, -6], [24, 20], [-8, 20]], "points": null, "kind": "boundary", "name": null, "land_id": "Exampleton 1:1"}
+        },
+        {
+          "tool": {"outline": null, "points": [[-8, -2], [24, -2]], "kind": "setback", "name": "Building line, street", "land_id": null},
+          "operation": {"tool": "create_property_line", "outline": null, "points": [[-8, -2], [24, -2]], "kind": "setback", "name": "Building line, street", "land_id": null}
         }
       ]
     }

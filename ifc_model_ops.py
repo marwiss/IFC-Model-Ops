@@ -1159,6 +1159,12 @@ class _ChangeSet:
             coordinates, its status (null: EXISTING) in Pset_BuildingElementProxyCommon.Status (IFC2X3's set has none: a note) and
             Qto_BuildingElementProxyQuantities; contained in an IfcBuilding of its own of the name (building true or null) or in the
             site. delete_elements takes a building left with nothing in it along with the element it held.
+        create_property_line {outline | points, kind, name, land_id}
+            the plot's boundary (kind boundary, ObjectType PROPERTYLINE) or a setback line (SETBACK), decision B-146: an IfcAnnotation
+            with a ref contained in the site, PredefinedType SURVEY in IFC 4.3, its 'Annotation' Curve2D polyline (closed for outline,
+            open for points) in the Plan context's 'Annotation' sub-context (plan_annotation_context, which gives a new Plan context
+            the model context's map conversion, GRF001); the site keeps no shape (SPS008), and land_id goes to its
+            Pset_LandRegistration.LandID (IFC2X3: a note).
     and new fields:
         create_storeys_and_grid {..., building}
             the building the storeys go into (building_named: a name, GlobalId, STEP id or ref; null the first, as before); a storey of
@@ -1170,7 +1176,7 @@ class _ChangeSet:
             slab's IsExternal look at the storeys of its own building (storeys_beside).
     """
 
-    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building")
+    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
@@ -6757,6 +6763,82 @@ class _ChangeSet:
                     if _cs_in_convex([a[:2], b[:2], c[:2]], p[:2], 1e-9):
                         found.append(_cs_at(frame, [p[0], p[1], plane(p[0], p[1])])[2] * self.scale)
         return min(found) if found else 0.0
+
+    # -- the plot's boundary and setback lines (1.34.0, decision B-146: IfcAnnotation SURVEY, the course's section 127)
+    PROPERTY_LINES = {"boundary": ("PROPERTYLINE", "Property boundary"), "setback": ("SETBACK", "Setback line")}
+
+    def op_create_property_line(self, op):
+        """A plot's boundary or a setback line (the course's section 127, decision B-146): an IfcAnnotation with a ref contained in the
+        IfcSite, placed in the project's coordinates, its 'Annotation' representation a Curve2D polyline in the Plan context's
+        'Annotation' sub-context (PLAN_VIEW): outline closed, or points open. IFC 4.3 gives it PredefinedType SURVEY (survey lines or
+        areas, as a boundary from the cadastral map is); ObjectType says which, PROPERTYLINE or SETBACK, in every schema, since IFC4 and
+        IFC2X3 have no PredefinedType. The site itself gets no representation (buildingSMART's rule SPS008); land_id goes to the
+        site's Pset_LandRegistration.LandID (IFC4 and later; IFC2X3 has no such set, which a note says)."""
+        from shapely.geometry import LineString, Polygon
+        kind = str(op.get("kind") or "boundary").strip().lower()
+        if kind not in self.PROPERTY_LINES:
+            raise DataspatiumError("kind must be boundary or setback")
+        outline, points = op.get("outline"), op.get("points")
+        if (outline is None) == (points is None):
+            raise DataspatiumError("give outline (a closed boundary) or points (an open line), one of them")
+        closed = outline is not None
+        given = outline if closed else points
+        if not isinstance(given, (list, tuple)) or len(given) < (3 if closed else 2):
+            raise DataspatiumError("outline must be at least three [x, y] points" if closed else "points must be at least two [x, y] points")
+        if len(given) > self.MAX_OUTLINE:
+            raise DataspatiumError("a line has at most %d corners" % self.MAX_OUTLINE)
+        pts = [_cs_xy(p, "outline" if closed else "points") for p in given]
+        while closed and len(pts) > 1 and pts[-1] == pts[0]:
+            pts.pop()
+        if any(a == b for a, b in zip(pts, pts[1:])):
+            raise DataspatiumError("two points in a row are the same")
+        if closed and (len(pts) < 3 or not Polygon(pts).is_valid or Polygon(pts).area < 0.01):
+            raise DataspatiumError("the outline crosses itself or encloses no area")
+        if not closed and (not LineString(pts).is_simple or LineString(pts).length < self.MIN_WALL):
+            raise DataspatiumError("the line crosses itself or is shorter than %g m" % self.MIN_WALL)
+        land = op.get("land_id")
+        land = str(land).strip()[:self.IFC_TEXT] if land is not None and str(land).strip() else None
+        template = None
+        if land is not None and self.m.schema != "IFC2X3":
+            template, pset = self.property_template("Pset_LandRegistration")
+            values = self.checked_properties(template, pset, {"LandID": land})
+        site = self.site()
+        context = self.plan_annotation_context()
+        object_type, default = self.PROPERTY_LINES[kind]
+        e = self.root("IfcAnnotation", op.get("name") or default)
+        e.ObjectType = object_type
+        if _ifc_enum_items(self.check_class("IfcAnnotation")) is not None:
+            self.predefined(e, "SURVEY")
+        e.ObjectPlacement = self.project_placement(site.ObjectPlacement, 0.0, 0.0, 0.0)
+        u = [(self.u(x), self.u(y)) for x, y in pts]
+        curve = self.closed(u) if closed else self.m.createIfcPolyline([self.point(x, y) for x, y in u])
+        e.Representation = self.m.createIfcProductDefinitionShape(None, None, [self.m.createIfcShapeRepresentation(context, "Annotation", "Curve2D", [curve])])
+        self.contain(e, site)
+        if template is not None:
+            self.put_properties(site, template, pset, values)
+            self.touch(site)
+        elif land is not None:
+            self.note_once("IFC2X3 has no Pset_LandRegistration, so the land_id %r was left out" % land)
+        self.register(e, site)
+
+    def plan_annotation_context(self):
+        """The 'Annotation' sub-context (PLAN_VIEW) of the Plan context, each made when the file has none; a Plan context made here
+        gets the map conversion the model context has, so that every context has the same one (buildingSMART's rule GRF001)."""
+        import ifcopenshell.api.context
+        for c in self.m.by_type("IfcGeometricRepresentationSubContext"):
+            if (c.ContextIdentifier or "") == "Annotation" and (c.TargetView or "") == "PLAN_VIEW" and (c.ContextType or "") == "Plan":
+                return c
+        parents = [c for c in self.m.by_type("IfcGeometricRepresentationContext") if not c.is_a("IfcGeometricRepresentationSubContext")
+                   and (c.ContextType or "") == "Plan"]
+        if parents:
+            plan = parents[0]
+        else:
+            plan = ifcopenshell.api.context.add_context(self.m, context_type="Plan")
+            if self.m.schema != "IFC2X3":
+                for conversion in [c for c in self.m.by_type("IfcMapConversion") if c.SourceCRS is not None and c.SourceCRS.is_a("IfcGeometricRepresentationContext")][:1]:
+                    info = {k: v for k, v in conversion.get_info(recursive=False).items() if k not in ("id", "type")}
+                    self.m.create_entity("IfcMapConversion", **dict(info, SourceCRS=plan))
+        return ifcopenshell.api.context.add_context(self.m, context_type="Plan", context_identifier="Annotation", target_view="PLAN_VIEW", parent=plan)
 
     # -- the model's responsible party (recommendation 8 of the study of the IFC and BCF guidelines)
     def op_set_document(self, op):

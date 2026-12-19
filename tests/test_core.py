@@ -3536,6 +3536,87 @@ class ExistingBuildingTest(unittest.TestCase):
         self.assertEqual((len(model.by_type("IfcBuildingElementProxy")), len(model.by_type("IfcBuilding"))), (2, 2), "a refused step leaves nothing behind")
 
 
+@unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
+class PropertyLineTest(unittest.TestCase):
+    """create_property_line (1.34.0, catalogue 1.30.0; decision B-146, the course's section 127): the plot's boundary and a setback
+    line as IfcAnnotation SURVEY in the site, the site itself without a shape (SPS008)."""
+    PLOT = [[-8, -6], [24, -6], [24, 20], [-8, 20]]
+
+    def plot(self, schema="IFC4X3_ADD2", changeset_id=None, crs=True):
+        """With set_site's map conversion (IFC4 and later), the boundary (new-1) with its land id and a setback (new-2)."""
+        model = base_model(schema)
+        cs = core.ChangeSet(model, changeset_id=changeset_id)
+        site = {"tool": "set_site", "latitude": 59.3, "longitude": 18.0, "elevation": 10}
+        if crs and schema != "IFC2X3":
+            site.update(crs="EPSG:3006", eastings=674000, northings=6580000)
+        cs.apply([site, {"tool": "create_property_line", "outline": self.PLOT + [self.PLOT[0]], "land_id": "Exampleton 1:1"},
+                  {"tool": "create_property_line", "points": [[-8, -2], [24, -2]], "kind": "setback", "name": "Building line"}])
+        return model, cs
+
+    def test_boundary_and_setback(self):
+        import ifcopenshell.util.element as el
+        model, cs = self.plot()
+        site = model.by_type("IfcSite")[0]
+        line, setback = cs.refs["new-1"], cs.refs["new-2"]
+        self.assertEqual([(a.is_a(), a.PredefinedType, a.ObjectType, a.Name, el.get_container(a)) for a in (line, setback)],
+                         [("IfcAnnotation", "SURVEY", "PROPERTYLINE", "Property boundary", site), ("IfcAnnotation", "SURVEY", "SETBACK", "Building line", site)])
+        for a, closed in ((line, True), (setback, False)):
+            [rep] = a.Representation.Representations
+            c = rep.ContextOfItems
+            self.assertEqual((rep.RepresentationIdentifier, rep.RepresentationType, c.ContextIdentifier, c.TargetView, c.ContextType, c.ParentContext.ContextType),
+                             ("Annotation", "Curve2D", "Annotation", "PLAN_VIEW", "Plan", "Plan"))
+            [curve] = rep.Items
+            pts = curve.Points
+            self.assertEqual((curve.is_a(), pts[0] == pts[-1], len(pts[0].Coordinates)), ("IfcPolyline", closed, 2), "a closed outline ends on its first point")
+            self.assertEqual(a.ObjectPlacement.PlacementRelTo, site.ObjectPlacement)
+        self.assertEqual([tuple(p.Coordinates) for p in line.Representation.Representations[0].Items[0].Points[:4]], [tuple(map(float, p)) for p in self.PLOT])
+        self.assertEqual(el.get_psets(site)["Pset_LandRegistration"]["LandID"], "Exampleton 1:1")
+        self.assertEqual(site.Representation, None, "the site has no shape of its own (SPS008)")
+        self.assertEqual(len(model.by_type("IfcGeometricRepresentationSubContext")), 3, "Body, Axis and the plan's Annotation, made once")
+        # Every parent context has the same map conversion (GRF001).
+        conversions = {c.SourceCRS.ContextType: (c.Eastings, c.Northings, c.OrthogonalHeight, c.TargetCRS) for c in model.by_type("IfcMapConversion")}
+        self.assertEqual(sorted(conversions), ["Model", "Plan"])
+        self.assertEqual(conversions["Model"], conversions["Plan"])
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        self.assertEqual(rule_errors(model), [])
+
+    def test_global_ids(self):
+        self.assertEqual(self.plot(changeset_id="b146")[1].global_ids(), self.plot(changeset_id="b146")[1].global_ids(),
+                         "the same GlobalIds wherever the change set is applied")
+
+    def test_ifc4_and_ifc2x3(self):
+        """IFC4 and IFC2X3 have no PredefinedType on IfcAnnotation: ObjectType alone says which line it is; IFC2X3 has no
+        Pset_LandRegistration, which a note says."""
+        import ifcopenshell.util.element as el
+        for schema in ("IFC4", "IFC2X3"):
+            with self.subTest(schema):
+                model, cs = self.plot(schema)
+                line = cs.refs["new-1"]
+                self.assertEqual((line.ObjectType, hasattr(line, "PredefinedType")), ("PROPERTYLINE", False))
+                site = model.by_type("IfcSite")[0]
+                self.assertEqual(el.get_psets(site).get("Pset_LandRegistration", {}).get("LandID"), None if schema == "IFC2X3" else "Exampleton 1:1")
+                self.assertEqual(any("no Pset_LandRegistration" in n for n in cs.notes), schema == "IFC2X3")
+                self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+                self.assertEqual(rule_errors(model), [])
+
+    def test_refused(self):
+        model, cs = self.plot()
+        for op, words in (({}, "one of them"), ({"outline": self.PLOT, "points": [[0, 0], [1, 0]]}, "one of them"),
+                          ({"outline": [[0, 0], [1, 1]]}, "at least three"), ({"points": [[0, 0]]}, "at least two"),
+                          ({"outline": [[0, 0], [2, 2], [2, 0], [0, 2]]}, "crosses itself"), ({"points": [[0, 0], [2, 2], [2, 0], [0, 2]]}, "crosses itself"),
+                          ({"points": [[0, 0], [0, 0], [1, 0]]}, "the same"), ({"points": [[0, 0], [1, 0]], "kind": "fence"}, "boundary or setback"),
+                          ({"points": [[0, 0], [1]]}, "points must be [x, y]")):
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([dict({"tool": "create_property_line"}, **op)])
+                self.assertIn(words, str(caught.exception))
+        self.assertEqual(len(model.by_type("IfcAnnotation")), 2, "a refused step leaves nothing behind")
+        # Without a map conversion, the Plan context made gets none either.
+        model, cs = self.plot(crs=False)
+        self.assertEqual(len(model.by_type("IfcMapConversion")), 0)
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
+
 def _is_guard(e):
     return core._ifc_is_guard(e)
 
