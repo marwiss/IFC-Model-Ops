@@ -19,7 +19,7 @@ for every program that models through them: buttons and the mouse, code and AI, 
 
 - **The catalogue** is `model-ops.json`, version 1.11.0, with the 16 operations of `dataspatium-tools/1` as
   [Dataspatium](https://github.com/marwiss/Dataspatium), the browser client, and [Dataregium](https://github.com/marwiss/Dataregium),
-  the OpenCDE server, applied them when it began, `set_material` since 1.1.0, `remove_classification` since 1.2.0 `set_classification`'s `parents` since 1.3.0, its `materials` since 1.4.0 and its `profiles` since 1.18.0, `set_document` since 1.5.0, `append_type`, `update_type`, `change_type` and `purge_unused` since 1.6.0, `rotate_elements`, `mirror_elements`, `copy_elements` and `lift_type` since 1.7.0, `edit_fill_type` since 1.8.0, `create_element`'s IfcRamp and `ramp` since 1.9.0, `set_group` since 1.15.0, `set_approval` since 1.17.0, `create_dormer` since 1.19.0, `split_wall` and `merge_walls` since 1.22.0, `align_walls`, `extend_walls` and `create_footings` since 1.23.0, and `create_footings`'s `type` and footing types' `profile` since 1.24.0, and `extend_walls` to a roof and `create_wall`'s `base` since 1.25.0, and `change_class`, `define_pset_template` and `set_attributes` since 1.26.0, and `create_assembly`, `remove_assembly`, `array_elements` and `create_opening`'s `depth` since 1.27.0, and `create_coverings` since 1.28.0, and `create_slab_opening`, `define_type_from_element` and `create_separation_line` since 1.29.0, and `create_terrain`, `cut_terrain`, `create_building`, `create_existing_building`, `create_property_line` and `create_storeys_and_grid`'s `building` since 1.30.0, and `copy_building`, `cut_terrain`'s `slope`, `margin`, `within` and `keep` and `create_existing_building`'s `roof`, `mesh` and a named `building` since 1.31.0, and `remove_psets`, `tidy_owner_history`, `tidy_relations`, `purge_unused`'s ports and empty relationships and `set_material`'s `rename` and `description` since 1.32.0. Each operation has the schema of the operation in a change set, the schema of the AI tool's
+  the OpenCDE server, applied them when it began, `set_material` since 1.1.0, `remove_classification` since 1.2.0 `set_classification`'s `parents` since 1.3.0, its `materials` since 1.4.0 and its `profiles` since 1.18.0, `set_document` since 1.5.0, `append_type`, `update_type`, `change_type` and `purge_unused` since 1.6.0, `rotate_elements`, `mirror_elements`, `copy_elements` and `lift_type` since 1.7.0, `edit_fill_type` since 1.8.0, `create_element`'s IfcRamp and `ramp` since 1.9.0, `set_group` since 1.15.0, `set_approval` since 1.17.0, `create_dormer` since 1.19.0, `split_wall` and `merge_walls` since 1.22.0, `align_walls`, `extend_walls` and `create_footings` since 1.23.0, and `create_footings`'s `type` and footing types' `profile` since 1.24.0, and `extend_walls` to a roof and `create_wall`'s `base` since 1.25.0, and `change_class`, `define_pset_template` and `set_attributes` since 1.26.0, and `create_assembly`, `remove_assembly`, `array_elements` and `create_opening`'s `depth` since 1.27.0, and `create_coverings` since 1.28.0, and `create_slab_opening`, `define_type_from_element` and `create_separation_line` since 1.29.0, and `create_terrain`, `cut_terrain`, `create_building`, `create_existing_building`, `create_property_line` and `create_storeys_and_grid`'s `building` since 1.30.0, and `copy_building`, `cut_terrain`'s `slope`, `margin`, `within` and `keep` and `create_existing_building`'s `roof`, `mesh` and a named `building` since 1.31.0, and `remove_psets`, `tidy_owner_history`, `tidy_relations`, `purge_unused`'s ports and empty relationships and `set_material`'s `rename` and `description` since 1.32.0, and `create_drawing`, `update_drawing`, `remove_drawing` and `set_material_style` since 1.33.0. Each operation has the schema of the operation in a change set, the schema of the AI tool's
   arguments beside it, the limits and value lists it is checked against, and examples made by running the client's own code.
 - **The core** is `ifc_model_ops.py`: the change set (`ChangeSet`), the topology of the walls (`topology`) and the guard of the
   STEP ids, moved here from Dataspatium's `python/dataspatium.py`. It checks the catalogue's limits itself, so a client that skips
@@ -61,9 +61,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   (installed as `ifc_model_ops.json` beside the module), which `ifc_model_ops.catalogue()` reads. It has no dependencies: install
   IfcOpenShell yourself (the core is tested with 0.9.0.post1 and 0.9.1). Lock a tag, for example with uv:
 
-      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.36.0"
+      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.37.0"
 
-  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.36.0"`. The licence's attribution
+  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.37.0"`. The licence's attribution
   (below) applies to every program that installs it.
 - **A material's class** (1.8.0, catalogue 1.4.0): `set_classification` and `remove_classification` take `materials`, the names
   of the model's materials, beside `ids` or instead of them. IfcRelAssociatesClassification relates no resource, and
@@ -277,6 +277,25 @@ for every program that models through them: buttons and the mouse, code and AI, 
   with " (mirrored)" after it otherwise (a type mirrored back is found again), stating the other hand, with its panels' positions
   swapped and its shape mirrored item by item, made once; the door maps that shape as it mapped its type's and is its original's
   exact mirror image. A type whose shape holds an item the core does not mirror stays, with a note, as before.
+- **Drawings stored IFC's way** (1.37.0, catalogue 1.33.0): a plan, section or elevation that a program draws from the model lives
+  in the model as IFC provides for it, as Bonsai stores one but without its EPset_Drawing. `create_drawing` makes an IfcAnnotation
+  of ObjectType DRAWING (USERDEFINED in IFC 4.3) whose placement is the camera (its x the drawing's right, its z toward the viewer)
+  and whose 'Box' representation is the view volume, an IfcBoundingBox from the cut plane (near) to the depth seen (far), in the
+  Annotation sub-context of the model context whose TargetView is the view (PLAN_VIEW, SECTION_VIEW, ELEVATION_VIEW or
+  REFLECTED_PLAN_VIEW) and whose TargetScale is the scale, one for each view and scale. An IfcGroup of ObjectType DRAWING groups
+  it with its labels (IfcAnnotation TEXT with an IfcTextLiteralWithExtent in the same sub-context, assigned to the element each
+  names by an IfcRelAssignsToProduct) and with the elements it shows, only where that selection differs from what lies in the
+  volume. The drawing as a document is an IfcDocumentInformation (Scope DRAWING) with an IfcDocumentReference associated with
+  the annotation, and a sheet is an IfcDocumentInformation (Scope SHEET, with revision and status) relating the drawings' documents
+  on it by an IfcDocumentInformationRelationship. `update_drawing` changes it in place, keeping its GlobalIds, and
+  `remove_drawing` removes it with what is its own; `ChangeSet.drawing_facts` reads a drawing of this form back as
+  `create_drawing` takes it. `set_material_style` gives a material how a drawing draws its cut: an
+  IfcMaterialDefinitionRepresentation with an IfcCurveStyle and an IfcFillAreaStyle of hatching and colour, of draughting
+  (millimetres on the sheet), in every view or in one view's and scale's sub-context. IFC2X3 is refused for all four.
+  `delete_elements` refuses a drawing, a copied element joins none of its original's drawings, and `copy_building` copies no
+  drawing, a view of the original. And `set_properties` now keeps a Status or LoadBearing it writes on an element whose create
+  step gave another, which the end of the change set wrote over before; it writes Status as IFC's enumeration
+  (PEnum_ElementStatus) as it did.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

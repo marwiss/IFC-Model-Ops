@@ -35,7 +35,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.36.0"
+__version__ = "1.37.0"
 
 
 class _NotMirrored(Exception):
@@ -1315,9 +1315,34 @@ class _ChangeSet:
         mirror_elements and copy_building's mirror
             a door or window of a type that states its hand (handed) takes a type of the other hand (hand_type: a copy with its maps
             mirrored, named by hand_name, made once and found again) and becomes its exact mirror image (give_hand).
+
+    Since 1.37.0 (catalogue 1.33.0; the drawings Dataspatium draws, stored IFC's way as Bonsai stores them, without its
+    EPset_Drawing), four new operations:
+
+        create_drawing {name, identification, target_view, target_scale, camera {location, axis, ref_direction},
+                        volume {width, height, near, far}, storey, members, labels [{element, text, position, extent}],
+                        sheet {identification, name, revision, status}}
+            an IfcAnnotation DRAWING with a ref, placed at the camera (x the drawing's right, y its up, z toward the viewer), its
+            'Box' the view volume from near to far in front of it, in the Annotation sub-context of the view and scale
+            (drawing_context); an IfcGroup DRAWING of it, its labels (IfcAnnotation TEXT, IfcTextLiteralWithExtent, assigned to
+            their elements by IfcRelAssignsToProduct: put_label) and the members given; its document an IfcDocumentInformation
+            DRAWING with an IfcDocumentReference associated to it, and a sheet an IfcDocumentInformation SHEET relating the
+            drawings' documents (put_sheet). IFC2X3 is refused (drawing_schema).
+        update_drawing {id, ...}
+            the same fields in place, keeping the GlobalIds; what is not given stays where it is in the model (drawing_parts).
+        remove_drawing {id, confirm}
+            the drawing with its labels, group, documents, place on a sheet and a sub-context nothing else uses.
+        set_material_style {material, target_view, target_scale, curve, hatching, fill, remove}
+            an IfcMaterialDefinitionRepresentation of the material: an IfcStyledItem of an IfcCurveStyle and an IfcFillAreaStyle
+            (IfcFillAreaStyleHatching, a colour) of draughting, in the model context or a view's sub-context.
+    and a reader, drawing_facts, which gives a drawing of this form as create_drawing takes it. delete_elements refuses a drawing,
+    a copy joins none of its original's drawings (unshare_drawings) and copy_building copies no drawing (of_drawing). And a fix:
+        set_properties
+            a Status or LoadBearing it writes in an element's common set stays; the create step's value no longer replaces it at
+            the end of apply (write_marked).
     """
 
-    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building")
+    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
@@ -3235,6 +3260,12 @@ class _ChangeSet:
             if own:
                 self.link_template(pset, template)
             self.written.update((e.id(), name, key) for key in values)
+            if name == self.common_set(e):
+                # A Status or LoadBearing written here is the element's from now on: its create step's value is not written over it
+                # at the end of apply (write_marked), as it was before 1.37.0.
+                for prop in self.marks:
+                    if prop in values:
+                        self.marks[prop].pop(e.id(), None)
             self.touch(e)
 
     # -- property set templates of the project's own (1.30.0, catalogue 1.26.0)
@@ -4261,9 +4292,24 @@ class _ChangeSet:
             return dict.fromkeys(sorted(got, key=lambda x: x.id())).keys() if isinstance(got, (set, frozenset)) else got
         m.get_inverse = ordered
         try:
-            return ifcopenshell.api.root.copy_class(m, product=e)
+            copy = ifcopenshell.api.root.copy_class(m, product=e)
         finally:
             del m.get_inverse
+        self.unshare_drawings(copy)
+        return copy
+
+    def unshare_drawings(self, copy):
+        """A copy is no member of the drawings its original is a member of, and no label of theirs names it (1.37.0): a drawing shows
+        the elements given to it, which copy_class would otherwise add to."""
+        for r in list(self.m.get_inverse(copy)):
+            if r.is_a("IfcRelAssignsToGroup") and str(r.RelatingGroup.ObjectType or "").upper() == self.DRAWING and copy in r.RelatedObjects:
+                left = [o for o in r.RelatedObjects if o != copy]
+                if left:
+                    r.RelatedObjects = left
+                else:
+                    self.m.remove(r)
+            elif r.is_a("IfcRelAssignsToProduct") and r.RelatingProduct == copy and r.RelatedObjects and all(self.of_drawing(o) for o in r.RelatedObjects):
+                self.m.remove(r)
 
     def share_profiles(self, old, new):
         """A copied shape (1.31.0) swept from the original's profile where a material profile set holds that profile, as the body of an
@@ -4363,12 +4409,12 @@ class _ChangeSet:
         else:
             setattr(owner, attribute, self.direction(*ratios))
 
-    def drop(self, inst):
+    def drop(self, inst, keep=()):
         """Remove an instance that nothing uses any more, with what only it uses (remove_deep2), so that no resource is left without a
-        rooted entity (bSI rule IFC106)."""
+        rooted entity (bSI rule IFC106); what keep names stays, such as a representation context that drop_context looks at."""
         if inst is not None and self.m.get_total_inverses(inst) == 0:
             import ifcopenshell.util.element
-            ifcopenshell.util.element.remove_deep2(self.m, inst)
+            ifcopenshell.util.element.remove_deep2(self.m, inst, do_not_delete=set(keep))
 
     def replace_item(self, rep, old, new):
         """Put the representation item new in old's place in rep, with old's styles and presentation layers, and drop old."""
@@ -6381,6 +6427,9 @@ class _ChangeSet:
         if op.get("confirm") is not True:
             raise DataspatiumError("deleting needs confirm: true, which the person gives")
         targets = self.elements(op)
+        for e in targets:
+            if self.is_drawing(e):  # since 1.37.0: its group, labels and documents go with it there
+                raise DataspatiumError("#%d %r is a drawing: remove it with remove_drawing" % (e.id(), _ifc_text(e.Name) or ""))
         ids = {e.id() for e in targets}
         left, holders, going = [], {}, []  # ids of placements and IFC2X3 covering relationships the deleted products used, for afterwards
         for e in targets:
@@ -7410,6 +7459,8 @@ class _ChangeSet:
                 for e in sorted(rel.RelatedElements, key=lambda e: e.id()):
                     if e.is_a("IfcGrid"):
                         self.note_once("grid %r of %r is not copied; draw it in the copy with create_storeys_and_grid" % (_ifc_text(e.Name) or "", _ifc_text(c.Name)))
+                    elif self.of_drawing(e):  # since 1.37.0: a drawing is a view of the original, which the copy does not share
+                        self.note_once("drawings and their labels in %r are not copied; make the copy's with create_drawing" % _ifc_text(src.Name))
                     elif e.is_a("IfcProduct") and all(e.id() != y.id() for y in inside):
                         inside.append(e)
             holders.append((c, inside))
@@ -8196,6 +8247,615 @@ class _ChangeSet:
                 self.register(rel, ref=False)
         for e in elements:
             self.touch(e)
+
+    # -- drawings stored IFC's way (1.37.0, catalogue 1.33.0)
+    DRAWING_VIEWS = ("PLAN_VIEW", "SECTION_VIEW", "ELEVATION_VIEW", "REFLECTED_PLAN_VIEW")
+    DOCUMENT_STATUSES = ("DRAFT", "FINALDRAFT", "FINAL", "REVISION", "NOTDEFINED")
+    MAX_DRAWING_SCALE = 100000  # 1:100000; the smallest is above 0, such as 0.5 for 2:1
+    MAX_DRAWING_EXTENT = 10000.0  # metres: a view volume's width, height and far, and a label's extent
+    MAX_LABELS = 500
+    DRAWING = "DRAWING"  # the ObjectType of a drawing's IfcAnnotation and IfcGroup, and the Scope of its IfcDocumentInformation
+    SHEET = "SHEET"  # the Scope of a sheet's IfcDocumentInformation
+    LABEL = "TEXT"  # the ObjectType of a drawing's label
+    ON_SHEET = "Includes"  # the RelationshipType of a sheet's IfcDocumentInformationRelationship to the drawings on it
+
+    def drawing_schema(self):
+        if self.m.schema == "IFC2X3":
+            raise DataspatiumError("drawings are written as IFC4 and later write them (a document's references and information, an "
+                                   "annotation's type); IFC2X3 has neither, so upgrade the model to IFC4 or IFC 4.3 first")
+
+    @staticmethod
+    def drawing_vector(value, key, n=3):
+        """A list of n finite numbers, or an error that names the field."""
+        shape = "[x, y, z]" if n == 3 else "[width, height]"
+        if not isinstance(value, (list, tuple)) or len(value) != n or any(isinstance(c, bool) for c in value):
+            raise DataspatiumError("%s must be %s" % (key, shape))
+        try:
+            v = [float(c) for c in value]
+        except (TypeError, ValueError):
+            raise DataspatiumError("%s must be %s, numbers" % (key, shape))
+        if not all(math.isfinite(c) for c in v):
+            raise DataspatiumError("%s must be %s, finite numbers" % (key, shape))
+        return v
+
+    def drawing_text(self, value, key, required=False, n=None):
+        n = n or self.IFC_TEXT
+        if value is None or not str(value).strip():
+            if required:
+                raise DataspatiumError("%s is required" % key)
+            return None
+        if isinstance(value, (dict, list, bool)):
+            raise DataspatiumError("%s must be a text" % key)
+        text = str(value).strip()
+        if len(text) > n:
+            raise DataspatiumError("%s is at most %d characters" % (key, n))
+        return text
+
+    def drawing_input(self, op, drawing=None):
+        """create_drawing's fields (drawing None) or update_drawing's (the drawing's IfcAnnotation), all checked before anything is
+        made: {name, identification, view, scale, camera, volume, storey, members, labels, sheet}. camera is (x, y, z axes, origin) in
+        metres in the coordinates it is given in: x the drawing's right, y its up and z toward the viewer (the view direction
+        reversed, as a camera of OpenGL or Blender looks along its -z). storey is the storey, False for the project's coordinates. For
+        update_drawing a field left out or null is None, and the drawing keeps it."""
+        create = drawing is None
+        d = {}
+        d["name"] = self.drawing_text(op.get("name"), "name", required=create)
+        if d["name"] is not None:
+            if "/" in d["name"]:
+                raise DataspatiumError("name must not have a slash")
+            same = [x for x in self.drawings() if x != drawing and str(x.Name or "").strip().lower() == d["name"].lower()]
+            if same:
+                raise DataspatiumError("the model has a drawing named %r already (#%d); give another name, or change that one with update_drawing" % (d["name"], same[0].id()))
+        d["identification"] = self.drawing_text(op.get("identification"), "identification")
+        view = op.get("target_view")
+        if view is None and create:
+            raise DataspatiumError("target_view is required: %s" % ", ".join(self.DRAWING_VIEWS))
+        if view is not None and str(view).strip().upper() not in self.DRAWING_VIEWS:
+            raise DataspatiumError("target_view must be %s" % ", ".join(self.DRAWING_VIEWS))
+        d["view"] = str(view).strip().upper() if view is not None else None
+        scale = op.get("target_scale")
+        if scale is None and create:
+            raise DataspatiumError("target_scale is required: the scale's denominator, such as 100 for 1:100")
+        if scale is not None:
+            scale = _cs_num(op, "target_scale", positive=True, unit="the scale's denominator, such as 100 for 1:100")
+            if not math.isfinite(scale) or scale > self.MAX_DRAWING_SCALE:
+                raise DataspatiumError("target_scale is at most %d (1:%d)" % (self.MAX_DRAWING_SCALE, self.MAX_DRAWING_SCALE))
+        d["scale"] = scale
+        camera = op.get("camera")
+        if camera is None and create:
+            raise DataspatiumError("camera is required: {location, axis, ref_direction}")
+        d["camera"] = None
+        if camera is not None:
+            if not isinstance(camera, dict) or set(camera) != {"location", "axis", "ref_direction"}:
+                raise DataspatiumError("camera must be {location: [x, y, z], axis: [x, y, z] (the view direction), ref_direction: [x, y, z] (the drawing's right)}")
+            o = self.drawing_vector(camera["location"], "camera.location")
+            look = self.drawing_vector(camera["axis"], "camera.axis")
+            ref = self.drawing_vector(camera["ref_direction"], "camera.ref_direction")
+            if math.sqrt(_cs_dot(look, look)) < 1e-9:
+                raise DataspatiumError("camera.axis, the view direction, must not be [0, 0, 0]")
+            z = _cs_unit([-c for c in look])
+            x = [a - _cs_dot(ref, z) * b for a, b in zip(ref, z)]
+            if math.sqrt(_cs_dot(x, x)) < 1e-6 * max(1.0, math.sqrt(_cs_dot(ref, ref))):
+                raise DataspatiumError("camera.ref_direction, the drawing's right, must not be [0, 0, 0] or along the view direction")
+            x = _cs_unit(x)
+            d["camera"] = [x, _cs_cross(z, x), z, o]
+        volume = op.get("volume")
+        if volume is None and create:
+            raise DataspatiumError("volume is required: {width, height, near, far} in metres")
+        d["volume"] = None
+        if volume is not None:
+            if not isinstance(volume, dict) or set(volume) != {"width", "height", "near", "far"}:
+                raise DataspatiumError("volume must be {width, height, near, far} in metres")
+            w, h = _cs_num(volume, "width", positive=True), _cs_num(volume, "height", positive=True)
+            near, far = _cs_num(volume, "near"), _cs_num(volume, "far", positive=True)
+            if near < 0 or far <= near:
+                raise DataspatiumError("volume.near must be 0 or more and volume.far more than near: the view volume lies from near to far in front of the camera")
+            if max(w, h, far) > self.MAX_DRAWING_EXTENT:
+                raise DataspatiumError("a view volume is at most %g m wide, high and far" % self.MAX_DRAWING_EXTENT)
+            d["volume"] = (w, h, near, far)
+        d["storey"] = None
+        if op.get("storey") is not None and str(op.get("storey")).strip():
+            d["storey"] = self.storey(op.get("storey"))
+        elif create:
+            d["storey"] = False
+        members = op.get("members")
+        d["members"] = None
+        if members is not None:
+            if not isinstance(members, (list, tuple)):
+                raise DataspatiumError("members must be a list of element ids or refs, or null")
+            if len(members) > self.MAX_IDS:
+                raise DataspatiumError("at most %d members" % self.MAX_IDS)
+            d["members"] = []
+            for x in members:
+                e = self.entity(x)
+                if not e.is_a("IfcProduct") or self.is_drawing(e) or e == drawing:
+                    raise DataspatiumError("%s #%d is not an element a drawing shows: members are products (elements, spaces, annotations), not drawings" % (e.is_a(), e.id()))
+                if e not in d["members"]:
+                    d["members"].append(e)
+        labels = op.get("labels")
+        d["labels"] = None
+        if labels is not None:
+            if not isinstance(labels, (list, tuple)):
+                raise DataspatiumError("labels must be a list of {element, text, position, extent}, or null")
+            if len(labels) > self.MAX_LABELS:
+                raise DataspatiumError("a drawing has at most %d labels" % self.MAX_LABELS)
+            d["labels"] = []
+            for i, label in enumerate(labels):
+                key = "labels[%d]" % i
+                if not isinstance(label, dict) or not {"text", "position", "extent"} <= set(label) or not set(label) <= {"element", "text", "position", "extent"}:
+                    raise DataspatiumError("%s must be {element, text, position: [x, y, z], extent: [width, height]}" % key)
+                element = None
+                if label.get("element") is not None:
+                    element = self.entity(label["element"])
+                    if not (element.is_a("IfcProduct") or element.is_a("IfcTypeProduct")) or self.is_drawing(element):
+                        raise DataspatiumError("%s.element: %s #%d is not a product a label can name" % (key, element.is_a(), element.id()))
+                extent = self.drawing_vector(label["extent"], key + ".extent", 2)
+                if min(extent) <= 0 or max(extent) > self.MAX_DRAWING_EXTENT:
+                    raise DataspatiumError("%s.extent: width and height are more than 0 and at most %g m" % (key, self.MAX_DRAWING_EXTENT))
+                d["labels"].append({"element": element, "text": self.drawing_text(label["text"], key + ".text", required=True),
+                                    "position": self.drawing_vector(label["position"], key + ".position"), "extent": extent})
+        sheet = op.get("sheet")
+        d["sheet"] = None
+        if sheet is not None:
+            if not isinstance(sheet, dict) or not {"identification", "name"} <= set(sheet) or not set(sheet) <= {"identification", "name", "revision", "status"}:
+                raise DataspatiumError("sheet must be {identification, name, revision, status}")
+            status = sheet.get("status")
+            if status is not None and str(status).strip().upper() not in self.DOCUMENT_STATUSES:
+                raise DataspatiumError("sheet.status must be %s, or null" % ", ".join(self.DOCUMENT_STATUSES))
+            d["sheet"] = {"identification": self.drawing_text(sheet["identification"], "sheet.identification", required=True),
+                          "name": self.drawing_text(sheet["name"], "sheet.name", required=True),
+                          "revision": self.drawing_text(sheet.get("revision"), "sheet.revision"),
+                          "status": str(status).strip().upper() if status is not None else None}
+        return d
+
+    def drawings(self):
+        """The model's drawings: its IfcAnnotation instances of ObjectType DRAWING."""
+        return [a for a in self.m.by_type("IfcAnnotation") if self.is_drawing(a)]
+
+    def is_drawing(self, e):
+        return e.is_a("IfcAnnotation") and str(getattr(e, "ObjectType", None) or "").upper() == self.DRAWING
+
+    def of_drawing(self, e):
+        """Whether e is a drawing or one of its labels: an IfcAnnotation in a group of ObjectType DRAWING."""
+        return e.is_a("IfcAnnotation") and (self.is_drawing(e) or any(r.is_a("IfcRelAssignsToGroup") and str(r.RelatingGroup.ObjectType or "").upper() == self.DRAWING
+                                                                      for r in (e.HasAssignments or ())))
+
+    def drawing_of(self, given):
+        """update_drawing's and remove_drawing's id: the drawing's IfcAnnotation or its IfcGroup by GlobalId, STEP id or ref, or its
+        name."""
+        if given is None or (isinstance(given, str) and not given.strip()):
+            raise DataspatiumError("id is required: the drawing's GlobalId, id, ref or name")
+        text = str(given).strip()
+        if isinstance(given, int) or text in self.refs or (len(text) == 22 and self.GUID_CHARS.issuperset(text) and not text.isdigit()) or text.isdigit():
+            e = self.entity(given)
+            if e.is_a("IfcGroup") and str(e.ObjectType or "").upper() == self.DRAWING:
+                e = next((o for r in (e.IsGroupedBy or ()) for o in r.RelatedObjects if self.is_drawing(o)), e)
+            if not self.is_drawing(e):
+                raise DataspatiumError("%s #%d is not a drawing (an IfcAnnotation of ObjectType DRAWING, or its IfcGroup)" % (e.is_a(), e.id()))
+            return e
+        found = [a for a in self.drawings() if str(a.Name or "").strip().lower() == text.lower()]
+        if not found:
+            raise DataspatiumError("no drawing named %r; the drawings are %s" % (text, ", ".join(str(a.Name) for a in self.drawings()) or "none"))
+        return found[0]
+
+    def drawing_context(self, view, scale):
+        """The sub-context of a drawing's view volume and labels: Annotation under the model context, its TargetView the view and its
+        TargetScale 1/scale, made once for each view and scale and shared by the drawings of both."""
+        import ifcopenshell.api.context
+        parent = self.model_context()
+        ratio = 1.0 / float(scale)
+        for c in self.m.by_type("IfcGeometricRepresentationSubContext"):
+            if (c.ParentContext == parent and (c.ContextIdentifier or "") == "Annotation" and c.TargetView == view and c.TargetScale is not None
+                    and abs(float(c.TargetScale) - ratio) <= 1e-9 * ratio):
+                return c
+        c = ifcopenshell.api.context.add_context(self.m, context_type="Model", context_identifier="Annotation", target_view=view, parent=parent)
+        c.TargetScale = ratio
+        return c
+
+    def drawing_parts(self, e):
+        """What a drawing holds: {group, assigns (its IfcRelAssignsToGroup), labels, members, context, box (the volume's
+        representation), associates, reference, information, sheets (the IfcDocumentInformationRelationship instances of the sheets
+        it is on)}."""
+        assigns = next((r for r in (e.HasAssignments or ()) if r.is_a("IfcRelAssignsToGroup") and str(r.RelatingGroup.ObjectType or "").upper() == self.DRAWING), None)
+        box = next((r for r in (e.Representation.Representations if e.Representation is not None else ()) if r.RepresentationIdentifier == "Box"), None)
+        context = box.ContextOfItems if box is not None else None
+        labels, members = [], []
+        for o in (assigns.RelatedObjects if assigns is not None else ()):
+            if o == e:
+                continue
+            ours = o.is_a("IfcAnnotation") and o.Representation is not None and any(r.ContextOfItems == context for r in o.Representation.Representations)
+            (labels if ours else members).append(o)
+        associates = next((r for r in (e.HasAssociations or ()) if r.is_a("IfcRelAssociatesDocument") and r.RelatingDocument.is_a("IfcDocumentReference")), None)
+        reference = associates.RelatingDocument if associates is not None else None
+        information = reference.ReferencedDocument if reference is not None else None
+        sheets = [r for r in (self.m.get_inverse(information) if information is not None else ())
+                  if r.is_a("IfcDocumentInformationRelationship") and information in (r.RelatedDocuments or ())]
+        return {"group": assigns.RelatingGroup if assigns is not None else None, "assigns": assigns, "labels": labels, "members": members,
+                "context": context, "box": box, "associates": associates, "reference": reference, "information": information, "sheets": sheets}
+
+    def frame_of(self, storey):
+        """The matrix of the coordinates a drawing's camera and labels are given in (file units): the storey's, or the project's."""
+        if storey is None:
+            return _cs_axes(None)
+        frame = _cs_placement(storey.ObjectPlacement)
+        if frame is None:
+            raise DataspatiumError("the placement of %s cannot be followed; place it with an IfcLocalPlacement" % self.storey_label(storey))
+        return frame
+
+    def place_at(self, e, parent, m):
+        """e placed relative to parent's placement with the absolute matrix m (file units); its earlier placement dropped."""
+        frame = _cs_placement(parent.ObjectPlacement)
+        if frame is None:
+            raise DataspatiumError("the placement of %s #%d cannot be followed; place it with an IfcLocalPlacement" % (parent.is_a(), parent.id()))
+        old = e.ObjectPlacement
+        e.ObjectPlacement = self.matrix_placement(parent.ObjectPlacement, _cs_compose(_cs_invert(frame), m))
+        self.drop(old)
+
+    def drawing_matrix(self, camera, storey):
+        """The camera (drawing_input) as an absolute matrix in file units."""
+        x, y, z, o = camera
+        return _cs_compose(self.frame_of(storey or None), [x, y, z, [self.u(c) for c in o]])
+
+    def annotation(self, name, object_type):
+        e = self.root("IfcAnnotation", name)
+        e.ObjectType = object_type
+        if _ifc_enum_items(self.check_class("IfcAnnotation")) is not None:
+            self.predefined(e, "USERDEFINED")
+        return e
+
+    def drawing_box(self, context, volume):
+        """The view volume as an IfcBoundingBox in the camera's coordinates, from near to far in front of it (along -z)."""
+        w, h, near, far = (self.u(v) for v in volume)
+        box = self.m.createIfcBoundingBox(self.point(-w / 2.0, -h / 2.0, -far), w, h, far - near)
+        return self.m.createIfcShapeRepresentation(context, "Box", "BoundingBox", [box])
+
+    def put_label(self, label, given, context, parent, storey, axes, assigns_to=None):
+        """A label (an IfcAnnotation of ObjectType TEXT, given or made) with its IfcTextLiteralWithExtent in the drawing's context,
+        placed at its position with the drawing's axes, contained where the drawing is and assigned to the element it names by an
+        IfcRelAssignsToProduct. Returns it."""
+        import ifcopenshell.guid
+        text = given["text"]
+        a = label or self.annotation(text[:self.IFC_TEXT], self.LABEL)
+        a.Name = text[:self.IFC_TEXT]
+        at = _cs_at(self.frame_of(storey or None), [self.u(c) for c in given["position"]])
+        self.place_at(a, parent, [axes[0], axes[1], axes[2], at])
+        w, h = (self.u(v) for v in given["extent"])
+        literal = self.m.createIfcTextLiteralWithExtent(text, self.m.createIfcAxis2Placement3D(self.point(0.0, 0.0, 0.0), None, None), "RIGHT",
+                                                        self.m.createIfcPlanarExtent(w, h), "center")
+        old = a.Representation
+        a.Representation = self.m.createIfcProductDefinitionShape(None, None, [self.m.createIfcShapeRepresentation(context, "Annotation", "Text", [literal])])
+        self.drop(old, keep=[r.ContextOfItems for r in (old.Representations if old is not None else ())])
+        if self.container(a) != parent:
+            self.contain(a, parent)
+        rels = [r for r in (a.HasAssignments or ()) if r.is_a("IfcRelAssignsToProduct")]
+        element = given["element"]
+        for r in rels[1:] if element is not None else rels:
+            self.m.remove(r)
+        if element is not None:
+            if rels:
+                rels[0].RelatingProduct = element
+            else:
+                rel = self.m.create_entity("IfcRelAssignsToProduct", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=[a], RelatingProduct=element)
+                self.register(rel, ref=False)
+        if label is None:
+            self.register(a, parent, ref=False)
+        else:
+            self.touch(a)
+        return a
+
+    def put_sheet(self, information, sheet):
+        """The drawing's document on the sheet: the sheet's IfcDocumentInformation (Scope SHEET) of the identification, made or
+        changed in place, relates the drawings' documents on it by one IfcDocumentInformationRelationship. Returns the sheet."""
+        found = next((x for x in self.m.by_type("IfcDocumentInformation") if str(x.Scope or "").upper() == self.SHEET
+                      and x.Identification == sheet["identification"]), None)
+        s = found or self.m.create_entity("IfcDocumentInformation", Identification=sheet["identification"], Name=sheet["name"], Scope=self.SHEET)
+        s.Name = sheet["name"]
+        if sheet["revision"] is not None:
+            s.Revision = sheet["revision"]
+        if sheet["status"] is not None:
+            s.Status = sheet["status"]
+        rel = next((r for r in self.m.by_type("IfcDocumentInformationRelationship") if r.RelatingDocument == s), None)
+        if rel is None:
+            self.m.create_entity("IfcDocumentInformationRelationship", RelatingDocument=s, RelatedDocuments=[information], RelationshipType=self.ON_SHEET)
+        elif information not in rel.RelatedDocuments:
+            rel.RelatedDocuments = list(rel.RelatedDocuments) + [information]
+        return s
+
+    def take_off_sheets(self, information, rels):
+        """The drawing's document taken off the sheets of rels; a relationship left without documents goes, and so does a sheet that
+        nothing else refers to."""
+        for rel in rels:
+            left = [x for x in rel.RelatedDocuments if x != information]
+            if left:
+                rel.RelatedDocuments = left
+                continue
+            sheet = rel.RelatingDocument
+            self.m.remove(rel)
+            if not self.m.get_total_inverses(sheet):
+                self.m.remove(sheet)
+
+    def drop_context(self, context):
+        """A drawing's sub-context that nothing is represented in any more (one remove_deep2 took already is passed over)."""
+        try:
+            unused = context is not None and context.is_a("IfcGeometricRepresentationSubContext") and not self.m.get_total_inverses(context)
+        except Exception:
+            return
+        if unused:
+            self.m.remove(context)
+
+    def op_create_drawing(self, op):
+        """A drawing (1.37.0, catalogue 1.33.0) as IFC holds one, as Bonsai does without its own property set: an IfcAnnotation
+        (ObjectType DRAWING, PredefinedType USERDEFINED in IFC 4.3) with a ref, its placement the camera (x the drawing's right, y its
+        up, z toward the viewer) and its 'Box' representation the view volume, an IfcBoundingBox from near to far in front of the
+        camera, in the Annotation sub-context of the model context whose TargetView is the drawing's view and TargetScale its scale
+        (drawing_context, one for each view and scale). An IfcGroup of ObjectType DRAWING, of the drawing's name, groups it with its
+        labels and, only when given, the elements it shows (members: the selection, where it differs from what lies in the volume).
+        Each label is an IfcAnnotation TEXT with an IfcTextLiteralWithExtent in the same sub-context, assigned to the element it names
+        by an IfcRelAssignsToProduct (put_label). The drawing as a document is an IfcDocumentInformation (Scope DRAWING) referred to by
+        an IfcDocumentReference associated with the annotation (IfcRelAssociatesDocument); a sheet is an IfcDocumentInformation
+        (Scope SHEET) relating the drawings' documents on it (put_sheet). Everything is checked before anything is made; IFC2X3 is
+        refused (drawing_schema)."""
+        import ifcopenshell.guid
+        self.drawing_schema()
+        d = self.drawing_input(op)
+        storey = d["storey"] or None
+        parent = storey or self.site()
+        context = self.drawing_context(d["view"], d["scale"])
+        e = self.annotation(d["name"], self.DRAWING)
+        m = self.drawing_matrix(d["camera"], storey)
+        self.place_at(e, parent, m)
+        e.Representation = self.m.createIfcProductDefinitionShape(None, None, [self.drawing_box(context, d["volume"])])
+        self.contain(e, parent)
+        self.register(e, parent)
+        group = self.root("IfcGroup", d["name"])
+        group.ObjectType = self.DRAWING
+        self.register(group, ref=False)
+        labels = [self.put_label(None, given, context, parent, storey, m) for given in d["labels"] or ()]
+        assigns = self.m.create_entity("IfcRelAssignsToGroup", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner,
+                                       RelatedObjects=[e] + labels + list(d["members"] or ()), RelatingGroup=group)
+        self.register(assigns, ref=False)
+        ident = d["identification"] or d["name"]
+        information = self.m.create_entity("IfcDocumentInformation", Identification=ident, Name=d["name"], Scope=self.DRAWING)
+        # The reference has the document's identification and not its name, which is the document's (IfcDocumentReference's WR1).
+        reference = self.m.create_entity("IfcDocumentReference", Identification=ident, ReferencedDocument=information)
+        associates = self.m.create_entity("IfcRelAssociatesDocument", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=[e], RelatingDocument=reference)
+        self.register(associates, ref=False)
+        if d["sheet"] is not None:
+            self.put_sheet(information, d["sheet"])
+
+    def op_update_drawing(self, op):
+        """A drawing changed in place (1.37.0), keeping the GlobalIds of its annotation, group, labels and relationships; a field left
+        out or null keeps its value, where the drawing is in the model too: a new storey alone moves the camera and the labels into
+        it where they stand. A new view or scale moves the volume and the labels to that sub-context, and one nothing uses any more
+        goes. labels replace the labels in order, the first label given changing the first label the drawing has; [] removes them.
+        members replace the elements grouped with it; [] leaves none, so that it shows what lies in its volume. A sheet given moves
+        the drawing's document onto that sheet (off the one it was on)."""
+        import ifcopenshell.api.root
+        import ifcopenshell.guid
+        self.drawing_schema()
+        e = self.drawing_of(op.get("id"))
+        d = self.drawing_input(op, e)
+        if all(d[k] is None for k in d):
+            raise DataspatiumError("nothing to change: give at least one of name, identification, target_view, target_scale, camera, volume, storey, members, labels and sheet")
+        p = self.drawing_parts(e)
+        if p["group"] is None or p["box"] is None or p["information"] is None:
+            raise DataspatiumError("the drawing #%d is not one create_drawing makes (its group, its volume or its document is missing)" % e.id())
+        was = self.container(e)
+        storey = d["storey"] if d["storey"] is not None else (was if was is not None and was.is_a("IfcBuildingStorey") else None)
+        parent = storey or self.site()
+        context = p["context"]
+        if d["view"] is not None or d["scale"] is not None:
+            view = d["view"] or context.TargetView
+            scale = d["scale"] or (1.0 / float(context.TargetScale) if context.TargetScale else 100.0)
+            context = self.drawing_context(view, scale)
+        if d["name"] is not None:
+            for x in (e, p["group"], p["information"]):
+                x.Name = d["name"]
+        if d["identification"] is not None:
+            p["reference"].Identification = p["information"].Identification = d["identification"]
+        m = _cs_placement(e.ObjectPlacement)
+        if d["camera"] is not None:
+            m = self.drawing_matrix(d["camera"], storey)
+        if d["camera"] is not None or parent != was:
+            self.place_at(e, parent, m)
+        if parent != was:
+            self.contain(e, parent)
+        box = p["box"]
+        box.ContextOfItems = context
+        if d["volume"] is not None:
+            new, old = self.drawing_box(context, d["volume"]), list(box.Items)
+            box.Items = new.Items
+            self.m.remove(new)
+            for item in old:
+                self.drop(item)
+        labels = p["labels"]
+        if d["labels"] is not None:
+            kept = []
+            for i, given in enumerate(d["labels"]):
+                kept.append(self.put_label(labels[i] if i < len(labels) else None, given, context, parent, storey, m))
+            for a in labels[len(d["labels"]):]:
+                self.deleted.append(self.record(a))
+                ifcopenshell.api.root.remove_product(self.m, product=a)
+            labels = kept
+        else:
+            for a in labels:
+                for rep in a.Representation.Representations:
+                    rep.ContextOfItems = context
+                if d["camera"] is not None or parent != was:
+                    at = _cs_placement(a.ObjectPlacement)
+                    self.place_at(a, parent, [m[0], m[1], m[2], at[3]])
+                    if self.container(a) != parent:
+                        self.contain(a, parent)
+                    self.touch(a)
+        members = d["members"] if d["members"] is not None else p["members"]
+        assigns = p["assigns"]
+        assigns.RelatedObjects = [e] + labels + list(members)
+        if d["sheet"] is not None:
+            sheet = self.put_sheet(p["information"], d["sheet"])
+            self.take_off_sheets(p["information"], [r for r in p["sheets"] if r.RelatingDocument != sheet])
+        if context != p["context"]:
+            self.drop_context(p["context"])
+        self.touch(e)
+        self.touch(p["group"])
+
+    def op_remove_drawing(self, op):
+        """A drawing removed (1.37.0) with what is its own: its labels and their relationships, its group, its document's
+        information, reference and association, its place on a sheet (a sheet without drawings goes, unless something else refers
+        to it) and its sub-context when nothing else uses it. The elements it showed stay."""
+        import ifcopenshell.api.root
+        self.drawing_schema()
+        if op.get("confirm") is not True:
+            raise DataspatiumError("confirm must be true: remove a drawing only when the person asked for it")
+        e = self.drawing_of(op.get("id"))
+        p = self.drawing_parts(e)
+        for a in p["labels"]:
+            self.deleted.append(self.record(a))
+            ifcopenshell.api.root.remove_product(self.m, product=a)
+        if p["assigns"] is not None:
+            self.m.remove(p["assigns"])
+        if p["group"] is not None:
+            self.deleted.append(self.record(p["group"]))
+            self.m.remove(p["group"])
+        if p["associates"] is not None:
+            self.m.remove(p["associates"])
+        if p["information"] is not None:
+            self.take_off_sheets(p["information"], p["sheets"])
+        for x in (p["reference"], p["information"]):
+            if x is not None and not self.m.get_total_inverses(x):
+                self.m.remove(x)
+        self.deleted.append(self.record(e))
+        ifcopenshell.api.root.remove_product(self.m, product=e)
+        self.drop_context(p["context"])
+
+    MAX_LINE_WIDTH = 10.0  # millimetres on the sheet: a curve's or a hatch line's width
+    MAX_HATCH_SPACING = 100.0  # millimetres on the sheet: the distance between hatch lines
+    MAX_HATCHINGS = 4
+
+    @staticmethod
+    def colour_of(value, key):
+        """A colour given as #rrggbb, as (red, green, blue) from 0 to 1."""
+        text = value.strip() if isinstance(value, str) else ""
+        if len(text) != 7 or text[0] != "#" or any(c not in "0123456789abcdefABCDEF" for c in text[1:]):
+            raise DataspatiumError("%s must be a colour as #rrggbb, such as #000000 for black" % key)
+        return tuple(round(int(text[i:i + 2], 16) / 255.0, 6) for i in (1, 3, 5))
+
+    @staticmethod
+    def paper_of(value, key, high):
+        """Millimetres on the sheet, more than 0 and at most high."""
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 < value <= high:
+            raise DataspatiumError("%s is millimetres on the sheet, more than 0 and at most %g" % (key, high))
+        return float(value)
+
+    def curve_of(self, given, key):
+        """A curve style's {colour, width} checked, as ((red, green, blue), millimetres)."""
+        if not isinstance(given, dict) or set(given) != {"colour", "width"}:
+            raise DataspatiumError("%s must be {colour: #rrggbb, width: millimetres on the sheet}" % key)
+        return self.colour_of(given["colour"], key + ".colour"), self.paper_of(given["width"], key + ".width", self.MAX_LINE_WIDTH)
+
+    def curve_style(self, curve, name=None):
+        """An IfcCurveStyle of draughting (ModelOrDraughting false: its width, in the file's length unit, is on the sheet)."""
+        rgb, width = curve
+        return self.m.createIfcCurveStyle(name, None, self.m.create_entity("IfcPositiveLengthMeasure", round(self.u(width / 1000.0), 12)),
+                                          self.m.createIfcColourRgb(None, *rgb), False)
+
+    def op_set_material_style(self, op):
+        """How a material is drawn where a drawing cuts it (1.37.0, catalogue 1.33.0): an IfcMaterialDefinitionRepresentation of
+        every material of the name, its IfcStyledRepresentation ('Style', 'Material') holding one IfcStyledItem with the material's
+        IfcCurveStyle (the cut's outline) and IfcFillAreaStyle (its hatching, IfcFillAreaStyleHatching, and a background colour),
+        all of draughting, their widths and spacings millimetres on the sheet. The representation is in the model context (every
+        view) or, with target_view, in that view's Annotation sub-context (drawing_context; target_scale too, one scale), and it
+        replaces the material's earlier one in the same context; remove true takes that one off. IFC2X3 is refused."""
+        self.drawing_schema()
+        name = str(op.get("material") or "").strip()
+        if not name:
+            raise DataspatiumError("material (the name of one of the model's materials) is required")
+        materials = [x for x in self.m.by_type("IfcMaterial") if str(x.Name or "") == name]
+        if not materials:
+            names = sorted({str(x.Name) for x in self.m.by_type("IfcMaterial") if x.Name})
+            raise DataspatiumError("the model has no material named %r; its materials are %s" % (name, ", ".join(names[:30]) or "none"))
+        view, scale = op.get("target_view"), op.get("target_scale")
+        if view is not None and str(view).strip().upper() not in self.DRAWING_VIEWS:
+            raise DataspatiumError("target_view must be %s, or null for every view" % ", ".join(self.DRAWING_VIEWS))
+        if scale is not None:
+            if view is None:
+                raise DataspatiumError("target_scale needs a target_view")
+            scale = _cs_num(op, "target_scale", positive=True, unit="the scale's denominator, such as 100 for 1:100")
+            if not math.isfinite(scale) or scale > self.MAX_DRAWING_SCALE:
+                raise DataspatiumError("target_scale is at most %d (1:%d)" % (self.MAX_DRAWING_SCALE, self.MAX_DRAWING_SCALE))
+        remove = op.get("remove") is True
+        curve, hatching, fill = op.get("curve"), op.get("hatching"), op.get("fill")
+        if remove and (curve is not None or hatching is not None or fill is not None):
+            raise DataspatiumError("remove takes the style off; give curve, hatching and fill null with it")
+        if not remove and curve is None and not hatching and fill is None:
+            raise DataspatiumError("give curve, hatching or fill, or remove true")
+        if hatching is not None and (not isinstance(hatching, (list, tuple)) or len(hatching) > self.MAX_HATCHINGS):
+            raise DataspatiumError("hatching is a list of at most %d sets of lines {angle, spacing, colour, width}, or null" % self.MAX_HATCHINGS)
+        curve = self.curve_of(curve, "curve") if curve is not None else None
+        lines = []
+        for i, h in enumerate(hatching or ()):
+            key = "hatching[%d]" % i
+            if not isinstance(h, dict) or set(h) != {"angle", "spacing", "colour", "width"}:
+                raise DataspatiumError("%s must be {angle: degrees, spacing: millimetres on the sheet, colour: #rrggbb, width: millimetres}" % key)
+            angle = h["angle"]
+            if isinstance(angle, bool) or not isinstance(angle, (int, float)) or not -180 <= angle <= 180:
+                raise DataspatiumError("%s.angle is degrees from -180 to 180, counter-clockwise from the drawing's x axis" % key)
+            lines.append((self.curve_of({"colour": h["colour"], "width": h["width"]}, key), self.paper_of(h["spacing"], key + ".spacing", self.MAX_HATCH_SPACING), float(angle)))
+        fill = self.colour_of(fill, "fill") if fill is not None else None
+        styles = [self.curve_style(curve, name)] if curve is not None else []
+        fills = [self.m.createIfcFillAreaStyleHatching(self.curve_style(line), self.m.create_entity("IfcPositiveLengthMeasure", round(self.u(spacing / 1000.0), 12)), None, None,
+                                                       math.radians(angle) / self.unit_scale("PLANEANGLEUNIT")) for line, spacing, angle in lines]
+        fills += [self.m.createIfcColourRgb(None, *fill)] if fill is not None else []
+        if fills:
+            styles.append(self.m.createIfcFillAreaStyle(name, fills, False))
+        context = self.model_context() if view is None else self.drawing_context(str(view).strip().upper(), scale)
+        for mat in materials:
+            mdr = next(iter(getattr(mat, "HasRepresentation", None) or ()), None)
+            old = [r for r in (mdr.Representations if mdr is not None else ()) if r.ContextOfItems == context]
+            if not remove:
+                if mdr is None:
+                    mdr = self.m.createIfcMaterialDefinitionRepresentation(None, None, [], mat)
+                item = self.m.createIfcStyledItem(None, styles, None)
+                mdr.Representations = [r for r in mdr.Representations if r not in old] + [self.m.createIfcStyledRepresentation(context, "Style", "Material", [item])]
+            elif mdr is not None:
+                mdr.Representations = [r for r in mdr.Representations if r not in old]
+            for r in old:
+                self.drop(r, keep=[context])
+            if mdr is not None and not mdr.Representations:
+                self.m.remove(mdr)
+        if view is not None:
+            self.drop_context(context)
+
+    def drawing_facts(self, drawing):
+        """A drawing as create_drawing takes it, read from the model (any drawing of this form, whatever program wrote it): {name,
+        identification, target_view, target_scale, camera, volume, storey, members, labels, sheet}, metres in the coordinates of its
+        storey, or the project's when it is in none; members and a label's element as GlobalIds; members null when it groups none."""
+        e = self.drawing_of(drawing) if not hasattr(drawing, "is_a") else drawing
+        p = self.drawing_parts(e)
+        at = self.container(e)
+        storey = at if at is not None and at.is_a("IfcBuildingStorey") else None
+        back = _cs_invert(self.frame_of(storey))
+        r = lambda v: round(float(v) * self.scale, 6) + 0.0  # noqa: E731
+        local = _cs_compose(back, _cs_placement(e.ObjectPlacement))
+        box = p["box"].Items[0] if p["box"] is not None else None
+        ctx = p["context"]
+        labels = []
+        for a in p["labels"]:
+            literal = next((i for rep in a.Representation.Representations for i in rep.Items if i.is_a("IfcTextLiteral")), None)
+            target = next((x.RelatingProduct for x in (a.HasAssignments or ()) if x.is_a("IfcRelAssignsToProduct")), None)
+            extent = getattr(literal, "Extent", None)
+            labels.append({"element": getattr(target, "GlobalId", None), "text": literal.Literal if literal is not None else None,
+                           "position": [r(c) for c in _cs_at(back, _cs_placement(a.ObjectPlacement)[3])],
+                           "extent": [r(extent.SizeInX), r(extent.SizeInY)] if extent is not None else None})
+        sheet = next((x.RelatingDocument for x in p["sheets"]), None)
+        return {"name": e.Name, "identification": p["information"].Identification if p["information"] is not None else None,
+                "target_view": ctx.TargetView if ctx is not None else None,
+                "target_scale": round(1.0 / float(ctx.TargetScale), 6) if ctx is not None and ctx.TargetScale else None,
+                "camera": {"location": [r(c) for c in local[3]], "axis": [round(-c, 9) + 0.0 for c in local[2]], "ref_direction": [round(c, 9) + 0.0 for c in local[0]]},
+                "volume": {"width": r(box.XDim), "height": r(box.YDim), "near": r(-float(box.Corner.Coordinates[2]) - float(box.ZDim)),
+                           "far": r(-float(box.Corner.Coordinates[2]))} if box is not None else None,
+                "storey": storey.GlobalId if storey is not None else None,
+                "members": [x.GlobalId for x in p["members"]] or None, "labels": labels,
+                "sheet": {"identification": sheet.Identification, "name": sheet.Name, "revision": sheet.Revision, "status": sheet.Status} if sheet is not None else None}
 
     def group_class(self, kind, predefined):
         """The class set_group gives a group of `kind` with `predefined`: IfcZone for a zone (which takes no type); for a system

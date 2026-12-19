@@ -32,11 +32,13 @@ CONSTANTS = {"max_ids": CS.MAX_IDS, "max_parents": CS.MAX_PARENTS, "max_rooms": 
              "max_layers": CS.MAX_LAYERS, "max_risers": CS.MAX_RISERS, "max_ramp_length": CS.MAX_RAMP_LENGTH, "max_railing_height": CS.MAX_RAILING_HEIGHT, "curtain_max_bays": CS.MAX_BAYS,
              "curtain_max_rows": CS.MAX_ROWS, "curtain_max_panels": CS.MAX_PANELS, "attribute_length": CS.IFC_TEXT,
              "template_properties": CS.MAX_TEMPLATE_PROPERTIES, "max_array": CS.MAX_ARRAY,
-             "max_terrain_points": CS.MAX_TERRAIN_POINTS, "max_terrain_triangles": CS.MAX_TERRAIN_TRIANGLES, "max_psets": CS.MAX_PSETS}
+             "max_terrain_points": CS.MAX_TERRAIN_POINTS, "max_terrain_triangles": CS.MAX_TERRAIN_TRIANGLES, "max_psets": CS.MAX_PSETS,
+             "max_drawing_scale": CS.MAX_DRAWING_SCALE, "max_drawing_extent": CS.MAX_DRAWING_EXTENT, "max_labels": CS.MAX_LABELS}
 # The value lists the core keeps, by the catalogue's name.
 VALUE_LISTS = {"roof_shapes": list(CS.ROOF_TYPES), "material_categories": list(CS.MATERIAL_CATEGORIES),
                "layer_roles": list(CS.LAYER_ROLES), "statuses": list(CS.STATUSES), "door_operations": list(CS.DOOR_OPERATIONS),
-               "window_partitions": list(CS.WINDOW_PARTITIONS), "element_classes": list(CS.ELEMENT_CLASSES)}
+               "window_partitions": list(CS.WINDOW_PARTITIONS), "element_classes": list(CS.ELEMENT_CLASSES),
+               "drawing_views": list(CS.DRAWING_VIEWS), "document_statuses": list(CS.DOCUMENT_STATUSES)}
 
 
 class CatalogueTest(unittest.TestCase):
@@ -4545,6 +4547,324 @@ class TidyTest(unittest.TestCase):
                          ["D9 right", "Door RIGHT 9x21", "Left door", "D10 (mirrored)", "Type (mirrored)"])
         self.assertEqual([CS.hand_swapped(v) for v in ("SLIDING_TO_LEFT", "DOUBLE_SWING_RIGHT", "SIDEHUNGLEFTHAND", "DOUBLE_DOOR_SINGLE_SWING")],
                          ["SLIDING_TO_RIGHT", "DOUBLE_SWING_LEFT", "SIDEHUNGRIGHTHAND", None])
+
+
+@unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
+class DrawingTest(unittest.TestCase):
+    """create_drawing, update_drawing and remove_drawing (1.37.0, catalogue 1.33.0): a drawing stored as IFC holds one, as Bonsai
+    does without its EPset_Drawing: the camera an IfcAnnotation's placement, the view volume its 'Box', the view and the scale its
+    sub-context's, the selection its IfcGroup's members, its labels IfcTextLiteralWithExtent, its sheet an IfcDocumentInformation."""
+    PLAN = {"tool": "create_drawing", "name": "Plan 1, 1:100", "identification": "A-101", "target_view": "PLAN_VIEW", "target_scale": 100,
+            "camera": {"location": [3, 2, 1.2], "axis": [0, 0, -1], "ref_direction": [1, 0, 0]},
+            "volume": {"width": 20, "height": 15, "near": 0, "far": 1.5}, "storey": "Plan 1", "members": ["new-1"],
+            "labels": [{"element": "new-1", "text": "W1", "position": [3, -0.5, 1.2], "extent": [1.2, 0.3]},
+                       {"text": "North", "position": [3, 6, 1.2], "extent": [1.5, 0.4]}],
+            "sheet": {"identification": "S-1", "name": "Plans and sections", "revision": "A", "status": "DRAFT"}}
+    SECTION = {"tool": "create_drawing", "name": "Section A", "target_view": "SECTION_VIEW", "target_scale": 50,
+               "camera": {"location": [3, -5, 1.5], "axis": [0, 2, 0], "ref_direction": [1, 0.5, 0]},
+               "volume": {"width": 12, "height": 6, "near": 4, "far": 12},
+               "sheet": {"identification": "S-1", "name": "Plans and sections", "revision": None, "status": None}}
+    KINDS = ("IfcAnnotation", "IfcGroup", "IfcDocumentInformation", "IfcDocumentReference", "IfcRelAssignsToGroup", "IfcRelAssignsToProduct",
+             "IfcRelAssociatesDocument", "IfcDocumentInformationRelationship", "IfcTextLiteralWithExtent", "IfcBoundingBox", "IfcPlanarExtent")
+
+    def model(self, schema="IFC4X3_ADD2", changeset_id=None, drawings=True):
+        """Plan 1 at 0 m and Plan 2 at 3 m, walls W1 (new-1) and W2 (new-2), and with drawings the plan (new-3) and the section (new-4)."""
+        model = base_model(schema)
+        cs = core.ChangeSet(model, changeset_id=changeset_id)
+        cs.apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}, {"name": "Plan 2", "elevation": 3}], "grid": None},
+                  {"tool": "create_wall", "storey": "Plan 1", "start": [0, 0], "end": [6, 0], "thickness": 0.2, "height": 3, "name": "W1"},
+                  {"tool": "create_wall", "storey": "Plan 1", "start": [6, 0], "end": [6, 4], "thickness": 0.2, "height": 3, "name": "W2"}]
+                 + ([self.PLAN, self.SECTION] if drawings else []))
+        return model, cs
+
+    def left(self, model):
+        return {k: len(model.by_type(k)) for k in self.KINDS if model.by_type(k)}
+
+    def test_plan_and_section(self):
+        import ifcopenshell.util.element as el
+        model, cs = self.model()
+        plan, section = cs.refs["new-3"], cs.refs["new-4"]
+        w1 = cs.refs["new-1"]
+        storey, site = cs.storey("Plan 1"), model.by_type("IfcSite")[0]
+        self.assertEqual([(d.is_a(), d.ObjectType, d.PredefinedType, d.Name, el.get_container(d)) for d in (plan, section)],
+                         [("IfcAnnotation", "DRAWING", "USERDEFINED", "Plan 1, 1:100", storey), ("IfcAnnotation", "DRAWING", "USERDEFINED", "Section A", site)])
+        # The camera is the placement: x the drawing's right, z toward the viewer (up for a plan), the origin its location.
+        m = core._cs_placement(plan.ObjectPlacement)
+        self.assertEqual([[round(c, 9) + 0.0 for c in v] for v in m], [[1, 0, 0], [0, 1, 0], [0, 0, 1], [3, 2, 1.2]])
+        m = core._cs_placement(section.ObjectPlacement)
+        self.assertEqual([[round(c, 9) + 0.0 for c in v] for v in m], [[1, 0, 0], [0, 0, 1], [0, -1, 0], [3, -5, 1.5]], "the right made square to the axis")
+        # The volume is a Box from near to far in front of the camera, in the sub-context of the view and scale.
+        [rep] = section.Representation.Representations
+        [box] = rep.Items
+        c = rep.ContextOfItems
+        self.assertEqual((rep.RepresentationIdentifier, rep.RepresentationType, box.is_a(), tuple(box.Corner.Coordinates), box.XDim, box.YDim, box.ZDim),
+                         ("Box", "BoundingBox", "IfcBoundingBox", (-6.0, -3.0, -12.0), 12.0, 6.0, 8.0))
+        self.assertEqual((c.is_a(), c.ContextIdentifier, c.ContextType, c.TargetView, c.TargetScale, c.ParentContext.ContextType),
+                         ("IfcGeometricRepresentationSubContext", "Annotation", "Model", "SECTION_VIEW", 0.02, "Model"))
+        self.assertEqual(plan.Representation.Representations[0].ContextOfItems.TargetScale, 0.01)
+        # The group holds the drawing, its labels and the members given; the section's none.
+        p = cs.drawing_parts(plan)
+        self.assertEqual((p["group"].is_a(), p["group"].ObjectType, p["group"].Name), ("IfcGroup", "DRAWING", "Plan 1, 1:100"))
+        self.assertEqual(p["assigns"].RelatedObjects[0], plan)
+        self.assertEqual((len(p["labels"]), p["members"]), (2, [w1]))
+        self.assertEqual(cs.drawing_parts(section)["members"], [])
+        a, b = p["labels"]
+        self.assertEqual((a.ObjectType, a.PredefinedType, el.get_container(a)), ("TEXT", "USERDEFINED", storey))
+        [literal] = a.Representation.Representations[0].Items
+        self.assertEqual((a.Representation.Representations[0].RepresentationType, literal.is_a(), literal.Literal, literal.Path, literal.BoxAlignment,
+                          literal.Extent.SizeInX, literal.Extent.SizeInY, a.Representation.Representations[0].ContextOfItems),
+                         ("Text", "IfcTextLiteralWithExtent", "W1", "RIGHT", "center", 1.2, 0.3, plan.Representation.Representations[0].ContextOfItems))
+        self.assertEqual([(r.is_a(), r.RelatingProduct) for r in a.HasAssignments if r.is_a("IfcRelAssignsToProduct")], [("IfcRelAssignsToProduct", w1)])
+        self.assertEqual([r for r in b.HasAssignments if r.is_a("IfcRelAssignsToProduct")], [], "a label of no element")
+        # The drawing's document, and the sheet that holds both drawings.
+        self.assertEqual((p["information"].Identification, p["information"].Name, p["information"].Scope, p["reference"].Identification, p["reference"].Name),
+                         ("A-101", "Plan 1, 1:100", "DRAWING", "A-101", None))
+        self.assertEqual(cs.drawing_parts(section)["information"].Identification, "Section A", "the name without an identification")
+        [rel] = model.by_type("IfcDocumentInformationRelationship")
+        sheet = rel.RelatingDocument
+        self.assertEqual((sheet.Identification, sheet.Name, sheet.Scope, sheet.Revision, sheet.Status, rel.RelationshipType),
+                         ("S-1", "Plans and sections", "SHEET", "A", "DRAFT", "Includes"))
+        self.assertEqual(list(rel.RelatedDocuments), [p["information"], cs.drawing_parts(section)["information"]])
+        self.assertEqual([r["ifc_class"] for r in cs.created if r["ifc_class"] not in ("IfcBuildingStorey", "IfcWall")],
+                         ["IfcAnnotation", "IfcGroup", "IfcRelAssignsToProduct", "IfcAnnotation", "IfcAnnotation", "IfcRelAssignsToGroup", "IfcRelAssociatesDocument",
+                          "IfcAnnotation", "IfcGroup", "IfcRelAssignsToGroup", "IfcRelAssociatesDocument"])
+        self.assertTrue(all(len(r["guid"]) == 22 for r in cs.created if r["ifc_class"] != "IfcBuildingStorey"), "created with their GlobalIds")
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        self.assertEqual(rule_errors(model), [])
+
+    def test_facts_read_back(self):
+        """drawing_facts gives a drawing as create_drawing takes it."""
+        model, cs = self.model()
+        facts = cs.drawing_facts("Plan 1, 1:100")
+        given = {k: v for k, v in self.PLAN.items() if k != "tool"}
+        self.assertEqual(facts["storey"], cs.storey("Plan 1").GlobalId)
+        self.assertEqual(facts["members"], [cs.refs["new-1"].GlobalId])
+        self.assertEqual(facts["labels"][0]["element"], cs.refs["new-1"].GlobalId)
+        for k in ("name", "identification", "target_view", "target_scale", "camera", "volume", "sheet"):
+            self.assertEqual(json.loads(json.dumps(facts[k])), json.loads(json.dumps(given[k])), k)
+        self.assertEqual([{k: v for k, v in x.items() if k != "element"} for x in facts["labels"]],
+                         [{k: v for k, v in x.items() if k != "element"} for x in given["labels"]])
+        section = cs.drawing_facts(cs.refs["new-4"])
+        self.assertEqual((section["storey"], section["members"], section["labels"]), (None, None, []))
+        self.assertEqual(section["camera"]["axis"], [0.0, 1.0, 0.0])
+        self.assertEqual(section["sheet"]["status"], "DRAFT", "the sheet keeps what null did not change")
+
+    def test_ifc4_and_ifc2x3(self):
+        model, cs = self.model("IFC4")
+        self.assertEqual((cs.refs["new-3"].ObjectType, hasattr(cs.refs["new-3"], "PredefinedType")), ("DRAWING", False))
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        self.assertEqual(rule_errors(model), [])
+        model, cs = self.model("IFC2X3", drawings=False)
+        with self.assertRaises(core.ModelOpsError) as caught:
+            cs.apply([self.PLAN])
+        self.assertIn("IFC2X3", str(caught.exception))
+        self.assertFalse(model.by_type("IfcAnnotation"))
+
+    def test_global_ids(self):
+        self.assertEqual(self.model(changeset_id="k9")[1].global_ids(), self.model(changeset_id="k9")[1].global_ids())
+
+    def test_update(self):
+        """In place: the GlobalIds kept, the scale's sub-context changed and the old one gone, a storey alone keeping where the drawing
+        and its labels are, labels changed in order, members replaced, the sheet changed."""
+        model, cs = self.model()
+        plan = cs.refs["new-3"]
+        p = cs.drawing_parts(plan)
+        guids = [x.GlobalId for x in (plan, p["group"], p["assigns"], p["associates"], p["labels"][0], p["labels"][1])]
+        old = p["context"]
+        where = core._cs_placement(plan.ObjectPlacement)
+        label_at = core._cs_placement(p["labels"][1].ObjectPlacement)[3]
+        cs.apply([{"tool": "update_drawing", "id": plan.GlobalId, "target_scale": 200, "storey": "Plan 2"}])
+        q = cs.drawing_parts(plan)
+        self.assertEqual([x.GlobalId for x in (plan, q["group"], q["assigns"], q["associates"], q["labels"][0], q["labels"][1])], guids)
+        self.assertEqual((q["context"].TargetView, q["context"].TargetScale), ("PLAN_VIEW", 0.005))
+        self.assertNotIn(old, model.by_type("IfcGeometricRepresentationSubContext"), "the 1:100 sub-context nothing uses goes")
+        self.assertEqual([x.Representation.Representations[0].ContextOfItems for x in q["labels"]], [q["context"]] * 2)
+        near = lambda a, b: self.assertLess(max(abs(x - y) for u, v in zip(a, b) for x, y in zip(u, v)), 1e-9)  # noqa: E731
+        near(core._cs_placement(plan.ObjectPlacement), where)
+        self.assertEqual(cs.drawing_facts(plan)["camera"]["location"], [3.0, 2.0, -1.8], "in Plan 2's coordinates")
+        near([core._cs_placement(q["labels"][1].ObjectPlacement)[3]], [label_at])
+        self.assertEqual([cs.container(x).Name for x in [plan] + q["labels"]], ["Plan 2"] * 3)
+        # A camera turned, the labels changed in order (one fewer), no members, renamed, another sheet.
+        cs.apply([{"tool": "update_drawing", "id": "Plan 1, 1:100", "name": "Plan 2, 1:200", "identification": "A-201",
+                   "camera": {"location": [3, 2, 1.2], "axis": [0, 0, -1], "ref_direction": [0, 1, 0]}, "volume": {"width": 30, "height": 20, "near": 0.2, "far": 2},
+                   "labels": [{"element": "new-2", "text": "W2", "position": [6.5, 2, 1.2], "extent": [1, 0.3]}], "members": [],
+                   "sheet": {"identification": "S-2", "name": "Plans", "revision": "B", "status": "FINAL"}}])
+        q = cs.drawing_parts(plan)
+        self.assertEqual((q["labels"][0].GlobalId, q["members"], plan.Name, q["group"].Name, q["information"].Name, q["information"].Identification),
+                         (guids[4], [], "Plan 2, 1:200", "Plan 2, 1:200", "Plan 2, 1:200", "A-201"))
+        self.assertEqual(len(model.by_type("IfcAnnotation")), 3, "the second label removed")
+        facts = cs.drawing_facts(plan)
+        self.assertEqual((facts["camera"]["ref_direction"], facts["volume"], facts["labels"][0]["text"], facts["labels"][0]["element"]),
+                         ([0.0, 1.0, 0.0], {"width": 30.0, "height": 20.0, "near": 0.2, "far": 2.0}, "W2", cs.refs["new-2"].GlobalId))
+        self.assertEqual(facts["labels"][0]["position"], [6.5, 2.0, 1.2])
+        self.assertEqual(facts["sheet"], {"identification": "S-2", "name": "Plans", "revision": "B", "status": "FINAL"})
+        self.assertEqual(sorted(x.Identification for x in model.by_type("IfcDocumentInformation") if x.Scope == "SHEET"), ["S-1", "S-2"], "S-1 holds the section")
+        self.assertEqual(len(model.by_type("IfcBoundingBox")), 2, "the old volume dropped")
+        cs.apply([{"tool": "update_drawing", "id": "Section A", "sheet": {"identification": "S-2", "name": "Plans", "revision": None, "status": None}}])
+        self.assertEqual(sorted(x.Identification for x in model.by_type("IfcDocumentInformation") if x.Scope == "SHEET"), ["S-2"], "S-1 holds nothing and goes")
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        self.assertEqual(rule_errors(model), [])
+
+    def test_remove(self):
+        """Removing both leaves nothing of them, only the walls, and no sub-context of theirs."""
+        model, cs = self.model()
+        before = len(model.by_type("IfcWall"))
+        cs.apply([{"tool": "remove_drawing", "id": cs.drawing_parts(cs.refs["new-3"])["group"].GlobalId, "confirm": True}])
+        self.assertEqual(self.left(model)["IfcDocumentInformation"], 2, "the section and its sheet")
+        cs.apply([{"tool": "remove_drawing", "id": "Section A", "confirm": True}])
+        self.assertEqual(self.left(model), {})
+        self.assertEqual(len(model.by_type("IfcWall")), before)
+        self.assertEqual(sorted(c.ContextIdentifier for c in model.by_type("IfcGeometricRepresentationSubContext")), ["Axis", "Body"])
+        self.assertEqual({r["ifc_class"] for r in cs.deleted}, {"IfcAnnotation", "IfcGroup"})
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        self.assertEqual(rule_errors(model), [])
+        with self.assertRaises(core.ModelOpsError) as caught:
+            cs.apply([{"tool": "remove_drawing", "id": "Section A", "confirm": True}])
+        self.assertIn("no drawing named", str(caught.exception))
+
+    def test_other_operations(self):
+        """delete_elements refuses a drawing, and a labelled wall deleted leaves its label without an element; a copy of an element
+        joins none of its drawings, and copy_building copies no drawing (a view of the original) and says so."""
+        model, cs = self.model()
+        with self.assertRaises(core.ModelOpsError) as caught:
+            cs.apply([{"tool": "delete_elements", "ids": ["new-3"], "confirm": True}])
+        self.assertIn("remove_drawing", str(caught.exception))
+        cs.apply([{"tool": "copy_elements", "ids": ["new-1"], "dx": 0, "dy": 10, "dz": 0}])
+        facts = cs.drawing_facts("Plan 1, 1:100")
+        w1 = cs.refs["new-1"].GlobalId
+        self.assertEqual((facts["members"], [x["element"] for x in facts["labels"]]), ([w1], [w1, None]), "a copy joins no drawing and no label names it")
+        cs.apply([{"tool": "copy_building", "id": "Building", "name": "House 2", "at": [20, 0]}])
+        self.assertEqual((len(cs.drawings()), len(model.by_type("IfcAnnotation")), len(model.by_type("IfcGroup"))), (2, 4, 2))
+        self.assertTrue(any("drawings and their labels" in n for n in cs.notes), cs.notes)
+        cs.apply([{"tool": "delete_elements", "ids": ["new-1"], "confirm": True}])
+        facts = cs.drawing_facts("Plan 1, 1:100")
+        self.assertEqual((facts["members"], facts["labels"][0]["element"], len(facts["labels"])), (None, None, 2))
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        self.assertEqual(rule_errors(model), [])
+
+    def test_refused(self):
+        model, cs = self.model()
+        before = self.left(model)
+        camera = self.PLAN["camera"]
+        for op, words in (({"name": "Section A"}, "has a drawing named"), ({"name": "A/B"}, "slash"), ({"target_view": "MODEL_VIEW"}, "target_view must be"),
+                          ({"target_scale": 0}, "greater than zero"), ({"target_scale": 200000}, "at most 100000"),
+                          ({"camera": dict(camera, axis=[0, 0, 0])}, "must not be [0, 0, 0]"), ({"camera": dict(camera, ref_direction=[0, 0, 2])}, "along the view direction"),
+                          ({"camera": {"location": [0, 0, 0]}}, "camera must be"), ({"volume": {"width": 1, "height": 1, "near": 2, "far": 1}}, "far more than near"),
+                          ({"volume": {"width": 20000, "height": 1, "near": 0, "far": 1}}, "at most 10000"),
+                          ({"labels": [{"text": " ", "position": [0, 0, 0], "extent": [1, 1]}]}, "text is required"),
+                          ({"labels": [{"text": "A", "position": [0, 0], "extent": [1, 1]}]}, "[x, y, z]"),
+                          ({"labels": [{"text": "A", "position": [0, 0, 0], "extent": [0, 1]}]}, "more than 0"),
+                          ({"labels": [{"element": "new-3", "text": "A", "position": [0, 0, 0], "extent": [1, 1]}]}, "not a product a label can name"),
+                          ({"members": ["new-4"]}, "not drawings"), ({"storey": "Plan 9"}, "no storey named"),
+                          ({"sheet": {"identification": "S", "name": "S", "status": "SIGNED"}}, "sheet.status must be"),
+                          ({"sheet": {"identification": "S"}}, "sheet must be")):
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([{**self.PLAN, "name": "Plan 3", **op}])
+                self.assertIn(words, str(caught.exception))
+        for op, words in (({"tool": "update_drawing", "id": "Plan 1, 1:100"}, "nothing to change"), ({"tool": "update_drawing", "id": "new-1", "name": "X"}, "is not a drawing"),
+                          ({"tool": "remove_drawing", "id": "Section A"}, "confirm must be true"), ({"tool": "update_drawing", "id": "Nothing", "name": "X"}, "no drawing named")):
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([op])
+                self.assertIn(words, str(caught.exception))
+        self.assertEqual(self.left(model), before, "a refused step leaves nothing behind")
+
+
+@unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
+class MaterialStyleTest(unittest.TestCase):
+    """set_material_style (1.37.0, catalogue 1.33.0): how a material is drawn where it is cut, as an IfcMaterialDefinitionRepresentation
+    with an IfcCurveStyle and an IfcFillAreaStyle of hatching, in every view or in one view's and scale's sub-context."""
+    CUT = {"tool": "set_material_style", "material": "Concrete", "curve": {"colour": "#000000", "width": 0.5},
+           "hatching": [{"angle": 45, "spacing": 2, "colour": "#404040", "width": 0.13}, {"angle": -45, "spacing": 2, "colour": "#404040", "width": 0.13}],
+           "fill": "#d0d0d0"}
+
+    def model(self, schema="IFC4X3_ADD2"):
+        model = base_model(schema)
+        cs = core.ChangeSet(model)
+        cs.apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}], "grid": None},
+                  {"tool": "define_type", "kind": "wall", "name": "W", "predefined_type": None,
+                   "layers": [{"material": "Concrete", "thickness": 0.2, "category": "concrete", "role": None}]},
+                  {"tool": "create_wall", "storey": "Plan 1", "start": [0, 0], "end": [6, 0], "height": 3, "type": "new-1"}])
+        return model, cs
+
+    def test_cut_styles(self):
+        for schema in ("IFC4X3_ADD2", "IFC4"):
+            with self.subTest(schema):
+                model, cs = self.model(schema)
+                cs.apply([self.CUT, {"tool": "set_material_style", "material": "Concrete", "target_view": "SECTION_VIEW", "target_scale": 50,
+                                     "curve": {"colour": "#ff0000", "width": 0.7}, "hatching": None, "fill": None}])
+                [mdr] = model.by_type("IfcMaterialDefinitionRepresentation")
+                self.assertEqual(mdr.RepresentedMaterial.Name, "Concrete")
+                every, section = mdr.Representations
+                self.assertEqual((every.ContextOfItems.is_a(), every.RepresentationIdentifier, every.RepresentationType), ("IfcGeometricRepresentationContext", "Style", "Material"))
+                self.assertEqual((section.ContextOfItems.TargetView, section.ContextOfItems.TargetScale), ("SECTION_VIEW", 0.02))
+                [item] = every.Items
+                curve, area = item.Styles
+                self.assertEqual((curve.is_a(), curve.CurveWidth.wrappedValue, curve.ModelOrDraughting, (curve.CurveColour.Red, curve.CurveColour.Green)),
+                                 ("IfcCurveStyle", 0.0005, False, (0.0, 0.0)))
+                hatches = [f for f in area.FillStyles if f.is_a("IfcFillAreaStyleHatching")]
+                self.assertEqual([(round(math.degrees(h.HatchLineAngle), 9), h.StartOfNextHatchLine.wrappedValue, h.HatchLineAppearance.CurveWidth.wrappedValue) for h in hatches],
+                                 [(45.0, 0.002, 0.00013), (-45.0, 0.002, 0.00013)])
+                self.assertEqual([round(f.Red, 6) for f in area.FillStyles if f.is_a("IfcColourRgb")], [round(208 / 255, 6)])
+                self.assertFalse(area[2], "of draughting (ModelorDraughting in IFC4, ModelOrDraughting in IFC 4.3)")
+                self.assertEqual(section.Items[0].Styles[0].CurveColour.Red, 1.0)
+                self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+                self.assertEqual(rule_errors(model), [])
+                # Again in every view: the earlier one replaced, nothing of it left; then both taken off.
+                cs.apply([dict(self.CUT, hatching=[], fill=None)])
+                self.assertEqual((len(model.by_type("IfcFillAreaStyle")), len(model.by_type("IfcFillAreaStyleHatching")), len(model.by_type("IfcCurveStyle"))), (0, 0, 2))
+                cs.apply([{"tool": "set_material_style", "material": "Concrete", "remove": True},
+                          {"tool": "set_material_style", "material": "Concrete", "target_view": "SECTION_VIEW", "target_scale": 50, "remove": True}])
+                self.assertEqual([len(model.by_type(k)) for k in ("IfcMaterialDefinitionRepresentation", "IfcStyledItem", "IfcCurveStyle", "IfcColourRgb")], [0, 0, 0, 0])
+                self.assertEqual(sorted(c.ContextIdentifier for c in model.by_type("IfcGeometricRepresentationSubContext")), ["Axis", "Body"])
+                self.assertEqual(rule_errors(model), [])
+
+    def test_refused(self):
+        model, cs = self.model()
+        for op, words in (({"material": "Brick"}, "no material named"), ({"curve": None, "hatching": None, "fill": None}, "give curve, hatching or fill"),
+                          ({"remove": True}, "give curve, hatching and fill null"), ({"fill": "grey"}, "#rrggbb"),
+                          ({"curve": {"colour": "#000000", "width": 0}}, "millimetres on the sheet"),
+                          ({"hatching": [{"angle": 200, "spacing": 2, "colour": "#000000", "width": 0.1}]}, "-180 to 180"),
+                          ({"target_scale": 50}, "needs a target_view"), ({"target_view": "PLAN"}, "target_view must be")):
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([dict(self.CUT, **op)])
+                self.assertIn(words, str(caught.exception))
+        self.assertEqual([len(model.by_type(k)) for k in ("IfcMaterialDefinitionRepresentation", "IfcCurveStyle", "IfcColourRgb")], [0, 0, 0])
+        model, cs = self.model("IFC2X3")
+        with self.assertRaises(core.ModelOpsError):
+            cs.apply([self.CUT])
+
+
+@unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
+class StatusTest(unittest.TestCase):
+    """set_properties writes Pset_*Common.Status as IFC's enumeration (an IfcPropertyEnumeratedValue of PEnum_ElementStatus), and since
+    1.37.0 what it writes stays, also on an element whose create step gave another status (write_marked wrote over it before)."""
+
+    def test_status(self):
+        for schema in ("IFC4X3_ADD2", "IFC4"):
+            with self.subTest(schema):
+                import ifcopenshell.util.element as el
+                model = base_model(schema)
+                cs = core.ChangeSet(model)
+                cs.apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}], "grid": None},
+                          {"tool": "create_wall", "storey": "Plan 1", "start": [0, 0], "end": [4, 0], "thickness": 0.2, "height": 3, "status": "EXISTING"},
+                          {"tool": "create_wall", "storey": "Plan 1", "start": [0, 2], "end": [4, 2], "thickness": 0.2, "height": 3, "status": "NEW"},
+                          {"tool": "set_properties", "ids": ["new-1"], "pset": "Pset_WallCommon", "properties": {"Status": "demolish"}},
+                          {"tool": "create_wall", "storey": "Plan 1", "start": [0, 4], "end": [4, 4], "thickness": 0.2, "height": 3}])
+                cs.apply([{"tool": "set_properties", "ids": ["new-3"], "pset": "Pset_WallCommon", "properties": {"Status": "TEMPORARY"}}])
+                walls = [cs.refs["new-%d" % i] for i in (1, 2, 3)]
+                self.assertEqual([el.get_psets(w)["Pset_WallCommon"]["Status"] for w in walls], [["DEMOLISH"], ["NEW"], ["TEMPORARY"]])
+                for w in walls:
+                    [prop] = [p for r in w.IsDefinedBy if r.is_a("IfcRelDefinesByProperties") for p in getattr(r.RelatingPropertyDefinition, "HasProperties", ()) if p.Name == "Status"]
+                    self.assertEqual((prop.is_a(), prop.EnumerationReference.Name), ("IfcPropertyEnumeratedValue", "PEnum_ElementStatus"))
+                    self.assertTrue({"NEW", "EXISTING", "DEMOLISH", "TEMPORARY"} <= {v.wrappedValue for v in prop.EnumerationReference.EnumerationValues})
+                self.assertEqual(len(model.by_type("IfcPropertyEnumeration")), 1, "one enumeration, shared")
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([{"tool": "set_properties", "ids": ["new-1"], "pset": "Pset_WallCommon", "properties": {"Status": "RENOVATED"}}])
+                self.assertIn("takes one of", str(caught.exception))
+                self.assertEqual(rule_errors(model), [])
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.32.0",
+  "catalogue": "1.33.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -274,7 +274,10 @@
     "max_keep": {"value": 100, "unit": "count", "applies": "both", "where": "cut_terrain: keep, the outlines whose ground the band leaves as it is"},
     "max_mesh_points": {"value": 20000, "unit": "count", "applies": "both", "where": "create_existing_building: the points of mesh"},
     "max_mesh_triangles": {"value": 40000, "unit": "count", "applies": "both", "where": "create_existing_building: the triangles of mesh"},
-    "max_psets": {"value": 50, "unit": "count", "applies": "both", "where": "remove_psets: psets, the names of the property sets taken off"}
+    "max_psets": {"value": 50, "unit": "count", "applies": "both", "where": "remove_psets: psets, the names of the property sets taken off"},
+    "max_drawing_scale": {"value": 100000, "unit": "ratio", "applies": "both", "where": "create_drawing, update_drawing and set_material_style: target_scale, the denominator of the scale, more than 0 (0.5 for 2:1)"},
+    "max_drawing_extent": {"value": 10000, "unit": "m", "applies": "both", "where": "create_drawing and update_drawing: the view volume's width, height and far, and a label's extent"},
+    "max_labels": {"value": 500, "unit": "count", "applies": "both", "where": "create_drawing and update_drawing: labels"}
   },
   "enums": {
     "roof_shapes": {
@@ -499,6 +502,14 @@
     "rh2000_codes": {
       "values": [5845, 5846, 5847, 5848, 5849, 5850, 5851, 5852, 5853, 5854, 5855, 5856, 5857],
       "where": "set_site: EPSG codes of SWEREF 99 with RH 2000 heights, which give the height system themselves, so they take no vertical_datum"
+    },
+    "drawing_views": {
+      "values": ["PLAN_VIEW", "SECTION_VIEW", "ELEVATION_VIEW", "REFLECTED_PLAN_VIEW"],
+      "where": "create_drawing, update_drawing and set_material_style: target_view, the TargetView (IfcGeometricProjectionEnum) of the drawing's sub-context"
+    },
+    "document_statuses": {
+      "values": ["DRAFT", "FINALDRAFT", "FINAL", "REVISION", "NOTDEFINED"],
+      "where": "create_drawing and update_drawing: sheet.status, the sheet's IfcDocumentInformation.Status (IfcDocumentStatusEnum)"
     }
   },
   "operations": [
@@ -2463,7 +2474,7 @@
       "ref": "none",
       "server": true,
       "summary": "Set properties of one property or quantity set on elements or types.",
-      "description": "Set properties in one property set (pset) on elements or types (ids: ids or refs): properties is a list of {name, value} with string, number or boolean values. Use IFC's own sets first (Pset_… for properties, Qto_… for quantities, such as Pset_WallCommon): the app checks them against the schema's templates when the change set is applied, so give the template's property names; a boolean is true or false, a measure a number without its unit (40, not \"40 dB\"; lengths in metres, areas m², volumes m³, angles degrees), an enumeration one of its values. A set of your own must never start with Pset_ or Qto_: name it country-origin-project_Name (such as SE-ACME-42_Acoustics), its properties in PascalCase without å, ä or ö, and its values without units. Never set IsExternal on walls, doors, windows or roofs, which the app sets from the topology, nor the base quantities, which it computes. Missing sets are created. Since catalogue 1.26.0 a set whose template the project library holds (define_pset_template) is checked against that template as the Pset_ sets are, only on the classes the template applies to, and related to it by an IfcRelDefinesByTemplate.",
+      "description": "Set properties in one property set (pset) on elements or types (ids: ids or refs): properties is a list of {name, value} with string, number or boolean values. Use IFC's own sets first (Pset_… for properties, Qto_… for quantities, such as Pset_WallCommon): the app checks them against the schema's templates when the change set is applied, so give the template's property names; a boolean is true or false, a measure a number without its unit (40, not \"40 dB\"; lengths in metres, areas m², volumes m³, angles degrees), an enumeration one of its values. A set of your own must never start with Pset_ or Qto_: name it country-origin-project_Name (such as SE-ACME-42_Acoustics), its properties in PascalCase without å, ä or ö, and its values without units. Never set IsExternal on walls, doors, windows or roofs, which the app sets from the topology, nor the base quantities, which it computes. Missing sets are created. Since catalogue 1.26.0 a set whose template the project library holds (define_pset_template) is checked against that template as the Pset_ sets are, only on the classes the template applies to, and related to it by an IfcRelDefinesByTemplate. Status in an element's common set (Pset_WallCommon and the like) is IFC's enumeration (PEnum_ElementStatus: NEW, EXISTING, DEMOLISH, TEMPORARY, OTHER, NOTKNOWN, UNSET) in any case, and since catalogue 1.33.0 a Status or LoadBearing it writes stays, also on an element whose create step in the same change set gave another.",
       "operation": {
         "type": "object",
         "description": "pset is not Pset_ or Qto_ alone; a text value is not a number with one of value_units after it.",
@@ -3377,7 +3388,7 @@
       "ref": "none",
       "server": true,
       "summary": "Delete elements with what depends on them.",
-      "description": "Delete elements (ids or refs) with what depends on them. Since catalogue 1.28.0 that includes the coverings of a space or an element (those a space contains, and those an IfcRelCoversSpaces or IfcRelCoversBldgElements relates to it), as it includes the parts of a whole. Only when the person asked for it in this conversation; confirm must be true to say so, and the person confirms again before approval.",
+      "description": "Delete elements (ids or refs) with what depends on them. Since catalogue 1.28.0 that includes the coverings of a space or an element (those a space contains, and those an IfcRelCoversSpaces or IfcRelCoversBldgElements relates to it), as it includes the parts of a whole. Only when the person asked for it in this conversation; confirm must be true to say so, and the person confirms again before approval. Since catalogue 1.33.0 a drawing (create_drawing) is refused: remove_drawing removes it with its group, labels and documents; a deleted element leaves the drawings that showed or labelled it.",
       "operation": {
         "type": "object",
         "properties": {
@@ -4120,7 +4131,7 @@
       "ref": "per_item",
       "server": true,
       "summary": "Copy elements, moved by a displacement in their storey's plane.",
-      "description": "Copy elements (ids or refs) by dx, dy, dz metres in their storey's plane (null: 0), each copy with new GlobalIds, its own placement, shape and property sets and the same type, material, storey, classes and groups. A wall is copied with its openings, doors and windows, a whole (a roof, a stair, a curtain wall) with its parts, and a door or window with its opening in the same wall, where the copy must stay within the wall. Spaces can be copied too. Connections are made anew: copied walls are joined where they meet other walls, and spaces get their boundaries. Each element given gets a ref to its copy, in the order given, for later steps. With dx, dy and dz all 0 the copies lie on the originals, to be mirrored or turned next. The site, the building, the storeys, grids and types are never copied. Since catalogue 1.29.0 the copies can also be turned: angle degrees, counter-clockwise seen from above, about the vertical line through about ([x, y] metres in the storey's plane), as rotate_elements turns, before they are moved by dx, dy and dz, so that a wing, a stair or a bay can be copied to a turned place in one step. Without angle (null or 0, or a whole turn) nothing turns and about may be left out; with a turn about is required.",
+      "description": "Copy elements (ids or refs) by dx, dy, dz metres in their storey's plane (null: 0), each copy with new GlobalIds, its own placement, shape and property sets and the same type, material, storey, classes and groups. A wall is copied with its openings, doors and windows, a whole (a roof, a stair, a curtain wall) with its parts, and a door or window with its opening in the same wall, where the copy must stay within the wall. Spaces can be copied too. Connections are made anew: copied walls are joined where they meet other walls, and spaces get their boundaries. Each element given gets a ref to its copy, in the order given, for later steps. With dx, dy and dz all 0 the copies lie on the originals, to be mirrored or turned next. The site, the building, the storeys, grids and types are never copied. Since catalogue 1.29.0 the copies can also be turned: angle degrees, counter-clockwise seen from above, about the vertical line through about ([x, y] metres in the storey's plane), as rotate_elements turns, before they are moved by dx, dy and dz, so that a wing, a stair or a bay can be copied to a turned place in one step. Without angle (null or 0, or a whole turn) nothing turns and about may be left out; with a turn about is required. Since catalogue 1.33.0 a copy joins none of the drawings (create_drawing) its original is a member of, and no label names it.",
       "operation": {
         "type": "object",
         "properties": {
@@ -5514,7 +5525,7 @@
       "ref": "one",
       "server": true,
       "summary": "Copy a building with its storeys and everything in them to another place on the site, mirrored if asked (IfcBuilding).",
-      "description": "Copy a building (id: its name, GlobalId, id or a ref of create_building), such as one housing type laid out again on a plot: a new IfcBuilding named name (required, unique among the model's buildings, without a slash), aggregated in the IfcSite and placed as create_building places one, its origin at at [x, y] (null: [0, 0]) and elevation metres (null: 0) in the project's coordinates and its x axis turned rotation degrees counter-clockwise (null: 0), with the original's other attributes, property sets and classes. Each storey of the original gets a copy of the same name, attributes and property sets, placed in the new building as the original stands in its own, so that the copy stands at at and elevation, turned by rotation. Everything contained in the storeys or in the building itself is copied into the copies, with new GlobalIds: walls with their openings, doors and windows, slabs with their openings, roofs and other wholes with their parts (a dormer's too), assemblies with their parts, coverings, columns, stairs, railings and the rest, and the spaces aggregated in the storeys with what they contain; each copy has its original's place relative to the copy of what its original is placed in. Types are shared, not copied (the copies are occurrences of the same types), and so are materials (a material set an element has of its own too), classes and groups; property sets and quantities are copied; owner histories are the change set's. Walls are joined anew and spaces bounded anew; a connection between two copied elements (IfcRelConnectsElements, and IfcRelConnectsPathElements between elements other than walls, such as joined footings) is made between their copies. mirror true makes every copy the exact mirror image of its original in the vertical plane through the new building's local y axis (its x turned to -x): each is placed in the mirror image of its original's frame and its shape is mirrored item by item in its own coordinates (points, profiles, extrusions, clippings, face sets and breps), so that walls with their joins and openings, slabs, roofs, columns, beams, footings, coverings, spaces and the parts of assemblies lie where their mirror images lie. A wall runs from the mirror image of its end to that of its start, keeping create_wall's form with its layers on the mirrored side, and its connections at start and end are swapped. A door or window maps its type's shape through a mirroring transformation operator (IfcCartesianTransformationOperator3D with its x axis negated), and one with a shape of its own has that shape mirrored, so that a door that opened to the left opens to the right; an occurrence that states its hand states the other one, and a type that states one stays shared as it is, which a note says. A shape with an item of another form (such as an L profile) is mapped mirrored as a whole through such an operator, with a note. Grids, and spatial elements in the building other than storeys, are not copied (a note). A building with nothing in it is refused. Answers the ref of the new building, and a note lists each original's GlobalId with its copy's. Since catalogue 1.32.0 a mirrored door or window whose type states its hand takes a type of the other hand instead, as mirror_elements gives one, and maps its shape as it mapped its type's; the original type stays the original building's.",
+      "description": "Copy a building (id: its name, GlobalId, id or a ref of create_building), such as one housing type laid out again on a plot: a new IfcBuilding named name (required, unique among the model's buildings, without a slash), aggregated in the IfcSite and placed as create_building places one, its origin at at [x, y] (null: [0, 0]) and elevation metres (null: 0) in the project's coordinates and its x axis turned rotation degrees counter-clockwise (null: 0), with the original's other attributes, property sets and classes. Each storey of the original gets a copy of the same name, attributes and property sets, placed in the new building as the original stands in its own, so that the copy stands at at and elevation, turned by rotation. Everything contained in the storeys or in the building itself is copied into the copies, with new GlobalIds: walls with their openings, doors and windows, slabs with their openings, roofs and other wholes with their parts (a dormer's too), assemblies with their parts, coverings, columns, stairs, railings and the rest, and the spaces aggregated in the storeys with what they contain; each copy has its original's place relative to the copy of what its original is placed in. Types are shared, not copied (the copies are occurrences of the same types), and so are materials (a material set an element has of its own too), classes and groups; property sets and quantities are copied; owner histories are the change set's. Walls are joined anew and spaces bounded anew; a connection between two copied elements (IfcRelConnectsElements, and IfcRelConnectsPathElements between elements other than walls, such as joined footings) is made between their copies. mirror true makes every copy the exact mirror image of its original in the vertical plane through the new building's local y axis (its x turned to -x): each is placed in the mirror image of its original's frame and its shape is mirrored item by item in its own coordinates (points, profiles, extrusions, clippings, face sets and breps), so that walls with their joins and openings, slabs, roofs, columns, beams, footings, coverings, spaces and the parts of assemblies lie where their mirror images lie. A wall runs from the mirror image of its end to that of its start, keeping create_wall's form with its layers on the mirrored side, and its connections at start and end are swapped. A door or window maps its type's shape through a mirroring transformation operator (IfcCartesianTransformationOperator3D with its x axis negated), and one with a shape of its own has that shape mirrored, so that a door that opened to the left opens to the right; an occurrence that states its hand states the other one, and a type that states one stays shared as it is, which a note says. A shape with an item of another form (such as an L profile) is mapped mirrored as a whole through such an operator, with a note. Grids, and spatial elements in the building other than storeys, are not copied (a note). A building with nothing in it is refused. Answers the ref of the new building, and a note lists each original's GlobalId with its copy's. Since catalogue 1.32.0 a mirrored door or window whose type states its hand takes a type of the other hand instead, as mirror_elements gives one, and maps its shape as it mapped its type's; the original type stays the original building's. Since catalogue 1.33.0 drawings (create_drawing) and their labels in the building are not copied, which a note says, and no copy joins a drawing of its original's.",
       "operation": {
         "type": "object",
         "properties": {
@@ -5657,6 +5668,449 @@
         {
           "tool": {"confirm": true},
           "operation": {"tool": "tidy_relations", "confirm": true}
+        }
+      ]
+    },
+    {
+      "name": "create_drawing",
+      "since": "1.33.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Store a plan, section or elevation in the model as IFC holds a drawing: its camera, view volume, scale, labels and sheet.",
+      "description": "A drawing as IFC provides for one, as Bonsai stores it but without a property set of its own: an IfcAnnotation named name (unique among the model's drawings, without a slash) with ObjectType DRAWING (and PredefinedType USERDEFINED in IFC 4.3), placed at the camera: camera.location [x, y, z] in metres, camera.axis the direction it looks in and camera.ref_direction the drawing's right (made square to the axis), so that the annotation's local x is the drawing's right, its y the drawing's up and its z points back toward the viewer, as a camera of OpenGL or Blender looks along its -z. Its 'Box' representation is the view volume, an IfcBoundingBox volume.width by volume.height across the view, centred on the camera, from volume.near to volume.far metres in front of it: the face at near is the cut plane, the face at far the depth seen. It lies in the Annotation sub-context of the model context whose TargetView is target_view (PLAN_VIEW, SECTION_VIEW, ELEVATION_VIEW or REFLECTED_PLAN_VIEW) and whose TargetScale is 1/target_scale (target_scale 100 for 1:100), one sub-context for each view and scale, shared by every drawing of them. storey (a name, building/storey or a GlobalId) puts the drawing in that storey, its camera and labels in the storey's coordinates (x and y in its plane, z up from it); null puts it in the IfcSite, in the project's coordinates. An IfcGroup of ObjectType DRAWING and the drawing's name groups the drawing with its labels by an IfcRelAssignsToGroup, and with members, the elements (ids or refs) the drawing shows, only when that selection differs from what lies in its volume; null when it shows what lies there. Each label is an IfcAnnotation of ObjectType TEXT with an IfcTextLiteralWithExtent (its text, extent [width, height] in metres, centred at position [x, y, z] in the drawing's plane) in the same sub-context, assigned to the element it names (element, optional) by an IfcRelAssignsToProduct. The drawing as a document is an IfcDocumentInformation (Scope DRAWING, Identification identification, null: the name) that an IfcDocumentReference refers to, associated with the drawing by an IfcRelAssociatesDocument. sheet puts it on a sheet, an IfcDocumentInformation of Scope SHEET found by its identification or made, with its name, revision and status (IfcDocumentStatusEnum; null keeps what it has), which relates the documents of the drawings on it by an IfcDocumentInformationRelationship. IFC2X3 is refused: upgrade the model first. Answers the ref of the drawing; the group, the labels and the relationships are listed as created with their GlobalIds.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "create_drawing"},
+          "name": {"type": "string", "maxLength": 200, "pattern": "^[^/]*\\S[^/]*$"},
+          "identification": {"type": ["string", "null"], "maxLength": 200},
+          "target_view": {
+            "type": "string",
+            "enum": ["PLAN_VIEW", "SECTION_VIEW", "ELEVATION_VIEW", "REFLECTED_PLAN_VIEW"],
+            "x-enum": "drawing_views"
+          },
+          "target_scale": {"type": "number", "exclusiveMinimum": 0, "maximum": 100000},
+          "camera": {
+            "type": "object",
+            "properties": {
+              "location": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+              "axis": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+              "ref_direction": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}
+            },
+            "required": ["location", "axis", "ref_direction"],
+            "additionalProperties": false
+          },
+          "volume": {
+            "type": "object",
+            "properties": {
+              "width": {"type": "number", "exclusiveMinimum": 0, "maximum": 10000},
+              "height": {"type": "number", "exclusiveMinimum": 0, "maximum": 10000},
+              "near": {"type": "number", "minimum": 0, "maximum": 10000},
+              "far": {"type": "number", "exclusiveMinimum": 0, "maximum": 10000}
+            },
+            "required": ["width", "height", "near", "far"],
+            "additionalProperties": false
+          },
+          "storey": {"type": ["string", "null"], "maxLength": 200},
+          "members": {
+            "type": ["array", "null"],
+            "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+            "maxItems": 500
+          },
+          "labels": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "element": {
+                  "type": ["integer", "string", "null"],
+                  "minimum": 1,
+                  "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"
+                },
+                "text": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+                "position": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+                "extent": {
+                  "type": "array",
+                  "items": {"type": "number", "exclusiveMinimum": 0, "maximum": 10000},
+                  "minItems": 2,
+                  "maxItems": 2
+                }
+              },
+              "required": ["text", "position", "extent"],
+              "additionalProperties": false
+            },
+            "maxItems": 500
+          },
+          "sheet": {
+            "type": ["object", "null"],
+            "properties": {
+              "identification": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+              "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+              "revision": {"type": ["string", "null"], "maxLength": 200},
+              "status": {
+                "type": ["string", "null"],
+                "enum": ["DRAFT", "FINALDRAFT", "FINAL", "REVISION", "NOTDEFINED", null],
+                "x-enum": "document_statuses"
+              }
+            },
+            "required": ["identification", "name"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["tool", "name", "target_view", "target_scale", "camera", "volume"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "name": {"type": ["string", "null"]},
+          "identification": {"type": ["string", "null"]},
+          "target_view": {
+            "type": ["string", "null"],
+            "enum": ["PLAN_VIEW", "SECTION_VIEW", "ELEVATION_VIEW", "REFLECTED_PLAN_VIEW", null],
+            "x-enum": "drawing_views"
+          },
+          "target_scale": {"type": ["number", "null"]},
+          "camera": {
+            "type": ["object", "null"],
+            "properties": {
+              "location": {"type": ["array", "null"], "items": {"type": ["number"]}},
+              "axis": {"type": ["array", "null"], "items": {"type": ["number"]}},
+              "ref_direction": {"type": ["array", "null"], "items": {"type": ["number"]}}
+            }
+          },
+          "volume": {
+            "type": ["object", "null"],
+            "properties": {
+              "width": {"type": ["number", "null"]},
+              "height": {"type": ["number", "null"]},
+              "near": {"type": ["number", "null"]},
+              "far": {"type": ["number", "null"]}
+            }
+          },
+          "storey": {"type": ["string", "null"]},
+          "members": {"type": ["array", "null"], "items": {"type": ["integer", "string"]}},
+          "labels": {
+            "type": ["array", "null"],
+            "items": {
+              "type": ["object"],
+              "properties": {
+                "element": {"type": ["integer", "string", "null"]},
+                "text": {"type": ["string", "null"]},
+                "position": {"type": ["array", "null"], "items": {"type": ["number"]}},
+                "extent": {"type": ["array", "null"], "items": {"type": ["number"]}}
+              }
+            }
+          },
+          "sheet": {
+            "type": ["object", "null"],
+            "properties": {
+              "identification": {"type": ["string", "null"]},
+              "name": {"type": ["string", "null"]},
+              "revision": {"type": ["string", "null"]},
+              "status": {
+                "type": ["string", "null"],
+                "enum": ["DRAFT", "FINALDRAFT", "FINAL", "REVISION", "NOTDEFINED", null],
+                "x-enum": "document_statuses"
+              }
+            }
+          }
+        }
+      },
+      "limits": ["max_drawing_scale", "max_drawing_extent", "max_labels", "max_ids", "text_length"],
+      "examples": [
+        {
+          "tool": {"name": "Plan 1, 1:100", "identification": "A-40-1-101", "target_view": "PLAN_VIEW", "target_scale": 100, "camera": {"location": [6, 4, 1.2], "axis": [0, 0, -1], "ref_direction": [1, 0, 0]}, "volume": {"width": 24, "height": 18, "near": 0, "far": 1.2}, "storey": "Building/Plan 1", "members": null, "labels": [{"element": "new-4", "text": "Outer wall 1", "position": [6, -0.6, 1.2], "extent": [2.4, 0.3]}], "sheet": {"identification": "A-40-1-101", "name": "Plans", "revision": "A", "status": "DRAFT"}},
+          "operation": {"tool": "create_drawing", "name": "Plan 1, 1:100", "identification": "A-40-1-101", "target_view": "PLAN_VIEW", "target_scale": 100, "camera": {"location": [6, 4, 1.2], "axis": [0, 0, -1], "ref_direction": [1, 0, 0]}, "volume": {"width": 24, "height": 18, "near": 0, "far": 1.2}, "storey": "Building/Plan 1", "labels": [{"element": "new-4", "text": "Outer wall 1", "position": [6, -0.6, 1.2], "extent": [2.4, 0.3]}], "sheet": {"identification": "A-40-1-101", "name": "Plans", "revision": "A", "status": "DRAFT"}}
+        },
+        {
+          "tool": {"name": "Section A-A", "identification": null, "target_view": "SECTION_VIEW", "target_scale": 50, "camera": {"location": [6, -10, 3], "axis": [0, 1, 0], "ref_direction": [1, 0, 0]}, "volume": {"width": 20, "height": 10, "near": 10, "far": 14}, "storey": null, "members": ["new-4", "new-5", "new-6"], "labels": null, "sheet": {"identification": "A-40-1-102", "name": "Sections", "revision": null, "status": null}},
+          "operation": {"tool": "create_drawing", "name": "Section A-A", "target_view": "SECTION_VIEW", "target_scale": 50, "camera": {"location": [6, -10, 3], "axis": [0, 1, 0], "ref_direction": [1, 0, 0]}, "volume": {"width": 20, "height": 10, "near": 10, "far": 14}, "members": ["new-4", "new-5", "new-6"], "sheet": {"identification": "A-40-1-102", "name": "Sections", "revision": null, "status": null}}
+        }
+      ]
+    },
+    {
+      "name": "update_drawing",
+      "since": "1.33.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Change a drawing in place, keeping its GlobalIds: its name, view, scale, camera, volume, storey, members, labels or sheet.",
+      "description": "Change a drawing that create_drawing made (id: the GlobalId, id or ref of its IfcAnnotation or its IfcGroup, or its name) in place, keeping the GlobalIds of its annotation, group, labels and relationships. Each field is as create_drawing takes it; a field left out or null keeps its value, where the drawing is in the model too: a storey alone moves the drawing and its labels into that storey where they stand. A new target_view or target_scale moves its volume and labels into that sub-context, and the one it leaves goes when nothing else uses it. name renames the annotation, the group and the document; identification the document. labels replace its labels in order, the first given changing its first label (a label beyond them is removed, one more is made); [] removes them all. members replace the elements grouped with it; [] leaves none, so that it shows what lies in its volume. sheet moves its document onto that sheet and off the one it was on, which goes when it holds no drawing and nothing else refers to it. Give at least one field besides id.",
+      "operation": {
+        "type": "object",
+        "description": "a field besides id is not null.",
+        "properties": {
+          "tool": {"const": "update_drawing"},
+          "id": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "name": {"type": ["string", "null"], "maxLength": 200, "pattern": "^[^/]*\\S[^/]*$"},
+          "identification": {"type": ["string", "null"], "maxLength": 200},
+          "target_view": {
+            "type": ["string", "null"],
+            "enum": ["PLAN_VIEW", "SECTION_VIEW", "ELEVATION_VIEW", "REFLECTED_PLAN_VIEW", null],
+            "x-enum": "drawing_views"
+          },
+          "target_scale": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 100000},
+          "camera": {
+            "type": ["object", "null"],
+            "properties": {
+              "location": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+              "axis": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+              "ref_direction": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}
+            },
+            "required": ["location", "axis", "ref_direction"],
+            "additionalProperties": false
+          },
+          "volume": {
+            "type": ["object", "null"],
+            "properties": {
+              "width": {"type": "number", "exclusiveMinimum": 0, "maximum": 10000},
+              "height": {"type": "number", "exclusiveMinimum": 0, "maximum": 10000},
+              "near": {"type": "number", "minimum": 0, "maximum": 10000},
+              "far": {"type": "number", "exclusiveMinimum": 0, "maximum": 10000}
+            },
+            "required": ["width", "height", "near", "far"],
+            "additionalProperties": false
+          },
+          "storey": {"type": ["string", "null"], "maxLength": 200},
+          "members": {
+            "type": ["array", "null"],
+            "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+            "maxItems": 500
+          },
+          "labels": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "element": {
+                  "type": ["integer", "string", "null"],
+                  "minimum": 1,
+                  "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"
+                },
+                "text": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+                "position": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+                "extent": {
+                  "type": "array",
+                  "items": {"type": "number", "exclusiveMinimum": 0, "maximum": 10000},
+                  "minItems": 2,
+                  "maxItems": 2
+                }
+              },
+              "required": ["text", "position", "extent"],
+              "additionalProperties": false
+            },
+            "maxItems": 500
+          },
+          "sheet": {
+            "type": ["object", "null"],
+            "properties": {
+              "identification": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+              "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+              "revision": {"type": ["string", "null"], "maxLength": 200},
+              "status": {
+                "type": ["string", "null"],
+                "enum": ["DRAFT", "FINALDRAFT", "FINAL", "REVISION", "NOTDEFINED", null],
+                "x-enum": "document_statuses"
+              }
+            },
+            "required": ["identification", "name"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["tool", "id"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {"type": ["integer", "string", "null"]},
+          "name": {"type": ["string", "null"]},
+          "identification": {"type": ["string", "null"]},
+          "target_view": {
+            "type": ["string", "null"],
+            "enum": ["PLAN_VIEW", "SECTION_VIEW", "ELEVATION_VIEW", "REFLECTED_PLAN_VIEW", null],
+            "x-enum": "drawing_views"
+          },
+          "target_scale": {"type": ["number", "null"]},
+          "camera": {
+            "type": ["object", "null"],
+            "properties": {
+              "location": {"type": ["array", "null"], "items": {"type": ["number"]}},
+              "axis": {"type": ["array", "null"], "items": {"type": ["number"]}},
+              "ref_direction": {"type": ["array", "null"], "items": {"type": ["number"]}}
+            }
+          },
+          "volume": {
+            "type": ["object", "null"],
+            "properties": {
+              "width": {"type": ["number", "null"]},
+              "height": {"type": ["number", "null"]},
+              "near": {"type": ["number", "null"]},
+              "far": {"type": ["number", "null"]}
+            }
+          },
+          "storey": {"type": ["string", "null"]},
+          "members": {"type": ["array", "null"], "items": {"type": ["integer", "string"]}},
+          "labels": {
+            "type": ["array", "null"],
+            "items": {
+              "type": ["object"],
+              "properties": {
+                "element": {"type": ["integer", "string", "null"]},
+                "text": {"type": ["string", "null"]},
+                "position": {"type": ["array", "null"], "items": {"type": ["number"]}},
+                "extent": {"type": ["array", "null"], "items": {"type": ["number"]}}
+              }
+            }
+          },
+          "sheet": {
+            "type": ["object", "null"],
+            "properties": {
+              "identification": {"type": ["string", "null"]},
+              "name": {"type": ["string", "null"]},
+              "revision": {"type": ["string", "null"]},
+              "status": {
+                "type": ["string", "null"],
+                "enum": ["DRAFT", "FINALDRAFT", "FINAL", "REVISION", "NOTDEFINED", null],
+                "x-enum": "document_statuses"
+              }
+            }
+          }
+        }
+      },
+      "limits": ["max_drawing_scale", "max_drawing_extent", "max_labels", "max_ids", "text_length"],
+      "examples": [
+        {
+          "tool": {"id": "new-42", "name": null, "identification": null, "target_view": null, "target_scale": 50, "camera": null, "volume": null, "storey": null, "members": null, "labels": null, "sheet": {"identification": "A-40-1-102", "name": "Sections", "revision": null, "status": null}},
+          "operation": {"tool": "update_drawing", "id": "new-42", "target_scale": 50, "sheet": {"identification": "A-40-1-102", "name": "Sections", "revision": null, "status": null}}
+        },
+        {
+          "tool": {"id": "Section A-A", "name": null, "identification": null, "target_view": null, "target_scale": null, "camera": null, "volume": null, "storey": null, "members": [], "labels": [{"element": "new-5", "text": "Wall", "position": [6, 0, 1.5], "extent": [1, 0.25]}], "sheet": null},
+          "operation": {"tool": "update_drawing", "id": "Section A-A", "members": [], "labels": [{"element": "new-5", "text": "Wall", "position": [6, 0, 1.5], "extent": [1, 0.25]}]}
+        }
+      ]
+    },
+    {
+      "name": "remove_drawing",
+      "since": "1.33.0",
+      "effect": "delete",
+      "ref": "none",
+      "server": true,
+      "summary": "Remove a drawing with its labels, group, documents and place on a sheet; the elements it shows stay.",
+      "description": "Remove a drawing (id: the GlobalId, id or ref of its IfcAnnotation or its IfcGroup, or its name) with what is its own: its labels and their relationships, its group and the group's relationship, its document (IfcDocumentInformation, IfcDocumentReference and IfcRelAssociatesDocument), its place on a sheet (a sheet left without drawings goes unless something else refers to it) and its sub-context when nothing else uses it. The elements it shows or labels stay. Only when the person asked for it in this conversation; confirm must be true to say so, and the person confirms again before approval. The drawing, its labels and its group are listed as deleted.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "remove_drawing"},
+          "id": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "confirm": {"const": true}
+        },
+        "required": ["tool", "id", "confirm"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {"id": {"type": ["integer", "string"]}, "confirm": {"type": ["boolean", "null"]}}
+      },
+      "limits": [],
+      "examples": [
+        {
+          "tool": {"id": "new-43", "confirm": true},
+          "operation": {"tool": "remove_drawing", "id": "new-43", "confirm": true}
+        }
+      ]
+    },
+    {
+      "name": "set_material_style",
+      "since": "1.33.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Give a material how a drawing draws it where it is cut: its outline, its hatching and its fill (IfcMaterialDefinitionRepresentation).",
+      "description": "How every material of the name (material) is drawn where a drawing cuts it, kept in the model: an IfcMaterialDefinitionRepresentation of the material whose IfcStyledRepresentation ('Style', 'Material') holds one IfcStyledItem with an IfcCurveStyle for the cut's outline (curve: colour #rrggbb and width in millimetres on the sheet) and an IfcFillAreaStyle for its area: hatching, up to four sets of parallel lines (IfcFillAreaStyleHatching: angle degrees counter-clockwise from the drawing's x axis, spacing between the lines and width in millimetres on the sheet, colour), and fill, a colour behind them. The styles are of draughting (ModelOrDraughting false): their widths and spacings stay the same on the sheet at every scale. With target_view null the style is the material's in every view (the model context); with target_view, and target_scale for one scale, it is the material's in that view's Annotation sub-context, which create_drawing's drawings of that view and scale share, so a material can be drawn otherwise at 1:50 than at 1:100. It replaces the material's style in the same context; remove true takes that style off (curve, hatching and fill null). Give curve, hatching or fill, or remove true. IFC2X3 is refused.",
+      "operation": {
+        "type": "object",
+        "description": "curve, hatching or fill is given, or remove is true and they are null.",
+        "properties": {
+          "tool": {"const": "set_material_style"},
+          "material": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "target_view": {
+            "type": ["string", "null"],
+            "enum": ["PLAN_VIEW", "SECTION_VIEW", "ELEVATION_VIEW", "REFLECTED_PLAN_VIEW", null],
+            "x-enum": "drawing_views"
+          },
+          "target_scale": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 100000},
+          "curve": {
+            "type": ["object", "null"],
+            "properties": {
+              "colour": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$"},
+              "width": {"type": "number", "exclusiveMinimum": 0, "maximum": 10}
+            },
+            "required": ["colour", "width"],
+            "additionalProperties": false
+          },
+          "hatching": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "angle": {"type": "number", "minimum": -180, "maximum": 180},
+                "spacing": {"type": "number", "exclusiveMinimum": 0, "maximum": 100},
+                "colour": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$"},
+                "width": {"type": "number", "exclusiveMinimum": 0, "maximum": 10}
+              },
+              "required": ["angle", "spacing", "colour", "width"],
+              "additionalProperties": false
+            },
+            "maxItems": 4
+          },
+          "fill": {"type": ["string", "null"], "pattern": "^#[0-9A-Fa-f]{6}$"},
+          "remove": {"type": ["boolean", "null"]}
+        },
+        "required": ["tool", "material"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "material": {"type": ["string", "null"]},
+          "target_view": {
+            "type": ["string", "null"],
+            "enum": ["PLAN_VIEW", "SECTION_VIEW", "ELEVATION_VIEW", "REFLECTED_PLAN_VIEW", null],
+            "x-enum": "drawing_views"
+          },
+          "target_scale": {"type": ["number", "null"]},
+          "curve": {
+            "type": ["object", "null"],
+            "properties": {"colour": {"type": ["string", "null"]}, "width": {"type": ["number", "null"]}}
+          },
+          "hatching": {
+            "type": ["array", "null"],
+            "items": {
+              "type": ["object"],
+              "properties": {
+                "angle": {"type": ["number", "null"]},
+                "spacing": {"type": ["number", "null"]},
+                "colour": {"type": ["string", "null"]},
+                "width": {"type": ["number", "null"]}
+              }
+            }
+          },
+          "fill": {"type": ["string", "null"]},
+          "remove": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": ["max_drawing_scale", "text_length"],
+      "examples": [
+        {
+          "tool": {"material": "Concrete", "target_view": null, "target_scale": null, "curve": {"colour": "#000000", "width": 0.5}, "hatching": [{"angle": 45, "spacing": 2, "colour": "#000000", "width": 0.18}, {"angle": -45, "spacing": 2, "colour": "#000000", "width": 0.18}], "fill": null, "remove": null},
+          "operation": {"tool": "set_material_style", "material": "Concrete", "curve": {"colour": "#000000", "width": 0.5}, "hatching": [{"angle": 45, "spacing": 2, "colour": "#000000", "width": 0.18}, {"angle": -45, "spacing": 2, "colour": "#000000", "width": 0.18}]}
+        },
+        {
+          "tool": {"material": "Mineral wool", "target_view": "PLAN_VIEW", "target_scale": 100, "curve": {"colour": "#000000", "width": 0.25}, "hatching": null, "fill": "#f2f2f2", "remove": null},
+          "operation": {"tool": "set_material_style", "material": "Mineral wool", "target_view": "PLAN_VIEW", "target_scale": 100, "curve": {"colour": "#000000", "width": 0.25}, "fill": "#f2f2f2"}
         }
       ]
     }
