@@ -129,8 +129,11 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(set(meta["license-files"]), {"LICENSE", "NOTICE"})
         hatch = project["tool"]["hatch"]
         self.assertEqual(hatch["version"]["path"], "ifc_model_ops.py")
-        self.assertEqual(hatch["build"]["targets"]["wheel"]["only-include"], ["ifc_model_ops.py"])
+        modules = ["ifc_model_ops.py", "ifc_model_ops_cli.py", "ifc_model_ops_mcp.py"]  # the core, and since 1.40.0 the command line and MCP server
+        self.assertEqual(hatch["build"]["targets"]["wheel"]["only-include"], modules)
         self.assertEqual(hatch["build"]["targets"]["wheel"]["force-include"], {"model-ops.json": "ifc_model_ops.json"})
+        self.assertTrue(set(modules) <= set(hatch["build"]["targets"]["sdist"]["only-include"]))
+        self.assertEqual(meta["scripts"], {"ifc-model-ops": "ifc_model_ops_cli:main", "ifc-model-ops-mcp": "ifc_model_ops_mcp:main"})
 
 
 if __name__ == "__main__":

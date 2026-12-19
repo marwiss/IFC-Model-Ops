@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # The package ifc-model-ops (1.22.0): the core as one module and the catalogue beside it as ifc_model_ops.json, which
 # ifc_model_ops.catalogue() reads. No dependencies: the host installs IfcOpenShell (tested with 0.9.0.post1 and 0.9.1).
+# Since 1.40.0 also the command line (ifc_model_ops_cli, ifc-model-ops) and the MCP server (ifc_model_ops_mcp, ifc-model-ops-mcp).
 
 [build-system]
 requires = ["hatchling>=1.27"]
@@ -21,6 +22,10 @@ classifiers = [
     "Topic :: Scientific/Engineering",
 ]
 
+[project.scripts]
+ifc-model-ops = "ifc_model_ops_cli:main"
+ifc-model-ops-mcp = "ifc_model_ops_mcp:main"
+
 [project.urls]
 Homepage = "https://github.com/marwiss/ifc-model-ops"
 Source = "https://github.com/marwiss/ifc-model-ops"
@@ -29,10 +34,10 @@ Source = "https://github.com/marwiss/ifc-model-ops"
 path = "ifc_model_ops.py"
 
 [tool.hatch.build.targets.wheel]
-only-include = ["ifc_model_ops.py"]
+only-include = ["ifc_model_ops.py", "ifc_model_ops_cli.py", "ifc_model_ops_mcp.py"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "model-ops.json" = "ifc_model_ops.json"
 
 [tool.hatch.build.targets.sdist]
-only-include = ["ifc_model_ops.py", "model-ops.json", "README.md", "LICENSE", "NOTICE", "pyproject.toml", "conformance", "tests", "tools"]
+only-include = ["ifc_model_ops.py", "ifc_model_ops_cli.py", "ifc_model_ops_mcp.py", "model-ops.json", "README.md", "LICENSE", "NOTICE", "pyproject.toml", "conformance", "tests", "tools"]

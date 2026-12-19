@@ -1,0 +1,540 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# ifc-model-ops, https://github.com/marwiss/ifc-model-ops: the command line. Licensed under AGPL-3.0-or-later with the additional
+# terms of section 7 in README.md.
+"""The operations of ifc-model-ops without a browser, for scripts and local AI agents (since 1.40.0).
+
+    ifc-model-ops ops [--json]                         the catalogue's operations: name, effect, since
+    ifc-model-ops describe <operation>                 one operation's schema, limits and examples, as JSON
+    ifc-model-ops check <steps.json>                   the steps against the catalogue's schemas and limits, without a model
+    ifc-model-ops apply <in.ifc> <steps.json> -o <out.ifc> [--changeset-id ID] [--dry-run]
+                                                       a change set applied, with what each step created, changed and deleted
+
+A steps file is a JSON list of steps (each {"tool": <operation>, ...its arguments}), or an object with that list as "steps" and
+optionally "changeset_id". Results and errors are JSON on standard output. Exit codes: 0 ok, 1 steps refused (by the catalogue's
+schemas or by the core), 2 usage or file errors.
+
+Errors are objects {code, message, step, field, hint}: code a stable text (ERROR_CODES), step the step's number counted from 1
+(as the core counts them) or null, field the JSON path of the argument at fault when it is known (``steps[2].start``: the index
+counted from 0, as JSON paths count) or null, and hint what to do. The helpers here (check_steps, run_changeset, error_from) are
+shared with the MCP server, ifc_model_ops_mcp.
+"""
+
+import argparse
+import json
+import math
+import os
+import re
+import sys
+
+import ifc_model_ops as core
+
+SURFACE_VERSION = "1.40.0"  # the version of ifc-model-ops the command line and the MCP server came with
+ATTRIBUTION = "Uses ifc-model-ops, https://github.com/marwiss/ifc-model-ops, licensed under AGPL-3.0-or-later."
+
+# The stable error codes, and the hint each gets when the error itself gives none better.
+ERROR_CODES = {
+    "validation_error": "Check the step against its operation's schema: ifc-model-ops describe <operation>, or describe_operation.",
+    "unknown_operation": "List the operations with ifc-model-ops ops, or list_operations.",
+    "limit_exceeded": "Split the change set, or the step, into smaller ones.",
+    "not_found": "Name an element by its GlobalId, its STEP id or a ref new-n of an earlier step of the same change set.",
+    "model_error": "Change the step as the message says; preview the change set before applying it.",
+    "already_applied": "The change set id was applied to this model before: give a new changeset_id.",
+    "invalid_path": "Give the path of an .ifc file.",
+    "file_error": "Check that the file exists and can be read, or that its folder exists and can be written.",
+    "usage_error": "See ifc-model-ops --help.",
+    "unknown_session": "Open the model with open_model and use the session it returns.",
+    "unknown_tool": "List the tools with tools/list.",
+    "internal_error": "This is a fault of ifc-model-ops; the message says where.",
+}
+
+# The JSON Schema keywords whose failure is a limit of the catalogue when the schema's value is the value of one of its limits.
+LIMIT_KEYWORDS = ("maxItems", "maxLength", "maximum")
+
+
+def error(code, message, step=None, field=None, hint=None):
+    """A structured error: {code, message, step, field, hint}."""
+    return {"code": code, "message": str(message), "step": step, "field": field, "hint": hint or ERROR_CODES.get(code)}
+
+
+# ---- the catalogue -----------------------------------------------------------------------------------------------------------
+_CATALOGUE = []
+
+
+def catalogue():
+    """The catalogue (model-ops.json), read once."""
+    if not _CATALOGUE:
+        _CATALOGUE.append(core.catalogue())
+    return _CATALOGUE[0]
+
+
+def operations(cat=None):
+    """The catalogue's operations by name."""
+    return {op["name"]: op for op in (cat or catalogue())["operations"]}
+
+
+def list_operations(cat=None):
+    """The operations as [{name, effect, since, summary}], in the catalogue's order."""
+    return [{"name": op["name"], "effect": op["effect"], "since": op["since"], "summary": op["summary"]}
+            for op in (cat or catalogue())["operations"]]
+
+
+def describe_operation(name, cat=None):
+    """One operation as the catalogue gives it, with its limits' values; None for an unknown name."""
+    cat = cat or catalogue()
+    op = operations(cat).get(name)
+    if op is None:
+        return None
+    limits = {k: cat["limits"][k] for k in op["limits"] if k in cat["limits"]}
+    return {"name": op["name"], "since": op["since"], "effect": op["effect"], "ref": op["ref"], "server": op["server"],
+            "summary": op["summary"], "description": op["description"], "schema": op["operation"], "limits": limits,
+            "examples": [e["operation"] for e in op["examples"]], "conventions": cat["conventions"]}
+
+
+# ---- checking steps against the catalogue (the keywords tools/check_catalogue.py knows, draft 2020-12 semantics) -------------
+def _kind(value):
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, (int, float)):
+        return "number"
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, list):
+        return "array"
+    if isinstance(value, dict):
+        return "object"
+    return None
+
+
+def _is_type(value, name):
+    if name == "integer":
+        return _kind(value) == "number" and (isinstance(value, int) or (math.isfinite(value) and float(value).is_integer()))
+    return _kind(value) == name
+
+
+def _same(a, b):
+    if _kind(a) != _kind(b):
+        return False
+    if _kind(a) == "array":
+        return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
+    if _kind(a) == "object":
+        return a.keys() == b.keys() and all(_same(a[k], b[k]) for k in a)
+    return a == b
+
+
+def _pattern(pattern):
+    """A JSON Schema (ECMA-262) pattern for Python's re: '$' outside a class is the end of the text."""
+    out, i, in_class = [], 0, False
+    while i < len(pattern):
+        c = pattern[i]
+        if c == "\\":
+            out.append(pattern[i:i + 2])
+            i += 2
+            continue
+        if in_class:
+            in_class = c != "]"
+        elif c == "[":
+            in_class = True
+        elif c == "$":
+            c = r"\Z"
+        out.append(c)
+        i += 1
+    return re.compile("".join(out))
+
+
+def schema_problems(schema, value, where):
+    """The problems of a value against a schema, as (path, keyword, limit value or None, message)."""
+    out = []
+    types = schema.get("type")
+    if types is not None:
+        types = [types] if isinstance(types, str) else types
+        if not any(_is_type(value, t) for t in types):
+            return [(where, "type", None, "%s is %s, not %s" % (where, _kind(value) or type(value).__name__, " or ".join(types)))]
+    if "const" in schema and not _same(value, schema["const"]):
+        out.append((where, "const", None, "%s is not %s" % (where, json.dumps(schema["const"]))))
+    if "enum" in schema and not any(_same(value, v) for v in schema["enum"]):
+        shown = [v for v in schema["enum"] if v is not None]
+        out.append((where, "enum", None, "%s: %s is not one of %s" % (where, json.dumps(value, ensure_ascii=False),
+                                                                      ", ".join(json.dumps(v, ensure_ascii=False) for v in shown[:30]))))
+    if _kind(value) == "number":
+        if "minimum" in schema and value < schema["minimum"]:
+            out.append((where, "minimum", None, "%s: %s is less than %s" % (where, value, schema["minimum"])))
+        if "maximum" in schema and value > schema["maximum"]:
+            out.append((where, "maximum", schema["maximum"], "%s: %s is more than %s" % (where, value, schema["maximum"])))
+        if "exclusiveMinimum" in schema and value <= schema["exclusiveMinimum"]:
+            out.append((where, "exclusiveMinimum", None, "%s: %s is not more than %s" % (where, value, schema["exclusiveMinimum"])))
+    if _kind(value) == "string":
+        if "maxLength" in schema and len(value) > schema["maxLength"]:
+            out.append((where, "maxLength", schema["maxLength"], "%s is longer than %d characters" % (where, schema["maxLength"])))
+        if "pattern" in schema and not _pattern(schema["pattern"]).search(value):
+            out.append((where, "pattern", None, "%s does not match %s" % (where, schema["pattern"])))
+    if _kind(value) == "array":
+        if "minItems" in schema and len(value) < schema["minItems"]:
+            out.append((where, "minItems", None, "%s has fewer than %d items" % (where, schema["minItems"])))
+        if "maxItems" in schema and len(value) > schema["maxItems"]:
+            out.append((where, "maxItems", schema["maxItems"], "%s has more than %d items" % (where, schema["maxItems"])))
+        if "items" in schema:
+            for i, item in enumerate(value):
+                out += schema_problems(schema["items"], item, "%s[%d]" % (where, i))
+    if _kind(value) == "object":
+        props = schema.get("properties", {})
+        for key in schema.get("required", ()):
+            if key not in value:
+                out.append(("%s.%s" % (where, key), "required", None, "%s.%s is required" % (where, key)))
+        if "minProperties" in schema and len(value) < schema["minProperties"]:
+            out.append((where, "minProperties", None, "%s has fewer than %d properties" % (where, schema["minProperties"])))
+        extra = schema.get("additionalProperties", True)
+        for key, item in value.items():
+            if "propertyNames" in schema:
+                out += [(w, k, lim, "%s: the name %r: %s" % (where, key, m)) for w, k, lim, m in schema_problems(schema["propertyNames"], key, where)]
+            if key in props:
+                out += schema_problems(props[key], item, "%s.%s" % (where, key))
+            elif extra is False:
+                out.append(("%s.%s" % (where, key), "additionalProperties", None, "%s.%s is not a field of it" % (where, key)))
+            elif isinstance(extra, dict):
+                out += schema_problems(extra, item, "%s.%s" % (where, key))
+    return out
+
+
+def check_steps(steps, cat=None):
+    """The errors of a change set's steps against the catalogue, without a model: a list of steps, at most max_steps of them,
+    each an operation of the catalogue whose arguments its schema takes. Empty when the steps may be applied."""
+    cat = cat or catalogue()
+    if not isinstance(steps, list):
+        return [error("validation_error", "the change set must be a list of steps", field="steps")]
+    out = []
+    max_steps = cat["limits"].get("max_steps", {}).get("value")
+    if max_steps is not None and len(steps) > max_steps:
+        out.append(error("limit_exceeded", "the change set has %d steps; at most %d" % (len(steps), max_steps), field="steps",
+                         hint="The catalogue's limit max_steps is %d: split the change set." % max_steps))
+    ops = operations(cat)
+    limit_values = {}
+    for name, limit in cat["limits"].items():
+        limit_values.setdefault(limit["value"], []).append(name)
+    for i, step in enumerate(steps):
+        at = "steps[%d]" % i
+        if not isinstance(step, dict):
+            out.append(error("validation_error", "%s is %s, not an object" % (at, _kind(step)), step=i + 1, field=at))
+            continue
+        name = step.get("tool")
+        op = ops.get(name) if isinstance(name, str) else None
+        if op is None:
+            out.append(error("unknown_operation", "%s.tool: %s is not an operation of the catalogue" % (at, json.dumps(name)),
+                             step=i + 1, field=at + ".tool"))
+            continue
+        for path, keyword, limit, message in schema_problems(op["operation"], step, at):
+            named = [n for n in limit_values.get(limit, ()) if n in op["limits"]] if keyword in LIMIT_KEYWORDS else []
+            if named:
+                out.append(error("limit_exceeded", message, step=i + 1, field=path,
+                                 hint="The catalogue's limit %s is %s: split the step, or shorten the value." % (named[0], limit)))
+            else:
+                out.append(error("validation_error", message, step=i + 1, field=path,
+                                 hint="See the schema of %s: ifc-model-ops describe %s, or describe_operation." % (name, name)))
+    return out
+
+
+# ---- the core's errors as structured ones --------------------------------------------------------------------------------
+_STEP = re.compile(r"^step (\d+)(?: \(([A-Za-z0-9_]+)\))?: (.*)$", re.S)
+_NOT_FOUND = re.compile(r"^(no (element|storey|building|library) (with|named)\b|the model has no (material|profile|storey|approval|reference|\w+ named)\b"
+                        r"|library %s has no type\b)" % r"'[^']*'", re.S)
+_LIMIT = re.compile(r"^(at most \d+ \w+ in one step|an? \w+ has at most \d+|the topology reads at most)", re.S)
+_FIELD = re.compile(r"^([a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)*)\b")
+_QUOTED = re.compile(r"""'([^']*)'|"([^"]*)"|(?<=id )(\d+)""")
+
+
+def _value_path(value, target, where):
+    """The JSON path of the first place in value that holds target (compared as text), or None."""
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if k == "tool":
+                continue
+            found = _value_path(v, target, "%s.%s" % (where, k))
+            if found:
+                return found
+    elif isinstance(value, list):
+        for i, v in enumerate(value):
+            found = _value_path(v, target, "%s[%d]" % (where, i))
+            if found:
+                return found
+    elif value is not None and not isinstance(value, bool) and str(value) == target:
+        return where
+    return None
+
+
+def error_from(exc, steps=None):
+    """A structured error for an exception the core raised while applying steps (ModelOpsError, or anything else as
+    internal_error). The core's message is kept as it is; the code, the step and the field are read from it."""
+    if not isinstance(exc, core.ModelOpsError):
+        return error("internal_error", "%s: %s" % (type(exc).__name__, exc))
+    message = str(exc)
+    m = _STEP.match(message)
+    step, rest = (int(m.group(1)), m.group(3)) if m else (None, message)
+    args = steps[step - 1] if step and isinstance(steps, list) and 0 < step <= len(steps) and isinstance(steps[step - 1], dict) else None
+    at = "steps[%d]" % (step - 1) if step else None
+    field = None
+    if getattr(exc, "global_id", None):
+        code = "already_applied"
+    elif rest.startswith("unknown operation"):
+        code, field = "unknown_operation", (at + ".tool" if at else None)
+    elif _NOT_FOUND.match(rest):
+        code = "not_found"
+        if args is not None:
+            for q in _QUOTED.finditer(rest):
+                field = _value_path(args, next(g for g in q.groups() if g is not None), at)
+                if field:
+                    break
+    elif _LIMIT.match(rest):
+        code = "limit_exceeded"
+    else:
+        code = "model_error"
+    if field is None and args is not None:
+        f = _FIELD.match(rest)
+        if f and f.group(1).split(".")[0] in args and f.group(1).split(".")[0] != "tool":
+            field = "%s.%s" % (at, f.group(1))
+    return error(code, message, step=step, field=field)
+
+
+# ---- models and change sets ----------------------------------------------------------------------------------------------
+def ifc_path(path, must_exist):
+    """The path as given when it names an .ifc file (an existing one when must_exist), else a structured error."""
+    if not isinstance(path, str) or not path.strip():
+        return None, error("invalid_path", "the path must be a non-empty text", field="path")
+    if not path.lower().endswith(".ifc"):
+        return None, error("invalid_path", "%s is not an .ifc file" % path, field="path")
+    if must_exist and not os.path.isfile(path):
+        return None, error("file_error", "there is no file %s" % path, field="path")
+    if not must_exist:
+        folder = os.path.dirname(os.path.abspath(path))
+        if not os.path.isdir(folder):
+            return None, error("file_error", "there is no folder %s" % folder, field="path")
+        if os.path.isdir(path):
+            return None, error("file_error", "%s is a folder" % path, field="path")
+    return path, None
+
+
+def open_model(path):
+    """(model, None) for an .ifc file, its STEP ids held (the core's id guard), or (None, error)."""
+    path, err = ifc_path(path, True)
+    if err:
+        return None, err
+    try:
+        import ifcopenshell
+        model = ifcopenshell.open(path)
+    except Exception as exc:
+        return None, error("file_error", "%s could not be read as IFC: %s" % (path, exc), field="path")
+    core._ifc_hold_ids(model)
+    return model, None
+
+
+def save_model(model, path):
+    """Write a model to an .ifc file, with the core's STEP id guard where the model needs one; the model stays open and held.
+    None, or a structured error."""
+    path, err = ifc_path(path, False)
+    if err:
+        return err
+    held = dict(core._ifc_ids.get(id(model)) or {})
+    core._ifc_keep_guard(model)
+    try:
+        model.write(path)
+    except Exception as exc:
+        return error("file_error", "%s could not be written: %s" % (path, exc), field="path")
+    finally:
+        core._ifc_hold_ids(model, known=held.get("high", 0))
+    return None
+
+
+def copy_model(model):
+    """A copy of a model with the same STEP ids, and its id history held as the model's is."""
+    import ifcopenshell
+    copy = ifcopenshell.file.from_string(model.to_string())
+    state = core._ifc_ids.get(id(model))
+    if state is not None:
+        core._ifc_ids[id(copy)] = dict(state)
+    return copy
+
+
+def adopt(old, new):
+    """Hand the id history of a model to the copy that replaces it."""
+    state = core._ifc_ids.pop(id(old), None)
+    if state is not None:
+        core._ifc_ids[id(new)] = state
+
+
+def read_steps(data):
+    """(steps, changeset_id) from a steps file's JSON: a list of steps, or {"steps": [...], "changeset_id": ...}."""
+    if isinstance(data, dict) and "steps" in data:
+        return data["steps"], data.get("changeset_id")
+    return data, None
+
+
+def _element(model, i, known):
+    rec = known.get(i)
+    try:
+        e = model.by_id(i)
+    except Exception:
+        e = None
+    if e is not None:
+        return {"id": i, "global_id": getattr(e, "GlobalId", None), "ifc_class": e.is_a(), "name": core._ifc_text(getattr(e, "Name", None))}
+    if rec is not None:
+        return {"id": i, "global_id": rec.get("guid"), "ifc_class": rec.get("ifc_class"), "name": rec.get("name")}
+    return {"id": i, "global_id": None, "ifc_class": None, "name": None}
+
+
+def run_changeset(model, steps, changeset_id=None, findings_limit=50, cat=None):
+    """Apply steps to a model (in place) and report: {ok, steps: [per step: step, tool, created (with ref and GlobalId),
+    changed, deleted, made, instances, findings], after_steps, refs, summary: {created, changed, deleted: {class: count}},
+    notes, findings, finding_errors, global_ids}, or {ok: false, errors, steps_done} when the catalogue or the core refuses a
+    step; the model may then be changed in part, so apply to a copy when it must stay whole."""
+    problems = check_steps(steps, cat)
+    if problems:
+        return {"ok": False, "errors": problems, "steps_done": 0}
+    try:
+        cs = core.ChangeSet(model, changeset_id=changeset_id)
+    except core.ModelOpsError as exc:
+        return {"ok": False, "errors": [error("validation_error", str(exc), field="changeset_id")], "steps_done": 0}
+    try:
+        cs.apply(steps)
+    except Exception as exc:
+        return {"ok": False, "errors": [error_from(exc, steps)], "steps_done": cs.steps_done}
+    known = {r["id"]: r for r in cs.created + cs.deleted}
+    known.update({i: r for i, r in cs.changed.items() if i not in known})
+    findings, finding_errors = cs.findings(limit=findings_limit)
+    summary = {"created": {}, "changed": {}, "deleted": {}}
+    records = []
+    made_refs = {r["id"]: r.get("ref") for r in cs.created}
+    for rec in cs.step_log:
+        out = {"step": rec["step"], "tool": rec["tool"], "made": rec["made"], "instances": rec["instances"]}
+        for key in ("created", "changed", "deleted"):
+            items = [_element(model, i, known) for i in rec[key]]
+            if key == "created":
+                for item in items:
+                    item["ref"] = made_refs.get(item["id"])
+            out[key] = items
+            for item in items:
+                c = item["ifc_class"] or "unknown"
+                summary[key][c] = summary[key].get(c, 0) + 1
+        ids = {x["id"] for key in ("created", "changed") for x in out[key]}
+        out["findings"] = [f for f in findings if f.get("id") in ids]
+        records.append(out)
+    summary = {k: dict(sorted(v.items())) for k, v in summary.items()}
+    refs = {}
+    for k, e in cs.refs.items():
+        try:
+            i = int(e.id())
+        except Exception:
+            i = 0
+        refs[k] = _element(model, i, known)["global_id"] if i else None
+    return {"ok": True, "steps": [r for r in records if r["step"] != 0], "after_steps": next((r for r in records if r["step"] == 0), None),
+            "refs": refs, "summary": summary, "notes": list(cs.notes), "findings": findings, "finding_errors": finding_errors,
+            "global_ids": cs.global_ids() if changeset_id is not None else None}
+
+
+# ---- the command line ------------------------------------------------------------------------------------------------------
+def _print(obj):
+    print(json.dumps(obj, ensure_ascii=False, indent=2))
+
+
+def loads(text):
+    """JSON as JSON has it: NaN and Infinity are refused (a ValueError), as they are not JSON."""
+    def constant(name):
+        raise ValueError("%s is not JSON" % name)
+    return json.loads(text, parse_constant=constant)
+
+
+def _read_json(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return loads(f.read()), None
+    except OSError as exc:
+        return None, error("file_error", "%s could not be read: %s" % (path, exc.strerror or exc), field="steps_file")
+    except ValueError as exc:
+        return None, error("file_error", "%s is not JSON: %s" % (path, exc), field="steps_file", hint="Write the steps as a JSON list.")
+
+
+def parser():
+    p = argparse.ArgumentParser(prog="ifc-model-ops", description="The operations of ifc-model-ops on IFC files, from the command line.",
+                                epilog=ATTRIBUTION)
+    p.add_argument("--version", action="version", version="ifc-model-ops %s (catalogue form %s). %s" % (core.__version__, core.FORM, ATTRIBUTION))
+    sub = p.add_subparsers(dest="command", required=True)
+    o = sub.add_parser("ops", help="list the catalogue's operations", epilog=ATTRIBUTION)
+    o.add_argument("--json", action="store_true", help="print JSON instead of a table")
+    d = sub.add_parser("describe", help="print an operation's schema, limits and examples", epilog=ATTRIBUTION)
+    d.add_argument("operation")
+    c = sub.add_parser("check", help="check steps against the catalogue without a model", epilog=ATTRIBUTION)
+    c.add_argument("steps", help="a JSON file of steps")
+    a = sub.add_parser("apply", help="apply steps to an IFC file", epilog=ATTRIBUTION)
+    a.add_argument("model", help="the IFC file to read")
+    a.add_argument("steps", help="a JSON file of steps")
+    a.add_argument("-o", "--output", help="the IFC file to write (required unless --dry-run)")
+    a.add_argument("--changeset-id", help="derive the new GlobalIds from this id, so that a replay gives the same ones")
+    a.add_argument("--dry-run", action="store_true", help="apply in memory and report, without writing")
+    return p
+
+
+def main(argv=None):
+    """The command line; returns the exit code (0 ok, 1 steps refused, 2 usage or file errors)."""
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
+    args = parser().parse_args(argv)
+    if args.command == "ops":
+        ops = list_operations()
+        if args.json:
+            _print(ops)
+        else:
+            width = max(len(o["name"]) for o in ops)
+            for o in ops:
+                print("%-*s  %-7s  %s" % (width, o["name"], o["effect"], o["since"]))
+        return 0
+    if args.command == "describe":
+        found = describe_operation(args.operation)
+        if found is None:
+            _print({"ok": False, "errors": [error("unknown_operation", "%s is not an operation of the catalogue" % args.operation, field="operation")]})
+            return 2
+        _print(found)
+        return 0
+    data, err = _read_json(args.steps)
+    if err:
+        _print({"ok": False, "errors": [err]})
+        return 2
+    steps, changeset_id = read_steps(data)
+    if args.command == "check":
+        problems = check_steps(steps)
+        _print({"ok": not problems, "steps": len(steps) if isinstance(steps, list) else 0, "errors": problems})
+        return 1 if problems else 0
+    # apply
+    changeset_id = args.changeset_id if args.changeset_id is not None else changeset_id
+    if not args.dry_run:
+        if not args.output:
+            _print({"ok": False, "errors": [error("usage_error", "apply needs -o <out.ifc>, or --dry-run", field="output")]})
+            return 2
+        _, err = ifc_path(args.output, False)
+        if err:
+            err["field"] = "output"
+            _print({"ok": False, "errors": [err]})
+            return 2
+    model, err = open_model(args.model)
+    if err:
+        err["field"] = "model"
+        _print({"ok": False, "errors": [err]})
+        return 2
+    result = run_changeset(model, steps, changeset_id=changeset_id)
+    result = {"ok": result.pop("ok"), "dry_run": bool(args.dry_run), "output": None, **result}
+    if not result["ok"]:
+        _print(result)
+        return 1
+    if not args.dry_run:
+        err = save_model(model, args.output)
+        if err:
+            err["field"] = "output"
+            _print({"ok": False, "dry_run": False, "output": None, "errors": [err]})
+            return 2
+        result["output"] = args.output
+    _print(result)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

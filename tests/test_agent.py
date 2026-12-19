@@ -1,0 +1,320 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The command line (ifc_model_ops_cli) and the MCP server (ifc_model_ops_mcp) as a script and an agent use them: in
+subprocesses, on a small model made with the core's new_model. Checking steps needs the standard library alone; the rest needs
+IfcOpenShell and is skipped without it.
+
+    python -I -m unittest discover -s tests
+"""
+
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+import ifc_model_ops as core  # noqa: E402
+import ifc_model_ops_cli as cli  # noqa: E402
+
+HAS_IFCOPENSHELL = importlib.util.find_spec("ifcopenshell") is not None
+
+STEPS = [
+    {"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}], "grid": None},
+    {"tool": "create_wall", "storey": "Plan 1", "start": [0, 0], "end": [6, 0], "thickness": 0.2, "height": 3, "name": "W1"},
+    {"tool": "create_wall", "storey": "Plan 1", "start": [6, 0], "end": [6, 4], "thickness": 0.2, "height": 3, "name": "W2"},
+    {"tool": "delete_elements", "ids": ["new-2"], "confirm": True},
+]
+
+
+def run(*args, stdin=None):
+    """The command line in a subprocess with this Python: (exit code, its JSON output or its text)."""
+    p = subprocess.run([sys.executable, "-m", "ifc_model_ops_cli", *args], cwd=ROOT, input=stdin, capture_output=True,
+                       text=True, encoding="utf-8", timeout=300)
+    try:
+        return p.returncode, json.loads(p.stdout)
+    except ValueError:
+        return p.returncode, p.stdout + p.stderr
+
+
+class CheckTest(unittest.TestCase):
+    """check_steps against the catalogue, without a model."""
+
+    def test_examples_are_valid(self):
+        for op in cli.catalogue()["operations"]:
+            for example in op["examples"]:
+                self.assertEqual(cli.check_steps([example["operation"]]), [], op["name"])
+
+    def test_refused_steps_name_code_step_and_field(self):
+        bad = [STEPS[0], dict(STEPS[1], start=[0, 0, 1], colour="red"), {"tool": "make_magic"}, "wall"]
+        errors = cli.check_steps(bad)
+        got = {(e["code"], e["step"], e["field"]) for e in errors}
+        self.assertIn(("validation_error", 2, "steps[1].start"), got)
+        self.assertIn(("validation_error", 2, "steps[1].colour"), got)
+        self.assertIn(("unknown_operation", 3, "steps[2].tool"), got)
+        self.assertIn(("validation_error", 4, "steps[3]"), got)
+        for e in errors:
+            self.assertEqual(sorted(e), ["code", "field", "hint", "message", "step"])
+            self.assertTrue(e["hint"])
+
+    def test_missing_argument(self):
+        step = dict(STEPS[1])
+        del step["height"]
+        [e] = cli.check_steps([step])
+        self.assertEqual((e["code"], e["field"]), ("validation_error", "steps[0].height"))
+
+    def test_limits(self):
+        cat = cli.catalogue()
+        max_ids = cat["limits"]["max_ids"]["value"]
+        step = {"tool": "delete_elements", "ids": ["new-%d" % (i + 1) for i in range(max_ids + 1)], "confirm": True}
+        [e] = cli.check_steps([step])
+        self.assertEqual((e["code"], e["field"]), ("limit_exceeded", "steps[0].ids"))
+        self.assertIn("max_ids", e["hint"])
+        e = cli.check_steps([STEPS[0]] * (cat["limits"]["max_steps"]["value"] + 1))[0]
+        self.assertEqual((e["code"], e["field"], e["step"]), ("limit_exceeded", "steps", None))
+        self.assertEqual(cli.check_steps({"tool": "create_wall"})[0]["field"], "steps")
+
+    def test_core_errors_mapped(self):
+        def mapped(message, steps=None, **attrs):
+            exc = core.ModelOpsError(message)
+            for k, v in attrs.items():
+                setattr(exc, k, v)
+            return cli.error_from(exc, steps)
+        steps = [STEPS[0], dict(STEPS[1], storey="Plan 9"), {"tool": "create_spaces"}]
+        e = mapped("step 2 (create_wall): no storey named 'Plan 9'; the storeys are Plan 1", steps)
+        self.assertEqual((e["code"], e["step"], e["field"]), ("not_found", 2, "steps[1].storey"))
+        self.assertEqual(e["message"], "step 2 (create_wall): no storey named 'Plan 9'; the storeys are Plan 1")
+        e = mapped("step 2 (create_wall): thickness is at most 2 m", steps)
+        self.assertEqual((e["code"], e["field"]), ("model_error", "steps[1].thickness"))
+        self.assertEqual(mapped("step 3 (create_spaces): at most 500 rooms in one step", steps)["code"], "limit_exceeded")
+        self.assertEqual(mapped("step 1: the GlobalId x is in the model already", steps, global_id="x")["code"], "already_applied")
+        self.assertEqual(cli.error_from(ValueError("boom"))["code"], "internal_error")
+
+    def test_cli_ops_describe_check(self):
+        code, ops = run("ops", "--json")
+        self.assertEqual(code, 0)
+        self.assertEqual([o["name"] for o in ops], [o["name"] for o in cli.catalogue()["operations"]])
+        self.assertEqual(sorted(ops[0]), ["effect", "name", "since", "summary"])
+        code, op = run("describe", "create_wall")
+        self.assertEqual(code, 0)
+        self.assertEqual(op["schema"]["properties"]["tool"], {"const": "create_wall"})
+        self.assertTrue(op["examples"])
+        self.assertIn("text_length", op["limits"])
+        code, out = run("describe", "make_magic")
+        self.assertEqual((code, out["errors"][0]["code"]), (2, "unknown_operation"))
+        with tempfile.TemporaryDirectory() as tmp:
+            good, bad = os.path.join(tmp, "good.json"), os.path.join(tmp, "bad.json")
+            with open(good, "w", encoding="utf-8") as f:
+                json.dump({"steps": STEPS, "changeset_id": "c1"}, f)
+            with open(bad, "w", encoding="utf-8") as f:
+                json.dump([dict(STEPS[1], start="here")], f)
+            self.assertEqual(run("check", good), (0, {"ok": True, "steps": 4, "errors": []}))
+            code, out = run("check", bad)
+            self.assertEqual(code, 1)
+            self.assertEqual((out["errors"][0]["code"], out["errors"][0]["field"]), ("validation_error", "steps[0].start"))
+            code, out = run("check", os.path.join(tmp, "missing.json"))
+            self.assertEqual((code, out["errors"][0]["code"]), (2, "file_error"))
+        code, text = run("--version")
+        self.assertEqual(code, 0)
+        self.assertIn("https://github.com/marwiss/ifc-model-ops", text)
+
+
+@unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
+class ApplyTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = self.path("base.ifc")
+        core.new_model().write(self.base)
+        self.steps = self.path("steps.json")
+        self.write(self.steps, STEPS)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def path(self, name):
+        return os.path.join(self.tmp.name, name)
+
+    def write(self, path, data):
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+
+    def test_apply_writes_and_reports(self):
+        out = self.path("out.ifc")
+        code, result = run("apply", self.base, self.steps, "-o", out, "--changeset-id", "cs-1")
+        self.assertEqual(code, 0, result)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["output"], out)
+        self.assertEqual([s["tool"] for s in result["steps"]], [s["tool"] for s in STEPS])
+        wall = result["steps"][1]["created"][0]
+        self.assertEqual((wall["ifc_class"], wall["name"], wall["ref"]), ("IfcWall", "W1", "new-1"))
+        self.assertEqual(wall["global_id"], core.derived_global_id("cs-1", 2, 1))
+        self.assertEqual(result["refs"]["new-1"], wall["global_id"])
+        self.assertEqual(result["steps"][3]["deleted"][0]["name"], "W2")
+        self.assertEqual(result["summary"], {"created": {"IfcBuildingStorey": 1, "IfcWall": 2}, "changed": {}, "deleted": {"IfcWall": 1}})
+        self.assertEqual(result["finding_errors"], 0)
+        self.assertIsInstance(result["findings"], list)
+        self.assertIsInstance(result["notes"], list)
+        import ifcopenshell
+        model = ifcopenshell.open(out)
+        self.assertEqual([w.Name for w in model.by_type("IfcWall")], ["W1"])
+        self.assertEqual(model.by_type("IfcWall")[0].GlobalId, wall["global_id"])
+        # The same change set id again on the written model is refused: its GlobalIds are there already.
+        code, again = run("apply", out, self.steps, "-o", self.path("again.ifc"), "--changeset-id", "cs-1")
+        self.assertEqual(code, 1)
+        self.assertEqual(again["errors"][0]["code"], "already_applied")
+        self.assertFalse(os.path.exists(self.path("again.ifc")))
+
+    def test_dry_run_writes_nothing(self):
+        out = self.path("out.ifc")
+        code, result = run("apply", self.base, self.steps, "-o", out, "--dry-run")
+        self.assertEqual(code, 0, result)
+        self.assertTrue(result["dry_run"])
+        self.assertIsNone(result["output"])
+        self.assertFalse(os.path.exists(out))
+        self.assertEqual(result["summary"]["created"], {"IfcBuildingStorey": 1, "IfcWall": 2})
+
+    def test_refused_step(self):
+        bad = self.path("bad.json")
+        self.write(bad, [STEPS[0], dict(STEPS[1], storey="Plan 9")])
+        code, result = run("apply", self.base, bad, "--dry-run")
+        self.assertEqual(code, 1)
+        [e] = result["errors"]
+        self.assertEqual((e["code"], e["step"], e["field"]), ("not_found", 2, "steps[1].storey"))
+        self.assertIn("Plan 9", e["message"])
+        self.assertEqual(result["steps_done"], 1)
+        self.write(bad, [dict(STEPS[1], thickness=-1)])
+        code, result = run("apply", self.base, bad, "--dry-run")
+        self.assertEqual(code, 1)
+        self.assertEqual((result["errors"][0]["code"], result["errors"][0]["field"]), ("validation_error", "steps[0].thickness"))
+
+    def test_usage_and_file_errors(self):
+        code, result = run("apply", self.base, self.steps)
+        self.assertEqual((code, result["errors"][0]["code"]), (2, "usage_error"))
+        code, result = run("apply", self.path("none.ifc"), self.steps, "--dry-run")
+        self.assertEqual((code, result["errors"][0]["code"], result["errors"][0]["field"]), (2, "file_error", "model"))
+        code, result = run("apply", self.base, self.steps, "-o", self.path("out.txt"))
+        self.assertEqual((code, result["errors"][0]["code"]), (2, "invalid_path"))
+        code, _ = run("apply", self.base)
+        self.assertEqual(code, 2)
+
+
+class Mcp:
+    """The MCP server in a subprocess, spoken to line by line."""
+
+    def __init__(self):
+        self.p = subprocess.Popen([sys.executable, "-m", "ifc_model_ops_mcp"], cwd=ROOT, stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8")
+        self.n = 0
+
+    def send(self, message):
+        self.p.stdin.write(json.dumps(message) + "\n")
+        self.p.stdin.flush()
+
+    def request(self, method, params=None):
+        self.n += 1
+        self.send({"jsonrpc": "2.0", "id": self.n, "method": method, **({"params": params} if params is not None else {})})
+        reply = json.loads(self.p.stdout.readline())
+        assert reply["id"] == self.n, reply
+        return reply
+
+    def call(self, tool, **arguments):
+        reply = self.request("tools/call", {"name": tool, "arguments": arguments})
+        result = reply["result"]
+        assert json.loads(result["content"][0]["text"]) == result["structuredContent"]
+        return result
+
+    def close(self):
+        self.p.stdin.close()
+        self.p.wait(timeout=60)
+        self.p.stdout.close()
+
+
+class McpTest(unittest.TestCase):
+    def setUp(self):
+        self.mcp = Mcp()
+        self.addCleanup(self.mcp.close)
+
+    def test_protocol(self):
+        reply = self.mcp.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                                "clientInfo": {"name": "test", "version": "0"}})
+        result = reply["result"]
+        self.assertEqual(result["protocolVersion"], "2025-06-18")
+        self.assertIn("tools", result["capabilities"])
+        self.assertEqual(result["serverInfo"]["name"], "ifc-model-ops")
+        self.assertIn("https://github.com/marwiss/ifc-model-ops", result["instructions"])
+        self.mcp.send({"jsonrpc": "2.0", "method": "notifications/initialized"})  # no answer
+        self.assertEqual(self.mcp.request("ping")["result"], {})
+        names = [t["name"] for t in self.mcp.request("tools/list")["result"]["tools"]]
+        self.assertEqual(names, ["list_operations", "describe_operation", "open_model", "preview_changeset", "apply_changeset",
+                                 "save_model", "model_facts", "close_model"])
+        self.assertEqual(self.mcp.request("no/such")["error"]["code"], -32601)
+        bad = self.mcp.request("tools/call", {"name": "no_such_tool", "arguments": {}})["error"]
+        self.assertEqual((bad["code"], bad["data"]["code"]), (-32602, "unknown_tool"))
+        ops = self.mcp.call("list_operations")["structuredContent"]["operations"]
+        self.assertEqual(len(ops), len(cli.catalogue()["operations"]))
+        self.assertEqual(self.mcp.call("describe_operation", name="create_wall")["structuredContent"]["name"], "create_wall")
+        result = self.mcp.call("describe_operation", name="make_magic")
+        self.assertTrue(result["isError"])
+        self.assertEqual(result["structuredContent"]["error"]["code"], "unknown_operation")
+        result = self.mcp.call("describe_operation")
+        self.assertEqual((result["structuredContent"]["error"]["code"], result["structuredContent"]["error"]["field"]),
+                         ("validation_error", "name"))
+        self.mcp.p.stdin.write("{not json\n")
+        self.mcp.p.stdin.flush()
+        self.assertEqual(json.loads(self.mcp.p.stdout.readline())["error"]["code"], -32700)
+
+    @unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
+    def test_open_preview_apply_save(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base, out = os.path.join(tmp, "base.ifc"), os.path.join(tmp, "out.ifc")
+            core.new_model().write(base)
+            self.mcp.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}})
+            self.mcp.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+            for path, code in ((os.path.join(tmp, "base.txt"), "invalid_path"), (os.path.join(tmp, "none.ifc"), "file_error")):
+                error = self.mcp.call("open_model", path=path)["structuredContent"]["error"]
+                self.assertEqual((error["code"], error["field"]), (code, "path"))
+            opened = self.mcp.call("open_model", path=base)["structuredContent"]
+            session = opened["session"]
+            self.assertEqual((opened["schema"], opened["storeys"]), ("IFC4X3", []))
+
+            preview = self.mcp.call("preview_changeset", session=session, steps=STEPS, changeset_id="cs-1")
+            self.assertFalse(preview["isError"])
+            preview = preview["structuredContent"]
+            self.assertFalse(preview["applied"])
+            self.assertEqual(preview["summary"]["created"], {"IfcBuildingStorey": 1, "IfcWall": 2})
+            self.assertEqual(preview["steps"][1]["created"][0]["global_id"], core.derived_global_id("cs-1", 2, 1))
+            facts = self.mcp.call("model_facts", session=session)["structuredContent"]
+            self.assertEqual(facts["storeys"], [], "a preview leaves the model as it was")
+
+            refused = self.mcp.call("apply_changeset", session=session, steps=[STEPS[0], dict(STEPS[1], storey="Plan 9")])
+            self.assertTrue(refused["isError"])
+            error = refused["structuredContent"]["error"]
+            self.assertEqual((error["code"], error["step"], error["field"]), ("not_found", 2, "steps[1].storey"))
+            self.assertEqual(refused["structuredContent"]["steps_done"], 1)
+            self.assertEqual(self.mcp.call("model_facts", session=session)["structuredContent"]["storeys"], [],
+                             "a refused change set changes nothing")
+            refused = self.mcp.call("apply_changeset", session=session, steps=[dict(STEPS[1], start=[0])])["structuredContent"]["error"]
+            self.assertEqual((refused["code"], refused["field"]), ("validation_error", "steps[0].start"))
+
+            applied = self.mcp.call("apply_changeset", session=session, steps=STEPS, changeset_id="cs-1")["structuredContent"]
+            self.assertTrue(applied["applied"])
+            self.assertEqual(applied["refs"]["new-1"], preview["refs"]["new-1"], "the same changeset_id gives the same GlobalIds")
+            facts = self.mcp.call("model_facts", session=session)["structuredContent"]
+            self.assertEqual(facts["storeys"], [["Plan 1", 0.0]])
+            self.assertEqual([e["element"] for e in facts["elements"]], ["IfcWall W1"])
+
+            self.assertEqual(self.mcp.call("save_model", session=session, path=os.path.join(tmp, "out.json"))["structuredContent"]["error"]["code"],
+                             "invalid_path")
+            self.assertEqual(self.mcp.call("save_model", session=session, path=out)["structuredContent"]["path"], out)
+            import ifcopenshell
+            self.assertEqual([w.GlobalId for w in ifcopenshell.open(out).by_type("IfcWall")], [applied["refs"]["new-1"]])
+
+            self.assertTrue(self.mcp.call("close_model", session=session)["structuredContent"]["closed"])
+            error = self.mcp.call("model_facts", session=session)["structuredContent"]["error"]
+            self.assertEqual((error["code"], error["field"]), ("unknown_session", "session"))
+
+
+if __name__ == "__main__":
+    unittest.main()
