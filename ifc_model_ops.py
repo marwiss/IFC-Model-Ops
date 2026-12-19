@@ -1046,6 +1046,9 @@ class _ChangeSet:
             the copies turned by angle degrees about the vertical line through about before they are moved by dx, dy, dz, as
             rotate_elements turns (turn); without angle nothing turns. In IFC2X3 the owner histories copy_class copied with the
             copies' sets (and with them a second IfcApplication) are dropped for the change set's own (owner_copies).
+        create_coverings {..., base, top}
+            a cladding between two levels, metres above the wall's storey (null: the wall's base and top, or base plus height),
+            which must lie on the wall's body (covering_wall); top and height are not given together.
     and fixes:
         create_coverings CLADDING
             the walls in front of a face are compared on the face's own line (cladding_run), so that a wall set back in line with
@@ -5616,6 +5619,16 @@ class _ChangeSet:
         side = op.get("side")
         if side is not None and (kind != "CLADDING" or side not in ("left", "right")):
             raise DataspatiumError("side is left or right, for CLADDING only: the face of the wall seen from its start toward its end; null takes its outer face")
+        levels = {k: None if op.get(k) is None else _cs_num(op, k) for k in ("base", "top")}  # metres above the storey (1.33.0)
+        if any(v is not None for v in levels.values()):
+            if kind != "CLADDING":
+                raise DataspatiumError("base and top are for CLADDING only: the levels, metres above the wall's storey, between which it covers the wall")
+            if levels["top"] is not None and height is not None:
+                raise DataspatiumError("give top or height, not both: top is the cladding's upper edge above the storey, height its height from its base")
+            if any(not math.isfinite(v) or abs(v) > self.MAX_DEPTH for v in levels.values() if v is not None):
+                raise DataspatiumError("base and top are at most %g m from the storey" % self.MAX_DEPTH)
+            if None not in levels.values() and levels["top"] - levels["base"] < 0.01:
+                raise DataspatiumError("top must lie at least 0.01 m above base")
         name = str(op.get("name") or "").strip()[:255] or (_ifc_text(typ.Name) if typ is not None and typ.Name else kind.capitalize())
         for e in hosts:
             if (self.edit_kind(e) != "wall") if kind == "CLADDING" else not e.is_a("IfcSpace"):
@@ -5623,7 +5636,7 @@ class _ChangeSet:
         else:
             self.join_now()
         ctx, sides = self.bound_context(), {}
-        plans = [self.covering_wall(e, thickness, height, side, sides) if kind == "CLADDING" else self.covering_space(e, kind, thickness, height, ctx)
+        plans = [self.covering_wall(e, thickness, height, side, sides, levels) if kind == "CLADDING" else self.covering_space(e, kind, thickness, height, ctx)
                  for e in hosts]
         for plan in plans:
             self.make_covering(plan, kind, typ, layers, thickness, name)
@@ -5690,10 +5703,10 @@ class _ChangeSet:
             raise DataspatiumError("the placement of %s does not stand upright in the world, so the covering cannot be placed in it" % ("space %s" % label if parent is space else "its storey"))
         return {"host": space, "storey": storey, "parent": parent, "P": P, "pieces": pieces, "z0": z0, "note": note}
 
-    def covering_wall(self, wall, thickness, height, side, sides):
+    def covering_wall(self, wall, thickness, height, side, sides, levels=None):
         """What create_coverings makes on a wall of create_wall's form (wall_frame), before anything is made: the cladding's outline in
         the wall's own vertical plane (x along it, z up, file units), from end to end of its body and from its base up its height (or
-        `height`), less the openings through it (create_opening's boxes; recesses are left whole) and clipped under the roof planes a
+        `height`), or between the levels base and top (metres above the storey, which must lie within the wall's body), less the openings through it (create_opening's boxes; recesses are left whole) and clipped under the roof planes a
         wall that extend_walls fitted under a roof has, at the cladding's middle; on `side` of the wall, or on its outer face as the
         topology of its storey finds it (outer_side)."""
         from shapely.geometry import Polygon, box
@@ -5704,8 +5717,15 @@ class _ChangeSet:
         p, depth = f["box"].SweptArea, float(f["box"].Depth)
         cx, cy = (float(c) for c in p.Position.Location.Coordinates[:2])
         x0, x1 = cx - float(p.XDim) / 2.0, cx + float(p.XDim) / 2.0
-        zb = f["base"]
-        zt = zb + (self.u(height) if height is not None else depth)
+        low, high = f["base"], f["base"] + depth
+        lift = f["rel"][3][2]  # the wall's placement above its storey
+        base, top = (levels or {}).get("base"), (levels or {}).get("top")
+        zb = self.u(base) - lift if base is not None else low
+        zt = self.u(top) - lift if top is not None else (zb + self.u(height) if height is not None else high)
+        if (base is not None or top is not None) and (zb < low - self.u(0.0005) or zt > high + self.u(0.0005) or zt - zb < self.u(0.01)):
+            raise DataspatiumError("the cladding of %s from %g to %g m above storey %r would not lie on the wall, whose body goes from %g to %g m"
+                                   % (label, round((zb + lift) * self.scale, 4), round((zt + lift) * self.scale, 4), _ifc_text(f["storey"].Name),
+                                      round((low + lift) * self.scale, 4), round((high + lift) * self.scale, 4)))
         external = side is None
         side = side or self.outer_side(wall, f, sides, label)
         t = self.u(thickness)

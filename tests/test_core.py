@@ -2605,6 +2605,40 @@ class CoveringTest(unittest.TestCase):
         self.assertEqual(len(model.by_type("IfcRelConnectsPathElements")), 4, "four corners, each joined once")
         self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
 
+    def test_cladding_levels(self):
+        """1.33.0: a cladding between the levels base and top (metres above the wall's storey), such as a metal band at a basement
+        wall's top: a covering with its quantities, IsExternal and its type's layers like any other; refused off the wall's body."""
+        import ifcopenshell.util.element as el
+        model, cs = self.house()
+        cs.apply([{"tool": "define_type", "kind": "covering", "name": "Sheet metal", "predefined_type": "CLADDING",
+                   "layers": [{"material": "Steel sheet", "thickness": 0.002, "category": "steel", "role": "outer_finish"}]},
+                  {"tool": "create_coverings", "ids": ["new-1"], "type": "new-10", "base": 2.4, "top": 2.7, "name": "Band"},
+                  {"tool": "create_coverings", "ids": ["new-1"], "predefined_type": "CLADDING", "thickness": 0.022, "base": 0.5, "top": None},
+                  {"tool": "create_wall", "storey": "Plan 1", "start": [0, 0], "end": [6, 0], "thickness": 0.2, "height": 2.5, "name": "Upper"},
+                  {"tool": "create_coverings", "ids": ["new-13"], "predefined_type": "CLADDING", "thickness": 0.022, "side": "right", "base": 0.2, "height": 1}])
+        band, lower, upper = cs.refs["new-11"], cs.refs["new-12"], cs.refs["new-14"]
+        self.assertEqual(self.extent(cs, band), ((-0.1, -0.102, 2.4), (6.102, -0.1, 2.7)))
+        q = el.get_psets(band)["Qto_CoveringBaseQuantities"]
+        self.assertEqual((q["Width"], round(q["GrossArea"], 4), round(q["NetArea"], 4)), (0.002, round(6.202 * 0.3, 4), round(6.202 * 0.3, 4)), "above the window")
+        self.assertEqual(el.get_pset(band, "Pset_CoveringCommon", "IsExternal"), True)
+        usage = el.get_material(band, should_skip_usage=False)
+        self.assertEqual((usage.is_a(), usage.ForLayerSet.MaterialLayers[0].Material.Name), ("IfcMaterialLayerSetUsage", "Steel sheet"))
+        self.assertEqual(self.extent(cs, lower)[0][2], 0.5, "from base up to the wall's top")
+        self.assertEqual(self.extent(cs, lower)[1][2], 2.7)
+        q = el.get_psets(lower)["Qto_CoveringBaseQuantities"]
+        self.assertEqual(round(q["NetArea"], 4), round(q["GrossArea"] - 1.44, 4), "less the window")
+        self.assertEqual((self.extent(cs, upper)[0][2], self.extent(cs, upper)[1][2]), (2.9, 3.9), "above Plan 1, from base up height")
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        before = len(model.by_type("IfcCovering"))
+        for op, words in (({"top": 2.7, "height": 1}, "not both"), ({"base": 2.5, "top": 2.5}, "at least 0.01 m above"),
+                          ({"base": 2.4, "top": 3.0}, "would not lie on the wall, whose body goes from 0 to 2.7 m"),
+                          ({"base": -0.5}, "would not lie on the wall"), ({"base": 1, "predefined_type": "CEILING", "ids": ["new-8"]}, "CLADDING only")):
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([dict({"tool": "create_coverings", "ids": ["new-1"], "predefined_type": "CLADDING", "thickness": 0.02}, **op)])
+                self.assertIn(words, str(caught.exception))
+        self.assertEqual(len(model.by_type("IfcCovering")), before, "a refused step leaves nothing behind")
+
     def test_typed_cladding_and_side(self):
         import ifcopenshell.util.element as el
         model, cs = self.house()
