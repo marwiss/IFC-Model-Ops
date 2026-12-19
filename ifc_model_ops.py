@@ -35,7 +35,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.36.0"
+__version__ = "1.39.0"
 
 
 class _NotMirrored(Exception):
@@ -1315,9 +1315,72 @@ class _ChangeSet:
         mirror_elements and copy_building's mirror
             a door or window of a type that states its hand (handed) takes a type of the other hand (hand_type: a copy with its maps
             mirrored, named by hand_name, made once and found again) and becomes its exact mirror image (give_hand).
+
+    Since 1.37.0 (catalogue 1.33.0; the drawings Dataspatium draws, stored IFC's way as Bonsai stores them, without its
+    EPset_Drawing), four new operations:
+
+        create_drawing {name, identification, target_view, target_scale, camera {location, axis, ref_direction},
+                        volume {width, height, near, far}, storey, members, labels [{element, text, position, extent}],
+                        sheet {identification, name, revision, status}}
+            an IfcAnnotation DRAWING with a ref, placed at the camera (x the drawing's right, y its up, z toward the viewer), its
+            'Box' the view volume from near to far in front of it, in the Annotation sub-context of the view and scale
+            (drawing_context); an IfcGroup DRAWING of it, its labels (IfcAnnotation TEXT, IfcTextLiteralWithExtent, assigned to
+            their elements by IfcRelAssignsToProduct: put_label) and the members given; its document an IfcDocumentInformation
+            DRAWING with an IfcDocumentReference associated to it, and a sheet an IfcDocumentInformation SHEET relating the
+            drawings' documents (put_sheet). IFC2X3 is refused (drawing_schema).
+        update_drawing {id, ...}
+            the same fields in place, keeping the GlobalIds; what is not given stays where it is in the model (drawing_parts).
+        remove_drawing {id, confirm}
+            the drawing with its labels, group, documents, place on a sheet and a sub-context nothing else uses.
+        set_material_style {material, target_view, target_scale, curve, hatching, fill, remove}
+            an IfcMaterialDefinitionRepresentation of the material: an IfcStyledItem of an IfcCurveStyle and an IfcFillAreaStyle
+            (IfcFillAreaStyleHatching, a colour) of draughting, in the model context or a view's sub-context.
+    and a reader, drawing_facts, which gives a drawing of this form as create_drawing takes it. delete_elements refuses a drawing,
+    a copy joins none of its original's drawings (unshare_drawings) and copy_building copies no drawing (of_drawing). And a fix:
+        set_properties
+            a Status or LoadBearing it writes in an element's common set stays; the create step's value no longer replaces it at
+            the end of apply (write_marked).
+
+    Since 1.38.0 (catalogue 1.34.0; more shapes and building parts, from a study of a modelling program), new fields:
+
+        create_element's stair {..., rise, max_riser, end}
+            risers and riser_height may be null: found from the rise (null: the storey's height above z), the fewest risers no
+            higher than max_riser (default STAIR_MAX_RISER), and tread_length null from end (a straight stair from at to end) or
+            Blondel's 2R + G (stair_measures). The stair gets Pset_StairCommon, its flights WaistThickness, and a note states the
+            measures; stair_facts reads them back.
+        create_element's railing {path: null, ..., sides, inset}
+            with part_of a stair, a railing along its flights and round its landings on the left, right or both sides, its top at
+            the height above the nosings' line (stair_layout, stair_runs): a round rail swept along each run
+            (IfcSweptDiskSolidPolygonal; IfcSweptDiskSolid in IFC2X3), posts and panels (stair_railing_shape), Pset_RailingCommon's
+            Height and Diameter, and Qto_RailingBaseQuantities.Length along the slope.
+        create_slab {..., slope {direction, angle, rise, at}}
+            a slab whose top slopes (slab_slope): drawn in the sloping plane and extruded straight down, so that its edges stay
+            plumb; mirror_elements mirrors it exactly (sloping_slab), and edit_element refuses its measures.
+        create_roof {..., direction}
+            a roof follows an outline that is not a rectangle along x and y: flat and shed over any outline, gable and hip over a
+            convex one (roof_outline, roof_outline_faces), and direction turns a gable's ridge or a shed's fall any way;
+            edit_element only lifts such a roof (roof_follows_outline).
+
+    Since 1.39.0 (catalogue 1.35.0; renovation, B3: what stands, what is built and what is taken down, and when), four new
+    operations:
+
+        set_status {ids, status}
+            Status (PEnum_ElementStatus: NEW, EXISTING, DEMOLISH, TEMPORARY, OTHER, NOTKNOWN, UNSET) in each element's own common
+            set, whichever its class has (status_set: Pset_<Class>Common, else Pset_<Class>TypeCommon, up the class hierarchy);
+            types, classes without one and IFC2X3 are refused.
+        create_phase {name, identification, description, schedule, predefined_type, start, finish, sequence_after}
+            an IfcTask with a ref (IfcTaskTypeEnum, IfcTaskTime), a root task of an IfcWorkSchedule PLANNED by an
+            IfcRelAssignsToControl, the schedule made and declared to the IfcProject (IfcRelDeclares) when the model has none of the
+            name (schedule_named), following another phase by an IfcRelSequence FINISH_START. IFC2X3 is refused (phase_schema).
+        assign_phase {ids, phase, remove}
+            the products the phase operates on, by one IfcRelAssignsToProcess of the task.
+        remove_phase {id, confirm}
+            the task with its time, relationships and nested tasks (detach); a schedule left without tasks goes too.
+    and a reader, phase_facts, which gives the schedules, the phases and each element's status and phases. delete_elements refuses
+    a phase and removes an assignment left without elements, and a copied product is in its original's phases (share_phases).
     """
 
-    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building")
+    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
@@ -1961,14 +2024,55 @@ class _ChangeSet:
         if not isinstance(outline, (list, tuple)) or len(outline) < 3:
             raise DataspatiumError("outline must be at least three [x, y] points")
         pts = [_cs_xy(p, "outline") for p in outline]
+        sloped = self.slab_slope(op.get("slope"), pts) if op.get("slope") is not None else None
         slab = self.root("IfcSlab", op.get("name") or "Slab")
         slab.ObjectPlacement = self.placement(storey.ObjectPlacement, 0, 0, 0)
-        slab.Representation = self.prism([(self.u(x), self.u(y)) for x, y in pts], self.u(thickness), -self.u(thickness))
+        if sloped is None:
+            slab.Representation = self.prism([(self.u(x), self.u(y)) for x, y in pts], self.u(thickness), -self.u(thickness))
+        else:  # catalogue 1.34.0: its top in the sloping plane, drawn there and extruded straight down, so that its edges stay plumb
+            rise_to, angle, height = sloped
+            pitch = math.radians(angle)
+            fall = (-rise_to[0], -rise_to[1])
+            top = [(x, y, height(x, y)) for x, y in pts]
+            sin, cos = math.sin(pitch), math.cos(pitch)
+            solid = self.plane_solid(top, (fall[0] * sin, fall[1] * sin, cos), (-fall[1], fall[0], 0.0), thickness / cos, (0.0, -sin, -cos))
+            slab.Representation = self.shape(solid)
+            self.notes.append("slab %s rises %.4g degrees (%.4g %%) toward %.4g degrees, its top %.4g m to %.4g m above the storey"
+                              % (_ifc_text(slab.Name), angle, 100.0 * math.tan(pitch), math.degrees(math.atan2(rise_to[1], rise_to[0])) % 360.0,
+                                 min(p[2] for p in top), max(p[2] for p in top)))
         self.predefined(slab, "FLOOR")
         self.contain(slab, storey)
         self.register(slab, storey)
         self.mark_common(slab, op)
-        self.give_type(slab, typ, "AXIS3", "NEGATIVE", 0.0)  # the top at the storey, the first layer at the top
+        self.give_type(slab, typ, "AXIS3", "NEGATIVE", 0.0)  # the top at the storey, the first layer at the top (a sloping top too)
+
+    MAX_SLAB_SLOPE = 60  # degrees: the steepest slab create_slab's slope makes (catalogue 1.34.0); steeper is a wall or a roof
+
+    def slab_slope(self, slope, pts):
+        """A sloping slab's top (create_slab's slope, catalogue 1.34.0): (the unit direction it rises toward in the storey's plane,
+        its angle in degrees, the height of its top above the storey at (x, y) in metres). slope is {direction, angle, rise, at}:
+        direction degrees counter-clockwise from x, the way it rises; angle degrees, or rise the metres its top rises across the outline
+        in that direction, one of the two; at the point [x, y] where its top lies at the storey (default the outline's lowest)."""
+        if not isinstance(slope, dict):
+            raise DataspatiumError("slope must be {direction, angle, rise, at}")
+        a = math.radians(_cs_num(slope, "direction", unit="degrees"))
+        d = (round(math.cos(a), 12) + 0.0, round(math.sin(a), 12) + 0.0)
+        along = [x * d[0] + y * d[1] for x, y in pts]
+        span = max(along) - min(along)
+        if (slope.get("angle") is None) == (slope.get("rise") is None):
+            raise DataspatiumError("give slope.angle (degrees) or slope.rise (metres across the outline), one of the two")
+        if slope.get("angle") is not None:
+            angle = _cs_num(slope, "angle", positive=True, unit="degrees")
+        else:
+            angle = math.degrees(math.atan2(_cs_num(slope, "rise", positive=True), span))
+        if angle > self.MAX_SLAB_SLOPE:
+            raise DataspatiumError("a slab slopes at most %g degrees, not %.4g; a steeper one is a wall or a roof" % (self.MAX_SLAB_SLOPE, angle))
+        base = min(along)
+        if slope.get("at") is not None:
+            ax, ay = _cs_xy(slope.get("at"), "slope.at")
+            base = ax * d[0] + ay * d[1]
+        tan = math.tan(math.radians(angle))
+        return d, angle, lambda x, y: (x * d[0] + y * d[1] - base) * tan
 
     def op_create_roof(self, op):
         """A roof over a rectangle: an IfcRoof in the storey (the highest when none is named) that aggregates one roof slab (IfcSlab
@@ -2000,17 +2104,31 @@ class _ChangeSet:
         ridge = str(op.get("ridge") or "").strip().lower() or None
         if ridge not in (None, "x", "y"):
             raise DataspatiumError("ridge must be x, y or null")
+        direction = None if op.get("direction") is None else _cs_num(op, "direction", unit="degrees")  # catalogue 1.34.0
+        if direction is not None and ridge is not None:
+            raise DataspatiumError("give ridge or direction, not both")
+        if direction is not None and shape not in ("gable", "shed"):
+            raise DataspatiumError("direction is a gable's ridge or the way a shed roof falls; leave it null for a %s roof" % shape)
         outline = op.get("outline")
         extent, top = self.wall_extent(storey) if not outline or op.get("base") is None else (None, None)
+        pts, polygon = None, None
         if outline:
             if not isinstance(outline, (list, tuple)) or len(outline) < 3:
                 raise DataspatiumError("outline must be at least three [x, y] points")
             pts = [_cs_xy(p, "outline") for p in outline]
             extent = (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts))
-            if not _cs_rectangle(pts):
-                self.notes.append("the roof's outline is not a rectangle along x and y (%d corners), so the roof covers its bounding box" % len(pts))
         elif extent is None:
             raise DataspatiumError("give an outline: storey %r has no walls whose shape the app can read" % _ifc_text(storey.Name))
+        if pts is None and direction is not None:
+            pts = [(extent[0], extent[1]), (extent[2], extent[1]), (extent[2], extent[3]), (extent[0], extent[3])]
+        if pts is not None and (direction is not None or not _cs_rectangle(pts)):
+            # catalogue 1.34.0: the roof follows the outline itself, in any direction (roof_outline_faces); a hip roof over an
+            # outline that is not convex, and gambrel and mansard roofs, still cover its bounding box.
+            polygon = self.roof_outline(pts, shape, extent)
+            if polygon is None:
+                self.notes.append("the roof's outline is not a rectangle along x and y (%d corners)%s, so the %s roof covers its bounding box%s"
+                                  % (len(pts), " nor convex" if shape in ("gable", "hip") else "", shape,
+                                     "; give a convex outline, or make one roof for each rectangle of it" if shape in ("gable", "hip") else ""))
         x0, y0, x1, y1 = extent
         length, width = x1 - x0, y1 - y0
         if length < 0.1 or width < 0.1:
@@ -2036,8 +2154,14 @@ class _ChangeSet:
         self.contain(roof, storey)
         self.register(roof, storey)
         slabs = []
-        for i, (fall, corners, tier) in enumerate(_cs_roof_tiers(shape, length, width, overhang, ridge, inset)):
-            if tier == 0:
+        if polygon is not None:
+            if direction is None:
+                direction = self.roof_direction(polygon, shape, ridge)
+            faces = self.roof_outline_faces(polygon, shape, math.radians(pitch), overhang, direction)
+        for i, (fall, corners, tier) in enumerate(_cs_roof_tiers(shape, length, width, overhang, ridge, inset) if polygon is None else faces):
+            if polygon is not None:  # corners are the face's underside, (x, y, z) metres in the roof's placement
+                solid = self.face_solid(corners, fall, math.radians(pitch), thickness)
+            elif tier == 0:
                 solid = self.roof_solid(fall, corners, length, width, math.radians(lower), thickness)
             else:  # an upper face rises at pitch from the break, where the lower faces end
                 solid = self.roof_solid(fall, corners, length, width, math.radians(pitch), thickness, inset, inset * math.tan(math.radians(lower)))
@@ -2053,6 +2177,105 @@ class _ChangeSet:
             self.give_type(slab, typ, "AXIS3", "POSITIVE", 0.0)
         for e in [roof] + slabs:
             self.mark_common(e, op)
+
+    def roof_outline(self, pts, shape, extent):
+        """The outline a roof follows (catalogue 1.34.0), a shapely polygon in metres relative to its bounding box's lower corner (the
+        roof's placement) without corners on a straight line: for a flat or shed roof any simple outline, for a gable or hip roof a
+        convex one; None for another, which then covers its bounding box. An outline that crosses itself is refused."""
+        from shapely.geometry import Polygon
+        if shape in ("gambrel", "mansard"):
+            return None
+        poly = Polygon([(x - extent[0], y - extent[1]) for x, y in pts])
+        if not poly.is_valid or poly.area < 0.01:
+            raise DataspatiumError("the roof's outline must be a polygon that does not cross itself, of at least 0.01 m²")
+        poly = poly.simplify(0.0)
+        if shape in ("gable", "hip") and poly.convex_hull.area - poly.area > 1e-6 * max(1.0, poly.area):
+            return None
+        return poly
+
+    @staticmethod
+    def roof_direction(poly, shape, ridge):
+        """The direction in degrees a roof over an outline takes when none is given (catalogue 1.34.0): a gable's ridge along the
+        outline's longest side (ridge x or y: along that axis), and a shed's fall toward negative y (ridge x: toward negative x), as
+        over a rectangle; flat and hip roofs take none."""
+        if shape == "shed":
+            return 180.0 if ridge == "x" else 270.0
+        if shape == "gable" and ridge in ("x", "y"):
+            return 0.0 if ridge == "x" else 90.0
+        ring = list(poly.exterior.coords)
+        a, b = max(zip(ring, ring[1:]), key=lambda e: math.dist(e[0], e[1]))
+        return math.degrees(math.atan2(b[1] - a[1], b[0] - a[0])) % 180.0
+
+    def roof_outline_faces(self, poly, shape, pitch, overhang, direction):
+        """The faces of a roof that follows an outline (roof_outline; catalogue 1.34.0), as (fall, corners, 0): fall the horizontal
+        direction the face falls toward and corners its underside, (x, y, z) metres in the roof's placement, over the outline widened
+        by the overhang (mitred). The eaves lie at the roof's base where the outline reaches farthest out, and every face rises inward
+        at the pitch: a flat roof is the widened outline at 0; a shed roof one face falling toward `direction` (degrees); a gable roof
+        over a convex outline two faces either side of a ridge along `direction` through the middle of the outline's width across it;
+        a hip roof over a convex outline one face per side, each where its side is the nearest (the lowest of the planes rising from
+        the sides, as the straight skeleton is over a convex outline)."""
+        from shapely.geometry import Polygon
+        from shapely.geometry.polygon import orient
+        poly = orient(poly, 1.0)  # counter-clockwise: each side's inward normal on its left
+        wide = poly.buffer(overhang, join_style=2, mitre_limit=5.0) if overhang > 0 else poly  # a sharp corner bevelled, as shapely does
+        tan, faces = math.tan(pitch), []
+        minx, miny, maxx, maxy = wide.bounds
+        reach = 4.0 * (maxx - minx + maxy - miny) + 10.0
+
+        def half(n, k):
+            """The half-plane n . p <= k, as a polygon large enough to hold the roof."""
+            t, cx, cy = (-n[1], n[0]), (minx + maxx) / 2.0, (miny + maxy) / 2.0  # n is a unit vector
+            off = cx * n[0] + cy * n[1] - k
+            c, r = (cx - off * n[0], cy - off * n[1]), reach + abs(off)  # the box's middle on the line, and far enough to hold the box
+            return Polygon([(c[0] + t[0] * r, c[1] + t[1] * r), (c[0] - t[0] * r, c[1] - t[1] * r),
+                            (c[0] - t[0] * r - n[0] * r, c[1] - t[1] * r - n[1] * r), (c[0] + t[0] * r - n[0] * r, c[1] + t[1] * r - n[1] * r)])
+
+        def pieces(geom):
+            """The polygons of a shapely geometry of some area."""
+            parts = getattr(geom, "geoms", None)
+            return [g for g in (parts if parts is not None else [geom]) if g.geom_type == "Polygon" and g.area > 1e-6]
+
+        def face(region, fall, z):
+            ring = [(round(x, 9) + 0.0, round(y, 9) + 0.0) for x, y in list(orient(region, 1.0).exterior.coords)[:-1]]
+            faces.append((fall, [(x, y, z(x, y)) for x, y in ring], 0))
+
+        ring = list(poly.exterior.coords)
+        if shape == "flat":
+            face(wide, (0.0, -1.0), lambda x, y: 0.0)
+        elif shape == "shed":
+            a = math.radians(direction)
+            f = (round(math.cos(a), 12) + 0.0, round(math.sin(a), 12) + 0.0)
+            low = max(x * f[0] + y * f[1] for x, y in ring)
+            face(wide, f, lambda x, y: (low - x * f[0] - y * f[1]) * tan)
+        elif shape == "gable":
+            a = math.radians(direction)
+            c = (round(-math.sin(a), 12) + 0.0, round(math.cos(a), 12) + 0.0)  # across the ridge
+            across = [x * c[0] + y * c[1] for x, y in ring]
+            lo, hi = min(across), max(across)
+            mid = (lo + hi) / 2.0
+            for g in pieces(wide.intersection(half(c, mid))):
+                face(g, (-c[0], -c[1]), lambda x, y: (x * c[0] + y * c[1] - lo) * tan)
+            for g in pieces(wide.intersection(half((-c[0], -c[1]), -mid))):
+                face(g, c, lambda x, y: (hi - x * c[0] - y * c[1]) * tan)
+        else:  # hip, over a convex outline
+            sides = []
+            for (ax, ay), (bx, by) in zip(ring, ring[1:]):
+                d = math.hypot(bx - ax, by - ay)
+                n = (-(by - ay) / d, (bx - ax) / d)  # inward, on the left of a counter-clockwise outline
+                sides.append((n, n[0] * ax + n[1] * ay))
+            for i, (n, k) in enumerate(sides):
+                region = wide
+                for j, (m, l) in enumerate(sides):
+                    if j != i:  # nearer this side than that: n . p - k <= m . p - l
+                        w = (n[0] - m[0], n[1] - m[1])
+                        size = math.hypot(*w)
+                        if size > 1e-12:
+                            region = region.intersection(half((w[0] / size, w[1] / size), (k - l) / size))
+                for g in pieces(region):
+                    face(g, (-n[0], -n[1]), lambda x, y, n=n, k=k: (x * n[0] + y * n[1] - k) * tan)
+        if not faces:
+            raise DataspatiumError("the roof's outline gives no faces")
+        return faces
 
     DORMER_SIDES = {"-x": (-1.0, 0.0), "+x": (1.0, 0.0), "-y": (0.0, -1.0), "+y": (0.0, 1.0)}
 
@@ -3235,6 +3458,12 @@ class _ChangeSet:
             if own:
                 self.link_template(pset, template)
             self.written.update((e.id(), name, key) for key in values)
+            if name == self.common_set(e):
+                # A Status or LoadBearing written here is the element's from now on: its create step's value is not written over it
+                # at the end of apply (write_marked), as it was before 1.37.0.
+                for prop in self.marks:
+                    if prop in values:
+                        self.marks[prop].pop(e.id(), None)
             self.touch(e)
 
     # -- property set templates of the project's own (1.30.0, catalogue 1.26.0)
@@ -4045,9 +4274,15 @@ class _ChangeSet:
                 f = self.wall_frame(e)
                 self.edit_wall(e, {"start": mirrored(f["end"]), "end": mirrored(f["start"])}, mirror=True)
             elif self.edit_kind(e) == "slab":
-                f = self.slab_frame(e)
                 holes = self.slab_holes(e)
-                self.edit_slab(e, {"outline": [mirrored(p) for p in reversed(f["outline"])]})
+                if self.sloping_slab(e):  # catalogue 1.34.0: its exact mirror image, placed in its frame's and its shape mirrored
+                    plane, pl = self.plane_of(e), e.ObjectPlacement
+                    R = _cs_compose(plane, _cs_compose(reflection, _cs_invert(plane)))
+                    self.set_local(pl, _cs_compose(_cs_invert(_cs_placement(pl.PlacementRelTo)), _cs_compose(R, _cs_compose(_cs_placement(pl), self.MIRROR_X))))
+                    self.mirror_shape(e, 0.0)
+                else:
+                    f = self.slab_frame(e)
+                    self.edit_slab(e, {"outline": [mirrored(p) for p in reversed(f["outline"])]})
                 for h in holes:  # its openings where their mirror images lie (1.33.0)
                     h["plan"] = [mirrored(p) for p in reversed(h["plan"])]
                 self.refit_slab_holes(e, holes)
@@ -4261,9 +4496,32 @@ class _ChangeSet:
             return dict.fromkeys(sorted(got, key=lambda x: x.id())).keys() if isinstance(got, (set, frozenset)) else got
         m.get_inverse = ordered
         try:
-            return ifcopenshell.api.root.copy_class(m, product=e)
+            copy = ifcopenshell.api.root.copy_class(m, product=e)
         finally:
             del m.get_inverse
+        self.unshare_drawings(copy)
+        self.share_phases(e, copy)
+        return copy
+
+    def share_phases(self, e, copy):
+        """A copy of a product is in the phases its original is in (1.39.0), as it has its status: copy_class copies no
+        IfcRelAssignsToProcess."""
+        for r in list(getattr(e, "HasAssignments", None) or ()):
+            if r.is_a("IfcRelAssignsToProcess") and r.RelatingProcess.is_a("IfcTask") and copy not in r.RelatedObjects:
+                r.RelatedObjects = list(r.RelatedObjects) + [copy]
+
+    def unshare_drawings(self, copy):
+        """A copy is no member of the drawings its original is a member of, and no label of theirs names it (1.37.0): a drawing shows
+        the elements given to it, which copy_class would otherwise add to."""
+        for r in list(self.m.get_inverse(copy)):
+            if r.is_a("IfcRelAssignsToGroup") and str(r.RelatingGroup.ObjectType or "").upper() == self.DRAWING and copy in r.RelatedObjects:
+                left = [o for o in r.RelatedObjects if o != copy]
+                if left:
+                    r.RelatedObjects = left
+                else:
+                    self.m.remove(r)
+            elif r.is_a("IfcRelAssignsToProduct") and r.RelatingProduct == copy and r.RelatedObjects and all(self.of_drawing(o) for o in r.RelatedObjects):
+                self.m.remove(r)
 
     def share_profiles(self, old, new):
         """A copied shape (1.31.0) swept from the original's profile where a material profile set holds that profile, as the body of an
@@ -4363,12 +4621,12 @@ class _ChangeSet:
         else:
             setattr(owner, attribute, self.direction(*ratios))
 
-    def drop(self, inst):
+    def drop(self, inst, keep=()):
         """Remove an instance that nothing uses any more, with what only it uses (remove_deep2), so that no resource is left without a
-        rooted entity (bSI rule IFC106)."""
+        rooted entity (bSI rule IFC106); what keep names stays, such as a representation context that drop_context looks at."""
         if inst is not None and self.m.get_total_inverses(inst) == 0:
             import ifcopenshell.util.element
-            ifcopenshell.util.element.remove_deep2(self.m, inst)
+            ifcopenshell.util.element.remove_deep2(self.m, inst, do_not_delete=set(keep))
 
     def replace_item(self, rep, old, new):
         """Put the representation item new in old's place in rep, with old's styles and presentation layers, and drop old."""
@@ -5015,7 +5273,9 @@ class _ChangeSet:
             position = _cs_axes(item.Position)
             M = _cs_compose(_cs_compose(_cs_invert(S), P), position)
             d = _cs_unit([float(c) for c in item.ExtrudedDirection.DirectionRatios])
-            if d is None or abs(d[2] - 1.0) > 1e-9 or abs(position[2][2] - 1.0) > 1e-9 or abs(M[2][2] - 1.0) > 1e-6:
+            if self.sloping_slab(slab):
+                why = "its top slopes (create_slab's slope)"
+            elif d is None or abs(d[2] - 1.0) > 1e-9 or abs(position[2][2] - 1.0) > 1e-9 or abs(M[2][2] - 1.0) > 1e-6:
                 why = "it is not extruded straight up"
         if why:
             raise self.cannot(slab, why, "create_slab")
@@ -5024,6 +5284,17 @@ class _ChangeSet:
             pts = pts[:-1]
         return {"item": item, "M": M, "outline": [(q[0] * s, q[1] * s) for q in (_cs_at(M, (x, y, 0.0)) for x, y in pts)],
                 "thickness": float(item.Depth) * s, "top": _cs_axes(item.Position)[3][2] + float(item.Depth)}
+
+    def sloping_slab(self, slab):
+        """Whether a slab is of create_slab's sloping form (catalogue 1.34.0): one profile in a plane that slopes, neither level nor
+        on edge, extruded straight up or down."""
+        _, item = self.body_item(slab)
+        P = _cs_placement(getattr(slab, "ObjectPlacement", None))
+        if item is None or not item.is_a("IfcExtrudedAreaSolid") or P is None:
+            return False
+        W = _cs_compose(P, _cs_axes(item.Position))
+        d = _cs_unit([float(c) for c in item.ExtrudedDirection.DirectionRatios])
+        return d is not None and 0.05 < abs(W[2][2]) < 1.0 - 1e-6 and abs(abs(_cs_turn(W, d)[2]) - 1.0) < 1e-9
 
     def edit_slab(self, slab, op):
         """edit_element on a slab (slab_frame): outline (corners in metres in the storey's plane) draws its profile anew, closed on its
@@ -5162,7 +5433,11 @@ class _ChangeSet:
         if why is None:
             xs, ys = [c[0] * s for x in faces for c in x["corners"]], [c[1] * s for x in faces for c in x["corners"]]
             overhang, pitch, thickness = -min(xs), faces[0]["pitch"], faces[0]["thickness"]
-            if abs(overhang + min(ys)) > 0.001 or overhang < -0.001 or thickness <= 0 or any(abs(x["pitch"] - pitch) > 0.01 or abs(x["thickness"] - thickness) > 0.0005 for x in faces):
+            plan = sum(abs(sum(p[0] * q[1] - q[0] * p[1] for p, q in zip(x["corners"], x["corners"][1:] + x["corners"][:1]))) / 2.0 for x in faces) * s * s
+            box = (max(xs) - min(xs)) * (max(ys) - min(ys))
+            if abs(plan - box) > 1e-4 * max(1.0, box):
+                why = "it follows an outline that is not a rectangle along x and y (catalogue 1.34.0), so edit_element only lifts it (base)"
+            elif abs(overhang + min(ys)) > 0.001 or overhang < -0.001 or thickness <= 0 or any(abs(x["pitch"] - pitch) > 0.01 or abs(x["thickness"] - thickness) > 0.0005 for x in faces):
                 why = "its faces are not of one pitch, overhang and thickness"
         if why is None:
             overhang = max(0.0, overhang)
@@ -5185,7 +5460,7 @@ class _ChangeSet:
         """edit_element on a roof (roof_frame): base (the eaves' height above the storey) lifts it, and pitch and overhang make its faces
         anew over the same rectangle as create_roof does (roof_solid), each slab keeping its GlobalId, its type and its layers with a
         new body; a flat roof has no pitch."""
-        if self.roof_shape(roof) in ("gambrel", "mansard"):
+        if self.roof_shape(roof) in ("gambrel", "mansard") or self.roof_follows_outline(roof):
             return self.lift_roof(roof, op)
         if self.dormers(roof) and (op.get("pitch") is not None or op.get("overhang") is not None):
             raise DataspatiumError("roof #%d carries %d dormers, which would not follow new faces: edit_element only lifts it (base), dormers and all; for another pitch or overhang delete the dormers first"
@@ -5211,6 +5486,25 @@ class _ChangeSet:
                 self.touch(face["slab"])
         self.touch(roof)
 
+    def roof_follows_outline(self, roof):
+        """Whether a roof is of create_roof's form over an outline that is not a rectangle along x and y (catalogue 1.34.0): every
+        slab placed in the roof unturned with one extruded face, which roof_frame does not read as a rectangle's faces."""
+        slabs = [o for rel in (getattr(roof, "IsDecomposedBy", None) or ()) for o in (rel.RelatedObjects or ()) if o.is_a("IfcSlab")]
+        R = _cs_placement(roof.ObjectPlacement) if self.movable(roof) else None
+        if not slabs or R is None:
+            return False
+        for slab in slabs:
+            P = _cs_placement(getattr(slab, "ObjectPlacement", None))
+            inner = _cs_compose(_cs_invert(R), P) if P is not None else None
+            _, item = self.body_item(slab)
+            if item is None or not item.is_a("IfcExtrudedAreaSolid") or inner is None or any(abs(inner[i][j] - (1.0 if i == j else 0.0)) > 1e-6 for i in range(3) for j in range(3)):
+                return False
+        try:
+            self.roof_frame(roof)
+        except DataspatiumError:
+            return True
+        return False
+
     def roof_shape(self, roof):
         """A roof's shape among create_roof's, by its PredefinedType (ShapeType in IFC2X3), or None."""
         return {v: k for k, v in self.ROOF_TYPES.items()}.get(str(getattr(roof, "ShapeType" if self.m.schema == "IFC2X3" else "PredefinedType", None) or ""))
@@ -5219,7 +5513,7 @@ class _ChangeSet:
         """edit_element on a gambrel or mansard roof: base lifts it, with its storey's matrix and the eaves' height read from its
         placement; its pitches and overhang are not changed, since they are a new roof."""
         if op.get("pitch") is not None or op.get("overhang") is not None:
-            raise DataspatiumError("edit_element only lifts a gambrel or mansard roof (base); for other pitches or overhang, delete it and make it anew with create_roof")
+            raise DataspatiumError("edit_element only lifts a gambrel or mansard roof, and one over an outline that is not a rectangle along x and y (base); for other pitches or overhang, delete it and make it anew with create_roof")
         if op.get("base") is None:
             return
         storey = self.container(roof)
@@ -6381,6 +6675,11 @@ class _ChangeSet:
         if op.get("confirm") is not True:
             raise DataspatiumError("deleting needs confirm: true, which the person gives")
         targets = self.elements(op)
+        for e in targets:
+            if self.is_drawing(e):  # since 1.37.0: its group, labels and documents go with it there
+                raise DataspatiumError("#%d %r is a drawing: remove it with remove_drawing" % (e.id(), _ifc_text(e.Name) or ""))
+            if e.is_a("IfcTask") or e.is_a("IfcWorkControl"):  # since 1.39.0: its time, sequences and assignments go with it there
+                raise DataspatiumError("#%d %r is a phase or its schedule: remove a phase with remove_phase" % (e.id(), _ifc_text(e.Name) or ""))
         ids = {e.id() for e in targets}
         left, holders, going = [], {}, []  # ids of placements and IFC2X3 covering relationships the deleted products used, for afterwards
         for e in targets:
@@ -6417,6 +6716,9 @@ class _ChangeSet:
             except RuntimeError:
                 continue  # removed with a product before it (an opening with its wall)
             ifcopenshell.api.root.remove_product(self.m, product=f)  # with its space boundaries (IfcOpenShell's remove_boundary)
+        for rel in list(self.m.by_type("IfcRelAssignsToProcess")):  # 1.39.0: a phase's assignment left without elements goes
+            if not rel.RelatedObjects:
+                self.remove_relation(rel)
         for hid, (holder, eid) in holders.items():  # 1.34.0: the building of create_existing_building goes with its volume
             if hid not in ids and not any(r.RelatedElements for r in holder.ContainsElements or ()) and not holder.IsDecomposedBy:
                 rec = self.record(holder, self.container(holder))
@@ -7410,6 +7712,8 @@ class _ChangeSet:
                 for e in sorted(rel.RelatedElements, key=lambda e: e.id()):
                     if e.is_a("IfcGrid"):
                         self.note_once("grid %r of %r is not copied; draw it in the copy with create_storeys_and_grid" % (_ifc_text(e.Name) or "", _ifc_text(c.Name)))
+                    elif self.of_drawing(e):  # since 1.37.0: a drawing is a view of the original, which the copy does not share
+                        self.note_once("drawings and their labels in %r are not copied; make the copy's with create_drawing" % _ifc_text(src.Name))
                     elif e.is_a("IfcProduct") and all(e.id() != y.id() for y in inside):
                         inside.append(e)
             holders.append((c, inside))
@@ -8197,6 +8501,615 @@ class _ChangeSet:
         for e in elements:
             self.touch(e)
 
+    # -- drawings stored IFC's way (1.37.0, catalogue 1.33.0)
+    DRAWING_VIEWS = ("PLAN_VIEW", "SECTION_VIEW", "ELEVATION_VIEW", "REFLECTED_PLAN_VIEW")
+    DOCUMENT_STATUSES = ("DRAFT", "FINALDRAFT", "FINAL", "REVISION", "NOTDEFINED")
+    MAX_DRAWING_SCALE = 100000  # 1:100000; the smallest is above 0, such as 0.5 for 2:1
+    MAX_DRAWING_EXTENT = 10000.0  # metres: a view volume's width, height and far, and a label's extent
+    MAX_LABELS = 500
+    DRAWING = "DRAWING"  # the ObjectType of a drawing's IfcAnnotation and IfcGroup, and the Scope of its IfcDocumentInformation
+    SHEET = "SHEET"  # the Scope of a sheet's IfcDocumentInformation
+    LABEL = "TEXT"  # the ObjectType of a drawing's label
+    ON_SHEET = "Includes"  # the RelationshipType of a sheet's IfcDocumentInformationRelationship to the drawings on it
+
+    def drawing_schema(self):
+        if self.m.schema == "IFC2X3":
+            raise DataspatiumError("drawings are written as IFC4 and later write them (a document's references and information, an "
+                                   "annotation's type); IFC2X3 has neither, so upgrade the model to IFC4 or IFC 4.3 first")
+
+    @staticmethod
+    def drawing_vector(value, key, n=3):
+        """A list of n finite numbers, or an error that names the field."""
+        shape = "[x, y, z]" if n == 3 else "[width, height]"
+        if not isinstance(value, (list, tuple)) or len(value) != n or any(isinstance(c, bool) for c in value):
+            raise DataspatiumError("%s must be %s" % (key, shape))
+        try:
+            v = [float(c) for c in value]
+        except (TypeError, ValueError):
+            raise DataspatiumError("%s must be %s, numbers" % (key, shape))
+        if not all(math.isfinite(c) for c in v):
+            raise DataspatiumError("%s must be %s, finite numbers" % (key, shape))
+        return v
+
+    def drawing_text(self, value, key, required=False, n=None):
+        n = n or self.IFC_TEXT
+        if value is None or not str(value).strip():
+            if required:
+                raise DataspatiumError("%s is required" % key)
+            return None
+        if isinstance(value, (dict, list, bool)):
+            raise DataspatiumError("%s must be a text" % key)
+        text = str(value).strip()
+        if len(text) > n:
+            raise DataspatiumError("%s is at most %d characters" % (key, n))
+        return text
+
+    def drawing_input(self, op, drawing=None):
+        """create_drawing's fields (drawing None) or update_drawing's (the drawing's IfcAnnotation), all checked before anything is
+        made: {name, identification, view, scale, camera, volume, storey, members, labels, sheet}. camera is (x, y, z axes, origin) in
+        metres in the coordinates it is given in: x the drawing's right, y its up and z toward the viewer (the view direction
+        reversed, as a camera of OpenGL or Blender looks along its -z). storey is the storey, False for the project's coordinates. For
+        update_drawing a field left out or null is None, and the drawing keeps it."""
+        create = drawing is None
+        d = {}
+        d["name"] = self.drawing_text(op.get("name"), "name", required=create)
+        if d["name"] is not None:
+            if "/" in d["name"]:
+                raise DataspatiumError("name must not have a slash")
+            same = [x for x in self.drawings() if x != drawing and str(x.Name or "").strip().lower() == d["name"].lower()]
+            if same:
+                raise DataspatiumError("the model has a drawing named %r already (#%d); give another name, or change that one with update_drawing" % (d["name"], same[0].id()))
+        d["identification"] = self.drawing_text(op.get("identification"), "identification")
+        view = op.get("target_view")
+        if view is None and create:
+            raise DataspatiumError("target_view is required: %s" % ", ".join(self.DRAWING_VIEWS))
+        if view is not None and str(view).strip().upper() not in self.DRAWING_VIEWS:
+            raise DataspatiumError("target_view must be %s" % ", ".join(self.DRAWING_VIEWS))
+        d["view"] = str(view).strip().upper() if view is not None else None
+        scale = op.get("target_scale")
+        if scale is None and create:
+            raise DataspatiumError("target_scale is required: the scale's denominator, such as 100 for 1:100")
+        if scale is not None:
+            scale = _cs_num(op, "target_scale", positive=True, unit="the scale's denominator, such as 100 for 1:100")
+            if not math.isfinite(scale) or scale > self.MAX_DRAWING_SCALE:
+                raise DataspatiumError("target_scale is at most %d (1:%d)" % (self.MAX_DRAWING_SCALE, self.MAX_DRAWING_SCALE))
+        d["scale"] = scale
+        camera = op.get("camera")
+        if camera is None and create:
+            raise DataspatiumError("camera is required: {location, axis, ref_direction}")
+        d["camera"] = None
+        if camera is not None:
+            if not isinstance(camera, dict) or set(camera) != {"location", "axis", "ref_direction"}:
+                raise DataspatiumError("camera must be {location: [x, y, z], axis: [x, y, z] (the view direction), ref_direction: [x, y, z] (the drawing's right)}")
+            o = self.drawing_vector(camera["location"], "camera.location")
+            look = self.drawing_vector(camera["axis"], "camera.axis")
+            ref = self.drawing_vector(camera["ref_direction"], "camera.ref_direction")
+            if math.sqrt(_cs_dot(look, look)) < 1e-9:
+                raise DataspatiumError("camera.axis, the view direction, must not be [0, 0, 0]")
+            z = _cs_unit([-c for c in look])
+            x = [a - _cs_dot(ref, z) * b for a, b in zip(ref, z)]
+            if math.sqrt(_cs_dot(x, x)) < 1e-6 * max(1.0, math.sqrt(_cs_dot(ref, ref))):
+                raise DataspatiumError("camera.ref_direction, the drawing's right, must not be [0, 0, 0] or along the view direction")
+            x = _cs_unit(x)
+            d["camera"] = [x, _cs_cross(z, x), z, o]
+        volume = op.get("volume")
+        if volume is None and create:
+            raise DataspatiumError("volume is required: {width, height, near, far} in metres")
+        d["volume"] = None
+        if volume is not None:
+            if not isinstance(volume, dict) or set(volume) != {"width", "height", "near", "far"}:
+                raise DataspatiumError("volume must be {width, height, near, far} in metres")
+            w, h = _cs_num(volume, "width", positive=True), _cs_num(volume, "height", positive=True)
+            near, far = _cs_num(volume, "near"), _cs_num(volume, "far", positive=True)
+            if near < 0 or far <= near:
+                raise DataspatiumError("volume.near must be 0 or more and volume.far more than near: the view volume lies from near to far in front of the camera")
+            if max(w, h, far) > self.MAX_DRAWING_EXTENT:
+                raise DataspatiumError("a view volume is at most %g m wide, high and far" % self.MAX_DRAWING_EXTENT)
+            d["volume"] = (w, h, near, far)
+        d["storey"] = None
+        if op.get("storey") is not None and str(op.get("storey")).strip():
+            d["storey"] = self.storey(op.get("storey"))
+        elif create:
+            d["storey"] = False
+        members = op.get("members")
+        d["members"] = None
+        if members is not None:
+            if not isinstance(members, (list, tuple)):
+                raise DataspatiumError("members must be a list of element ids or refs, or null")
+            if len(members) > self.MAX_IDS:
+                raise DataspatiumError("at most %d members" % self.MAX_IDS)
+            d["members"] = []
+            for x in members:
+                e = self.entity(x)
+                if not e.is_a("IfcProduct") or self.is_drawing(e) or e == drawing:
+                    raise DataspatiumError("%s #%d is not an element a drawing shows: members are products (elements, spaces, annotations), not drawings" % (e.is_a(), e.id()))
+                if e not in d["members"]:
+                    d["members"].append(e)
+        labels = op.get("labels")
+        d["labels"] = None
+        if labels is not None:
+            if not isinstance(labels, (list, tuple)):
+                raise DataspatiumError("labels must be a list of {element, text, position, extent}, or null")
+            if len(labels) > self.MAX_LABELS:
+                raise DataspatiumError("a drawing has at most %d labels" % self.MAX_LABELS)
+            d["labels"] = []
+            for i, label in enumerate(labels):
+                key = "labels[%d]" % i
+                if not isinstance(label, dict) or not {"text", "position", "extent"} <= set(label) or not set(label) <= {"element", "text", "position", "extent"}:
+                    raise DataspatiumError("%s must be {element, text, position: [x, y, z], extent: [width, height]}" % key)
+                element = None
+                if label.get("element") is not None:
+                    element = self.entity(label["element"])
+                    if not (element.is_a("IfcProduct") or element.is_a("IfcTypeProduct")) or self.is_drawing(element):
+                        raise DataspatiumError("%s.element: %s #%d is not a product a label can name" % (key, element.is_a(), element.id()))
+                extent = self.drawing_vector(label["extent"], key + ".extent", 2)
+                if min(extent) <= 0 or max(extent) > self.MAX_DRAWING_EXTENT:
+                    raise DataspatiumError("%s.extent: width and height are more than 0 and at most %g m" % (key, self.MAX_DRAWING_EXTENT))
+                d["labels"].append({"element": element, "text": self.drawing_text(label["text"], key + ".text", required=True),
+                                    "position": self.drawing_vector(label["position"], key + ".position"), "extent": extent})
+        sheet = op.get("sheet")
+        d["sheet"] = None
+        if sheet is not None:
+            if not isinstance(sheet, dict) or not {"identification", "name"} <= set(sheet) or not set(sheet) <= {"identification", "name", "revision", "status"}:
+                raise DataspatiumError("sheet must be {identification, name, revision, status}")
+            status = sheet.get("status")
+            if status is not None and str(status).strip().upper() not in self.DOCUMENT_STATUSES:
+                raise DataspatiumError("sheet.status must be %s, or null" % ", ".join(self.DOCUMENT_STATUSES))
+            d["sheet"] = {"identification": self.drawing_text(sheet["identification"], "sheet.identification", required=True),
+                          "name": self.drawing_text(sheet["name"], "sheet.name", required=True),
+                          "revision": self.drawing_text(sheet.get("revision"), "sheet.revision"),
+                          "status": str(status).strip().upper() if status is not None else None}
+        return d
+
+    def drawings(self):
+        """The model's drawings: its IfcAnnotation instances of ObjectType DRAWING."""
+        return [a for a in self.m.by_type("IfcAnnotation") if self.is_drawing(a)]
+
+    def is_drawing(self, e):
+        return e.is_a("IfcAnnotation") and str(getattr(e, "ObjectType", None) or "").upper() == self.DRAWING
+
+    def of_drawing(self, e):
+        """Whether e is a drawing or one of its labels: an IfcAnnotation in a group of ObjectType DRAWING."""
+        return e.is_a("IfcAnnotation") and (self.is_drawing(e) or any(r.is_a("IfcRelAssignsToGroup") and str(r.RelatingGroup.ObjectType or "").upper() == self.DRAWING
+                                                                      for r in (e.HasAssignments or ())))
+
+    def drawing_of(self, given):
+        """update_drawing's and remove_drawing's id: the drawing's IfcAnnotation or its IfcGroup by GlobalId, STEP id or ref, or its
+        name."""
+        if given is None or (isinstance(given, str) and not given.strip()):
+            raise DataspatiumError("id is required: the drawing's GlobalId, id, ref or name")
+        text = str(given).strip()
+        if isinstance(given, int) or text in self.refs or (len(text) == 22 and self.GUID_CHARS.issuperset(text) and not text.isdigit()) or text.isdigit():
+            e = self.entity(given)
+            if e.is_a("IfcGroup") and str(e.ObjectType or "").upper() == self.DRAWING:
+                e = next((o for r in (e.IsGroupedBy or ()) for o in r.RelatedObjects if self.is_drawing(o)), e)
+            if not self.is_drawing(e):
+                raise DataspatiumError("%s #%d is not a drawing (an IfcAnnotation of ObjectType DRAWING, or its IfcGroup)" % (e.is_a(), e.id()))
+            return e
+        found = [a for a in self.drawings() if str(a.Name or "").strip().lower() == text.lower()]
+        if not found:
+            raise DataspatiumError("no drawing named %r; the drawings are %s" % (text, ", ".join(str(a.Name) for a in self.drawings()) or "none"))
+        return found[0]
+
+    def drawing_context(self, view, scale):
+        """The sub-context of a drawing's view volume and labels: Annotation under the model context, its TargetView the view and its
+        TargetScale 1/scale, made once for each view and scale and shared by the drawings of both."""
+        import ifcopenshell.api.context
+        parent = self.model_context()
+        ratio = 1.0 / float(scale)
+        for c in self.m.by_type("IfcGeometricRepresentationSubContext"):
+            if (c.ParentContext == parent and (c.ContextIdentifier or "") == "Annotation" and c.TargetView == view and c.TargetScale is not None
+                    and abs(float(c.TargetScale) - ratio) <= 1e-9 * ratio):
+                return c
+        c = ifcopenshell.api.context.add_context(self.m, context_type="Model", context_identifier="Annotation", target_view=view, parent=parent)
+        c.TargetScale = ratio
+        return c
+
+    def drawing_parts(self, e):
+        """What a drawing holds: {group, assigns (its IfcRelAssignsToGroup), labels, members, context, box (the volume's
+        representation), associates, reference, information, sheets (the IfcDocumentInformationRelationship instances of the sheets
+        it is on)}."""
+        assigns = next((r for r in (e.HasAssignments or ()) if r.is_a("IfcRelAssignsToGroup") and str(r.RelatingGroup.ObjectType or "").upper() == self.DRAWING), None)
+        box = next((r for r in (e.Representation.Representations if e.Representation is not None else ()) if r.RepresentationIdentifier == "Box"), None)
+        context = box.ContextOfItems if box is not None else None
+        labels, members = [], []
+        for o in (assigns.RelatedObjects if assigns is not None else ()):
+            if o == e:
+                continue
+            ours = o.is_a("IfcAnnotation") and o.Representation is not None and any(r.ContextOfItems == context for r in o.Representation.Representations)
+            (labels if ours else members).append(o)
+        associates = next((r for r in (e.HasAssociations or ()) if r.is_a("IfcRelAssociatesDocument") and r.RelatingDocument.is_a("IfcDocumentReference")), None)
+        reference = associates.RelatingDocument if associates is not None else None
+        information = reference.ReferencedDocument if reference is not None else None
+        sheets = [r for r in (self.m.get_inverse(information) if information is not None else ())
+                  if r.is_a("IfcDocumentInformationRelationship") and information in (r.RelatedDocuments or ())]
+        return {"group": assigns.RelatingGroup if assigns is not None else None, "assigns": assigns, "labels": labels, "members": members,
+                "context": context, "box": box, "associates": associates, "reference": reference, "information": information, "sheets": sheets}
+
+    def frame_of(self, storey):
+        """The matrix of the coordinates a drawing's camera and labels are given in (file units): the storey's, or the project's."""
+        if storey is None:
+            return _cs_axes(None)
+        frame = _cs_placement(storey.ObjectPlacement)
+        if frame is None:
+            raise DataspatiumError("the placement of %s cannot be followed; place it with an IfcLocalPlacement" % self.storey_label(storey))
+        return frame
+
+    def place_at(self, e, parent, m):
+        """e placed relative to parent's placement with the absolute matrix m (file units); its earlier placement dropped."""
+        frame = _cs_placement(parent.ObjectPlacement)
+        if frame is None:
+            raise DataspatiumError("the placement of %s #%d cannot be followed; place it with an IfcLocalPlacement" % (parent.is_a(), parent.id()))
+        old = e.ObjectPlacement
+        e.ObjectPlacement = self.matrix_placement(parent.ObjectPlacement, _cs_compose(_cs_invert(frame), m))
+        self.drop(old)
+
+    def drawing_matrix(self, camera, storey):
+        """The camera (drawing_input) as an absolute matrix in file units."""
+        x, y, z, o = camera
+        return _cs_compose(self.frame_of(storey or None), [x, y, z, [self.u(c) for c in o]])
+
+    def annotation(self, name, object_type):
+        e = self.root("IfcAnnotation", name)
+        e.ObjectType = object_type
+        if _ifc_enum_items(self.check_class("IfcAnnotation")) is not None:
+            self.predefined(e, "USERDEFINED")
+        return e
+
+    def drawing_box(self, context, volume):
+        """The view volume as an IfcBoundingBox in the camera's coordinates, from near to far in front of it (along -z)."""
+        w, h, near, far = (self.u(v) for v in volume)
+        box = self.m.createIfcBoundingBox(self.point(-w / 2.0, -h / 2.0, -far), w, h, far - near)
+        return self.m.createIfcShapeRepresentation(context, "Box", "BoundingBox", [box])
+
+    def put_label(self, label, given, context, parent, storey, axes, assigns_to=None):
+        """A label (an IfcAnnotation of ObjectType TEXT, given or made) with its IfcTextLiteralWithExtent in the drawing's context,
+        placed at its position with the drawing's axes, contained where the drawing is and assigned to the element it names by an
+        IfcRelAssignsToProduct. Returns it."""
+        import ifcopenshell.guid
+        text = given["text"]
+        a = label or self.annotation(text[:self.IFC_TEXT], self.LABEL)
+        a.Name = text[:self.IFC_TEXT]
+        at = _cs_at(self.frame_of(storey or None), [self.u(c) for c in given["position"]])
+        self.place_at(a, parent, [axes[0], axes[1], axes[2], at])
+        w, h = (self.u(v) for v in given["extent"])
+        literal = self.m.createIfcTextLiteralWithExtent(text, self.m.createIfcAxis2Placement3D(self.point(0.0, 0.0, 0.0), None, None), "RIGHT",
+                                                        self.m.createIfcPlanarExtent(w, h), "center")
+        old = a.Representation
+        a.Representation = self.m.createIfcProductDefinitionShape(None, None, [self.m.createIfcShapeRepresentation(context, "Annotation", "Text", [literal])])
+        self.drop(old, keep=[r.ContextOfItems for r in (old.Representations if old is not None else ())])
+        if self.container(a) != parent:
+            self.contain(a, parent)
+        rels = [r for r in (a.HasAssignments or ()) if r.is_a("IfcRelAssignsToProduct")]
+        element = given["element"]
+        for r in rels[1:] if element is not None else rels:
+            self.m.remove(r)
+        if element is not None:
+            if rels:
+                rels[0].RelatingProduct = element
+            else:
+                rel = self.m.create_entity("IfcRelAssignsToProduct", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=[a], RelatingProduct=element)
+                self.register(rel, ref=False)
+        if label is None:
+            self.register(a, parent, ref=False)
+        else:
+            self.touch(a)
+        return a
+
+    def put_sheet(self, information, sheet):
+        """The drawing's document on the sheet: the sheet's IfcDocumentInformation (Scope SHEET) of the identification, made or
+        changed in place, relates the drawings' documents on it by one IfcDocumentInformationRelationship. Returns the sheet."""
+        found = next((x for x in self.m.by_type("IfcDocumentInformation") if str(x.Scope or "").upper() == self.SHEET
+                      and x.Identification == sheet["identification"]), None)
+        s = found or self.m.create_entity("IfcDocumentInformation", Identification=sheet["identification"], Name=sheet["name"], Scope=self.SHEET)
+        s.Name = sheet["name"]
+        if sheet["revision"] is not None:
+            s.Revision = sheet["revision"]
+        if sheet["status"] is not None:
+            s.Status = sheet["status"]
+        rel = next((r for r in self.m.by_type("IfcDocumentInformationRelationship") if r.RelatingDocument == s), None)
+        if rel is None:
+            self.m.create_entity("IfcDocumentInformationRelationship", RelatingDocument=s, RelatedDocuments=[information], RelationshipType=self.ON_SHEET)
+        elif information not in rel.RelatedDocuments:
+            rel.RelatedDocuments = list(rel.RelatedDocuments) + [information]
+        return s
+
+    def take_off_sheets(self, information, rels):
+        """The drawing's document taken off the sheets of rels; a relationship left without documents goes, and so does a sheet that
+        nothing else refers to."""
+        for rel in rels:
+            left = [x for x in rel.RelatedDocuments if x != information]
+            if left:
+                rel.RelatedDocuments = left
+                continue
+            sheet = rel.RelatingDocument
+            self.m.remove(rel)
+            if not self.m.get_total_inverses(sheet):
+                self.m.remove(sheet)
+
+    def drop_context(self, context):
+        """A drawing's sub-context that nothing is represented in any more (one remove_deep2 took already is passed over)."""
+        try:
+            unused = context is not None and context.is_a("IfcGeometricRepresentationSubContext") and not self.m.get_total_inverses(context)
+        except Exception:
+            return
+        if unused:
+            self.m.remove(context)
+
+    def op_create_drawing(self, op):
+        """A drawing (1.37.0, catalogue 1.33.0) as IFC holds one, as Bonsai does without its own property set: an IfcAnnotation
+        (ObjectType DRAWING, PredefinedType USERDEFINED in IFC 4.3) with a ref, its placement the camera (x the drawing's right, y its
+        up, z toward the viewer) and its 'Box' representation the view volume, an IfcBoundingBox from near to far in front of the
+        camera, in the Annotation sub-context of the model context whose TargetView is the drawing's view and TargetScale its scale
+        (drawing_context, one for each view and scale). An IfcGroup of ObjectType DRAWING, of the drawing's name, groups it with its
+        labels and, only when given, the elements it shows (members: the selection, where it differs from what lies in the volume).
+        Each label is an IfcAnnotation TEXT with an IfcTextLiteralWithExtent in the same sub-context, assigned to the element it names
+        by an IfcRelAssignsToProduct (put_label). The drawing as a document is an IfcDocumentInformation (Scope DRAWING) referred to by
+        an IfcDocumentReference associated with the annotation (IfcRelAssociatesDocument); a sheet is an IfcDocumentInformation
+        (Scope SHEET) relating the drawings' documents on it (put_sheet). Everything is checked before anything is made; IFC2X3 is
+        refused (drawing_schema)."""
+        import ifcopenshell.guid
+        self.drawing_schema()
+        d = self.drawing_input(op)
+        storey = d["storey"] or None
+        parent = storey or self.site()
+        context = self.drawing_context(d["view"], d["scale"])
+        e = self.annotation(d["name"], self.DRAWING)
+        m = self.drawing_matrix(d["camera"], storey)
+        self.place_at(e, parent, m)
+        e.Representation = self.m.createIfcProductDefinitionShape(None, None, [self.drawing_box(context, d["volume"])])
+        self.contain(e, parent)
+        self.register(e, parent)
+        group = self.root("IfcGroup", d["name"])
+        group.ObjectType = self.DRAWING
+        self.register(group, ref=False)
+        labels = [self.put_label(None, given, context, parent, storey, m) for given in d["labels"] or ()]
+        assigns = self.m.create_entity("IfcRelAssignsToGroup", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner,
+                                       RelatedObjects=[e] + labels + list(d["members"] or ()), RelatingGroup=group)
+        self.register(assigns, ref=False)
+        ident = d["identification"] or d["name"]
+        information = self.m.create_entity("IfcDocumentInformation", Identification=ident, Name=d["name"], Scope=self.DRAWING)
+        # The reference has the document's identification and not its name, which is the document's (IfcDocumentReference's WR1).
+        reference = self.m.create_entity("IfcDocumentReference", Identification=ident, ReferencedDocument=information)
+        associates = self.m.create_entity("IfcRelAssociatesDocument", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=[e], RelatingDocument=reference)
+        self.register(associates, ref=False)
+        if d["sheet"] is not None:
+            self.put_sheet(information, d["sheet"])
+
+    def op_update_drawing(self, op):
+        """A drawing changed in place (1.37.0), keeping the GlobalIds of its annotation, group, labels and relationships; a field left
+        out or null keeps its value, where the drawing is in the model too: a new storey alone moves the camera and the labels into
+        it where they stand. A new view or scale moves the volume and the labels to that sub-context, and one nothing uses any more
+        goes. labels replace the labels in order, the first label given changing the first label the drawing has; [] removes them.
+        members replace the elements grouped with it; [] leaves none, so that it shows what lies in its volume. A sheet given moves
+        the drawing's document onto that sheet (off the one it was on)."""
+        import ifcopenshell.api.root
+        import ifcopenshell.guid
+        self.drawing_schema()
+        e = self.drawing_of(op.get("id"))
+        d = self.drawing_input(op, e)
+        if all(d[k] is None for k in d):
+            raise DataspatiumError("nothing to change: give at least one of name, identification, target_view, target_scale, camera, volume, storey, members, labels and sheet")
+        p = self.drawing_parts(e)
+        if p["group"] is None or p["box"] is None or p["information"] is None:
+            raise DataspatiumError("the drawing #%d is not one create_drawing makes (its group, its volume or its document is missing)" % e.id())
+        was = self.container(e)
+        storey = d["storey"] if d["storey"] is not None else (was if was is not None and was.is_a("IfcBuildingStorey") else None)
+        parent = storey or self.site()
+        context = p["context"]
+        if d["view"] is not None or d["scale"] is not None:
+            view = d["view"] or context.TargetView
+            scale = d["scale"] or (1.0 / float(context.TargetScale) if context.TargetScale else 100.0)
+            context = self.drawing_context(view, scale)
+        if d["name"] is not None:
+            for x in (e, p["group"], p["information"]):
+                x.Name = d["name"]
+        if d["identification"] is not None:
+            p["reference"].Identification = p["information"].Identification = d["identification"]
+        m = _cs_placement(e.ObjectPlacement)
+        if d["camera"] is not None:
+            m = self.drawing_matrix(d["camera"], storey)
+        if d["camera"] is not None or parent != was:
+            self.place_at(e, parent, m)
+        if parent != was:
+            self.contain(e, parent)
+        box = p["box"]
+        box.ContextOfItems = context
+        if d["volume"] is not None:
+            new, old = self.drawing_box(context, d["volume"]), list(box.Items)
+            box.Items = new.Items
+            self.m.remove(new)
+            for item in old:
+                self.drop(item)
+        labels = p["labels"]
+        if d["labels"] is not None:
+            kept = []
+            for i, given in enumerate(d["labels"]):
+                kept.append(self.put_label(labels[i] if i < len(labels) else None, given, context, parent, storey, m))
+            for a in labels[len(d["labels"]):]:
+                self.deleted.append(self.record(a))
+                ifcopenshell.api.root.remove_product(self.m, product=a)
+            labels = kept
+        else:
+            for a in labels:
+                for rep in a.Representation.Representations:
+                    rep.ContextOfItems = context
+                if d["camera"] is not None or parent != was:
+                    at = _cs_placement(a.ObjectPlacement)
+                    self.place_at(a, parent, [m[0], m[1], m[2], at[3]])
+                    if self.container(a) != parent:
+                        self.contain(a, parent)
+                    self.touch(a)
+        members = d["members"] if d["members"] is not None else p["members"]
+        assigns = p["assigns"]
+        assigns.RelatedObjects = [e] + labels + list(members)
+        if d["sheet"] is not None:
+            sheet = self.put_sheet(p["information"], d["sheet"])
+            self.take_off_sheets(p["information"], [r for r in p["sheets"] if r.RelatingDocument != sheet])
+        if context != p["context"]:
+            self.drop_context(p["context"])
+        self.touch(e)
+        self.touch(p["group"])
+
+    def op_remove_drawing(self, op):
+        """A drawing removed (1.37.0) with what is its own: its labels and their relationships, its group, its document's
+        information, reference and association, its place on a sheet (a sheet without drawings goes, unless something else refers
+        to it) and its sub-context when nothing else uses it. The elements it showed stay."""
+        import ifcopenshell.api.root
+        self.drawing_schema()
+        if op.get("confirm") is not True:
+            raise DataspatiumError("confirm must be true: remove a drawing only when the person asked for it")
+        e = self.drawing_of(op.get("id"))
+        p = self.drawing_parts(e)
+        for a in p["labels"]:
+            self.deleted.append(self.record(a))
+            ifcopenshell.api.root.remove_product(self.m, product=a)
+        if p["assigns"] is not None:
+            self.m.remove(p["assigns"])
+        if p["group"] is not None:
+            self.deleted.append(self.record(p["group"]))
+            self.m.remove(p["group"])
+        if p["associates"] is not None:
+            self.m.remove(p["associates"])
+        if p["information"] is not None:
+            self.take_off_sheets(p["information"], p["sheets"])
+        for x in (p["reference"], p["information"]):
+            if x is not None and not self.m.get_total_inverses(x):
+                self.m.remove(x)
+        self.deleted.append(self.record(e))
+        ifcopenshell.api.root.remove_product(self.m, product=e)
+        self.drop_context(p["context"])
+
+    MAX_LINE_WIDTH = 10.0  # millimetres on the sheet: a curve's or a hatch line's width
+    MAX_HATCH_SPACING = 100.0  # millimetres on the sheet: the distance between hatch lines
+    MAX_HATCHINGS = 4
+
+    @staticmethod
+    def colour_of(value, key):
+        """A colour given as #rrggbb, as (red, green, blue) from 0 to 1."""
+        text = value.strip() if isinstance(value, str) else ""
+        if len(text) != 7 or text[0] != "#" or any(c not in "0123456789abcdefABCDEF" for c in text[1:]):
+            raise DataspatiumError("%s must be a colour as #rrggbb, such as #000000 for black" % key)
+        return tuple(round(int(text[i:i + 2], 16) / 255.0, 6) for i in (1, 3, 5))
+
+    @staticmethod
+    def paper_of(value, key, high):
+        """Millimetres on the sheet, more than 0 and at most high."""
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 < value <= high:
+            raise DataspatiumError("%s is millimetres on the sheet, more than 0 and at most %g" % (key, high))
+        return float(value)
+
+    def curve_of(self, given, key):
+        """A curve style's {colour, width} checked, as ((red, green, blue), millimetres)."""
+        if not isinstance(given, dict) or set(given) != {"colour", "width"}:
+            raise DataspatiumError("%s must be {colour: #rrggbb, width: millimetres on the sheet}" % key)
+        return self.colour_of(given["colour"], key + ".colour"), self.paper_of(given["width"], key + ".width", self.MAX_LINE_WIDTH)
+
+    def curve_style(self, curve, name=None):
+        """An IfcCurveStyle of draughting (ModelOrDraughting false: its width, in the file's length unit, is on the sheet)."""
+        rgb, width = curve
+        return self.m.createIfcCurveStyle(name, None, self.m.create_entity("IfcPositiveLengthMeasure", round(self.u(width / 1000.0), 12)),
+                                          self.m.createIfcColourRgb(None, *rgb), False)
+
+    def op_set_material_style(self, op):
+        """How a material is drawn where a drawing cuts it (1.37.0, catalogue 1.33.0): an IfcMaterialDefinitionRepresentation of
+        every material of the name, its IfcStyledRepresentation ('Style', 'Material') holding one IfcStyledItem with the material's
+        IfcCurveStyle (the cut's outline) and IfcFillAreaStyle (its hatching, IfcFillAreaStyleHatching, and a background colour),
+        all of draughting, their widths and spacings millimetres on the sheet. The representation is in the model context (every
+        view) or, with target_view, in that view's Annotation sub-context (drawing_context; target_scale too, one scale), and it
+        replaces the material's earlier one in the same context; remove true takes that one off. IFC2X3 is refused."""
+        self.drawing_schema()
+        name = str(op.get("material") or "").strip()
+        if not name:
+            raise DataspatiumError("material (the name of one of the model's materials) is required")
+        materials = [x for x in self.m.by_type("IfcMaterial") if str(x.Name or "") == name]
+        if not materials:
+            names = sorted({str(x.Name) for x in self.m.by_type("IfcMaterial") if x.Name})
+            raise DataspatiumError("the model has no material named %r; its materials are %s" % (name, ", ".join(names[:30]) or "none"))
+        view, scale = op.get("target_view"), op.get("target_scale")
+        if view is not None and str(view).strip().upper() not in self.DRAWING_VIEWS:
+            raise DataspatiumError("target_view must be %s, or null for every view" % ", ".join(self.DRAWING_VIEWS))
+        if scale is not None:
+            if view is None:
+                raise DataspatiumError("target_scale needs a target_view")
+            scale = _cs_num(op, "target_scale", positive=True, unit="the scale's denominator, such as 100 for 1:100")
+            if not math.isfinite(scale) or scale > self.MAX_DRAWING_SCALE:
+                raise DataspatiumError("target_scale is at most %d (1:%d)" % (self.MAX_DRAWING_SCALE, self.MAX_DRAWING_SCALE))
+        remove = op.get("remove") is True
+        curve, hatching, fill = op.get("curve"), op.get("hatching"), op.get("fill")
+        if remove and (curve is not None or hatching is not None or fill is not None):
+            raise DataspatiumError("remove takes the style off; give curve, hatching and fill null with it")
+        if not remove and curve is None and not hatching and fill is None:
+            raise DataspatiumError("give curve, hatching or fill, or remove true")
+        if hatching is not None and (not isinstance(hatching, (list, tuple)) or len(hatching) > self.MAX_HATCHINGS):
+            raise DataspatiumError("hatching is a list of at most %d sets of lines {angle, spacing, colour, width}, or null" % self.MAX_HATCHINGS)
+        curve = self.curve_of(curve, "curve") if curve is not None else None
+        lines = []
+        for i, h in enumerate(hatching or ()):
+            key = "hatching[%d]" % i
+            if not isinstance(h, dict) or set(h) != {"angle", "spacing", "colour", "width"}:
+                raise DataspatiumError("%s must be {angle: degrees, spacing: millimetres on the sheet, colour: #rrggbb, width: millimetres}" % key)
+            angle = h["angle"]
+            if isinstance(angle, bool) or not isinstance(angle, (int, float)) or not -180 <= angle <= 180:
+                raise DataspatiumError("%s.angle is degrees from -180 to 180, counter-clockwise from the drawing's x axis" % key)
+            lines.append((self.curve_of({"colour": h["colour"], "width": h["width"]}, key), self.paper_of(h["spacing"], key + ".spacing", self.MAX_HATCH_SPACING), float(angle)))
+        fill = self.colour_of(fill, "fill") if fill is not None else None
+        styles = [self.curve_style(curve, name)] if curve is not None else []
+        fills = [self.m.createIfcFillAreaStyleHatching(self.curve_style(line), self.m.create_entity("IfcPositiveLengthMeasure", round(self.u(spacing / 1000.0), 12)), None, None,
+                                                       math.radians(angle) / self.unit_scale("PLANEANGLEUNIT")) for line, spacing, angle in lines]
+        fills += [self.m.createIfcColourRgb(None, *fill)] if fill is not None else []
+        if fills:
+            styles.append(self.m.createIfcFillAreaStyle(name, fills, False))
+        context = self.model_context() if view is None else self.drawing_context(str(view).strip().upper(), scale)
+        for mat in materials:
+            mdr = next(iter(getattr(mat, "HasRepresentation", None) or ()), None)
+            old = [r for r in (mdr.Representations if mdr is not None else ()) if r.ContextOfItems == context]
+            if not remove:
+                if mdr is None:
+                    mdr = self.m.createIfcMaterialDefinitionRepresentation(None, None, [], mat)
+                item = self.m.createIfcStyledItem(None, styles, None)
+                mdr.Representations = [r for r in mdr.Representations if r not in old] + [self.m.createIfcStyledRepresentation(context, "Style", "Material", [item])]
+            elif mdr is not None:
+                mdr.Representations = [r for r in mdr.Representations if r not in old]
+            for r in old:
+                self.drop(r, keep=[context])
+            if mdr is not None and not mdr.Representations:
+                self.m.remove(mdr)
+        if view is not None:
+            self.drop_context(context)
+
+    def drawing_facts(self, drawing):
+        """A drawing as create_drawing takes it, read from the model (any drawing of this form, whatever program wrote it): {name,
+        identification, target_view, target_scale, camera, volume, storey, members, labels, sheet}, metres in the coordinates of its
+        storey, or the project's when it is in none; members and a label's element as GlobalIds; members null when it groups none."""
+        e = self.drawing_of(drawing) if not hasattr(drawing, "is_a") else drawing
+        p = self.drawing_parts(e)
+        at = self.container(e)
+        storey = at if at is not None and at.is_a("IfcBuildingStorey") else None
+        back = _cs_invert(self.frame_of(storey))
+        r = lambda v: round(float(v) * self.scale, 6) + 0.0  # noqa: E731
+        local = _cs_compose(back, _cs_placement(e.ObjectPlacement))
+        box = p["box"].Items[0] if p["box"] is not None else None
+        ctx = p["context"]
+        labels = []
+        for a in p["labels"]:
+            literal = next((i for rep in a.Representation.Representations for i in rep.Items if i.is_a("IfcTextLiteral")), None)
+            target = next((x.RelatingProduct for x in (a.HasAssignments or ()) if x.is_a("IfcRelAssignsToProduct")), None)
+            extent = getattr(literal, "Extent", None)
+            labels.append({"element": getattr(target, "GlobalId", None), "text": literal.Literal if literal is not None else None,
+                           "position": [r(c) for c in _cs_at(back, _cs_placement(a.ObjectPlacement)[3])],
+                           "extent": [r(extent.SizeInX), r(extent.SizeInY)] if extent is not None else None})
+        sheet = next((x.RelatingDocument for x in p["sheets"]), None)
+        return {"name": e.Name, "identification": p["information"].Identification if p["information"] is not None else None,
+                "target_view": ctx.TargetView if ctx is not None else None,
+                "target_scale": round(1.0 / float(ctx.TargetScale), 6) if ctx is not None and ctx.TargetScale else None,
+                "camera": {"location": [r(c) for c in local[3]], "axis": [round(-c, 9) + 0.0 for c in local[2]], "ref_direction": [round(c, 9) + 0.0 for c in local[0]]},
+                "volume": {"width": r(box.XDim), "height": r(box.YDim), "near": r(-float(box.Corner.Coordinates[2]) - float(box.ZDim)),
+                           "far": r(-float(box.Corner.Coordinates[2]))} if box is not None else None,
+                "storey": storey.GlobalId if storey is not None else None,
+                "members": [x.GlobalId for x in p["members"]] or None, "labels": labels,
+                "sheet": {"identification": sheet.Identification, "name": sheet.Name, "revision": sheet.Revision, "status": sheet.Status} if sheet is not None else None}
+
     def group_class(self, kind, predefined):
         """The class set_group gives a group of `kind` with `predefined`: IfcZone for a zone (which takes no type); for a system
         IfcDistributionSystem when its enumeration has the value (heating, ventilation, electricity ...), else IfcBuildingSystem
@@ -8428,6 +9341,369 @@ class _ChangeSet:
                 self.register(rel, ref=False)
         for e in objects:
             self.touch(e)
+
+    # -- renovation: an element's status and the phases of the work (1.39.0, catalogue 1.35.0)
+    ELEMENT_STATUSES = ("NEW", "EXISTING", "DEMOLISH", "TEMPORARY", "OTHER", "NOTKNOWN", "UNSET")  # PEnum_ElementStatus, IFC4 and later
+    TASK_TYPES = ("ADJUSTMENT", "ATTENDANCE", "CALIBRATION", "CONSTRUCTION", "DEMOLITION", "DISMANTLE", "DISPOSAL", "EMERGENCY", "INSPECTION",
+                  "INSTALLATION", "LOGISTIC", "MAINTENANCE", "MOVE", "OPERATION", "REMOVAL", "RENOVATION", "SAFETY", "SHUTDOWN", "STARTUP",
+                  "TESTING", "TROUBLESHOOTING", "NOTDEFINED")  # IfcTaskTypeEnum of IFC 4.3 without USERDEFINED; IFC4 lacks ADJUSTMENT and eight more
+    PHASE_SCHEDULE = "Phases"  # the work schedule create_phase makes when the model has none and none is named
+
+    def status_set(self, e):
+        """The name of the property set that holds an element's Status in the file's schema, or None: from the element's class up
+        through its superclasses (IfcWallStandardCase, IfcWall, IfcBuildingElement ...), the first Pset_<Class>Common, else
+        Pset_<Class>TypeCommon (where IFC keeps it for distribution elements and furniture), whose template has Status and applies
+        to the element's class, as Dataspatium's report of the model looks for it. Spaces, storeys and annotations have none."""
+        cache = self.__dict__.setdefault("_status_sets", {})
+        if e.is_a() in cache:
+            return cache[e.is_a()]
+        templates = _cs_pset_templates(getattr(self.m, "schema_identifier", None) or self.m.schema)
+        decl, found = _ifc_declaration(self.schema_def(), e.is_a()), None
+        while decl is not None and found is None:
+            for name in ("Pset_%sCommon" % decl.name()[3:], "Pset_%sTypeCommon" % decl.name()[3:]):
+                t = templates.get(name.lower())
+                applies = [c.split("/")[0].strip() for c in str(getattr(t, "ApplicableEntity", None) or "").split(",")]
+                if t is not None and any(str(p.Name) == "Status" for p in t.HasPropertyTemplates or ()) and any(c and e.is_a(c) for c in applies):
+                    found = str(t.Name)
+                    break
+            decl = decl.supertype()
+        cache[e.is_a()] = found
+        return found
+
+    def status_of(self, e):
+        """An element's Status as IFC states it (its own common set, else its type's), or None."""
+        import ifcopenshell.util.element as el
+        name = self.status_set(e) if e.is_a("IfcProduct") else None
+        if name is None:
+            return None
+        value = self.plain((el.get_psets(e, psets_only=True).get(name) or {}).get("Status"))
+        return str(value) if value is not None else None
+
+    def op_set_status(self, op):
+        """The status of elements (1.39.0): NEW, EXISTING, DEMOLISH, TEMPORARY, OTHER, NOTKNOWN or UNSET (PEnum_ElementStatus) in the
+        Status of each element's own common set, whichever its class has (status_set), so that walls, doors, windows, slabs,
+        stairs and proxies are marked in one step. An element whose class has no set with Status (a space, a storey) or a type
+        (a type stands for elements of every status) is refused, and so is IFC2X3, whose common sets have none. Like set_properties
+        it writes the element's own set, never its type's, and what it writes stays over a create step's status."""
+        if self.m.schema == "IFC2X3":
+            raise DataspatiumError("IFC2X3's common property sets have no Status (it came with IFC4), so upgrade the model to IFC4 or IFC 4.3 first")
+        status = str(op.get("status") or "").strip().upper()
+        if status not in self.ELEMENT_STATUSES:
+            raise DataspatiumError("status must be one of %s (IFC's PEnum_ElementStatus)" % ", ".join(self.ELEMENT_STATUSES))
+        elements = self.elements(op)
+        types = [e for e in elements if e.is_a("IfcTypeObject")]
+        if types:
+            raise DataspatiumError("%s is a type: a status is an element's own, since a type stands for elements of every status; give its elements"
+                                   % ", ".join("#%d %s" % (t.id(), t.is_a()) for t in types[:5]))
+        without = [e for e in elements if self.status_set(e) is None]
+        if without:
+            raise DataspatiumError("%s %s no property set with Status in %s (Pset_<Class>Common or Pset_<Class>TypeCommon); a status goes on "
+                                   "building elements, distribution elements, furniture and proxies, not on spaces, the spatial structure or annotations"
+                                   % (", ".join("#%d %s" % (e.id(), e.is_a()) for e in without[:5]) + (" and %d more" % (len(without) - 5) if len(without) > 5 else ""),
+                                      "has" if len(without) == 1 else "have", self.m.schema))
+        for e in elements:
+            template, name = self.property_template(self.status_set(e))
+            self.put_properties(e, template, name, self.checked_properties(template, name, {"Status": status}))
+            self.written.add((e.id(), name, "Status"))
+            self.marks["Status"].pop(e.id(), None)  # it stays over the create step's (write_marked), as set_properties' does
+            self.touch(e)
+
+    def phase_schema(self):
+        if self.m.schema == "IFC2X3":
+            raise DataspatiumError("phases are written as IFC4 and later write them (IfcTask's PredefinedType and IfcTaskTime, the schedule "
+                                   "declared by an IfcRelDeclares); IFC2X3 has none of them, so upgrade the model to IFC4 or IFC 4.3 first")
+
+    @staticmethod
+    def phase_date(value):
+        """A date YYYY-MM-DD checked, or None for null."""
+        import datetime
+        if value is None:
+            return None
+        try:
+            return datetime.date.fromisoformat(value).isoformat() if isinstance(value, str) and len(value.strip()) == 10 else None
+        except ValueError:
+            return None
+
+    def phase_dates(self, op):
+        """create_phase's start and finish as (date, date), each YYYY-MM-DD or None; the finish not before the start."""
+        out = []
+        for key in ("start", "finish"):
+            day = self.phase_date(op.get(key))
+            if op.get(key) is not None and day is None:
+                raise DataspatiumError("%s must be a date YYYY-MM-DD, such as 2027-03-01, or null" % key)
+            out.append(day)
+        if out[0] and out[1] and out[1] < out[0]:
+            raise DataspatiumError("finish %s is before start %s" % (out[1], out[0]))
+        return tuple(out)
+
+    def phase_now(self):
+        """The time a schedule is made (its CreationDate, IfcDateTime): the change set's history time when it has one, else now (UTC)."""
+        import time
+        when = self.history["time"] if self.history and self.history.get("time") is not None else time.time()
+        return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(int(when)))
+
+    def schedules(self):
+        return list(self.m.by_type("IfcWorkSchedule"))
+
+    def schedule_named(self, given, make):
+        """create_phase's schedule: the IfcWorkSchedule of the name (null: the model's one schedule, or with none PHASE_SCHEDULE),
+        made with make when the model has none of the name: PredefinedType PLANNED, declared to the IfcProject by an IfcRelDeclares
+        as IFC4 and later declare a work schedule, and its StartTime its phases' first start (phase_span)."""
+        import ifcopenshell.api.project
+        schedules = self.schedules()
+        name = str(given or "").strip()[:self.IFC_TEXT]
+        if not name:
+            if len(schedules) == 1:
+                return schedules[0]
+            if len(schedules) > 1:
+                raise DataspatiumError("the model has %d work schedules (%s): name one in schedule" % (len(schedules), ", ".join(repr(_ifc_text(s.Name)) for s in schedules)))
+            name = self.PHASE_SCHEDULE
+        for exact in (True, False):
+            found = [s for s in schedules if (_ifc_text(s.Name) or "") == name or (not exact and (_ifc_text(s.Name) or "").lower() == name.lower())]
+            if found:
+                return found[0]
+        if not make:
+            raise DataspatiumError("no work schedule named %r; the schedules are %s" % (name, ", ".join(repr(_ifc_text(s.Name)) for s in schedules) or "none"))
+        now = self.phase_now()
+        s = self.root("IfcWorkSchedule", name)
+        s.CreationDate, s.StartTime, s.PredefinedType = now, now, "PLANNED"
+        projects = self.m.by_type("IfcProject")
+        if projects:
+            ifcopenshell.api.project.assign_declaration(self.m, definitions=[s], relating_context=projects[0])
+        self.register(s, ref=False)
+        return s
+
+    @staticmethod
+    def phase_tasks(schedule):
+        """The root tasks a schedule controls (IfcRelAssignsToControl), in order."""
+        return [o for r in (getattr(schedule, "Controls", None) or ()) if r.is_a("IfcRelAssignsToControl") for o in r.RelatedObjects if o.is_a("IfcTask")]
+
+    def schedule_of(self, task):
+        """The IfcWorkSchedule that controls a task, or the one that controls the task it is nested in; None for none."""
+        seen = set()
+        while task is not None and task.id() not in seen:
+            seen.add(task.id())
+            for r in getattr(task, "HasAssignments", None) or ():
+                if r.is_a("IfcRelAssignsToControl") and r.RelatingControl.is_a("IfcWorkControl"):
+                    return r.RelatingControl
+            task = next((r.RelatingObject for r in (getattr(task, "Nests", None) or ()) if r.is_a("IfcRelNests")), None)
+        return None
+
+    def phase_span(self, schedule):
+        """A schedule's StartTime and FinishTime made to span its tasks' scheduled dates, where they have them."""
+        starts, finishes = [], []
+        for t in self.phase_tasks(schedule):
+            tt = getattr(t, "TaskTime", None)
+            if tt is not None and tt.ScheduleStart:
+                starts.append(str(tt.ScheduleStart))
+            if tt is not None and tt.ScheduleFinish:
+                finishes.append(str(tt.ScheduleFinish))
+        if starts:
+            schedule.StartTime = min(starts)
+        schedule.FinishTime = max(finishes) if finishes else schedule.FinishTime
+
+    def phase_of(self, given, key="phase"):
+        """A phase, an IfcTask, by its GlobalId, STEP id or ref, or by its name (the model's only task of that name)."""
+        if given is None or (isinstance(given, str) and not given.strip()):
+            raise DataspatiumError("%s is required: the phase's GlobalId, id, ref or name" % key)
+        text = str(given).strip()
+        if isinstance(given, int) or text in self.refs or text.isdigit() or (len(text) == 22 and self.GUID_CHARS.issuperset(text)):
+            e = self.entity(given)
+            if not e.is_a("IfcTask"):
+                raise DataspatiumError("%s names %s #%d, not a phase (an IfcTask)" % (key, e.is_a(), e.id()))
+            return e
+        tasks = self.m.by_type("IfcTask")
+        for exact in (True, False):
+            found = [t for t in tasks if (_ifc_text(t.Name) or "") == text or (not exact and (_ifc_text(t.Name) or "").lower() == text.lower())]
+            if len(found) > 1:
+                raise DataspatiumError("%d phases are named %r; name the one meant by its GlobalId (%s)" % (len(found), text, ", ".join(t.GlobalId for t in found)))
+            if found:
+                return found[0]
+        raise DataspatiumError("no phase named %r; the phases are %s" % (text, ", ".join(repr(_ifc_text(t.Name)) for t in tasks) or "none"))
+
+    def op_create_phase(self, op):
+        """A phase of the work (1.39.0), such as the demolition before a rebuilding, as IFC4 and later hold one: an IfcTask of the
+        name, its Identification and its PredefinedType (IfcTaskTypeEnum: CONSTRUCTION, DEMOLITION, DISMANTLE, RENOVATION ...;
+        not USERDEFINED), not a milestone, with an IfcTaskTime of its scheduled start and finish (days, ELAPSEDTIME, its
+        ScheduleDuration the days from start to finish), assigned to an IfcWorkSchedule by an IfcRelAssignsToControl as a root task
+        of it (schedule_named), and following another phase by an IfcRelSequence FINISH_START (sequence_after). The step's ref is
+        the task. A schedule takes one phase of a name. IFC2X3 is refused (phase_schema)."""
+        import ifcopenshell.guid
+        self.phase_schema()
+        name = str(op.get("name") or "").strip()
+        if not name or len(name) > self.IFC_TEXT:
+            raise DataspatiumError("name is the phase's name, such as Demolition, 1 to %d characters" % self.IFC_TEXT)
+        identification = str(op.get("identification") or "").strip() or None
+        description = str(op.get("description") or "").strip() or None
+        for key, value in (("identification", identification), ("description", description)):
+            if value is not None and len(value) > self.IFC_TEXT:
+                raise DataspatiumError("%s is at most %d characters" % (key, self.IFC_TEXT))
+        kind = str(op.get("predefined_type") or "").strip().upper()
+        if kind not in self.TASK_TYPES:
+            raise DataspatiumError("predefined_type must be one of %s (IFC's IfcTaskTypeEnum)" % ", ".join(self.TASK_TYPES))
+        start, finish = self.phase_dates(op)
+        after = self.phase_of(op.get("sequence_after"), "sequence_after") if op.get("sequence_after") is not None else None
+        schedule = self.schedule_named(op.get("schedule"), make=True)
+        if any((_ifc_text(t.Name) or "").lower() == name.lower() for t in self.phase_tasks(schedule)):
+            raise DataspatiumError("the schedule %r has a phase named %r already; give its elements to it with assign_phase" % (_ifc_text(schedule.Name), name))
+        task = self.root("IfcTask", name)
+        task.Identification, task.Description, task.IsMilestone = identification, description, False
+        self.predefined(task, kind)  # checked against the file's schema: IFC4 lacks ADJUSTMENT, CALIBRATION and the others IFC 4.3 added
+        if start or finish:
+            import datetime
+            days = (datetime.date.fromisoformat(finish) - datetime.date.fromisoformat(start)).days + 1 if start and finish else None
+            task.TaskTime = self.m.create_entity("IfcTaskTime", DurationType="ELAPSEDTIME", ScheduleDuration="P%dD" % days if days else None,
+                                                 ScheduleStart=start + "T00:00:00" if start else None, ScheduleFinish=finish + "T23:59:59" if finish else None)
+        rel = next((r for r in (schedule.Controls or ()) if r.is_a("IfcRelAssignsToControl")), None)
+        if rel is not None:
+            rel.RelatedObjects = list(rel.RelatedObjects) + [task]
+        else:
+            rel = self.m.create_entity("IfcRelAssignsToControl", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=[task], RelatingControl=schedule)
+        if after is not None:
+            self.m.create_entity("IfcRelSequence", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingProcess=after, RelatedProcess=task, SequenceType="FINISH_START")
+            was = getattr(after.TaskTime, "ScheduleFinish", None) if after.TaskTime is not None else None
+            if was and start and str(was)[:10] >= start:
+                self.note_once("phase %r starts %s, before %r finishes (%s), which it follows" % (name, start, _ifc_text(after.Name), str(was)[:10]))
+        self.phase_span(schedule)
+        if schedule.id() not in {c["id"] for c in self.created}:
+            self.touch(schedule)
+        self.register(task)
+
+    def op_assign_phase(self, op):
+        """Elements given to a phase (1.39.0): an IfcRelAssignsToProcess from the phase's IfcTask to the products it operates on,
+        those it builds or takes down, one for each task, as IFC relates the objects a process operates on (IfcProcess.OperatesOn).
+        An element may be in more than one phase, such as one built in one and taken down in another. With remove true the
+        elements leave the phase, and a relationship left without elements goes. Spaces and other products may be given; types,
+        processes and controls not."""
+        import ifcopenshell.guid
+        self.phase_schema()
+        task = self.phase_of(op.get("phase"))
+        elements = self.elements(op)
+        wrong = [e for e in elements if not e.is_a("IfcProduct") or e.is_a("IfcAnnotation")]
+        if wrong:
+            raise DataspatiumError("%s is not a product a phase can build or take down (an element, a space); give elements"
+                                   % ", ".join("#%d %s" % (e.id(), e.is_a()) for e in wrong[:5]))
+        rels = [r for r in (getattr(task, "OperatesOn", None) or ()) if r.is_a("IfcRelAssignsToProcess")]
+        held = {o.id() for r in rels for o in r.RelatedObjects}
+        if op.get("remove") is True:
+            gone = {e.id() for e in elements}
+            outside = [e for e in elements if e.id() not in held]
+            if outside:
+                self.note_once("%s %s not in phase %r" % (", ".join("#%d" % e.id() for e in outside[:5]), "is" if len(outside) == 1 else "are", _ifc_text(task.Name)))
+            for r in rels:
+                left = [o for o in r.RelatedObjects if o.id() not in gone]
+                if left:
+                    r.RelatedObjects = left
+                else:
+                    self.remove_relation(r)
+        else:
+            new = [e for e in dict.fromkeys(elements) if e.id() not in held]
+            if new and rels:
+                rels[0].RelatedObjects = list(rels[0].RelatedObjects) + new
+            elif new:
+                self.m.create_entity("IfcRelAssignsToProcess", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=new, RelatingProcess=task)
+        for e in elements:
+            self.touch(e)
+        self.touch(task)
+
+    def detach(self, x):
+        """Every relationship of x removed or x taken out of it: one that names x alone, or as its single side, goes (a property set
+        it held that nothing else has goes with it); from a list x is taken out, and a list left empty takes its relationship."""
+        for rel in list(self.m.get_inverse(x)):
+            if not rel.is_a("IfcRelationship"):
+                continue
+            info = rel.get_info(include_identifier=False, recursive=False)
+            lists = [k for k, v in info.items() if isinstance(v, tuple) and x in v]
+            if lists and not any(v == x for v in info.values()):
+                for k in lists:
+                    setattr(rel, k, [o for o in getattr(rel, k) if o != x])
+                if all(getattr(rel, k) for k in lists):
+                    continue
+            held = rel.RelatingPropertyDefinition if rel.is_a("IfcRelDefinesByProperties") else None
+            self.remove_relation(rel)
+            for p in (held if isinstance(held, (list, tuple)) else [held] if held is not None else []):
+                if not self.pset_used(p):
+                    self.drop_pset(p)
+
+    def op_remove_phase(self, op):
+        """A phase removed (1.39.0) with its task time, its sequences, its place in its schedule and its assignment of elements, and
+        the tasks nested in it (IfcRelNests), as another program may have made; the elements stay, with their status. A schedule left
+        without tasks goes too, when nothing but its declaration refers to it."""
+        self.phase_schema()
+        if op.get("confirm") is not True:
+            raise DataspatiumError("confirm must be true: remove a phase only when the person asked for it")
+        task = self.phase_of(op.get("id"), "id")
+        schedule = self.schedule_of(task)
+        going, todo = [], [task]
+        while todo:
+            t = todo.pop()
+            going.append(t)
+            todo += [o for r in (getattr(t, "IsNestedBy", None) or ()) for o in r.RelatedObjects if o.is_a("IfcTask") and o not in going]
+        for t in going:
+            for e in [o for r in (getattr(t, "OperatesOn", None) or ()) for o in r.RelatedObjects]:
+                self.touch(e)
+            time_ = getattr(t, "TaskTime", None)
+            history = t.OwnerHistory
+            self.detach(t)
+            self.deleted.append(self.record(t))
+            self.changed.pop(t.id(), None)
+            self.m.remove(t)
+            self.drop_history(history)
+            if time_ is not None and not self.m.get_total_inverses(time_):
+                self.m.remove(time_)
+        if schedule is not None and not self.phase_tasks(schedule) and all(r.is_a("IfcRelDeclares") or (r.is_a("IfcRelAssignsToControl") and not r.RelatedObjects)
+                                                                            for r in self.m.get_inverse(schedule)):
+            history = schedule.OwnerHistory
+            self.detach(schedule)
+            self.deleted.append(self.record(schedule))
+            self.changed.pop(schedule.id(), None)
+            self.m.remove(schedule)
+            self.drop_history(history)
+        elif schedule is not None:
+            self.phase_span(schedule)
+            self.touch(schedule)
+
+    def phase_facts(self):
+        """The phases and statuses of the model (1.39.0), so that a program can draw what a phase builds, keeps or takes down:
+        {schedules: [{id, name, identification, predefined_type, start, finish, phases}], phases: [{id, name, identification,
+        predefined_type, schedule, parent, start, finish, after, elements}], elements: {GlobalId: {status, phases}}}. The ids are
+        GlobalIds; a phase's after the phases it follows (IfcRelSequence), its parent the task it is nested in, its elements the
+        products it operates on (IfcRelAssignsToProcess) and those assigned to it as its outputs by an IfcRelAssignsToProduct, as
+        Bonsai writes them; the dates YYYY-MM-DD. elements holds every element with a status (status_of: NEW, EXISTING, DEMOLISH ...)
+        or a phase, its phases in the model's order; one without either is not listed. Any program's tasks are read, in IFC2X3 too."""
+        tasks = list(self.m.by_type("IfcTask"))
+        day = lambda v: str(v)[:10] if v else None  # noqa: E731
+        phases, elements = [], {}
+        for t in tasks:
+            tt = getattr(t, "TaskTime", None)
+            schedule = self.schedule_of(t)
+            parent = next((r.RelatingObject for r in (getattr(t, "Nests", None) or ()) if r.is_a("IfcRelNests")), None)
+            on = [o for r in (getattr(t, "OperatesOn", None) or ()) if r.is_a("IfcRelAssignsToProcess") for o in r.RelatedObjects if o.is_a("IfcProduct")]
+            on += [r.RelatingProduct for r in (getattr(t, "HasAssignments", None) or ()) if r.is_a("IfcRelAssignsToProduct") and r.RelatingProduct.is_a("IfcProduct")]
+            on = list(dict.fromkeys(on))
+            phases.append({"id": t.GlobalId, "name": _ifc_text(t.Name), "identification": _ifc_text(getattr(t, "Identification", None) or getattr(t, "TaskId", None)),
+                           "predefined_type": getattr(t, "PredefinedType", None), "schedule": schedule.GlobalId if schedule is not None else None,
+                           "parent": parent.GlobalId if parent is not None else None,
+                           "start": day(getattr(tt, "ScheduleStart", None)) if tt is not None else None,
+                           "finish": day(getattr(tt, "ScheduleFinish", None)) if tt is not None else None,
+                           "after": [r.RelatingProcess.GlobalId for r in (getattr(t, "IsSuccessorFrom", None) or ())],
+                           "elements": [o.GlobalId for o in on]})
+            for o in on:
+                elements.setdefault(o.GlobalId, {"status": None, "phases": [], "_e": o})["phases"].append(t.GlobalId)
+        if self.m.schema != "IFC2X3":
+            for e in self.m.by_type("IfcElement"):
+                status = self.status_of(e)
+                if status is not None:
+                    elements.setdefault(e.GlobalId, {"status": None, "phases": [], "_e": e})["status"] = status
+        for rec in elements.values():
+            e = rec.pop("_e")
+            if rec["status"] is None and self.m.schema != "IFC2X3":
+                rec["status"] = self.status_of(e)
+        schedules = [{"id": s.GlobalId, "name": _ifc_text(s.Name), "identification": _ifc_text(getattr(s, "Identification", None) or getattr(s, "Identifier", None)),
+                      "predefined_type": getattr(s, "PredefinedType", None), "start": day(s.StartTime) if isinstance(s.StartTime, str) else None,
+                      "finish": day(s.FinishTime) if isinstance(s.FinishTime, str) else None, "phases": [t.GlobalId for t in self.phase_tasks(s)]}
+                     for s in self.schedules()]
+        return {"schedules": schedules, "phases": phases, "elements": elements}
 
     REFERENCE_DESIGNATION = re.compile(r"^(?:[=+%#-][A-Za-z0-9.]+)+(?::[A-Za-z0-9.]+)?$")
 
@@ -8738,6 +10014,7 @@ class _ChangeSet:
     MAX_RAMP_LENGTH = 100  # metres on the plan
     MAX_RAILING_HEIGHT = 3  # metres, from the railing's base to the top of its rail
     RAILING_PANEL_GAP = 0.05  # metres between a railing's base and its panel
+    RAILING_INSET = 0.05  # metres from a flight's side to the centre of a railing along a stair (catalogue 1.34.0)
 
     def make(self, ifc_class, **values):
         """An entity with the attributes the file's schema gives its class; the others, and those given as None, are left out."""
@@ -10530,21 +11807,30 @@ class _ChangeSet:
         st = op.get("stair")
         if not isinstance(st, dict):
             raise DataspatiumError("an IfcStair needs stair: {risers, riser_height, tread_length, width, thickness, landing}")
-        n = st.get("risers")
-        if isinstance(n, float) and n.is_integer():
-            n = int(n)
-        if not isinstance(n, int) or isinstance(n, bool) or not 2 <= n <= self.MAX_RISERS:
-            raise DataspatiumError("stair.risers must be a whole number from 2 to %d" % self.MAX_RISERS)
-        h = _cs_num(st, "riser_height", positive=True)
-        g = _cs_num(st, "tread_length", positive=True)
+        turn = str(st.get("turn") or "").strip().lower() or None
+        if turn not in (None, "left", "right"):
+            raise DataspatiumError("stair.turn must be left, right or null (straight)")
+        storey = self.storey(op.get("storey"))
+        x, y = _cs_xy(op.get("at"), "at")
+        z = _cs_num(op, "z", 0.0)
+        a, run = math.radians(_cs_num(op, "rotation", 0.0, unit="degrees")), None
+        if st.get("end") is not None:  # catalogue 1.34.0: a straight stair from at to end
+            if turn is not None:
+                raise DataspatiumError("stair.end is for a straight stair; a stair that turns takes at and rotation")
+            ex, ey = _cs_xy(st.get("end"), "stair.end")
+            run = math.hypot(ex - x, ey - y)
+            if run < 0.1:
+                raise DataspatiumError("stair.end must lie at least 0.1 m from at")
+            towards = math.atan2(ey - y, ex - x)
+            if op.get("rotation") is not None and abs((math.degrees(towards - a) + 180.0) % 360.0 - 180.0) > 0.01:
+                raise DataspatiumError("rotation %g degrees is not the direction from at to stair.end (%.2f degrees); leave rotation null" % (math.degrees(a), math.degrees(towards) % 360.0))
+            a = towards
+        n, h, g, rise = self.stair_measures(st, storey, z, run)
         width = _cs_num(st, "width", 1.0, positive=True)
         t = _cs_num(st, "thickness", max(0.2, h), positive=True)
         if t < h - 1e-9:
             raise DataspatiumError("stair.thickness (%g m, the waist at right angles to the slope) must be at least the riser height (%g m)" % (t, h))
         landing = None if st.get("landing") is None else _cs_num(st, "landing", positive=True)
-        turn = str(st.get("turn") or "").strip().lower() or None
-        if turn not in (None, "left", "right"):
-            raise DataspatiumError("stair.turn must be left, right or null (straight)")
         first = st.get("first")
         if turn is None and first is not None:
             raise DataspatiumError("stair.first is the risers before the turn; leave it null for a straight stair")
@@ -10568,10 +11854,6 @@ class _ChangeSet:
         value = str(op.get("predefined_type") or "").strip().upper() or straight
         if value != straight:
             raise DataspatiumError("create_element makes straight stairs of one flight and, with stair.turn, quarter-turn and half-turn stairs of two: predefined_type %s or null" % straight)
-        storey = self.storey(op.get("storey"))
-        x, y = _cs_xy(op.get("at"), "at")
-        z = _cs_num(op, "z", 0.0)
-        a = math.radians(_cs_num(op, "rotation", 0.0, unit="degrees"))
         typ = self.element_type(op, "IfcStair")
         name = str(op.get("name") or "").strip()[:255] or "Stair"
         stair = self.root("IfcStair", name)
@@ -10634,9 +11916,99 @@ class _ChangeSet:
             self.register(part, storey, ref=False)
         for flight, k in flights:
             pset = ifcopenshell.api.pset.add_pset(self.m, product=flight, name="Pset_StairFlightCommon")
-            ifcopenshell.api.pset.edit_pset(self.m, pset=pset, properties={"NumberOfRiser": k, "NumberOfTreads": k - 1, "RiserHeight": self.u(h), "TreadLength": self.u(g)})
+            ifcopenshell.api.pset.edit_pset(self.m, pset=pset, properties={"NumberOfRiser": k, "NumberOfTreads": k - 1, "RiserHeight": self.u(h), "TreadLength": self.u(g),
+                                                                           "WaistThickness": self.u(t)})
+        # The whole stair's counts and measures (catalogue 1.34.0), as IFC's Pset_StairCommon has them in the file's schema.
+        template = _cs_pset_templates(getattr(self.m, "schema_identifier", None) or self.m.schema).get("pset_staircommon")
+        known = {p.Name for p in (getattr(template, "HasPropertyTemplates", None) or ())}
+        values = {"NumberOfRiser": n, "NumberOfTreads": n - len(flights), "RiserHeight": self.u(h), "TreadLength": self.u(g), "WaistThickness": self.u(t)}
+        pset = ifcopenshell.api.pset.add_pset(self.m, product=stair, name="Pset_StairCommon")
+        ifcopenshell.api.pset.edit_pset(self.m, pset=pset, properties={k: v for k, v in values.items() if k in known})
+        self.notes.append("stair %s: %d risers of %.4g m and %d treads of %.4g m rise %.4g m over a run of %.4g m; 2R+G %.4g m, pitch %.1f degrees"
+                          % (name, n, h, n - len(flights), g, rise, (n - len(flights)) * g, 2.0 * h + g, math.degrees(math.atan2(h, g))))
         if typ is not None:
             self.relate_type(stair, typ)
+
+    STAIR_MAX_RISER = 0.18  # metres: the highest riser when a stair's risers are found from its rise (stair.max_riser null)
+    STAIR_STEP = 0.63  # metres: 2R + G, Blondel's step, which gives a stair's tread_length when neither it nor stair.end is given
+
+    def stair_measures(self, st, storey, z, run):
+        """(risers, riser height, tread length, rise) in metres of create_element's stair (catalogue 1.34.0): risers and riser_height as
+        given, a rise given then being their product; else from the rise (stair.rise, or the storey's height above z, storey_height)
+        either risers alone, riser_height alone (which must divide it), or the fewest risers no higher than max_riser
+        (STAIR_MAX_RISER). tread_length as given; else the run from at to stair.end over the treads, for a straight stair; else
+        Blondel's step, STAIR_STEP - 2 riser_height."""
+        def whole(key):
+            v = st.get(key)
+            if isinstance(v, float) and v.is_integer():
+                v = int(v)
+            if v is not None and (not isinstance(v, int) or isinstance(v, bool) or not 2 <= v <= self.MAX_RISERS):
+                raise DataspatiumError("stair.%s must be a whole number from 2 to %d, or null" % (key, self.MAX_RISERS))
+            return v
+        n = whole("risers")
+        h = None if st.get("riser_height") is None else _cs_num(st, "riser_height", positive=True)
+        given = None if st.get("rise") is None else _cs_num(st, "rise", positive=True)
+        if st.get("max_riser") is not None and (n is not None or h is not None):
+            raise DataspatiumError("stair.max_riser chooses the risers when risers and riser_height are null; leave it null")
+        if n is not None and h is not None:
+            rise = n * h
+            if given is not None and abs(given - rise) > 0.001:
+                raise DataspatiumError("stair.rise %g m is not risers × riser_height (%d × %g = %g m); give two of the three" % (given, n, h, rise))
+        else:
+            rise = given if given is not None else self.storey_height(storey) - z
+            if rise < 0.1:
+                raise DataspatiumError("the stair has %.3g m to rise to the storey above; give stair.rise" % rise)
+            if n is not None:
+                h = rise / n
+            elif h is not None:
+                n = max(1, int(round(rise / h)))
+                if abs(n * h - rise) > 0.001:
+                    low, high = int(rise // h), int(rise // h) + 1
+                    raise DataspatiumError("stair.riser_height %g m does not divide the rise %g m into whole risers; give risers (%d make %.4g m, %d make %.4g m) or max_riser"
+                                           % (h, rise, low, rise / max(low, 1), high, rise / high))
+            else:
+                most = _cs_num(st, "max_riser", self.STAIR_MAX_RISER, positive=True)
+                n = int(math.ceil(rise / most - 1e-9))
+                h = rise / n
+            if not 2 <= n <= self.MAX_RISERS:
+                raise DataspatiumError("the stair would have %d risers to rise %g m; from 2 to %d" % (n, rise, self.MAX_RISERS))
+        if st.get("tread_length") is not None:
+            g = _cs_num(st, "tread_length", positive=True)
+            if run is not None and abs((n - 1) * g - run) > 0.001:
+                raise DataspatiumError("stair.end lies %.4g m from at, but %d treads of %g m run %.4g m; leave tread_length null to fit them" % (run, n - 1, g, (n - 1) * g))
+        elif run is not None:
+            g = run / (n - 1)
+        else:
+            g = round(self.STAIR_STEP - 2.0 * h, 4)
+            if g < 0.1:
+                raise DataspatiumError("risers of %.4g m leave no tread by 2R + G = %g m; give tread_length" % (h, self.STAIR_STEP))
+        return n, h, g, rise
+
+    def stair_facts(self, stair):
+        """What a client shows of a stair (catalogue 1.34.0), from its flights' Pset_StairFlightCommon as create_element writes it,
+        in metres and degrees: {risers, treads, riser_height, tread_length, rise, run, step (2R + G), pitch, width, flights: [{name,
+        risers, treads}]}; None for a stair without such flights, or whose flights' risers or treads differ."""
+        import ifcopenshell.util.element as el
+        flights = sorted((p for p in self.stair_parts(stair) if p.is_a("IfcStairFlight")), key=lambda f: (_cs_placement(f.ObjectPlacement) or [[0.0, 0.0, 0.0]] * 4)[3][2])
+        out = []
+        for f in flights:
+            ps = el.get_pset(f, "Pset_StairFlightCommon") or {}
+            k, hk, gk = ps.get("NumberOfRiser"), ps.get("RiserHeight"), ps.get("TreadLength")
+            if isinstance(k, float) and k.is_integer():
+                k = int(k)  # IfcCountMeasure is a NUMBER, a REAL in IFC4
+            if not isinstance(k, int) or isinstance(k, bool) or hk is None or gk is None:
+                return None
+            out.append((f, k, float(hk) * self.scale, float(gk) * self.scale))
+        if not out or any(abs(o[2] - out[0][2]) > 1e-6 or abs(o[3] - out[0][3]) > 1e-6 for o in out):
+            return None
+        h, g = out[0][2], out[0][3]
+        n = sum(o[1] for o in out)
+        _, item = self.body_item(out[0][0])
+        width = float(item.Depth) * self.scale if item is not None and item.is_a("IfcExtrudedAreaSolid") else None
+        r = lambda v: round(v, 6)
+        return {"risers": n, "treads": n - len(out), "riser_height": r(h), "tread_length": r(g), "rise": r(n * h), "run": r((n - len(out)) * g),
+                "step": r(2.0 * h + g), "pitch": round(math.degrees(math.atan2(h, g)), 3), "width": None if width is None else r(width),
+                "flights": [{"name": _ifc_text(o[0].Name), "risers": o[1], "treads": o[1] - 1} for o in out]}
 
     def create_ramp(self, op):
         """create_element's IfcRamp: a straight ramp (STRAIGHT_RUN_RAMP; ShapeType in IFC2X3) with a ref, contained in the storey at
@@ -10708,18 +12080,31 @@ class _ChangeSet:
         """create_element's railing, checked: path, two to MAX_OUTLINE [x, y] points in metres in the storey's plane with no two in
         a row the same (closed when the last is the first, then at least four), height (default 1.1, at most MAX_RAILING_HEIGHT), rail
         (the top rail's width and depth, default 0.05, less than half the height), spacing (the most between posts, default 1.2, at
-        least the rail) and panel (a panel's thickness, at most the rail's, or None)."""
+        least the rail) and panel (a panel's thickness, at most the rail's, or None). Since catalogue 1.34.0 path may be null, for a
+        railing along a stair (stair_rails), whose sides are left, right or both (the default) and whose inset is the distance from
+        a flight's side to the rail's centre (default RAILING_INSET); both are None with a path."""
         if not isinstance(rl, dict):
             raise DataspatiumError("an IfcRailing along an edge needs railing: {path, height, rail, spacing, panel}")
         path = rl.get("path")
-        if not isinstance(path, (list, tuple)) or len(path) < 2 or len(path) > self.MAX_OUTLINE:
-            raise DataspatiumError("railing.path must be two to %d [x, y] points in metres in the storey's plane" % self.MAX_OUTLINE)
-        pts = [_cs_xy(p, "railing.path") for p in path]
-        for i, (a, b) in enumerate(zip(pts, pts[1:])):
-            if math.hypot(b[0] - a[0], b[1] - a[1]) < 0.01:
-                raise DataspatiumError("railing.path's points %d and %d are the same; give each corner once" % (i + 1, i + 2))
-        if pts[0] == pts[-1] and len(pts) < 4:
-            raise DataspatiumError("a closed railing.path needs at least three corners and its first point again at the end")
+        pts, sides, inset = None, None, None
+        if path is None:
+            sides = str(rl.get("sides") or "both").strip().lower()
+            if sides not in ("left", "right", "both"):
+                raise DataspatiumError("railing.sides must be left, right or both (the default) of the stair, seen as it rises")
+            inset = _cs_num(rl, "inset", self.RAILING_INSET)
+            if inset < 0:
+                raise DataspatiumError("railing.inset must be zero or more (metres from the flight's side to the rail's centre)")
+        else:
+            if rl.get("sides") is not None or rl.get("inset") is not None:
+                raise DataspatiumError("railing.sides and railing.inset are for a railing along a stair, with path null")
+            if not isinstance(path, (list, tuple)) or len(path) < 2 or len(path) > self.MAX_OUTLINE:
+                raise DataspatiumError("railing.path must be two to %d [x, y] points in metres in the storey's plane, or null along a stair (part_of)" % self.MAX_OUTLINE)
+            pts = [_cs_xy(p, "railing.path") for p in path]
+            for i, (a, b) in enumerate(zip(pts, pts[1:])):
+                if math.hypot(b[0] - a[0], b[1] - a[1]) < 0.01:
+                    raise DataspatiumError("railing.path's points %d and %d are the same; give each corner once" % (i + 1, i + 2))
+            if pts[0] == pts[-1] and len(pts) < 4:
+                raise DataspatiumError("a closed railing.path needs at least three corners and its first point again at the end")
         height = _cs_num(rl, "height", 1.1, positive=True)
         if height > self.MAX_RAILING_HEIGHT:
             raise DataspatiumError("railing.height is at most %g m, not %g" % (self.MAX_RAILING_HEIGHT, height))
@@ -10734,7 +12119,7 @@ class _ChangeSet:
             raise DataspatiumError("railing.panel (%g m) must be at most the rail's width (%g m), so that it stands under the rail" % (panel, rail))
         if panel is not None and height - rail - self.RAILING_PANEL_GAP <= 0.01:
             raise DataspatiumError("railing.height leaves no room for a panel under the rail")
-        return {"path": pts, "height": height, "rail": rail, "spacing": spacing, "panel": panel}
+        return {"path": pts, "height": height, "rail": rail, "spacing": spacing, "panel": panel, "sides": sides, "inset": inset}
 
     def create_railing(self, op):
         """create_element's IfcRailing along an edge (element_railing): placed at the storey's origin and z, unturned, since its path
@@ -10752,12 +12137,37 @@ class _ChangeSet:
         rl = self.element_railing(op.get("railing"))
         whole, storey = self.element_storey(op)
         typ = self.element_type(op, "IfcRailing")
+        runs = None
+        if rl["path"] is None:
+            if whole is None or not whole.is_a("IfcStair"):
+                raise DataspatiumError("railing.path is null only for a railing along a stair: give part_of the stair, or give the path")
+            if _cs_num(op, "z", 0.0) != 0:
+                raise DataspatiumError("a railing along a stair follows its flights, so z must be null or 0")
+            runs = self.stair_runs(whole, rl)
         e = self.root("IfcRailing", str(op.get("name") or "").strip()[:255] or "Railing")
         object_type = str(op.get("object_type") or "").strip()[:255]
         if object_type:
             e.ObjectType = object_type
         self.element_predefined(e, typ, op.get("predefined_type"))
-        e.ObjectPlacement = self.local_placement(storey, whole, 0.0, 0.0, _cs_num(op, "z", 0.0), 1.0, 0.0)
+        if runs is not None:  # along a stair (catalogue 1.34.0), in the stair's coordinates
+            e.ObjectPlacement = self.m.createIfcLocalPlacement(whole.ObjectPlacement, self.axis3(0, 0, 0))
+            e.Representation = self.stair_railing_shape(runs, rl)
+        else:
+            e.ObjectPlacement = self.local_placement(storey, whole, 0.0, 0.0, _cs_num(op, "z", 0.0), 1.0, 0.0)
+            e.Representation = self.edge_railing_shape(rl)
+        if whole is not None:
+            ifcopenshell.api.aggregate.assign_object(self.m, products=[e], relating_object=whole)
+            self.touch(whole)
+        else:
+            self.contain(e, storey)
+        self.register(e, storey)
+        pset = ifcopenshell.api.pset.add_pset(self.m, product=e, name="Pset_RailingCommon")
+        ifcopenshell.api.pset.edit_pset(self.m, pset=pset, properties={"Height": self.u(rl["height"])} if runs is None else {"Height": self.u(rl["height"]), "Diameter": self.u(rl["rail"])})
+        if typ is not None:
+            self.relate_type(e, typ)
+
+    def edge_railing_shape(self, rl):
+        """The shape of a railing along a path in the storey's plane (create_railing), in its placement at the storey's origin."""
         u, h, r, pts = self.u, rl["height"], rl["rail"], rl["path"]
         def bar(x, y, z, dx, dy, length, width, depth, up=False):
             """A width by depth rectangle extruded `length` from (x, y, z): along (dx, dy) lying, its depth up, or straight up."""
@@ -10780,17 +12190,132 @@ class _ChangeSet:
         body = self.m.createIfcShapeRepresentation(self.body(), "Body", "SweptSolid", items)
         line = self.m.createIfcPolyline([self.point(u(x), u(y), 0.0) for x, y in pts])
         axis = self.m.createIfcShapeRepresentation(self.axis_context(), "Axis", "Curve3D", [line])
-        e.Representation = self.m.createIfcProductDefinitionShape(None, None, [axis, body])
-        if whole is not None:
-            ifcopenshell.api.aggregate.assign_object(self.m, products=[e], relating_object=whole)
-            self.touch(whole)
-        else:
-            self.contain(e, storey)
-        self.register(e, storey)
-        pset = ifcopenshell.api.pset.add_pset(self.m, product=e, name="Pset_RailingCommon")
-        ifcopenshell.api.pset.edit_pset(self.m, pset=pset, properties={"Height": u(h)})
-        if typ is not None:
-            self.relate_type(e, typ)
+        return self.m.createIfcProductDefinitionShape(None, None, [axis, body])
+
+    def stair_layout(self, stair):
+        """The flights and landings of a stair of create_element's form in the stair's coordinates (metres): (flights, landings), the
+        flights [{"o": (x, y, z) of the first riser's foot in the middle of the flight, "d": (dx, dy) the way it rises, "n", "h", "g",
+        "width"}] in the order they rise and the landings [{"corners": [(x, y)] * 4, "top": z}]; a refusal for a stair of another
+        form (catalogue 1.34.0)."""
+        import ifcopenshell.util.element as el
+        s = self.scale
+        T = _cs_placement(stair.ObjectPlacement)
+        why, flights, landings = None, [], []
+        for part in self.stair_parts(stair) if T is not None else ():
+            P = _cs_placement(part.ObjectPlacement)
+            M = _cs_compose(_cs_invert(T), P) if P is not None else None
+            _, item = self.body_item(part)
+            if M is None or abs(M[2][2] - 1.0) > 1e-6 or item is None or not item.is_a("IfcExtrudedAreaSolid"):
+                why = "its part #%d is not a flight or landing of create_element's form" % part.id()
+                break
+            if part.is_a("IfcStairFlight"):
+                ps = el.get_pset(part, "Pset_StairFlightCommon") or {}
+                k = ps.get("NumberOfRiser")
+                if isinstance(k, float) and k.is_integer():
+                    k = int(k)
+                if not isinstance(k, int) or isinstance(k, bool) or k < 2 or not ps.get("RiserHeight") or not ps.get("TreadLength"):
+                    why = "its flight #%d does not state its risers, riser height and tread length in Pset_StairFlightCommon" % part.id()
+                    break
+                flights.append({"o": tuple(c * s for c in M[3]), "d": (M[0][0], M[0][1]), "n": k, "h": float(ps["RiserHeight"]) * s,
+                                "g": float(ps["TreadLength"]) * s, "width": float(item.Depth) * s})
+            elif item.SweptArea.is_a("IfcRectangleProfileDef"):
+                c = [float(v) for v in item.SweptArea.Position.Location.Coordinates]
+                X, Y = float(item.SweptArea.XDim) / 2.0, float(item.SweptArea.YDim) / 2.0
+                z0 = float(item.Position.Location.Coordinates[2]) if item.Position is not None else 0.0
+                corners = [_cs_at(M, (c[0] + a * X, c[1] + b * Y, 0.0)) for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+                landings.append({"corners": [(q[0] * s, q[1] * s) for q in corners], "top": (M[3][2] + z0 + float(item.Depth)) * s})
+        if why is None and not flights:
+            why = "it has no flights of create_element's form"
+        if why:
+            raise DataspatiumError("a railing cannot follow stair #%d %r: %s; give railing.path instead" % (stair.id(), _ifc_text(stair.Name) or "", why))
+        flights.sort(key=lambda f: f["o"][2])
+        return flights, landings
+
+    def stair_runs(self, stair, rl):
+        """The runs of a railing along a stair (stair_layout), one for each side of rl's sides: each a list of segments (p, q,
+        flight), p and q (x, y, z) in metres in the stair's coordinates on the walking line that the rail follows at its height (the
+        nosings' line on a flight, flight the flight; the landing's top between flights, flight None), rl's inset in from the
+        flights' sides. From one flight to the next the run goes round the landing's outer edges, or straight across where the
+        flights' sides meet (the inner side of a turn)."""
+        flights, landings = self.stair_layout(stair)
+        inset, eps = rl["inset"], 1e-6
+        if any(inset >= f["width"] / 2.0 for f in flights):
+            raise DataspatiumError("railing.inset %g m must be less than half the flight's width (%g m)" % (inset, min(f["width"] for f in flights) / 2.0))
+        sides = {"left": (1.0,), "right": (-1.0,), "both": (1.0, -1.0)}[rl["sides"]]
+        runs = []
+        for side in sides:
+            segs = []
+            for f in flights:
+                (ox, oy, oz), (dx, dy) = f["o"], f["d"]
+                off = side * (f["width"] / 2.0 - inset)
+                run = (f["n"] - 1) * f["g"]
+                p = (ox - dy * off, oy + dx * off, oz + f["h"])
+                q = (p[0] + dx * run, p[1] + dy * run, oz + f["n"] * f["h"])
+                if segs:
+                    e, d0 = segs[-1][1], segs[-1][2]["d"]
+                    way = [e]
+                    if math.hypot(p[0] - e[0], p[1] - e[1]) > 2.0 * inset + eps:
+                        if abs(d0[0] * dy - d0[1] * dx) > 0.5:  # a quarter turn: the corner where the two sides' lines cross
+                            t = ((p[0] - e[0]) * dy - (p[1] - e[1]) * dx) / (d0[0] * dy - d0[1] * dx)
+                            way.append((e[0] + d0[0] * t, e[1] + d0[1] * t, e[2]))
+                        else:  # a half turn: round the landing's far side
+                            landing = next((x for x in landings if abs(x["top"] - e[2]) < 1e-6), None)
+                            reach = max(((c[0] - e[0]) * d0[0] + (c[1] - e[1]) * d0[1] for c in landing["corners"]), default=0.0) - inset if landing else 0.0
+                            if reach > eps:
+                                way += [(e[0] + d0[0] * reach, e[1] + d0[1] * reach, e[2]), (p[0] + d0[0] * reach, p[1] + d0[1] * reach, e[2])]
+                    way.append(p)
+                    segs += [(a, b, None) for a, b in zip(way, way[1:]) if math.dist(a, b) > eps]
+                segs.append((p, q, f))
+            runs.append(segs)
+        return runs
+
+    def stair_railing_shape(self, runs, rl):
+        """The shape of a railing along a stair (stair_runs), in the stair's coordinates: its rail a round bar rl's rail across, its
+        top at the height above the walking line, swept along each run (IfcSweptDiskSolidPolygonal; IfcSweptDiskSolid in IFC2X3);
+        a post rail by rail at every corner and between them at most rl's spacing apart, from the tread or landing it stands on up to
+        the rail's centre; and with a panel, panel thick, under the rail along each segment from RAILING_PANEL_GAP above the walking
+        line. Its body is an AdvancedSweptSolid (a SolidModel in IFC2X3), and its 'Axis' (Curve3D) the walking line of each run."""
+        u, H, r = self.u, rl["height"], rl["rail"]
+        centre = H - r / 2.0
+        items, lines = [], []
+
+        def tread(f, x, y):
+            """The top of the tread or landing a post at (x, y) on flight f stands on."""
+            along = (x - f["o"][0]) * f["d"][0] + (y - f["o"][1]) * f["d"][1]
+            return f["o"][2] + min(f["n"], int(math.floor(along / f["g"] + 1e-6)) + 1) * f["h"]
+
+        for segs in runs:
+            walk = [segs[0][0]] + [q for _, q, _ in segs]
+            rail = self.m.createIfcPolyline([self.point(u(x), u(y), u(z + centre)) for x, y, z in walk])
+            if self.m.schema == "IFC2X3":
+                # IFC2X3 requires the parameters: a polyline's run from its first point (0) to its last (one per segment).
+                items.append(self.m.create_entity("IfcSweptDiskSolid", Directrix=rail, Radius=u(r / 2.0), StartParam=0.0, EndParam=float(len(walk) - 1)))
+            else:
+                items.append(self.m.create_entity("IfcSweptDiskSolidPolygonal", Directrix=rail, Radius=u(r / 2.0)))
+            lines.append(self.m.createIfcPolyline([self.point(u(x), u(y), u(z)) for x, y, z in walk]))
+            for i, (p, q, f) in enumerate(segs):
+                seg = math.hypot(q[0] - p[0], q[1] - p[1])
+                dx, dy = ((q[0] - p[0]) / seg, (q[1] - p[1]) / seg) if seg > 1e-9 else (1.0, 0.0)
+                k = max(1, int(math.ceil(seg / rl["spacing"] - 1e-9)))
+                for j in range(k + 1 if i == len(segs) - 1 else k):
+                    x, y, z = (p[c] + (q[c] - p[c]) * j / k for c in range(3))
+                    base = tread(f, x, y) if f is not None else p[2]  # between flights the landing's top, where the segment begins
+                    profile = self.m.createIfcRectangleProfileDef("AREA", None, self.m.createIfcAxis2Placement2D(self.point(0.0, 0.0), None), u(r), u(r))
+                    position = self.m.createIfcAxis2Placement3D(self.point(u(x), u(y), u(base)), self.direction(0, 0, 1), self.direction(dx, dy, 0))
+                    items.append(self.m.createIfcExtrudedAreaSolid(profile, position, self.direction(0, 0, 1), u(z + centre - base)))
+                if rl["panel"] is not None and seg > 1e-9:
+                    gap, top = self.RAILING_PANEL_GAP, H - r
+                    outline = [(0.0, p[2] + gap), (seg, q[2] + gap), (seg, q[2] + top), (0.0, p[2] + top)]
+                    profile = self.m.createIfcArbitraryClosedProfileDef("AREA", None, self.closed([(u(a), u(b)) for a, b in outline]))
+                    t = rl["panel"]
+                    # The panel's plane is the segment's vertical plane: its x along the segment, its y up, extruded across.
+                    position = self.m.createIfcAxis2Placement3D(self.point(u(p[0] - dy * t / 2.0), u(p[1] + dx * t / 2.0), 0.0), self.direction(dy, -dx, 0), self.direction(dx, dy, 0))
+                    items.append(self.m.createIfcExtrudedAreaSolid(profile, position, self.direction(0, 0, 1), u(t)))
+        # IFC2X3's AdvancedSweptSolid takes swept disks but no extrusions, which its SolidModel takes together with them.
+        kind = "SolidModel" if self.m.schema == "IFC2X3" else "AdvancedSweptSolid"
+        body = self.m.createIfcShapeRepresentation(self.body(), "Body", kind, items)
+        axis = self.m.createIfcShapeRepresentation(self.axis_context(), "Axis", "Curve3D", lines)
+        return self.m.createIfcProductDefinitionShape(None, None, [axis, body])
 
     def ramp_solid(self, length, rise, width, t):
         """A straight ramp's flight in its ramp's coordinates (metres in, file units out): its outline in the vertical plane of the
@@ -11648,14 +13173,18 @@ class _ChangeSet:
         return values
 
     def qto_railing(self, e):
-        """A railing along an edge (create_railing): Length its path's, the 'Axis' polyline's. None for another form, such as a
-        straight railing of create_element's shape."""
+        """A railing along an edge (create_railing): Length its path's, the 'Axis' polylines' (since catalogue 1.34.0 all of them, and
+        along their slope, for a railing along a stair, both sides). None for another form, such as a straight railing of
+        create_element's shape."""
         reps = e.Representation.Representations if e.Representation else ()
-        axis = [r for r in reps if r.RepresentationIdentifier == "Axis" and len(r.Items) == 1 and r.Items[0].is_a("IfcPolyline")]
+        axis = [r for r in reps if r.RepresentationIdentifier == "Axis" and r.Items and all(x.is_a("IfcPolyline") for x in r.Items)]
         if not axis:
             return None
-        pts = [[float(c) for c in p.Coordinates] for p in axis[0].Items[0].Points]
-        return {"Length": ("length", sum(math.dist(a[:2], b[:2]) for a, b in zip(pts, pts[1:])) * self.scale)}
+        length = 0.0
+        for line in axis[0].Items:
+            pts = [([float(c) for c in p.Coordinates] + [0.0])[:3] for p in line.Points]
+            length += sum(math.dist(a, b) for a, b in zip(pts, pts[1:]))
+        return {"Length": ("length", length * self.scale)}
 
     def qto_flight(self, e, face=None):
         """A stair flight of one profile extruded at right angles to it (right_prism), as create_stair draws it (flight_solid: the

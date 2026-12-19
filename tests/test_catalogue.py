@@ -30,9 +30,9 @@ class CatalogueTest(unittest.TestCase):
     def test_real_catalogue_is_clean(self):
         self.assertEqual(check_catalogue.check(self.catalogue), [])
 
-    def test_fifty_six_operations_each_with_an_example(self):
+    def test_sixty_four_operations_each_with_an_example(self):
         ops = self.catalogue["operations"]
-        self.assertEqual(len(ops), 56)
+        self.assertEqual(len(ops), 64)
         self.assertTrue(all(o["examples"] for o in ops))
 
     def test_missing_required_key(self):
@@ -54,8 +54,8 @@ class CatalogueTest(unittest.TestCase):
     def test_example_refs(self):
         """A ref in an example names what an earlier example of the change set made, of the kind its field takes."""
         ex = self.op(self.catalogue, "cut_terrain")["examples"][0]["operation"]
-        self.assertEqual(ex["id"], "new-31", "the first terrain, counted without the examples of another model")
-        for ref, problem in (("new-30", "names what create_separation_line made, of kind element, not terrain"), ("new-12", "names what an earlier example deleted"),
+        self.assertEqual(ex["id"], "new-35", "the first terrain, counted without the examples of another model")
+        for ref, problem in (("new-34", "names what create_separation_line made, of kind element, not terrain"), ("new-14", "names what an earlier example deleted"),
                              ("new-99", "names nothing")):
             broken = copy.deepcopy(self.catalogue)
             self.op(broken, "cut_terrain")["examples"][0]["operation"]["id"] = ref
@@ -63,6 +63,9 @@ class CatalogueTest(unittest.TestCase):
         broken = copy.deepcopy(self.catalogue)
         self.op(broken, "create_opening")["examples"][1]["operation"]["type"] = "new-4"
         self.assertIn("operation create_opening: examples[1]: type new-4 names what create_wall made, of kind element, not type", check_catalogue.check(broken))
+        broken = copy.deepcopy(self.catalogue)
+        self.op(broken, "assign_phase")["examples"][0]["operation"]["phase"] = "new-39"
+        self.assertIn("operation assign_phase: examples[0]: phase new-39 names what create_existing_building made, of kind element, not phase", check_catalogue.check(broken))
         self.assertFalse(check_catalogue.in_change_set({"tool": "copy_elements", "ids": ["2Wq7Hn0xK4vBc9Ls1Df3gT"]}))
         self.assertEqual(check_catalogue.refs_made({"tool": "array_elements", "ids": ["new-1", "new-2"], "count": 3}, "per_item"), 4)
 

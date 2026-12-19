@@ -32,11 +32,15 @@ CONSTANTS = {"max_ids": CS.MAX_IDS, "max_parents": CS.MAX_PARENTS, "max_rooms": 
              "max_layers": CS.MAX_LAYERS, "max_risers": CS.MAX_RISERS, "max_ramp_length": CS.MAX_RAMP_LENGTH, "max_railing_height": CS.MAX_RAILING_HEIGHT, "curtain_max_bays": CS.MAX_BAYS,
              "curtain_max_rows": CS.MAX_ROWS, "curtain_max_panels": CS.MAX_PANELS, "attribute_length": CS.IFC_TEXT,
              "template_properties": CS.MAX_TEMPLATE_PROPERTIES, "max_array": CS.MAX_ARRAY,
-             "max_terrain_points": CS.MAX_TERRAIN_POINTS, "max_terrain_triangles": CS.MAX_TERRAIN_TRIANGLES, "max_psets": CS.MAX_PSETS}
+             "max_terrain_points": CS.MAX_TERRAIN_POINTS, "max_terrain_triangles": CS.MAX_TERRAIN_TRIANGLES, "max_psets": CS.MAX_PSETS,
+             "max_drawing_scale": CS.MAX_DRAWING_SCALE, "max_drawing_extent": CS.MAX_DRAWING_EXTENT, "max_labels": CS.MAX_LABELS,
+             "slab_max_slope": CS.MAX_SLAB_SLOPE}
 # The value lists the core keeps, by the catalogue's name.
 VALUE_LISTS = {"roof_shapes": list(CS.ROOF_TYPES), "material_categories": list(CS.MATERIAL_CATEGORIES),
                "layer_roles": list(CS.LAYER_ROLES), "statuses": list(CS.STATUSES), "door_operations": list(CS.DOOR_OPERATIONS),
-               "window_partitions": list(CS.WINDOW_PARTITIONS), "element_classes": list(CS.ELEMENT_CLASSES)}
+               "window_partitions": list(CS.WINDOW_PARTITIONS), "element_classes": list(CS.ELEMENT_CLASSES),
+               "drawing_views": list(CS.DRAWING_VIEWS), "document_statuses": list(CS.DOCUMENT_STATUSES),
+               "element_statuses": list(CS.ELEMENT_STATUSES), "task_types": list(CS.TASK_TYPES)}
 
 
 class CatalogueTest(unittest.TestCase):
@@ -126,7 +130,7 @@ class CoreTest(unittest.TestCase):
         kinds = {o["name"]: o["ref"] for o in CATALOGUE["operations"]}
         counted = [(o["tool"], check_catalogue.MAKES.get(o["tool"], "element")) for o in examples() for _ in range(check_catalogue.refs_made(o, kinds[o["tool"]]))]
         self.assertEqual(len(cs.refs), len(counted), "the refs check_catalogue counts are the ones the core gives")
-        what = {"type": "IfcTypeObject", "building": "IfcBuilding", "terrain": "IfcGeographicElement", "annotation": "IfcAnnotation", "element": "IfcElement"}
+        what = {"type": "IfcTypeObject", "building": "IfcBuilding", "terrain": "IfcGeographicElement", "annotation": "IfcAnnotation", "phase": "IfcTask", "element": "IfcElement"}
         held = {r["ref"]: r["id"] for r in cs.created if r.get("ref")}
 
         def kept(ref):  # what a later example deleted or merged away is not read again
@@ -242,12 +246,16 @@ class RailingTest(unittest.TestCase):
 
     def test_run(self):
         out = self.railing(path=[[0, 0], [4, 0], [4, 1.5]], height=None, rail=None, spacing=None, panel=0.01)
-        self.assertEqual(out, {"path": [(0.0, 0.0), (4.0, 0.0), (4.0, 1.5)], "height": 1.1, "rail": 0.05, "spacing": 1.2, "panel": 0.01})
+        self.assertEqual(out, {"path": [(0.0, 0.0), (4.0, 0.0), (4.0, 1.5)], "height": 1.1, "rail": 0.05, "spacing": 1.2, "panel": 0.01, "sides": None, "inset": None})
+        along = self.railing(path=None, height=0.9, rail=0.04, spacing=None, panel=None, sides=None, inset=None)
+        self.assertEqual((along["path"], along["sides"], along["inset"]), (None, "both", 0.05), "along a stair (catalogue 1.34.0)")
         for rl, words in ((dict(path=[[0, 0]]), "two to"), (dict(path=[[0, 0], [0, 0.001]]), "are the same"),
                           (dict(path=[[0, 0], [1, 0], [0, 0]]), "at least three corners"), (dict(path=[[0, 0], [1, 0]], height=3.5), "at most 3"),
                           (dict(path=[[0, 0], [1, 0]], height=0.1, rail=0.05), "less than half"),
                           (dict(path=[[0, 0], [1, 0]], spacing=0.01), "at least the rail"),
-                          (dict(path=[[0, 0], [1, 0]], panel=0.06), "at most the rail"), (dict(path="0 0 1 0"), "two to")):
+                          (dict(path=[[0, 0], [1, 0]], panel=0.06), "at most the rail"), (dict(path="0 0 1 0"), "two to"),
+                          (dict(path=[[0, 0], [1, 0]], sides="both"), "with path null"), (dict(path=None, sides="up"), "left, right or both"),
+                          (dict(path=None, inset=-0.1), "zero or more")):
             with self.assertRaises(core.DataspatiumError, msg=rl) as ctx:
                 self.railing(**rl)
             self.assertIn(words, str(ctx.exception))
@@ -4545,6 +4553,740 @@ class TidyTest(unittest.TestCase):
                          ["D9 right", "Door RIGHT 9x21", "Left door", "D10 (mirrored)", "Type (mirrored)"])
         self.assertEqual([CS.hand_swapped(v) for v in ("SLIDING_TO_LEFT", "DOUBLE_SWING_RIGHT", "SIDEHUNGLEFTHAND", "DOUBLE_DOOR_SINGLE_SWING")],
                          ["SLIDING_TO_RIGHT", "DOUBLE_SWING_LEFT", "SIDEHUNGRIGHTHAND", None])
+
+
+@unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
+class DrawingTest(unittest.TestCase):
+    """create_drawing, update_drawing and remove_drawing (1.37.0, catalogue 1.33.0): a drawing stored as IFC holds one, as Bonsai
+    does without its EPset_Drawing: the camera an IfcAnnotation's placement, the view volume its 'Box', the view and the scale its
+    sub-context's, the selection its IfcGroup's members, its labels IfcTextLiteralWithExtent, its sheet an IfcDocumentInformation."""
+    PLAN = {"tool": "create_drawing", "name": "Plan 1, 1:100", "identification": "A-101", "target_view": "PLAN_VIEW", "target_scale": 100,
+            "camera": {"location": [3, 2, 1.2], "axis": [0, 0, -1], "ref_direction": [1, 0, 0]},
+            "volume": {"width": 20, "height": 15, "near": 0, "far": 1.5}, "storey": "Plan 1", "members": ["new-1"],
+            "labels": [{"element": "new-1", "text": "W1", "position": [3, -0.5, 1.2], "extent": [1.2, 0.3]},
+                       {"text": "North", "position": [3, 6, 1.2], "extent": [1.5, 0.4]}],
+            "sheet": {"identification": "S-1", "name": "Plans and sections", "revision": "A", "status": "DRAFT"}}
+    SECTION = {"tool": "create_drawing", "name": "Section A", "target_view": "SECTION_VIEW", "target_scale": 50,
+               "camera": {"location": [3, -5, 1.5], "axis": [0, 2, 0], "ref_direction": [1, 0.5, 0]},
+               "volume": {"width": 12, "height": 6, "near": 4, "far": 12},
+               "sheet": {"identification": "S-1", "name": "Plans and sections", "revision": None, "status": None}}
+    KINDS = ("IfcAnnotation", "IfcGroup", "IfcDocumentInformation", "IfcDocumentReference", "IfcRelAssignsToGroup", "IfcRelAssignsToProduct",
+             "IfcRelAssociatesDocument", "IfcDocumentInformationRelationship", "IfcTextLiteralWithExtent", "IfcBoundingBox", "IfcPlanarExtent")
+
+    def model(self, schema="IFC4X3_ADD2", changeset_id=None, drawings=True):
+        """Plan 1 at 0 m and Plan 2 at 3 m, walls W1 (new-1) and W2 (new-2), and with drawings the plan (new-3) and the section (new-4)."""
+        model = base_model(schema)
+        cs = core.ChangeSet(model, changeset_id=changeset_id)
+        cs.apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}, {"name": "Plan 2", "elevation": 3}], "grid": None},
+                  {"tool": "create_wall", "storey": "Plan 1", "start": [0, 0], "end": [6, 0], "thickness": 0.2, "height": 3, "name": "W1"},
+                  {"tool": "create_wall", "storey": "Plan 1", "start": [6, 0], "end": [6, 4], "thickness": 0.2, "height": 3, "name": "W2"}]
+                 + ([self.PLAN, self.SECTION] if drawings else []))
+        return model, cs
+
+    def left(self, model):
+        return {k: len(model.by_type(k)) for k in self.KINDS if model.by_type(k)}
+
+    def test_plan_and_section(self):
+        import ifcopenshell.util.element as el
+        model, cs = self.model()
+        plan, section = cs.refs["new-3"], cs.refs["new-4"]
+        w1 = cs.refs["new-1"]
+        storey, site = cs.storey("Plan 1"), model.by_type("IfcSite")[0]
+        self.assertEqual([(d.is_a(), d.ObjectType, d.PredefinedType, d.Name, el.get_container(d)) for d in (plan, section)],
+                         [("IfcAnnotation", "DRAWING", "USERDEFINED", "Plan 1, 1:100", storey), ("IfcAnnotation", "DRAWING", "USERDEFINED", "Section A", site)])
+        # The camera is the placement: x the drawing's right, z toward the viewer (up for a plan), the origin its location.
+        m = core._cs_placement(plan.ObjectPlacement)
+        self.assertEqual([[round(c, 9) + 0.0 for c in v] for v in m], [[1, 0, 0], [0, 1, 0], [0, 0, 1], [3, 2, 1.2]])
+        m = core._cs_placement(section.ObjectPlacement)
+        self.assertEqual([[round(c, 9) + 0.0 for c in v] for v in m], [[1, 0, 0], [0, 0, 1], [0, -1, 0], [3, -5, 1.5]], "the right made square to the axis")
+        # The volume is a Box from near to far in front of the camera, in the sub-context of the view and scale.
+        [rep] = section.Representation.Representations
+        [box] = rep.Items
+        c = rep.ContextOfItems
+        self.assertEqual((rep.RepresentationIdentifier, rep.RepresentationType, box.is_a(), tuple(box.Corner.Coordinates), box.XDim, box.YDim, box.ZDim),
+                         ("Box", "BoundingBox", "IfcBoundingBox", (-6.0, -3.0, -12.0), 12.0, 6.0, 8.0))
+        self.assertEqual((c.is_a(), c.ContextIdentifier, c.ContextType, c.TargetView, c.TargetScale, c.ParentContext.ContextType),
+                         ("IfcGeometricRepresentationSubContext", "Annotation", "Model", "SECTION_VIEW", 0.02, "Model"))
+        self.assertEqual(plan.Representation.Representations[0].ContextOfItems.TargetScale, 0.01)
+        # The group holds the drawing, its labels and the members given; the section's none.
+        p = cs.drawing_parts(plan)
+        self.assertEqual((p["group"].is_a(), p["group"].ObjectType, p["group"].Name), ("IfcGroup", "DRAWING", "Plan 1, 1:100"))
+        self.assertEqual(p["assigns"].RelatedObjects[0], plan)
+        self.assertEqual((len(p["labels"]), p["members"]), (2, [w1]))
+        self.assertEqual(cs.drawing_parts(section)["members"], [])
+        a, b = p["labels"]
+        self.assertEqual((a.ObjectType, a.PredefinedType, el.get_container(a)), ("TEXT", "USERDEFINED", storey))
+        [literal] = a.Representation.Representations[0].Items
+        self.assertEqual((a.Representation.Representations[0].RepresentationType, literal.is_a(), literal.Literal, literal.Path, literal.BoxAlignment,
+                          literal.Extent.SizeInX, literal.Extent.SizeInY, a.Representation.Representations[0].ContextOfItems),
+                         ("Text", "IfcTextLiteralWithExtent", "W1", "RIGHT", "center", 1.2, 0.3, plan.Representation.Representations[0].ContextOfItems))
+        self.assertEqual([(r.is_a(), r.RelatingProduct) for r in a.HasAssignments if r.is_a("IfcRelAssignsToProduct")], [("IfcRelAssignsToProduct", w1)])
+        self.assertEqual([r for r in b.HasAssignments if r.is_a("IfcRelAssignsToProduct")], [], "a label of no element")
+        # The drawing's document, and the sheet that holds both drawings.
+        self.assertEqual((p["information"].Identification, p["information"].Name, p["information"].Scope, p["reference"].Identification, p["reference"].Name),
+                         ("A-101", "Plan 1, 1:100", "DRAWING", "A-101", None))
+        self.assertEqual(cs.drawing_parts(section)["information"].Identification, "Section A", "the name without an identification")
+        [rel] = model.by_type("IfcDocumentInformationRelationship")
+        sheet = rel.RelatingDocument
+        self.assertEqual((sheet.Identification, sheet.Name, sheet.Scope, sheet.Revision, sheet.Status, rel.RelationshipType),
+                         ("S-1", "Plans and sections", "SHEET", "A", "DRAFT", "Includes"))
+        self.assertEqual(list(rel.RelatedDocuments), [p["information"], cs.drawing_parts(section)["information"]])
+        self.assertEqual([r["ifc_class"] for r in cs.created if r["ifc_class"] not in ("IfcBuildingStorey", "IfcWall")],
+                         ["IfcAnnotation", "IfcGroup", "IfcRelAssignsToProduct", "IfcAnnotation", "IfcAnnotation", "IfcRelAssignsToGroup", "IfcRelAssociatesDocument",
+                          "IfcAnnotation", "IfcGroup", "IfcRelAssignsToGroup", "IfcRelAssociatesDocument"])
+        self.assertTrue(all(len(r["guid"]) == 22 for r in cs.created if r["ifc_class"] != "IfcBuildingStorey"), "created with their GlobalIds")
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        self.assertEqual(rule_errors(model), [])
+
+    def test_facts_read_back(self):
+        """drawing_facts gives a drawing as create_drawing takes it."""
+        model, cs = self.model()
+        facts = cs.drawing_facts("Plan 1, 1:100")
+        given = {k: v for k, v in self.PLAN.items() if k != "tool"}
+        self.assertEqual(facts["storey"], cs.storey("Plan 1").GlobalId)
+        self.assertEqual(facts["members"], [cs.refs["new-1"].GlobalId])
+        self.assertEqual(facts["labels"][0]["element"], cs.refs["new-1"].GlobalId)
+        for k in ("name", "identification", "target_view", "target_scale", "camera", "volume", "sheet"):
+            self.assertEqual(json.loads(json.dumps(facts[k])), json.loads(json.dumps(given[k])), k)
+        self.assertEqual([{k: v for k, v in x.items() if k != "element"} for x in facts["labels"]],
+                         [{k: v for k, v in x.items() if k != "element"} for x in given["labels"]])
+        section = cs.drawing_facts(cs.refs["new-4"])
+        self.assertEqual((section["storey"], section["members"], section["labels"]), (None, None, []))
+        self.assertEqual(section["camera"]["axis"], [0.0, 1.0, 0.0])
+        self.assertEqual(section["sheet"]["status"], "DRAFT", "the sheet keeps what null did not change")
+
+    def test_ifc4_and_ifc2x3(self):
+        model, cs = self.model("IFC4")
+        self.assertEqual((cs.refs["new-3"].ObjectType, hasattr(cs.refs["new-3"], "PredefinedType")), ("DRAWING", False))
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        self.assertEqual(rule_errors(model), [])
+        model, cs = self.model("IFC2X3", drawings=False)
+        with self.assertRaises(core.ModelOpsError) as caught:
+            cs.apply([self.PLAN])
+        self.assertIn("IFC2X3", str(caught.exception))
+        self.assertFalse(model.by_type("IfcAnnotation"))
+
+    def test_global_ids(self):
+        self.assertEqual(self.model(changeset_id="k9")[1].global_ids(), self.model(changeset_id="k9")[1].global_ids())
+
+    def test_update(self):
+        """In place: the GlobalIds kept, the scale's sub-context changed and the old one gone, a storey alone keeping where the drawing
+        and its labels are, labels changed in order, members replaced, the sheet changed."""
+        model, cs = self.model()
+        plan = cs.refs["new-3"]
+        p = cs.drawing_parts(plan)
+        guids = [x.GlobalId for x in (plan, p["group"], p["assigns"], p["associates"], p["labels"][0], p["labels"][1])]
+        old = p["context"]
+        where = core._cs_placement(plan.ObjectPlacement)
+        label_at = core._cs_placement(p["labels"][1].ObjectPlacement)[3]
+        cs.apply([{"tool": "update_drawing", "id": plan.GlobalId, "target_scale": 200, "storey": "Plan 2"}])
+        q = cs.drawing_parts(plan)
+        self.assertEqual([x.GlobalId for x in (plan, q["group"], q["assigns"], q["associates"], q["labels"][0], q["labels"][1])], guids)
+        self.assertEqual((q["context"].TargetView, q["context"].TargetScale), ("PLAN_VIEW", 0.005))
+        self.assertNotIn(old, model.by_type("IfcGeometricRepresentationSubContext"), "the 1:100 sub-context nothing uses goes")
+        self.assertEqual([x.Representation.Representations[0].ContextOfItems for x in q["labels"]], [q["context"]] * 2)
+        near = lambda a, b: self.assertLess(max(abs(x - y) for u, v in zip(a, b) for x, y in zip(u, v)), 1e-9)  # noqa: E731
+        near(core._cs_placement(plan.ObjectPlacement), where)
+        self.assertEqual(cs.drawing_facts(plan)["camera"]["location"], [3.0, 2.0, -1.8], "in Plan 2's coordinates")
+        near([core._cs_placement(q["labels"][1].ObjectPlacement)[3]], [label_at])
+        self.assertEqual([cs.container(x).Name for x in [plan] + q["labels"]], ["Plan 2"] * 3)
+        # A camera turned, the labels changed in order (one fewer), no members, renamed, another sheet.
+        cs.apply([{"tool": "update_drawing", "id": "Plan 1, 1:100", "name": "Plan 2, 1:200", "identification": "A-201",
+                   "camera": {"location": [3, 2, 1.2], "axis": [0, 0, -1], "ref_direction": [0, 1, 0]}, "volume": {"width": 30, "height": 20, "near": 0.2, "far": 2},
+                   "labels": [{"element": "new-2", "text": "W2", "position": [6.5, 2, 1.2], "extent": [1, 0.3]}], "members": [],
+                   "sheet": {"identification": "S-2", "name": "Plans", "revision": "B", "status": "FINAL"}}])
+        q = cs.drawing_parts(plan)
+        self.assertEqual((q["labels"][0].GlobalId, q["members"], plan.Name, q["group"].Name, q["information"].Name, q["information"].Identification),
+                         (guids[4], [], "Plan 2, 1:200", "Plan 2, 1:200", "Plan 2, 1:200", "A-201"))
+        self.assertEqual(len(model.by_type("IfcAnnotation")), 3, "the second label removed")
+        facts = cs.drawing_facts(plan)
+        self.assertEqual((facts["camera"]["ref_direction"], facts["volume"], facts["labels"][0]["text"], facts["labels"][0]["element"]),
+                         ([0.0, 1.0, 0.0], {"width": 30.0, "height": 20.0, "near": 0.2, "far": 2.0}, "W2", cs.refs["new-2"].GlobalId))
+        self.assertEqual(facts["labels"][0]["position"], [6.5, 2.0, 1.2])
+        self.assertEqual(facts["sheet"], {"identification": "S-2", "name": "Plans", "revision": "B", "status": "FINAL"})
+        self.assertEqual(sorted(x.Identification for x in model.by_type("IfcDocumentInformation") if x.Scope == "SHEET"), ["S-1", "S-2"], "S-1 holds the section")
+        self.assertEqual(len(model.by_type("IfcBoundingBox")), 2, "the old volume dropped")
+        cs.apply([{"tool": "update_drawing", "id": "Section A", "sheet": {"identification": "S-2", "name": "Plans", "revision": None, "status": None}}])
+        self.assertEqual(sorted(x.Identification for x in model.by_type("IfcDocumentInformation") if x.Scope == "SHEET"), ["S-2"], "S-1 holds nothing and goes")
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        self.assertEqual(rule_errors(model), [])
+
+    def test_remove(self):
+        """Removing both leaves nothing of them, only the walls, and no sub-context of theirs."""
+        model, cs = self.model()
+        before = len(model.by_type("IfcWall"))
+        cs.apply([{"tool": "remove_drawing", "id": cs.drawing_parts(cs.refs["new-3"])["group"].GlobalId, "confirm": True}])
+        self.assertEqual(self.left(model)["IfcDocumentInformation"], 2, "the section and its sheet")
+        cs.apply([{"tool": "remove_drawing", "id": "Section A", "confirm": True}])
+        self.assertEqual(self.left(model), {})
+        self.assertEqual(len(model.by_type("IfcWall")), before)
+        self.assertEqual(sorted(c.ContextIdentifier for c in model.by_type("IfcGeometricRepresentationSubContext")), ["Axis", "Body"])
+        self.assertEqual({r["ifc_class"] for r in cs.deleted}, {"IfcAnnotation", "IfcGroup"})
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        self.assertEqual(rule_errors(model), [])
+        with self.assertRaises(core.ModelOpsError) as caught:
+            cs.apply([{"tool": "remove_drawing", "id": "Section A", "confirm": True}])
+        self.assertIn("no drawing named", str(caught.exception))
+
+    def test_other_operations(self):
+        """delete_elements refuses a drawing, and a labelled wall deleted leaves its label without an element; a copy of an element
+        joins none of its drawings, and copy_building copies no drawing (a view of the original) and says so."""
+        model, cs = self.model()
+        with self.assertRaises(core.ModelOpsError) as caught:
+            cs.apply([{"tool": "delete_elements", "ids": ["new-3"], "confirm": True}])
+        self.assertIn("remove_drawing", str(caught.exception))
+        cs.apply([{"tool": "copy_elements", "ids": ["new-1"], "dx": 0, "dy": 10, "dz": 0}])
+        facts = cs.drawing_facts("Plan 1, 1:100")
+        w1 = cs.refs["new-1"].GlobalId
+        self.assertEqual((facts["members"], [x["element"] for x in facts["labels"]]), ([w1], [w1, None]), "a copy joins no drawing and no label names it")
+        cs.apply([{"tool": "copy_building", "id": "Building", "name": "House 2", "at": [20, 0]}])
+        self.assertEqual((len(cs.drawings()), len(model.by_type("IfcAnnotation")), len(model.by_type("IfcGroup"))), (2, 4, 2))
+        self.assertTrue(any("drawings and their labels" in n for n in cs.notes), cs.notes)
+        cs.apply([{"tool": "delete_elements", "ids": ["new-1"], "confirm": True}])
+        facts = cs.drawing_facts("Plan 1, 1:100")
+        self.assertEqual((facts["members"], facts["labels"][0]["element"], len(facts["labels"])), (None, None, 2))
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        self.assertEqual(rule_errors(model), [])
+
+    def test_refused(self):
+        model, cs = self.model()
+        before = self.left(model)
+        camera = self.PLAN["camera"]
+        for op, words in (({"name": "Section A"}, "has a drawing named"), ({"name": "A/B"}, "slash"), ({"target_view": "MODEL_VIEW"}, "target_view must be"),
+                          ({"target_scale": 0}, "greater than zero"), ({"target_scale": 200000}, "at most 100000"),
+                          ({"camera": dict(camera, axis=[0, 0, 0])}, "must not be [0, 0, 0]"), ({"camera": dict(camera, ref_direction=[0, 0, 2])}, "along the view direction"),
+                          ({"camera": {"location": [0, 0, 0]}}, "camera must be"), ({"volume": {"width": 1, "height": 1, "near": 2, "far": 1}}, "far more than near"),
+                          ({"volume": {"width": 20000, "height": 1, "near": 0, "far": 1}}, "at most 10000"),
+                          ({"labels": [{"text": " ", "position": [0, 0, 0], "extent": [1, 1]}]}, "text is required"),
+                          ({"labels": [{"text": "A", "position": [0, 0], "extent": [1, 1]}]}, "[x, y, z]"),
+                          ({"labels": [{"text": "A", "position": [0, 0, 0], "extent": [0, 1]}]}, "more than 0"),
+                          ({"labels": [{"element": "new-3", "text": "A", "position": [0, 0, 0], "extent": [1, 1]}]}, "not a product a label can name"),
+                          ({"members": ["new-4"]}, "not drawings"), ({"storey": "Plan 9"}, "no storey named"),
+                          ({"sheet": {"identification": "S", "name": "S", "status": "SIGNED"}}, "sheet.status must be"),
+                          ({"sheet": {"identification": "S"}}, "sheet must be")):
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([{**self.PLAN, "name": "Plan 3", **op}])
+                self.assertIn(words, str(caught.exception))
+        for op, words in (({"tool": "update_drawing", "id": "Plan 1, 1:100"}, "nothing to change"), ({"tool": "update_drawing", "id": "new-1", "name": "X"}, "is not a drawing"),
+                          ({"tool": "remove_drawing", "id": "Section A"}, "confirm must be true"), ({"tool": "update_drawing", "id": "Nothing", "name": "X"}, "no drawing named")):
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([op])
+                self.assertIn(words, str(caught.exception))
+        self.assertEqual(self.left(model), before, "a refused step leaves nothing behind")
+
+
+@unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
+class MaterialStyleTest(unittest.TestCase):
+    """set_material_style (1.37.0, catalogue 1.33.0): how a material is drawn where it is cut, as an IfcMaterialDefinitionRepresentation
+    with an IfcCurveStyle and an IfcFillAreaStyle of hatching, in every view or in one view's and scale's sub-context."""
+    CUT = {"tool": "set_material_style", "material": "Concrete", "curve": {"colour": "#000000", "width": 0.5},
+           "hatching": [{"angle": 45, "spacing": 2, "colour": "#404040", "width": 0.13}, {"angle": -45, "spacing": 2, "colour": "#404040", "width": 0.13}],
+           "fill": "#d0d0d0"}
+
+    def model(self, schema="IFC4X3_ADD2"):
+        model = base_model(schema)
+        cs = core.ChangeSet(model)
+        cs.apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}], "grid": None},
+                  {"tool": "define_type", "kind": "wall", "name": "W", "predefined_type": None,
+                   "layers": [{"material": "Concrete", "thickness": 0.2, "category": "concrete", "role": None}]},
+                  {"tool": "create_wall", "storey": "Plan 1", "start": [0, 0], "end": [6, 0], "height": 3, "type": "new-1"}])
+        return model, cs
+
+    def test_cut_styles(self):
+        for schema in ("IFC4X3_ADD2", "IFC4"):
+            with self.subTest(schema):
+                model, cs = self.model(schema)
+                cs.apply([self.CUT, {"tool": "set_material_style", "material": "Concrete", "target_view": "SECTION_VIEW", "target_scale": 50,
+                                     "curve": {"colour": "#ff0000", "width": 0.7}, "hatching": None, "fill": None}])
+                [mdr] = model.by_type("IfcMaterialDefinitionRepresentation")
+                self.assertEqual(mdr.RepresentedMaterial.Name, "Concrete")
+                every, section = mdr.Representations
+                self.assertEqual((every.ContextOfItems.is_a(), every.RepresentationIdentifier, every.RepresentationType), ("IfcGeometricRepresentationContext", "Style", "Material"))
+                self.assertEqual((section.ContextOfItems.TargetView, section.ContextOfItems.TargetScale), ("SECTION_VIEW", 0.02))
+                [item] = every.Items
+                curve, area = item.Styles
+                self.assertEqual((curve.is_a(), curve.CurveWidth.wrappedValue, curve.ModelOrDraughting, (curve.CurveColour.Red, curve.CurveColour.Green)),
+                                 ("IfcCurveStyle", 0.0005, False, (0.0, 0.0)))
+                hatches = [f for f in area.FillStyles if f.is_a("IfcFillAreaStyleHatching")]
+                self.assertEqual([(round(math.degrees(h.HatchLineAngle), 9), h.StartOfNextHatchLine.wrappedValue, h.HatchLineAppearance.CurveWidth.wrappedValue) for h in hatches],
+                                 [(45.0, 0.002, 0.00013), (-45.0, 0.002, 0.00013)])
+                self.assertEqual([round(f.Red, 6) for f in area.FillStyles if f.is_a("IfcColourRgb")], [round(208 / 255, 6)])
+                self.assertFalse(area[2], "of draughting (ModelorDraughting in IFC4, ModelOrDraughting in IFC 4.3)")
+                self.assertEqual(section.Items[0].Styles[0].CurveColour.Red, 1.0)
+                self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+                self.assertEqual(rule_errors(model), [])
+                # Again in every view: the earlier one replaced, nothing of it left; then both taken off.
+                cs.apply([dict(self.CUT, hatching=[], fill=None)])
+                self.assertEqual((len(model.by_type("IfcFillAreaStyle")), len(model.by_type("IfcFillAreaStyleHatching")), len(model.by_type("IfcCurveStyle"))), (0, 0, 2))
+                cs.apply([{"tool": "set_material_style", "material": "Concrete", "remove": True},
+                          {"tool": "set_material_style", "material": "Concrete", "target_view": "SECTION_VIEW", "target_scale": 50, "remove": True}])
+                self.assertEqual([len(model.by_type(k)) for k in ("IfcMaterialDefinitionRepresentation", "IfcStyledItem", "IfcCurveStyle", "IfcColourRgb")], [0, 0, 0, 0])
+                self.assertEqual(sorted(c.ContextIdentifier for c in model.by_type("IfcGeometricRepresentationSubContext")), ["Axis", "Body"])
+                self.assertEqual(rule_errors(model), [])
+
+    def test_refused(self):
+        model, cs = self.model()
+        for op, words in (({"material": "Brick"}, "no material named"), ({"curve": None, "hatching": None, "fill": None}, "give curve, hatching or fill"),
+                          ({"remove": True}, "give curve, hatching and fill null"), ({"fill": "grey"}, "#rrggbb"),
+                          ({"curve": {"colour": "#000000", "width": 0}}, "millimetres on the sheet"),
+                          ({"hatching": [{"angle": 200, "spacing": 2, "colour": "#000000", "width": 0.1}]}, "-180 to 180"),
+                          ({"target_scale": 50}, "needs a target_view"), ({"target_view": "PLAN"}, "target_view must be")):
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([dict(self.CUT, **op)])
+                self.assertIn(words, str(caught.exception))
+        self.assertEqual([len(model.by_type(k)) for k in ("IfcMaterialDefinitionRepresentation", "IfcCurveStyle", "IfcColourRgb")], [0, 0, 0])
+        model, cs = self.model("IFC2X3")
+        with self.assertRaises(core.ModelOpsError):
+            cs.apply([self.CUT])
+
+
+@unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
+class StatusTest(unittest.TestCase):
+    """set_properties writes Pset_*Common.Status as IFC's enumeration (an IfcPropertyEnumeratedValue of PEnum_ElementStatus), and since
+    1.37.0 what it writes stays, also on an element whose create step gave another status (write_marked wrote over it before)."""
+
+    def test_status(self):
+        for schema in ("IFC4X3_ADD2", "IFC4"):
+            with self.subTest(schema):
+                import ifcopenshell.util.element as el
+                model = base_model(schema)
+                cs = core.ChangeSet(model)
+                cs.apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}], "grid": None},
+                          {"tool": "create_wall", "storey": "Plan 1", "start": [0, 0], "end": [4, 0], "thickness": 0.2, "height": 3, "status": "EXISTING"},
+                          {"tool": "create_wall", "storey": "Plan 1", "start": [0, 2], "end": [4, 2], "thickness": 0.2, "height": 3, "status": "NEW"},
+                          {"tool": "set_properties", "ids": ["new-1"], "pset": "Pset_WallCommon", "properties": {"Status": "demolish"}},
+                          {"tool": "create_wall", "storey": "Plan 1", "start": [0, 4], "end": [4, 4], "thickness": 0.2, "height": 3}])
+                cs.apply([{"tool": "set_properties", "ids": ["new-3"], "pset": "Pset_WallCommon", "properties": {"Status": "TEMPORARY"}}])
+                walls = [cs.refs["new-%d" % i] for i in (1, 2, 3)]
+                self.assertEqual([el.get_psets(w)["Pset_WallCommon"]["Status"] for w in walls], [["DEMOLISH"], ["NEW"], ["TEMPORARY"]])
+                for w in walls:
+                    [prop] = [p for r in w.IsDefinedBy if r.is_a("IfcRelDefinesByProperties") for p in getattr(r.RelatingPropertyDefinition, "HasProperties", ()) if p.Name == "Status"]
+                    self.assertEqual((prop.is_a(), prop.EnumerationReference.Name), ("IfcPropertyEnumeratedValue", "PEnum_ElementStatus"))
+                    self.assertTrue({"NEW", "EXISTING", "DEMOLISH", "TEMPORARY"} <= {v.wrappedValue for v in prop.EnumerationReference.EnumerationValues})
+                self.assertEqual(len(model.by_type("IfcPropertyEnumeration")), 1, "one enumeration, shared")
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([{"tool": "set_properties", "ids": ["new-1"], "pset": "Pset_WallCommon", "properties": {"Status": "RENOVATED"}}])
+                self.assertIn("takes one of", str(caught.exception))
+                self.assertEqual(rule_errors(model), [])
+
+
+@unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
+class ShapesTest(unittest.TestCase):
+    """More shapes and building parts (1.38.0, catalogue 1.34.0): a stair found from its rise, a railing along a stair, a slab whose top
+    slopes and a roof that follows an outline, in IFC 4.3, IFC4 and IFC2X3, without errors of the schemas' rules."""
+    SCHEMAS = ("IFC4X3_ADD2", "IFC4", "IFC2X3")
+    STOREYS = {"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}, {"name": "Plan 2", "elevation": 2.8}], "grid": None}
+
+    @staticmethod
+    def stair(name, at, **st):
+        stair = {"risers": None, "riser_height": None, "tread_length": None, "width": 1, "thickness": None, "landing": None}
+        stair.update(st)
+        return {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcStair", "name": name, "at": at, "z": 0, "rotation": None,
+                "shape": None, "stair": stair, "part_of": None, "host": None}
+
+    @staticmethod
+    def railing(part_of, sides="both", panel=None, **kw):
+        rl = {"path": None, "height": 0.9, "rail": 0.04, "spacing": 1.0, "panel": panel, "sides": sides, "inset": None}
+        rl.update(kw)
+        return {"tool": "create_element", "storey": None, "ifc_class": "IfcRailing", "predefined_type": "HANDRAIL", "name": None, "at": None, "z": None,
+                "rotation": None, "shape": None, "railing": rl, "part_of": part_of, "host": None}
+
+    def test_stair_from_its_rise(self):
+        """risers from the storey's height and max_riser, treads from end, and Pset_StairCommon, a note and stair_facts with the
+        measures; what does not add up is refused."""
+        import ifcopenshell.util.element as el
+        for schema in self.SCHEMAS:
+            with self.subTest(schema):
+                model = base_model(schema)
+                cs = core.ChangeSet(model)
+                cs.apply([self.STOREYS, self.stair("S1", [1, 1], end=[1, 5]),
+                          self.stair("S2", [5, 1], tread_length=0.26, landing=1, turn="left", max_riser=0.17),
+                          self.stair("S3", [10, 1], risers=16, riser_height=0.175, tread_length=0.27, rise=2.8)])
+                s1, s2, s3 = (cs.refs["new-%d" % i] for i in (1, 2, 3))
+                facts = cs.stair_facts(s1)
+                self.assertEqual({k: facts[k] for k in ("risers", "treads", "riser_height", "tread_length", "rise", "run", "step", "width")},
+                                 {"risers": 16, "treads": 15, "riser_height": 0.175, "tread_length": 0.266667, "rise": 2.8, "run": 4.0, "step": 0.616667, "width": 1.0},
+                                 "the fewest risers no higher than 0.18 m up to Plan 2, the treads sharing the run to end")
+                placed = core._cs_placement(s1.ObjectPlacement)
+                self.assertEqual([round(c, 9) + 0.0 for c in placed[0]], [0.0, 1.0, 0.0], "it rises toward end")
+                self.assertEqual((cs.stair_facts(s2)["risers"], [f["risers"] for f in cs.stair_facts(s2)["flights"]]), (17, [8, 9]))
+                self.assertEqual(cs.stair_facts(s3)["step"], 0.62)
+                common = el.get_pset(s1, "Pset_StairCommon")
+                self.assertEqual((round(common["NumberOfRiser"]), round(common["NumberOfTreads"]), round(common["RiserHeight"], 6)), (16, 15, 0.175))
+                self.assertEqual("WaistThickness" in common, schema != "IFC2X3", "IFC2X3's Pset_StairCommon has no waist")
+                self.assertIn("stair S1: 16 risers of 0.175 m and 15 treads of 0.2667 m rise 2.8 m over a run of 4 m; 2R+G 0.6167 m, pitch 33.3 degrees", cs.notes)
+                self.assertEqual(rule_errors(model), [])
+        for st, words in ((dict(riser_height=0.175, rise=2.7), "does not divide"), (dict(risers=16, riser_height=0.175, rise=2.7), "is not risers"),
+                          (dict(end=[1, 5], turn="left"), "for a straight stair"), (dict(risers=16, max_riser=0.18), "leave it null"),
+                          (dict(end=[1, 5], risers=16, tread_length=0.3), "leave tread_length null"), (dict(rise=20.0), "from 2 to 60")):
+            with self.subTest(st=st):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    core.ChangeSet(base_model()).apply([self.STOREYS, self.stair("S", [1, 1], **st)])
+                self.assertIn(words, str(caught.exception))
+        with self.assertRaises(core.ModelOpsError) as caught:
+            op = self.stair("S", [1, 1], end=[1, 5])
+            op["rotation"] = 0
+            core.ChangeSet(base_model()).apply([self.STOREYS, op])
+        self.assertIn("leave rotation null", str(caught.exception))
+
+    def test_railing_along_a_stair(self):
+        """A railing part_of a stair with path null follows its flights at its height above the nosings' line, round the landing's
+        outer edges of a quarter and a half turn, straight across their inner corners; its length is along the slope."""
+        import ifcopenshell.util.element as el
+        for schema in self.SCHEMAS:
+            with self.subTest(schema):
+                model = base_model(schema)
+                cs = core.ChangeSet(model)
+                cs.apply([self.STOREYS, self.stair("S1", [1, 1], risers=16, riser_height=0.175, tread_length=0.27),
+                          self.stair("S2", [5, 1], risers=16, riser_height=0.175, tread_length=0.27, landing=1, turn="left"),
+                          self.stair("S3", [10, 1], risers=16, riser_height=0.175, tread_length=0.27, turn="right", angle=180),
+                          self.railing("new-1"), self.railing("new-2", panel=0.01), self.railing("new-3", sides="left")])
+                straight, quarter, half = (cs.refs["new-%d" % i] for i in (4, 5, 6))
+                run = math.hypot(15 * 0.27, 15 * 0.175)
+                self.assertAlmostEqual(el.get_pset(straight, "Qto_RailingBaseQuantities")["Length"], 2 * run, 6, "both sides along the slope")
+                self.assertEqual({k: round(v, 6) for k, v in el.get_pset(straight, "Pset_RailingCommon").items() if k != "id"}, {"Height": 0.9, "Diameter": 0.04})
+                self.assertEqual(straight.Decomposes[0].RelatingObject, cs.refs["new-1"])
+                pts, volume = _shape(straight)
+                self.assertAlmostEqual(max(p[2] for p in pts), 16 * 0.175 + 0.9, 2, "the rail's top at the height above the last nosing")
+                self.assertAlmostEqual(min(p[2] for p in pts), 0.175, 6, "the first post on the first tread")
+                self.assertGreater(volume, 2 * run * math.pi * 0.02 ** 2, "a rail and posts")
+                runs = cs.stair_runs(cs.refs["new-2"], {"inset": 0.05, "sides": "both"})
+                corner = [tuple(round(c, 6) for c in p) for p, q, f in runs[1] if f is None] + [tuple(round(c, 6) for c in q) for p, q, f in runs[1] if f is None][-1:]
+                self.assertEqual(corner, [(1.89, -0.45, 1.4), (2.84, -0.45, 1.4), (2.84, 0.5, 1.575)],
+                                 "the outer rail round the landing, its corner 0.05 m in, up to the second flight's first nosing")
+                self.assertEqual(sum(1 for _, _, f in runs[0] if f is None), 1, "the inner rail straight across the corner")
+                runs = cs.stair_runs(cs.refs["new-3"], {"inset": 0.05, "sides": "left"})
+                self.assertEqual([tuple(round(c, 6) for c in p[:2]) for p, q, f in runs[0] if f is None], [(1.89, 0.45), (2.84, 0.45), (2.84, -1.45)],
+                                 "a half turn: round the landing's far side to the second flight")
+                self.assertGreater(_shape(quarter)[1], _shape(straight)[1], "the panels")
+                self.assertGreater(_shape(half)[1], 0.0)
+                self.assertEqual(rule_errors(model), [])
+        model = base_model()
+        cs = core.ChangeSet(model)
+        cs.apply([self.STOREYS, self.stair("S1", [1, 1], risers=16, riser_height=0.175, tread_length=0.27),
+                  {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcBeam", "name": "B", "at": [0, 0], "z": 2, "rotation": 0,
+                   "shape": {"profile": "rectangle", "x": 0.1, "y": 0.2, "depth": 3, "along": "x"}}])
+        for op, words in ((self.railing("new-2"), "only for a railing along a stair"), (self.railing("new-1", inset=0.5), "less than half"),
+                          (dict(self.railing("new-1"), z=1), "z must be null or 0")):
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([op])
+                self.assertIn(words, str(caught.exception))
+
+    def test_sloping_slab(self):
+        """create_slab's slope: the top in the sloping plane through the storey at `at` (or the lowest corner), the edges plumb, the
+        thickness at right angles to the top; a type's layers down from it; mirrored exactly, with an opening; edit_element refuses."""
+        import ifcopenshell.util.element as el
+        for schema in self.SCHEMAS:
+            with self.subTest(schema):
+                model = base_model(schema)
+                cs = core.ChangeSet(model)
+                cs.apply([self.STOREYS,
+                          {"tool": "define_type", "kind": "slab", "name": "Deck", "layers": [{"material": "Concrete", "thickness": 0.2, "category": None, "role": None}], "predefined_type": None},
+                          {"tool": "create_slab", "storey": "Plan 1", "outline": [[0, 0], [6, 0], [6, 2], [0, 2]], "thickness": 0.2, "name": "Ramp",
+                           "slope": {"direction": 0, "angle": None, "rise": 0.5, "at": None}},
+                          {"tool": "create_slab", "storey": "Plan 1", "outline": [[10, 0], [14, 0], [14, 4], [10, 4]], "thickness": None, "type": "new-1", "name": "Terrace",
+                           "slope": {"direction": 270, "angle": math.degrees(math.atan(0.02)), "rise": None, "at": [12, 4]}},
+                          {"tool": "create_slab_opening", "slab_id": "new-2", "outline": None, "at": [2, 0.5], "width": 1, "length": 1, "depth": None, "side": None, "name": "Hole"}])
+                ramp, terrace = cs.refs["new-2"], cs.refs["new-3"]
+                pts, volume = _shape(ramp)
+                drop = 0.2 / math.cos(math.atan2(0.5, 6))
+                tops = {c: max(z for x, y, z in pts if (x, y) == c) for c in ((0, 0), (6, 0), (6, 2), (0, 2))}
+                self.assertEqual(tops, {(0, 0): 0.0, (6, 0): 0.5, (6, 2): 0.5, (0, 2): 0.0})
+                self.assertAlmostEqual(min(p[2] for p in pts), -round(drop, 4), 3, "straight down from the top, the thickness at right angles")
+                sloped = math.hypot(6, 0.5) * 2
+                self.assertAlmostEqual(volume, (sloped - 1 * math.hypot(1, 0.5 / 6)) * 0.2, 3, "less the hole")
+                q = el.get_pset(ramp, "Qto_SlabBaseQuantities")
+                self.assertAlmostEqual(q["GrossArea"], sloped, 6)
+                self.assertAlmostEqual(q["Width"], 0.2, 9)
+                tops = sorted(z for x, y, z in _shape(terrace)[0] if z > -0.01)
+                self.assertAlmostEqual(tops[-1], 0.08, 4, "2 % over 4 m, rising away from the drain at y = 4")
+                self.assertEqual(tops[0], 0.0)
+                usage = [r.RelatingMaterial for r in terrace.HasAssociations if r.is_a("IfcRelAssociatesMaterial")][0]
+                self.assertEqual((usage.is_a(), usage.DirectionSense), ("IfcMaterialLayerSetUsage", "NEGATIVE"))
+                self.assertTrue(any(n.startswith("slab Ramp rises 4.764 degrees (8.333 %) toward 0 degrees") for n in cs.notes))
+                self.assertIn("its top slopes", cs.parameters(ramp)["note"])
+                self.assertEqual(rule_errors(model), [])
+                core.ChangeSet(model).apply([{"tool": "mirror_elements", "ids": [ramp.id()], "start": [0, -1], "end": [6, -1]}])
+                pts, after = _shape(ramp)
+                self.assertAlmostEqual(after, volume, 6)
+                self.assertEqual({c: max(z for x, y, z in pts if (x, y) == c) for c in ((0, -2), (6, -2), (6, -4), (0, -4))},
+                                 {(0, -2): 0.0, (6, -2): 0.5, (6, -4): 0.5, (0, -4): 0.0}, "its mirror image, rising the same way")
+                self.assertEqual(rule_errors(model), [])
+        for slope, words in (({"direction": 0, "angle": 5, "rise": 0.5, "at": None}, "one of the two"), ({"direction": 0, "angle": None, "rise": None, "at": None}, "one of the two"),
+                             ({"direction": 0, "angle": 61, "rise": None, "at": None}, "at most 60")):
+            with self.subTest(slope=slope):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    core.ChangeSet(base_model()).apply([self.STOREYS, {"tool": "create_slab", "storey": "Plan 1", "outline": [[0, 0], [6, 0], [6, 2]], "thickness": 0.2, "name": None, "slope": slope}])
+                self.assertIn(words, str(caught.exception))
+
+    def test_roof_over_an_outline(self):
+        """create_roof follows an outline that is not a rectangle along x and y: flat and shed over an L, hip over a hexagon and a
+        triangle, a gable turned by direction; a hip over an L still covers its bounding box. edit_element only lifts such a roof, and
+        walls reach up under it."""
+        import ifcopenshell.util.element as el
+        L = [[0, 0], [10, 0], [10, 4], [4, 4], [4, 9], [0, 9]]
+        hexagon = [[3 + 3 * math.cos(math.radians(60 * i)), 3 + 3 * math.sin(math.radians(60 * i))] for i in range(6)]
+        a = math.radians(30)
+        turned = [[30, 0], [30 + 8 * math.cos(a), 8 * math.sin(a)], [30 + 8 * math.cos(a) - 5 * math.sin(a), 8 * math.sin(a) + 5 * math.cos(a)], [30 - 5 * math.sin(a), 5 * math.cos(a)]]
+
+        def roof(shape, outline, name, **kw):
+            op = {"tool": "create_roof", "storey": "Plan 1", "shape": shape, "outline": outline, "pitch": 0 if shape == "flat" else 30, "overhang": 0.5,
+                  "thickness": 0.25, "ridge": None, "base": 3, "name": name}
+            op.update(kw)
+            return op
+        for schema in self.SCHEMAS:
+            with self.subTest(schema):
+                model = base_model(schema)
+                cs = core.ChangeSet(model)
+                cs.apply([self.STOREYS, roof("flat", L, "Flat"), roof("shed", L, "Shed"), roof("hip", hexagon, "Hexagon"),
+                          roof("hip", [[20, 0], [26, 0], [23, 5]], "Triangle"), roof("gable", turned, "Turned", direction=30),
+                          roof("hip", [[p[0] + 40, p[1]] for p in L], "Box")])
+                slabs = {r.Name: [o for rel in r.IsDecomposedBy for o in rel.RelatedObjects] for r in model.by_type("IfcRoof")}
+                self.assertEqual({k: len(v) for k, v in slabs.items()}, {"Flat": 1, "Shed": 1, "Hexagon": 6, "Triangle": 3, "Turned": 2, "Box": 4})
+                from shapely.geometry import Polygon
+                wide = Polygon(L).buffer(0.5, join_style=2)
+                self.assertAlmostEqual(_shape(slabs["Flat"][0])[1], wide.area * 0.25, 4, "the L widened by the overhang")
+                self.assertAlmostEqual(el.get_pset(cs.refs["new-2"], "Qto_RoofBaseQuantities")["ProjectedArea"], wide.area, 4)
+                top = max(p[2] for s in slabs["Hexagon"] for p in _shape(s)[0])
+                self.assertAlmostEqual(top, 3 + 3 * math.cos(math.radians(30)) * math.tan(a) + 0.25 / math.cos(a), 3, "a point over the hexagon's middle")
+                for s in slabs["Turned"]:
+                    falls = core._cs_unit([float(c) for c in s.Representation.Representations[0].Items[0].Position.Axis.DirectionRatios])
+                    self.assertAlmostEqual(abs(falls[0] * math.cos(a) + falls[1] * math.sin(a)), 0.0, 9, "the ridge along the given direction")
+                self.assertIn("the roof's outline is not a rectangle along x and y (6 corners) nor convex, so the hip roof covers its bounding box; "
+                              "give a convex outline, or make one roof for each rectangle of it", cs.notes)
+                self.assertIn("follows an outline", cs.parameters(cs.refs["new-3"])["note"])
+                self.assertEqual(rule_errors(model), [])
+                hexa = cs.refs["new-3"]
+                cs.apply([{"tool": "edit_element", "id": hexa.id(), "base": 3.5},
+                          {"tool": "create_wall", "storey": "Plan 1", "start": [1, 3], "end": [5, 3], "thickness": 0.2, "height": 2, "name": "Under"},
+                          {"tool": "extend_walls", "ids": ["new-7"], "to": hexa.id()}])
+                self.assertAlmostEqual(min(p[2] for s in slabs["Hexagon"] for p in _shape(s)[0]), 3.5 - 0.5 * math.tan(a), 3, "lifted half a metre")
+                wall = _shape(cs.refs["new-7"])[0]
+                self.assertAlmostEqual(max(p[2] for p in wall), 3.5 + 3 * math.cos(a) * math.tan(a), 3, "the wall up to the underside over the middle")
+                self.assertAlmostEqual(max(p[2] for p in wall if p[0] < 1.001), 3.5 + math.sin(math.radians(60)) * math.tan(a), 3, "and clipped by the faces toward its ends")
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([{"tool": "edit_element", "id": hexa.id(), "pitch": 40}])
+                self.assertIn("edit_element only lifts", str(caught.exception))
+        for op, words in ((roof("hip", L, "Roof", direction=0), "leave it null for a hip roof"), (roof("gable", L, "Roof", direction=0, ridge="x"), "not both"),
+                          (roof("shed", [[0, 0], [6, 0], [0, 4], [3, -1], [6, 4]], "Roof"), "does not cross itself")):
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    core.ChangeSet(base_model()).apply([self.STOREYS, op])
+                self.assertIn(words, str(caught.exception))
+
+
+@unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
+class RenovationTest(unittest.TestCase):
+    """set_status, create_phase, assign_phase, remove_phase and phase_facts (1.39.0, catalogue 1.35.0): what stands, what is built
+    and what is taken down, and when, as IFC4 and later hold it: Status in each element's common set, the phases as IfcTask in an
+    IfcWorkSchedule, the elements they operate on by an IfcRelAssignsToProcess."""
+    BOX = [[0, 0], [8, 0], [8, 6], [0, 6], [0, 0]]
+
+    def model(self, schema="IFC4X3_ADD2", changeset_id=None):
+        """Four walls round a room (new-1 to new-4, the first EXISTING by its create step), a door in the first (new-5), a slab
+        (new-6), a column (new-7), a shed that stands already (new-8, a proxy) and the room (new-9)."""
+        model = base_model(schema)
+        cs = core.ChangeSet(model, changeset_id=changeset_id)
+        ops = [{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}], "grid": None}]
+        ops += [{"tool": "create_wall", "storey": "Plan 1", "start": a, "end": b, "thickness": 0.2, "height": 3, "name": "W%d" % (i + 1)}
+                for i, (a, b) in enumerate(zip(self.BOX, self.BOX[1:]))]
+        ops[1]["status"] = "EXISTING"
+        ops += [{"tool": "create_opening", "wall_id": "new-1", "offset": 2, "width": 0.9, "height": 2.1, "sill": 0, "fill": "door", "name": "D1"},
+                {"tool": "create_slab", "storey": "Plan 1", "outline": self.BOX[:4], "thickness": 0.25, "name": "Floor"},
+                {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcColumn", "predefined_type": "COLUMN", "object_type": None, "name": "C1", "at": [4, 3], "z": 0,
+                 "rotation": 0, "shape": {"profile": "rectangle", "x": 0.3, "y": 0.3, "radius": None, "outline": None, "depth": 3, "along": "z"}, "stair": None, "part_of": None, "host": None},
+                {"tool": "create_existing_building", "name": "Shed", "outline": [[12, 0], [15, 0], [15, 3], [12, 3]], "base": 0, "height": 2.5, "top": None, "status": None, "building": None},
+                {"tool": "create_spaces", "storey": "Plan 1", "rooms": [{"at": [2, 2], "name": "Room"}]}]
+        cs.apply(ops)
+        return model, cs
+
+    PHASES = [{"tool": "create_phase", "name": "Demolition", "identification": "E1", "schedule": "Renovation", "predefined_type": "DEMOLITION",
+               "start": "2027-03-01", "finish": "2027-03-31"},
+              {"tool": "create_phase", "name": "New build", "identification": "E2", "description": "The extension", "schedule": "Renovation",
+               "predefined_type": "CONSTRUCTION", "start": "2027-04-01", "finish": "2027-09-30", "sequence_after": "new-10"}]
+
+    @staticmethod
+    def status(e):
+        import ifcopenshell.util.element as el
+        return {k: v["Status"] for k, v in el.get_psets(e, psets_only=True).items() if "Status" in v}
+
+    def test_status(self):
+        for schema in ("IFC4X3_ADD2", "IFC4"):
+            with self.subTest(schema):
+                model, cs = self.model(schema)
+                r = cs.refs
+                door = r["new-5"]
+                self.assertTrue(door.is_a("IfcDoor") or door.is_a("IfcOpeningElement"), door)
+                cs.apply([{"tool": "set_status", "ids": ["new-1", "new-5", "new-6", "new-7", "new-8"], "status": "demolish"},
+                          {"tool": "set_status", "ids": ["new-2"], "status": "NEW"}])
+                self.assertEqual(self.status(r["new-1"]), {"Pset_WallCommon": ["DEMOLISH"]}, "over the create step's EXISTING")
+                self.assertEqual(self.status(r["new-2"]), {"Pset_WallCommon": ["NEW"]})
+                self.assertEqual(self.status(r["new-6"]), {"Pset_SlabCommon": ["DEMOLISH"]})
+                self.assertEqual(self.status(r["new-7"]), {"Pset_ColumnCommon": ["DEMOLISH"]})
+                self.assertEqual(self.status(r["new-8"]), {"Pset_BuildingElementProxyCommon": ["DEMOLISH"]}, "over its EXISTING")
+                self.assertEqual(list(self.status(door).values()), [["DEMOLISH"]])
+                self.assertEqual(cs.status_of(r["new-3"]), None, "a wall no step gave a status")
+                for e in (r["new-1"], r["new-8"]):
+                    [prop] = [p for rel in e.IsDefinedBy if rel.is_a("IfcRelDefinesByProperties")
+                              for p in getattr(rel.RelatingPropertyDefinition, "HasProperties", ()) if p.Name == "Status"]
+                    self.assertEqual((prop.is_a(), prop.EnumerationReference.Name), ("IfcPropertyEnumeratedValue", "PEnum_ElementStatus"))
+                self.assertEqual(len(model.by_type("IfcPropertyEnumeration")), 1, "one enumeration, shared")
+                self.assertEqual(rule_errors(model), [])
+                for op, words in (({"ids": ["new-9"], "status": "NEW"}, "#%d IfcSpace has no property set with Status" % r["new-9"].id()),
+                                  ({"ids": ["new-1"], "status": "RENOVATED"}, "status must be one of NEW, EXISTING")):
+                    with self.assertRaises(core.ModelOpsError) as caught:
+                        cs.apply([dict(op, tool="set_status")])
+                    self.assertIn(words, str(caught.exception))
+        model, _ = self.model()
+        t = core.ChangeSet(model)
+        t.apply([{"tool": "define_type", "kind": "wall", "name": "T", "predefined_type": None, "layers": [{"material": "Concrete", "thickness": 0.2, "category": None, "role": None}]}])
+        with self.assertRaises(core.ModelOpsError) as caught:
+            t.apply([{"tool": "set_status", "ids": ["new-1"], "status": "NEW"}])
+        self.assertIn("is a type", str(caught.exception))
+
+    def test_status_sets(self):
+        """status_set walks up the class hierarchy and takes a TypeCommon set where IFC keeps Status there (furniture, terminals)."""
+        import ifcopenshell.api.root
+        for schema, cases in (("IFC4X3_ADD2", {"IfcWall": "Pset_WallCommon", "IfcFurniture": "Pset_FurnitureTypeCommon", "IfcSanitaryTerminal": "Pset_SanitaryTerminalTypeCommon",
+                                                "IfcFooting": "Pset_FootingCommon", "IfcCovering": "Pset_CoveringCommon", "IfcSpace": None, "IfcAnnotation": None}),
+                              ("IFC4", {"IfcWallStandardCase": "Pset_WallCommon", "IfcDoorStandardCase": "Pset_DoorCommon", "IfcFurniture": "Pset_FurnitureTypeCommon",
+                                        "IfcBuildingStorey": None}),
+                              ("IFC2X3", {"IfcWall": None, "IfcBuildingElementProxy": None})):
+            model = base_model(schema)
+            cs = core.ChangeSet(model)
+            for cls, name in cases.items():
+                e = ifcopenshell.api.root.create_entity(model, ifc_class=cls)
+                self.assertEqual(cs.status_set(e), name, (schema, cls))
+        two = base_model("IFC2X3")
+        with self.assertRaises(core.ModelOpsError) as caught:
+            core.ChangeSet(two).apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}], "grid": None},
+                                       {"tool": "create_wall", "storey": "Plan 1", "start": [0, 0], "end": [4, 0], "thickness": 0.2, "height": 3},
+                                       {"tool": "set_status", "ids": ["new-1"], "status": "NEW"}])
+        self.assertIn("IFC2X3's common property sets have no Status", str(caught.exception))
+
+    def test_phases(self):
+        for schema in ("IFC4X3_ADD2", "IFC4"):
+            with self.subTest(schema):
+                model, cs = self.model(schema)
+                cs.apply(self.PHASES + [{"tool": "assign_phase", "ids": ["new-1", "new-5", "new-8"], "phase": "new-10"},
+                                        {"tool": "assign_phase", "ids": ["new-2", "new-9"], "phase": "New build"},
+                                        {"tool": "assign_phase", "ids": ["new-2", "new-3"], "phase": "new-11"},
+                                        {"tool": "set_status", "ids": ["new-1", "new-5", "new-8"], "status": "DEMOLISH"},
+                                        {"tool": "set_status", "ids": ["new-2", "new-3"], "status": "NEW"}])
+                demolition, build = cs.refs["new-10"], cs.refs["new-11"]
+                [schedule] = model.by_type("IfcWorkSchedule")
+                self.assertEqual((schedule.Name, schedule.PredefinedType, schedule.StartTime, schedule.FinishTime),
+                                 ("Renovation", "PLANNED", "2027-03-01T00:00:00", "2027-09-30T23:59:59"))
+                [declares] = [r for r in schedule.HasContext]
+                self.assertEqual((declares.is_a(), declares.RelatingContext.is_a()), ("IfcRelDeclares", "IfcProject"))
+                [control] = schedule.Controls
+                self.assertEqual((control.is_a(), list(control.RelatedObjects)), ("IfcRelAssignsToControl", [demolition, build]))
+                self.assertEqual((demolition.Name, demolition.Identification, demolition.PredefinedType, demolition.IsMilestone), ("Demolition", "E1", "DEMOLITION", False))
+                tt = demolition.TaskTime
+                self.assertEqual((tt.ScheduleStart, tt.ScheduleFinish, tt.ScheduleDuration, tt.DurationType), ("2027-03-01T00:00:00", "2027-03-31T23:59:59", "P31D", "ELAPSEDTIME"))
+                [seq] = build.IsSuccessorFrom
+                self.assertEqual((seq.RelatingProcess, seq.SequenceType), (demolition, "FINISH_START"))
+                [on] = build.OperatesOn
+                self.assertEqual((on.is_a(), [e.Name for e in on.RelatedObjects]), ("IfcRelAssignsToProcess", ["W2", "Room", "W3"]), "one assignment, W2 once")
+                facts = cs.phase_facts()
+                g = lambda ref: cs.refs[ref].GlobalId  # noqa: E731
+                self.assertEqual(facts["schedules"], [{"id": schedule.GlobalId, "name": "Renovation", "identification": None, "predefined_type": "PLANNED",
+                                                       "start": "2027-03-01", "finish": "2027-09-30", "phases": [demolition.GlobalId, build.GlobalId]}])
+                self.assertEqual(facts["phases"][1], {"id": build.GlobalId, "name": "New build", "identification": "E2", "predefined_type": "CONSTRUCTION",
+                                                      "schedule": schedule.GlobalId, "parent": None, "start": "2027-04-01", "finish": "2027-09-30",
+                                                      "after": [demolition.GlobalId], "elements": [g("new-2"), g("new-9"), g("new-3")]})
+                self.assertEqual(facts["elements"][g("new-1")], {"status": "DEMOLISH", "phases": [demolition.GlobalId]})
+                self.assertEqual(facts["elements"][g("new-2")], {"status": "NEW", "phases": [build.GlobalId]})
+                self.assertEqual(facts["elements"][g("new-9")], {"status": None, "phases": [build.GlobalId]}, "a space has no status")
+                self.assertNotIn(g("new-4"), facts["elements"], "neither a status nor a phase")
+                self.assertEqual(rule_errors(model), [])
+                # A step taken out again, and a refusal for what a phase cannot take.
+                cs.apply([{"tool": "assign_phase", "ids": ["new-9"], "phase": "New build", "remove": True}])
+                self.assertEqual([e.Name for e in build.OperatesOn[0].RelatedObjects], ["W2", "W3"])
+                for op, words in (({"tool": "create_phase", "name": "New build", "schedule": "Renovation", "predefined_type": "CONSTRUCTION"}, "has a phase named 'New build' already"),
+                                  ({"tool": "create_phase", "name": "X", "predefined_type": "PAINTING"}, "predefined_type must be one of"),
+                                  ({"tool": "create_phase", "name": "X", "predefined_type": "MOVE", "start": "2027-05-01", "finish": "2027-04-01"}, "is before start"),
+                                  ({"tool": "create_phase", "name": "X", "predefined_type": "MOVE", "start": "1 May"}, "must be a date YYYY-MM-DD"),
+                                  ({"tool": "create_phase", "name": "X", "predefined_type": "MOVE", "sequence_after": "Nothing"}, "no phase named 'Nothing'"),
+                                  ({"tool": "assign_phase", "ids": [schedule.id()], "phase": "Demolition"}, "not a product a phase can build"),
+                                  ({"tool": "assign_phase", "ids": ["new-1"], "phase": cs.refs["new-1"].GlobalId}, "not a phase (an IfcTask)"),
+                                  ({"tool": "delete_elements", "ids": [demolition.GlobalId], "confirm": True}, "remove a phase with remove_phase"),
+                                  ({"tool": "remove_phase", "id": "Demolition"}, "confirm must be true")):
+                    with self.assertRaises(core.ModelOpsError, msg=op) as caught:
+                        cs.apply([op])
+                    self.assertIn(words, str(caught.exception))
+        model, cs = self.model("IFC4")
+        with self.assertRaises(core.ModelOpsError) as caught:
+            cs.apply([{"tool": "create_phase", "name": "Check", "predefined_type": "INSPECTION"}])
+        self.assertIn("INSPECTION is not a PredefinedType of IfcTask in IFC4", str(caught.exception))
+        with self.assertRaises(core.ModelOpsError) as caught:
+            core.ChangeSet(base_model("IFC2X3")).apply([{"tool": "create_phase", "name": "Demolition", "predefined_type": "DEMOLITION"}])
+        self.assertIn("IFC2X3 has none of them", str(caught.exception))
+        self.assertEqual(core.ChangeSet(base_model("IFC2X3")).phase_facts(), {"schedules": [], "phases": [], "elements": {}}, "read in IFC2X3 too")
+
+    def test_default_schedule_and_names(self):
+        """Without a schedule the model's one schedule, or a new one named Phases; a name two phases share is refused."""
+        model, cs = self.model()
+        cs.apply([{"tool": "create_phase", "name": "Stage 1", "predefined_type": "CONSTRUCTION"},
+                  {"tool": "create_phase", "name": "Stage 2", "predefined_type": "CONSTRUCTION"},
+                  {"tool": "create_phase", "name": "Stage 1", "schedule": "Other", "predefined_type": "CONSTRUCTION"}])
+        self.assertEqual(sorted(s.Name for s in model.by_type("IfcWorkSchedule")), ["Other", "Phases"])
+        self.assertEqual(cs.refs["new-11"].TaskTime, None, "no dates, no task time")
+        self.assertEqual(len(cs.phase_tasks(cs.schedule_named("Phases", False))), 2)
+        for op, words in (({"tool": "assign_phase", "ids": ["new-1"], "phase": "Stage 1"}, "2 phases are named 'Stage 1'"),
+                          ({"tool": "create_phase", "name": "Stage 3", "predefined_type": "CONSTRUCTION"}, "the model has 2 work schedules")):
+            with self.assertRaises(core.ModelOpsError) as caught:
+                cs.apply([op])
+            self.assertIn(words, str(caught.exception))
+        self.assertEqual(rule_errors(model), [])
+
+    def test_remove_phase(self):
+        """remove_phase takes the task with its time, sequences, assignments and the tasks another program nested in it; a schedule
+        left without tasks goes with its declaration; the elements stay."""
+        import ifcopenshell.api.sequence
+        model, cs = self.model()
+        cs.apply(self.PHASES + [{"tool": "assign_phase", "ids": ["new-1", "new-8"], "phase": "new-10"}, {"tool": "assign_phase", "ids": ["new-2"], "phase": "new-11"}])
+        demolition, build = cs.refs["new-10"], cs.refs["new-11"]
+        ifcopenshell.api.sequence.add_task(model, parent_task=demolition, name="Strip-out")  # as another program nests one
+        ifcopenshell.api.sequence.assign_product(model, relating_product=cs.refs["new-3"], related_object=build)  # Bonsai's output
+        self.assertEqual(cs.phase_facts()["phases"][2]["parent"], demolition.GlobalId)
+        self.assertEqual(cs.phase_facts()["phases"][1]["elements"], [cs.refs["new-2"].GlobalId, cs.refs["new-3"].GlobalId], "outputs too")
+        top = len(model.by_type("IfcRelAssignsToProcess"))
+        cs.apply([{"tool": "remove_phase", "id": "Demolition", "confirm": True}])
+        self.assertEqual([t.Name for t in model.by_type("IfcTask")], ["New build"])
+        self.assertEqual((len(model.by_type("IfcTaskTime")), len(model.by_type("IfcRelSequence")), len(model.by_type("IfcRelNests")),
+                          len(model.by_type("IfcRelAssignsToProcess"))), (1, 0, 0, top - 1))
+        self.assertEqual(sorted(d["name"] for d in cs.deleted if d["ifc_class"] == "IfcTask"), ["Demolition", "Strip-out"])
+        self.assertIsNotNone(model.by_id(cs.refs["new-1"].id()), "the elements stay")
+        self.assertEqual(rule_errors(model), [])
+        cs.apply([{"tool": "remove_phase", "id": "new-11", "confirm": True}])
+        self.assertEqual([list(model.by_type(k)) for k in ("IfcWorkSchedule", "IfcTask", "IfcRelDeclares", "IfcRelAssignsToControl", "IfcRelAssignsToProcess", "IfcRelAssignsToProduct")],
+                         [[], [], [], [], [], []], "the schedule went with its last phase")
+        self.assertEqual(rule_errors(model), [])
+
+    def test_delete_copy_and_derived(self):
+        """A deleted element leaves its phases (an assignment left empty goes), a copy is in its original's phases, and the GlobalIds
+        of the schedule, the phases and their relationships are derived."""
+        model, cs = self.model(changeset_id="renovation")
+        cs.apply(self.PHASES + [{"tool": "assign_phase", "ids": ["new-8"], "phase": "new-10"}, {"tool": "assign_phase", "ids": ["new-2", "new-3"], "phase": "new-11"},
+                                {"tool": "copy_elements", "ids": ["new-2"], "dx": 0, "dy": 1, "dz": 0},
+                                {"tool": "delete_elements", "ids": ["new-8"], "confirm": True}])
+        copy = cs.refs["new-12"]
+        self.assertEqual([e.Name for e in cs.refs["new-11"].OperatesOn[0].RelatedObjects], ["W2", "W3", copy.Name])
+        self.assertEqual(cs.refs["new-10"].OperatesOn, (), "the shed's assignment went with it")
+        self.assertEqual(rule_errors(model), [])
+        guids = lambda m: sorted(x.GlobalId for k in ("IfcWorkSchedule", "IfcTask", "IfcRelAssignsToControl", "IfcRelSequence", "IfcRelDeclares") for x in m.by_type(k))  # noqa: E731
+        made = []
+        for _ in range(2):
+            again, cs2 = self.model(changeset_id="renovation")
+            cs2.apply(self.PHASES)
+            made.append(guids(again))
+        self.assertEqual(made[0], made[1], "the same steps give the same GlobalIds")
+        self.assertEqual(len(made[0]), 6, "the schedule, two phases, the control, the sequence and the declaration")
 
 
 if __name__ == "__main__":
