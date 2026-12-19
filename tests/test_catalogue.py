@@ -51,6 +51,21 @@ class CatalogueTest(unittest.TestCase):
         self.assertEqual(len(problems), 2, problems)
         self.assertTrue(all("operation create_wall: examples[0].operation" in p for p in problems), problems)
 
+    def test_example_refs(self):
+        """A ref in an example names what an earlier example of the change set made, of the kind its field takes."""
+        ex = self.op(self.catalogue, "cut_terrain")["examples"][0]["operation"]
+        self.assertEqual(ex["id"], "new-31", "the first terrain, counted without the examples of another model")
+        for ref, problem in (("new-30", "names what create_separation_line made, of kind element, not terrain"), ("new-12", "names what an earlier example deleted"),
+                             ("new-99", "names nothing")):
+            broken = copy.deepcopy(self.catalogue)
+            self.op(broken, "cut_terrain")["examples"][0]["operation"]["id"] = ref
+            self.assertTrue(any(problem in p for p in check_catalogue.check(broken)), (ref, check_catalogue.check(broken)))
+        broken = copy.deepcopy(self.catalogue)
+        self.op(broken, "create_opening")["examples"][1]["operation"]["type"] = "new-4"
+        self.assertIn("operation create_opening: examples[1]: type new-4 names what create_wall made, of kind element, not type", check_catalogue.check(broken))
+        self.assertFalse(check_catalogue.in_change_set({"tool": "copy_elements", "ids": ["2Wq7Hn0xK4vBc9Ls1Df3gT"]}))
+        self.assertEqual(check_catalogue.refs_made({"tool": "array_elements", "ids": ["new-1", "new-2"], "count": 3}, "per_item"), 4)
+
     def test_main_exit_codes(self):
         with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()) as printed:
             good, bad = Path(folder) / "good.json", Path(folder) / "bad.json"

@@ -256,6 +256,79 @@ def check_operation(op, i, limits, enums):
     return out
 
 
+# ---- the refs of the examples (conventions.examples) ------------------------------------------------------------------
+
+REF = re.compile(r"^new-([1-9][0-9]*)$")
+# The fields that name an element, as the examples use them.
+NAMING = ("id", "ids", "wall_id", "slab_id", "to")
+# What a ref names, by the operation that made it; every other operation that gives refs makes elements.
+MAKES = {"define_type": "type", "append_type": "type", "lift_type": "type", "define_type_from_element": "type", "create_building": "building",
+         "create_terrain": "terrain", "create_property_line": "annotation"}
+# The kinds a ref may name, by field, and by operation and field where the operation takes fewer or more.
+TAKES = {"type": ("type",)}
+TAKES_BY_OPERATION = {("cut_terrain", "id"): ("terrain",), ("set_reference_designation", "designations.id"): ("type", "element", "terrain", "building")}
+ELEMENTS = ("element", "terrain")
+
+
+def in_change_set(operation):
+    """Whether an example is of the examples' change set: not one that names an element of another model by its GlobalId or
+    STEP id, takes a type from a library, or makes rooms (create_spaces needs walls that close)."""
+    o = operation
+    named = [o.get(k) for k in NAMING if k != "ids"] + list(o.get("ids") or []) + [i.get("id") for i in o.get("items") or [] if isinstance(i, dict)]
+    return not (o.get("tool") == "create_spaces" or o.get("library") is not None or any(n is not None and not REF.match(str(n)) for n in named))
+
+
+def refs_made(operation, ref):
+    """How many refs an example of the change set gives, by its operation's ref (one, per_item or none)."""
+    if ref == "one":
+        return 1
+    if ref != "per_item":
+        return 0
+    o = operation
+    if o.get("tool") == "create_spaces":
+        return len(o.get("rooms") or [])
+    return len(o.get("ids") or []) * (o["count"] - 1 if isinstance(o.get("count"), int) else 1)
+
+
+def refs_named(value, path=()):
+    """The refs in an example's operation, each with the field that names it (designations.id for a list of objects)."""
+    if isinstance(value, dict):
+        for k, v in value.items():
+            yield from refs_named(v, path + (k,))
+    elif isinstance(value, list):
+        for v in value:
+            yield from refs_named(v, path)
+    elif isinstance(value, str) and REF.match(value):
+        yield ".".join(path), value
+
+
+def check_refs(ops):
+    """The examples of the change set in the catalogue's order: each ref names what an earlier example made, of a kind its field
+    takes, and not what an example deleted."""
+    out, made, deleted = [], [], set()
+    for op in ops:
+        if not isinstance(op, dict) or not isinstance(op.get("examples"), list):
+            continue
+        for j, example in enumerate(op["examples"]):
+            o = example.get("operation") if isinstance(example, dict) else None
+            if not isinstance(o, dict) or not in_change_set(o):
+                continue
+            at = "operation %s: examples[%d]" % (op.get("name"), j)
+            for field, ref in refs_named(o):
+                n = int(REF.match(ref).group(1))
+                takes = TAKES_BY_OPERATION.get((op.get("name"), field)) or TAKES.get(field) or ELEMENTS
+                if n > len(made):
+                    out.append("%s: %s %s names nothing; the examples before it give new-1 to new-%d" % (at, field, ref, len(made)))
+                elif ref in deleted:
+                    out.append("%s: %s %s names what an earlier example deleted" % (at, field, ref))
+                elif made[n - 1][1] not in takes:
+                    out.append("%s: %s %s names what %s made, of kind %s, not %s" % (at, field, ref, made[n - 1][0], made[n - 1][1], " or ".join(takes)))
+            if o.get("tool") == "delete_elements":
+                deleted |= {r for r in o.get("ids") or [] if isinstance(r, str)}
+            made += [(op.get("name"), MAKES.get(op.get("name"), "element"))] * refs_made(o, op.get("ref"))
+    return out
+
+
 def check(catalogue):
     """Every problem of a catalogue (as load() gives it), as texts; empty when it is clean."""
     out = keys(catalogue, TOP, "catalogue")
@@ -311,6 +384,7 @@ def check(catalogue):
         return out + ["operations must be a non-empty list and tools a list"]
     for i, op in enumerate(ops):
         out += check_operation(op, i, limits, enums)
+    out += check_refs(ops)
     for i, tool in enumerate(tools):
         where = "tools[%d]" % i
         bad = keys(tool, TOOL, where)

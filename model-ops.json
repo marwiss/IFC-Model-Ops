@@ -12,7 +12,7 @@
     "guid_pattern": "^[0-9A-Za-z_$]{22}$",
     "ref_pattern": "^new-[1-9][0-9]*$",
     "additive": "Operations and fields are only ever added, never changed or removed; a reader ignores no field it knows and refuses an operation with a field it does not know.",
-    "examples": "The examples of all operations, taken in the catalogue's order, are one change set: a ref new-n in an example names what an earlier example created."
+    "examples": "The examples of all operations, taken in the catalogue's order, are one change set: a ref new-n in an example names what an earlier example created. An example that names an element of another model by its GlobalId or STEP id, takes a type from a library, or makes rooms (create_spaces) is not of that change set, and its refs are not counted."
   },
   "limits": {
     "max_steps": {

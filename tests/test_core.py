@@ -6,6 +6,7 @@ The first tests need the standard library alone. Those that apply operations nee
     python -I -m unittest discover -s tests
 """
 
+import contextlib
 import importlib.util
 import json
 import math
@@ -21,6 +22,9 @@ with open(os.path.join(ROOT, "model-ops.json"), encoding="utf-8") as fh:
     CATALOGUE = json.load(fh)
 HAS_IFCOPENSHELL = importlib.util.find_spec("ifcopenshell") is not None
 CS = core._ChangeSet
+_spec = importlib.util.spec_from_file_location("check_catalogue", os.path.join(ROOT, "tools", "check_catalogue.py"))
+check_catalogue = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(check_catalogue)
 
 # The limits the core holds with a constant of its own, by the catalogue's name.
 CONSTANTS = {"max_ids": CS.MAX_IDS, "max_parents": CS.MAX_PARENTS, "max_rooms": CS.MAX_ROOMS, "max_outline": CS.MAX_OUTLINE, "max_depth": CS.MAX_DEPTH,
@@ -106,15 +110,7 @@ def examples():
     """The catalogue's examples in its order, without those a new model cannot take: the ones that name an element by a GlobalId
     or a STEP id of another model, the rooms, which need walls that close (test_spaces), and those that take a type from a library,
     which the host opens (LibraryTest). No later example names a room or a type from a library."""
-    out = []
-    for op in CATALOGUE["operations"]:
-        for ex in op["examples"]:
-            o = ex["operation"]
-            named = [o.get("id")] + list(o.get("ids") or []) + [o.get("wall_id"), o.get("slab_id"), o.get("to")] + [i.get("id") for i in o.get("items") or []]
-            if o["tool"] == "create_spaces" or o.get("library") is not None or any(n is not None and not str(n).startswith("new-") for n in named):
-                continue
-            out.append(o)
-    return out
+    return [ex["operation"] for op in CATALOGUE["operations"] for ex in op["examples"] if check_catalogue.in_change_set(ex["operation"])]
 
 
 @unittest.skipUnless(HAS_IFCOPENSHELL, "IfcOpenShell is not installed")
@@ -127,6 +123,19 @@ class CoreTest(unittest.TestCase):
         self.assertTrue(cs.created, "elements made")
         findings, errors = cs.findings()
         self.assertEqual(errors, 0, findings[:5])
+        kinds = {o["name"]: o["ref"] for o in CATALOGUE["operations"]}
+        counted = [(o["tool"], check_catalogue.MAKES.get(o["tool"], "element")) for o in examples() for _ in range(check_catalogue.refs_made(o, kinds[o["tool"]]))]
+        self.assertEqual(len(cs.refs), len(counted), "the refs check_catalogue counts are the ones the core gives")
+        what = {"type": "IfcTypeObject", "building": "IfcBuilding", "terrain": "IfcGeographicElement", "annotation": "IfcAnnotation", "element": "IfcElement"}
+        held = {r["ref"]: r["id"] for r in cs.created if r.get("ref")}
+
+        def kept(ref):  # what a later example deleted or merged away is not read again
+            try:
+                return model.by_id(held[ref])
+            except RuntimeError:
+                return None
+        self.assertEqual([t for i, (t, k) in enumerate(counted) if kept("new-%d" % (i + 1)) is not None and not kept("new-%d" % (i + 1)).is_a(what[k])], [],
+                         "and of the kinds it counts")
         self.assertEqual(len(model.by_type("IfcBuildingStorey")), 2)
         walls = model.by_type("IfcWall")
         self.assertEqual(len([w for w in walls if w.ContainedInStructure]), 2, "the storeys' walls")
@@ -494,6 +503,54 @@ class HistoryTest(unittest.TestCase):
             with self.subTest(bad=bad):
                 with self.assertRaises(core.ModelOpsError):
                     core.ChangeSet(base_model(), history=bad)
+
+
+@unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
+class OwnerCopyTest(unittest.TestCase):
+    """Copies in a model with owner histories, as a client's new building model has them (new_model and a change set with its
+    history): copy_class and copy_deep copy an element's quantity sets with their owner history, its user and its application, and
+    owner_copies gives what they own the change set's history and removes them, so the file keeps one IfcApplication (UR1, UR2)."""
+    BUILD = [{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}], "grid": None},
+             {"tool": "create_wall", "storey": "Plan 1", "start": [0, 0], "end": [8, 0], "thickness": 0.2, "height": 3},
+             {"tool": "create_slab", "storey": "Plan 1", "outline": [[0, 0], [8, 0], [8, 6], [0, 6]], "thickness": 0.25},
+             {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcColumn", "predefined_type": "COLUMN", "name": "C1", "at": [4, 3],
+              "z": 0, "rotation": 0, "shape": {"profile": "rectangle", "x": 0.3, "y": 0.3, "depth": 3}},
+             {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcColumn", "predefined_type": "COLUMN", "name": "C2", "at": [6, 3],
+              "z": 0, "rotation": 0, "shape": {"profile": "rectangle", "x": 0.3, "y": 0.3, "depth": 3}}]
+
+    def steps(self, model):
+        wall, slab = model.by_type("IfcWall")[0].GlobalId, model.by_type("IfcSlab")[0].GlobalId
+        c1, c2 = sorted((c for c in model.by_type("IfcColumn")), key=lambda c: c.Name)
+        return {"copy": [{"tool": "copy_elements", "ids": [wall, slab, c1.GlobalId], "dx": 0, "dy": 10, "dz": 0}],
+                "copy turned": [{"tool": "copy_elements", "ids": [wall], "dx": 0, "dy": 0, "dz": 0, "angle": 90, "about": [0, 0]}],
+                "array": [{"tool": "array_elements", "ids": [c1.GlobalId, slab], "count": 3, "dx": 0, "dy": 7, "dz": 0, "assembly": None}],
+                "type": [{"tool": "define_type_from_element", "id": c1.GlobalId, "name": "C 300x300"}],
+                "assembly": [{"tool": "create_assembly", "ids": [c1.GlobalId, c2.GlobalId], "name": "Frame", "predefined_type": "BRACED_FRAME",
+                              "object_type": None, "type_name": "Frame type"}],
+                "split": [{"tool": "split_wall", "id": wall, "at": 3}]}
+
+    def test_one_application(self):
+        for schema in ("IFC4X3_ADD2", "IFC4"):
+            for stamped in (True, False):
+                for name in ("copy", "copy turned", "array", "type", "assembly", "split"):
+                    with self.subTest(schema=schema, name=name, history=stamped):
+                        model = core.new_model(schema)
+                        core.ChangeSet(model, history={"application": HistoryTest.APP, "time": 1000}).apply(self.BUILD)
+                        self.assertTrue(model.by_type("IfcElementQuantity"), "the elements have quantity sets to copy")
+                        top = int(model.get_max_id())
+                        cs = core.ChangeSet(model, history={"application": HistoryTest.APP, "time": 2000} if stamped else None)
+                        cs.apply(self.steps(model)[name])
+                        self.assertEqual(len(model.by_type("IfcApplication")), 1)
+                        self.assertEqual(len(model.by_type("IfcPerson")), 1)
+                        for cls in core._ChangeSet.OWNER_CLASSES:
+                            self.assertEqual([x.id() for x in model.by_type(cls) if not model.get_total_inverses(x)], [], cls + " left unused")
+                        made = [e for e in model.by_type("IfcRoot") if e.id() > top]
+                        self.assertTrue(made)
+                        self.assertEqual([e.id() for e in made if e.OwnerHistory is None], [], "what the copies made has a history")
+                        self.assertEqual({e.OwnerHistory.OwningApplication.id() for e in made}, {model.by_type("IfcApplication")[0].id()})
+                        findings, errors = cs.findings()
+                        self.assertEqual(errors, 0, findings[:5])
+                        self.assertEqual(rule_errors(model), [])
 
 
 @unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
@@ -1789,6 +1846,7 @@ class AlignExtendFootingTest(unittest.TestCase):
         self.assertIn("no rectangular profile", str(caught.exception))
 
 
+@unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
 class FillTypeTest(unittest.TestCase):
     """edit_fill_type (1.12.0): a door's and a window's lining and panels."""
 
@@ -1974,6 +2032,41 @@ class CurtainTransomTest(unittest.TestCase):
                 self.assertIn(words, str(caught.exception))
 
 
+@contextlib.contextmanager
+def removed_instances_refused():
+    """IfcOpenShell 0.9.1 refuses to read an instance once it is removed ("Trying to access deleted instance reference"), where
+    0.9.0 still answers: while this lasts, its id() and is_a() refuse as well, so that a step that reads what it removed fails."""
+    import ifcopenshell
+    cls, gone = ifcopenshell.entity_instance, set()
+    ident, kind, remove = cls.id, cls.is_a, ifcopenshell.file.remove
+    saved = {name: cls.__dict__[name] for name in ("id", "is_a")}  # SWIG's method descriptors, put back as they were
+
+    def check(inst):
+        if inst.identity() in gone:
+            raise RuntimeError("Trying to access deleted instance reference")
+
+    def strict_id(inst):
+        check(inst)
+        return ident(inst)
+
+    def strict_is_a(inst, *args):
+        check(inst)
+        return kind(inst, *args)
+
+    def strict_remove(model, inst):
+        key = inst.identity()
+        out = remove(model, inst)
+        gone.add(key)
+        return out
+    cls.id, cls.is_a, ifcopenshell.file.remove = strict_id, strict_is_a, strict_remove
+    try:
+        yield
+    finally:
+        for name, method in saved.items():
+            setattr(cls, name, method)
+        ifcopenshell.file.remove = remove
+
+
 def rule_errors(model):
     """The findings of IfcOpenShell's check of the model with the schema's EXPRESS rules, which IfcOpenShell runs with pytest's
     assertion rewriting (without pytest the schema alone is checked)."""
@@ -2064,6 +2157,7 @@ class ChangeClassTest(unittest.TestCase):
         import ifcopenshell.util.element as el
         model, cs = FillTypeTest.house()
         left, right = sorted(model.by_type("IfcDoor"), key=lambda d: d.Name)
+        doors = [left.id(), right.id()]  # read before the change: reclass removes the instances
         for detach, words in ((None, "name them all"), (True, "has its shape from its type")):
             with self.subTest(detach=detach):
                 with self.assertRaises(core.ModelOpsError) as caught:
@@ -2075,7 +2169,7 @@ class ChangeClassTest(unittest.TestCase):
         cs.apply([{"tool": "change_class", "ids": [left.GlobalId, right.GlobalId], "ifc_class": "IfcWindow"}])
         t = model.by_id(tid)
         self.assertEqual((t.is_a(), [m.id() for m in t.RepresentationMaps], t.PartitioningType), ("IfcWindowType", maps, "NOTDEFINED"))
-        windows = [model.by_id(left.id()), model.by_id(right.id())]
+        windows = [model.by_id(i) for i in doors]
         self.assertTrue(all(w.is_a("IfcWindow") and w.FillsVoids and el.get_type(w) == t for w in windows))
         self.assertFalse([p for p in t.HasPropertySets if p.Name.startswith("Pset_Door")], "no door sets on a window type")
         self.assertTrue(any("Pset_DoorLiningProperties is not a set of IfcWindowType: LiningDepth" in n and "moved to Pset_WindowLiningProperties" in n
@@ -3498,7 +3592,8 @@ class ExistingBuildingTest(unittest.TestCase):
         self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
         self.assertEqual(rule_errors(model), [])
         # Deleted, the volume takes its building with it; the shed's site stays.
-        cs.apply([{"tool": "delete_elements", "ids": ["new-2", "new-3"], "confirm": True}])
+        with removed_instances_refused():  # the building is read after its volume is removed no more (0.9.1)
+            cs.apply([{"tool": "delete_elements", "ids": ["new-2", "new-3"], "confirm": True}])
         self.assertEqual([b.Name for b in model.by_type("IfcBuilding")], ["Building"])
         self.assertEqual([d["ifc_class"] for d in cs.deleted], ["IfcBuildingElementProxy", "IfcBuildingElementProxy", "IfcBuilding"])
         self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])

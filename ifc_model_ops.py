@@ -1174,6 +1174,15 @@ class _ChangeSet:
             the storey an operation names: a name that storeys of two buildings have is refused, and building/storey or the storey's
             GlobalId names one; without a name, the lowest of the first building that has storeys. A space's default height and a
             slab's IsExternal look at the storeys of its own building (storeys_beside).
+        every step
+            ends with owner_copies, in every schema: the owner histories that copies made (copy_class and copy_deep copy them with a
+            copy's quantity and property sets, with a second IfcApplication, IfcPersonAndOrganization and so on) give way to the
+            change set's own, or to none when the model has none, and are removed with what came with them (IfcApplication UR1
+            and UR2). This holds for copy_elements (turned or not), array_elements, split_wall, create_assembly,
+            define_type_from_element, append_type and lift_type; rotate_elements and mirror_elements copy nothing.
+        delete_elements
+            reads all that goes (the records, the hosts, the placements, the buildings) before it removes anything, and removes
+            by STEP id, so that nothing removed is read again: IfcOpenShell 0.9.1 refuses that where 0.9.0 still answered.
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line")
@@ -4000,22 +4009,26 @@ class _ChangeSet:
                                                % (e.id(), _ifc_text(e.Name) or "", why))
                     self.touch(wall)  # the host's net quantities
 
+    OWNER_CLASSES = ("IfcOwnerHistory", "IfcPersonAndOrganization", "IfcPerson", "IfcApplication", "IfcOrganization", "IfcActorRole", "IfcAddress")
+
     def owner_copies(self, top):
-        """The owner histories (IFC2X3) that copy_class copied with a copy's property and quantity sets, with copies of their user and
-        application, made after the instance `top`: what they own gets the change set's owner history instead and the copies are
-        dropped, so that the file keeps one IfcApplication (IfcApplication's UR1 and UR2) (1.33.0)."""
-        for h in [h for h in self.m.by_type("IfcOwnerHistory") if h.id() > top]:
-            app = h.OwningApplication
-            if app is None or app.id() <= top:
-                continue  # made anew by IfcOpenShell for the copy, naming the file's own application
-            keep = self.owner if self.owner is not None and self.owner.id() <= top else next(
-                (x for x in self.m.by_type("IfcOwnerHistory") if x.id() <= top), None)
-            if keep is None:
-                continue
+        """The owner histories made after the instance `top` that the core did not make: those copy_class and copy_deep copied with a
+        copy's property and quantity sets (in every schema, with copies of their user and application), those IfcOpenShell's API
+        made, and those a library's type brought along. What they own gets the change set's owner history instead (self.owner, none
+        when the model has none), and they and the people, organisations and applications made with them that nothing uses any
+        more are removed, so that the file keeps one IfcApplication (IfcApplication's UR1 and UR2) and no personal data comes in
+        with a copy. Every step ends with it (apply_all), and the library steps call it themselves (1.34.0)."""
+        made = [h for h in self.m.by_type("IfcOwnerHistory") if h.id() > top]
+        if not made:
+            return
+        for h in made:
             for x in list(self.m.get_inverse(h)):
                 if x.is_a("IfcRoot") and x.OwnerHistory == h:
-                    x.OwnerHistory = keep
-            self.drop(h)
+                    x.OwnerHistory = self.owner
+        for cls in self.OWNER_CLASSES:
+            for e in [x for x in self.m.by_type(cls) if x.id() > top]:
+                if not self.m.get_total_inverses(e):
+                    self.m.remove(e)
 
     def copy_product(self, e, copies):
         """A copy of the product e (copy_class) with a copy of its shape (copy_deep, sharing the contexts and the types' maps), in
@@ -6181,28 +6194,32 @@ class _ChangeSet:
 
     def op_delete_elements(self, op):
         """Delete elements; the doors and windows in an element's openings go with it, and so do the parts of a whole (parts_of) and,
-        since 1.32.0, the coverings of a space or an element (coverings_of), so nothing is left hanging in the air."""
+        since 1.32.0, the coverings of a space or an element (coverings_of), so nothing is left hanging in the air. What goes is all
+        read first and removed after, so that nothing removed is read again (IfcOpenShell 0.9.1 refuses that; 1.34.0)."""
         import ifcopenshell.api.root
         if op.get("confirm") is not True:
             raise DataspatiumError("deleting needs confirm: true, which the person gives")
         targets = self.elements(op)
         ids = {e.id() for e in targets}
-        left, holders = [], {}  # ids of placements and IFC2X3 covering relationships the deleted products used, for afterwards
+        left, holders, going = [], {}, []  # ids of placements and IFC2X3 covering relationships the deleted products used, for afterwards
         for e in targets:
+            eid = e.id()
             fillings = []
             for rel in (getattr(e, "HasOpenings", None) or ()):
                 opening = rel.RelatedOpeningElement
                 for f in (getattr(opening, "HasFillings", None) or ()):
                     if f.RelatedBuildingElement.id() not in ids:
                         fillings.append(f.RelatedBuildingElement)
+            ids |= {f.id() for f in fillings}
             parts = list({p.id(): p for p in self.parts_of(e) + self.coverings_of(e) if p.id() not in ids}.values())
             ids |= {p.id() for p in parts}
             for f in fillings + parts + [e]:
+                fid = f.id()
                 rec = self.record(f, self.container(f))
-                if f is not e:
-                    rec["with"] = e.id()
+                if fid != eid:
+                    rec["with"] = eid
                 self.deleted.append(rec)
-                self.changed.pop(f.id(), None)
+                self.changed.pop(fid, None)
                 self.unbounded.update(b.RelatingSpace.id() for b in (getattr(f, "ProvidesBoundaries", None) or ()) if b.RelatingSpace is not None)
                 for v in getattr(f, "VoidsElements", None) or ():
                     if v.RelatingBuildingElement.id() not in ids:
@@ -6211,14 +6228,20 @@ class _ChangeSet:
                          if x is not None and (x.is_a("IfcObjectPlacement") or x.is_a("IfcRelCoversBldgElements") or x.is_a("IfcRelCoversSpaces"))]
                 holder = self.container(f)
                 if holder is not None and holder.is_a("IfcBuilding"):
-                    holders[holder.id()] = (holder, e)
-                ifcopenshell.api.root.remove_product(self.m, product=f)  # with its space boundaries (IfcOpenShell's remove_boundary)
-        for holder, e in holders.values():  # 1.34.0: the building of create_existing_building goes with its volume
-            if not any(r.RelatedElements for r in holder.ContainsElements or ()) and not holder.IsDecomposedBy and holder.id() not in ids:
+                    holders[holder.id()] = (holder, eid)
+                going.append(fid)
+        for fid in going:
+            try:
+                f = self.m.by_id(fid)
+            except RuntimeError:
+                continue  # removed with a product before it (an opening with its wall)
+            ifcopenshell.api.root.remove_product(self.m, product=f)  # with its space boundaries (IfcOpenShell's remove_boundary)
+        for hid, (holder, eid) in holders.items():  # 1.34.0: the building of create_existing_building goes with its volume
+            if hid not in ids and not any(r.RelatedElements for r in holder.ContainsElements or ()) and not holder.IsDecomposedBy:
                 rec = self.record(holder, self.container(holder))
-                rec["with"] = e.id()
+                rec["with"] = eid
                 self.deleted.append(rec)
-                self.changed.pop(holder.id(), None)
+                self.changed.pop(hid, None)
                 left.append(holder.ObjectPlacement.id() if holder.ObjectPlacement is not None else 0)
                 ifcopenshell.api.root.remove_product(self.m, product=holder)
         self.sweep_left([i for i in left if i])
@@ -7918,19 +7941,8 @@ class _ChangeSet:
     def adopt(self, top):
         """What a copy from a library brought along (the STEP ids above top) made the model's own: its rooted entities get the change
         set's owner history, and owner histories, people, organisations and applications that came with it and nothing uses any more
-        are removed, so that no personal data of the library comes into the model."""
-        added = [e for e in self.m if e.id() > top]
-        for e in added:
-            if e.is_a("IfcRoot") and e.OwnerHistory is not None and e.OwnerHistory.id() > top:
-                e.OwnerHistory = self.owner
-        for cls in ("IfcOwnerHistory", "IfcPersonAndOrganization", "IfcPerson", "IfcApplication", "IfcOrganization", "IfcActorRole", "IfcAddress"):
-            for e in [x for x in added if x.is_a(cls)]:
-                try:
-                    if not self.m.get_total_inverses(e):
-                        self.m.remove(e)
-                except Exception:
-                    pass
-            added = [x for x in self.m if x.id() > top]
+        are removed, so that no personal data of the library comes into the model (owner_copies)."""
+        self.owner_copies(top)
 
     def op_append_type(self, op):
         """A library's type copied into the model with what it has, keeping its GlobalId, and its origin (library_cite)."""
@@ -10498,6 +10510,7 @@ class _ChangeSet:
             mark = self.step_mark()
             with self.deriving(0):
                 self.finish()
+                self.owner_copies(mark["top"])
         finally:
             self.restore_owner_settings(previous)
         if self.owner is not None:
@@ -10617,6 +10630,7 @@ class _ChangeSet:
             try:
                 with self.deriving(self.steps_done + 1):
                     fn(op)
+                    self.owner_copies(mark["top"])
             except DataspatiumError as exc:
                 exc.args = ("step %d (%s): %s" % (i + 1, name, exc),)  # the same error, so that its global_id stays
                 raise
