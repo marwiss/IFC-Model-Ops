@@ -1036,9 +1036,14 @@ class _ChangeSet:
             its GlobalId and STEP id; its material goes to the type, or with a layer or profile set usage the set while it keeps the
             usage and its shape; IfcRelDefinesByType relates them, and the type is declared to the project (declare). An IfcMappedItem's
             corners are read through its map (_cs_item_points).
+        create_separation_line {storey, start, end, name}
+            a room separation line with a ref: an IfcVirtualElement (IFC 4.3: BOUNDARY) from start to end, contained in the storey,
+            its 'Axis' a Curve2D line and nothing else. The topology reads it as a wall of no thickness (_topo_line, _storey_bounds;
+            its storeys count it in "lines"), so it closes or divides rooms, and the spaces it bounds get a VIRTUAL first-level
+            boundary to it (ctx_walls, space_faces).
     """
 
-    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element")
+    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
@@ -1579,6 +1584,29 @@ class _ChangeSet:
         self.register(wall, storey)
         self.mark_common(wall, op)
         self.give_type(wall, typ, "AXIS2", "POSITIVE", -thickness / 2.0)  # the layers centred on the axis, the first on the right
+
+    def op_create_separation_line(self, op):
+        """A room separation line (BIMCraft's in the course's section 119): an IfcVirtualElement with a ref, IFC's imaginary boundary
+        between spaces that nothing physical separates (IFC 4.3: PredefinedType BOUNDARY; IFC4 and IFC2X3 have none), from start to
+        end in the storey's plane, contained in the storey and placed at start along the line, its 'Axis' a Curve2D line as a wall's
+        is, with no body, material or quantities, which IFC gives a virtual element none of. The topology reads it as a wall of no
+        thickness (_topo_line): it closes a room that the walls leave open, create_spaces makes the room's space up to it, and the
+        space is bounded by it with a VIRTUAL first-level boundary (space_faces)."""
+        storey = self.storey(op.get("storey"))
+        x1, y1 = _cs_xy(op.get("start"), "start")
+        x2, y2 = _cs_xy(op.get("end"), "end")
+        length = math.hypot(x2 - x1, y2 - y1)
+        if length < self.MIN_WALL:
+            raise DataspatiumError("start and end must be at least %g m apart" % self.MIN_WALL)
+        context = self.axis_context()
+        e = self.root("IfcVirtualElement", op.get("name") or "Separation line")
+        e.ObjectPlacement = self.placement(storey.ObjectPlacement, self.u(x1), self.u(y1), 0, (x2 - x1) / length, (y2 - y1) / length)
+        axis = self.m.createIfcPolyline([self.point(0, 0), self.point(self.u(length), 0)])
+        e.Representation = self.m.createIfcProductDefinitionShape(None, None, [self.m.createIfcShapeRepresentation(context, "Axis", "Curve2D", [axis])])
+        if _ifc_enum_items(self.check_class("IfcVirtualElement")) is not None:
+            self.predefined(e, "BOUNDARY")
+        self.contain(e, storey)
+        self.register(e, storey)
 
     def op_create_slab(self, op):
         op, typ = self.with_type(op, "slab")
@@ -2196,7 +2224,7 @@ class _ChangeSet:
     # IFC4.3, rule IFC102): an IfcPlane whose Axis points away from the space, and closed 2D IfcPolylines in its (u, v), the outer one
     # counter-clockwise about the Axis and the inner ones clockwise. As IFC4 defines the first level, a door's, a window's or an
     # opening's face overlaps its wall's, which is not cut, and names it as ParentBoundary (IFC4 and later).
-    BOUND_CLASSES = ("IfcWall", "IfcSlab", "IfcDoor", "IfcWindow", "IfcOpeningElement")
+    BOUND_CLASSES = ("IfcWall", "IfcSlab", "IfcDoor", "IfcWindow", "IfcOpeningElement", "IfcVirtualElement")
     BOUND_EPS = 1e-5  # metres: how near a wall's face a stretch of the outline inside the walls must lie to be that face
     BOUND_MIN = 0.01  # metres: the narrowest face written
     BOUND_TOUCH = 0.05  # metres: how far a wall may stand from a space, or a slab from its floor or top, and still bound it
@@ -2360,10 +2388,10 @@ class _ChangeSet:
         from shapely.geometry import LineString
         from shapely.ops import unary_union
         out = []
-        for w in _storey_walls(storey):
+        for w in _storey_bounds(storey, self.scale):  # a room separation line too (1.33.0), of no thickness
             try:
                 line = _topo_axis(w, self.scale)
-                width = _topo_thickness(w, self.scale) if line else None
+                width = (0.0 if w.is_a("IfcVirtualElement") else _topo_thickness(w, self.scale)) if line else None
             except Exception:
                 line = None
             if not line:
@@ -2376,9 +2404,9 @@ class _ChangeSet:
             segs = [(tuple(a), tuple(b)) for a, b in zip(line or (), (line or ())[1:]) if math.dist(a, b) > 1e-6]
             if not segs:
                 continue
-            width = float(width or 0.2)
+            width = float(0.2 if width is None else width)
             zs = [p[2] for p in self.world_points(w)]
-            out.append({"e": w, "segs": segs, "w": width, "band": unary_union([LineString([a, b]).buffer(width / 2.0, cap_style="flat") for a, b in segs]),
+            out.append({"e": w, "segs": segs, "w": width, "band": unary_union([LineString([a, b]).buffer(width / 2.0, cap_style="flat") if width > 0 else LineString([a, b]) for a, b in segs]),
                         "z": (min(zs), max(zs)) if zs else None})
         ctx["walls"][storey.id()] = out
         return out
@@ -2454,7 +2482,7 @@ class _ChangeSet:
         below, else the space's bottom) to the ceiling's underside (the slab above, else the space's top), within the wall's own height.
         A door, window or opening in such a face bounds it where its opening's body lies, in the same plane. A slab lying flat whose
         thickness reaches the space's bottom (top), within BOUND_TOUCH, bounds it with its top (underside) inside the walls."""
-        from shapely.geometry import LineString
+        from shapely.geometry import LineString, Point
         from shapely.ops import unary_union
         solid = self.ctx_solid(ctx, space)
         storey = self.space_storey(space)
@@ -2463,7 +2491,8 @@ class _ChangeSet:
         P, z0, z1 = solid
         walls = self.ctx_walls(ctx, storey)
         near = [w for w in walls if w["band"].distance(P) <= self.BOUND_TOUCH]
-        inside = P.difference(unary_union([w["band"] for w in near])) if near else P
+        bands = [w["band"] for w in near if w["w"] > 0]
+        inside = P.difference(unary_union(bands)) if bands else P
         touch, eps, least = self.BOUND_TOUCH, self.BOUND_EPS, self.BOUND_MIN
         slabs = [x for x in self.ctx_slabs(ctx) if x["foot"].intersects(inside)]
         floors = [x for x in slabs if x["z0"] - touch <= z0 <= x["z1"] + touch]
@@ -2490,6 +2519,8 @@ class _ChangeSet:
                 d = ((b[0] - a[0]) / length, (b[1] - a[1]) / length)
                 n = (-d[1], d[0])
                 for sign in (1.0, -1.0):
+                    if w["w"] <= 0 and not P.covers(Point(a[0] + d[0] * length / 2.0 + n[0] * sign * touch, a[1] + d[1] * length / 2.0 + n[1] * sign * touch)):
+                        continue  # a line of no thickness bounds the space on its side only
                     fa = (a[0] + n[0] * sign * w["w"] / 2.0, a[1] + n[1] * sign * w["w"] / 2.0)
                     fb = (fa[0] + d[0] * length, fa[1] + d[1] * length)
                     hit = edge.intersection(LineString([fa, fb]).buffer(eps, cap_style="flat"))
@@ -2515,7 +2546,7 @@ class _ChangeSet:
                     for s0, s1 in merged:
                         if s1 - s0 < least:
                             continue
-                        faces.append(dict(rect(s0, s1, lo, hi), e=w["e"], external=external))
+                        faces.append(dict(rect(s0, s1, lo, hi), e=w["e"], external=external, virtual=w["e"].is_a("IfcVirtualElement")))
                         parent = len(faces) - 1
                         for e, opening, virtual in holes:
                             pts = self.world_points(opening) or self.world_points(e)
@@ -2590,7 +2621,7 @@ class _ChangeSet:
                 for rel in (getattr(x, "ProvidesBoundaries", None) or ()):
                     if rel.RelatingSpace is not None and rel.RelatingSpace.is_a("IfcSpace"):
                         spaces[rel.RelatingSpace.id()] = rel.RelatingSpace
-                for kind, into in (("IfcSpace", spaces), ("IfcWall", walls), ("IfcSlab", slabs)):
+                for kind, into in (("IfcSpace", spaces), ("IfcWall", walls), ("IfcVirtualElement", walls), ("IfcSlab", slabs)):
                     if x is not None and x.is_a(kind):
                         into[x.id()] = x
         if not (spaces or walls or slabs):
@@ -2826,7 +2857,8 @@ class _ChangeSet:
                 faced = {r.RelatedBuildingElement.id() for r in (getattr(space, "BoundedBy", None) or ()) if r.RelatedBuildingElement is not None}
                 for i in room["walls"]:
                     if i not in faced:
-                        self.bound(space, self.m.by_id(i), i in external)
+                        x = self.m.by_id(i)
+                        self.bound(space, x, i in external, virtual=x.is_a("IfcVirtualElement"))
                 self.register(space, s, ref=listed)
         if not made:
             raise DataspatiumError("every room the walls enclose has a space already")
@@ -10176,7 +10208,7 @@ def _topo_plan(walls, tol, north=(1.0, 0.0, "model"), shapes=False):
                "neighbours": sorted(k + 1 for k in neighbours[i])}
         if shapes:
             # inside the faces: the outline less a band of half each wall's thickness along it
-            bands = unary_union([geoms[j].buffer(float(walls[j].get("width") or 0.2) / 2.0, cap_style="flat") for j, _ in members])
+            bands = unary_union([geoms[j].buffer(float(0.2 if walls[j].get("width") is None else walls[j]["width"]) / 2.0, cap_style="flat") for j, _ in members])
             rec["polygon"], rec["net_area"] = orient(r, sign=1.0), r.difference(bands).area
         out_rooms.append(rec)
     external = []
@@ -10211,6 +10243,27 @@ def _storey_walls(storey):
     return [e for e in _storey_elements(storey) if e.is_a("IfcWall")]
 
 
+# The PredefinedTypes of IfcVirtualElement (IFC 4.3) that are no boundary: a virtual element of another, or of none, counts as one.
+_NOT_BOUNDARIES = ("CLEARANCE", "PROVISIONFORVOID", "USERDEFINED")
+
+
+def _topo_line(e, scale):
+    """Whether an element is a room separation line that the topology reads as a wall of no thickness (1.33.0): an
+    IfcVirtualElement that is a boundary (IFC 4.3's BOUNDARY, NOTDEFINED or none; IFC4 and IFC2X3 have no PredefinedType) and has an
+    'Axis', as create_separation_line draws it."""
+    if not e.is_a("IfcVirtualElement") or str(getattr(e, "PredefinedType", None) or "") in _NOT_BOUNDARIES:
+        return False
+    try:
+        return bool(_topo_axis(e, scale))
+    except Exception:
+        return False
+
+
+def _storey_bounds(storey, scale):
+    """The walls of a storey and its room separation lines (_topo_line), which bound its rooms."""
+    return [e for e in _storey_elements(storey) if e.is_a("IfcWall") or _topo_line(e, scale)]
+
+
 def _topo_elevation(storey, scale):
     if storey.Elevation is not None:
         return float(storey.Elevation) * scale
@@ -10228,7 +10281,8 @@ def _ifc_topology(model, tolerance=None, storeys=None, shapes=False):
          [room indices]}], "external": [{"wall", "guid", "name", "facing" (N, NE, E, SE, S, SW, W, NW), "length" (m)}], "dangles":
          [[x, y], ...] (open wall ends, metres), "dangling" ([GlobalIds] of the walls with an open end), "closed" (at least one room
          and nothing dangles), "walls" (on the storey), "unread" (walls whose centreline could not be read), "unread_walls" ([their
-         GlobalIds]), "tolerance" (m), "north" (map, true_north or model)}
+         GlobalIds]), "lines" (room separation lines, IfcVirtualElement, on the storey), "tolerance" (m), "north" (map, true_north
+         or model)}
 
     A wall's centreline is its 'Axis' representation through its placement, else the long axis of its body's footprint
     (ifcopenshell.geom); a curtain wall with an 'Axis' (create_element's) counts as a wall, one without is left out (_topo_curtain).
@@ -10246,7 +10300,7 @@ def _ifc_topology(model, tolerance=None, storeys=None, shapes=False):
     for s in model.by_type("IfcBuildingStorey"):
         if storeys is not None and _ifc_text(s.Name) not in storeys:
             continue
-        chosen.append((s, [e for e in _storey_elements(s) if e.is_a("IfcWall") or _topo_curtain(e, scale)]))
+        chosen.append((s, [e for e in _storey_elements(s) if e.is_a("IfcWall") or _topo_curtain(e, scale) or _topo_line(e, scale)]))
     total = sum(len(walls) for _, walls in chosen)
     if total > TOPOLOGY_MAX_WALLS:
         raise DataspatiumError("the topology reads at most %d walls; there are %d" % (TOPOLOGY_MAX_WALLS, total))
@@ -10257,7 +10311,7 @@ def _ifc_topology(model, tolerance=None, storeys=None, shapes=False):
         for w in walls:
             try:
                 line = _topo_axis(w, scale)
-                width = _topo_thickness(w, scale) if line else None
+                width = (0.0 if w.is_a("IfcVirtualElement") else _topo_thickness(w, scale)) if line else None
             except Exception:
                 line = None
             if not line:
@@ -10277,7 +10331,7 @@ def _ifc_topology(model, tolerance=None, storeys=None, shapes=False):
         tol = float(tolerance) if tolerance else max([x for x in widths if x <= 1.0] or [0.2]) / 2.0 + 0.05
         rec = {"storey": _ifc_text(s.Name), "elevation": round(_topo_elevation(s, scale), 3)}
         rec.update(_topo_plan(read, tol, north, shapes))
-        rec.update({"walls": len(walls), "unread": unread, "unread_walls": missed, "tolerance": round(tol, 3), "north": north[2]})
+        rec.update({"walls": len([w for w in walls if not w.is_a("IfcVirtualElement")]), "lines": len([w for w in walls if w.is_a("IfcVirtualElement")]), "unread": unread, "unread_walls": missed, "tolerance": round(tol, 3), "north": north[2]})
         if shapes:
             rec["_storey"] = s
         out.append(rec)

@@ -43,7 +43,7 @@
       "value": 200,
       "unit": "characters",
       "applies": "validator",
-      "where": "the texts the validator cuts to this length: names, descriptions, long names, set_approval's texts, set_reference_designation's designations, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name; define_pset_template's names, ifc_class and predefined_type of change_class, create_assembly's name, predefined_type, object_type and type_name, create_coverings' name, create_slab_opening's name, define_type_from_element's name (set_attributes has attribute_length)"
+      "where": "the texts the validator cuts to this length: names, descriptions, long names, set_approval's texts, set_reference_designation's designations, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name; define_pset_template's names, ifc_class and predefined_type of change_class, create_assembly's name, predefined_type, object_type and type_name, create_coverings' name, create_slab_opening's name, define_type_from_element's name, create_separation_line's storey and name (set_attributes has attribute_length)"
     },
     "attribute_length": {
       "value": 255,
@@ -118,7 +118,7 @@
       "value": 0.01,
       "unit": "m",
       "applies": "both",
-      "where": "create_wall and edit_element: from start to end"
+      "where": "create_wall and edit_element: from start to end; create_separation_line: from start to end"
     },
     "type_tolerance": {
       "value": 0.0005,
@@ -5127,6 +5127,43 @@
         {
           "tool": {"id": "0kT4cYq9W3Rb7Hn2Ls5VxE", "name": null},
           "operation": {"tool": "define_type_from_element", "id": "0kT4cYq9W3Rb7Hn2Ls5VxE", "name": null}
+        }
+      ]
+    },
+    {
+      "name": "create_separation_line",
+      "since": "1.29.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Draw a room separation line where no wall divides two rooms (IfcVirtualElement).",
+      "description": "Draw a room separation line on a storey (null: the lowest) from start [x, y] to end [x, y] in metres in the storey's plane, such as between a kitchen and a living room that no wall divides, or across an opening that leaves a room open: an IfcVirtualElement, IFC's imaginary boundary between spaces (PredefinedType BOUNDARY in IFC 4.3; IFC4 and IFC2X3 have none), contained in the storey, with the line as its 'Axis' and no body, material or quantities. The topology and create_spaces read it as a wall of no thickness: it closes a room the walls leave open or divides one in two, the rooms reach the line itself, and each space it bounds gets a virtual first-level space boundary (IfcRelSpaceBoundary VIRTUAL) to it. Let it meet the walls' axes at its ends, as walls meet. Draw the lines before create_spaces; a space made earlier is not divided. Answers the ref of the line.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "create_separation_line"},
+          "storey": {"type": ["string", "null"], "maxLength": 200},
+          "start": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+          "end": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+          "name": {"type": ["string", "null"], "maxLength": 200}
+        },
+        "required": ["tool", "start", "end"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "storey": {"type": ["string", "null"]},
+          "start": {"type": "array", "items": {"type": "number"}},
+          "end": {"type": "array", "items": {"type": "number"}},
+          "name": {"type": ["string", "null"]}
+        }
+      },
+      "limits": ["text_length", "min_wall_length"],
+      "examples": [
+        {
+          "tool": {"storey": "Plan 1", "start": [6, 4], "end": [12, 4], "name": "Kitchen / living room"},
+          "operation": {"tool": "create_separation_line", "storey": "Plan 1", "start": [6, 4], "end": [12, 4], "name": "Kitchen / living room"}
         }
       ]
     }

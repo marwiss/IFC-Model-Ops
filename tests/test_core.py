@@ -2866,6 +2866,92 @@ class TypeFromElementTest(unittest.TestCase):
         self.assertIn("shares its shape", str(caught.exception))
 
 
+@unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
+class SeparationLineTest(unittest.TestCase):
+    """create_separation_line (1.33.0, catalogue 1.29.0; phase K5, the course's section 119): an IfcVirtualElement that the
+    topology and create_spaces read as a wall of no thickness."""
+    STOREY = {"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 0", "elevation": 0}], "grid": None}
+
+    def plan(self, schema="IFC4X3_ADD2", changeset_id=None, line=([5, 0], [5, 4])):
+        """Four walls round 8 x 4 m (new-1 to new-4) and a separation line (new-5) across them."""
+        model = base_model(schema)
+        cs = core.ChangeSet(model, changeset_id=changeset_id)
+        c = [[0, 0], [8, 0], [8, 4], [0, 4], [0, 0]]
+        cs.apply([self.STOREY] + [{"tool": "create_wall", "storey": "Plan 0", "start": a, "end": b, "thickness": 0.2, "height": 2.7} for a, b in zip(c, c[1:])]
+                 + [{"tool": "create_separation_line", "storey": "Plan 0", "start": line[0], "end": line[1], "name": "Kitchen / living room"}])
+        return model, cs
+
+    def test_divides_a_room(self):
+        import ifcopenshell.util.element as el
+        model, cs = self.plan(changeset_id="k5")
+        v = cs.refs["new-5"]
+        self.assertEqual((v.is_a(), v.PredefinedType, v.ContainedInStructure[0].RelatingStructure.Name), ("IfcVirtualElement", "BOUNDARY", "Plan 0"))
+        [rep] = v.Representation.Representations
+        self.assertEqual((rep.RepresentationIdentifier, rep.RepresentationType, v.HasAssociations), ("Axis", "Curve2D", ()), "a line, no body and no material")
+        self.assertEqual([round(c, 6) for c in core._cs_placement(v.ObjectPlacement)[3]], [5.0, 0.0, 0.0])
+        [storey] = core.topology(model)
+        self.assertEqual((storey["walls"], storey["lines"], storey["closed"], [r["area"] for r in storey["rooms"]]), (4, 1, True, [20.0, 12.0]))
+        self.assertTrue(all(v.id() in r["walls"] for r in storey["rooms"]), "it bounds both rooms")
+        cs.apply([{"tool": "create_spaces", "storey": "Plan 0", "rooms": [{"at": [2, 2], "name": "Living room"}, {"at": [7, 2], "name": "Kitchen"}]}])
+        living, kitchen = cs.refs["new-6"], cs.refs["new-7"]
+        for s in (living, kitchen):
+            [b] = [b for b in s.BoundedBy if b.RelatedBuildingElement == v]
+            self.assertEqual((b.is_a(), b.PhysicalOrVirtualBoundary, b.InternalOrExternalBoundary), ("IfcRelSpaceBoundary1stLevel", "VIRTUAL", "INTERNAL"))
+            z = b.ConnectionGeometry.SurfaceOnRelatingElement.BasisSurface.Position.Axis.DirectionRatios
+            self.assertAlmostEqual(abs(z[0]), 1.0, 6)
+        self.assertEqual(round(el.get_psets(kitchen)["Qto_SpaceBaseQuantities"]["NetFloorArea"], 6) > 0, True)
+        self.assertNotIn("Pset_WallCommon", el.get_psets(v), "IsExternal is for walls")
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        self.assertEqual(rule_errors(model), [])
+        again = self.plan(changeset_id="k5")[1]
+        self.assertEqual(cs.global_ids()[:len(again.global_ids())], again.global_ids(), "the same GlobalIds wherever the change set is applied")
+        # Deleted, the rooms are one again for the topology; the spaces lose their boundaries to it.
+        cs.apply([{"tool": "delete_elements", "ids": ["new-5"], "confirm": True}])
+        self.assertEqual(len(core.topology(model)[0]["rooms"]), 1)
+        self.assertFalse([b for s in (living, kitchen) for b in s.BoundedBy if b.RelatedBuildingElement is None])
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
+    def test_closes_an_open_room(self):
+        """Three walls and a line across the open side make a room, which create_spaces finds."""
+        model = base_model()
+        cs = core.ChangeSet(model)
+        c = [[0, 4], [0, 0], [4, 0], [4, 4]]
+        cs.apply([self.STOREY] + [{"tool": "create_wall", "storey": "Plan 0", "start": a, "end": b, "thickness": 0.2, "height": 2.7} for a, b in zip(c, c[1:])])
+        self.assertFalse(core.topology(model)[0]["closed"])
+        cs.apply([{"tool": "create_separation_line", "storey": None, "start": [0, 4], "end": [4, 4], "name": None},
+                  {"tool": "create_spaces", "storey": None, "rooms": None}])
+        [storey] = core.topology(model)
+        self.assertEqual((storey["closed"], len(storey["rooms"]), cs.refs["new-4"].Name), (True, 1, "Separation line"))
+        [space] = model.by_type("IfcSpace")
+        self.assertEqual(sorted(b.PhysicalOrVirtualBoundary for b in space.BoundedBy if b.RelatedBuildingElement.is_a("IfcVirtualElement")), ["VIRTUAL"])
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
+    def test_ifc4_and_ifc2x3(self):
+        """IFC4 and IFC2X3 have no PredefinedType on IfcVirtualElement; the boundary is VIRTUAL to it all the same."""
+        for schema in ("IFC4", "IFC2X3"):
+            with self.subTest(schema):
+                model, cs = self.plan(schema)
+                cs.apply([{"tool": "create_spaces", "storey": None, "rooms": None}])
+                v = cs.refs["new-5"]
+                self.assertFalse(hasattr(v, "PredefinedType"))
+                bounds = [b for s in model.by_type("IfcSpace") for b in s.BoundedBy if b.RelatedBuildingElement == v]
+                self.assertEqual([b.PhysicalOrVirtualBoundary for b in bounds], ["VIRTUAL", "VIRTUAL"])
+                self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+                self.assertEqual(rule_errors(model), [])
+
+    def test_refused(self):
+        model = base_model()
+        cs = core.ChangeSet(model)
+        cs.apply([self.STOREY])
+        for op, words in (({"start": [0, 0], "end": [0, 0.005]}, "at least 0.01 m apart"), ({"start": [0], "end": [1, 1]}, "start must be [x, y]"),
+                          ({"start": [0, 0], "end": [1, 1], "storey": "Plan 9"}, "no storey named")):
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([dict({"tool": "create_separation_line"}, **op)])
+                self.assertIn(words, str(caught.exception))
+        self.assertEqual(len(model.by_type("IfcVirtualElement")), 0, "a refused step leaves nothing behind")
+
+
 def _is_guard(e):
     return core._ifc_is_guard(e)
 
