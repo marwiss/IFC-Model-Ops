@@ -35,7 +35,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.37.0"
+__version__ = "1.38.0"
 
 
 class _NotMirrored(Exception):
@@ -1340,6 +1340,26 @@ class _ChangeSet:
         set_properties
             a Status or LoadBearing it writes in an element's common set stays; the create step's value no longer replaces it at
             the end of apply (write_marked).
+
+    Since 1.38.0 (catalogue 1.34.0; more shapes and building parts, from a study of a modelling program), new fields:
+
+        create_element's stair {..., rise, max_riser, end}
+            risers and riser_height may be null: found from the rise (null: the storey's height above z), the fewest risers no
+            higher than max_riser (default STAIR_MAX_RISER), and tread_length null from end (a straight stair from at to end) or
+            Blondel's 2R + G (stair_measures). The stair gets Pset_StairCommon, its flights WaistThickness, and a note states the
+            measures; stair_facts reads them back.
+        create_element's railing {path: null, ..., sides, inset}
+            with part_of a stair, a railing along its flights and round its landings on the left, right or both sides, its top at
+            the height above the nosings' line (stair_layout, stair_runs): a round rail swept along each run
+            (IfcSweptDiskSolidPolygonal; IfcSweptDiskSolid in IFC2X3), posts and panels (stair_railing_shape), Pset_RailingCommon's
+            Height and Diameter, and Qto_RailingBaseQuantities.Length along the slope.
+        create_slab {..., slope {direction, angle, rise, at}}
+            a slab whose top slopes (slab_slope): drawn in the sloping plane and extruded straight down, so that its edges stay
+            plumb; mirror_elements mirrors it exactly (sloping_slab), and edit_element refuses its measures.
+        create_roof {..., direction}
+            a roof follows an outline that is not a rectangle along x and y: flat and shed over any outline, gable and hip over a
+            convex one (roof_outline, roof_outline_faces), and direction turns a gable's ridge or a shed's fall any way;
+            edit_element only lifts such a roof (roof_follows_outline).
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing")
@@ -1986,14 +2006,55 @@ class _ChangeSet:
         if not isinstance(outline, (list, tuple)) or len(outline) < 3:
             raise DataspatiumError("outline must be at least three [x, y] points")
         pts = [_cs_xy(p, "outline") for p in outline]
+        sloped = self.slab_slope(op.get("slope"), pts) if op.get("slope") is not None else None
         slab = self.root("IfcSlab", op.get("name") or "Slab")
         slab.ObjectPlacement = self.placement(storey.ObjectPlacement, 0, 0, 0)
-        slab.Representation = self.prism([(self.u(x), self.u(y)) for x, y in pts], self.u(thickness), -self.u(thickness))
+        if sloped is None:
+            slab.Representation = self.prism([(self.u(x), self.u(y)) for x, y in pts], self.u(thickness), -self.u(thickness))
+        else:  # catalogue 1.34.0: its top in the sloping plane, drawn there and extruded straight down, so that its edges stay plumb
+            rise_to, angle, height = sloped
+            pitch = math.radians(angle)
+            fall = (-rise_to[0], -rise_to[1])
+            top = [(x, y, height(x, y)) for x, y in pts]
+            sin, cos = math.sin(pitch), math.cos(pitch)
+            solid = self.plane_solid(top, (fall[0] * sin, fall[1] * sin, cos), (-fall[1], fall[0], 0.0), thickness / cos, (0.0, -sin, -cos))
+            slab.Representation = self.shape(solid)
+            self.notes.append("slab %s rises %.4g degrees (%.4g %%) toward %.4g degrees, its top %.4g m to %.4g m above the storey"
+                              % (_ifc_text(slab.Name), angle, 100.0 * math.tan(pitch), math.degrees(math.atan2(rise_to[1], rise_to[0])) % 360.0,
+                                 min(p[2] for p in top), max(p[2] for p in top)))
         self.predefined(slab, "FLOOR")
         self.contain(slab, storey)
         self.register(slab, storey)
         self.mark_common(slab, op)
-        self.give_type(slab, typ, "AXIS3", "NEGATIVE", 0.0)  # the top at the storey, the first layer at the top
+        self.give_type(slab, typ, "AXIS3", "NEGATIVE", 0.0)  # the top at the storey, the first layer at the top (a sloping top too)
+
+    MAX_SLAB_SLOPE = 60  # degrees: the steepest slab create_slab's slope makes (catalogue 1.34.0); steeper is a wall or a roof
+
+    def slab_slope(self, slope, pts):
+        """A sloping slab's top (create_slab's slope, catalogue 1.34.0): (the unit direction it rises toward in the storey's plane,
+        its angle in degrees, the height of its top above the storey at (x, y) in metres). slope is {direction, angle, rise, at}:
+        direction degrees counter-clockwise from x, the way it rises; angle degrees, or rise the metres its top rises across the outline
+        in that direction, one of the two; at the point [x, y] where its top lies at the storey (default the outline's lowest)."""
+        if not isinstance(slope, dict):
+            raise DataspatiumError("slope must be {direction, angle, rise, at}")
+        a = math.radians(_cs_num(slope, "direction", unit="degrees"))
+        d = (round(math.cos(a), 12) + 0.0, round(math.sin(a), 12) + 0.0)
+        along = [x * d[0] + y * d[1] for x, y in pts]
+        span = max(along) - min(along)
+        if (slope.get("angle") is None) == (slope.get("rise") is None):
+            raise DataspatiumError("give slope.angle (degrees) or slope.rise (metres across the outline), one of the two")
+        if slope.get("angle") is not None:
+            angle = _cs_num(slope, "angle", positive=True, unit="degrees")
+        else:
+            angle = math.degrees(math.atan2(_cs_num(slope, "rise", positive=True), span))
+        if angle > self.MAX_SLAB_SLOPE:
+            raise DataspatiumError("a slab slopes at most %g degrees, not %.4g; a steeper one is a wall or a roof" % (self.MAX_SLAB_SLOPE, angle))
+        base = min(along)
+        if slope.get("at") is not None:
+            ax, ay = _cs_xy(slope.get("at"), "slope.at")
+            base = ax * d[0] + ay * d[1]
+        tan = math.tan(math.radians(angle))
+        return d, angle, lambda x, y: (x * d[0] + y * d[1] - base) * tan
 
     def op_create_roof(self, op):
         """A roof over a rectangle: an IfcRoof in the storey (the highest when none is named) that aggregates one roof slab (IfcSlab
@@ -2025,17 +2086,31 @@ class _ChangeSet:
         ridge = str(op.get("ridge") or "").strip().lower() or None
         if ridge not in (None, "x", "y"):
             raise DataspatiumError("ridge must be x, y or null")
+        direction = None if op.get("direction") is None else _cs_num(op, "direction", unit="degrees")  # catalogue 1.34.0
+        if direction is not None and ridge is not None:
+            raise DataspatiumError("give ridge or direction, not both")
+        if direction is not None and shape not in ("gable", "shed"):
+            raise DataspatiumError("direction is a gable's ridge or the way a shed roof falls; leave it null for a %s roof" % shape)
         outline = op.get("outline")
         extent, top = self.wall_extent(storey) if not outline or op.get("base") is None else (None, None)
+        pts, polygon = None, None
         if outline:
             if not isinstance(outline, (list, tuple)) or len(outline) < 3:
                 raise DataspatiumError("outline must be at least three [x, y] points")
             pts = [_cs_xy(p, "outline") for p in outline]
             extent = (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts))
-            if not _cs_rectangle(pts):
-                self.notes.append("the roof's outline is not a rectangle along x and y (%d corners), so the roof covers its bounding box" % len(pts))
         elif extent is None:
             raise DataspatiumError("give an outline: storey %r has no walls whose shape the app can read" % _ifc_text(storey.Name))
+        if pts is None and direction is not None:
+            pts = [(extent[0], extent[1]), (extent[2], extent[1]), (extent[2], extent[3]), (extent[0], extent[3])]
+        if pts is not None and (direction is not None or not _cs_rectangle(pts)):
+            # catalogue 1.34.0: the roof follows the outline itself, in any direction (roof_outline_faces); a hip roof over an
+            # outline that is not convex, and gambrel and mansard roofs, still cover its bounding box.
+            polygon = self.roof_outline(pts, shape, extent)
+            if polygon is None:
+                self.notes.append("the roof's outline is not a rectangle along x and y (%d corners)%s, so the %s roof covers its bounding box%s"
+                                  % (len(pts), " nor convex" if shape in ("gable", "hip") else "", shape,
+                                     "; give a convex outline, or make one roof for each rectangle of it" if shape in ("gable", "hip") else ""))
         x0, y0, x1, y1 = extent
         length, width = x1 - x0, y1 - y0
         if length < 0.1 or width < 0.1:
@@ -2061,8 +2136,14 @@ class _ChangeSet:
         self.contain(roof, storey)
         self.register(roof, storey)
         slabs = []
-        for i, (fall, corners, tier) in enumerate(_cs_roof_tiers(shape, length, width, overhang, ridge, inset)):
-            if tier == 0:
+        if polygon is not None:
+            if direction is None:
+                direction = self.roof_direction(polygon, shape, ridge)
+            faces = self.roof_outline_faces(polygon, shape, math.radians(pitch), overhang, direction)
+        for i, (fall, corners, tier) in enumerate(_cs_roof_tiers(shape, length, width, overhang, ridge, inset) if polygon is None else faces):
+            if polygon is not None:  # corners are the face's underside, (x, y, z) metres in the roof's placement
+                solid = self.face_solid(corners, fall, math.radians(pitch), thickness)
+            elif tier == 0:
                 solid = self.roof_solid(fall, corners, length, width, math.radians(lower), thickness)
             else:  # an upper face rises at pitch from the break, where the lower faces end
                 solid = self.roof_solid(fall, corners, length, width, math.radians(pitch), thickness, inset, inset * math.tan(math.radians(lower)))
@@ -2078,6 +2159,105 @@ class _ChangeSet:
             self.give_type(slab, typ, "AXIS3", "POSITIVE", 0.0)
         for e in [roof] + slabs:
             self.mark_common(e, op)
+
+    def roof_outline(self, pts, shape, extent):
+        """The outline a roof follows (catalogue 1.34.0), a shapely polygon in metres relative to its bounding box's lower corner (the
+        roof's placement) without corners on a straight line: for a flat or shed roof any simple outline, for a gable or hip roof a
+        convex one; None for another, which then covers its bounding box. An outline that crosses itself is refused."""
+        from shapely.geometry import Polygon
+        if shape in ("gambrel", "mansard"):
+            return None
+        poly = Polygon([(x - extent[0], y - extent[1]) for x, y in pts])
+        if not poly.is_valid or poly.area < 0.01:
+            raise DataspatiumError("the roof's outline must be a polygon that does not cross itself, of at least 0.01 m²")
+        poly = poly.simplify(0.0)
+        if shape in ("gable", "hip") and poly.convex_hull.area - poly.area > 1e-6 * max(1.0, poly.area):
+            return None
+        return poly
+
+    @staticmethod
+    def roof_direction(poly, shape, ridge):
+        """The direction in degrees a roof over an outline takes when none is given (catalogue 1.34.0): a gable's ridge along the
+        outline's longest side (ridge x or y: along that axis), and a shed's fall toward negative y (ridge x: toward negative x), as
+        over a rectangle; flat and hip roofs take none."""
+        if shape == "shed":
+            return 180.0 if ridge == "x" else 270.0
+        if shape == "gable" and ridge in ("x", "y"):
+            return 0.0 if ridge == "x" else 90.0
+        ring = list(poly.exterior.coords)
+        a, b = max(zip(ring, ring[1:]), key=lambda e: math.dist(e[0], e[1]))
+        return math.degrees(math.atan2(b[1] - a[1], b[0] - a[0])) % 180.0
+
+    def roof_outline_faces(self, poly, shape, pitch, overhang, direction):
+        """The faces of a roof that follows an outline (roof_outline; catalogue 1.34.0), as (fall, corners, 0): fall the horizontal
+        direction the face falls toward and corners its underside, (x, y, z) metres in the roof's placement, over the outline widened
+        by the overhang (mitred). The eaves lie at the roof's base where the outline reaches farthest out, and every face rises inward
+        at the pitch: a flat roof is the widened outline at 0; a shed roof one face falling toward `direction` (degrees); a gable roof
+        over a convex outline two faces either side of a ridge along `direction` through the middle of the outline's width across it;
+        a hip roof over a convex outline one face per side, each where its side is the nearest (the lowest of the planes rising from
+        the sides, as the straight skeleton is over a convex outline)."""
+        from shapely.geometry import Polygon
+        from shapely.geometry.polygon import orient
+        poly = orient(poly, 1.0)  # counter-clockwise: each side's inward normal on its left
+        wide = poly.buffer(overhang, join_style=2, mitre_limit=5.0) if overhang > 0 else poly  # a sharp corner bevelled, as shapely does
+        tan, faces = math.tan(pitch), []
+        minx, miny, maxx, maxy = wide.bounds
+        reach = 4.0 * (maxx - minx + maxy - miny) + 10.0
+
+        def half(n, k):
+            """The half-plane n . p <= k, as a polygon large enough to hold the roof."""
+            t, cx, cy = (-n[1], n[0]), (minx + maxx) / 2.0, (miny + maxy) / 2.0  # n is a unit vector
+            off = cx * n[0] + cy * n[1] - k
+            c, r = (cx - off * n[0], cy - off * n[1]), reach + abs(off)  # the box's middle on the line, and far enough to hold the box
+            return Polygon([(c[0] + t[0] * r, c[1] + t[1] * r), (c[0] - t[0] * r, c[1] - t[1] * r),
+                            (c[0] - t[0] * r - n[0] * r, c[1] - t[1] * r - n[1] * r), (c[0] + t[0] * r - n[0] * r, c[1] + t[1] * r - n[1] * r)])
+
+        def pieces(geom):
+            """The polygons of a shapely geometry of some area."""
+            parts = getattr(geom, "geoms", None)
+            return [g for g in (parts if parts is not None else [geom]) if g.geom_type == "Polygon" and g.area > 1e-6]
+
+        def face(region, fall, z):
+            ring = [(round(x, 9) + 0.0, round(y, 9) + 0.0) for x, y in list(orient(region, 1.0).exterior.coords)[:-1]]
+            faces.append((fall, [(x, y, z(x, y)) for x, y in ring], 0))
+
+        ring = list(poly.exterior.coords)
+        if shape == "flat":
+            face(wide, (0.0, -1.0), lambda x, y: 0.0)
+        elif shape == "shed":
+            a = math.radians(direction)
+            f = (round(math.cos(a), 12) + 0.0, round(math.sin(a), 12) + 0.0)
+            low = max(x * f[0] + y * f[1] for x, y in ring)
+            face(wide, f, lambda x, y: (low - x * f[0] - y * f[1]) * tan)
+        elif shape == "gable":
+            a = math.radians(direction)
+            c = (round(-math.sin(a), 12) + 0.0, round(math.cos(a), 12) + 0.0)  # across the ridge
+            across = [x * c[0] + y * c[1] for x, y in ring]
+            lo, hi = min(across), max(across)
+            mid = (lo + hi) / 2.0
+            for g in pieces(wide.intersection(half(c, mid))):
+                face(g, (-c[0], -c[1]), lambda x, y: (x * c[0] + y * c[1] - lo) * tan)
+            for g in pieces(wide.intersection(half((-c[0], -c[1]), -mid))):
+                face(g, c, lambda x, y: (hi - x * c[0] - y * c[1]) * tan)
+        else:  # hip, over a convex outline
+            sides = []
+            for (ax, ay), (bx, by) in zip(ring, ring[1:]):
+                d = math.hypot(bx - ax, by - ay)
+                n = (-(by - ay) / d, (bx - ax) / d)  # inward, on the left of a counter-clockwise outline
+                sides.append((n, n[0] * ax + n[1] * ay))
+            for i, (n, k) in enumerate(sides):
+                region = wide
+                for j, (m, l) in enumerate(sides):
+                    if j != i:  # nearer this side than that: n . p - k <= m . p - l
+                        w = (n[0] - m[0], n[1] - m[1])
+                        size = math.hypot(*w)
+                        if size > 1e-12:
+                            region = region.intersection(half((w[0] / size, w[1] / size), (k - l) / size))
+                for g in pieces(region):
+                    face(g, (-n[0], -n[1]), lambda x, y, n=n, k=k: (x * n[0] + y * n[1] - k) * tan)
+        if not faces:
+            raise DataspatiumError("the roof's outline gives no faces")
+        return faces
 
     DORMER_SIDES = {"-x": (-1.0, 0.0), "+x": (1.0, 0.0), "-y": (0.0, -1.0), "+y": (0.0, 1.0)}
 
@@ -4076,9 +4256,15 @@ class _ChangeSet:
                 f = self.wall_frame(e)
                 self.edit_wall(e, {"start": mirrored(f["end"]), "end": mirrored(f["start"])}, mirror=True)
             elif self.edit_kind(e) == "slab":
-                f = self.slab_frame(e)
                 holes = self.slab_holes(e)
-                self.edit_slab(e, {"outline": [mirrored(p) for p in reversed(f["outline"])]})
+                if self.sloping_slab(e):  # catalogue 1.34.0: its exact mirror image, placed in its frame's and its shape mirrored
+                    plane, pl = self.plane_of(e), e.ObjectPlacement
+                    R = _cs_compose(plane, _cs_compose(reflection, _cs_invert(plane)))
+                    self.set_local(pl, _cs_compose(_cs_invert(_cs_placement(pl.PlacementRelTo)), _cs_compose(R, _cs_compose(_cs_placement(pl), self.MIRROR_X))))
+                    self.mirror_shape(e, 0.0)
+                else:
+                    f = self.slab_frame(e)
+                    self.edit_slab(e, {"outline": [mirrored(p) for p in reversed(f["outline"])]})
                 for h in holes:  # its openings where their mirror images lie (1.33.0)
                     h["plan"] = [mirrored(p) for p in reversed(h["plan"])]
                 self.refit_slab_holes(e, holes)
@@ -5061,7 +5247,9 @@ class _ChangeSet:
             position = _cs_axes(item.Position)
             M = _cs_compose(_cs_compose(_cs_invert(S), P), position)
             d = _cs_unit([float(c) for c in item.ExtrudedDirection.DirectionRatios])
-            if d is None or abs(d[2] - 1.0) > 1e-9 or abs(position[2][2] - 1.0) > 1e-9 or abs(M[2][2] - 1.0) > 1e-6:
+            if self.sloping_slab(slab):
+                why = "its top slopes (create_slab's slope)"
+            elif d is None or abs(d[2] - 1.0) > 1e-9 or abs(position[2][2] - 1.0) > 1e-9 or abs(M[2][2] - 1.0) > 1e-6:
                 why = "it is not extruded straight up"
         if why:
             raise self.cannot(slab, why, "create_slab")
@@ -5070,6 +5258,17 @@ class _ChangeSet:
             pts = pts[:-1]
         return {"item": item, "M": M, "outline": [(q[0] * s, q[1] * s) for q in (_cs_at(M, (x, y, 0.0)) for x, y in pts)],
                 "thickness": float(item.Depth) * s, "top": _cs_axes(item.Position)[3][2] + float(item.Depth)}
+
+    def sloping_slab(self, slab):
+        """Whether a slab is of create_slab's sloping form (catalogue 1.34.0): one profile in a plane that slopes, neither level nor
+        on edge, extruded straight up or down."""
+        _, item = self.body_item(slab)
+        P = _cs_placement(getattr(slab, "ObjectPlacement", None))
+        if item is None or not item.is_a("IfcExtrudedAreaSolid") or P is None:
+            return False
+        W = _cs_compose(P, _cs_axes(item.Position))
+        d = _cs_unit([float(c) for c in item.ExtrudedDirection.DirectionRatios])
+        return d is not None and 0.05 < abs(W[2][2]) < 1.0 - 1e-6 and abs(abs(_cs_turn(W, d)[2]) - 1.0) < 1e-9
 
     def edit_slab(self, slab, op):
         """edit_element on a slab (slab_frame): outline (corners in metres in the storey's plane) draws its profile anew, closed on its
@@ -5208,7 +5407,11 @@ class _ChangeSet:
         if why is None:
             xs, ys = [c[0] * s for x in faces for c in x["corners"]], [c[1] * s for x in faces for c in x["corners"]]
             overhang, pitch, thickness = -min(xs), faces[0]["pitch"], faces[0]["thickness"]
-            if abs(overhang + min(ys)) > 0.001 or overhang < -0.001 or thickness <= 0 or any(abs(x["pitch"] - pitch) > 0.01 or abs(x["thickness"] - thickness) > 0.0005 for x in faces):
+            plan = sum(abs(sum(p[0] * q[1] - q[0] * p[1] for p, q in zip(x["corners"], x["corners"][1:] + x["corners"][:1]))) / 2.0 for x in faces) * s * s
+            box = (max(xs) - min(xs)) * (max(ys) - min(ys))
+            if abs(plan - box) > 1e-4 * max(1.0, box):
+                why = "it follows an outline that is not a rectangle along x and y (catalogue 1.34.0), so edit_element only lifts it (base)"
+            elif abs(overhang + min(ys)) > 0.001 or overhang < -0.001 or thickness <= 0 or any(abs(x["pitch"] - pitch) > 0.01 or abs(x["thickness"] - thickness) > 0.0005 for x in faces):
                 why = "its faces are not of one pitch, overhang and thickness"
         if why is None:
             overhang = max(0.0, overhang)
@@ -5231,7 +5434,7 @@ class _ChangeSet:
         """edit_element on a roof (roof_frame): base (the eaves' height above the storey) lifts it, and pitch and overhang make its faces
         anew over the same rectangle as create_roof does (roof_solid), each slab keeping its GlobalId, its type and its layers with a
         new body; a flat roof has no pitch."""
-        if self.roof_shape(roof) in ("gambrel", "mansard"):
+        if self.roof_shape(roof) in ("gambrel", "mansard") or self.roof_follows_outline(roof):
             return self.lift_roof(roof, op)
         if self.dormers(roof) and (op.get("pitch") is not None or op.get("overhang") is not None):
             raise DataspatiumError("roof #%d carries %d dormers, which would not follow new faces: edit_element only lifts it (base), dormers and all; for another pitch or overhang delete the dormers first"
@@ -5257,6 +5460,25 @@ class _ChangeSet:
                 self.touch(face["slab"])
         self.touch(roof)
 
+    def roof_follows_outline(self, roof):
+        """Whether a roof is of create_roof's form over an outline that is not a rectangle along x and y (catalogue 1.34.0): every
+        slab placed in the roof unturned with one extruded face, which roof_frame does not read as a rectangle's faces."""
+        slabs = [o for rel in (getattr(roof, "IsDecomposedBy", None) or ()) for o in (rel.RelatedObjects or ()) if o.is_a("IfcSlab")]
+        R = _cs_placement(roof.ObjectPlacement) if self.movable(roof) else None
+        if not slabs or R is None:
+            return False
+        for slab in slabs:
+            P = _cs_placement(getattr(slab, "ObjectPlacement", None))
+            inner = _cs_compose(_cs_invert(R), P) if P is not None else None
+            _, item = self.body_item(slab)
+            if item is None or not item.is_a("IfcExtrudedAreaSolid") or inner is None or any(abs(inner[i][j] - (1.0 if i == j else 0.0)) > 1e-6 for i in range(3) for j in range(3)):
+                return False
+        try:
+            self.roof_frame(roof)
+        except DataspatiumError:
+            return True
+        return False
+
     def roof_shape(self, roof):
         """A roof's shape among create_roof's, by its PredefinedType (ShapeType in IFC2X3), or None."""
         return {v: k for k, v in self.ROOF_TYPES.items()}.get(str(getattr(roof, "ShapeType" if self.m.schema == "IFC2X3" else "PredefinedType", None) or ""))
@@ -5265,7 +5487,7 @@ class _ChangeSet:
         """edit_element on a gambrel or mansard roof: base lifts it, with its storey's matrix and the eaves' height read from its
         placement; its pitches and overhang are not changed, since they are a new roof."""
         if op.get("pitch") is not None or op.get("overhang") is not None:
-            raise DataspatiumError("edit_element only lifts a gambrel or mansard roof (base); for other pitches or overhang, delete it and make it anew with create_roof")
+            raise DataspatiumError("edit_element only lifts a gambrel or mansard roof, and one over an outline that is not a rectangle along x and y (base); for other pitches or overhang, delete it and make it anew with create_roof")
         if op.get("base") is None:
             return
         storey = self.container(roof)
@@ -9398,6 +9620,7 @@ class _ChangeSet:
     MAX_RAMP_LENGTH = 100  # metres on the plan
     MAX_RAILING_HEIGHT = 3  # metres, from the railing's base to the top of its rail
     RAILING_PANEL_GAP = 0.05  # metres between a railing's base and its panel
+    RAILING_INSET = 0.05  # metres from a flight's side to the centre of a railing along a stair (catalogue 1.34.0)
 
     def make(self, ifc_class, **values):
         """An entity with the attributes the file's schema gives its class; the others, and those given as None, are left out."""
@@ -11190,21 +11413,30 @@ class _ChangeSet:
         st = op.get("stair")
         if not isinstance(st, dict):
             raise DataspatiumError("an IfcStair needs stair: {risers, riser_height, tread_length, width, thickness, landing}")
-        n = st.get("risers")
-        if isinstance(n, float) and n.is_integer():
-            n = int(n)
-        if not isinstance(n, int) or isinstance(n, bool) or not 2 <= n <= self.MAX_RISERS:
-            raise DataspatiumError("stair.risers must be a whole number from 2 to %d" % self.MAX_RISERS)
-        h = _cs_num(st, "riser_height", positive=True)
-        g = _cs_num(st, "tread_length", positive=True)
+        turn = str(st.get("turn") or "").strip().lower() or None
+        if turn not in (None, "left", "right"):
+            raise DataspatiumError("stair.turn must be left, right or null (straight)")
+        storey = self.storey(op.get("storey"))
+        x, y = _cs_xy(op.get("at"), "at")
+        z = _cs_num(op, "z", 0.0)
+        a, run = math.radians(_cs_num(op, "rotation", 0.0, unit="degrees")), None
+        if st.get("end") is not None:  # catalogue 1.34.0: a straight stair from at to end
+            if turn is not None:
+                raise DataspatiumError("stair.end is for a straight stair; a stair that turns takes at and rotation")
+            ex, ey = _cs_xy(st.get("end"), "stair.end")
+            run = math.hypot(ex - x, ey - y)
+            if run < 0.1:
+                raise DataspatiumError("stair.end must lie at least 0.1 m from at")
+            towards = math.atan2(ey - y, ex - x)
+            if op.get("rotation") is not None and abs((math.degrees(towards - a) + 180.0) % 360.0 - 180.0) > 0.01:
+                raise DataspatiumError("rotation %g degrees is not the direction from at to stair.end (%.2f degrees); leave rotation null" % (math.degrees(a), math.degrees(towards) % 360.0))
+            a = towards
+        n, h, g, rise = self.stair_measures(st, storey, z, run)
         width = _cs_num(st, "width", 1.0, positive=True)
         t = _cs_num(st, "thickness", max(0.2, h), positive=True)
         if t < h - 1e-9:
             raise DataspatiumError("stair.thickness (%g m, the waist at right angles to the slope) must be at least the riser height (%g m)" % (t, h))
         landing = None if st.get("landing") is None else _cs_num(st, "landing", positive=True)
-        turn = str(st.get("turn") or "").strip().lower() or None
-        if turn not in (None, "left", "right"):
-            raise DataspatiumError("stair.turn must be left, right or null (straight)")
         first = st.get("first")
         if turn is None and first is not None:
             raise DataspatiumError("stair.first is the risers before the turn; leave it null for a straight stair")
@@ -11228,10 +11460,6 @@ class _ChangeSet:
         value = str(op.get("predefined_type") or "").strip().upper() or straight
         if value != straight:
             raise DataspatiumError("create_element makes straight stairs of one flight and, with stair.turn, quarter-turn and half-turn stairs of two: predefined_type %s or null" % straight)
-        storey = self.storey(op.get("storey"))
-        x, y = _cs_xy(op.get("at"), "at")
-        z = _cs_num(op, "z", 0.0)
-        a = math.radians(_cs_num(op, "rotation", 0.0, unit="degrees"))
         typ = self.element_type(op, "IfcStair")
         name = str(op.get("name") or "").strip()[:255] or "Stair"
         stair = self.root("IfcStair", name)
@@ -11294,9 +11522,99 @@ class _ChangeSet:
             self.register(part, storey, ref=False)
         for flight, k in flights:
             pset = ifcopenshell.api.pset.add_pset(self.m, product=flight, name="Pset_StairFlightCommon")
-            ifcopenshell.api.pset.edit_pset(self.m, pset=pset, properties={"NumberOfRiser": k, "NumberOfTreads": k - 1, "RiserHeight": self.u(h), "TreadLength": self.u(g)})
+            ifcopenshell.api.pset.edit_pset(self.m, pset=pset, properties={"NumberOfRiser": k, "NumberOfTreads": k - 1, "RiserHeight": self.u(h), "TreadLength": self.u(g),
+                                                                           "WaistThickness": self.u(t)})
+        # The whole stair's counts and measures (catalogue 1.34.0), as IFC's Pset_StairCommon has them in the file's schema.
+        template = _cs_pset_templates(getattr(self.m, "schema_identifier", None) or self.m.schema).get("pset_staircommon")
+        known = {p.Name for p in (getattr(template, "HasPropertyTemplates", None) or ())}
+        values = {"NumberOfRiser": n, "NumberOfTreads": n - len(flights), "RiserHeight": self.u(h), "TreadLength": self.u(g), "WaistThickness": self.u(t)}
+        pset = ifcopenshell.api.pset.add_pset(self.m, product=stair, name="Pset_StairCommon")
+        ifcopenshell.api.pset.edit_pset(self.m, pset=pset, properties={k: v for k, v in values.items() if k in known})
+        self.notes.append("stair %s: %d risers of %.4g m and %d treads of %.4g m rise %.4g m over a run of %.4g m; 2R+G %.4g m, pitch %.1f degrees"
+                          % (name, n, h, n - len(flights), g, rise, (n - len(flights)) * g, 2.0 * h + g, math.degrees(math.atan2(h, g))))
         if typ is not None:
             self.relate_type(stair, typ)
+
+    STAIR_MAX_RISER = 0.18  # metres: the highest riser when a stair's risers are found from its rise (stair.max_riser null)
+    STAIR_STEP = 0.63  # metres: 2R + G, Blondel's step, which gives a stair's tread_length when neither it nor stair.end is given
+
+    def stair_measures(self, st, storey, z, run):
+        """(risers, riser height, tread length, rise) in metres of create_element's stair (catalogue 1.34.0): risers and riser_height as
+        given, a rise given then being their product; else from the rise (stair.rise, or the storey's height above z, storey_height)
+        either risers alone, riser_height alone (which must divide it), or the fewest risers no higher than max_riser
+        (STAIR_MAX_RISER). tread_length as given; else the run from at to stair.end over the treads, for a straight stair; else
+        Blondel's step, STAIR_STEP - 2 riser_height."""
+        def whole(key):
+            v = st.get(key)
+            if isinstance(v, float) and v.is_integer():
+                v = int(v)
+            if v is not None and (not isinstance(v, int) or isinstance(v, bool) or not 2 <= v <= self.MAX_RISERS):
+                raise DataspatiumError("stair.%s must be a whole number from 2 to %d, or null" % (key, self.MAX_RISERS))
+            return v
+        n = whole("risers")
+        h = None if st.get("riser_height") is None else _cs_num(st, "riser_height", positive=True)
+        given = None if st.get("rise") is None else _cs_num(st, "rise", positive=True)
+        if st.get("max_riser") is not None and (n is not None or h is not None):
+            raise DataspatiumError("stair.max_riser chooses the risers when risers and riser_height are null; leave it null")
+        if n is not None and h is not None:
+            rise = n * h
+            if given is not None and abs(given - rise) > 0.001:
+                raise DataspatiumError("stair.rise %g m is not risers × riser_height (%d × %g = %g m); give two of the three" % (given, n, h, rise))
+        else:
+            rise = given if given is not None else self.storey_height(storey) - z
+            if rise < 0.1:
+                raise DataspatiumError("the stair has %.3g m to rise to the storey above; give stair.rise" % rise)
+            if n is not None:
+                h = rise / n
+            elif h is not None:
+                n = max(1, int(round(rise / h)))
+                if abs(n * h - rise) > 0.001:
+                    low, high = int(rise // h), int(rise // h) + 1
+                    raise DataspatiumError("stair.riser_height %g m does not divide the rise %g m into whole risers; give risers (%d make %.4g m, %d make %.4g m) or max_riser"
+                                           % (h, rise, low, rise / max(low, 1), high, rise / high))
+            else:
+                most = _cs_num(st, "max_riser", self.STAIR_MAX_RISER, positive=True)
+                n = int(math.ceil(rise / most - 1e-9))
+                h = rise / n
+            if not 2 <= n <= self.MAX_RISERS:
+                raise DataspatiumError("the stair would have %d risers to rise %g m; from 2 to %d" % (n, rise, self.MAX_RISERS))
+        if st.get("tread_length") is not None:
+            g = _cs_num(st, "tread_length", positive=True)
+            if run is not None and abs((n - 1) * g - run) > 0.001:
+                raise DataspatiumError("stair.end lies %.4g m from at, but %d treads of %g m run %.4g m; leave tread_length null to fit them" % (run, n - 1, g, (n - 1) * g))
+        elif run is not None:
+            g = run / (n - 1)
+        else:
+            g = round(self.STAIR_STEP - 2.0 * h, 4)
+            if g < 0.1:
+                raise DataspatiumError("risers of %.4g m leave no tread by 2R + G = %g m; give tread_length" % (h, self.STAIR_STEP))
+        return n, h, g, rise
+
+    def stair_facts(self, stair):
+        """What a client shows of a stair (catalogue 1.34.0), from its flights' Pset_StairFlightCommon as create_element writes it,
+        in metres and degrees: {risers, treads, riser_height, tread_length, rise, run, step (2R + G), pitch, width, flights: [{name,
+        risers, treads}]}; None for a stair without such flights, or whose flights' risers or treads differ."""
+        import ifcopenshell.util.element as el
+        flights = sorted((p for p in self.stair_parts(stair) if p.is_a("IfcStairFlight")), key=lambda f: (_cs_placement(f.ObjectPlacement) or [[0.0, 0.0, 0.0]] * 4)[3][2])
+        out = []
+        for f in flights:
+            ps = el.get_pset(f, "Pset_StairFlightCommon") or {}
+            k, hk, gk = ps.get("NumberOfRiser"), ps.get("RiserHeight"), ps.get("TreadLength")
+            if isinstance(k, float) and k.is_integer():
+                k = int(k)  # IfcCountMeasure is a NUMBER, a REAL in IFC4
+            if not isinstance(k, int) or isinstance(k, bool) or hk is None or gk is None:
+                return None
+            out.append((f, k, float(hk) * self.scale, float(gk) * self.scale))
+        if not out or any(abs(o[2] - out[0][2]) > 1e-6 or abs(o[3] - out[0][3]) > 1e-6 for o in out):
+            return None
+        h, g = out[0][2], out[0][3]
+        n = sum(o[1] for o in out)
+        _, item = self.body_item(out[0][0])
+        width = float(item.Depth) * self.scale if item is not None and item.is_a("IfcExtrudedAreaSolid") else None
+        r = lambda v: round(v, 6)
+        return {"risers": n, "treads": n - len(out), "riser_height": r(h), "tread_length": r(g), "rise": r(n * h), "run": r((n - len(out)) * g),
+                "step": r(2.0 * h + g), "pitch": round(math.degrees(math.atan2(h, g)), 3), "width": None if width is None else r(width),
+                "flights": [{"name": _ifc_text(o[0].Name), "risers": o[1], "treads": o[1] - 1} for o in out]}
 
     def create_ramp(self, op):
         """create_element's IfcRamp: a straight ramp (STRAIGHT_RUN_RAMP; ShapeType in IFC2X3) with a ref, contained in the storey at
@@ -11368,18 +11686,31 @@ class _ChangeSet:
         """create_element's railing, checked: path, two to MAX_OUTLINE [x, y] points in metres in the storey's plane with no two in
         a row the same (closed when the last is the first, then at least four), height (default 1.1, at most MAX_RAILING_HEIGHT), rail
         (the top rail's width and depth, default 0.05, less than half the height), spacing (the most between posts, default 1.2, at
-        least the rail) and panel (a panel's thickness, at most the rail's, or None)."""
+        least the rail) and panel (a panel's thickness, at most the rail's, or None). Since catalogue 1.34.0 path may be null, for a
+        railing along a stair (stair_rails), whose sides are left, right or both (the default) and whose inset is the distance from
+        a flight's side to the rail's centre (default RAILING_INSET); both are None with a path."""
         if not isinstance(rl, dict):
             raise DataspatiumError("an IfcRailing along an edge needs railing: {path, height, rail, spacing, panel}")
         path = rl.get("path")
-        if not isinstance(path, (list, tuple)) or len(path) < 2 or len(path) > self.MAX_OUTLINE:
-            raise DataspatiumError("railing.path must be two to %d [x, y] points in metres in the storey's plane" % self.MAX_OUTLINE)
-        pts = [_cs_xy(p, "railing.path") for p in path]
-        for i, (a, b) in enumerate(zip(pts, pts[1:])):
-            if math.hypot(b[0] - a[0], b[1] - a[1]) < 0.01:
-                raise DataspatiumError("railing.path's points %d and %d are the same; give each corner once" % (i + 1, i + 2))
-        if pts[0] == pts[-1] and len(pts) < 4:
-            raise DataspatiumError("a closed railing.path needs at least three corners and its first point again at the end")
+        pts, sides, inset = None, None, None
+        if path is None:
+            sides = str(rl.get("sides") or "both").strip().lower()
+            if sides not in ("left", "right", "both"):
+                raise DataspatiumError("railing.sides must be left, right or both (the default) of the stair, seen as it rises")
+            inset = _cs_num(rl, "inset", self.RAILING_INSET)
+            if inset < 0:
+                raise DataspatiumError("railing.inset must be zero or more (metres from the flight's side to the rail's centre)")
+        else:
+            if rl.get("sides") is not None or rl.get("inset") is not None:
+                raise DataspatiumError("railing.sides and railing.inset are for a railing along a stair, with path null")
+            if not isinstance(path, (list, tuple)) or len(path) < 2 or len(path) > self.MAX_OUTLINE:
+                raise DataspatiumError("railing.path must be two to %d [x, y] points in metres in the storey's plane, or null along a stair (part_of)" % self.MAX_OUTLINE)
+            pts = [_cs_xy(p, "railing.path") for p in path]
+            for i, (a, b) in enumerate(zip(pts, pts[1:])):
+                if math.hypot(b[0] - a[0], b[1] - a[1]) < 0.01:
+                    raise DataspatiumError("railing.path's points %d and %d are the same; give each corner once" % (i + 1, i + 2))
+            if pts[0] == pts[-1] and len(pts) < 4:
+                raise DataspatiumError("a closed railing.path needs at least three corners and its first point again at the end")
         height = _cs_num(rl, "height", 1.1, positive=True)
         if height > self.MAX_RAILING_HEIGHT:
             raise DataspatiumError("railing.height is at most %g m, not %g" % (self.MAX_RAILING_HEIGHT, height))
@@ -11394,7 +11725,7 @@ class _ChangeSet:
             raise DataspatiumError("railing.panel (%g m) must be at most the rail's width (%g m), so that it stands under the rail" % (panel, rail))
         if panel is not None and height - rail - self.RAILING_PANEL_GAP <= 0.01:
             raise DataspatiumError("railing.height leaves no room for a panel under the rail")
-        return {"path": pts, "height": height, "rail": rail, "spacing": spacing, "panel": panel}
+        return {"path": pts, "height": height, "rail": rail, "spacing": spacing, "panel": panel, "sides": sides, "inset": inset}
 
     def create_railing(self, op):
         """create_element's IfcRailing along an edge (element_railing): placed at the storey's origin and z, unturned, since its path
@@ -11412,12 +11743,37 @@ class _ChangeSet:
         rl = self.element_railing(op.get("railing"))
         whole, storey = self.element_storey(op)
         typ = self.element_type(op, "IfcRailing")
+        runs = None
+        if rl["path"] is None:
+            if whole is None or not whole.is_a("IfcStair"):
+                raise DataspatiumError("railing.path is null only for a railing along a stair: give part_of the stair, or give the path")
+            if _cs_num(op, "z", 0.0) != 0:
+                raise DataspatiumError("a railing along a stair follows its flights, so z must be null or 0")
+            runs = self.stair_runs(whole, rl)
         e = self.root("IfcRailing", str(op.get("name") or "").strip()[:255] or "Railing")
         object_type = str(op.get("object_type") or "").strip()[:255]
         if object_type:
             e.ObjectType = object_type
         self.element_predefined(e, typ, op.get("predefined_type"))
-        e.ObjectPlacement = self.local_placement(storey, whole, 0.0, 0.0, _cs_num(op, "z", 0.0), 1.0, 0.0)
+        if runs is not None:  # along a stair (catalogue 1.34.0), in the stair's coordinates
+            e.ObjectPlacement = self.m.createIfcLocalPlacement(whole.ObjectPlacement, self.axis3(0, 0, 0))
+            e.Representation = self.stair_railing_shape(runs, rl)
+        else:
+            e.ObjectPlacement = self.local_placement(storey, whole, 0.0, 0.0, _cs_num(op, "z", 0.0), 1.0, 0.0)
+            e.Representation = self.edge_railing_shape(rl)
+        if whole is not None:
+            ifcopenshell.api.aggregate.assign_object(self.m, products=[e], relating_object=whole)
+            self.touch(whole)
+        else:
+            self.contain(e, storey)
+        self.register(e, storey)
+        pset = ifcopenshell.api.pset.add_pset(self.m, product=e, name="Pset_RailingCommon")
+        ifcopenshell.api.pset.edit_pset(self.m, pset=pset, properties={"Height": self.u(rl["height"])} if runs is None else {"Height": self.u(rl["height"]), "Diameter": self.u(rl["rail"])})
+        if typ is not None:
+            self.relate_type(e, typ)
+
+    def edge_railing_shape(self, rl):
+        """The shape of a railing along a path in the storey's plane (create_railing), in its placement at the storey's origin."""
         u, h, r, pts = self.u, rl["height"], rl["rail"], rl["path"]
         def bar(x, y, z, dx, dy, length, width, depth, up=False):
             """A width by depth rectangle extruded `length` from (x, y, z): along (dx, dy) lying, its depth up, or straight up."""
@@ -11440,17 +11796,132 @@ class _ChangeSet:
         body = self.m.createIfcShapeRepresentation(self.body(), "Body", "SweptSolid", items)
         line = self.m.createIfcPolyline([self.point(u(x), u(y), 0.0) for x, y in pts])
         axis = self.m.createIfcShapeRepresentation(self.axis_context(), "Axis", "Curve3D", [line])
-        e.Representation = self.m.createIfcProductDefinitionShape(None, None, [axis, body])
-        if whole is not None:
-            ifcopenshell.api.aggregate.assign_object(self.m, products=[e], relating_object=whole)
-            self.touch(whole)
-        else:
-            self.contain(e, storey)
-        self.register(e, storey)
-        pset = ifcopenshell.api.pset.add_pset(self.m, product=e, name="Pset_RailingCommon")
-        ifcopenshell.api.pset.edit_pset(self.m, pset=pset, properties={"Height": u(h)})
-        if typ is not None:
-            self.relate_type(e, typ)
+        return self.m.createIfcProductDefinitionShape(None, None, [axis, body])
+
+    def stair_layout(self, stair):
+        """The flights and landings of a stair of create_element's form in the stair's coordinates (metres): (flights, landings), the
+        flights [{"o": (x, y, z) of the first riser's foot in the middle of the flight, "d": (dx, dy) the way it rises, "n", "h", "g",
+        "width"}] in the order they rise and the landings [{"corners": [(x, y)] * 4, "top": z}]; a refusal for a stair of another
+        form (catalogue 1.34.0)."""
+        import ifcopenshell.util.element as el
+        s = self.scale
+        T = _cs_placement(stair.ObjectPlacement)
+        why, flights, landings = None, [], []
+        for part in self.stair_parts(stair) if T is not None else ():
+            P = _cs_placement(part.ObjectPlacement)
+            M = _cs_compose(_cs_invert(T), P) if P is not None else None
+            _, item = self.body_item(part)
+            if M is None or abs(M[2][2] - 1.0) > 1e-6 or item is None or not item.is_a("IfcExtrudedAreaSolid"):
+                why = "its part #%d is not a flight or landing of create_element's form" % part.id()
+                break
+            if part.is_a("IfcStairFlight"):
+                ps = el.get_pset(part, "Pset_StairFlightCommon") or {}
+                k = ps.get("NumberOfRiser")
+                if isinstance(k, float) and k.is_integer():
+                    k = int(k)
+                if not isinstance(k, int) or isinstance(k, bool) or k < 2 or not ps.get("RiserHeight") or not ps.get("TreadLength"):
+                    why = "its flight #%d does not state its risers, riser height and tread length in Pset_StairFlightCommon" % part.id()
+                    break
+                flights.append({"o": tuple(c * s for c in M[3]), "d": (M[0][0], M[0][1]), "n": k, "h": float(ps["RiserHeight"]) * s,
+                                "g": float(ps["TreadLength"]) * s, "width": float(item.Depth) * s})
+            elif item.SweptArea.is_a("IfcRectangleProfileDef"):
+                c = [float(v) for v in item.SweptArea.Position.Location.Coordinates]
+                X, Y = float(item.SweptArea.XDim) / 2.0, float(item.SweptArea.YDim) / 2.0
+                z0 = float(item.Position.Location.Coordinates[2]) if item.Position is not None else 0.0
+                corners = [_cs_at(M, (c[0] + a * X, c[1] + b * Y, 0.0)) for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+                landings.append({"corners": [(q[0] * s, q[1] * s) for q in corners], "top": (M[3][2] + z0 + float(item.Depth)) * s})
+        if why is None and not flights:
+            why = "it has no flights of create_element's form"
+        if why:
+            raise DataspatiumError("a railing cannot follow stair #%d %r: %s; give railing.path instead" % (stair.id(), _ifc_text(stair.Name) or "", why))
+        flights.sort(key=lambda f: f["o"][2])
+        return flights, landings
+
+    def stair_runs(self, stair, rl):
+        """The runs of a railing along a stair (stair_layout), one for each side of rl's sides: each a list of segments (p, q,
+        flight), p and q (x, y, z) in metres in the stair's coordinates on the walking line that the rail follows at its height (the
+        nosings' line on a flight, flight the flight; the landing's top between flights, flight None), rl's inset in from the
+        flights' sides. From one flight to the next the run goes round the landing's outer edges, or straight across where the
+        flights' sides meet (the inner side of a turn)."""
+        flights, landings = self.stair_layout(stair)
+        inset, eps = rl["inset"], 1e-6
+        if any(inset >= f["width"] / 2.0 for f in flights):
+            raise DataspatiumError("railing.inset %g m must be less than half the flight's width (%g m)" % (inset, min(f["width"] for f in flights) / 2.0))
+        sides = {"left": (1.0,), "right": (-1.0,), "both": (1.0, -1.0)}[rl["sides"]]
+        runs = []
+        for side in sides:
+            segs = []
+            for f in flights:
+                (ox, oy, oz), (dx, dy) = f["o"], f["d"]
+                off = side * (f["width"] / 2.0 - inset)
+                run = (f["n"] - 1) * f["g"]
+                p = (ox - dy * off, oy + dx * off, oz + f["h"])
+                q = (p[0] + dx * run, p[1] + dy * run, oz + f["n"] * f["h"])
+                if segs:
+                    e, d0 = segs[-1][1], segs[-1][2]["d"]
+                    way = [e]
+                    if math.hypot(p[0] - e[0], p[1] - e[1]) > 2.0 * inset + eps:
+                        if abs(d0[0] * dy - d0[1] * dx) > 0.5:  # a quarter turn: the corner where the two sides' lines cross
+                            t = ((p[0] - e[0]) * dy - (p[1] - e[1]) * dx) / (d0[0] * dy - d0[1] * dx)
+                            way.append((e[0] + d0[0] * t, e[1] + d0[1] * t, e[2]))
+                        else:  # a half turn: round the landing's far side
+                            landing = next((x for x in landings if abs(x["top"] - e[2]) < 1e-6), None)
+                            reach = max(((c[0] - e[0]) * d0[0] + (c[1] - e[1]) * d0[1] for c in landing["corners"]), default=0.0) - inset if landing else 0.0
+                            if reach > eps:
+                                way += [(e[0] + d0[0] * reach, e[1] + d0[1] * reach, e[2]), (p[0] + d0[0] * reach, p[1] + d0[1] * reach, e[2])]
+                    way.append(p)
+                    segs += [(a, b, None) for a, b in zip(way, way[1:]) if math.dist(a, b) > eps]
+                segs.append((p, q, f))
+            runs.append(segs)
+        return runs
+
+    def stair_railing_shape(self, runs, rl):
+        """The shape of a railing along a stair (stair_runs), in the stair's coordinates: its rail a round bar rl's rail across, its
+        top at the height above the walking line, swept along each run (IfcSweptDiskSolidPolygonal; IfcSweptDiskSolid in IFC2X3);
+        a post rail by rail at every corner and between them at most rl's spacing apart, from the tread or landing it stands on up to
+        the rail's centre; and with a panel, panel thick, under the rail along each segment from RAILING_PANEL_GAP above the walking
+        line. Its body is an AdvancedSweptSolid (a SolidModel in IFC2X3), and its 'Axis' (Curve3D) the walking line of each run."""
+        u, H, r = self.u, rl["height"], rl["rail"]
+        centre = H - r / 2.0
+        items, lines = [], []
+
+        def tread(f, x, y):
+            """The top of the tread or landing a post at (x, y) on flight f stands on."""
+            along = (x - f["o"][0]) * f["d"][0] + (y - f["o"][1]) * f["d"][1]
+            return f["o"][2] + min(f["n"], int(math.floor(along / f["g"] + 1e-6)) + 1) * f["h"]
+
+        for segs in runs:
+            walk = [segs[0][0]] + [q for _, q, _ in segs]
+            rail = self.m.createIfcPolyline([self.point(u(x), u(y), u(z + centre)) for x, y, z in walk])
+            if self.m.schema == "IFC2X3":
+                # IFC2X3 requires the parameters: a polyline's run from its first point (0) to its last (one per segment).
+                items.append(self.m.create_entity("IfcSweptDiskSolid", Directrix=rail, Radius=u(r / 2.0), StartParam=0.0, EndParam=float(len(walk) - 1)))
+            else:
+                items.append(self.m.create_entity("IfcSweptDiskSolidPolygonal", Directrix=rail, Radius=u(r / 2.0)))
+            lines.append(self.m.createIfcPolyline([self.point(u(x), u(y), u(z)) for x, y, z in walk]))
+            for i, (p, q, f) in enumerate(segs):
+                seg = math.hypot(q[0] - p[0], q[1] - p[1])
+                dx, dy = ((q[0] - p[0]) / seg, (q[1] - p[1]) / seg) if seg > 1e-9 else (1.0, 0.0)
+                k = max(1, int(math.ceil(seg / rl["spacing"] - 1e-9)))
+                for j in range(k + 1 if i == len(segs) - 1 else k):
+                    x, y, z = (p[c] + (q[c] - p[c]) * j / k for c in range(3))
+                    base = tread(f, x, y) if f is not None else p[2]  # between flights the landing's top, where the segment begins
+                    profile = self.m.createIfcRectangleProfileDef("AREA", None, self.m.createIfcAxis2Placement2D(self.point(0.0, 0.0), None), u(r), u(r))
+                    position = self.m.createIfcAxis2Placement3D(self.point(u(x), u(y), u(base)), self.direction(0, 0, 1), self.direction(dx, dy, 0))
+                    items.append(self.m.createIfcExtrudedAreaSolid(profile, position, self.direction(0, 0, 1), u(z + centre - base)))
+                if rl["panel"] is not None and seg > 1e-9:
+                    gap, top = self.RAILING_PANEL_GAP, H - r
+                    outline = [(0.0, p[2] + gap), (seg, q[2] + gap), (seg, q[2] + top), (0.0, p[2] + top)]
+                    profile = self.m.createIfcArbitraryClosedProfileDef("AREA", None, self.closed([(u(a), u(b)) for a, b in outline]))
+                    t = rl["panel"]
+                    # The panel's plane is the segment's vertical plane: its x along the segment, its y up, extruded across.
+                    position = self.m.createIfcAxis2Placement3D(self.point(u(p[0] - dy * t / 2.0), u(p[1] + dx * t / 2.0), 0.0), self.direction(dy, -dx, 0), self.direction(dx, dy, 0))
+                    items.append(self.m.createIfcExtrudedAreaSolid(profile, position, self.direction(0, 0, 1), u(t)))
+        # IFC2X3's AdvancedSweptSolid takes swept disks but no extrusions, which its SolidModel takes together with them.
+        kind = "SolidModel" if self.m.schema == "IFC2X3" else "AdvancedSweptSolid"
+        body = self.m.createIfcShapeRepresentation(self.body(), "Body", kind, items)
+        axis = self.m.createIfcShapeRepresentation(self.axis_context(), "Axis", "Curve3D", lines)
+        return self.m.createIfcProductDefinitionShape(None, None, [axis, body])
 
     def ramp_solid(self, length, rise, width, t):
         """A straight ramp's flight in its ramp's coordinates (metres in, file units out): its outline in the vertical plane of the
@@ -12308,14 +12779,18 @@ class _ChangeSet:
         return values
 
     def qto_railing(self, e):
-        """A railing along an edge (create_railing): Length its path's, the 'Axis' polyline's. None for another form, such as a
-        straight railing of create_element's shape."""
+        """A railing along an edge (create_railing): Length its path's, the 'Axis' polylines' (since catalogue 1.34.0 all of them, and
+        along their slope, for a railing along a stair, both sides). None for another form, such as a straight railing of
+        create_element's shape."""
         reps = e.Representation.Representations if e.Representation else ()
-        axis = [r for r in reps if r.RepresentationIdentifier == "Axis" and len(r.Items) == 1 and r.Items[0].is_a("IfcPolyline")]
+        axis = [r for r in reps if r.RepresentationIdentifier == "Axis" and r.Items and all(x.is_a("IfcPolyline") for x in r.Items)]
         if not axis:
             return None
-        pts = [[float(c) for c in p.Coordinates] for p in axis[0].Items[0].Points]
-        return {"Length": ("length", sum(math.dist(a[:2], b[:2]) for a, b in zip(pts, pts[1:])) * self.scale)}
+        length = 0.0
+        for line in axis[0].Items:
+            pts = [([float(c) for c in p.Coordinates] + [0.0])[:3] for p in line.Points]
+            length += sum(math.dist(a, b) for a, b in zip(pts, pts[1:]))
+        return {"Length": ("length", length * self.scale)}
 
     def qto_flight(self, e, face=None):
         """A stair flight of one profile extruded at right angles to it (right_prism), as create_stair draws it (flight_solid: the

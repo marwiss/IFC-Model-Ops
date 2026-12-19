@@ -54,8 +54,8 @@ class CatalogueTest(unittest.TestCase):
     def test_example_refs(self):
         """A ref in an example names what an earlier example of the change set made, of the kind its field takes."""
         ex = self.op(self.catalogue, "cut_terrain")["examples"][0]["operation"]
-        self.assertEqual(ex["id"], "new-31", "the first terrain, counted without the examples of another model")
-        for ref, problem in (("new-30", "names what create_separation_line made, of kind element, not terrain"), ("new-12", "names what an earlier example deleted"),
+        self.assertEqual(ex["id"], "new-35", "the first terrain, counted without the examples of another model")
+        for ref, problem in (("new-34", "names what create_separation_line made, of kind element, not terrain"), ("new-14", "names what an earlier example deleted"),
                              ("new-99", "names nothing")):
             broken = copy.deepcopy(self.catalogue)
             self.op(broken, "cut_terrain")["examples"][0]["operation"]["id"] = ref

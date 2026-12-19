@@ -19,7 +19,7 @@ for every program that models through them: buttons and the mouse, code and AI, 
 
 - **The catalogue** is `model-ops.json`, version 1.11.0, with the 16 operations of `dataspatium-tools/1` as
   [Dataspatium](https://github.com/marwiss/Dataspatium), the browser client, and [Dataregium](https://github.com/marwiss/Dataregium),
-  the OpenCDE server, applied them when it began, `set_material` since 1.1.0, `remove_classification` since 1.2.0 `set_classification`'s `parents` since 1.3.0, its `materials` since 1.4.0 and its `profiles` since 1.18.0, `set_document` since 1.5.0, `append_type`, `update_type`, `change_type` and `purge_unused` since 1.6.0, `rotate_elements`, `mirror_elements`, `copy_elements` and `lift_type` since 1.7.0, `edit_fill_type` since 1.8.0, `create_element`'s IfcRamp and `ramp` since 1.9.0, `set_group` since 1.15.0, `set_approval` since 1.17.0, `create_dormer` since 1.19.0, `split_wall` and `merge_walls` since 1.22.0, `align_walls`, `extend_walls` and `create_footings` since 1.23.0, and `create_footings`'s `type` and footing types' `profile` since 1.24.0, and `extend_walls` to a roof and `create_wall`'s `base` since 1.25.0, and `change_class`, `define_pset_template` and `set_attributes` since 1.26.0, and `create_assembly`, `remove_assembly`, `array_elements` and `create_opening`'s `depth` since 1.27.0, and `create_coverings` since 1.28.0, and `create_slab_opening`, `define_type_from_element` and `create_separation_line` since 1.29.0, and `create_terrain`, `cut_terrain`, `create_building`, `create_existing_building`, `create_property_line` and `create_storeys_and_grid`'s `building` since 1.30.0, and `copy_building`, `cut_terrain`'s `slope`, `margin`, `within` and `keep` and `create_existing_building`'s `roof`, `mesh` and a named `building` since 1.31.0, and `remove_psets`, `tidy_owner_history`, `tidy_relations`, `purge_unused`'s ports and empty relationships and `set_material`'s `rename` and `description` since 1.32.0, and `create_drawing`, `update_drawing`, `remove_drawing` and `set_material_style` since 1.33.0. Each operation has the schema of the operation in a change set, the schema of the AI tool's
+  the OpenCDE server, applied them when it began, `set_material` since 1.1.0, `remove_classification` since 1.2.0 `set_classification`'s `parents` since 1.3.0, its `materials` since 1.4.0 and its `profiles` since 1.18.0, `set_document` since 1.5.0, `append_type`, `update_type`, `change_type` and `purge_unused` since 1.6.0, `rotate_elements`, `mirror_elements`, `copy_elements` and `lift_type` since 1.7.0, `edit_fill_type` since 1.8.0, `create_element`'s IfcRamp and `ramp` since 1.9.0, `set_group` since 1.15.0, `set_approval` since 1.17.0, `create_dormer` since 1.19.0, `split_wall` and `merge_walls` since 1.22.0, `align_walls`, `extend_walls` and `create_footings` since 1.23.0, and `create_footings`'s `type` and footing types' `profile` since 1.24.0, and `extend_walls` to a roof and `create_wall`'s `base` since 1.25.0, and `change_class`, `define_pset_template` and `set_attributes` since 1.26.0, and `create_assembly`, `remove_assembly`, `array_elements` and `create_opening`'s `depth` since 1.27.0, and `create_coverings` since 1.28.0, and `create_slab_opening`, `define_type_from_element` and `create_separation_line` since 1.29.0, and `create_terrain`, `cut_terrain`, `create_building`, `create_existing_building`, `create_property_line` and `create_storeys_and_grid`'s `building` since 1.30.0, and `copy_building`, `cut_terrain`'s `slope`, `margin`, `within` and `keep` and `create_existing_building`'s `roof`, `mesh` and a named `building` since 1.31.0, and `remove_psets`, `tidy_owner_history`, `tidy_relations`, `purge_unused`'s ports and empty relationships and `set_material`'s `rename` and `description` since 1.32.0, and `create_drawing`, `update_drawing`, `remove_drawing` and `set_material_style` since 1.33.0, and `create_element`'s stair `rise`, `max_riser` and `end` and railing `sides` and `inset` along a stair, `create_slab`'s `slope` and `create_roof`'s `direction` and outlines followed since 1.34.0. Each operation has the schema of the operation in a change set, the schema of the AI tool's
   arguments beside it, the limits and value lists it is checked against, and examples made by running the client's own code.
 - **The core** is `ifc_model_ops.py`: the change set (`ChangeSet`), the topology of the walls (`topology`) and the guard of the
   STEP ids, moved here from Dataspatium's `python/dataspatium.py`. It checks the catalogue's limits itself, so a client that skips
@@ -61,9 +61,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   (installed as `ifc_model_ops.json` beside the module), which `ifc_model_ops.catalogue()` reads. It has no dependencies: install
   IfcOpenShell yourself (the core is tested with 0.9.0.post1 and 0.9.1). Lock a tag, for example with uv:
 
-      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.37.0"
+      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.38.0"
 
-  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.37.0"`. The licence's attribution
+  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.38.0"`. The licence's attribution
   (below) applies to every program that installs it.
 - **A material's class** (1.8.0, catalogue 1.4.0): `set_classification` and `remove_classification` take `materials`, the names
   of the model's materials, beside `ids` or instead of them. IfcRelAssociatesClassification relates no resource, and
@@ -296,6 +296,27 @@ for every program that models through them: buttons and the mouse, code and AI, 
   drawing, a view of the original. And `set_properties` now keeps a Status or LoadBearing it writes on an element whose create
   step gave another, which the end of the change set wrote over before; it writes Status as IFC's enumeration
   (PEnum_ElementStatus) as it did.
+- **More shapes and building parts** (1.38.0, catalogue 1.34.0), from a study of what a modelling program offers. A stair is
+  found from its rise: `create_element`'s `stair` takes `rise` (null: up to the storey above), `max_riser` (the fewest risers no
+  higher, default 0.18 m) and `end` (a straight stair from `at` to there, its treads sharing the run), with `risers`,
+  `riser_height` and `tread_length` now null when found; a tread without `end` takes Blondel's 2R + G = 0.63 m. The stair gets
+  IFC's Pset_StairCommon (risers, treads, riser height, tread length and, in IFC4 and later, the waist), its flights their
+  waist too, and a note states the risers, treads, rise, run, 2R + G and pitch for the checks, which `ChangeSet.stair_facts`
+  reads back. A railing `part_of` a stair with `path` null follows the stair on its left, right or both `sides`, `inset` in from
+  the flights' sides: a round rail swept along each run (IfcSweptDiskSolidPolygonal; IfcSweptDiskSolid in IFC2X3), its top at the
+  height above the nosings' line on the flights and above the landings round their outer edges, straight across the inner corner
+  of a turn, with posts standing on the treads and landings and panels if asked for; Pset_RailingCommon has its Height and
+  Diameter, and Qto_RailingBaseQuantities its length along the slope. `create_slab`'s `slope` (`direction`, `angle` or `rise`,
+  `at`) makes a slab whose top slopes, such as a ramp or a terrace with a fall: drawn in the sloping plane and extruded straight
+  down, so that its edges stay plumb and its layers lie down from its top; `mirror_elements` mirrors it exactly with its openings,
+  and `edit_element` changes only its name. `create_roof` follows an outline that is not a rectangle along x and y, which it
+  replaced by its bounding box before: flat and shed roofs over any outline that does not cross itself, gable and hip roofs over a
+  convex one (a hip roof's faces where each side is the nearest, the straight skeleton of a convex outline), the overhang widening
+  the whole outline; `direction` turns a gable's ridge or a shed's fall any way. A gable or hip roof over an outline that is not
+  convex, and gambrel and mansard roofs, still cover the bounding box, with a note; `edit_element` only lifts a roof over an
+  outline, and `extend_walls` takes walls up under it. IFC4X3, IFC4 and IFC2X3 all take the four, and the examples' handrail of
+  Stair 1 is now its part, as meant (it named the beam). Curtain walls were there already (`create_element`'s IfcCurtainWall);
+  curved walls are left for later, since every tool that reads a wall reads a straight axis.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

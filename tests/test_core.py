@@ -33,7 +33,8 @@ CONSTANTS = {"max_ids": CS.MAX_IDS, "max_parents": CS.MAX_PARENTS, "max_rooms": 
              "curtain_max_rows": CS.MAX_ROWS, "curtain_max_panels": CS.MAX_PANELS, "attribute_length": CS.IFC_TEXT,
              "template_properties": CS.MAX_TEMPLATE_PROPERTIES, "max_array": CS.MAX_ARRAY,
              "max_terrain_points": CS.MAX_TERRAIN_POINTS, "max_terrain_triangles": CS.MAX_TERRAIN_TRIANGLES, "max_psets": CS.MAX_PSETS,
-             "max_drawing_scale": CS.MAX_DRAWING_SCALE, "max_drawing_extent": CS.MAX_DRAWING_EXTENT, "max_labels": CS.MAX_LABELS}
+             "max_drawing_scale": CS.MAX_DRAWING_SCALE, "max_drawing_extent": CS.MAX_DRAWING_EXTENT, "max_labels": CS.MAX_LABELS,
+             "slab_max_slope": CS.MAX_SLAB_SLOPE}
 # The value lists the core keeps, by the catalogue's name.
 VALUE_LISTS = {"roof_shapes": list(CS.ROOF_TYPES), "material_categories": list(CS.MATERIAL_CATEGORIES),
                "layer_roles": list(CS.LAYER_ROLES), "statuses": list(CS.STATUSES), "door_operations": list(CS.DOOR_OPERATIONS),
@@ -244,12 +245,16 @@ class RailingTest(unittest.TestCase):
 
     def test_run(self):
         out = self.railing(path=[[0, 0], [4, 0], [4, 1.5]], height=None, rail=None, spacing=None, panel=0.01)
-        self.assertEqual(out, {"path": [(0.0, 0.0), (4.0, 0.0), (4.0, 1.5)], "height": 1.1, "rail": 0.05, "spacing": 1.2, "panel": 0.01})
+        self.assertEqual(out, {"path": [(0.0, 0.0), (4.0, 0.0), (4.0, 1.5)], "height": 1.1, "rail": 0.05, "spacing": 1.2, "panel": 0.01, "sides": None, "inset": None})
+        along = self.railing(path=None, height=0.9, rail=0.04, spacing=None, panel=None, sides=None, inset=None)
+        self.assertEqual((along["path"], along["sides"], along["inset"]), (None, "both", 0.05), "along a stair (catalogue 1.34.0)")
         for rl, words in ((dict(path=[[0, 0]]), "two to"), (dict(path=[[0, 0], [0, 0.001]]), "are the same"),
                           (dict(path=[[0, 0], [1, 0], [0, 0]]), "at least three corners"), (dict(path=[[0, 0], [1, 0]], height=3.5), "at most 3"),
                           (dict(path=[[0, 0], [1, 0]], height=0.1, rail=0.05), "less than half"),
                           (dict(path=[[0, 0], [1, 0]], spacing=0.01), "at least the rail"),
-                          (dict(path=[[0, 0], [1, 0]], panel=0.06), "at most the rail"), (dict(path="0 0 1 0"), "two to")):
+                          (dict(path=[[0, 0], [1, 0]], panel=0.06), "at most the rail"), (dict(path="0 0 1 0"), "two to"),
+                          (dict(path=[[0, 0], [1, 0]], sides="both"), "with path null"), (dict(path=None, sides="up"), "left, right or both"),
+                          (dict(path=None, inset=-0.1), "zero or more")):
             with self.assertRaises(core.DataspatiumError, msg=rl) as ctx:
                 self.railing(**rl)
             self.assertIn(words, str(ctx.exception))
@@ -4865,6 +4870,212 @@ class StatusTest(unittest.TestCase):
                     cs.apply([{"tool": "set_properties", "ids": ["new-1"], "pset": "Pset_WallCommon", "properties": {"Status": "RENOVATED"}}])
                 self.assertIn("takes one of", str(caught.exception))
                 self.assertEqual(rule_errors(model), [])
+
+
+@unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
+class ShapesTest(unittest.TestCase):
+    """More shapes and building parts (1.38.0, catalogue 1.34.0): a stair found from its rise, a railing along a stair, a slab whose top
+    slopes and a roof that follows an outline, in IFC 4.3, IFC4 and IFC2X3, without errors of the schemas' rules."""
+    SCHEMAS = ("IFC4X3_ADD2", "IFC4", "IFC2X3")
+    STOREYS = {"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}, {"name": "Plan 2", "elevation": 2.8}], "grid": None}
+
+    @staticmethod
+    def stair(name, at, **st):
+        stair = {"risers": None, "riser_height": None, "tread_length": None, "width": 1, "thickness": None, "landing": None}
+        stair.update(st)
+        return {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcStair", "name": name, "at": at, "z": 0, "rotation": None,
+                "shape": None, "stair": stair, "part_of": None, "host": None}
+
+    @staticmethod
+    def railing(part_of, sides="both", panel=None, **kw):
+        rl = {"path": None, "height": 0.9, "rail": 0.04, "spacing": 1.0, "panel": panel, "sides": sides, "inset": None}
+        rl.update(kw)
+        return {"tool": "create_element", "storey": None, "ifc_class": "IfcRailing", "predefined_type": "HANDRAIL", "name": None, "at": None, "z": None,
+                "rotation": None, "shape": None, "railing": rl, "part_of": part_of, "host": None}
+
+    def test_stair_from_its_rise(self):
+        """risers from the storey's height and max_riser, treads from end, and Pset_StairCommon, a note and stair_facts with the
+        measures; what does not add up is refused."""
+        import ifcopenshell.util.element as el
+        for schema in self.SCHEMAS:
+            with self.subTest(schema):
+                model = base_model(schema)
+                cs = core.ChangeSet(model)
+                cs.apply([self.STOREYS, self.stair("S1", [1, 1], end=[1, 5]),
+                          self.stair("S2", [5, 1], tread_length=0.26, landing=1, turn="left", max_riser=0.17),
+                          self.stair("S3", [10, 1], risers=16, riser_height=0.175, tread_length=0.27, rise=2.8)])
+                s1, s2, s3 = (cs.refs["new-%d" % i] for i in (1, 2, 3))
+                facts = cs.stair_facts(s1)
+                self.assertEqual({k: facts[k] for k in ("risers", "treads", "riser_height", "tread_length", "rise", "run", "step", "width")},
+                                 {"risers": 16, "treads": 15, "riser_height": 0.175, "tread_length": 0.266667, "rise": 2.8, "run": 4.0, "step": 0.616667, "width": 1.0},
+                                 "the fewest risers no higher than 0.18 m up to Plan 2, the treads sharing the run to end")
+                placed = core._cs_placement(s1.ObjectPlacement)
+                self.assertEqual([round(c, 9) + 0.0 for c in placed[0]], [0.0, 1.0, 0.0], "it rises toward end")
+                self.assertEqual((cs.stair_facts(s2)["risers"], [f["risers"] for f in cs.stair_facts(s2)["flights"]]), (17, [8, 9]))
+                self.assertEqual(cs.stair_facts(s3)["step"], 0.62)
+                common = el.get_pset(s1, "Pset_StairCommon")
+                self.assertEqual((round(common["NumberOfRiser"]), round(common["NumberOfTreads"]), round(common["RiserHeight"], 6)), (16, 15, 0.175))
+                self.assertEqual("WaistThickness" in common, schema != "IFC2X3", "IFC2X3's Pset_StairCommon has no waist")
+                self.assertIn("stair S1: 16 risers of 0.175 m and 15 treads of 0.2667 m rise 2.8 m over a run of 4 m; 2R+G 0.6167 m, pitch 33.3 degrees", cs.notes)
+                self.assertEqual(rule_errors(model), [])
+        for st, words in ((dict(riser_height=0.175, rise=2.7), "does not divide"), (dict(risers=16, riser_height=0.175, rise=2.7), "is not risers"),
+                          (dict(end=[1, 5], turn="left"), "for a straight stair"), (dict(risers=16, max_riser=0.18), "leave it null"),
+                          (dict(end=[1, 5], risers=16, tread_length=0.3), "leave tread_length null"), (dict(rise=20.0), "from 2 to 60")):
+            with self.subTest(st=st):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    core.ChangeSet(base_model()).apply([self.STOREYS, self.stair("S", [1, 1], **st)])
+                self.assertIn(words, str(caught.exception))
+        with self.assertRaises(core.ModelOpsError) as caught:
+            op = self.stair("S", [1, 1], end=[1, 5])
+            op["rotation"] = 0
+            core.ChangeSet(base_model()).apply([self.STOREYS, op])
+        self.assertIn("leave rotation null", str(caught.exception))
+
+    def test_railing_along_a_stair(self):
+        """A railing part_of a stair with path null follows its flights at its height above the nosings' line, round the landing's
+        outer edges of a quarter and a half turn, straight across their inner corners; its length is along the slope."""
+        import ifcopenshell.util.element as el
+        for schema in self.SCHEMAS:
+            with self.subTest(schema):
+                model = base_model(schema)
+                cs = core.ChangeSet(model)
+                cs.apply([self.STOREYS, self.stair("S1", [1, 1], risers=16, riser_height=0.175, tread_length=0.27),
+                          self.stair("S2", [5, 1], risers=16, riser_height=0.175, tread_length=0.27, landing=1, turn="left"),
+                          self.stair("S3", [10, 1], risers=16, riser_height=0.175, tread_length=0.27, turn="right", angle=180),
+                          self.railing("new-1"), self.railing("new-2", panel=0.01), self.railing("new-3", sides="left")])
+                straight, quarter, half = (cs.refs["new-%d" % i] for i in (4, 5, 6))
+                run = math.hypot(15 * 0.27, 15 * 0.175)
+                self.assertAlmostEqual(el.get_pset(straight, "Qto_RailingBaseQuantities")["Length"], 2 * run, 6, "both sides along the slope")
+                self.assertEqual({k: round(v, 6) for k, v in el.get_pset(straight, "Pset_RailingCommon").items() if k != "id"}, {"Height": 0.9, "Diameter": 0.04})
+                self.assertEqual(straight.Decomposes[0].RelatingObject, cs.refs["new-1"])
+                pts, volume = _shape(straight)
+                self.assertAlmostEqual(max(p[2] for p in pts), 16 * 0.175 + 0.9, 2, "the rail's top at the height above the last nosing")
+                self.assertAlmostEqual(min(p[2] for p in pts), 0.175, 6, "the first post on the first tread")
+                self.assertGreater(volume, 2 * run * math.pi * 0.02 ** 2, "a rail and posts")
+                runs = cs.stair_runs(cs.refs["new-2"], {"inset": 0.05, "sides": "both"})
+                corner = [tuple(round(c, 6) for c in p) for p, q, f in runs[1] if f is None] + [tuple(round(c, 6) for c in q) for p, q, f in runs[1] if f is None][-1:]
+                self.assertEqual(corner, [(1.89, -0.45, 1.4), (2.84, -0.45, 1.4), (2.84, 0.5, 1.575)],
+                                 "the outer rail round the landing, its corner 0.05 m in, up to the second flight's first nosing")
+                self.assertEqual(sum(1 for _, _, f in runs[0] if f is None), 1, "the inner rail straight across the corner")
+                runs = cs.stair_runs(cs.refs["new-3"], {"inset": 0.05, "sides": "left"})
+                self.assertEqual([tuple(round(c, 6) for c in p[:2]) for p, q, f in runs[0] if f is None], [(1.89, 0.45), (2.84, 0.45), (2.84, -1.45)],
+                                 "a half turn: round the landing's far side to the second flight")
+                self.assertGreater(_shape(quarter)[1], _shape(straight)[1], "the panels")
+                self.assertGreater(_shape(half)[1], 0.0)
+                self.assertEqual(rule_errors(model), [])
+        model = base_model()
+        cs = core.ChangeSet(model)
+        cs.apply([self.STOREYS, self.stair("S1", [1, 1], risers=16, riser_height=0.175, tread_length=0.27),
+                  {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcBeam", "name": "B", "at": [0, 0], "z": 2, "rotation": 0,
+                   "shape": {"profile": "rectangle", "x": 0.1, "y": 0.2, "depth": 3, "along": "x"}}])
+        for op, words in ((self.railing("new-2"), "only for a railing along a stair"), (self.railing("new-1", inset=0.5), "less than half"),
+                          (dict(self.railing("new-1"), z=1), "z must be null or 0")):
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([op])
+                self.assertIn(words, str(caught.exception))
+
+    def test_sloping_slab(self):
+        """create_slab's slope: the top in the sloping plane through the storey at `at` (or the lowest corner), the edges plumb, the
+        thickness at right angles to the top; a type's layers down from it; mirrored exactly, with an opening; edit_element refuses."""
+        import ifcopenshell.util.element as el
+        for schema in self.SCHEMAS:
+            with self.subTest(schema):
+                model = base_model(schema)
+                cs = core.ChangeSet(model)
+                cs.apply([self.STOREYS,
+                          {"tool": "define_type", "kind": "slab", "name": "Deck", "layers": [{"material": "Concrete", "thickness": 0.2, "category": None, "role": None}], "predefined_type": None},
+                          {"tool": "create_slab", "storey": "Plan 1", "outline": [[0, 0], [6, 0], [6, 2], [0, 2]], "thickness": 0.2, "name": "Ramp",
+                           "slope": {"direction": 0, "angle": None, "rise": 0.5, "at": None}},
+                          {"tool": "create_slab", "storey": "Plan 1", "outline": [[10, 0], [14, 0], [14, 4], [10, 4]], "thickness": None, "type": "new-1", "name": "Terrace",
+                           "slope": {"direction": 270, "angle": math.degrees(math.atan(0.02)), "rise": None, "at": [12, 4]}},
+                          {"tool": "create_slab_opening", "slab_id": "new-2", "outline": None, "at": [2, 0.5], "width": 1, "length": 1, "depth": None, "side": None, "name": "Hole"}])
+                ramp, terrace = cs.refs["new-2"], cs.refs["new-3"]
+                pts, volume = _shape(ramp)
+                drop = 0.2 / math.cos(math.atan2(0.5, 6))
+                tops = {c: max(z for x, y, z in pts if (x, y) == c) for c in ((0, 0), (6, 0), (6, 2), (0, 2))}
+                self.assertEqual(tops, {(0, 0): 0.0, (6, 0): 0.5, (6, 2): 0.5, (0, 2): 0.0})
+                self.assertAlmostEqual(min(p[2] for p in pts), -round(drop, 4), 3, "straight down from the top, the thickness at right angles")
+                sloped = math.hypot(6, 0.5) * 2
+                self.assertAlmostEqual(volume, (sloped - 1 * math.hypot(1, 0.5 / 6)) * 0.2, 3, "less the hole")
+                q = el.get_pset(ramp, "Qto_SlabBaseQuantities")
+                self.assertAlmostEqual(q["GrossArea"], sloped, 6)
+                self.assertAlmostEqual(q["Width"], 0.2, 9)
+                tops = sorted(z for x, y, z in _shape(terrace)[0] if z > -0.01)
+                self.assertAlmostEqual(tops[-1], 0.08, 4, "2 % over 4 m, rising away from the drain at y = 4")
+                self.assertEqual(tops[0], 0.0)
+                usage = [r.RelatingMaterial for r in terrace.HasAssociations if r.is_a("IfcRelAssociatesMaterial")][0]
+                self.assertEqual((usage.is_a(), usage.DirectionSense), ("IfcMaterialLayerSetUsage", "NEGATIVE"))
+                self.assertTrue(any(n.startswith("slab Ramp rises 4.764 degrees (8.333 %) toward 0 degrees") for n in cs.notes))
+                self.assertIn("its top slopes", cs.parameters(ramp)["note"])
+                self.assertEqual(rule_errors(model), [])
+                core.ChangeSet(model).apply([{"tool": "mirror_elements", "ids": [ramp.id()], "start": [0, -1], "end": [6, -1]}])
+                pts, after = _shape(ramp)
+                self.assertAlmostEqual(after, volume, 6)
+                self.assertEqual({c: max(z for x, y, z in pts if (x, y) == c) for c in ((0, -2), (6, -2), (6, -4), (0, -4))},
+                                 {(0, -2): 0.0, (6, -2): 0.5, (6, -4): 0.5, (0, -4): 0.0}, "its mirror image, rising the same way")
+                self.assertEqual(rule_errors(model), [])
+        for slope, words in (({"direction": 0, "angle": 5, "rise": 0.5, "at": None}, "one of the two"), ({"direction": 0, "angle": None, "rise": None, "at": None}, "one of the two"),
+                             ({"direction": 0, "angle": 61, "rise": None, "at": None}, "at most 60")):
+            with self.subTest(slope=slope):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    core.ChangeSet(base_model()).apply([self.STOREYS, {"tool": "create_slab", "storey": "Plan 1", "outline": [[0, 0], [6, 0], [6, 2]], "thickness": 0.2, "name": None, "slope": slope}])
+                self.assertIn(words, str(caught.exception))
+
+    def test_roof_over_an_outline(self):
+        """create_roof follows an outline that is not a rectangle along x and y: flat and shed over an L, hip over a hexagon and a
+        triangle, a gable turned by direction; a hip over an L still covers its bounding box. edit_element only lifts such a roof, and
+        walls reach up under it."""
+        import ifcopenshell.util.element as el
+        L = [[0, 0], [10, 0], [10, 4], [4, 4], [4, 9], [0, 9]]
+        hexagon = [[3 + 3 * math.cos(math.radians(60 * i)), 3 + 3 * math.sin(math.radians(60 * i))] for i in range(6)]
+        a = math.radians(30)
+        turned = [[30, 0], [30 + 8 * math.cos(a), 8 * math.sin(a)], [30 + 8 * math.cos(a) - 5 * math.sin(a), 8 * math.sin(a) + 5 * math.cos(a)], [30 - 5 * math.sin(a), 5 * math.cos(a)]]
+
+        def roof(shape, outline, name, **kw):
+            op = {"tool": "create_roof", "storey": "Plan 1", "shape": shape, "outline": outline, "pitch": 0 if shape == "flat" else 30, "overhang": 0.5,
+                  "thickness": 0.25, "ridge": None, "base": 3, "name": name}
+            op.update(kw)
+            return op
+        for schema in self.SCHEMAS:
+            with self.subTest(schema):
+                model = base_model(schema)
+                cs = core.ChangeSet(model)
+                cs.apply([self.STOREYS, roof("flat", L, "Flat"), roof("shed", L, "Shed"), roof("hip", hexagon, "Hexagon"),
+                          roof("hip", [[20, 0], [26, 0], [23, 5]], "Triangle"), roof("gable", turned, "Turned", direction=30),
+                          roof("hip", [[p[0] + 40, p[1]] for p in L], "Box")])
+                slabs = {r.Name: [o for rel in r.IsDecomposedBy for o in rel.RelatedObjects] for r in model.by_type("IfcRoof")}
+                self.assertEqual({k: len(v) for k, v in slabs.items()}, {"Flat": 1, "Shed": 1, "Hexagon": 6, "Triangle": 3, "Turned": 2, "Box": 4})
+                from shapely.geometry import Polygon
+                wide = Polygon(L).buffer(0.5, join_style=2)
+                self.assertAlmostEqual(_shape(slabs["Flat"][0])[1], wide.area * 0.25, 4, "the L widened by the overhang")
+                self.assertAlmostEqual(el.get_pset(cs.refs["new-2"], "Qto_RoofBaseQuantities")["ProjectedArea"], wide.area, 4)
+                top = max(p[2] for s in slabs["Hexagon"] for p in _shape(s)[0])
+                self.assertAlmostEqual(top, 3 + 3 * math.cos(math.radians(30)) * math.tan(a) + 0.25 / math.cos(a), 3, "a point over the hexagon's middle")
+                for s in slabs["Turned"]:
+                    falls = core._cs_unit([float(c) for c in s.Representation.Representations[0].Items[0].Position.Axis.DirectionRatios])
+                    self.assertAlmostEqual(abs(falls[0] * math.cos(a) + falls[1] * math.sin(a)), 0.0, 9, "the ridge along the given direction")
+                self.assertIn("the roof's outline is not a rectangle along x and y (6 corners) nor convex, so the hip roof covers its bounding box; "
+                              "give a convex outline, or make one roof for each rectangle of it", cs.notes)
+                self.assertIn("follows an outline", cs.parameters(cs.refs["new-3"])["note"])
+                self.assertEqual(rule_errors(model), [])
+                hexa = cs.refs["new-3"]
+                cs.apply([{"tool": "edit_element", "id": hexa.id(), "base": 3.5},
+                          {"tool": "create_wall", "storey": "Plan 1", "start": [1, 3], "end": [5, 3], "thickness": 0.2, "height": 2, "name": "Under"},
+                          {"tool": "extend_walls", "ids": ["new-7"], "to": hexa.id()}])
+                self.assertAlmostEqual(min(p[2] for s in slabs["Hexagon"] for p in _shape(s)[0]), 3.5 - 0.5 * math.tan(a), 3, "lifted half a metre")
+                wall = _shape(cs.refs["new-7"])[0]
+                self.assertAlmostEqual(max(p[2] for p in wall), 3.5 + 3 * math.cos(a) * math.tan(a), 3, "the wall up to the underside over the middle")
+                self.assertAlmostEqual(max(p[2] for p in wall if p[0] < 1.001), 3.5 + math.sin(math.radians(60)) * math.tan(a), 3, "and clipped by the faces toward its ends")
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([{"tool": "edit_element", "id": hexa.id(), "pitch": 40}])
+                self.assertIn("edit_element only lifts", str(caught.exception))
+        for op, words in ((roof("hip", L, "Roof", direction=0), "leave it null for a hip roof"), (roof("gable", L, "Roof", direction=0, ridge="x"), "not both"),
+                          (roof("shed", [[0, 0], [6, 0], [0, 4], [3, -1], [6, 4]], "Roof"), "does not cross itself")):
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    core.ChangeSet(base_model()).apply([self.STOREYS, op])
+                self.assertIn(words, str(caught.exception))
 
 
 if __name__ == "__main__":
