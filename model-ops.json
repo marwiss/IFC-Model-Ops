@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.29.0",
+  "catalogue": "1.30.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -267,7 +267,9 @@
       "where": "create_element for an IfcCurtainWall: each panel's width and height between the members"
     },
     "max_latitude": {"value": 90, "unit": "deg", "applies": "both", "where": "set_site: latitude, from -90 to 90"},
-    "max_longitude": {"value": 180, "unit": "deg", "applies": "both", "where": "set_site: longitude, from -180 to 180"}
+    "max_longitude": {"value": 180, "unit": "deg", "applies": "both", "where": "set_site: longitude, from -180 to 180"},
+    "max_terrain_points": {"value": 100000, "unit": "count", "applies": "both", "where": "create_terrain: the points of the terrain, a grid's heights with its nulls counted"},
+    "max_terrain_triangles": {"value": 200000, "unit": "count", "applies": "both", "where": "create_terrain: the triangles of the terrain"}
   },
   "enums": {
     "roof_shapes": {
@@ -5184,6 +5186,104 @@
         {
           "tool": {"storey": "Plan 1", "start": [6, 4], "end": [12, 4], "name": "Kitchen / living room"},
           "operation": {"tool": "create_separation_line", "storey": "Plan 1", "start": [6, 4], "end": [12, 4], "name": "Kitchen / living room"}
+        }
+      ]
+    },
+    {
+      "name": "create_terrain",
+      "since": "1.30.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Make the ground of the site from a grid of heights or from triangles (IfcGeographicElement TERRAIN).",
+      "description": "Make the site's terrain: an IfcGeographicElement TERRAIN contained in the IfcSite, its 'Body' a triangulated surface through the heights given, in metres in the project's coordinates (x and y in the plan that a building at the origin and its storeys share, z above the project's zero: a height above the sea less the height of the map conversion). grid {origin: [x, y], step, rows} is a grid of heights, such as a height model of 1 m squares: rows[0] lies at the origin's y, each next row step metres further along y, and each row's heights lie step metres apart along x from the origin's x; a null is a point the grid has no height for. Each square of four heights becomes two triangles, divided from its corner nearest the origin to the opposite one, and a triangle with a null corner is left out. Or give points [[x, y, z]] with triangles [[i, j, k]], indices into points from 0, such as a surveyor's triangulation; no triangle may stand on edge seen from above, and they may not overlap seen from above. Points no triangle uses are left out. In IFC 4.3 the surface is an IfcTriangulatedIrregularNetwork, IFC's own for a terrain, each triangle counter-clockwise seen from above and flagged 0; in IFC4 an IfcTriangulatedFaceSet that is not closed. IFC2X3 has neither the class nor the surface and is refused. At most max_terrain_points points and max_terrain_triangles triangles, such as a grid of 1 m squares 300 m by 300 m. The terrain is placed so that its coordinates are the project's wherever the site is placed. Answers the ref of the terrain, which cut_terrain cuts under a building.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "create_terrain"},
+          "grid": {
+            "type": ["object", "null"],
+            "properties": {
+              "origin": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+              "step": {"type": "number", "exclusiveMinimum": 0, "maximum": 100},
+              "rows": {"type": "array", "items": {"type": "array", "items": {"type": ["number", "null"]}, "minItems": 2}, "minItems": 2}
+            },
+            "required": ["origin", "step", "rows"],
+            "additionalProperties": false
+          },
+          "points": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, "minItems": 3, "maxItems": 100000},
+          "triangles": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "integer", "minimum": 0}, "minItems": 3, "maxItems": 3}, "minItems": 1, "maxItems": 200000},
+          "name": {"type": ["string", "null"], "maxLength": 200}
+        },
+        "required": ["tool"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "grid": {
+            "type": ["object", "null"],
+            "properties": {
+              "origin": {"type": "array", "items": {"type": "number"}},
+              "step": {"type": "number"},
+              "rows": {"type": "array", "items": {"type": "array", "items": {"type": ["number", "null"]}}}
+            },
+            "required": ["origin", "step", "rows"],
+            "additionalProperties": false
+          },
+          "points": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}}},
+          "triangles": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "integer"}}},
+          "name": {"type": ["string", "null"]}
+        }
+      },
+      "limits": ["max_terrain_points", "max_terrain_triangles", "text_length"],
+      "examples": [
+        {
+          "tool": {"grid": {"origin": [-6, -6], "step": 6, "rows": [[-0.6, -0.5, -0.4, -0.3, -0.2], [-0.4, -0.3, -0.2, -0.1, 0], [-0.2, -0.1, 0, 0.1, 0.2], [0, 0.1, 0.2, 0.3, 0.4], [0.2, 0.3, 0.4, 0.5, null]]}, "points": null, "triangles": null, "name": "Ground"},
+          "operation": {"tool": "create_terrain", "grid": {"origin": [-6, -6], "step": 6, "rows": [[-0.6, -0.5, -0.4, -0.3, -0.2], [-0.4, -0.3, -0.2, -0.1, 0], [-0.2, -0.1, 0, 0.1, 0.2], [0, 0.1, 0.2, 0.3, 0.4], [0.2, 0.3, 0.4, 0.5, null]]}, "points": null, "triangles": null, "name": "Ground"}
+        },
+        {
+          "tool": {"grid": null, "points": [[30, 0, 0.5], [40, 0, 0.8], [40, 10, 1.2], [30, 10, 0.9], [35, 5, 1.4]], "triangles": [[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]], "name": "Surveyed knoll"},
+          "operation": {"tool": "create_terrain", "grid": null, "points": [[30, 0, 0.5], [40, 0, 0.8], [40, 10, 1.2], [30, 10, 0.9], [35, 5, 1.4]], "triangles": [[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]], "name": "Surveyed knoll"}
+        }
+      ]
+    },
+    {
+      "name": "cut_terrain",
+      "since": "1.30.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Take the ground away under a building's footprint, or lay it flat there, in a terrain (IfcGeographicElement TERRAIN).",
+      "description": "Cut a terrain (id: create_terrain's ref, or the id or GlobalId of an IfcGeographicElement TERRAIN whose body is one triangulated surface) along an outline [[x, y]] in metres in the project's plan, such as a building's footprint, in place: it keeps its GlobalId. The triangles the outline crosses are split along it, the new points on the triangles' own planes so that the ground keeps its shape, and a triangle beside them that a new point lies on the edge of is divided at it, so that the surface stays closed. level null takes the ground inside away: in IFC 4.3 the triangles inside stay, flagged -2, the void that IFC's IfcTriangulatedIrregularNetwork gives the ground under a building, and in IFC4 they are left out. A level (metres in the project's height, as create_terrain's heights) lays the ground inside flat at that height: the points inside and on the outline are moved to it, and the triangles outside slope from the ground to it. The breaklines of a triangle that is split are not kept in its pieces. The outline may not cross itself, must cover part of the terrain and may not lie inside a single triangle; cutting all of it away is refused (delete the terrain instead).",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "cut_terrain"},
+          "id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "outline": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "minItems": 3, "maxItems": 500},
+          "level": {"type": ["number", "null"]}
+        },
+        "required": ["tool", "id", "outline"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {"type": ["integer", "string"]},
+          "outline": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+          "level": {"type": ["number", "null"]}
+        }
+      },
+      "limits": ["max_outline"],
+      "examples": [
+        {
+          "tool": {"id": "new-31", "outline": [[0, 0], [12, 0], [12, 8], [0, 8]], "level": null},
+          "operation": {"tool": "cut_terrain", "id": "new-31", "outline": [[0, 0], [12, 0], [12, 8], [0, 8]], "level": null}
+        },
+        {
+          "tool": {"id": "new-32", "outline": [[33, 3], [37, 3], [37, 7], [33, 7]], "level": 1},
+          "operation": {"tool": "cut_terrain", "id": "new-32", "outline": [[33, 3], [37, 3], [37, 7], [33, 7]], "level": 1}
         }
       ]
     }

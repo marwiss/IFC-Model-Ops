@@ -35,7 +35,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.33.0"
+__version__ = "1.34.0"
 
 
 class ModelOpsError(Exception):
@@ -665,6 +665,75 @@ def _cs_unit_in(value):
     return m.group(1), m.group(2)
 
 
+def _terrain_number(v):
+    """Whether v is a finite number of JSON (not a boolean)."""
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _terrain_plane(a, b, c):
+    """The height z(x, y) on the plane through the points a, b and c (x, y, z), which do not lie on a line seen from above."""
+    d = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+
+    def z(x, y):
+        u = ((x - a[0]) * (c[1] - a[1]) - (y - a[1]) * (c[0] - a[0])) / d
+        v = ((b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0])) / d
+        return a[2] + u * (b[2] - a[2]) + v * (c[2] - a[2])
+    return z
+
+
+def _terrain_ears(ring):
+    """A simple polygon's corners (x, y, ...), counter-clockwise, as triangles of their indices, counter-clockwise, by cutting off ears:
+    a corner that turns left and whose triangle holds no other corner, not even on its edges, so that a corner lying on a straight
+    stretch (where the polygon meets a neighbouring piece) stays a corner of the triangles. A polygon without such an ear is refused."""
+    xs, ys = [p[0] for p in ring], [p[1] for p in ring]
+    tol = 1e-12 * max(max(xs) - min(xs), max(ys) - min(ys), 1e-300) ** 2
+
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+    def holds(p, a, b, c):
+        return cross(a, b, p) >= -tol and cross(b, c, p) >= -tol and cross(c, a, p) >= -tol
+
+    idx, out = list(range(len(ring))), []
+    while len(idx) > 3:
+        n = len(idx)
+        for m in range(n):
+            p, v, q = idx[m - 1], idx[m], idx[(m + 1) % n]
+            if cross(ring[p], ring[v], ring[q]) <= tol:
+                continue
+            if any(holds(ring[r], ring[p], ring[v], ring[q]) for r in idx if r not in (p, v, q)):
+                continue
+            out.append((p, v, q))
+            idx.pop(m)
+            break
+        else:
+            raise DataspatiumError("a piece of the terrain along the outline cannot be split into triangles; simplify the outline")
+    if cross(ring[idx[0]], ring[idx[1]], ring[idx[2]]) > tol:
+        out.append(tuple(idx))
+    return out
+
+
+def _terrain_ring(corners, idx, loose, eps):
+    """A triangle's corners (counter-clockwise, with their indices idx) and the points of loose ({index: (x, y, z)}) that lie on its
+    edges between the corners, in order round it, as indices; None when none does."""
+    ring, hit = [], False
+    xs, ys = [p[0] for p in corners], [p[1] for p in corners]
+    near = [(i, p) for i, p in loose.items() if i not in idx and min(xs) - eps <= p[0] <= max(xs) + eps and min(ys) - eps <= p[1] <= max(ys) + eps]
+    for m in range(3):
+        a, b = corners[m], corners[(m + 1) % 3]
+        ring.append(idx[m])
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        length = math.hypot(dx, dy)
+        on = []
+        for i, p in near:
+            t = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (length * length)
+            if 1e-9 < t < 1 - 1e-9 and abs((p[0] - a[0]) * dy - (p[1] - a[1]) * dx) / length <= eps:
+                on.append((t, i))
+        ring += [i for _, i in sorted(on)]
+        hit = hit or bool(on)
+    return ring if hit else None
+
+
 class _ChangeSet:
     """Applies a change set to an IfcOpenShell model and reports what it created, changed and deleted.
 
@@ -1067,9 +1136,23 @@ class _ChangeSet:
             (space_values: GrossFloorArea and NetFloorArea alike, GrossPerimeter along the faces); before, the outline and the gross
             quantities followed the axes. The topology still reads the axes; fit_spaces fits a space to the faces again, also one
             drawn to the axes before.
+
+    Since 1.34.0 (catalogue 1.30.0; phase K5 of the course rebuild: the site and its terrain, the course's sections 126 to 130 and 135),
+    new operations:
+
+        create_terrain {grid: {origin, step, rows}, points, triangles, name}
+            the site's ground, an IfcGeographicElement TERRAIN with a ref contained in the IfcSite and placed so that its coordinates are
+            the project's (terrain_frame): a grid of heights (rows along y from the origin, heights along x, null where there is none;
+            two triangles a square) or points with triangles (terrain_input), as an IfcTriangulatedIrregularNetwork in IFC 4.3 (each
+            triangle counter-clockwise from above, flagged 0) and an open IfcTriangulatedFaceSet in IFC4 (terrain_item), within
+            MAX_TERRAIN_POINTS and MAX_TERRAIN_TRIANGLES. IFC2X3 has neither and is refused.
+        cut_terrain {id, outline, level}
+            the terrain under an outline in the project's plan, in place: the triangles it crosses split along it on their own planes
+            and their neighbours divided at the new points, so that the surface stays closed (terrain_split, _terrain_ears); level null
+            flags the ground inside -2, a void, in IFC 4.3 and leaves it out in IFC4, and a level lays it flat at that height.
     """
 
-    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line")
+    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
@@ -6154,6 +6237,292 @@ class _ChangeSet:
                 for key, value in values.items():
                     setattr(conversion, key, value)
                 self.touch(conversion)
+
+    # -- the terrain (1.34.0, phase K5 of the course rebuild: the course's sections 126, 127 and 135)
+    MAX_TERRAIN_POINTS = 100000
+    MAX_TERRAIN_TRIANGLES = 200000
+    MAX_TERRAIN_STEP = 100.0  # metres between a grid's points
+
+    def op_create_terrain(self, op):
+        """The ground of the site (the course's sections 126 and 127): an IfcGeographicElement TERRAIN with a ref, contained in the
+        IfcSite and placed so that its coordinates are the project's (terrain_frame), its 'Body' a triangulated surface of the heights
+        given (terrain_input): an IfcTriangulatedIrregularNetwork in IFC 4.3, IFC's own for a terrain, every triangle counter-clockwise
+        seen from above and flagged 0, and an IfcTriangulatedFaceSet, not closed, in IFC4. IFC2X3 has neither the class nor the
+        geometry and is refused, with what IFC2X3 would take instead."""
+        if self.m.schema == "IFC2X3":
+            raise DataspatiumError("IFC2X3 has no IfcGeographicElement and no triangulated face set: its terrain is the IfcSite's own "
+                                   "'Facetation' surface model, which the core does not write; use IFC4 or IFC 4.3")
+        points, triangles = self.terrain_input(op)
+        site = self.site()
+        e = self.root("IfcGeographicElement", op.get("name") or "Terrain")
+        self.predefined(e, "TERRAIN")
+        e.ObjectPlacement = self.terrain_frame(site)
+        e.Representation = self.m.createIfcProductDefinitionShape(None, None, [self.terrain_representation(points, triangles)])
+        self.contain(e, site)
+        self.register(e, site)
+
+    def terrain_frame(self, site):
+        """A placement relative to the site's whose coordinates are the project's: the site's own placement turned back, so that a
+        point of the terrain is where the project's coordinates put it however the site is placed."""
+        frame = _cs_placement(site.ObjectPlacement)
+        if frame is None:
+            raise DataspatiumError("the site's placement cannot be followed; place the IfcSite with an IfcLocalPlacement")
+        return self.matrix_placement(site.ObjectPlacement, _cs_invert(frame))
+
+    def terrain_input(self, op):
+        """create_terrain's heights as ([(x, y, z)] in file units, [(i, j, k)] counter-clockwise seen from above, from 0), every point
+        used: a grid {origin: [x, y], step, rows}, its first row at the origin and each next one step further along y, each row's
+        heights step apart along x, a null where the grid has no height, each square of four heights two triangles (a triangle with a
+        null corner left out); or points [[x, y, z]] with triangles [[i, j, k]] of their indices from 0. Everything is checked before
+        anything is made: the limits, the numbers, and that no triangle stands on edge seen from above."""
+        grid, points, triangles = op.get("grid"), op.get("points"), op.get("triangles")
+        if grid is not None and (points is not None or triangles is not None):
+            raise DataspatiumError("give a grid, or points with triangles, not both")
+        if grid is not None:
+            return self.terrain_grid(grid)
+        if points is None or triangles is None:
+            raise DataspatiumError("give a grid {origin, step, rows}, or points [[x, y, z]] with triangles [[i, j, k]]")
+        if not isinstance(points, (list, tuple)) or not isinstance(triangles, (list, tuple)) or len(points) < 3 or not triangles:
+            raise DataspatiumError("points must be at least three [x, y, z] and triangles at least one [i, j, k]")
+        if len(points) > self.MAX_TERRAIN_POINTS or len(triangles) > self.MAX_TERRAIN_TRIANGLES:
+            raise DataspatiumError("a terrain has at most %d points and %d triangles" % (self.MAX_TERRAIN_POINTS, self.MAX_TERRAIN_TRIANGLES))
+        pts = []
+        for p in points:
+            if not isinstance(p, (list, tuple)) or len(p) != 3 or not all(_terrain_number(v) for v in p):
+                raise DataspatiumError("each point must be [x, y, z] in metres")
+            pts.append(tuple(self.u(v) for v in p))
+        tris = []
+        for t in triangles:
+            if (not isinstance(t, (list, tuple)) or len(t) != 3 or not all(isinstance(i, int) and not isinstance(i, bool) for i in t)
+                    or not all(0 <= i < len(pts) for i in t)):
+                raise DataspatiumError("each triangle must be [i, j, k], three indices of points from 0 to %d" % (len(pts) - 1))
+            tris.append(tuple(t))
+        return self.terrain_used(pts, tris)
+
+    def terrain_grid(self, grid):
+        """terrain_input's grid as points and triangles."""
+        if not isinstance(grid, dict):
+            raise DataspatiumError("grid must be {origin: [x, y], step, rows}")
+        x0, y0 = _cs_xy(grid.get("origin"), "grid's origin")
+        step = _cs_num(grid, "step", positive=True)
+        if step > self.MAX_TERRAIN_STEP:
+            raise DataspatiumError("a grid's step is at most %g m" % self.MAX_TERRAIN_STEP)
+        rows = grid.get("rows")
+        if not isinstance(rows, (list, tuple)) or len(rows) < 2 or not all(isinstance(r, (list, tuple)) for r in rows):
+            raise DataspatiumError("rows must be at least two rows of heights")
+        n = len(rows[0])
+        if n < 2 or any(len(r) != n for r in rows):
+            raise DataspatiumError("every row must have as many heights, at least two")
+        if len(rows) * n > self.MAX_TERRAIN_POINTS:
+            raise DataspatiumError("a terrain has at most %d points; this grid has %d" % (self.MAX_TERRAIN_POINTS, len(rows) * n))
+        index, pts = {}, []
+        for i, row in enumerate(rows):
+            for j, z in enumerate(row):
+                if z is None:
+                    continue
+                if not _terrain_number(z):
+                    raise DataspatiumError("a height must be a number of metres, or null where the grid has none")
+                index[i, j] = len(pts)
+                pts.append((self.u(x0 + j * step), self.u(y0 + i * step), self.u(z)))
+        tris = []
+        for i in range(len(rows) - 1):
+            for j in range(n - 1):
+                for a, b, c in (((i, j), (i, j + 1), (i + 1, j + 1)), ((i, j), (i + 1, j + 1), (i + 1, j))):
+                    if a in index and b in index and c in index:
+                        tris.append((index[a], index[b], index[c]))
+        if len(tris) > self.MAX_TERRAIN_TRIANGLES:
+            raise DataspatiumError("a terrain has at most %d triangles; this grid makes %d" % (self.MAX_TERRAIN_TRIANGLES, len(tris)))
+        return self.terrain_used(pts, tris)
+
+    def terrain_used(self, pts, tris):
+        """The points the triangles use, renumbered in their order, and the triangles counter-clockwise seen from above; a triangle that
+        stands on edge seen from above, or none at all, is refused."""
+        if not tris:
+            raise DataspatiumError("the heights make no triangle: a grid needs a square of four heights, or three of a triangle")
+        tiny = self.u(1e-4) ** 2
+        renumber, out_pts, out_tris = {}, [], []
+        for t in tris:
+            a, b, c = (pts[i] for i in t)
+            area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+            if abs(area) < tiny:
+                raise DataspatiumError("triangle %s stands on edge seen from above (its points lie on a line or coincide)" % list(t))
+            if area < 0:
+                t = (t[0], t[2], t[1])
+            for i in t:
+                if i not in renumber:
+                    renumber[i] = len(out_pts)
+                    out_pts.append(pts[i])
+            out_tris.append(tuple(renumber[i] for i in t))
+        return out_pts, out_tris
+
+    def terrain_representation(self, points, triangles):
+        """The 'Body' Tessellation of a terrain (terrain_item)."""
+        return self.m.createIfcShapeRepresentation(self.body(), "Body", "Tessellation", [self.terrain_item(points, triangles)])
+
+    def terrain_item(self, points, triangles, flags=None):
+        """A terrain's surface: an IfcTriangulatedIrregularNetwork (IFC 4.3, with flags, 0 for every triangle without) or an
+        IfcTriangulatedFaceSet (IFC4) of points in file units and triangles from 0, not closed."""
+        coords = self.m.createIfcCartesianPointList3D([[round(c, 9) + 0.0 for c in p] for p in points])
+        index = [[i + 1 for i in t] for t in triangles]
+        if self.m.schema == "IFC4X3":
+            item = self.m.create_entity("IfcTriangulatedIrregularNetwork", Coordinates=coords, Closed=False, CoordIndex=index,
+                                        Flags=list(flags) if flags is not None else [0] * len(index))
+        else:
+            item = self.m.create_entity("IfcTriangulatedFaceSet", Coordinates=coords, Closed=False, CoordIndex=index)
+        return item
+
+    def terrain_of(self, e):
+        """A terrain cut_terrain changes: an IfcGeographicElement TERRAIN whose 'Body' is one triangulated face set, as
+        (representation, item, points, triangles, flags) in file units, triangles from 0; anything else is refused."""
+        import ifcopenshell.util.element as el
+        if not e.is_a("IfcGeographicElement") or str(el.get_predefined_type(e) or "") != "TERRAIN":
+            raise DataspatiumError("id must name a terrain (IfcGeographicElement TERRAIN), not %s #%d" % (e.is_a(), e.id()))
+        rep = getattr(e, "Representation", None)
+        bodies = [r for r in (rep.Representations if rep is not None else ()) if (r.RepresentationIdentifier or "") == "Body"]
+        items = list(bodies[0].Items or ()) if len(bodies) == 1 else []
+        if len(items) != 1 or not items[0].is_a("IfcTriangulatedFaceSet") or getattr(items[0], "PnIndex", None):
+            raise DataspatiumError("terrain #%d has no body of one triangulated face set, as create_terrain makes it; it cannot be cut" % e.id())
+        item = items[0]
+        points = [tuple(float(c) for c in p) for p in item.Coordinates.CoordList]
+        triangles = [tuple(int(i) - 1 for i in t) for t in item.CoordIndex]
+        flags = list(getattr(item, "Flags", None) or [0] * len(triangles)) if item.is_a("IfcTriangulatedIrregularNetwork") else [0] * len(triangles)
+        return bodies[0], item, points, triangles, flags
+
+    def op_cut_terrain(self, op):
+        """The ground under a building's footprint (the course's section 135), in place, keeping the terrain's GlobalId: the triangles
+        the outline crosses are split along it (terrain_split), and the ground inside is either taken away (level null) or laid flat
+        at `level`, metres in the project's height. Taken away, the triangles inside are flagged -2 in IFC 4.3, the flag of a void,
+        which IFC's IfcTriangulatedIrregularNetwork gives the ground under a building, and are left out in IFC4. Laid flat, the points
+        inside and on the outline are moved to the level, and the triangles outside reach down or up to it from the ground."""
+        e = self.entity(op.get("id"))
+        rep, item, points, triangles, flags = self.terrain_of(e)
+        frame = _cs_placement(e.ObjectPlacement)
+        if frame is None or abs(frame[2][2] - 1.0) > 1e-9:
+            raise DataspatiumError("terrain #%d is not placed upright; its outline cannot be read in the project's plan" % e.id())
+        outline = op.get("outline")
+        if not isinstance(outline, (list, tuple)) or len(outline) < 3:
+            raise DataspatiumError("outline must be at least three [x, y] points")
+        if len(outline) > self.MAX_OUTLINE:
+            raise DataspatiumError("an outline has at most %d corners" % self.MAX_OUTLINE)
+        back = _cs_invert(frame)
+        local = [tuple(_cs_at(back, [self.u(x), self.u(y), 0.0])[:2]) for x, y in (_cs_xy(p, "outline") for p in outline)]
+        level = op.get("level")
+        if level is not None:
+            if not _terrain_number(level):
+                raise DataspatiumError("level must be a number of metres, or null to take the ground away")
+            level = _cs_at(back, [0.0, 0.0, self.u(level)])[2]
+        points, triangles, flags, inside = self.terrain_split(points, triangles, flags, local)
+        if not inside:
+            raise DataspatiumError("the outline covers none of terrain #%d" % e.id())
+        if level is None and self.m.schema == "IFC4X3":
+            flags = [-2 if k in inside else f for k, f in enumerate(flags)]
+        elif level is None:
+            keep = [k for k in range(len(triangles)) if k not in inside]
+            triangles, flags = [triangles[k] for k in keep], [flags[k] for k in keep]
+            if not triangles:
+                raise DataspatiumError("the outline covers all of terrain #%d; delete it instead" % e.id())
+        else:
+            flat = {i for k in inside for i in triangles[k]}
+            points = [(p[0], p[1], level) if i in flat else p for i, p in enumerate(points)]
+        points, triangles = self.terrain_compact(points, triangles)
+        self.replace_item(rep, item, self.terrain_item(points, triangles, flags))
+        self.touch(e)
+
+    @staticmethod
+    def terrain_compact(points, triangles):
+        """The points the triangles use, renumbered in their order."""
+        renumber, out = {}, []
+        for t in triangles:
+            for i in t:
+                if i not in renumber:
+                    renumber[i] = len(out)
+                    out.append(points[i])
+        return out, [tuple(renumber[i] for i in t) for t in triangles]
+
+    def terrain_split(self, points, triangles, flags, outline):
+        """The triangles split along an outline (in the terrain's plane, file units): each triangle the outline's area crosses becomes
+        triangles of its pieces inside and outside it (_terrain_ears), the new points on the triangle's own plane, so that the surface
+        keeps its shape; a triangle the outline only touches stays, but one with a new point on its edge is fanned from its centre to
+        it, so that the surface stays closed between its triangles. Returns (points, triangles, flags, the indices of the triangles
+        inside). An outline that crosses itself, or lies inside one triangle, is refused."""
+        from shapely.geometry import Polygon
+        from shapely.geometry.polygon import orient
+        poly = Polygon(outline)
+        if not poly.is_valid or poly.area < self.u(0.01) ** 2:
+            raise DataspatiumError("the outline crosses itself or encloses no area")
+        poly = orient(poly, 1.0)
+        eps = self.u(1e-6)
+        keyed = {}
+
+        def key(x, y):
+            return (round(x / eps), round(y / eps))
+
+        pts = list(points)
+        for i, p in enumerate(pts):
+            keyed.setdefault(key(p[0], p[1]), i)
+
+        def at(x, y, plane):
+            k = key(x, y)
+            if k not in keyed:
+                keyed[k] = len(pts)
+                pts.append((x, y, plane(x, y)))
+            return keyed[k]
+
+        bx0, by0, bx1, by1 = poly.bounds
+        out_tris, out_flags, inside, touched, added = [], [], set(), [], set()
+        for k, t in enumerate(triangles):
+            a, b, c = (pts[i] for i in t)
+            if max(a[0], b[0], c[0]) < bx0 - eps or min(a[0], b[0], c[0]) > bx1 + eps or max(a[1], b[1], c[1]) < by0 - eps or min(a[1], b[1], c[1]) > by1 + eps:
+                out_tris.append(t)
+                out_flags.append(flags[k])
+                continue
+            tri = Polygon([a[:2], b[:2], c[:2]])
+            common = tri.intersection(poly).area
+            if common < tri.area * 1e-9:
+                touched.append(len(out_tris))
+                out_tris.append(t)
+                out_flags.append(flags[k])
+                continue
+            if tri.area - common < tri.area * 1e-9:
+                inside.add(len(out_tris))
+                out_tris.append(t)
+                out_flags.append(flags[k])
+                continue
+            plane = _terrain_plane(a, b, c)
+            for piece, within in ((tri.intersection(poly), True), (tri.difference(poly), False)):
+                for part in getattr(piece, "geoms", [piece]):
+                    if part.geom_type != "Polygon" or part.area < tri.area * 1e-9:
+                        continue
+                    if part.interiors:
+                        raise DataspatiumError("the outline lies inside one triangle of the terrain; a terrain that fine is needed to cut it")
+                    ring = [at(x, y, plane) for x, y in list(orient(part, 1.0).exterior.coords)[:-1]]
+                    ring = [i for n, i in enumerate(ring) if i != ring[n - 1]]
+                    added.update(i for i in ring if i >= len(points))
+                    for tt in _terrain_ears([pts[i] for i in ring]):
+                        if within:
+                            inside.add(len(out_tris))
+                        out_tris.append(tuple(ring[i] for i in tt))
+                        out_flags.append(flags[k] if flags[k] < 0 else 0)
+        # A triangle left whole beside a split one may have a new point on its edge: fan it from its centre, on its own plane.
+        if added:
+            loose = {i: pts[i] for i in sorted(added)}
+            for n in touched + sorted(n for n in inside if all(i < len(points) for i in out_tris[n])):
+                t = out_tris[n]
+                ring = _terrain_ring([pts[i] for i in t], list(t), loose, eps)
+                if ring is None:
+                    continue
+                a, b, c = (pts[i] for i in t)
+                plane = _terrain_plane(a, b, c)
+                cx, cy = (a[0] + b[0] + c[0]) / 3.0, (a[1] + b[1] + c[1]) / 3.0
+                centre = at(cx, cy, plane)
+                fan = [(centre, ring[m], ring[(m + 1) % len(ring)]) for m in range(len(ring))]
+                out_tris[n] = fan[0]
+                for f in fan[1:]:
+                    if n in inside:
+                        inside.add(len(out_tris))
+                    out_tris.append(f)
+                    out_flags.append(out_flags[n])
+        return pts, out_tris, out_flags, inside
 
     # -- the model's responsible party (recommendation 8 of the study of the IFC and BCF guidelines)
     def op_set_document(self, op):

@@ -27,7 +27,8 @@ CONSTANTS = {"max_ids": CS.MAX_IDS, "max_parents": CS.MAX_PARENTS, "max_rooms": 
              "curtain_max_height": CS.MAX_DEPTH, "max_layers_thickness": CS.MAX_LAYERS_THICKNESS, "min_wall_length": CS.MIN_WALL,
              "max_layers": CS.MAX_LAYERS, "max_risers": CS.MAX_RISERS, "max_ramp_length": CS.MAX_RAMP_LENGTH, "max_railing_height": CS.MAX_RAILING_HEIGHT, "curtain_max_bays": CS.MAX_BAYS,
              "curtain_max_rows": CS.MAX_ROWS, "curtain_max_panels": CS.MAX_PANELS, "attribute_length": CS.IFC_TEXT,
-             "template_properties": CS.MAX_TEMPLATE_PROPERTIES, "max_array": CS.MAX_ARRAY}
+             "template_properties": CS.MAX_TEMPLATE_PROPERTIES, "max_array": CS.MAX_ARRAY,
+             "max_terrain_points": CS.MAX_TERRAIN_POINTS, "max_terrain_triangles": CS.MAX_TERRAIN_TRIANGLES}
 # The value lists the core keeps, by the catalogue's name.
 VALUE_LISTS = {"roof_shapes": list(CS.ROOF_TYPES), "material_categories": list(CS.MATERIAL_CATEGORIES),
                "layer_roles": list(CS.LAYER_ROLES), "statuses": list(CS.STATUSES), "door_operations": list(CS.DOOR_OPERATIONS),
@@ -3193,6 +3194,180 @@ class SpaceInsideTest(unittest.TestCase):
         cs.apply([{"tool": "transform_elements", "ids": ["new-5"], "dx": -1, "dy": 0, "dz": 0}])
         self.assertEqual(self.bounds(cs, west), (0.1, 0.1, 2.95, 3.9))
         self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
+
+@unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
+class TerrainTest(unittest.TestCase):
+    """create_terrain and cut_terrain (1.34.0, catalogue 1.30.0; phase K5, the course's sections 126, 127 and 135): the ground of the
+    site from a grid of heights or from triangles, and cut under a building's footprint."""
+
+    @staticmethod
+    def rows(n=9, m=11):
+        """A grid of n rows of m heights, sloping up along x and y with a wave in it."""
+        return [[round(10 + 0.1 * i + 0.05 * j + 0.3 * math.sin(i * 0.7) * math.cos(j * 0.4), 3) for j in range(m)] for i in range(n)]
+
+    def ground(self, schema="IFC4X3_ADD2", changeset_id=None, rows=None):
+        model = base_model(schema)
+        cs = core.ChangeSet(model, changeset_id=changeset_id)
+        cs.apply([{"tool": "create_terrain", "grid": {"origin": [-2, -1], "step": 1, "rows": rows or self.rows()}, "name": "Ground"}])
+        return model, cs, cs.refs["new-1"]
+
+    @staticmethod
+    def surface(e):
+        item = e.Representation.Representations[0].Items[0]
+        pts = [tuple(p) for p in item.Coordinates.CoordList]
+        return item, pts, [tuple(i - 1 for i in t) for t in item.CoordIndex]
+
+    @staticmethod
+    def area(pts, t):
+        a, b, c = (pts[i] for i in t)
+        return ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / 2.0
+
+    def open_edges(self, pts, tris):
+        """The plan length of the edges that only one triangle has: the surface's border, so that a crack shows as more of it."""
+        count = {}
+        for t in tris:
+            for k in range(3):
+                edge = tuple(sorted((t[k], t[(k + 1) % 3])))
+                count[edge] = count.get(edge, 0) + 1
+        self.assertLessEqual(max(count.values()), 2, "no edge has three triangles")
+        return round(sum(math.dist(pts[a][:2], pts[b][:2]) for (a, b), n in count.items() if n == 1), 6)
+
+    def test_grid(self):
+        import ifcopenshell.util.element as el
+        rows = self.rows()
+        rows[0][0] = None  # the corner square loses both its triangles, and the corner point goes
+        model, cs, t = self.ground(rows=rows)
+        self.assertEqual((t.is_a(), t.PredefinedType, t.Name, el.get_container(t).is_a()), ("IfcGeographicElement", "TERRAIN", "Ground", "IfcSite"))
+        self.assertEqual(t.ObjectPlacement.PlacementRelTo, model.by_type("IfcSite")[0].ObjectPlacement)
+        [rep] = t.Representation.Representations
+        self.assertEqual((rep.RepresentationIdentifier, rep.RepresentationType), ("Body", "Tessellation"))
+        item, pts, tris = self.surface(t)
+        self.assertEqual((item.is_a(), item.Closed, set(item.Flags)), ("IfcTriangulatedIrregularNetwork", False, {0}))
+        self.assertEqual((len(pts), len(tris)), (9 * 11 - 1, 2 * 8 * 10 - 2))
+        self.assertTrue(all(self.area(pts, x) > 0 for x in tris), "counter-clockwise seen from above")
+        self.assertIn((1.0, 3.0, rows[4][3]), pts, "a height where the grid puts it: origin (-2, -1), step 1")
+        self.assertEqual(round(sum(self.area(pts, x) for x in tris), 6), 10 * 8 - 1)
+        self.assertEqual(self.open_edges(pts, tris), 2 * (10 + 8))
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        self.assertEqual(rule_errors(model), [])
+
+    def test_ifc4_and_points(self):
+        """IFC4: an IfcTriangulatedFaceSet; points with triangles, one of them clockwise, and a point no triangle uses."""
+        model = base_model("IFC4")
+        cs = core.ChangeSet(model)
+        cs.apply([{"tool": "create_terrain", "points": [[0, 0, 1], [10, 0, 2], [10, 10, 3], [0, 10, 2], [5, 5, 4], [99, 99, 0]],
+                   "triangles": [[0, 1, 4], [1, 2, 4], [2, 4, 3], [3, 0, 4]], "name": None}])
+        t = cs.refs["new-1"]
+        item, pts, tris = self.surface(t)
+        self.assertEqual((item.is_a(), item.Closed, len(pts), len(tris), t.Name), ("IfcTriangulatedFaceSet", False, 5, 4, "Terrain"))
+        self.assertTrue(all(self.area(pts, x) > 0 for x in tris), "the clockwise triangle turned")
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        self.assertEqual(rule_errors(model), [])
+
+    def test_project_coordinates(self):
+        """A site placed away from the origin and turned: the terrain's points are still where the project's coordinates put them."""
+        model = base_model()
+        site = model.by_type("IfcSite")[0]
+        cs = core.ChangeSet(model)
+        site.ObjectPlacement = cs.placement(None, 100, 50, 2, 0.0, 1.0)
+        cs.apply([{"tool": "create_terrain", "points": [[0, 0, 1], [10, 0, 2], [10, 10, 3]], "triangles": [[0, 1, 2]]}])
+        t = cs.refs["new-1"]
+        m = core._cs_placement(t.ObjectPlacement)
+        self.assertEqual([[round(c, 9) + 0.0 for c in core._cs_at(m, p)] for p in self.surface(t)[1]], [[0.0, 0.0, 1.0], [10.0, 0.0, 2.0], [10.0, 10.0, 3.0]])
+
+    def test_cut_away(self):
+        """An L-shaped footprint whose corners lie between the grid's points: in IFC 4.3 the ground inside stays, flagged -2 (a
+        void), and the surface stays closed; in IFC4 it goes, and the hole's border is the outline."""
+        outline = [[0.3, 0.3], [6.5, 0.3], [6.5, 4.5], [3.2, 4.5], [3.2, 6.7], [0.3, 6.7]]
+        hole = 6.2 * 4.2 + 2.9 * 2.2
+        for schema in ("IFC4X3_ADD2", "IFC4"):
+            with self.subTest(schema):
+                model, cs, t = self.ground(schema, changeset_id="cut")
+                guid, z = t.GlobalId, {p[:2]: p[2] for p in self.surface(t)[1]}
+                cs.apply([{"tool": "cut_terrain", "id": guid, "outline": outline, "level": None}])
+                self.assertEqual(t.GlobalId, guid)
+                self.assertIn(t.id(), [c["id"] for c in cs.created], "made in this change set, so not listed as changed as well")
+                item, pts, tris = self.surface(t)
+                self.assertTrue(all(self.area(pts, x) > 0 for x in tris))
+                for p in pts:
+                    if p[:2] in z:
+                        self.assertEqual(p[2], z[p[:2]], "the grid's points keep their heights")
+                if schema == "IFC4X3_ADD2":
+                    void = [x for x, f in zip(tris, item.Flags) if f == -2]
+                    self.assertEqual(set(item.Flags), {0, -2})
+                    self.assertAlmostEqual(sum(self.area(pts, x) for x in void), hole, 6)
+                    self.assertAlmostEqual(sum(self.area(pts, x) for x in tris), 80, 6)
+                    self.assertEqual(self.open_edges(pts, tris), 36.0, "closed along the outline: the border is the grid's alone")
+                else:
+                    self.assertAlmostEqual(sum(self.area(pts, x) for x in tris), 80 - hole, 6)
+                    self.assertEqual(self.open_edges(pts, tris), round(36.0 + 2 * (6.2 + 6.4), 6), "the grid's border and the outline")
+                self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+                self.assertEqual(rule_errors(model), [])
+
+    def test_laid_flat(self):
+        """A footprint with its corners on the grid's lines and between them, laid flat at 9.5 m: the points inside and on the outline
+        are at the level, the rest keep their heights, and nothing cracks."""
+        from shapely.geometry import Point, Polygon
+        outline = [[1, 1], [5.5, 1], [5.5, 4], [1, 4]]
+        model, cs, t = self.ground()
+        before = {p[:2]: p[2] for p in self.surface(t)[1]}
+        cs.apply([{"tool": "cut_terrain", "id": "new-1", "outline": outline, "level": 9.5}])
+        item, pts, tris = self.surface(t)
+        pad = Polygon(outline)
+        for p in pts:
+            if pad.buffer(1e-9).covers(Point(p[:2])):
+                self.assertEqual(p[2], 9.5)
+            elif p[:2] in before:
+                self.assertEqual(p[2], before[p[:2]])
+        self.assertEqual(set(item.Flags), {0})
+        self.assertAlmostEqual(sum(self.area(pts, x) for x in tris), 80, 6)
+        self.assertEqual(self.open_edges(pts, tris), 36.0)
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
+    def test_global_ids(self):
+        def run():
+            model, cs, t = self.ground(changeset_id="k6")
+            cs.apply([{"tool": "cut_terrain", "id": "new-1", "outline": [[1, 1], [4, 1], [4, 4]], "level": None}])
+            return cs.global_ids()
+        self.assertEqual(run(), run(), "the same GlobalIds wherever the change set is applied")
+
+    def test_refused(self):
+        model, cs, t = self.ground()
+        cs.apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 0", "elevation": 0}], "grid": None},
+                  {"tool": "create_wall", "storey": "Plan 0", "start": [0, 0], "end": [4, 0]}])
+        grid = {"origin": [0, 0], "step": 1, "rows": [[0, 0], [0, 0]]}
+        made = [({"grid": grid, "points": [[0, 0, 0]] * 3, "triangles": [[0, 1, 2]]}, "not both"),
+                ({"grid": None}, "give a grid"), ({"grid": dict(grid, rows=[[0, 0], [0]])}, "as many heights"),
+                ({"grid": dict(grid, step=101)}, "at most 100 m"), ({"grid": dict(grid, rows=[[0, None], [None, 0]])}, "make no triangle"),
+                ({"grid": dict(grid, rows=[[0, "high"], [0, 0]])}, "must be a number"),
+                ({"grid": dict(grid, rows=[[0] * 50001] * 2)}, "at most 100000 points"),
+                ({"points": [[0, 0, 0], [1, 1, 0], [2, 2, 0]], "triangles": [[0, 1, 2]]}, "stands on edge"),
+                ({"points": [[0, 0, 0], [1, 0, 0], [0, 1, 0]], "triangles": [[0, 1, 3]]}, "three indices"),
+                ({"points": [[0, 0], [1, 0, 0], [0, 1, 0]], "triangles": [[0, 1, 2]]}, "[x, y, z]")]
+        for op, words in made:
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([dict({"tool": "create_terrain"}, **op)])
+                self.assertIn(words, str(caught.exception))
+        self.assertEqual(len(model.by_type("IfcGeographicElement")), 1, "a refused step leaves nothing behind")
+        item = t.Representation.Representations[0].Items[0]
+        cut = [({"id": "new-2"}, "must name a terrain"), ({"outline": [[0, 0], [4, 4], [4, 0], [0, 4]]}, "crosses itself"),
+               ({"outline": [[50, 50], [60, 50], [60, 60]]}, "covers none"), ({"outline": [[1.1, 1.05], [1.3, 1.05], [1.3, 1.1]]}, "inside one triangle"),
+               ({"outline": [[0, 0], [1]]}, "at least three"), ({"level": "low"}, "level must be a number")]
+        for op, words in cut:
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([dict({"tool": "cut_terrain", "id": "new-1", "outline": [[0, 0], [2, 0], [2, 2]]}, **op)])
+                self.assertIn(words, str(caught.exception))
+        self.assertEqual(t.Representation.Representations[0].Items[0].id(), item.id(), "a refused cut leaves the terrain as it was")
+        model, cs, t = self.ground("IFC4")
+        with self.assertRaises(core.ModelOpsError) as caught:
+            cs.apply([{"tool": "cut_terrain", "id": "new-1", "outline": [[-5, -5], [20, -5], [20, 20], [-5, 20]]}])
+        self.assertIn("delete it instead", str(caught.exception))
+        with self.assertRaises(core.ModelOpsError) as caught:
+            core.ChangeSet(base_model("IFC2X3")).apply([{"tool": "create_terrain", "grid": grid}])
+        self.assertIn("'Facetation'", str(caught.exception))
 
 
 def _is_guard(e):
