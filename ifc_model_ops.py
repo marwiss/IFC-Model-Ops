@@ -38,6 +38,10 @@ FORM = "dataspatium-tools/1"
 __version__ = "1.35.0"
 
 
+class _NotMirrored(Exception):
+    """A geometric item of a form that mirror_item does not mirror (copy_building's mirror maps its representation mirrored)."""
+
+
 class ModelOpsError(Exception):
     """An operation that cannot be applied, or a model the core cannot read: what and why, in English."""
 
@@ -1255,14 +1259,16 @@ class _ChangeSet:
             contain (building_contents), each copy placed relative to the copy of what its original was placed in (copy_placements),
             moved into the copies' relationships (regroup, rereference), its own material sets shared again (share_material) and its
             connections to other copies made anew (copy_connections). mirror mirrors the copies across the building's local y axis
-            in each spatial element's plane (mirror_building, mirror_group), and its doors and windows that map their type are placed
-            as their mirror images through a mirroring IfcCartesianTransformationOperator3D (flip_fill). Should it fail once it has
-            begun, what it made is removed again (undo_since).
+            exactly: each copy placed as the mirror image of its frame and its shape mirrored item by item in its own coordinates
+            (mirror_building, mirror_shape, mirror_item), or mapped through a mirroring operator where an item has another form.
+            Should it fail once it has begun, what it made is removed again (undo_since).
     and new fields:
-        cut_terrain {..., slope, margin}
+        cut_terrain {..., slope, margin, within, keep}
             with a level, a band round the outline shaped from the level to the ground: the outline offset by margin or by as far as
             the slope needs to meet the ground (terrain_reach), cut into the surface, and the band's points set by their distance
-            from the outline (terrain_band).
+            from the outline (terrain_band), ending at the outline within (cut in too) and leaving the ground in the outlines of keep
+            as it is; every cut snaps new points to the surface's within 0.1 mm (terrain_split) and leaves no sliver below what
+            create_terrain takes (terrain_tidy).
         create_existing_building {..., roof {shape, eaves, ridge_along}, mesh {points, triangles}, building}
             a gable or hip roof from the eaves to the top, the ridge along the footprint's longer or shorter side, as the outline
             extruded and clipped by the roof's faces (existing_roof); or the volume as a closed triangulated mesh (existing_mesh,
@@ -3957,10 +3963,9 @@ class _ChangeSet:
                     group.append(x)
         self.mirror_group(group, a, b)
 
-    def mirror_group(self, group, a, b, flipping=False):
+    def mirror_group(self, group, a, b):
         """mirror_elements' work on a group of elements with what goes along with them (with_fillings), across the line from a to b
-        (metres in the plane of the group's storey); copy_building mirrors each storey's copies so (1.35.0), with flipping, since it
-        mirrors their doors and windows itself (flip_fill)."""
+        (metres in the plane of the group's storey)."""
         length = math.dist(a, b)
         ux, uy = (b[0] - a[0]) / length, (b[1] - a[1]) / length
         c2, s2 = ux * ux - uy * uy, 2.0 * ux * uy
@@ -3983,7 +3988,7 @@ class _ChangeSet:
             if e.is_a("IfcWall"):
                 f = self.wall_frame(e)
                 self.edit_wall(e, {"start": mirrored(f["end"]), "end": mirrored(f["start"])}, mirror=True)
-                if not flipping and any(getattr(r.RelatedOpeningElement, "HasFillings", None) for r in (getattr(e, "HasOpenings", None) or ())):
+                if any(getattr(r.RelatedOpeningElement, "HasFillings", None) for r in (getattr(e, "HasOpenings", None) or ())):
                     self.note_once("doors and windows keep their types, whose shapes are not mirrored: a mirrored door opens to the side its type gives")
             elif self.edit_kind(e) == "slab":
                 f = self.slab_frame(e)
@@ -6484,6 +6489,7 @@ class _ChangeSet:
     MAX_TERRAIN_TRIANGLES = 200000
     MAX_TERRAIN_STEP = 100.0  # metres between a grid's points
     MAX_TERRAIN_SLOPE = 10.0  # cut_terrain's slope, rise over run (1.35.0)
+    MAX_KEEP = 100  # cut_terrain's keep, outlines
 
     def op_create_terrain(self, op):
         """The ground of the site (the course's sections 126 and 127): an IfcGeographicElement TERRAIN with a ref, contained in the
@@ -6643,7 +6649,9 @@ class _ChangeSet:
         at `level`, metres in the project's height. Taken away, the triangles inside are flagged -2 in IFC 4.3, the flag of a void,
         which IFC's IfcTriangulatedIrregularNetwork gives the ground under a building, and are left out in IFC4. Laid flat, the points
         inside and on the outline are moved to the level, and the triangles outside reach down or up to it from the ground. Since 1.35.0
-        slope or margin, with a level, shapes a band of ground round the outline instead (terrain_band)."""
+        slope or margin, with a level, shapes a band of ground round the outline instead (terrain_band), within an outline `within` and
+        leaving the ground inside the outlines of `keep` as it is, such as the pads earlier cuts laid flat. Last, a triangle thinner seen
+        from above than create_terrain takes is taken out of the surface (terrain_tidy)."""
         e = self.entity(op.get("id"))
         rep, item, points, triangles, flags = self.terrain_of(e)
         frame = _cs_placement(e.ObjectPlacement)
@@ -6669,6 +6677,20 @@ class _ChangeSet:
         for key, value, most in (("slope", slope, self.MAX_TERRAIN_SLOPE), ("margin", margin, self.MAX_DEPTH)):
             if value is not None and (not _terrain_number(value) or value <= 0 or value > most):
                 raise DataspatiumError("%s must be a number greater than 0 and at most %g" % (key, most))
+        within, keep = op.get("within"), op.get("keep")
+        if (within is not None or keep is not None) and slope is None and margin is None:
+            raise DataspatiumError("within and keep bound the band that slope or margin shapes: give one of them too")
+
+        def ring(given, what):
+            if not isinstance(given, (list, tuple)) or len(given) < 3:
+                raise DataspatiumError("%s must be a closed outline of at least three [x, y] points" % what)
+            if len(given) > self.MAX_OUTLINE:
+                raise DataspatiumError("an outline has at most %d corners" % self.MAX_OUTLINE)
+            return [tuple(_cs_at(back, [self.u(x), self.u(y), 0.0])[:2]) for x, y in (_cs_xy(p, what) for p in given)]
+        within = ring(within, "within") if within is not None else None
+        if keep is not None and (not isinstance(keep, (list, tuple)) or len(keep) > self.MAX_KEEP):
+            raise DataspatiumError("keep must be a list of at most %d outlines, each at least three [x, y] points" % self.MAX_KEEP)
+        keep = [ring(k, "each outline of keep") for k in (keep or ())]
         points, triangles, flags, inside = self.terrain_split(points, triangles, flags, local)
         if not inside:
             raise DataspatiumError("the outline covers none of terrain #%d" % e.id())
@@ -6683,8 +6705,9 @@ class _ChangeSet:
             flat = {i for k in inside for i in triangles[k]}
             if slope is not None or margin is not None:
                 points, triangles, flags = self.terrain_band(points, triangles, flags, local, flat, level, slope,
-                                                             self.u(margin) if margin is not None else None)
+                                                             self.u(margin) if margin is not None else None, within, keep)
             points = [(p[0], p[1], level) if i in flat else p for i, p in enumerate(points)]
+        triangles, flags = self.terrain_tidy(points, triangles, flags)
         points, triangles = self.terrain_compact(points, triangles)
         self.replace_item(rep, item, self.terrain_item(points, triangles, flags))
         self.touch(e)
@@ -6712,22 +6735,33 @@ class _ChangeSet:
         if not poly.is_valid or poly.area < self.u(0.01) ** 2:
             raise DataspatiumError("the outline crosses itself or encloses no area")
         poly = orient(poly, 1.0)
-        eps = self.u(1e-6)
+        eps, snap = self.u(1e-6), self.u(1e-4)
         keyed = {}
 
         def key(x, y):
-            return (round(x / eps), round(y / eps))
+            return (math.floor(x / snap), math.floor(y / snap))
 
         pts = list(points)
         for i, p in enumerate(pts):
-            keyed.setdefault(key(p[0], p[1]), i)
+            keyed.setdefault(key(p[0], p[1]), []).append(i)
 
+        # A new point within snap (0.1 mm, below which create_terrain takes no triangle) of one the surface has is that one (1.35.0):
+        # an outline that passes a corner within a hair, as a plot's boundary drawn along the ground's own edge does, then runs
+        # through it instead of leaving slivers beside it.
         def at(x, y, plane):
             k = key(x, y)
-            if k not in keyed:
-                keyed[k] = len(pts)
-                pts.append((x, y, plane(x, y)))
-            return keyed[k]
+            best = None
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    for i in keyed.get((k[0] + dx, k[1] + dy), ()):
+                        d = math.hypot(pts[i][0] - x, pts[i][1] - y)
+                        if d <= snap and (best is None or d < best[0]):
+                            best = (d, i)
+            if best is not None:
+                return best[1]
+            keyed.setdefault(k, []).append(len(pts))
+            pts.append((x, y, plane(x, y)))
+            return len(pts) - 1
 
         bx0, by0, bx1, by1 = poly.bounds
         out_tris, out_flags, inside, touched, added = [], [], set(), [], set()
@@ -6758,6 +6792,8 @@ class _ChangeSet:
                         raise DataspatiumError("the outline lies inside one triangle of the terrain; a terrain that fine is needed to cut it")
                     ring = [at(x, y, plane) for x, y in list(orient(part, 1.0).exterior.coords)[:-1]]
                     ring = [i for n, i in enumerate(ring) if i != ring[n - 1]]
+                    if len(set(ring)) < 3:
+                        continue  # a piece as thin as the points' snap, along a line the surface has already: nothing between them
                     added.update(i for i in ring if i >= len(points))
                     for tt in _terrain_ears([pts[i] for i in ring]):
                         if within:
@@ -6769,7 +6805,7 @@ class _ChangeSet:
             loose = {i: pts[i] for i in sorted(added)}
             for n in touched + sorted(n for n in inside if all(i < len(points) for i in out_tris[n])):
                 t = out_tris[n]
-                ring = _terrain_ring([pts[i] for i in t], list(t), loose, eps)
+                ring = _terrain_ring([pts[i] for i in t], list(t), loose, self.u(1e-9))  # on its edge as the pieces beyond it have it
                 if ring is None:
                     continue
                 a, b, c = (pts[i] for i in t)
@@ -6785,7 +6821,7 @@ class _ChangeSet:
                     out_flags.append(out_flags[n])
         return pts, out_tris, out_flags, inside
 
-    def terrain_band(self, points, triangles, flags, outline, flat, level, slope, margin):
+    def terrain_band(self, points, triangles, flags, outline, flat, level, slope, margin, within=None, keep=()):
         """cut_terrain's ground round a level (1.35.0): the band outside the outline, `margin` (file units) wide, or as wide as a slope of
         `slope` (rise over run) from the level needs to meet the ground (terrain_reach), is its outline offset outward with rounded
         corners (shapely's buffer, a courtyard it closes filled), split into the surface as the outline is (terrain_split), so that the
@@ -6793,33 +6829,99 @@ class _ChangeSet:
         the ground z: with margin, level + (z - level) * d / (d + e), e its distance from the band's edge, from the level at the outline
         to the ground at the band's edge (d / margin but for the chords of the rounded corners); with
         slope, level + slope * d toward z until it meets it (clamped there), up where the ground is higher and down where it is lower.
-        The points of `flat` (inside the outline and on it) are left for the caller to lay at the level. Returns (points, triangles,
-        flags), every triangle still counter-clockwise seen from above, since no point moves in plan."""
+        The points of `flat` (inside the outline and on it) are left for the caller to lay at the level. The band ends at the outline
+        `within` (the plot's boundary, say) and leaves out the outlines of `keep` (other pads, say), whose rings are cut into the surface
+        too, so that the ground beyond them, and on them, stays as it is; with margin, e is then the distance from the nearest of these
+        edges. Returns (points, triangles, flags), every triangle still counter-clockwise seen from above, since no point moves in
+        plan."""
         from shapely.geometry import Point, Polygon
         from shapely.geometry.polygon import orient
+        from shapely.ops import unary_union
         pad = orient(Polygon(outline), 1.0)
         width = margin if margin is not None else self.terrain_reach(points, triangles, pad, level, slope)
         if width < self.u(0.01):
             return points, triangles, flags  # the ground lies at the level all round: nothing to slope
         band = Polygon(pad.buffer(width, 4).exterior)
-        points, triangles, flags, _ = self.terrain_split(points, triangles, flags, list(band.exterior.coords)[:-1])
-        edge, near = pad.exterior, band.buffer(self.u(1e-6))
+        region = band
+        rings = [list(band.exterior.coords)[:-1]]
+        for n, given in enumerate(([within] if within is not None else []) + list(keep)):
+            shape = Polygon(given)
+            if not shape.is_valid or shape.area < self.u(0.01) ** 2:
+                raise DataspatiumError("an outline of within or keep crosses itself or encloses no area")
+            if shape.intersects(band) and n == 0 and within is not None:
+                rings.append(given)
+        if within is not None:
+            region = region.intersection(Polygon(within)).union(pad)
+        if keep:
+            region = region.difference(unary_union([Polygon(k) for k in keep]).difference(pad))
+        for r in rings:
+            points, triangles, flags, _ = self.terrain_split(points, triangles, flags, r)
+        edge, near, rim = pad.exterior, region.buffer(self.u(1e-6)), region.boundary
+        fences = ([within] if within is not None else []) + list(keep)
+        fence = unary_union([Polygon(r).exterior for r in fences]) if fences else None  # the rings of within and keep
         x0, y0, x1, y1 = near.bounds
         out = list(points)
         for i, p in enumerate(points):
             if i in flat or not (x0 <= p[0] <= x1 and y0 <= p[1] <= y1):
                 continue
             at = Point(p[0], p[1])
-            if not near.covers(at) or pad.covers(at):
+            if not near.covers(at) or pad.covers(at) or (fence is not None and fence.distance(at) <= self.u(1e-6)):
                 continue
             d, z = edge.distance(at), p[2]
             if margin is not None:
-                e = band.exterior.distance(at) if band.covers(at) else 0.0
+                e = rim.distance(at) if region.covers(at) else 0.0
                 z = level + (z - level) * (d / (d + e) if d + e > 0 else 1.0)
             elif abs(z - level) > slope * d:
                 z = level + math.copysign(slope * d, z - level)
             out[i] = (p[0], p[1], z)
         return out, triangles, flags
+
+    def terrain_tidy(self, points, triangles, flags):
+        """The triangles (and their flags) without any whose area seen from above is below what create_terrain takes (twice the area
+        under (0.1 mm)^2, terrain_used): such a sliver, which a cut along a line passing a corner within a hair leaves, is turned away
+        by flipping its longest edge with the triangle beyond it (the two then share the line through its far corner), or, on the
+        border, taken out; its corners stay where they are, so the surface stays closed and keeps its shape within the sliver's
+        width. A flip whose triangles would be slivers too, or turn over, is not made."""
+        tiny = self.u(1e-4) ** 2
+
+        def area(t):
+            a, b, c = (points[i] for i in t)
+            return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+        tris, flags = [tuple(t) for t in triangles], list(flags)
+        for _ in range(8):
+            thin = [k for k, t in enumerate(tris) if area(t) < tiny]
+            if not thin:
+                break
+            edges = {}
+            for k, t in enumerate(tris):
+                for m in range(3):
+                    edges[(t[m], t[(m + 1) % 3])] = k
+            gone = set()
+            for k in thin:
+                if k in gone or area(tris[k]) >= tiny:
+                    continue
+                t = tris[k]
+                m = max(range(3), key=lambda j: math.dist(points[t[j]][:2], points[t[(j + 1) % 3]][:2]))
+                p, q, r = t[m], t[(m + 1) % 3], t[(m + 2) % 3]
+                n = edges.get((q, p))
+                if n is None or n in gone:
+                    if n is None:
+                        gone.add(k)  # on the border: the border runs by its far corner instead
+                    continue
+                s = next(i for i in tris[n] if i not in (p, q))
+                one, two = (p, s, r), (s, q, r)
+                if area(one) < tiny or area(two) < tiny:
+                    continue
+                tris[k], tris[n] = one, two
+                flags[k] = flags[n]
+                for x, y in ((k, one), (n, two)):
+                    for j in range(3):
+                        edges[(y[j], y[(j + 1) % 3])] = x
+                edges.pop((p, q), None)
+                edges.pop((q, p), None)
+            keep = [k for k in range(len(tris)) if k not in gone]
+            tris, flags = [tris[k] for k in keep], [flags[k] for k in keep]
+        return tris, flags
 
     def terrain_reach(self, points, triangles, pad, level, slope):
         """How far (file units) from the outline `pad` a slope of `slope` from `level` may have to run before it meets the ground: the
@@ -7166,11 +7268,11 @@ class _ChangeSet:
         that was placed in (copy_placements). Types, materials (a set an element has of its own is shared again, share_material),
         classes and groups are the originals'; property sets and quantities are copied; an IfcRelConnectsElements between two copied
         elements, and an IfcRelConnectsPathElements between two copied elements that are not both walls, are made between their copies;
-        walls are joined anew and spaces bounded anew, as copies are. With mirror the copies are mirrored in the vertical plane through
-        the new building's local y axis (its x turned to -x), each storey's as mirror_elements mirrors (mirror_group): walls run the
-        other way, so their layers lie on the mirrored side, slabs and spaces get their outlines mirrored, and any other element is
-        turned with a note; doors and windows that map their type's shape are placed as their mirror image and map it mirrored
-        (flip_fill), so that they open to the other hand. Grids are not copied, nor spatial elements in the building other than
+        walls are joined anew and spaces bounded anew, as copies are. With mirror every copy is the exact mirror image of its original
+        in the vertical plane through the new building's local y axis (mirror_building): placed in the mirror image of its frame and
+        its shape mirrored in its own coordinates (mirror_shape), so walls, their layers, openings, doors and windows with or without
+        a type, slabs, roofs, spaces, coverings and the parts of assemblies lie where their mirror images lie; a wall runs from the
+        mirror image of its end to that of its start, keeping create_wall's form, and a door opens to the other hand. Grids are not copied, nor spatial elements in the building other than
         storeys, which notes say. A note lists each original's GlobalId with its copy's. Everything is checked before anything is
         made, and should the copy still fail on the way, what it made is removed again (undo_since)."""
         given = op.get("id")
@@ -7203,8 +7305,7 @@ class _ChangeSet:
         tops: the elements copied by themselves (what goes along with another, as a door with its wall or a part with its whole, is
         left to copy_product)}, each list in the order of the instances' ids, since a set's order in the file need not be the same
         wherever the model was made, and the copies' GlobalIds follow it. Every element copied by itself needs a local placement to
-        follow; with mirror each wall must be of create_wall's form and each slab of create_slab's (wall_frame, slab_frame), as
-        mirror_elements needs them."""
+        follow."""
         storeys, skipped = [], []
         for rel in getattr(src, "IsDecomposedBy", None) or ():
             for o in rel.RelatedObjects if rel.is_a("IfcRelAggregates") else ():
@@ -7247,10 +7348,6 @@ class _ChangeSet:
         for e in tops:
             if not self.movable(e):
                 raise DataspatiumError("%s #%d %r has no local placement to copy" % (e.is_a(), e.id(), _ifc_text(e.Name) or ""))
-            if mirror and e.is_a("IfcWall"):
-                self.wall_frame(e)
-            elif mirror and self.edit_kind(e) == "slab":
-                self.slab_frame(e)
         return {"storeys": storeys, "spaces": spaces, "holders": holders, "tops": tops}
 
     def bookkeeping(self):
@@ -7323,7 +7420,7 @@ class _ChangeSet:
                 for end in (0, 1):
                     self.draw_out(c, end)  # its ends reach its axis's again, and join_walls joins it where it meets the other walls
         if mirror:
-            self.mirror_building(nb, plan, twin, copies)
+            self.mirror_building(nb, [p for p in self.m.by_type("IfcProduct") if p.id() > top])
         self.register(nb, site)
         for s in plan["storeys"]:
             self.register(twin[s.id()], ref=False)
@@ -7446,53 +7543,274 @@ class _ChangeSet:
                                      RelatingElement=copies[a.id()], RelatedElement=copies[b.id()])
 
     MIRROR_X = [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0]]  # a frame's x turned to -x
+    # Parameterized profiles that are their own mirror image across their y axis, and those that are across their x axis (a mirror
+    # across y is then a half turn of the profile).
+    SYMMETRIC_Y = ("IfcRectangleProfileDef", "IfcCircleProfileDef", "IfcEllipseProfileDef", "IfcIShapeProfileDef", "IfcTShapeProfileDef")
+    SYMMETRIC_X = ("IfcUShapeProfileDef", "IfcCShapeProfileDef")
 
-    def mirror_building(self, nb, plan, twin, copies):
-        """copy_building's mirror: the copies of each spatial element (the building's own, each storey's with its spaces, each space's)
-        mirrored across the building's local y axis drawn in that element's plane (mirror_group), and then the doors and windows set
-        as the mirror images of where they stood (flip_fill)."""
+    def mirror_building(self, nb, made):
+        """copy_building's mirror (1.35.0): every copy made (made, the products; the building itself stays) is set as the mirror
+        image of where it stood, across the vertical plane through the new building's local y axis (R, the reflection in the
+        world): its placement W becomes R W M, a right-handed frame since M is a reflection too, and its shape is mirrored by M in
+        its own coordinates (mirror_shape), so that R W M M p = R W p, each point's mirror image. M turns x to -x, or for an element
+        that runs along its x from 0 to L as a wall does (mirror_run), x to L - x, so that it runs from the mirror image of its end
+        to that of its start and keeps create_wall's form, its layers on its left (now the mirrored side), its connections at start
+        and end swapped. Placements are set parents first, so that an opening, a door, a part or a covering placed in another copy
+        lands where its own mirror image lies. Doors and windows that state their hand (OperationType, PartitioningType) state the
+        other one."""
         NB = _cs_placement(nb.ObjectPlacement)
-        R = _cs_compose(NB, _cs_compose(self.MIRROR_X, _cs_invert(NB)))  # the reflection in the world
-        fills = [c for c in copies.values() if c.is_a("IfcDoor") or c.is_a("IfcWindow")]
-        before = {c.id(): _cs_placement(c.ObjectPlacement) for c in fills}
-        tops = {e.id() for e in plan["tops"]}
-        groups = {}
-        for c, inside in plan["holders"]:
-            groups.setdefault(twin[c.id()].id(), (twin[c.id()], []))[1].extend(copies[e.id()] for e in inside if e.id() in tops and e.id() in copies)
-        for s in plan["storeys"]:
-            groups[twin[s.id()].id()][1].extend(twin[sp.id()] for sp in plan["spaces"][s.id()])
-        for holder, group in groups.values():
-            if not group:
-                continue
-            back = _cs_compose(_cs_invert(_cs_placement(holder.ObjectPlacement)), NB)  # the building's frame in the holder's plane
-            a, b = _cs_at(back, (0.0, 0.0, 0.0)), _cs_at(back, (0.0, self.u(1.0), 0.0))
-            self.mirror_group(group, (a[0] * self.scale, a[1] * self.scale), (b[0] * self.scale, b[1] * self.scale), flipping=True)
-        for c in fills:
-            self.flip_fill(c, before[c.id()], R)
+        R = _cs_compose(NB, _cs_compose(self.MIRROR_X, _cs_invert(NB)))
+        things = [p for p in made if p.id() != nb.id() and getattr(p, "ObjectPlacement", None) is not None]
+        for e in things:
+            if not e.ObjectPlacement.is_a("IfcLocalPlacement") or _cs_placement(e.ObjectPlacement) is None:
+                raise DataspatiumError("%s has no local placement to mirror" % self.element_label(e))
 
-    def flip_fill(self, e, before, R):
-        """A door or window of a mirrored copy as the mirror image of where it stood (`before`, its world matrix; R the reflection):
-        placed at R before with its x turned to -x, a right-handed frame, and its mapped shape mapped through an operator that turns x
-        to -x again (IfcCartesianTransformationOperator3D with Axis1 the negated x, whose axes then are left-handed, the mirroring that
-        ISO 10303-42 gives a transformation operator), so that its shape is the mirror image: a left-hand door opens to the right. A
-        door or window whose shape is its own, not mapped, keeps the place mirror_group gave it, with a note."""
+        def depth(e):
+            n, pl = 0, e.ObjectPlacement
+            while pl is not None and pl.is_a("IfcLocalPlacement") and n < 64:
+                n, pl = n + 1, pl.PlacementRelTo
+            return n
+        things.sort(key=lambda e: (depth(e), e.id()))
+        world = {e.id(): _cs_placement(e.ObjectPlacement) for e in things}
+        runs = {e.id(): self.mirror_run(e) for e in things}
+        for e in things:
+            c = runs[e.id()]
+            M = [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [2.0 * c, 0.0, 0.0]]
+            pl = e.ObjectPlacement
+            self.set_local(pl, _cs_compose(_cs_invert(_cs_placement(pl.PlacementRelTo)), _cs_compose(R, _cs_compose(world[e.id()], M))))
+            self.mirror_shape(e, c)
+            self.mirror_hand(e)
+            self.touch(e)
+        for rel in self.m.by_type("IfcRelConnectsPathElements"):
+            for side in ("Relating", "Related"):
+                x = getattr(rel, side + "Element")
+                if x is not None and runs.get(x.id()) and getattr(rel, side + "ConnectionType") in ("ATSTART", "ATEND"):
+                    setattr(rel, side + "ConnectionType", "ATEND" if getattr(rel, side + "ConnectionType") == "ATSTART" else "ATSTART")
+
+    def mirror_run(self, e):
+        """Half the length (file units) of an element whose Axis is one straight line from its origin along its x, as create_wall
+        draws a wall's: it is mirrored across the middle of its axis; 0 for any other element, mirrored across its y axis."""
         rep = getattr(e, "Representation", None)
-        items = [i for r in (rep.Representations if rep is not None else ()) for i in (r.Items or ())]
-        if not items or not all(i.is_a("IfcMappedItem") and i.MappingTarget is not None and i.MappingTarget.is_a() == "IfcCartesianTransformationOperator3D" for i in items):
-            self.note_once("%s has a shape of its own, not its type's mapped, so it is placed where its mirror image lies but its shape is not mirrored" % self.element_label(e))
+        for r in (rep.Representations if rep is not None else ()):
+            if (r.RepresentationIdentifier or "") == "Axis" and len(r.Items or ()) == 1 and r.Items[0].is_a("IfcPolyline") and len(r.Items[0].Points) == 2:
+                a, b = (([float(c) for c in p.Coordinates] + [0.0])[:3] for p in r.Items[0].Points)
+                if max(abs(c) for c in a) < 1e-9 and abs(b[1]) < 1e-9 and abs(b[2]) < 1e-9 and b[0] > 1e-9:
+                    return b[0] / 2.0
+        return 0.0
+
+    def mirror_hand(self, e):
+        """A mirrored door or window states the other hand where it states one: LEFT and RIGHT swapped in its OperationType or
+        PartitioningType (IFC4 and later); a type's stays as it is, which a note says when it states a hand."""
+        if not (e.is_a("IfcDoor") or e.is_a("IfcWindow")) or self.m.schema == "IFC2X3":
             return
-        world = _cs_compose(R, _cs_compose(before, self.MIRROR_X))
-        pl = e.ObjectPlacement
-        self.set_local(pl, _cs_compose(_cs_invert(_cs_placement(pl.PlacementRelTo)), world))
-        for item in items:
-            t = item.MappingTarget
-            m, scale = _cs_operator(t)
-            n = _cs_compose(self.MIRROR_X, m)
-            item.MappingTarget = self.m.createIfcCartesianTransformationOperator3D(
-                self.direction(*[round(c / scale, 12) + 0.0 for c in n[0]]), self.direction(*[round(c / scale, 12) + 0.0 for c in n[1]]),
-                self.point(*[round(c, 9) + 0.0 for c in n[3]]), scale, self.direction(*[round(c / scale, 12) + 0.0 for c in n[2]]))
-            self.drop(t)
-        self.touch(e)
+        import ifcopenshell.util.element as el
+        typ = el.get_type(e)
+        for attribute in ("OperationType", "PartitioningType"):
+            value = getattr(e, attribute, None)
+            if isinstance(value, str) and ("LEFT" in value or "RIGHT" in value):
+                setattr(e, attribute, value.replace("LEFT", "\0").replace("RIGHT", "LEFT").replace("\0", "RIGHT"))
+            theirs = getattr(typ, attribute, None) if typ is not None else None
+            if value is None and isinstance(theirs, str) and ("LEFT" in theirs or "RIGHT" in theirs):
+                self.note_once("%s %r states %s; the mirrored copies of its doors and windows open to the other hand" % (typ.is_a(), _ifc_text(typ.Name) or "", theirs))
+
+    def mirror_shape(self, e, c):
+        """Mirror each of e's shape representations in its own coordinates by x to 2c - x (mirror_item): its items made anew as their
+        mirror images, styles kept (replace_item). A representation with an item of another form is mirrored as a whole instead: it
+        becomes the source of an IfcRepresentationMap, and e maps it through an IfcCartesianTransformationOperator that turns x to
+        -x (Axis1 the negated x, its axes left-handed: the mirroring ISO 10303-42 gives the operator), which a note says."""
+        rep = getattr(e, "Representation", None)
+        if rep is None:
+            return
+        for r in list(rep.Representations or ()):
+            top, memo = int(self.m.get_max_id() or 0), {}
+            axis = (r.RepresentationIdentifier or "") == "Axis" and c != 0.0
+            try:
+                new = [self.mirror_item(i, c, memo, axis) for i in (r.Items or ())]
+            except _NotMirrored as why:
+                for i in range(int(self.m.get_max_id() or 0), top, -1):  # what the attempt made, which nothing else uses
+                    try:
+                        self.m.remove(self.m.by_id(i))
+                    except RuntimeError:
+                        pass
+                self.mirror_mapped(rep, r, c)
+                self.note_once("the %s shape of %s holds an %s, which the app does not mirror item by item, so the copy maps that shape "
+                               "mirrored (IfcMappedItem)" % (r.RepresentationIdentifier or "", self.element_label(e), why))
+                continue
+            for old, n in zip(list(r.Items or ()), new):
+                if n.id() != old.id():
+                    self.replace_item(r, old, n)
+
+    def mirror_mapped(self, shape, r, c):
+        """The representation r of the product shape `shape` mirrored as a whole: the source of a new IfcRepresentationMap, mapped by
+        an IfcMappedItem through an operator of x to 2c - x, in a new representation of the same context and identifier."""
+        context = r.ContextOfItems
+        while context is not None and context.is_a("IfcGeometricRepresentationSubContext") and context.ParentContext is not None:
+            context = context.ParentContext
+        flat = context is not None and int(context.CoordinateSpaceDimension or 3) == 2
+        if flat:
+            origin = self.m.createIfcAxis2Placement2D(self.point(0.0, 0.0), None)
+            target = self.m.createIfcCartesianTransformationOperator2D(self.direction(-1.0, 0.0), self.direction(0.0, 1.0), self.point(2.0 * c, 0.0), 1.0)
+        else:
+            origin = self.axis3(0.0, 0.0, 0.0)
+            target = self.m.createIfcCartesianTransformationOperator3D(self.direction(-1.0, 0.0, 0.0), self.direction(0.0, 1.0, 0.0),
+                                                                     self.point(2.0 * c, 0.0, 0.0), 1.0, self.direction(0.0, 0.0, 1.0))
+        source = self.m.createIfcRepresentationMap(origin, r)
+        item = self.m.createIfcMappedItem(source, target)
+        new = self.m.createIfcShapeRepresentation(r.ContextOfItems, r.RepresentationIdentifier, "MappedRepresentation", [item])
+        shape.Representations = [new if x.id() == r.id() else x for x in shape.Representations]
+
+    def mirror_matrix(self, A, c):
+        """A frame A (a matrix of the item's coordinates) mirrored: Mc A MX, right-handed, Mc turning x to 2c - x."""
+        Mc = [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [2.0 * c, 0.0, 0.0]]
+        return _cs_compose(Mc, _cs_compose(A, self.MIRROR_X))
+
+    def placement_of(self, m, flat):
+        """An IfcAxis2Placement3D (or 2D, flat) of the matrix m (file units)."""
+        r = [[round(v, 12) + 0.0 for v in m[k]] for k in range(3)] + [[round(v, 9) + 0.0 for v in m[3]]]
+        if flat:
+            return self.m.createIfcAxis2Placement2D(self.point(r[3][0], r[3][1]), self.direction(r[0][0], r[0][1]))
+        return self.m.createIfcAxis2Placement3D(self.point(*r[3]), self.direction(*r[2]), self.direction(*r[0]))
+
+    def mirror_item(self, x, c, memo, reverse=False):
+        """The mirror image of the geometric item x by x to 2c - x in its own coordinates, made anew (nothing x uses is changed):
+        points and lists of points mirrored, polylines and loops that close reversed so that they keep their sense (and an open one
+        with reverse, a run's Axis), faces turned so that they still face out, placements mirrored (mirror_matrix) with what lies in
+        them mirrored by x to -x, extrusions along the mirrored direction (mirror_profile), booleans of mirrored operands, mapped
+        items through an operator of x to 2c - x times theirs; _NotMirrored for any other form."""
+        import ifcopenshell.util.element as el
+        key = (x.id(), c, reverse)
+        if key in memo:
+            return memo[key]
+
+        def again(y, at=c, back=False):
+            return self.mirror_item(y, at, memo, back) if y is not None else None
+
+        def flip(co, at=c):
+            co = [float(v) for v in co]
+            return [round(2.0 * at - co[0], 9) + 0.0] + co[1:]
+        if x.is_a("IfcCartesianPoint"):
+            n = self.point(*flip(x.Coordinates))
+        elif x.is_a("IfcDirection"):
+            n = self.direction(*([-float(x.DirectionRatios[0])] + [float(v) for v in x.DirectionRatios[1:]]))
+        elif x.is_a() in ("IfcPolyline",):
+            pts = [again(p) for p in x.Points]
+            closed = len(pts) > 2 and all(abs(float(a) - float(b)) < 1e-9 for a, b in zip(x.Points[0].Coordinates, x.Points[-1].Coordinates))
+            n = self.m.createIfcPolyline(pts[::-1] if closed or reverse else pts)
+        elif x.is_a() in ("IfcCartesianPointList2D", "IfcCartesianPointList3D"):
+            n = el.copy(self.m, x)
+            n.CoordList = [flip(p) for p in x.CoordList]
+        elif x.is_a("IfcIndexedPolyCurve"):
+            n = el.copy(self.m, x)
+            n.Points = again(x.Points)
+            if reverse:
+                if x.Segments:
+                    n.Segments = [self.m.create_entity(s.is_a(), list(reversed(s.wrappedValue))) for s in reversed(x.Segments)]
+                else:
+                    n.Points.CoordList = list(reversed(n.Points.CoordList))
+        elif x.is_a() in ("IfcAxis2Placement3D", "IfcAxis2Placement2D"):
+            n = self.placement_of(self.mirror_matrix(_cs_axes(x), c), x.is_a("IfcAxis2Placement2D"))
+        elif x.is_a() == "IfcExtrudedAreaSolid":
+            P = self.mirror_matrix(_cs_axes(x.Position), c)
+            profile, G = self.mirror_profile(x.SweptArea, memo)
+            d = [float(v) for v in x.ExtrudedDirection.DirectionRatios]
+            d = _cs_turn(_cs_invert(G), [-d[0], d[1], d[2]])
+            n = el.copy(self.m, x)
+            n.SweptArea, n.Position = profile, self.placement_of(_cs_compose(P, G), False)
+            n.ExtrudedDirection = self.direction(*[round(v, 12) + 0.0 for v in d])
+        elif x.is_a("IfcBooleanResult"):
+            n = el.copy(self.m, x)
+            n.FirstOperand, n.SecondOperand = again(x.FirstOperand), again(x.SecondOperand)
+        elif x.is_a() in ("IfcHalfSpaceSolid", "IfcBoxedHalfSpace", "IfcPolygonalBoundedHalfSpace"):
+            n = el.copy(self.m, x)
+            n.BaseSurface = again(x.BaseSurface)
+            if x.is_a("IfcBoxedHalfSpace"):
+                n.Enclosure = again(x.Enclosure)
+            if x.is_a("IfcPolygonalBoundedHalfSpace"):
+                n.Position = again(x.Position)
+                n.PolygonalBoundary = again(x.PolygonalBoundary, 0.0)
+        elif x.is_a() == "IfcPlane":
+            n = el.copy(self.m, x)
+            n.Position = again(x.Position)
+        elif x.is_a() == "IfcBoundingBox":
+            n = el.copy(self.m, x)
+            co = [float(v) for v in x.Corner.Coordinates]
+            n.Corner = self.point(round(2.0 * c - co[0] - float(x.XDim), 9) + 0.0, co[1], co[2])
+        elif x.is_a() == "IfcTriangulatedFaceSet" or x.is_a() == "IfcPolygonalFaceSet":
+            n = el.copy(self.m, x)
+            n.Coordinates = again(x.Coordinates)
+            if x.is_a() == "IfcTriangulatedFaceSet":
+                n.CoordIndex = [[t[0], t[2], t[1]] for t in x.CoordIndex]
+                if getattr(x, "Normals", None):
+                    n.Normals = [[-float(v[0])] + [float(w) for w in v[1:]] for v in x.Normals]
+                if getattr(x, "PnIndex", None) is None and getattr(x, "NormalIndex", None):
+                    n.NormalIndex = [[t[0], t[2], t[1]] for t in x.NormalIndex]
+            else:
+                n.Faces = [again(f) for f in x.Faces]
+        elif x.is_a("IfcIndexedPolygonalFace"):
+            n = el.copy(self.m, x)
+            n.CoordIndex = list(reversed(x.CoordIndex))
+            if x.is_a("IfcIndexedPolygonalFaceWithVoids"):
+                n.InnerCoordIndices = [list(reversed(v)) for v in x.InnerCoordIndices]
+        elif x.is_a() in ("IfcFacetedBrep", "IfcFacetedBrepWithVoids"):
+            n = el.copy(self.m, x)
+            n.Outer = again(x.Outer)
+            if x.is_a("IfcFacetedBrepWithVoids"):
+                n.Voids = [again(v) for v in x.Voids]
+        elif x.is_a() in ("IfcShellBasedSurfaceModel",):
+            n = el.copy(self.m, x)
+            n.SbsmBoundary = [again(s) for s in x.SbsmBoundary]
+        elif x.is_a() in ("IfcFaceBasedSurfaceModel",):
+            n = el.copy(self.m, x)
+            n.FbsmFaces = [again(s) for s in x.FbsmFaces]
+        elif x.is_a() in ("IfcClosedShell", "IfcOpenShell", "IfcConnectedFaceSet"):
+            n = el.copy(self.m, x)
+            n.CfsFaces = [again(f) for f in x.CfsFaces]
+        elif x.is_a() == "IfcFace":
+            n = el.copy(self.m, x)
+            n.Bounds = [again(b) for b in x.Bounds]
+        elif x.is_a() in ("IfcFaceBound", "IfcFaceOuterBound"):
+            n = el.copy(self.m, x)
+            n.Bound = again(x.Bound)
+        elif x.is_a() == "IfcPolyLoop":
+            n = el.copy(self.m, x)
+            n.Polygon = [again(p) for p in reversed(x.Polygon)]
+        elif x.is_a() in ("IfcGeometricCurveSet", "IfcGeometricSet"):
+            n = el.copy(self.m, x)
+            n.Elements = [again(y) for y in x.Elements]
+        elif x.is_a() == "IfcSweptDiskSolid":
+            n = el.copy(self.m, x)
+            n.Directrix = again(x.Directrix)
+        elif x.is_a() == "IfcMappedItem" and x.MappingTarget is not None and x.MappingTarget.is_a() == "IfcCartesianTransformationOperator3D":
+            m, scale = _cs_operator(x.MappingTarget)
+            t = _cs_compose([[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [2.0 * c, 0.0, 0.0]], m)
+            n = el.copy(self.m, x)
+            n.MappingTarget = self.m.createIfcCartesianTransformationOperator3D(
+                self.direction(*[round(v / scale, 12) + 0.0 for v in t[0]]), self.direction(*[round(v / scale, 12) + 0.0 for v in t[1]]),
+                self.point(*[round(v, 9) + 0.0 for v in t[3]]), scale, self.direction(*[round(v / scale, 12) + 0.0 for v in t[2]]))
+        else:
+            raise _NotMirrored(x.is_a())
+        memo[key] = n
+        return n
+
+    def mirror_profile(self, p, memo):
+        """A profile mirrored across its plane's y axis, as (profile, G): an arbitrary profile made anew of its curves mirrored
+        (mirror_item); a parameterized profile that is its own mirror image across its y axis, or across its x axis, kept as it is
+        (also where a material profile shares it), and G the turn and shift in its plane that lays it where its mirror image lies."""
+        import ifcopenshell.util.element as el
+        if p.is_a() in ("IfcArbitraryClosedProfileDef", "IfcArbitraryProfileDefWithVoids"):
+            n = el.copy(self.m, p)
+            n.OuterCurve = self.mirror_item(p.OuterCurve, 0.0, memo)
+            if p.is_a("IfcArbitraryProfileDefWithVoids"):
+                n.InnerCurves = [self.mirror_item(y, 0.0, memo) for y in p.InnerCurves]
+            return n, _cs_axes(None)
+        if p.is_a() in self.SYMMETRIC_Y or p.is_a() in self.SYMMETRIC_X or p.is_a() in ("IfcRoundedRectangleProfileDef", "IfcRectangleHollowProfileDef",
+                                                                                      "IfcCircleHollowProfileDef", "IfcAsymmetricIShapeProfileDef"):
+            Q = _cs_axes(getattr(p, "Position", None))
+            G = _cs_compose(self.mirror_matrix(Q, 0.0), _cs_invert(Q))
+            if p.is_a() in self.SYMMETRIC_X:
+                G = _cs_compose(self.mirror_matrix(Q, 0.0), _cs_compose([[-1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0]], _cs_invert(Q)))
+            return p, G
+        raise _NotMirrored(p.is_a())
 
     # -- the plot's boundary and setback lines (1.34.0, decision B-146: IfcAnnotation SURVEY, the course's section 127)
     PROPERTY_LINES = {"boundary": ("PROPERTYLINE", "Property boundary"), "setback": ("SETBACK", "Setback line")}

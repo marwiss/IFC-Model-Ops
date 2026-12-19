@@ -3737,6 +3737,13 @@ def _dot(u, v):
     return sum(a * b for a, b in zip(u, v))
 
 
+def _seg_dist(p, a, b):
+    """The distance in plan from p to the segment from a to b."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    t = max(0.0, min(1.0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy)))
+    return math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy)
+
+
 def _cross(u, v):
     return (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
 
@@ -3840,12 +3847,93 @@ class TerrainBandTest(unittest.TestCase):
         item = t.Representation.Representations[0].Items[0]
         for band, words in (({"slope": 0.5, "margin": 1}, "not both"), ({"slope": 0.5, "level": None}, "give level too"),
                             ({"slope": 0}, "slope must be a number greater than 0 and at most 10"), ({"slope": 11}, "at most 10"),
-                            ({"margin": -1}, "margin must be"), ({"margin": "wide"}, "margin must be")):
+                            ({"margin": -1}, "margin must be"), ({"margin": "wide"}, "margin must be"),
+                            ({"within": [[0, 0], [5, 0], [5, 5]]}, "give one of them too"), ({"slope": 0.5, "within": [[0, 0], [5, 0]]}, "within must be a closed outline"),
+                            ({"slope": 0.5, "keep": "pads"}, "keep must be a list"), ({"slope": 0.5, "keep": [[[0, 0], [1, 1]]]}, "each outline of keep must be"),
+                            ({"slope": 0.5, "within": [[0, 0], [5, 5], [5, 0], [0, 5]]}, "crosses itself")):
             with self.subTest(words):
                 with self.assertRaises(core.ModelOpsError) as caught:
                     cs.apply([dict({"tool": "cut_terrain", "id": "new-1", "outline": [[1, 1], [2, 1], [2, 2]], "level": 10}, **band)])
                 self.assertIn(words, str(caught.exception))
         self.assertEqual(t.Representation.Representations[0].Items[0].id(), item.id(), "a refused cut leaves the terrain as it was")
+
+    PAD = [[11, 3.3], [15, 3.3], [15, 8.6], [11, 8.6]]  # a pad 1.5 m east of OUTLINE, laid flat first
+
+    def two_pads(self, schema="IFC4X3_ADD2", history=False, **band):
+        model = core.new_model(schema) if history else base_model(schema)
+        cs = core.ChangeSet(model, history={"application": HistoryTest.APP, "time": 1000} if history else None)
+        cs.apply([{"tool": "create_terrain", "grid": {"origin": list(self.ORIGIN), "step": self.STEP, "rows": self.rows()}, "name": "Ground"},
+                  {"tool": "cut_terrain", "id": "new-1", "outline": self.PAD, "level": 11.5},
+                  dict({"tool": "cut_terrain", "id": "new-1", "outline": self.OUTLINE, "level": self.LEVEL, "slope": 0.5}, **band)])
+        return model, cs, cs.refs["new-1"]
+
+    def test_keep(self):
+        """keep: a band that reaches into a pad an earlier cut laid flat leaves the pad as it is, inside and on its outline; without
+        keep it would change it."""
+        from shapely.geometry import Point, Polygon
+        pad = Polygon(self.PAD).buffer(1e-6)
+
+        def off(t):
+            return max(abs(z - 11.5) for x, y, z in TerrainTest.surface(t)[1] if pad.covers(Point(x, y)))
+        self.assertGreater(off(self.two_pads()[2]), 0.1, "the band alone reaches into the pad")
+        for schema in ("IFC4X3_ADD2", "IFC4"):
+            for history in (False, True):
+                with self.subTest(schema=schema, history=history):
+                    model, cs, t = self.two_pads(schema, history, keep=[self.PAD])
+                    self.check_surface(t)
+                    self.assertLess(off(t), 1e-9)
+                    self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+                    self.assertEqual(rule_errors(model), [])
+
+    def test_within(self):
+        """within: the band ends at the line x = 10.5 (a plot's boundary, say), which is cut into the surface; the ground on it and
+        beyond it stays as it was, the band inside it slopes as before."""
+        from shapely.geometry import Point, Polygon
+        plot = [[0, 0], [10.5, 0], [10.5, 12], [0, 12]]
+        pad, inner = Polygon(self.OUTLINE), Polygon(plot)
+        for schema in ("IFC4X3_ADD2", "IFC4"):
+            with self.subTest(schema):
+                model, cs, t = self.cut(schema, slope=0.5, within=plot)
+                item, pts, tris = self.check_surface(t)
+                on = sloped = 0
+                for x, y, z in pts:
+                    at = Point(x, y)
+                    if not inner.buffer(-1e-6).covers(at):
+                        self.assertAlmostEqual(z, self.z_at(x, y), 6, (x, y))
+                        on += abs(x - 10.5) < 1e-9 and 3 < y < 9
+                    elif not pad.covers(at) and abs(z - self.z_at(x, y)) > 1e-6:
+                        d = pad.exterior.distance(at)
+                        self.assertAlmostEqual(z, self.LEVEL + math.copysign(0.5 * d, self.z_at(x, y) - self.LEVEL), 6, (x, y))
+                        sloped += 1
+                self.assertGreater(on, 8, "the boundary is a line of the surface where the band reaches it")
+                self.assertGreater(sloped, 10)
+                self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
+    def test_hair(self):
+        """An outline that passes the grid's corners within 2 micrometres leaves no triangle thinner seen from above than create_terrain
+        takes ((0.1 mm)^2 twice over): its new points there are the corners."""
+        hair = [[3.000002, 3.3], [9.5, 3.3], [9.5, 8.000002], [3.000002, 8.000002]]
+        for band in ({"level": None}, {"level": self.LEVEL}, {"level": self.LEVEL, "slope": 0.5}, {"level": self.LEVEL, "margin": 2.000001}):
+            with self.subTest(band):
+                model = base_model("IFC4X3_ADD2")
+                cs = core.ChangeSet(model)
+                cs.apply([{"tool": "create_terrain", "grid": {"origin": list(self.ORIGIN), "step": self.STEP, "rows": self.rows()}, "name": "Ground"},
+                          dict({"tool": "cut_terrain", "id": "new-1", "outline": hair}, **band)])
+                item, pts, tris = self.check_surface(cs.refs["new-1"])
+                self.assertGreaterEqual(min(2 * TerrainTest.area(pts, x) for x in tris), 1e-8)
+                self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
+    def test_tidy(self):
+        """terrain_tidy flips a sliver away across its longest edge, keeping every point, the area and the border."""
+        cs = core.ChangeSet(base_model("IFC4X3_ADD2"))
+        a, b, c, d, p, q, r = range(7)
+        pts = [(0, 0, 0), (2, 0, 0), (2, 2, 0), (0, 2, 0), (0.5, 1, 0), (1.5, 1, 0), (1, 1 + 1e-9, 0)]
+        tris = [(a, b, q), (a, q, p), (p, q, r), (b, c, q), (q, c, r), (r, c, d), (r, d, p), (p, d, a)]
+        out, flags = cs.terrain_tidy(pts, tris, [0] * len(tris))
+        self.assertEqual((len(out), len(flags)), (8, 8))
+        self.assertGreater(min(TerrainTest.area(pts, t) for t in out), 0.1)
+        self.assertAlmostEqual(sum(TerrainTest.area(pts, t) for t in out), 4.0, 9)
+        self.assertEqual(TerrainTest.open_edges(self, pts, out), 8.0)
 
 
 @unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
@@ -4077,38 +4165,79 @@ class CopyBuildingTest(unittest.TestCase):
                     self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
                     self.assertEqual(rule_errors(model), [])
 
+    def more(self, model):
+        """The house of HOUSE with more to mirror: a ceiling in the room, a door without a type, a beam of an I and one of an L, and an
+        assembly of the partition wall with the I beam and two copies of it in a row."""
+        cs = core.ChangeSet(model)
+        space = model.by_type("IfcSpace")[0].GlobalId
+        cs.apply([{"tool": "create_coverings", "ids": [space], "predefined_type": "CEILING", "thickness": 0.013, "height": 2.4},
+                  {"tool": "create_wall", "storey": "Plan 1", "start": [5, 0], "end": [5, 5], "height": 2.7, "thickness": 0.1, "name": "Partition"},
+                  {"tool": "create_opening", "wall_id": "new-2", "offset": 1.5, "width": 0.9, "height": 2.0, "sill": 0, "fill": "door", "name": "Inner door",
+                   "side": "right"},
+                  {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcBeam", "predefined_type": "BEAM", "name": "Joist", "at": [5.2, 0.5], "z": 2.4,
+                   "rotation": 0, "shape": {"profile": "i", "x": 0.1, "y": 0.2, "wall": 0.006, "flange": 0.009, "depth": 2.6, "along": "x"}},
+                  {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcBeam", "predefined_type": "BEAM", "name": "Angle", "at": [7.6, 0.4], "z": 2.3,
+                   "rotation": 90, "shape": {"profile": "l", "x": 0.1, "y": 0.15, "wall": 0.01, "depth": 4.0, "along": "x"}},
+                  {"tool": "create_assembly", "ids": ["new-2", "new-4"], "name": "Wall with joists", "predefined_type": None, "object_type": None, "type_name": None},
+                  {"tool": "array_elements", "ids": ["new-4"], "count": 3, "dx": 0, "dy": 1.5, "dz": 0, "assembly": "new-6"}])
+        return cs
+
     def test_mirror(self):
-        """Mirrored in the building's own y axis: every wall runs from the mirror image of its end to that of its start, its left side
-        (where its layers lie) the mirror image of the original's, the slab and the space mirrored, and the typed door the mirror image of
-        the original, opening to the other hand; the window and the column only turned, with notes."""
+        """Mirrored in the building's own y axis, every copy is its original's mirror image, placed (to_copy), as IfcOpenShell's geometry
+        reads them, within a tenth of a millimetre: the joined walls with their openings, the doors with and without a type, the
+        window, the slab, the roof, the column, the footings, the beams (the L's through a mirroring map, with a note), the parts of
+        an assembly, the space, its floor and its ceiling. Every wall runs from the mirror image of its end to that of its start in
+        create_wall's form, its left side (where its layers lie) the mirror image of the original's, and the typed door maps its type's
+        shape through a mirroring operator, its type shared, with a note that it opens to the other hand."""
         import ifcopenshell.util.element as el
         for schema in ("IFC4X3_ADD2", "IFC4"):
-            with self.subTest(schema):
-                model, cs0 = self.house(schema)
-                cs = self.copy(model, mirror=True)
-                pairs = self.pairs(model, cs)
-                for o, c in pairs:
-                    if o.is_a("IfcWall"):
-                        fo, fc = cs.wall_frame(o), cs.wall_frame(c)
-                        self.assertEqual([round(v, 6) + 0.0 for v in fc["start"]], [round(-fo["end"][0], 6) + 0.0, round(fo["end"][1], 6) + 0.0],
-                                         "from the mirror image of its end, in its storey's plane")
-                        self.assertEqual([round(v, 6) + 0.0 for v in fc["end"]], [round(-fo["start"][0], 6) + 0.0, round(fo["start"][1], 6) + 0.0])
-                        yo, yc = core._cs_placement(o.ObjectPlacement)[1], core._cs_placement(c.ObjectPlacement)[1]
-                        self.assertEqual([round(v, 9) + 0.0 for v in yc], [round(v, 9) + 0.0 for v in (-yo[1], -yo[0], 0.0)], "its left side mirrored")
-                    if o.is_a("IfcDoor") or o.is_a("IfcSlab") and not o.Decomposes or o.is_a("IfcSpace") or o.is_a("IfcWall"):
-                        self.assertEqual(sorted(self.to_copy(p, True) for p in _shape(o)[0]), sorted(_shape(c)[0]), c.Name)
-                door = next(o for o, c in pairs if o.is_a("IfcDoor"))
-                pts = _shape(door)[0]
-                mid = (min(p[0] for p in pts) + max(p[0] for p in pts)) / 2.0
-                self.assertNotEqual({(round(2 * mid - x, 4) + 0.0, y, z) for x, y, z in pts}, pts, "the door is not its own mirror image")
-                target = next(c for o, c in pairs if o.is_a("IfcDoor")).Representation.Representations[0].Items[0].MappingTarget
-                self.assertEqual([tuple(target.Axis1.DirectionRatios), tuple(target.Axis2.DirectionRatios)], [(-1.0, 0.0, 0.0), (0.0, 1.0, 0.0)])
-                self.assertEqual(el.get_type(next(c for o, c in pairs if o.is_a("IfcDoor"))).Name, "D1", "its type shared")
-                self.assertTrue(any("'Win' has a shape of its own" in n for n in cs.notes))
-                self.assertTrue(any("'C1' is turned" in n for n in cs.notes))
-                self.assertFalse(any("doors and windows keep their types" in n for n in cs.notes))
-                self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
-                self.assertEqual(rule_errors(model), [])
+            for history in (False, True):
+                with self.subTest(schema=schema, history=history):
+                    model, cs0 = self.house(schema, history)
+                    self.more(model)
+                    cs = self.copy(model, mirror=True, history=history)
+                    pairs = self.pairs(model, cs)
+                    shaped = [(o, c) for o, c in pairs if getattr(o, "Representation", None) is not None and not o.is_a("IfcBuildingStorey")]
+                    self.assertEqual(sorted({c.is_a() for o, c in shaped}), ["IfcBeam", "IfcColumn", "IfcCovering", "IfcDoor", "IfcFooting", "IfcOpeningElement",
+                                                                             "IfcSlab", "IfcSpace", "IfcWall", "IfcWindow"])
+                    self.assertEqual(sum(1 for o, c in pairs if c.is_a("IfcCovering")), 2, "the floor and the ceiling")
+                    self.assertEqual(sum(1 for o, c in pairs if c.is_a("IfcBeam") and el.get_aggregate(c) is not None), 3, "the assembly's beams")
+                    for o, c in shaped:
+                        want, got = sorted(self.to_copy(p, True) for p in _shape(o)[0]), sorted(_shape(c)[0])
+                        self.assertEqual(len(want), len(got), c.Name)
+                        self.assertLess(max(min(math.dist(p, q) for q in got) for p in want), 1e-4, (c.is_a(), c.Name))
+                        self.assertLess(max(min(math.dist(p, q) for q in want) for p in got), 1e-4, (c.is_a(), c.Name))
+                    for o, c in pairs:
+                        if o.is_a("IfcWall"):
+                            fo, fc = cs.wall_frame(o), cs.wall_frame(c)
+                            self.assertEqual([round(v, 6) + 0.0 for v in fc["start"]], [round(-fo["end"][0], 6) + 0.0, round(fo["end"][1], 6) + 0.0],
+                                             "from the mirror image of its end, in its storey's plane")
+                            self.assertEqual([round(v, 6) + 0.0 for v in fc["end"]], [round(-fo["start"][0], 6) + 0.0, round(fo["start"][1], 6) + 0.0])
+                            yo, yc = core._cs_placement(o.ObjectPlacement)[1], core._cs_placement(c.ObjectPlacement)[1]
+                            self.assertEqual([round(v, 9) + 0.0 for v in yc], [round(v, 9) + 0.0 for v in (-yo[1], -yo[0], 0.0)], "its left side mirrored")
+                            self.assertEqual(getattr(el.get_material(c), "ForLayerSet", None), getattr(el.get_material(o), "ForLayerSet", None), "its layers shared")
+                    door = next(c for o, c in pairs if c.is_a("IfcDoor") and el.get_type(c) is not None)
+                    target = door.Representation.Representations[0].Items[0].MappingTarget
+                    self.assertEqual([tuple(target.Axis1.DirectionRatios), tuple(target.Axis2.DirectionRatios)], [(-1.0, 0.0, 0.0), (0.0, 1.0, 0.0)])
+                    self.assertEqual(el.get_type(door).Name, "D1", "its type shared")
+                    self.assertTrue(any("'D1' states SINGLE_SWING_LEFT" in n for n in cs.notes), cs.notes)
+                    self.assertTrue(any("'Angle' holds an IfcLShapeProfileDef" in n for n in cs.notes), cs.notes)
+                    self.assertFalse(any("is turned" in n or "not mirrored" in n for n in cs.notes))
+                    for rel in model.by_type("IfcRelConnectsPathElements"):  # the copies' joins at the walls' ends, swapped as their ends are
+                        a, b = rel.RelatingElement, rel.RelatedElement
+                        if a.is_a("IfcWall") and b.is_a("IfcWall") and cs.building_of(cs.container(a)) == cs.refs["new-1"]:
+                            for w, kind in ((a, rel.RelatingConnectionType), (b, rel.RelatedConnectionType)):
+                                if kind in ("ATSTART", "ATEND"):
+                                    f = cs.wall_frame(w)
+                                    end = f["start"] if kind == "ATSTART" else f["end"]
+                                    other = cs.wall_frame(b if w == a else a)
+                                    self.assertTrue(min(math.dist(end, other["start"]), math.dist(end, other["end"]),
+                                                        _seg_dist(end, other["start"], other["end"])) < 0.3, (w.Name, kind))
+                    self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+                    self.assertEqual(rule_errors(model), [])
+                    with removed_instances_refused():
+                        cs.apply([{"tool": "edit_element", "id": next(c for o, c in pairs if c.is_a("IfcWall")).GlobalId, "height": 2.9}])
+                    self.assertEqual(cs.findings()[1], 0, "a mirrored wall is still create_wall's, to edit")
 
     def test_ifc2x3(self):
         """IFC2X3: the same copy, mirrored too, with the file's owner history on what it makes."""
