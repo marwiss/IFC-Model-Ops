@@ -733,6 +733,19 @@ def _terrain_ears(ring):
     return out
 
 
+def _terrain_unspiked(ring):
+    """A ring of point indices without repeats (a corner snapped onto its neighbour) and without spikes (a corner whose neighbours
+    snapped onto one point, such as an outline's corner just inside a triangle whose crossings snapped onto the triangle's corner):
+    the same area, nothing between the points it drops."""
+    ring = list(ring)
+    while True:
+        ring = [i for n, i in enumerate(ring) if i != ring[n - 1]]
+        n = next((n for n in range(len(ring)) if len(ring) > 2 and ring[n - 1] == ring[(n + 1) % len(ring)]), None)
+        if n is None:
+            return ring
+        del ring[n]  # the spike's tip; its two feet are one point, made one on the next pass
+
+
 def _terrain_ring(corners, idx, loose, eps):
     """A triangle's corners (counter-clockwise, with their indices idx) and the points of loose ({index: (x, y, z)}) that lie on its
     edges between the corners, in order round it, as indices; None when none does."""
@@ -1267,7 +1280,8 @@ class _ChangeSet:
             with a level, a band round the outline shaped from the level to the ground: the outline offset by margin or by as far as
             the slope needs to meet the ground (terrain_reach), cut into the surface, and the band's points set by their distance
             from the outline (terrain_band), ending at the outline within (cut in too) and leaving the ground in the outlines of keep
-            as it is; every cut snaps new points to the surface's within 0.1 mm (terrain_split) and leaves no sliver below what
+            as it is; every cut snaps new points to the surface's within 0.1 mm (terrain_split), but only to a corner of the
+            triangle split or a point on the same edge, so that the surface stays closed, and leaves no sliver below what
             create_terrain takes (terrain_tidy).
         create_existing_building {..., roof {shape, eaves, ridge_along}, mesh {points, triangles}, building}
             a gable or hip roof from the eaves to the top, the ridge along the footprint's longer or shorter side, as the outline
@@ -6745,18 +6759,43 @@ class _ChangeSet:
         for i, p in enumerate(pts):
             keyed.setdefault(key(p[0], p[1]), []).append(i)
 
+        # On an edge means as nearly as a crossing that shapely computes lies on it (a nanometre, more far from the origin): near the
+        # sharp corner of a thin triangle its two edges run closer than a micrometre, and a point on one is not on the other.
+        fine = max(self.u(1e-9), 1e-14 * max((abs(c) for p in points for c in p[:2]), default=0.0))
+
+        def on(p, a, b):
+            """Whether p lies on the segment from a to b, within fine, between its ends."""
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            length = math.hypot(dx, dy)
+            if length <= fine:
+                return False
+            s = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / length
+            return -fine <= s <= length + fine and abs((p[0] - a[0]) * dy - (p[1] - a[1]) * dx) / length <= fine
+
         # A new point within snap (0.1 mm, below which create_terrain takes no triangle) of one the surface has is that one (1.35.0):
         # an outline that passes a corner within a hair, as a plot's boundary drawn along the ground's own edge does, then runs
-        # through it instead of leaving slivers beside it.
-        def at(x, y, plane):
+        # through it instead of leaving slivers beside it. Only a point that keeps the piece on its triangle's border is taken
+        # (1.35.0, after K7): a corner of the triangle t, a point on the same edge for a point on an edge, a point inside it for a
+        # point inside; a point on another edge, or of a neighbouring triangle, would move the piece's corner off its edge and leave
+        # a crack between it and the triangle beyond.
+        def at(x, y, plane, t=None):
             k = key(x, y)
+            corners = [pts[i] for i in t] if t is not None else []
+            edges = [m for m in range(len(corners)) if on((x, y), corners[m], corners[(m + 1) % 3])]
             best = None
             for dx in (-1, 0, 1):
                 for dy in (-1, 0, 1):
                     for i in keyed.get((k[0] + dx, k[1] + dy), ()):
                         d = math.hypot(pts[i][0] - x, pts[i][1] - y)
-                        if d <= snap and (best is None or d < best[0]):
-                            best = (d, i)
+                        if d > snap or (best is not None and d >= best[0]):
+                            continue
+                        if t is not None and i not in t:
+                            mine = [m for m in range(3) if on(pts[i], corners[m], corners[(m + 1) % 3])]
+                            if edges and not set(edges) & set(mine):
+                                continue  # on another edge, or inside: off this point's edge
+                            if not edges and (mine or not _cs_in_convex([c[:2] for c in corners], pts[i], fine)):
+                                continue  # on an edge, or beyond the triangle: off this point's place inside it
+                        best = (d, i)
             if best is not None:
                 return best[1]
             keyed.setdefault(k, []).append(len(pts))
@@ -6790,8 +6829,8 @@ class _ChangeSet:
                         continue
                     if part.interiors:
                         raise DataspatiumError("the outline lies inside one triangle of the terrain; a terrain that fine is needed to cut it")
-                    ring = [at(x, y, plane) for x, y in list(orient(part, 1.0).exterior.coords)[:-1]]
-                    ring = [i for n, i in enumerate(ring) if i != ring[n - 1]]
+                    ring = [at(x, y, plane, t) for x, y in list(orient(part, 1.0).exterior.coords)[:-1]]
+                    ring = _terrain_unspiked(ring)
                     if len(set(ring)) < 3:
                         continue  # a piece as thin as the points' snap, along a line the surface has already: nothing between them
                     added.update(i for i in ring if i >= len(points))
@@ -6811,7 +6850,7 @@ class _ChangeSet:
                 a, b, c = (pts[i] for i in t)
                 plane = _terrain_plane(a, b, c)
                 cx, cy = (a[0] + b[0] + c[0]) / 3.0, (a[1] + b[1] + c[1]) / 3.0
-                centre = at(cx, cy, plane)
+                centre = at(cx, cy, plane, t)
                 fan = [(centre, ring[m], ring[(m + 1) % len(ring)]) for m in range(len(ring))]
                 out_tris[n] = fan[0]
                 for f in fan[1:]:

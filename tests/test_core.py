@@ -3923,6 +3923,32 @@ class TerrainBandTest(unittest.TestCase):
                 self.assertGreaterEqual(min(2 * TerrainTest.area(pts, x) for x in tris), 1e-8)
                 self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
 
+    def test_closed_near_points(self):
+        """Outlines that pass the grid's corners and the band's points a tenth or two of a millimetre off, the snap's distance, leave
+        the surface closed: every edge inside it shared by two triangles, the border the grid's alone. A crossing snaps only to a
+        point on its own edge of the triangle, so that no piece's corner moves off it (the course rebuild's within at 0.17 mm)."""
+        plot = [[0, 1.000246], [12.000167, 1.000001], [12.0267, 12], [0, 12]]  # along the grid's line y = 1, 0.08 mm above (8, 1)
+        cases = (({"slope": 0.5, "within": plot}, None),
+                 ({"margin": 1.99985, "within": [[0, 1.00007], [10.000258, 1.000163], [9.7979, 12], [0, 12]]}, None),
+                 ({"slope": 0.5, "within": [[0, 1.000098], [10.50034, 0.999821], [10.7223, 12], [0, 12]],
+                   "keep": [[[11.00034, 3.3], [15, 3.3], [15, 8.6], [11.00034, 8.6]]]}, [[11.00034, 3.3], [15, 3.3], [15, 8.6], [11.00034, 8.6]]),
+                 ({"level": None, "outline": [[3.000266, 3.000129], [8.999755, 3.5], [8.999885, 7.999952], [3.5, 8.000004]]}, None),
+                 ({"outline": [[2.99988, 3.00021], [9.00017, 3.5], [9.00009, 7.99993], [3.5, 8.00012]]}, None))
+        for schema in ("IFC4X3_ADD2", "IFC4"):
+            for band, pad in cases:
+                with self.subTest(schema=schema, band=band):
+                    model = base_model(schema)
+                    cs = core.ChangeSet(model)
+                    steps = [{"tool": "create_terrain", "grid": {"origin": list(self.ORIGIN), "step": self.STEP, "rows": self.rows()}, "name": "Ground"}]
+                    if pad:
+                        steps.append({"tool": "cut_terrain", "id": "new-1", "outline": pad, "level": 11.5})
+                    steps.append(dict({"tool": "cut_terrain", "id": "new-1", "outline": self.OUTLINE, "level": self.LEVEL}, **band))
+                    cs.apply(steps)
+                    if band.get("level", self.LEVEL) is None and schema == "IFC4":
+                        continue  # the ground inside goes: the border is the outline's too (test_cut_away)
+                    self.check_surface(cs.refs["new-1"])
+                    self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
     def test_tidy(self):
         """terrain_tidy flips a sliver away across its longest edge, keeping every point, the area and the border."""
         cs = core.ChangeSet(base_model("IFC4X3_ADD2"))
