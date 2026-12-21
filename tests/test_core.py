@@ -35,7 +35,8 @@ CONSTANTS = {"max_ids": CS.MAX_IDS, "max_parents": CS.MAX_PARENTS, "max_rooms": 
              "template_properties": CS.MAX_TEMPLATE_PROPERTIES, "max_array": CS.MAX_ARRAY,
              "max_terrain_points": CS.MAX_TERRAIN_POINTS, "max_terrain_triangles": CS.MAX_TERRAIN_TRIANGLES, "max_psets": CS.MAX_PSETS, "max_properties": CS.MAX_PROPERTIES, "max_quantities": CS.MAX_QUANTITIES,
              "max_drawing_scale": CS.MAX_DRAWING_SCALE, "max_drawing_extent": CS.MAX_DRAWING_EXTENT, "max_labels": CS.MAX_LABELS,
-             "slab_max_slope": CS.MAX_SLAB_SLOPE, "grid_max_bays": CS.MAX_GRID_BAYS, "max_grid_axes": CS.MAX_GRID_AXES}
+             "slab_max_slope": CS.MAX_SLAB_SLOPE, "grid_max_bays": CS.MAX_GRID_BAYS, "max_grid_axes": CS.MAX_GRID_AXES,
+             "max_dimension_points": CS.MAX_DIMENSION_POINTS}
 # The value lists the core keeps, by the catalogue's name.
 VALUE_LISTS = {"roof_shapes": list(CS.ROOF_TYPES), "material_categories": list(CS.MATERIAL_CATEGORIES),
                "layer_roles": list(CS.LAYER_ROLES), "statuses": list(CS.STATUSES), "door_operations": list(CS.DOOR_OPERATIONS),
@@ -3806,6 +3807,84 @@ class SiteGridTest(unittest.TestCase):
         self.assertEqual((el.get_aggregate(copy), copy.ObjectPlacement.PlacementRelTo), (site, site.ObjectPlacement))
         self.assertEqual(self.world(copy, (0, 0)), [130.0, 60.0, 2.5])
         self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
+
+@unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
+class DimensionTest(unittest.TestCase):
+    """create_dimension (1.47.0, catalogue 1.40.0; decision F623 a): a measurement of Dataspatium's Mät written as an IfcAnnotation
+    DIMENSION as Bonsai writes one, in plan when its points lie at one height, else in 3D."""
+    START = [{"tool": "create_building", "name": "House B", "at": [40, 10], "elevation": -1, "rotation": 90},
+             {"tool": "create_storeys_and_grid", "building": "new-1", "storeys": [{"name": "Plan 1", "elevation": 0}, {"name": "Plan 2", "elevation": 3}], "grid": None},
+             {"tool": "create_dimension", "container": "House B/Plan 2", "points": [[40, 10, 2], [45, 10, 2], [45, 12.25, 2]], "name": "Hall", "description": "Measured on site"},
+             {"tool": "create_dimension", "container": "Site", "points": [[1, 2, 0], [4, 6, 12]]}]
+
+    @staticmethod
+    def coords(curve):
+        """A curve's points: an IfcIndexedPolyCurve's list, or an IfcPolyline's points."""
+        if curve.is_a("IfcPolyline"):
+            return [[round(c, 9) + 0.0 for c in p.Coordinates] for p in curve.Points]
+        return [[round(c, 9) + 0.0 for c in p] for p in curve.Points.CoordList]
+
+    def test_in_plan_and_in_3d(self):
+        import ifcopenshell.util.element as el
+        for schema in ("IFC4X3_ADD2", "IFC4", "IFC2X3"):
+            with self.subTest(schema):
+                model = base_model(schema)
+                cs = core.ChangeSet(model)
+                cs.apply(self.START)
+                plan, rise = cs.refs["new-2"], cs.refs["new-3"]
+                storey = cs.storeys_of(cs.refs["new-1"])[1]
+                for e, name, description in ((plan, "Hall", "Measured on site"), (rise, None, None)):
+                    self.assertEqual((e.is_a(), e.Name, e.Description, e.ObjectType, getattr(e, "PredefinedType", None)),
+                                     ("IfcAnnotation", name, description, "DIMENSION", "DIMENSION" if schema == "IFC4X3_ADD2" else None))
+                self.assertEqual((el.get_container(plan), el.get_container(rise)), (storey, model.by_type("IfcSite")[0]))
+                self.assertEqual(plan.ObjectPlacement.PlacementRelTo, storey.ObjectPlacement, "placed relative to its container")
+                m = core._cs_placement(plan.ObjectPlacement)
+                self.assertEqual([[round(c, 9) + 0.0 for c in v] for v in m], [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [40.0, 10.0, 2.0]],
+                                 "at its first point, in the project's axes although the building is turned")
+                curve = "IfcPolyline" if schema == "IFC2X3" else "IfcIndexedPolyCurve"
+                for e, kind, rep_type, view, points in ((plan, "Plan", "Annotation2D", "PLAN_VIEW", [[0.0, 0.0], [5.0, 0.0], [5.0, 2.25]]),
+                                                        (rise, "Model", "GeometricSet", "MODEL_VIEW", [[0.0, 0.0, 0.0], [3.0, 4.0, 12.0]])):
+                    [rep] = e.Representation.Representations
+                    c = rep.ContextOfItems
+                    self.assertEqual((rep.RepresentationIdentifier, rep.RepresentationType, c.ContextType, c.ContextIdentifier, c.TargetView),
+                                     ("Annotation", rep_type, kind, "Annotation", view))
+                    [item] = rep.Items
+                    [line] = item.Elements
+                    self.assertEqual((item.is_a(), line.is_a(), self.coords(line)), ("IfcGeometricCurveSet", curve, points))
+                self.assertEqual(cs.notes, ["dimension of 3 points, 7.25 m along its 2 stretches, in storey 'House B/Plan 2' (in plan)",
+                                            "dimension of 2 points, 13 m along its stretch, in site 'Site' (in 3D)"])
+                self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+                self.assertEqual(rule_errors(model), [])
+                cs.apply([{"tool": "create_dimension", "container": storey.GlobalId, "points": [[40, 10, 2], [41, 10, 2]]}])
+                self.assertEqual(len([c for c in model.by_type("IfcGeometricRepresentationSubContext") if c.ContextIdentifier == "Annotation"]), 2,
+                                 "the sub-contexts are made once")
+                cs.apply([{"tool": "delete_elements", "ids": ["new-2", "new-3", "new-4"], "confirm": True}])
+                self.assertEqual(list(model.by_type("IfcAnnotation")), [])
+                for cls in ("IfcShapeRepresentation", "IfcGeometricCurveSet", "IfcPolyline", "IfcLocalPlacement", "IfcCartesianPoint") + (("IfcCartesianPointList",) if schema != "IFC2X3" else ()):
+                    self.assertEqual([x for x in model.by_type(cls) if not model.get_total_inverses(x)], [], "delete_elements leaves no %s behind" % cls)
+                self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
+    def test_refused(self):
+        model = base_model()
+        cs = core.ChangeSet(model)
+        cs.apply(self.START[:2] + [{"tool": "create_wall", "storey": "House B/Plan 1", "start": [0, 0], "end": [4, 0], "thickness": 0.2, "height": 3}])
+        line = [[0, 0, 0], [1, 0, 0]]
+        for op, words in (({"container": "Project", "points": line}, "a dimension lies in a site, a building or a storey (bSI rule SPS007), not directly in the project 'Project'"),
+                          ({"container": model.by_type("IfcProject")[0].GlobalId, "points": line}, "not directly in the project (IfcProject"),
+                          ({"container": "new-2", "points": line}, "container must name a site, a building or a storey, not IfcWall"),
+                          ({"container": None, "points": line}, "container names the site, building or storey the dimension lies in"),
+                          ({"container": "Site", "points": line[:1]}, "points must be a list of 2 to 100 points"),
+                          ({"container": "Site", "points": [[i, 0, 0] for i in range(101)]}, "at most 100 points"),
+                          ({"container": "Site", "points": [[0, 0], [1, 0]]}, "point 1 must be [x, y, z]"),
+                          ({"container": "Site", "points": [[0, 0, 0], [1, 0, True]]}, "point 2 must be [x, y, z]"),
+                          ({"container": "Site", "points": [[0, 0, 0], [1, 0, float("nan")]]}, "point 2 must be [x, y, z]"),
+                          ({"container": "Site", "points": [[0, 0, 0], [1, 0, 0], [1, 0.0009, 0]]}, "points 2 and 3 are less than 1 mm apart")):
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([dict({"tool": "create_dimension"}, **op)])
+                self.assertIn(words, str(caught.exception))
+        self.assertEqual(list(model.by_type("IfcAnnotation")), [], "a refused step leaves nothing behind")
 
 
 @unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")

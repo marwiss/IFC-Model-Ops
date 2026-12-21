@@ -35,7 +35,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.46.0"
+__version__ = "1.47.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1433,9 +1433,15 @@ class _ChangeSet:
     and every grid the core writes, create_storeys_and_grid's too, has PredefinedType RECTANGULAR where it is one and the schema
     has the attribute, and a FootPrint representation of its axes' curves (grid_footprint); copy_building places the copy in its
     original's site (site_of).
+
+    Since 1.47.0 (catalogue 1.40.0; decision F623 a: a measurement of Dataspatium's Mät kept in the model), a new operation:
+
+        create_dimension {container, points, name, description}
+            an IfcAnnotation DIMENSION with a ref, as Bonsai writes a dimension, contained in a site, a building or a storey, its
+            polyline through the points (project coordinates) in plan when they lie at one height, else in 3D (op_create_dimension).
     """
 
-    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid")
+    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
@@ -7630,13 +7636,14 @@ class _ChangeSet:
 
     GRID_HOMES = ("IfcSite", "IfcBuilding", "IfcBuildingStorey")
 
-    def grid_container(self, given):
-        """create_grid's container: the site, building or storey the grid lies in, by its name (a storey's as building/storey where
-        storeys of two buildings have its name, as storey takes it), GlobalId, STEP id or ref. A name that more than one of them has
-        is refused, to be given by GlobalId. The project is refused: IFC's grid lies in the spatial structure (bSI rule SPS007)."""
+    def grid_container(self, given, what="grid"):
+        """create_grid's container, and create_dimension's (what: dimension): the site, building or storey the grid lies in, by its
+        name (a storey's as building/storey where storeys of two buildings have its name, as storey takes it), GlobalId, STEP id or
+        ref. A name that more than one of them has is refused, to be given by GlobalId. The project is refused: IFC's grid lies in the
+        spatial structure (bSI rule SPS007), and so does an annotation."""
         if given is None or isinstance(given, bool) or (isinstance(given, str) and not given.strip()):
-            raise DataspatiumError("container names the site, building or storey the grid lies in: its name (a storey as building/storey "
-                                   "where two buildings have one of its name), GlobalId, id or ref")
+            raise DataspatiumError("container names the site, building or storey the %s lies in: its name (a storey as building/storey "
+                                   "where two buildings have one of its name), GlobalId, id or ref" % what)
         text = str(given).strip()
         if isinstance(given, int) or text in self.refs or (len(text) == 22 and self.GUID_CHARS.issuperset(text) and not text.isdigit()):
             e = self.entity(given)
@@ -7659,13 +7666,13 @@ class _ChangeSet:
                                        % (", ".join("%s #%d" % (x.is_a(), x.id()) for x in found), text, ", ".join(x.GlobalId for x in found)))
             if not found:
                 if any(str(p.Name or "").strip().lower() == text.lower() for p in self.m.by_type("IfcProject")):
-                    raise DataspatiumError("a grid lies in a site, a building or a storey (bSI rule SPS007), not directly in the project %r" % text)
+                    raise DataspatiumError("a %s lies in a site, a building or a storey (bSI rule SPS007), not directly in the project %r" % (what, text))
                 homes = [x for cls in self.GRID_HOMES for x in self.m.by_type(cls)]
                 raise DataspatiumError("no site, building or storey named %r; they are %s" % (
                     text, ", ".join(self.storey_label(x) if x.is_a("IfcBuildingStorey") else _ifc_text(x.Name) or "#%d" % x.id() for x in homes[:30]) or "none"))
             e = found[0]
         if e.is_a("IfcProject") or e.is_a("IfcContext"):
-            raise DataspatiumError("a grid lies in a site, a building or a storey (bSI rule SPS007), not directly in the project (%s #%d)" % (e.is_a(), e.id()))
+            raise DataspatiumError("a %s lies in a site, a building or a storey (bSI rule SPS007), not directly in the project (%s #%d)" % (what, e.is_a(), e.id()))
         if not any(e.is_a(c) for c in self.GRID_HOMES):
             raise DataspatiumError("container must name a site, a building or a storey, not %s #%d" % (e.is_a(), e.id()))
         return e
@@ -7775,7 +7782,7 @@ class _ChangeSet:
     def home_label(self, e):
         """A site, building or storey as the notes name it: 'storey Building/Plan 1', 'site North'."""
         kind = {"IfcSite": "site", "IfcBuilding": "building", "IfcBuildingStorey": "storey"}.get(e.is_a(), e.is_a())
-        return "%s %s" % (kind, self.storey_label(e) if e.is_a("IfcBuildingStorey") else repr(_ifc_text(e.Name) or "#%d" % e.id()))
+        return "%s %r" % (kind, self.storey_label(e) if e.is_a("IfcBuildingStorey") else _ifc_text(e.Name) or "#%d" % e.id())
 
     @staticmethod
     def grid_tags(g):
@@ -7928,6 +7935,84 @@ class _ChangeSet:
         did = [("moved", len(moved)), ("renamed", sum(1 for x in axes if x["rename"] is not None and "line" not in x)),
                ("added", sum(1 for x in axes if "line" in x)), ("removed", len(removed))]
         self.notes.append("grid %r: %s; it has %s" % (label, ", ".join("%d %s" % (n, w) for w, n in did if n), self.grid_tags(g)))
+
+    # -- a measurement written as a dimension (1.47.0, catalogue 1.40.0; Dataspatium's Mät, decision F623 a)
+    MAX_DIMENSION_POINTS = 100  # max_dimension_points: the points of one dimension
+    DIMENSION = "DIMENSION"
+    FLAT = 1e-4  # m: points whose heights lie this close are at one height, and the dimension is drawn in plan
+
+    def dimension_points(self, given):
+        """create_dimension's points, checked: 2 to MAX_DIMENSION_POINTS [x, y, z] in metres in the project's coordinates, finite,
+        each at least 1 mm from the one before."""
+        if not isinstance(given, (list, tuple)) or len(given) < 2:
+            raise DataspatiumError("points must be a list of 2 to %d points [x, y, z] in metres in the project's coordinates" % self.MAX_DIMENSION_POINTS)
+        if len(given) > self.MAX_DIMENSION_POINTS:
+            raise DataspatiumError("a dimension has at most %d points" % self.MAX_DIMENSION_POINTS)
+        out = []
+        for i, p in enumerate(given):
+            if (not isinstance(p, (list, tuple)) or len(p) != 3 or any(isinstance(c, bool) or not isinstance(c, (int, float)) for c in p)
+                    or not all(math.isfinite(c) for c in p)):
+                raise DataspatiumError("point %d must be [x, y, z] in metres in the project's coordinates" % (i + 1))
+            p = tuple(float(c) for c in p)
+            if out and math.dist(p, out[-1]) < 0.001:
+                raise DataspatiumError("points %d and %d are less than 1 mm apart; each point of a dimension lies away from the one before" % (i, i + 1))
+            out.append(p)
+        return out
+
+    def model_annotation_context(self):
+        """The Model context's 'Annotation' sub-context (MODEL_VIEW), made when the file has none."""
+        for c in self.m.by_type("IfcGeometricRepresentationSubContext"):
+            if (c.ContextIdentifier or "") == "Annotation" and (c.TargetView or "") == "MODEL_VIEW" and (c.ContextType or "Model") == "Model":
+                return c
+        import ifcopenshell.api.context
+        return ifcopenshell.api.context.add_context(self.m, context_type="Model", context_identifier="Annotation", target_view="MODEL_VIEW", parent=self.model_context())
+
+    def annotation_curve(self, coords):
+        """A polyline through coords (file units, 2D or 3D) as Bonsai writes an annotation's: an IfcIndexedPolyCurve of an
+        IfcCartesianPointList2D or 3D, and in IFC2X3, which has neither, an IfcPolyline."""
+        if self.m.schema == "IFC2X3":
+            return self.m.createIfcPolyline([self.point(*c) for c in coords])
+        points = self.m.create_entity("IfcCartesianPointList%dD" % len(coords[0]), [[float(v) for v in c] for c in coords])
+        return self.m.createIfcIndexedPolyCurve(points)
+
+    def op_create_dimension(self, op):
+        """A measurement written into the model as a dimension that other programs draw, as Bonsai writes one: an IfcAnnotation with a
+        ref, ObjectType DIMENSION and in IFC 4.3 PredefinedType DIMENSION, contained in a site, a building or a storey
+        (grid_container; never the project), placed at its first point in the project's axes relative to the container. Its
+        representation is a polyline through the points (annotation_curve) in an IfcGeometricCurveSet: in plan, 2D in the Plan
+        context's Annotation sub-context (Annotation2D), when all the points lie at one height; else 3D in the Model context's
+        Annotation sub-context (GeometricSet). Name and Description are the optional name and description. delete_elements removes
+        it as it removes any product."""
+        container = self.grid_container(op.get("container"), "dimension")
+        pts = self.dimension_points(op.get("points"))
+        name = str(op.get("name") or "").strip()[:self.IFC_TEXT] or None
+        description = str(op.get("description") or "").strip()[:self.IFC_TEXT] or None
+        x0, y0, z0 = pts[0]
+        flat = all(abs(p[2] - z0) <= self.FLAT for p in pts)
+        e = self.root("IfcAnnotation", name or "")
+        e.Name = name
+        e.Description = description
+        e.ObjectType = self.DIMENSION
+        if _ifc_enum_items(self.check_class("IfcAnnotation")) is not None:
+            self.predefined(e, self.DIMENSION)
+        parent = getattr(container, "ObjectPlacement", None)
+        e.ObjectPlacement = (self.project_placement(parent, x0, y0, z0) if _cs_placement(parent) is not None
+                             else self.placement(None, self.u(x0), self.u(y0), self.u(z0)))
+        if flat:
+            coords = [(self.u(x - x0), self.u(y - y0)) for x, y, _ in pts]
+            rep = self.m.createIfcShapeRepresentation(self.plan_annotation_context(), "Annotation", "Annotation2D",
+                                                      [self.m.createIfcGeometricCurveSet([self.annotation_curve(coords)])])
+        else:
+            coords = [(self.u(x - x0), self.u(y - y0), self.u(z - z0)) for x, y, z in pts]
+            rep = self.m.createIfcShapeRepresentation(self.model_annotation_context(), "Annotation", "GeometricSet",
+                                                      [self.m.createIfcGeometricCurveSet([self.annotation_curve(coords)])])
+        e.Representation = self.m.createIfcProductDefinitionShape(None, None, [rep])
+        self.contain(e, container)
+        self.register(e, container)
+        length = sum(math.dist(a, b) for a, b in zip(pts, pts[1:]))
+        n = len(pts) - 1
+        self.notes.append("dimension of %d points, %g m along its %s, in %s (%s)" % (
+            len(pts), round(length, 3), "stretch" if n == 1 else "%d stretches" % n, self.home_label(container), "in plan" if flat else "in 3D"))
 
     def building_place(self, op):
         """create_building's and copy_building's name, at, elevation and rotation, checked: (name, x, y, z, angle) in metres and
