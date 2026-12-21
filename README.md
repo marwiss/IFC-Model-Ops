@@ -346,6 +346,11 @@ for every program that models through them: buttons and the mouse, code and AI, 
   its corners' extreme x, so that its mitred ends become square (a note says so), and gets it back should the step fail;
   `get_parameters` reads such a wall's measures without changing it, and a wall it aligns others with stays as drawn. A body of
   another form is refused as before, and `create_footings` and `create_coverings` still want create_wall's body.
+- **Openings drawn by Bonsai** (1.42.0): those tools also take such a wall with openings of Bonsai's form (a body of another form
+  than create_opening's box, such as an IfcMappedItem of an extrusion or a face set, placed in the wall) and their doors and
+  windows: moved with the wall or its ends as create_opening's are, by the bounds of their corners, with their bodies as drawn;
+  `split_wall` gives each the part it lies on. A new thickness is taken only when each such opening reaches through it already,
+  a mirror only when each is its own mirror image along the wall, and an opening that would reach beyond the wall is refused.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

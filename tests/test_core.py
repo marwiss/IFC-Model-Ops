@@ -5429,5 +5429,150 @@ class BonsaiWallTest(unittest.TestCase):
         self.assertEqual(cs.notes, [])
 
 
+@unittest.skipUnless(HAS_IFCOPENSHELL, "IfcOpenShell is not installed")
+class BonsaiOpeningTest(unittest.TestCase):
+    """A wall drawn by Bonsai keeps its openings of Bonsai's form, and their windows, where they lie on it (opening_extent, 1.42.0)."""
+
+    @staticmethod
+    def opening(model, wall, x=1.0, width=1.0, through=0.3, faces=False):
+        """An opening as Bonsai draws one for a window, placed in the wall at x along it: its body an IfcMappedItem of a map of its own
+        holding an IfcExtrudedAreaSolid of an outline width wide and 2.1 m high in the wall's xz plane, extruded across the wall from
+        `through` m behind its axis to as far before it (or with faces an IfcPolygonalFaceSet of a shape that is not its own mirror
+        image), and an IfcWindow placed in the opening that fills it."""
+        import ifcopenshell.api.root
+        import ifcopenshell.guid
+        body = next(c for c in model.by_type("IfcGeometricRepresentationSubContext") if c.ContextIdentifier == "Body")
+
+        def placed(rel, at):
+            return model.createIfcLocalPlacement(rel, model.createIfcAxis2Placement3D(model.createIfcCartesianPoint(at), None, None))
+        o = ifcopenshell.api.root.create_entity(model, ifc_class="IfcOpeningElement", name="Opening")
+        o.ObjectPlacement = placed(wall.ObjectPlacement, (x, 0.0, 0.0))
+        if faces:  # a step: 2.1 m high over its first half, 1 m over the rest
+            pts = [(0.0, -through, 0.0), (width, -through, 0.0), (width, -through, 1.0), (width / 2, -through, 1.0), (width / 2, -through, 2.1), (0.0, -through, 2.1)]
+            pts += [(a, through, c) for a, _b, c in pts]
+            shape = model.createIfcPolygonalFaceSet(model.createIfcCartesianPointList3D(pts), True,
+                                                    [model.createIfcIndexedPolygonalFace(list(range(1, 7))), model.createIfcIndexedPolygonalFace(list(range(7, 13)))], None)
+        else:
+            outline = model.createIfcIndexedPolyCurve(model.createIfcCartesianPointList2D([(0.0, 0.0), (width, 0.0), (width, 2.1), (0.0, 2.1), (0.0, 0.0)]), None, None)
+            shape = model.createIfcExtrudedAreaSolid(model.createIfcArbitraryClosedProfileDef("AREA", None, outline),
+                                                     model.createIfcAxis2Placement3D(model.createIfcCartesianPoint((0.0, -through, 0.0)), model.createIfcDirection((0.0, -1.0, 0.0)),
+                                                                                     model.createIfcDirection((1.0, 0.0, 0.0))),
+                                                     model.createIfcDirection((0.0, 0.0, -1.0)), 2 * through)
+        source = model.createIfcRepresentationMap(model.createIfcAxis2Placement3D(model.createIfcCartesianPoint((0.0, 0.0, 0.0)), None, None),
+                                                  model.createIfcShapeRepresentation(body, "Body", "SweptSolid", [shape]))
+        item = model.createIfcMappedItem(source, model.createIfcCartesianTransformationOperator3D(None, None, model.createIfcCartesianPoint((0.0, 0.0, 0.0)), 1.0, None))
+        o.Representation = model.createIfcProductDefinitionShape(None, None, [model.createIfcShapeRepresentation(body, "Body", "MappedRepresentation", [item])])
+        model.create_entity("IfcRelVoidsElement", GlobalId=ifcopenshell.guid.new(), RelatingBuildingElement=wall, RelatedOpeningElement=o)
+        window = ifcopenshell.api.root.create_entity(model, ifc_class="IfcWindow", name="Window")
+        window.ObjectPlacement = placed(o.ObjectPlacement, (0.0, -0.04, 0.0))
+        model.create_entity("IfcRelFillsElement", GlobalId=ifcopenshell.guid.new(), RelatingOpeningElement=o, RelatedBuildingElement=window)
+        return o, window
+
+    @staticmethod
+    def at(e):
+        """Where e's placement lies in the world, rounded."""
+        return tuple(round(v, 6) for v in core._cs_placement(e.ObjectPlacement)[3][:3])
+
+    @staticmethod
+    def along(cs, o, wall):
+        """The opening's extent along the wall from its start's end of the body, in metres."""
+        box = cs.opening_extent(o, wall)
+        return round(box[0] * cs.scale, 6), round(box[1] * cs.scale, 6)
+
+    def test_ends_and_move(self):
+        """The end moved, the start moved along the line and the whole wall moved across: the opening and its window stay where they
+        lie on the wall, with their own bodies."""
+        model, cs, wall = BonsaiWallTest.model()
+        o, window = self.opening(model, wall)
+        shape = o.Representation.Representations[0].Items[0]
+        cs.apply([{"tool": "edit_element", "id": wall.GlobalId, "end": [4.5, 0]}])
+        self.assertEqual((self.at(o), self.at(window)), ((1.0, 0.0, 0.0), (1.0, -0.04, 0.0)), "the start stayed: so did they")
+        cs.apply([{"tool": "edit_element", "id": wall.GlobalId, "start": [0.5, 0]}])
+        self.assertEqual((self.at(o), self.at(window)), ((1.0, 0.0, 0.0), (1.0, -0.04, 0.0)), "their place along the line stays")
+        self.assertEqual(self.along(cs, o, wall), (0.5, 1.5), "now from 0.5 m along the wall from its start")
+        cs.apply([{"tool": "edit_element", "id": wall.GlobalId, "start": [0.5, 2], "end": [4.5, 2]}])
+        self.assertEqual((self.at(o), self.at(window)), ((1.0, 2.0, 0.0), (1.0, 1.96, 0.0)), "moved across with the wall")
+        self.assertEqual(o.Representation.Representations[0].Items[0], shape, "its body as it was")
+        self.assertEqual(BonsaiWallTest().rectangle(wall), (2.0, 0.1, 4.0, 0.2))
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
+    def test_beyond_refused(self):
+        """An end moved past the opening is refused, and the wall is put back."""
+        model, cs, wall = BonsaiWallTest.model()
+        o, _window = self.opening(model, wall)
+        profile, place = BonsaiWallTest.profile(wall), self.at(o)
+        with self.assertRaises(core.ModelOpsError) as caught:
+            cs.apply([{"tool": "edit_element", "id": wall.GlobalId, "end": [1.5, 0]}])
+        self.assertIn("would reach beyond wall", str(caught.exception))
+        self.assertEqual((BonsaiWallTest.profile(wall), self.at(o)), (profile, place))
+
+    def test_thickness(self):
+        """A new thickness the opening reaches through already is taken, and its body stays; one it does not is refused."""
+        model, cs, wall = BonsaiWallTest.model()
+        o, _window = self.opening(model, wall)
+        cs.apply([{"tool": "edit_element", "id": wall.GlobalId, "thickness": 0.4}])
+        self.assertEqual(BonsaiWallTest().rectangle(wall), (2.5, 0.1, 5.0, 0.4))
+        self.assertEqual(tuple(round(v, 6) for v in cs.opening_extent(o, wall)[4:]), (-0.3, 0.3), "its body as it was")
+        with self.assertRaises(core.ModelOpsError) as caught:
+            cs.apply([{"tool": "edit_element", "id": wall.GlobalId, "thickness": 0.6}])
+        self.assertIn("does not reach through a wall 0.6 m thick", str(caught.exception))
+        self.assertEqual(BonsaiWallTest().rectangle(wall), (2.5, 0.1, 5.0, 0.4))
+
+    def test_split(self):
+        """Each opening goes to the part it lies on, its window with it, where they were; one across the split is refused."""
+        model, cs, wall = BonsaiWallTest.model()
+        first, _w1 = self.opening(model, wall, x=0.5)
+        second, w2 = self.opening(model, wall, x=3.0)
+        maps = len(model.by_type("IfcRepresentationMap"))
+        with self.assertRaises(core.ModelOpsError) as caught:
+            cs.apply([{"tool": "split_wall", "id": wall.GlobalId, "at": 1}])
+        self.assertIn("reaches across", str(caught.exception))
+        self.assertEqual(BonsaiWallTest.profile(wall).is_a(), "IfcArbitraryClosedProfileDef", "put back")
+        cs.apply([{"tool": "split_wall", "id": wall.GlobalId, "at": 2}])
+        new = cs.refs["new-1"]
+        self.assertEqual(([r.RelatedOpeningElement for r in wall.HasOpenings], [r.RelatedOpeningElement for r in new.HasOpenings]), ([first], [second]))
+        self.assertEqual((self.at(first), self.at(second), self.at(w2)), ((0.5, 0.0, 0.0), (3.0, 0.0, 0.0), (3.0, -0.04, 0.0)))
+        self.assertEqual(self.along(cs, second, new), (1.0, 2.0))
+        self.assertEqual(len(model.by_type("IfcRepresentationMap")), maps, "the copies' openings went without their maps")
+        self.assertEqual(second.Representation.Representations[0].Items[0].MappingSource.MappedRepresentation.Items[0].is_a(), "IfcExtrudedAreaSolid")
+        self.assertEqual(len(model.by_type("IfcOpeningElement")), 2)
+        self.assertEqual(len(model.by_type("IfcWindow")), 2)
+
+    def test_merge(self):
+        """The second wall's opening moves to the first with its window, where it was."""
+        model, cs, wall = BonsaiWallTest.model()
+        cs.apply([{"tool": "split_wall", "id": wall.GlobalId, "at": 2}])
+        other = cs.refs["new-1"]
+        o, window = self.opening(model, other, x=1.0)
+        cs.apply([{"tool": "merge_walls", "ids": [wall.GlobalId, other.GlobalId]}])
+        self.assertEqual([r.RelatedOpeningElement for r in wall.HasOpenings], [o])
+        self.assertEqual((self.at(o), self.at(window)), ((3.0, 0.0, 0.0), (3.0, -0.04, 0.0)))
+
+    def test_mirror(self):
+        """Mirrored, the opening runs as far from the wall's new start as it ran from its old end; one that is not its own mirror image
+        is refused."""
+        model, cs, wall = BonsaiWallTest.model()
+        o, _window = self.opening(model, wall, x=0.5)
+        cs.apply([{"tool": "mirror_elements", "ids": [wall.GlobalId], "start": [0, 1], "end": [1, 1]}])
+        self.assertEqual(CopyTurnMirrorTest.axis(cs, wall), [(5.0, 2.0), (0.0, 2.0)])
+        self.assertEqual(self.along(cs, o, wall), (3.5, 4.5))
+        model, cs, wall = BonsaiWallTest.model()
+        o, _window = self.opening(model, wall, x=0.5, faces=True)
+        cs.apply([{"tool": "edit_element", "id": wall.GlobalId, "end": [4, 0]}])  # moved, as it is
+        self.assertEqual(self.along(cs, o, wall), (0.5, 1.5))
+        with self.assertRaises(core.ModelOpsError) as caught:
+            cs.apply([{"tool": "mirror_elements", "ids": [wall.GlobalId], "start": [0, 1], "end": [1, 1]}])
+        self.assertIn("not its own mirror image", str(caught.exception))
+
+    def test_not_placed_in_the_wall(self):
+        """An opening placed elsewhere than in its wall is refused as before."""
+        model, cs, wall = BonsaiWallTest.model()
+        o, _window = self.opening(model, wall)
+        o.ObjectPlacement.PlacementRelTo = wall.ObjectPlacement.PlacementRelTo
+        with self.assertRaises(core.ModelOpsError) as caught:
+            cs.apply([{"tool": "edit_element", "id": wall.GlobalId, "end": [4.5, 0]}])
+        self.assertIn("is not placed in the wall", str(caught.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

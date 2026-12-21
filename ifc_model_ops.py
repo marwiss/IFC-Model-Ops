@@ -35,7 +35,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.41.0"
+__version__ = "1.42.0"
 
 
 class _NotMirrored(Exception):
@@ -5182,12 +5182,18 @@ class _ChangeSet:
             box, item, opl = self.opening_box(o, wall), self.wall_box(o), getattr(o, "ObjectPlacement", None)
             inside = self.movable(o) and opl.PlacementRelTo is not None and opl.PlacementRelTo.id() == wall.ObjectPlacement.id()
             label = "opening #%d %r" % (o.id(), _ifc_text(o.Name) or "")
-            if box is None or item is None or not inside:
+            if box is None or item is None:  # of another form, as Bonsai draws one (1.42.0): it moves with the wall as it is
+                box, item = (self.opening_extent(o, wall) if inside and (moving or resizing) else None), None
+                if box is not None:
+                    why = self.foreign_opening(o, wall, f, box, thickness if resizing else None, mirror and moving)
+                    if why:
+                        raise DataspatiumError("%s in wall #%d %s; change the wall otherwise, or ask the person what to do with the opening" % (label, wall.id(), why))
+            if box is None or not inside:
                 if moving or resizing:
-                    raise DataspatiumError("%s in wall #%d is not drawn and placed as create_opening does, so the wall's start, end and thickness cannot change with it; change its height or name, or ask the person what to do with the opening" % (label, wall.id()))
+                    raise DataspatiumError("%s in wall #%d is not placed in the wall, or its body cannot be read, so the wall's start, end and thickness cannot change with it; change its height or name, or ask the person what to do with the opening" % (label, wall.id()))
                 continue
             ox, oy, oz = ([float(c) for c in opl.RelativePlacement.Location.Coordinates] + [0.0, 0.0, 0.0])[:3]
-            if self.is_recess(o):  # the side of the wall's middle it is cut from, so it keeps its face and depth
+            if self.is_recess(o) and item is not None:  # the side of the wall's middle it is cut from, so it keeps its face and depth
                 faces[o.id()] = 1.0 if oy + float(item.SweptArea.Position.Location.Coordinates[1]) > float(f["box"].SweptArea.Position.Location.Coordinates[1]) else -1.0
             nx, ny = ox, oy
             if moving and mirror:  # its box runs as far from the new start as it ran from the old end
@@ -5201,8 +5207,10 @@ class _ChangeSet:
                 nx, ny = ox - line[0][0], oy - line[0][1]
             x0, x1 = nx + box[0] - ox, nx + box[1] - ox
             if x0 < lo - tol or x1 > hi + tol or box[3] > top + tol:
-                raise DataspatiumError("%s would reach beyond wall #%d (%.3g to %.3g m along a wall of %.3g m, its top %.3g m up in a wall %.3g m high); first move or resize it with edit_element (offset, width, height, sill), or ask the person whether to delete it"
-                                       % (label, wall.id(), (x0 - lo) * s, (x1 - lo) * s, (hi - lo) * s, (box[3] - f["base"]) * s, height))
+                raise DataspatiumError("%s would reach beyond wall #%d (%.3g to %.3g m along a wall of %.3g m, its top %.3g m up in a wall %.3g m high); %s"
+                                       % (label, wall.id(), (x0 - lo) * s, (x1 - lo) * s, (hi - lo) * s, (box[3] - f["base"]) * s, height,
+                                          "first move or resize it with edit_element (offset, width, height, sill), or ask the person whether to delete it" if item is not None
+                                          else "its body is not create_opening's box, which edit_element moves; ask the person what to do with it"))
             plan.append((o, item, (nx, ny, oz), _cs_placement(opl), self.loose_fillings(o) if moving else []))
         refit = bool(clips) and (moving or explicit)
         if refit:
@@ -5223,12 +5231,12 @@ class _ChangeSet:
             if moving:
                 self.set_point(self.own(o.ObjectPlacement, "RelativePlacement"), "Location", [round(c, 9) for c in at])
                 self.follow(o, before, loose)
-            if resizing and self.is_recess(o):  # as deep as it was, from the face it was cut from
+            if resizing and item is not None and self.is_recess(o):  # as deep as it was, from the face it was cut from
                 q = self.own(item, "SweptArea")
                 c = [float(v) for v in q.Position.Location.Coordinates]
                 c[1] += faces[o.id()] * (self.u(thickness) - self.u(f["thickness"])) / 2.0
                 self.set_point(self.own(q, "Position"), "Location", [round(v, 9) for v in c])
-            elif resizing:
+            elif resizing and item is not None:  # one of another form reaches through the new thickness already (foreign_opening)
                 q = self.own(item, "SweptArea")
                 q.YDim = round(float(q.YDim) + self.u(thickness) - self.u(f["thickness"]), 9)
             if moving or resizing:
@@ -5689,6 +5697,8 @@ class _ChangeSet:
             o = rel.RelatedOpeningElement
             label = "opening #%d %r" % (o.id(), _ifc_text(o.Name) or "")
             box = self.opening_box(o, wall)
+            own = box is not None and self.wall_box(o) is not None
+            box = box or self.opening_extent(o, wall)  # one of another form by the bounds of its corners (1.42.0)
             if box is None:
                 raise DataspatiumError("%s in wall #%d is not a box along the wall, so which part it goes with cannot be told; ask the person what to do with it" % (label, wall.id()))
             a, b = sorted(((box[0] - cut) * sense, (box[1] - cut) * sense))
@@ -5697,8 +5707,8 @@ class _ChangeSet:
             if a >= -tol:
                 later.append(o)
                 continue
-            raise DataspatiumError("%s reaches across %.4g m along wall #%d, where it would be split: split it elsewhere, or move the opening first with edit_element (offset)"
-                                   % (label, at, wall.id()))
+            raise DataspatiumError("%s reaches across %.4g m along wall #%d, where it would be split: split it elsewhere, or %s"
+                                   % (label, at, wall.id(), "move the opening first with edit_element (offset)" if own else "ask the person what to do with the opening"))
         roof = self.reached_roof(wall) if self.wall_clips(wall) else None
         new = self.copy_product(wall, {})
         for rel in list(getattr(new, "HasOpenings", None) or ()):  # the copy's openings: the wall's own move over instead
@@ -13184,6 +13194,54 @@ class _ChangeSet:
         cx, half = rel[3][0] + float(item.SweptArea.Position.Location.Coordinates[0]), float(item.SweptArea.XDim) / 2.0
         z0 = rel[3][2] + _cs_axes(item.Position)[3][2]
         return cx - half, cx + half, z0, z0 + float(item.Depth)
+
+    def opening_extent(self, opening, wall):
+        """(x0, x1, z0, z1, y0, y1) of an opening's body of another form than create_opening's in its wall's coordinates, file units
+        (1.42.0): the bounds of its corners (opening_points); None when they cannot be read."""
+        pts = self.opening_points(opening, wall)
+        if not pts:
+            return None
+        xs, ys, zs = [p[0] for p in pts], [p[1] for p in pts], [p[2] for p in pts]
+        return min(xs), max(xs), min(zs), max(zs), min(ys), max(ys)
+
+    def opening_points(self, opening, wall):
+        """The corners of the items of an opening's Body in its wall's coordinates, file units, as _cs_item_points reads them, such as
+        Bonsai's IfcMappedItem of an extrusion or a face set, and of an IfcBoundingBox; None when its placement or an item cannot be
+        read, or an item is a union, whose corners the first operand's do not bound."""
+        mw, mo = _cs_placement(getattr(wall, "ObjectPlacement", None)), _cs_placement(getattr(opening, "ObjectPlacement", None))
+        rep = getattr(opening, "Representation", None)
+        items = [i for r in (rep.Representations if rep is not None else ()) if (r.RepresentationIdentifier or "") == "Body" for i in (r.Items or ())]
+        if mw is None or mo is None or not items:
+            return None
+        rel, pts = _cs_compose(_cs_invert(mw), mo), []
+        for i in items:
+            if i.is_a("IfcBoundingBox"):
+                c, d = [float(v) for v in i.Corner.Coordinates], (float(i.XDim), float(i.YDim), float(i.ZDim))
+                got = [(c[0] + a * d[0], c[1] + b * d[1], c[2] + k * d[2]) for a in (0, 1) for b in (0, 1) for k in (0, 1)]
+            else:
+                got = [] if i.is_a("IfcBooleanResult") and str(i.Operator).upper() == "UNION" else _cs_item_points(i)
+            if not got:
+                return None
+            pts += [_cs_at(rel, (list(p) + [0.0])[:3]) for p in got]
+        return pts
+
+    def foreign_opening(self, opening, wall, f, box, thickness=None, mirror=False):
+        """Why an opening of another form than create_opening's (opening_extent's box) cannot stay in a wall (wall_frame f) that
+        edit_wall changes, or None: with thickness (metres) it must reach through the wall as thick already, for its body is not
+        resized, and be no recess; mirrored, its body must be its own mirror image along the wall, for it is moved, not mirrored."""
+        tol = self.u(0.001)
+        if thickness is not None:
+            if self.is_recess(opening):
+                return "is a recess whose body is not create_opening's box, so its depth cannot follow a new thickness"
+            cy, half = float(f["box"].SweptArea.Position.Location.Coordinates[1]), self.u(thickness) / 2.0
+            if box[4] > cy - half + tol or box[5] < cy + half - tol:
+                return ("is not create_opening's box and does not reach through a wall %.4g m thick (it runs from %.4g to %.4g m across the wall's middle)"
+                        % (thickness, (box[4] - cy) * self.scale, (box[5] - cy) * self.scale))
+        if mirror:
+            pts, middle = self.opening_points(opening, wall), box[0] + box[1]
+            if any(not any(abs(middle - p[0] - q[0]) <= tol and abs(p[1] - q[1]) <= tol and abs(p[2] - q[2]) <= tol for q in pts) for p in pts):
+                return "is not create_opening's box and not its own mirror image along the wall, so it cannot be mirrored with it"
+        return None
 
     FACE_PROFILES = ("IfcRectangleProfileDef", "IfcCircleProfileDef", "IfcArbitraryClosedProfileDef",  # these classes and the sections create_element makes
                      "IfcIShapeProfileDef", "IfcLShapeProfileDef", "IfcUShapeProfileDef", "IfcTShapeProfileDef", "IfcRectangleHollowProfileDef", "IfcCircleHollowProfileDef")
