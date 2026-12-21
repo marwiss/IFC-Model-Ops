@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.38.0",
+  "catalogue": "1.39.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -31,7 +31,7 @@
       "value": 500,
       "unit": "count",
       "applies": "both",
-      "where": "ids of set_properties, set_classification, assign, transform_elements, rotate_elements, mirror_elements, copy_elements, delete_elements, set_document, set_group, set_approval, change_type, set_reference_designation (its designations), align_walls, extend_walls, create_footings, change_class, set_attributes (its items), create_assembly, remove_assembly, array_elements (its ids, and the copies of one step), create_coverings, set_status and assign_phase; materials of set_classification and remove_classification, remove_psets, remove_properties and set_quantities"
+      "where": "ids of set_properties, set_classification, assign, transform_elements, rotate_elements, mirror_elements, copy_elements, delete_elements, set_document, set_group, set_approval, change_type, set_reference_designation (its designations), align_walls, extend_walls, create_footings, change_class, set_attributes (its items), create_assembly, remove_assembly, array_elements (its ids, and the copies of one step), create_coverings, set_status and assign_phase; materials of set_classification and remove_classification, remove_psets, remove_properties and set_quantities; storeys of create_grid"
     },
     "max_parents": {
       "value": 16,
@@ -43,7 +43,7 @@
       "value": 200,
       "unit": "characters",
       "applies": "validator",
-      "where": "the texts the validator cuts to this length: names, descriptions, long names, set_approval's texts, set_reference_designation's designations, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name; define_pset_template's names, ifc_class and predefined_type of change_class, create_assembly's name, predefined_type, object_type and type_name, create_coverings' name, create_slab_opening's name, define_type_from_element's name, create_separation_line's storey and name, create_terrain's name, create_building's name, long_name and description, create_storeys_and_grid's building, create_existing_building's name and building, create_property_line's name and land_id, copy_building's id and name, create_phase's name, identification, description, schedule and sequence_after, assign_phase's phase and remove_phase's id, edit_type's name (set_attributes has attribute_length)"
+      "where": "the texts the validator cuts to this length: names, descriptions, long names, set_approval's texts, set_reference_designation's designations, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name; define_pset_template's names, ifc_class and predefined_type of change_class, create_assembly's name, predefined_type, object_type and type_name, create_coverings' name, create_slab_opening's name, define_type_from_element's name, create_separation_line's storey and name, create_terrain's name, create_building's name, long_name and description, create_storeys_and_grid's building, create_existing_building's name and building, create_property_line's name and land_id, copy_building's id and name, create_phase's name, identification, description, schedule and sequence_after, assign_phase's phase and remove_phase's id, edit_type's name, create_site's name, long_name and description, create_building's site, create_grid's name, container, storeys and tags, edit_grid's grid and tags (set_attributes has attribute_length)"
     },
     "attribute_length": {
       "value": 255,
@@ -191,7 +191,13 @@
       "value": 100,
       "unit": "count",
       "applies": "both",
-      "where": "create_storeys_and_grid: grid.x_count and grid.y_count"
+      "where": "create_storeys_and_grid: grid.x_count and grid.y_count; create_grid: rectangular.x_count and rectangular.y_count"
+    },
+    "max_grid_axes": {
+      "value": 101,
+      "unit": "count",
+      "applies": "both",
+      "where": "create_grid: u_axes and v_axes, each; edit_grid: the axes of one direction after an add, and changes; one more than grid_max_bays, as a grid of that many bays has"
     },
     "roof_max_pitch": {
       "value": 75,
@@ -5641,7 +5647,7 @@
       "ref": "one",
       "server": true,
       "summary": "Add another building on the site, with its own place and storeys (IfcBuilding).",
-      "description": "Add a building of its own on the site, such as a second house, a garage or one of several housing types laid out on a plot: an IfcBuilding aggregated in the IfcSite (made when the model has none), placed with its origin at at [x, y] (null: [0, 0]) and elevation metres (null: 0) in the project's coordinates, its x axis turned rotation degrees counter-clockwise (null: 0) from the project's. Give it storeys with create_storeys_and_grid's building; each storey's plane is then the building's, so that walls, slabs and everything else drawn on them in that plane lie where the building stands, turned with it. name is required and unique among the model's buildings, without a slash, since a storey of a building is named building/storey (such as \"House B/Plan 1\") where storeys of two buildings have the same name; long_name and description (optional) are the building's LongName and Description. In IFC4 and IFC2X3 the building gets ElevationOfRefHeight from the site's elevation that set_site gave. Answers the ref of the building.",
+      "description": "Add a building of its own on the site, such as a second house, a garage or one of several housing types laid out on a plot: an IfcBuilding aggregated in the IfcSite (made when the model has none), placed with its origin at at [x, y] (null: [0, 0]) and elevation metres (null: 0) in the project's coordinates, its x axis turned rotation degrees counter-clockwise (null: 0) from the project's. Give it storeys with create_storeys_and_grid's building; each storey's plane is then the building's, so that walls, slabs and everything else drawn on them in that plane lie where the building stands, turned with it. name is required and unique among the model's buildings, without a slash, since a storey of a building is named building/storey (such as \"House B/Plan 1\") where storeys of two buildings have the same name; long_name and description (optional) are the building's LongName and Description. In IFC4 and IFC2X3 the building gets ElevationOfRefHeight from the site's elevation that set_site gave. Answers the ref of the building. Since catalogue 1.39.0 site names the site the building goes into, by its name, GlobalId, id or a ref of create_site; null (or left out) is the model's first site, made when it has none, as before. at and elevation stay in the project's coordinates whichever site it is.",
       "operation": {
         "type": "object",
         "properties": {
@@ -5651,7 +5657,8 @@
           "description": {"type": ["string", "null"], "maxLength": 200},
           "at": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
           "elevation": {"type": ["number", "null"], "minimum": -200, "maximum": 200},
-          "rotation": {"type": ["number", "null"]}
+          "rotation": {"type": ["number", "null"]},
+          "site": {"type": ["string", "integer", "null"], "minimum": 1, "maxLength": 200}
         },
         "required": ["tool", "name"],
         "additionalProperties": false
@@ -5664,7 +5671,8 @@
           "description": {"type": ["string", "null"]},
           "at": {"type": ["array", "null"], "items": {"type": "number"}},
           "elevation": {"type": ["number", "null"]},
-          "rotation": {"type": ["number", "null"]}
+          "rotation": {"type": ["number", "null"]},
+          "site": {"type": ["string", "integer", "null"]}
         }
       },
       "limits": ["text_length"],
@@ -6841,6 +6849,254 @@
         {
           "tool": {"id": "2O2Fr$t4X7Zf8NOew3FLOH", "name": "YV2 (240)", "predefined_type": "SOLIDWALL", "layers": null},
           "operation": {"tool": "edit_type", "id": "2O2Fr$t4X7Zf8NOew3FLOH", "name": "YV2 (240)", "predefined_type": "SOLIDWALL"}
+        }
+      ]
+    },
+    {
+      "name": "create_site",
+      "since": "1.39.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Add another site to the project, with its own place (IfcSite).",
+      "description": "Add a site of its own to the project, such as a second plot: an IfcSite aggregated in the IfcProject (IfcRelAggregates), placed with its origin at at [x, y] (null: [0, 0]) and elevation metres (null: 0) in the project's coordinates, its x axis turned rotation degrees counter-clockwise (null: 0) from the project's, relative to no other placement, as IFC places a site. name is required and unique among the model's sites; long_name and description (optional) are the site's LongName and Description. Put buildings in it with create_building's site, and a grid with create_grid's container. set_site still sets the place on earth of the model's first site. Answers the ref of the site.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "create_site"},
+          "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "long_name": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 200},
+          "at": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+          "elevation": {"type": ["number", "null"], "minimum": -200, "maximum": 200},
+          "rotation": {"type": ["number", "null"]}
+        },
+        "required": ["tool", "name"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string"},
+          "long_name": {"type": ["string", "null"]},
+          "description": {"type": ["string", "null"]},
+          "at": {"type": ["array", "null"], "items": {"type": "number"}},
+          "elevation": {"type": ["number", "null"]},
+          "rotation": {"type": ["number", "null"]}
+        }
+      },
+      "limits": ["text_length"],
+      "examples": [
+        {
+          "tool": {"name": "North plot", "long_name": "The plot north of the road", "description": null, "at": [0, 80], "elevation": 1.5, "rotation": 0},
+          "operation": {"tool": "create_site", "name": "North plot", "long_name": "The plot north of the road", "at": [0, 80], "elevation": 1.5}
+        }
+      ]
+    },
+    {
+      "name": "create_grid",
+      "since": "1.39.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Add a grid of its own to a site, a building or a storey, rectangular or axis by axis (IfcGrid).",
+      "description": "Add a grid named name (required, unique among the model's grids): an IfcGrid contained (IfcRelContainedInSpatialStructure) in container, a site, a building or a storey, named by its name (a storey as building/storey, such as \"House B/Plan 1\", where storeys of two buildings have its name), GlobalId, id or a ref of create_site or create_building; a name that more than one of them has is refused, to be given by GlobalId. IFC puts a grid in the spatial structure, never directly in the project (bSI rule SPS007), so the project is refused. storeys (optional) lists other storeys the grid applies to as well, by name, building/storey or GlobalId; it is referenced in each (IfcRelReferencedInSpatialStructure). The axes are either rectangular {x_spacing, x_count, y_spacing, y_count}, as create_storeys_and_grid draws its grid: x_count bays of x_spacing metres along x (U axes A, B, ...) and y_count bays of y_spacing along y (V axes 1, 2, ...), with A1 at the grid's origin (PredefinedType RECTANGULAR in IFC4 and later); or u_axes and v_axes, lists of 1 to max_grid_axes {tag, start [x, y], end [x, y]}, each axis a straight line at least 0.01 m long. Tags are unique within the grid. Every axis is an IfcGridAxis with an IfcPolyline AxisCurve and SameSense true. The axes' coordinates are metres in the grid's own plane, which lies at origin [x, y] (null: [0, 0]) in the container's plane, turned rotation degrees counter-clockwise (null: 0). The grid gets a FootPrint representation (GeometricCurveSet) of its axes' curves, so that viewers draw it. Answers the ref of the grid.",
+      "operation": {
+        "type": "object",
+        "description": "rectangular is not null, or u_axes and v_axes are not null; not both.",
+        "properties": {
+          "tool": {"const": "create_grid"},
+          "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "container": {"type": ["string", "integer"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "storeys": {
+            "type": ["array", "null"],
+            "items": {"type": ["string", "integer"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+            "maxItems": 500
+          },
+          "rectangular": {
+            "type": ["object", "null"],
+            "properties": {
+              "x_spacing": {"type": "number", "exclusiveMinimum": 0},
+              "x_count": {"type": "integer", "minimum": 1, "maximum": 100},
+              "y_spacing": {"type": "number", "exclusiveMinimum": 0},
+              "y_count": {"type": "integer", "minimum": 1, "maximum": 100}
+            },
+            "required": ["x_spacing", "x_count", "y_spacing", "y_count"],
+            "additionalProperties": false
+          },
+          "u_axes": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "tag": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+                "start": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+                "end": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}
+              },
+              "required": ["tag", "start", "end"],
+              "additionalProperties": false
+            },
+            "minItems": 1,
+            "maxItems": 101
+          },
+          "v_axes": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "tag": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+                "start": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+                "end": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}
+              },
+              "required": ["tag", "start", "end"],
+              "additionalProperties": false
+            },
+            "minItems": 1,
+            "maxItems": 101
+          },
+          "origin": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+          "rotation": {"type": ["number", "null"]}
+        },
+        "required": ["tool", "name", "container"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string"},
+          "container": {"type": ["string", "integer"]},
+          "storeys": {"type": ["array", "null"], "items": {"type": ["string", "integer"]}},
+          "rectangular": {
+            "type": ["object", "null"],
+            "properties": {
+              "x_spacing": {"type": "number"},
+              "x_count": {"type": "integer"},
+              "y_spacing": {"type": "number"},
+              "y_count": {"type": "integer"}
+            },
+            "required": ["x_spacing", "x_count", "y_spacing", "y_count"],
+            "additionalProperties": false
+          },
+          "u_axes": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "tag": {"type": "string"},
+                "start": {"type": "array", "items": {"type": "number"}},
+                "end": {"type": "array", "items": {"type": "number"}}
+              },
+              "required": ["tag", "start", "end"],
+              "additionalProperties": false
+            }
+          },
+          "v_axes": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "tag": {"type": "string"},
+                "start": {"type": "array", "items": {"type": "number"}},
+                "end": {"type": "array", "items": {"type": "number"}}
+              },
+              "required": ["tag", "start", "end"],
+              "additionalProperties": false
+            }
+          },
+          "origin": {"type": ["array", "null"], "items": {"type": "number"}},
+          "rotation": {"type": ["number", "null"]}
+        }
+      },
+      "limits": ["text_length", "grid_max_bays", "max_grid_axes", "max_ids"],
+      "examples": [
+        {
+          "tool": {"name": "Plot grid", "container": "new-50", "storeys": null, "rectangular": {"x_spacing": 10, "x_count": 3, "y_spacing": 10, "y_count": 2}, "u_axes": null, "v_axes": null, "origin": [-5, -5], "rotation": 15},
+          "operation": {"tool": "create_grid", "name": "Plot grid", "container": "new-50", "rectangular": {"x_spacing": 10, "x_count": 3, "y_spacing": 10, "y_count": 2}, "origin": [-5, -5], "rotation": 15}
+        },
+        {
+          "tool": {
+            "name": "Frame grid",
+            "container": "Building",
+            "storeys": ["Building/Plan 1", "Building/Plan 2"],
+            "rectangular": null,
+            "u_axes": [{"tag": "A", "start": [0, -1], "end": [0, 11]}, {"tag": "B", "start": [6, -1], "end": [6, 11]}, {"tag": "C", "start": [12, -1], "end": [12, 11]}],
+            "v_axes": [{"tag": "1", "start": [-1, 0], "end": [13, 0]}, {"tag": "2", "start": [-1, 5], "end": [13, 5]}, {"tag": "3", "start": [-1, 10], "end": [13, 10]}],
+            "origin": null,
+            "rotation": null
+          },
+          "operation": {
+            "tool": "create_grid",
+            "name": "Frame grid",
+            "container": "Building",
+            "storeys": ["Building/Plan 1", "Building/Plan 2"],
+            "u_axes": [{"tag": "A", "start": [0, -1], "end": [0, 11]}, {"tag": "B", "start": [6, -1], "end": [6, 11]}, {"tag": "C", "start": [12, -1], "end": [12, 11]}],
+            "v_axes": [{"tag": "1", "start": [-1, 0], "end": [13, 0]}, {"tag": "2", "start": [-1, 5], "end": [13, 5]}, {"tag": "3", "start": [-1, 10], "end": [13, 10]}]
+          }
+        }
+      ]
+    },
+    {
+      "name": "edit_grid",
+      "since": "1.39.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Move, rename, add or remove a grid's axes.",
+      "description": "Change the axes of grid, named by its name, GlobalId, id or a ref of create_grid, by the changes in order, each one of: {tag, move [dx, dy]}, which moves the axis tagged tag by dx and dy metres in the grid's plane (across it to keep it parallel; along it slides it), {tag, rename}, which gives it the tag rename, {add, tag, start [x, y], end [x, y]}, which adds a straight axis to the grid's U axes (add u) or V axes (add v), and {remove}, which takes out the axis tagged remove. Every change is checked before anything changes, and the step is refused for an unknown tag, a tag that two of the grid's axes have, a new tag the grid has already, an axis shorter than 0.01 m, a direction (U or V) that would be left without an axis or would get more than max_grid_axes, an axis drawn otherwise than as a polyline to move, and an axis to remove that an element is placed on through an IfcGridPlacement (the elements are named; place them otherwise first). The axes that stay keep their identity (the same IfcGridAxis), so that grid placements on them stay valid, and an element placed on a moved axis moves with it. The grid's FootPrint follows its axes.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "edit_grid"},
+          "grid": {"type": ["string", "integer"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "changes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "tag": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+                "move": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+                "rename": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+                "add": {"enum": ["u", "v"]},
+                "start": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+                "end": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+                "remove": {"type": "string", "maxLength": 200, "pattern": "\\S"}
+              },
+              "minProperties": 1,
+              "additionalProperties": false
+            },
+            "minItems": 1,
+            "maxItems": 101
+          }
+        },
+        "required": ["tool", "grid", "changes"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "grid": {"type": ["string", "integer"]},
+          "changes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "tag": {"type": ["string", "null"]},
+                "move": {"type": ["array", "null"], "items": {"type": "number"}},
+                "rename": {"type": ["string", "null"]},
+                "add": {"type": ["string", "null"]},
+                "start": {"type": ["array", "null"], "items": {"type": "number"}},
+                "end": {"type": ["array", "null"], "items": {"type": "number"}},
+                "remove": {"type": ["string", "null"]}
+              }
+            }
+          }
+        }
+      },
+      "limits": ["text_length", "max_grid_axes"],
+      "examples": [
+        {
+          "tool": {"grid": "new-52", "changes": [{"tag": "B", "move": [0.6, 0]}, {"tag": "3", "rename": "4"}, {"add": "v", "tag": "3", "start": [-1, 7.5], "end": [13, 7.5]}, {"remove": "C"}]},
+          "operation": {"tool": "edit_grid", "grid": "new-52", "changes": [{"tag": "B", "move": [0.6, 0]}, {"tag": "3", "rename": "4"}, {"add": "v", "tag": "3", "start": [-1, 7.5], "end": [13, 7.5]}, {"remove": "C"}]}
         }
       ]
     }

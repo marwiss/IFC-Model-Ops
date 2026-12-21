@@ -35,7 +35,7 @@ CONSTANTS = {"max_ids": CS.MAX_IDS, "max_parents": CS.MAX_PARENTS, "max_rooms": 
              "template_properties": CS.MAX_TEMPLATE_PROPERTIES, "max_array": CS.MAX_ARRAY,
              "max_terrain_points": CS.MAX_TERRAIN_POINTS, "max_terrain_triangles": CS.MAX_TERRAIN_TRIANGLES, "max_psets": CS.MAX_PSETS, "max_properties": CS.MAX_PROPERTIES, "max_quantities": CS.MAX_QUANTITIES,
              "max_drawing_scale": CS.MAX_DRAWING_SCALE, "max_drawing_extent": CS.MAX_DRAWING_EXTENT, "max_labels": CS.MAX_LABELS,
-             "slab_max_slope": CS.MAX_SLAB_SLOPE}
+             "slab_max_slope": CS.MAX_SLAB_SLOPE, "grid_max_bays": CS.MAX_GRID_BAYS, "max_grid_axes": CS.MAX_GRID_AXES}
 # The value lists the core keeps, by the catalogue's name.
 VALUE_LISTS = {"roof_shapes": list(CS.ROOF_TYPES), "material_categories": list(CS.MATERIAL_CATEGORIES),
                "layer_roles": list(CS.LAYER_ROLES), "statuses": list(CS.STATUSES), "door_operations": list(CS.DOOR_OPERATIONS),
@@ -133,7 +133,8 @@ class CoreTest(unittest.TestCase):
         kinds = {o["name"]: o["ref"] for o in CATALOGUE["operations"]}
         counted = [(o["tool"], check_catalogue.MAKES.get(o["tool"], "element")) for o in examples() for _ in range(check_catalogue.refs_made(o, kinds[o["tool"]]))]
         self.assertEqual(len(cs.refs), len(counted), "the refs check_catalogue counts are the ones the core gives")
-        what = {"type": "IfcTypeObject", "building": "IfcBuilding", "terrain": "IfcGeographicElement", "annotation": "IfcAnnotation", "phase": "IfcTask", "element": "IfcElement"}
+        what = {"type": "IfcTypeObject", "building": "IfcBuilding", "terrain": "IfcGeographicElement", "annotation": "IfcAnnotation", "phase": "IfcTask", "element": "IfcElement",
+                "site": "IfcSite", "grid": "IfcGrid"}
         held = {r["ref"]: r["id"] for r in cs.created if r.get("ref")}
 
         def kept(ref):  # what a later example deleted or merged away is not read again
@@ -3585,6 +3586,226 @@ class BuildingTest(unittest.TestCase):
         with self.assertRaises(core.ModelOpsError) as caught:
             cs.apply(self.box("House B/Plan 9"))
         self.assertIn("House B/Plan 2", str(caught.exception), "the storeys listed with their buildings")
+
+
+@unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
+class SiteGridTest(unittest.TestCase):
+    """create_site, create_building's site, create_grid and edit_grid (1.46.0, catalogue 1.39.0; Dataspatium's PLAN 27 c, F621 a):
+    a second site with a building in it, and grids where IFC allows them, in a site, a building or a storey (bSI rule SPS007)."""
+    STOREYS = [{"name": "Plan 1", "elevation": 0}, {"name": "Plan 2", "elevation": 3}]
+    AXES = {"u_axes": [{"tag": "A", "start": [0, -1], "end": [0, 11]}, {"tag": "B", "start": [6, -1], "end": [6, 11]}],
+            "v_axes": [{"tag": "1", "start": [-1, 0], "end": [7, 0]}, {"tag": "2", "start": [-1, 10], "end": [7, 10]}]}
+
+    @staticmethod
+    def world(e, p):
+        """A point (x, y) of e's frame in the world, in metres, rounded."""
+        return [round(c, 9) + 0.0 for c in core._cs_at(core._cs_placement(e.ObjectPlacement), (p[0], p[1], 0.0))]
+
+    @staticmethod
+    def lines(g):
+        """The grid's axes as {tag: [[x, y], [x, y]]} in its own plane."""
+        return {a.AxisTag: [[round(c, 9) + 0.0 for c in p.Coordinates] for p in a.AxisCurve.Points] for axes in (g.UAxes, g.VAxes) for a in axes}
+
+    def check_footprint(self, g):
+        """One FootPrint, GeometricCurveSet, whose curve set holds exactly the axes' own curves, in Model/FootPrint."""
+        [rep] = [r for r in g.Representation.Representations if r.RepresentationIdentifier == "FootPrint"]
+        self.assertEqual((rep.RepresentationType, rep.ContextOfItems.ContextIdentifier, rep.ContextOfItems.ParentContext.ContextType), ("GeometricCurveSet", "FootPrint", "Model"))
+        [item] = rep.Items
+        self.assertEqual(sorted(c.id() for c in item.Elements), sorted(a.AxisCurve.id() for axes in (g.UAxes, g.VAxes) for a in axes))
+
+    def site_and_house(self, schema="IFC4X3_ADD2"):
+        """A second site North (new-1) at (100, 50), 2 m up and turned a quarter, with House N (new-2) in it at (110, 60), and its
+        storeys Plan 1 and Plan 2."""
+        model = base_model(schema)
+        cs = core.ChangeSet(model)
+        cs.apply([{"tool": "create_site", "name": "North", "long_name": "North plot", "description": "Bought 2026", "at": [100, 50], "elevation": 2, "rotation": 90},
+                  {"tool": "create_building", "name": "House N", "site": "new-1", "at": [110, 60], "elevation": 2.5},
+                  {"tool": "create_storeys_and_grid", "building": "House N", "storeys": self.STOREYS, "grid": None}])
+        return model, cs
+
+    def test_site_and_building_in_it(self):
+        import ifcopenshell.util.element as el
+        for schema in ("IFC4X3_ADD2", "IFC4", "IFC2X3"):
+            with self.subTest(schema):
+                model, cs = self.site_and_house(schema)
+                project, first = model.by_type("IfcProject")[0], model.by_type("IfcSite")[0]
+                site, house = cs.refs["new-1"], cs.refs["new-2"]
+                self.assertEqual((site.is_a(), site.Name, site.LongName, site.Description, site.CompositionType, el.get_aggregate(site)),
+                                 ("IfcSite", "North", "North plot", "Bought 2026", "ELEMENT", project))
+                self.assertIsNone(site.ObjectPlacement.PlacementRelTo, "a site is placed in the project's coordinates")
+                m = core._cs_placement(site.ObjectPlacement)
+                self.assertEqual([[round(c, 9) + 0.0 for c in v] for v in m], [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [100.0, 50.0, 2.0]])
+                self.assertEqual((el.get_aggregate(house), house.ObjectPlacement.PlacementRelTo), (site, site.ObjectPlacement))
+                self.assertEqual(self.world(house, (0, 0)), [110.0, 60.0, 2.5], "at stays in the project's coordinates")
+                self.assertTrue(any("site 'North' is in project" in n for n in cs.notes), cs.notes)
+                cs.apply([{"tool": "create_building", "name": "Shed N", "site": "north"}, {"tool": "create_building", "name": "Shed N2", "site": site.GlobalId},
+                          {"tool": "create_building", "name": "Shed N3", "site": site.id()}, {"tool": "create_building", "name": "Shed S"}])
+                self.assertEqual([el.get_aggregate(cs.refs["new-%d" % i]) for i in (3, 4, 5, 6)], [site, site, site, first], "by name, GlobalId and id; null the first")
+                self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+                self.assertEqual(rule_errors(model), [])
+
+    def test_site_refused(self):
+        model, cs = self.site_and_house()
+        for op, words in (({"tool": "create_site", "name": " "}, "needs a name"), ({"tool": "create_site", "name": "north"}, "a site named 'north' already"),
+                          ({"tool": "create_site", "name": "South", "elevation": 300}, "at most 200 m"), ({"tool": "create_site", "name": "South", "at": [1]}, "at must be [x, y]"),
+                          ({"tool": "create_building", "name": "X", "site": "new-2"}, "site must name a site (IfcSite), not IfcBuilding"),
+                          ({"tool": "create_building", "name": "X", "site": "East"}, "no site named 'East'; the sites are 'Site', 'North'")):
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([op])
+                self.assertIn(words, str(caught.exception))
+        self.assertEqual((len(model.by_type("IfcSite")), len(model.by_type("IfcBuilding"))), (2, 2), "a refused step leaves nothing behind")
+
+    def test_grids(self):
+        """A rectangular grid in a building, applying to its two storeys, and one of axes given in a storey, in every schema; the
+        grid of create_storeys_and_grid has the same tags and lines as before, and a FootPrint too."""
+        import ifcopenshell.util.element as el
+        for schema in ("IFC4X3_ADD2", "IFC4", "IFC2X3"):
+            with self.subTest(schema):
+                model, cs = self.site_and_house(schema)
+                house = cs.refs["new-2"]
+                plan1, plan2 = cs.storeys_of(house)
+                cs.apply([{"tool": "create_grid", "name": "Main", "container": "House N", "storeys": ["House N/Plan 1", plan2.GlobalId],
+                           "rectangular": {"x_spacing": 6, "x_count": 3, "y_spacing": 5, "y_count": 2}, "origin": [1, 2], "rotation": 90},
+                          dict({"tool": "create_grid", "name": "Plan grid", "container": "House N/Plan 2"}, **self.AXES),
+                          {"tool": "create_grid", "name": "Site grid", "container": "new-1", "rectangular": {"x_spacing": 10, "x_count": 1, "y_spacing": 10, "y_count": 1}},
+                          {"tool": "create_storeys_and_grid", "storeys": [], "grid": {"x_spacing": 6, "x_count": 2, "y_spacing": 5, "y_count": 1}}])
+                main, plan, on_site = cs.refs["new-3"], cs.refs["new-4"], cs.refs["new-5"]
+                self.assertEqual(([a.AxisTag for a in main.UAxes], [a.AxisTag for a in main.VAxes]), (["A", "B", "C", "D"], ["1", "2", "3"]))
+                self.assertEqual(self.lines(main)["D"], [[18.0, 0.0], [18.0, 10.0]])
+                self.assertEqual(self.lines(main)["3"], [[0.0, 10.0], [18.0, 10.0]])
+                self.assertTrue(all(a.SameSense and a.AxisCurve.is_a("IfcPolyline") for axes in (main.UAxes, main.VAxes) for a in axes))
+                self.assertEqual(getattr(main, "PredefinedType", None), None if schema == "IFC2X3" else "RECTANGULAR")
+                self.assertEqual(getattr(plan, "PredefinedType", None), None, "axes given one by one say no system")
+                self.assertEqual((el.get_container(main), main.ObjectPlacement.PlacementRelTo), (house, house.ObjectPlacement))
+                self.assertEqual(self.world(main, (6, 0)), [111.0, 68.0, 2.5], "B1 at origin (1, 2) and 6 m along the grid's x, turned a quarter")
+                refs = [r for r in model.by_type("IfcRelReferencedInSpatialStructure") if main in r.RelatedElements]
+                self.assertEqual(sorted(r.RelatingStructure.id() for r in refs), sorted([plan1.id(), plan2.id()]))
+                self.assertEqual((el.get_container(plan), el.get_container(on_site)), (plan2, cs.refs["new-1"]))
+                self.assertEqual(self.lines(plan), {"A": [[0.0, -1.0], [0.0, 11.0]], "B": [[6.0, -1.0], [6.0, 11.0]], "1": [[-1.0, 0.0], [7.0, 0.0]], "2": [[-1.0, 10.0], [7.0, 10.0]]})
+                old = next(g for g in model.by_type("IfcGrid") if g.Name == "Grid")
+                self.assertEqual(self.lines(old), {"A": [[0.0, 0.0], [0.0, 5.0]], "B": [[6.0, 0.0], [6.0, 5.0]], "C": [[12.0, 0.0], [12.0, 5.0]],
+                                                   "1": [[0.0, 0.0], [12.0, 0.0]], "2": [[0.0, 5.0], [12.0, 5.0]]})
+                for g in (main, plan, on_site, old):
+                    self.check_footprint(g)
+                self.assertTrue(any("grid 'Main' has 4 U axes (A to D) and 3 V axes (1 to 3), in building 'House N'; it applies to House N/Plan 1, House N/Plan 2 as well" in n for n in cs.notes), cs.notes)
+                self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+                self.assertEqual(rule_errors(model), [])
+
+    def test_grid_refused(self):
+        model, cs = self.site_and_house()
+        cs.apply([{"tool": "create_storeys_and_grid", "storeys": self.STOREYS, "grid": None},
+                  {"tool": "create_site", "name": "Twin"}, {"tool": "create_building", "name": "Twin", "site": "new-3"},
+                  {"tool": "create_wall", "storey": "House N/Plan 1", "start": [0, 0], "end": [4, 0], "thickness": 0.2, "height": 3},
+                  dict({"tool": "create_grid", "name": "Taken", "container": "North"}, **self.AXES)])
+        project = model.by_type("IfcProject")[0]
+        rect = {"x_spacing": 6, "x_count": 1, "y_spacing": 5, "y_count": 1}
+        one = {"tag": "A", "start": [0, 0], "end": [0, 5]}
+        for op, words in (({"container": "Project", "rectangular": rect}, "not directly in the project 'Project'"),
+                          ({"container": project.GlobalId, "rectangular": rect}, "not directly in the project (IfcProject"),
+                          ({"container": "new-5", "rectangular": rect}, "container must name a site, a building or a storey, not IfcWall"),
+                          ({"container": "Twin", "rectangular": rect}, "give the container by its GlobalId"),
+                          ({"container": "Nowhere", "rectangular": rect}, "no site, building or storey named 'Nowhere'"),
+                          ({"container": "Plan 1", "rectangular": rect}, "storeys of 2 buildings are named 'Plan 1'"),
+                          ({"container": "North", "name": "taken", "rectangular": rect}, "a grid named 'taken' already"),
+                          ({"container": "North", "name": " ", "rectangular": rect}, "a grid needs a name"),
+                          ({"container": "North"}, "give the axes"),
+                          ({"container": "North", "rectangular": rect, "u_axes": [one], "v_axes": [one]}, "not both"),
+                          ({"container": "North", "u_axes": [one]}, "give the axes"),
+                          ({"container": "North", "u_axes": [one], "v_axes": [dict(one, tag="1")] * 2}, "the tag '1' is given twice"),
+                          ({"container": "North", "u_axes": [one], "v_axes": [one]}, "the tag 'A' is given twice"),
+                          ({"container": "North", "u_axes": [one], "v_axes": [{"tag": "1", "start": [0, 0], "end": [0.005, 0]}]}, "at least 0.01 m apart"),
+                          ({"container": "North", "u_axes": [one], "v_axes": []}, "v_axes must be a list of 1 to 101 axes"),
+                          ({"container": "North", "u_axes": [dict(one, tag=str(i)) for i in range(102)], "v_axes": [dict(one, tag="x")]}, "u_axes has at most 101 axes"),
+                          ({"container": "North", "u_axes": [{"tag": "A", "start": [0, 0]}], "v_axes": [one]}, "u_axes[0] end must be [x, y]"),
+                          ({"container": "North", "rectangular": dict(rect, x_count=101)}, "at most 100"),
+                          ({"container": "House N", "storeys": ["House N/Plan 1", "House N/Plan 1"], "rectangular": rect}, "listed twice"),
+                          ({"container": "House N/Plan 1", "storeys": ["House N/Plan 1"], "rectangular": rect}, "lies in storey House N/Plan 1 already"),
+                          ({"container": "House N", "storeys": ["new-1"], "rectangular": rect}, "storeys must name storeys (IfcBuildingStorey), not IfcSite"),
+                          ({"container": "North", "origin": [1, 2, 3], "rectangular": rect}, "origin must be [x, y]")):
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([dict({"tool": "create_grid", "name": "G"}, **op)])
+                self.assertIn(words, str(caught.exception))
+        self.assertEqual(len(model.by_type("IfcGrid")), 1, "a refused step leaves nothing behind")
+
+    def grid_with_column(self, schema="IFC4X3_ADD2"):
+        """Plan grid (new-3) on House N's Plan 1, and a column (new-4) placed on its crossing A/1 by an IfcGridPlacement."""
+        model, cs = self.site_and_house(schema)
+        cs.apply([dict({"tool": "create_grid", "name": "Plan grid", "container": "House N/Plan 1"}, **self.AXES),
+                  {"tool": "create_element", "storey": "House N/Plan 1", "ifc_class": "IfcColumn", "name": "C1", "at": [0, 0], "type": None,
+                   "shape": {"profile": "rectangle", "x": 0.3, "y": 0.3, "depth": 2.5}}])
+        g, column = cs.refs["new-3"], cs.refs["new-4"]
+        a, one = g.UAxes[0], g.VAxes[0]
+        crossing = model.create_entity("IfcVirtualGridIntersection", IntersectingAxes=[a, one], OffsetDistances=[0.0, 0.0])
+        old = column.ObjectPlacement
+        column.ObjectPlacement = model.create_entity("IfcGridPlacement", PlacementLocation=crossing)
+        cs.drop(old)
+        return model, g, column
+
+    def test_edit_grid(self):
+        for schema in ("IFC4X3_ADD2", "IFC4", "IFC2X3"):
+            with self.subTest(schema):
+                model, g, column = self.grid_with_column(schema)
+                before = {a.AxisTag: a.id() for axes in (g.UAxes, g.VAxes) for a in axes}
+                cs = core.ChangeSet(model)
+                cs.apply([{"tool": "edit_grid", "grid": "plan grid", "changes": [
+                    {"tag": "A", "move": [0.5, 0]}, {"tag": "2", "rename": "3"}, {"add": "v", "tag": "2", "start": [-1, 5], "end": [7, 5]},
+                    {"add": "u", "tag": "C", "start": [12, -1], "end": [12, 11]}, {"remove": "B"}, {"tag": "A", "move": [0, 0.25]},
+                    {"tag": "C", "move": [-1, 0]}]}])
+                self.assertEqual(([a.AxisTag for a in g.UAxes], [a.AxisTag for a in g.VAxes]), (["A", "C"], ["1", "3", "2"]))
+                after = {a.AxisTag: a.id() for axes in (g.UAxes, g.VAxes) for a in axes}
+                self.assertEqual((after["A"], after["1"], after["3"]), (before["A"], before["1"], before["2"]), "the axes that stay keep their identity")
+                self.assertEqual(self.lines(g)["A"], [[0.5, -0.75], [0.5, 11.25]], "moved twice: the moves add up")
+                self.assertEqual(self.lines(g)["2"], [[-1.0, 5.0], [7.0, 5.0]])
+                self.assertEqual(self.lines(g)["C"], [[11.0, -1.0], [11.0, 11.0]], "added and then moved: drawn where it ends up")
+                self.assertEqual(len([e for e in model.by_type("IfcGridAxis") if e.AxisTag == "B"]), 0, "the removed axis is gone")
+                self.check_footprint(g)
+                self.assertIn(column.id(), cs.changed, "the column on the moved axis A moved with it")
+                self.assertIn(g.id(), cs.changed)
+                self.assertEqual([p for p in model.by_type("IfcCartesianPoint") if not model.get_total_inverses(p)], [], "no point left behind")
+                self.assertEqual([c for c in model.by_type("IfcPolyline") if not model.get_total_inverses(c)], [])
+                self.assertTrue(any("grid 'Plan grid': 1 moved, 1 renamed, 2 added, 1 removed; it has 2 U axes (A to C) and 3 V axes (1 to 2)" in n for n in cs.notes), cs.notes)
+                self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+                self.assertEqual(rule_errors(model), [])
+
+    def test_edit_grid_refused(self):
+        model, g, column = self.grid_with_column()
+        cs = core.ChangeSet(model)
+        lines = self.lines(g)
+        for changes, words in (([{"remove": "A"}], "axis 'A' of grid 'Plan grid' cannot be removed, since #%d 'C1' stands on it (IfcGridPlacement)" % column.id()),
+                               ([{"remove": "B"}, {"tag": "A", "move": [1, 0]}, {"remove": "Q"}], "change 3: grid 'Plan grid' has no axis tagged 'Q'; its axes are A, 1, 2"),
+                               ([{"remove": "2"}, {"remove": "1"}], "change 2: axis '1' is the last of the V axes of grid 'Plan grid'"),
+                               ([{"tag": "1", "rename": "2"}], "an axis tagged '2' already"),
+                               ([{"tag": "1", "rename": "1"}], "has that tag already"),
+                               ([{"add": "v", "tag": "A", "start": [0, 3], "end": [6, 3]}], "an axis tagged 'A' already"),
+                               ([{"add": "w", "tag": "Z", "start": [0, 3], "end": [6, 3]}], "add is u or v"),
+                               ([{"add": "v", "tag": "3", "start": [0, 3], "end": [0, 3]}], "at least 0.01 m apart"),
+                               ([{"tag": "A", "move": [0, 0]}], "nothing would move"),
+                               ([{"tag": "A", "move": [1, 0], "rename": "Z"}], "change 1 must be one of {tag, move: [dx, dy]}"),
+                               ([], "changes must be a list"),
+                               ([{"tag": "A", "rename": "Z"}] * 102, "at most 101 changes")):
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([{"tool": "edit_grid", "grid": g.GlobalId, "changes": changes}])
+                self.assertIn(words, str(caught.exception))
+                self.assertEqual(self.lines(g), lines, "a refused step changes nothing")
+        for grid, words in (("Nowhere", "no grid named 'Nowhere'; the grids are 'Plan grid'"), (column.id(), "grid must name a grid (IfcGrid), not IfcColumn")):
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([{"tool": "edit_grid", "grid": grid, "changes": [{"tag": "A", "rename": "Z"}]}])
+                self.assertIn(words, str(caught.exception))
+
+    def test_copy_into_its_site(self):
+        """copy_building places the copy in its original's site, where copy_class aggregates it."""
+        import ifcopenshell.util.element as el
+        model, cs = self.site_and_house()
+        cs.apply([{"tool": "create_wall", "storey": "House N/Plan 1", "start": [0, 0], "end": [4, 0], "thickness": 0.2, "height": 3},
+                  {"tool": "copy_building", "id": "House N", "name": "House N2", "at": [130, 60], "elevation": 2.5}])
+        site, copy = cs.refs["new-1"], next(b for b in model.by_type("IfcBuilding") if b.Name == "House N2")
+        self.assertEqual((el.get_aggregate(copy), copy.ObjectPlacement.PlacementRelTo), (site, site.ObjectPlacement))
+        self.assertEqual(self.world(copy, (0, 0)), [130.0, 60.0, 2.5])
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
 
 
 @unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")

@@ -263,13 +263,15 @@ REF = re.compile(r"^new-([1-9][0-9]*)$")
 NAMING = ("id", "ids", "wall_id", "slab_id", "to")
 # What a ref names, by the operation that made it; every other operation that gives refs makes elements.
 MAKES = {"define_type": "type", "append_type": "type", "lift_type": "type", "define_type_from_element": "type", "create_building": "building", "copy_building": "building",
-         "create_terrain": "terrain", "create_property_line": "annotation", "create_drawing": "annotation", "create_phase": "phase"}
+         "create_terrain": "terrain", "create_property_line": "annotation", "create_drawing": "annotation", "create_phase": "phase",
+         "create_site": "site", "create_grid": "grid"}
 # The kinds a ref may name, by field, and by operation and field where the operation takes fewer or more.
 TAKES = {"type": ("type",)}
 TAKES_BY_OPERATION = {("cut_terrain", "id"): ("terrain",), ("copy_building", "id"): ("building",), ("create_existing_building", "building"): ("building",), ("set_reference_designation", "designations.id"): ("type", "element", "terrain", "building"),
                       ("update_drawing", "id"): ("annotation",), ("remove_drawing", "id"): ("annotation",),
                       ("create_phase", "sequence_after"): ("phase",), ("assign_phase", "phase"): ("phase",), ("remove_phase", "id"): ("phase",),
-                      ("edit_type", "id"): ("type",)}
+                      ("edit_type", "id"): ("type",), ("create_building", "site"): ("site",), ("create_grid", "container"): ("site", "building"),
+                      ("create_grid", "storeys"): (), ("edit_grid", "grid"): ("grid",)}
 ELEMENTS = ("element", "terrain")
 
 
@@ -324,13 +326,13 @@ def check_refs(ops):
             at = "operation %s: examples[%d]" % (op.get("name"), j)
             for field, ref in refs_named(o):
                 n = int(REF.match(ref).group(1))
-                takes = TAKES_BY_OPERATION.get((op.get("name"), field)) or TAKES.get(field) or ELEMENTS
+                takes = TAKES_BY_OPERATION.get((op.get("name"), field), TAKES.get(field, ELEMENTS))  # () takes no ref at all
                 if n > len(made):
                     out.append("%s: %s %s names nothing; the examples before it give new-1 to new-%d" % (at, field, ref, len(made)))
                 elif ref in deleted:
                     out.append("%s: %s %s names what an earlier example deleted" % (at, field, ref))
                 elif made[n - 1][1] not in takes:
-                    out.append("%s: %s %s names what %s made, of kind %s, not %s" % (at, field, ref, made[n - 1][0], made[n - 1][1], " or ".join(takes)))
+                    out.append("%s: %s %s names what %s made, of kind %s, not %s" % (at, field, ref, made[n - 1][0], made[n - 1][1], " or ".join(takes) or "anything a ref can name"))
             if o.get("tool") == "delete_elements":
                 deleted |= {r for r in o.get("ids") or [] if isinstance(r, str)}
             made += [(op.get("name"), MAKES.get(op.get("name"), "element"))] * refs_made(o, op.get("ref"))

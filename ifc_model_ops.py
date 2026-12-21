@@ -35,7 +35,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.45.0"
+__version__ = "1.46.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1414,9 +1414,28 @@ class _ChangeSet:
             quantities of a method of measurement of the person's own in a quantity set of the name, MethodOfMeasurement the method,
             each object's own (op_set_quantities); base_quantities and compute_quantities leave a set of another method as it is
             (base_method).
+
+    Since 1.46.0 (catalogue 1.39.0; Dataspatium's PLAN 27 c, decision F621 a: sites and grids made from the structure where IFC
+    allows them), new operations:
+
+        create_site {name, long_name, description, at, elevation, rotation}
+            an IfcSite with a ref aggregated in the IfcProject, placed as create_building places a building (place_given), its name
+            unique among the sites (op_create_site).
+        create_grid {name, container, storeys, rectangular | u_axes and v_axes, origin, rotation}
+            an IfcGrid with a ref contained in a site, a building or a storey (grid_container; never the project, bSI rule SPS007)
+            and referenced in the storeys it applies to as well (grid_storeys): a rectangular system as create_storeys_and_grid's
+            (grid_system) or axes given one by one (grid_input), placed at origin in the container's plane (write_grid).
+        edit_grid {grid, changes}
+            a grid's axes moved, renamed, added and removed in place, the IfcGridAxis instances that stay kept (op_edit_grid).
+    and a new field:
+        create_building {..., site}
+            the site the building goes into (site_named; null the first, as before).
+    and every grid the core writes, create_storeys_and_grid's too, has PredefinedType RECTANGULAR where it is one and the schema
+    has the attribute, and a FootPrint representation of its axes' curves (grid_footprint); copy_building places the copy in its
+    original's site (site_of).
     """
 
-    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase")
+    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
@@ -2005,21 +2024,86 @@ class _ChangeSet:
             self.touch(storey)
 
     def make_grid(self, grid, storey):
+        """create_storeys_and_grid's grid, "Grid" on the storey: the rectangular system of grid_system, written by write_grid."""
+        u, v = self.grid_system(grid)
+        g = self.write_grid("Grid", storey, (0.0, 0.0), 0.0, u, v, "RECTANGULAR")
+        self.register(g, storey, ref=False)
+
+    MAX_GRID_BAYS = 100  # grid_max_bays: a rectangular grid's x_count and y_count
+    MAX_GRID_AXES = MAX_GRID_BAYS + 1  # max_grid_axes: the axes of one direction of a grid, as many as a grid of the most bays has
+
+    def grid_system(self, grid):
+        """A rectangular grid {x_spacing, x_count, y_spacing, y_count} as its axes (u, v), each a list of (tag, start, end) in metres
+        in the grid's own plane: x_count bays of x_spacing along X, the U axes A, B, … (_cs_label) running along Y, and y_count bays
+        of y_spacing along Y, the V axes 1, 2, … running along X, with A1 at (0, 0)."""
         xs = _cs_num(grid, "x_spacing", positive=True)
         ys = _cs_num(grid, "y_spacing", positive=True)
         xc, yc = _cs_num(grid, "x_count", 1.0, positive=True), _cs_num(grid, "y_count", 1.0, positive=True)
-        if xc != int(xc) or yc != int(yc) or xc > 100 or yc > 100:
-            raise DataspatiumError("x_count and y_count must be whole numbers, at most 100")
+        if not all(math.isfinite(n) for n in (xs, ys, xc, yc)) or xc != int(xc) or yc != int(yc) or xc > self.MAX_GRID_BAYS or yc > self.MAX_GRID_BAYS:
+            raise DataspatiumError("x_count and y_count must be whole numbers, at most %d" % self.MAX_GRID_BAYS)
         xn, yn = int(xc), int(yc)
         width, depth = xs * xn, ys * yn
-        u_axes = [self.m.createIfcGridAxis(_cs_label(i), self.m.createIfcPolyline([self.point(self.u(i * xs), 0), self.point(self.u(i * xs), self.u(depth))]), True) for i in range(xn + 1)]
-        v_axes = [self.m.createIfcGridAxis(str(j + 1), self.m.createIfcPolyline([self.point(0, self.u(j * ys)), self.point(self.u(width), self.u(j * ys))]), True) for j in range(yn + 1)]
-        g = self.root("IfcGrid", "Grid")
-        g.ObjectPlacement = self.placement(storey.ObjectPlacement, 0, 0, 0)
+        u = [(_cs_label(i), (i * xs, 0.0), (i * xs, depth)) for i in range(xn + 1)]
+        v = [(str(j + 1), (0.0, j * ys), (width, j * ys)) for j in range(yn + 1)]
+        return u, v
+
+    def grid_axis(self, tag, start, end):
+        """An IfcGridAxis of the tag, its AxisCurve a 2D IfcPolyline from start to end (metres in the grid's plane), SameSense true."""
+        curve = self.m.createIfcPolyline([self.point(self.u(start[0]), self.u(start[1])), self.point(self.u(end[0]), self.u(end[1]))])
+        return self.m.createIfcGridAxis(tag, curve, True)
+
+    def write_grid(self, name, container, origin, angle, u, v, predefined=None):
+        """An IfcGrid of the axes u and v ((tag, start, end) in metres in its own plane), placed at origin [x, y] (metres) in the plane
+        of the container (a site, a building or a storey) and turned angle degrees, contained in it (IfcRelContainedInSpatialStructure,
+        bSI rule SPS007), with PredefinedType predefined where the schema has one (IFC4 and later) and its FootPrint (grid_footprint)."""
+        u_axes = [self.grid_axis(*a) for a in u]
+        v_axes = [self.grid_axis(*a) for a in v]
+        g = self.root("IfcGrid", name)
+        a = math.radians(angle)
+        dx, dy = (1.0, 0.0) if angle == 0 else (math.cos(a), math.sin(a))
+        g.ObjectPlacement = self.placement(getattr(container, "ObjectPlacement", None), self.u(origin[0]), self.u(origin[1]), 0, dx, dy)
         g.UAxes = u_axes
         g.VAxes = v_axes
-        self.contain(g, storey)
-        self.register(g, storey, ref=False)
+        if predefined is not None:
+            self.predefined(g, predefined)
+        self.grid_footprint(g)
+        self.contain(g, container)
+        return g
+
+    def footprint_context(self):
+        """The Model context's 'FootPrint' sub-context (Model/FootPrint/MODEL_VIEW), made when the file has none."""
+        for c in self.m.by_type("IfcGeometricRepresentationSubContext"):
+            parent = c.ParentContext
+            if (c.ContextIdentifier or "") == "FootPrint" and parent is not None and (parent.ContextType or "Model") == "Model":
+                return c
+        import ifcopenshell.api.context
+        return ifcopenshell.api.context.add_context(self.m, context_type="Model", context_identifier="FootPrint", target_view="MODEL_VIEW", parent=self.model_context())
+
+    def grid_footprint(self, g):
+        """The grid's 'FootPrint' representation, IFC's shape of an IfcGrid: an IfcGeometricCurveSet of its axes' own curves (the same
+        IfcPolyline instances as their AxisCurve, so that moving an axis moves its line in it too), GeometricCurveSet, in the
+        FootPrint sub-context; made, or brought up to date with the axes (the old curve set replaced and dropped), so that a viewer
+        that draws representations draws the grid. Another representation of the grid stays as it is."""
+        curves = [a.AxisCurve for axes in (g.UAxes, g.VAxes, getattr(g, "WAxes", None)) for a in (axes or ()) if a.AxisCurve is not None]
+        item = self.m.createIfcGeometricCurveSet(curves)
+        shape = g.Representation
+        rep = next((r for r in (shape.Representations if shape is not None else ()) if r.RepresentationIdentifier == "FootPrint"), None)
+        if rep is None:
+            rep = self.m.createIfcShapeRepresentation(self.footprint_context(), "FootPrint", "GeometricCurveSet", [item])
+            if shape is None:
+                g.Representation = self.m.createIfcProductDefinitionShape(None, None, [rep])
+            else:
+                shape.Representations = list(shape.Representations or ()) + [rep]
+            return
+        old = list(rep.Items or ())
+        if old:
+            self.replace_item(rep, old[0], item)
+            for x in old[1:]:
+                rep.Items = [i for i in rep.Items if i.id() != x.id()]
+                self.drop(x)
+        else:
+            rep.Items = [item]
+        rep.RepresentationType = "GeometricCurveSet"
 
     def op_create_wall(self, op):
         op, typ = self.with_type(op, "wall")
@@ -7470,10 +7554,11 @@ class _ChangeSet:
         the IfcSite (made when the model has none), placed at `at` and `elevation` in the project's coordinates and turned `rotation`
         degrees (project_placement), so that its storeys (create_storeys_and_grid's building) and everything drawn in their planes
         lie where the building is put. Its name is unique among the model's buildings, so that "building/storey" names a storey
-        (storey). In IFC4 and IFC2X3 it gets ElevationOfRefHeight from the site's RefElevation, as set_site gives the others."""
+        (storey). In IFC4 and IFC2X3 it gets ElevationOfRefHeight from the site's RefElevation, as set_site gives the others. Since
+        1.46.0 site names the site it goes into (site_named; null: the model's first, made when it has none, as before)."""
         import ifcopenshell.api.aggregate
         name, x, y, z, angle = self.building_place(op)
-        site = self.site()
+        site = self.site_named(op.get("site"))
         b = self.root("IfcBuilding", name)
         b.CompositionType = "ELEMENT"
         for key, attribute in (("long_name", "LongName"), ("description", "Description")):
@@ -7486,6 +7571,364 @@ class _ChangeSet:
         ifcopenshell.api.aggregate.assign_object(self.m, products=[b], relating_object=site)
         self.register(b, site)
 
+    # -- sites and grids of their own (1.46.0, catalogue 1.39.0; Dataspatium's PLAN 27 c, decision F621 a: made from the structure)
+    def op_create_site(self, op):
+        """A site of its own (a second plot, say): an IfcSite with a ref aggregated in the IfcProject (IfcRelAggregates), placed with
+        its origin at `at` and `elevation` in the project's coordinates and turned `rotation` degrees (place_given), relative to no
+        other placement, as IFC places a site. Its name is unique among the model's sites, so that create_building's site and
+        create_grid's container can name it; long_name and description are its LongName and Description. set_site still sets the
+        place on earth of the model's first site."""
+        import ifcopenshell.api.aggregate
+        projects = self.m.by_type("IfcProject")
+        if not projects:
+            raise DataspatiumError("the model has no IfcProject to put a site in")
+        name = str(op.get("name") or "").strip()
+        if not name:
+            raise DataspatiumError("a site needs a name")
+        taken = [s for s in self.m.by_type("IfcSite") if str(s.Name or "").strip().lower() == name.lower()]
+        if taken:
+            raise DataspatiumError("the model has a site named %r already (#%d); give the new one another name" % (name, taken[0].id()))
+        x, y, z, angle = self.place_given(op)
+        site = self.root("IfcSite", name)
+        site.CompositionType = "ELEMENT"
+        for key, attribute in (("long_name", "LongName"), ("description", "Description")):
+            value = str(op.get(key) or "").strip()[:self.IFC_TEXT]
+            if value:
+                setattr(site, attribute, value)
+        a = math.radians(angle)
+        site.ObjectPlacement = self.matrix_placement(None, [[math.cos(a), math.sin(a), 0.0], [-math.sin(a), math.cos(a), 0.0], [0.0, 0.0, 1.0],
+                                                             [self.u(x), self.u(y), self.u(z)]])
+        ifcopenshell.api.aggregate.assign_object(self.m, products=[site], relating_object=projects[0])
+        self.register(site)
+        self.notes.append("site %r is in project %r, at (%g, %g), %g m up, turned %g degrees; create_building's site puts buildings in it"
+                          % (name, _ifc_text(projects[0].Name) or "", x, y, z, angle))
+
+    def site_named(self, given):
+        """create_building's site: an IfcSite by its name, GlobalId, STEP id or a ref of create_site; null is the model's first site,
+        made under the project when it has none (site)."""
+        if given is None or (isinstance(given, str) and not given.strip()):
+            return self.site()
+        if isinstance(given, bool):
+            raise DataspatiumError("site names a site: its name, GlobalId, id or a ref of create_site, or null")
+        text = str(given).strip()
+        if isinstance(given, int) or text in self.refs or (len(text) == 22 and self.GUID_CHARS.issuperset(text) and not text.isdigit()):
+            e = self.entity(given)
+            if not e.is_a("IfcSite"):
+                raise DataspatiumError("site must name a site (IfcSite), not %s #%d" % (e.is_a(), e.id()))
+            return e
+        sites = self.m.by_type("IfcSite")
+        for exact in (True, False):
+            found = [s for s in sites if (str(s.Name or "").strip() == text if exact else str(s.Name or "").strip().lower() == text.lower())]
+            if found:
+                return found[0]
+        raise DataspatiumError("no site named %r; the sites are %s" % (text, ", ".join(repr(_ifc_text(s.Name) or "") for s in sites) or "none"))
+
+    def site_of(self, building):
+        """The IfcSite a building is aggregated in; the model's first site (site) when it is in none."""
+        up = next((r.RelatingObject for r in (getattr(building, "Decomposes", None) or ()) if r.is_a("IfcRelAggregates")), None)
+        return up if up is not None and up.is_a("IfcSite") else self.site()
+
+    GRID_HOMES = ("IfcSite", "IfcBuilding", "IfcBuildingStorey")
+
+    def grid_container(self, given):
+        """create_grid's container: the site, building or storey the grid lies in, by its name (a storey's as building/storey where
+        storeys of two buildings have its name, as storey takes it), GlobalId, STEP id or ref. A name that more than one of them has
+        is refused, to be given by GlobalId. The project is refused: IFC's grid lies in the spatial structure (bSI rule SPS007)."""
+        if given is None or isinstance(given, bool) or (isinstance(given, str) and not given.strip()):
+            raise DataspatiumError("container names the site, building or storey the grid lies in: its name (a storey as building/storey "
+                                   "where two buildings have one of its name), GlobalId, id or ref")
+        text = str(given).strip()
+        if isinstance(given, int) or text in self.refs or (len(text) == 22 and self.GUID_CHARS.issuperset(text) and not text.isdigit()):
+            e = self.entity(given)
+        else:
+            found = []
+            for cls in ("IfcSite", "IfcBuilding"):
+                for exact in (True, False):
+                    hits = [x for x in self.m.by_type(cls) if (str(x.Name or "").strip() == text if exact else str(x.Name or "").strip().lower() == text.lower())]
+                    if hits:
+                        found += hits
+                        break
+            if self.m.by_type("IfcBuildingStorey"):
+                try:
+                    found.append(self.storey(text))
+                except DataspatiumError as exc:
+                    if "building/storey" in str(exc) and "no storey named" not in str(exc):
+                        raise  # storeys of two buildings have the name
+            if len(found) > 1:
+                raise DataspatiumError("%s are all named %r; give the container by its GlobalId (%s)"
+                                       % (", ".join("%s #%d" % (x.is_a(), x.id()) for x in found), text, ", ".join(x.GlobalId for x in found)))
+            if not found:
+                if any(str(p.Name or "").strip().lower() == text.lower() for p in self.m.by_type("IfcProject")):
+                    raise DataspatiumError("a grid lies in a site, a building or a storey (bSI rule SPS007), not directly in the project %r" % text)
+                homes = [x for cls in self.GRID_HOMES for x in self.m.by_type(cls)]
+                raise DataspatiumError("no site, building or storey named %r; they are %s" % (
+                    text, ", ".join(self.storey_label(x) if x.is_a("IfcBuildingStorey") else _ifc_text(x.Name) or "#%d" % x.id() for x in homes[:30]) or "none"))
+            e = found[0]
+        if e.is_a("IfcProject") or e.is_a("IfcContext"):
+            raise DataspatiumError("a grid lies in a site, a building or a storey (bSI rule SPS007), not directly in the project (%s #%d)" % (e.is_a(), e.id()))
+        if not any(e.is_a(c) for c in self.GRID_HOMES):
+            raise DataspatiumError("container must name a site, a building or a storey, not %s #%d" % (e.is_a(), e.id()))
+        return e
+
+    def grid_storeys(self, given, container):
+        """create_grid's storeys: the storeys the grid applies to as well, beside its container, each by its name, building/storey,
+        GlobalId, STEP id or ref; none for null. A storey listed twice, or the container itself, is refused."""
+        if given is None:
+            return []
+        if not isinstance(given, (list, tuple)):
+            raise DataspatiumError("storeys must be a list of the storeys the grid applies to as well, or null")
+        if len(given) > self.MAX_IDS:
+            raise DataspatiumError("at most %d storeys in one step" % self.MAX_IDS)
+        out = []
+        for s in given:
+            if s is None or isinstance(s, bool) or (isinstance(s, str) and not s.strip()):
+                raise DataspatiumError("each of storeys names a storey: its name, building/storey, GlobalId, id or ref")
+            e = self.entity(s) if isinstance(s, int) or s in self.refs else self.storey(s)
+            if not e.is_a("IfcBuildingStorey"):
+                raise DataspatiumError("storeys must name storeys (IfcBuildingStorey), not %s #%d" % (e.is_a(), e.id()))
+            if e == container:
+                raise DataspatiumError("the grid lies in storey %s already; storeys lists the other storeys it applies to" % self.storey_label(e))
+            if e in out:
+                raise DataspatiumError("storey %s is listed twice in storeys" % self.storey_label(e))
+            out.append(e)
+        return out
+
+    @staticmethod
+    def grid_tag(value, where):
+        """An axis's tag, checked: a text that is not blank, of at most IFC_TEXT characters, without the spaces round it."""
+        if not isinstance(value, str) or not value.strip():
+            raise DataspatiumError("%s needs a tag, a text such as A or 1" % where)
+        if len(value.strip()) > _ChangeSet.IFC_TEXT:
+            raise DataspatiumError("%s: a tag has at most %d characters" % (where, _ChangeSet.IFC_TEXT))
+        return value.strip()
+
+    @staticmethod
+    def grid_line(start, end, where):
+        """An axis's start and end, checked: ((x0, y0), (x1, y1)) in metres, finite and at least 0.01 m apart."""
+        a, b = _cs_xy(start, where + " start"), _cs_xy(end, where + " end")
+        if not all(math.isfinite(c) for c in a + b):
+            raise DataspatiumError("%s: start and end must be [x, y] in metres" % where)
+        if math.dist(a, b) < 0.01:
+            raise DataspatiumError("%s: start and end must be at least 0.01 m apart" % where)
+        return a, b
+
+    def grid_input(self, op):
+        """create_grid's axes, checked: (u, v, predefined type), u and v lists of (tag, start, end) in metres in the grid's own plane:
+        from rectangular, the system of grid_system (RECTANGULAR), or from u_axes and v_axes, each 1 to MAX_GRID_AXES {tag, start,
+        end} (no predefined type). The tags are unique within the grid."""
+        rect, u_axes, v_axes = op.get("rectangular"), op.get("u_axes"), op.get("v_axes")
+        if rect is not None and (u_axes is not None or v_axes is not None):
+            raise DataspatiumError("give rectangular, or u_axes and v_axes, not both")
+        if rect is not None:
+            if not isinstance(rect, dict):
+                raise DataspatiumError("rectangular must be an object with x_spacing, x_count, y_spacing and y_count")
+            return self.grid_system(rect) + ("RECTANGULAR",)
+        if u_axes is None or v_axes is None:
+            raise DataspatiumError("give the axes: rectangular {x_spacing, x_count, y_spacing, y_count}, or u_axes and v_axes, lists of {tag, start, end}")
+        out, tags = [], set()
+        for key, given in (("u_axes", u_axes), ("v_axes", v_axes)):
+            if not isinstance(given, (list, tuple)) or not given:
+                raise DataspatiumError("%s must be a list of 1 to %d axes {tag, start, end}" % (key, self.MAX_GRID_AXES))
+            if len(given) > self.MAX_GRID_AXES:
+                raise DataspatiumError("%s has at most %d axes" % (key, self.MAX_GRID_AXES))
+            axes = []
+            for i, item in enumerate(given):
+                where = "%s[%d]" % (key, i)
+                if not isinstance(item, dict) or set(item) - {"tag", "start", "end"}:
+                    raise DataspatiumError("%s must be an object {tag, start, end}" % where)
+                tag = self.grid_tag(item.get("tag"), where)
+                if tag in tags:
+                    raise DataspatiumError("%s: the tag %r is given twice; each axis of a grid has a tag of its own" % (where, tag))
+                tags.add(tag)
+                axes.append((tag,) + self.grid_line(item.get("start"), item.get("end"), where))
+            out.append(axes)
+        return out[0], out[1], None
+
+    def op_create_grid(self, op):
+        """A grid of its own: an IfcGrid with a ref, its name unique among the model's grids, contained in a site, a building or a
+        storey (grid_container; IfcRelContainedInSpatialStructure, bSI rule SPS007) and referenced in the storeys it applies to as
+        well (grid_storeys; IfcRelReferencedInSpatialStructure). Its axes (grid_input) are a rectangular system as
+        create_storeys_and_grid draws one, or u_axes and v_axes given one by one, each an IfcGridAxis with an IfcPolyline AxisCurve
+        and SameSense true, in the grid's plane, placed at origin in the container's plane and turned rotation degrees; the grid
+        gets its FootPrint (write_grid)."""
+        import ifcopenshell.api.spatial
+        name = str(op.get("name") or "").strip()
+        if not name:
+            raise DataspatiumError("a grid needs a name")
+        taken = [g for g in self.m.by_type("IfcGrid") if str(g.Name or "").strip().lower() == name.lower()]
+        if taken:
+            raise DataspatiumError("the model has a grid named %r already (#%d); give the new one another name" % (name, taken[0].id()))
+        container = self.grid_container(op.get("container"))
+        storeys = self.grid_storeys(op.get("storeys"), container)
+        u, v, predefined = self.grid_input(op)
+        ox, oy = _cs_xy(op.get("origin") if op.get("origin") is not None else [0, 0], "origin")
+        angle = _cs_num(op, "rotation", 0.0, unit="degrees")
+        if not all(math.isfinite(c) for c in (ox, oy, angle)):
+            raise DataspatiumError("origin must be [x, y] in metres and rotation a number of degrees")
+        g = self.write_grid(name, container, (ox, oy), angle, u, v, predefined)
+        for s in storeys:
+            ifcopenshell.api.spatial.reference_structure(self.m, products=[g], relating_structure=s)
+        self.register(g, container)
+        self.notes.append("grid %r has %s, in %s%s" % (name, self.grid_tags(g), self.home_label(container),
+                                                         "; it applies to %s as well" % ", ".join(self.storey_label(s) for s in storeys) if storeys else ""))
+
+    def home_label(self, e):
+        """A site, building or storey as the notes name it: 'storey Building/Plan 1', 'site North'."""
+        kind = {"IfcSite": "site", "IfcBuilding": "building", "IfcBuildingStorey": "storey"}.get(e.is_a(), e.is_a())
+        return "%s %s" % (kind, self.storey_label(e) if e.is_a("IfcBuildingStorey") else repr(_ifc_text(e.Name) or "#%d" % e.id()))
+
+    @staticmethod
+    def grid_tags(g):
+        """A grid's axes as the notes name them: '4 U axes (A to D) and 3 V axes (1 to 3)'."""
+        out = []
+        for key, axes in (("U", g.UAxes), ("V", g.VAxes), ("W", getattr(g, "WAxes", None))):
+            axes = list(axes or ())
+            if axes:
+                tags = [_ifc_text(a.AxisTag) or "?" for a in axes]
+                out.append("%d %s ax%s (%s)" % (len(axes), key, "is" if len(axes) == 1 else "es", tags[0] if len(tags) == 1 else "%s to %s" % (tags[0], tags[-1])))
+        return " and ".join(out) or "no axes"
+
+    def grid_named(self, given):
+        """edit_grid's grid: an IfcGrid by its name, GlobalId, STEP id or a ref of create_grid; a name that two grids have is
+        refused, to be given by GlobalId."""
+        if given is None or isinstance(given, bool) or (isinstance(given, str) and not given.strip()):
+            raise DataspatiumError("grid names the grid: its name, GlobalId, id or a ref of create_grid")
+        text = str(given).strip()
+        if isinstance(given, int) or text in self.refs or (len(text) == 22 and self.GUID_CHARS.issuperset(text) and not text.isdigit()):
+            e = self.entity(given)
+            if not e.is_a("IfcGrid"):
+                raise DataspatiumError("grid must name a grid (IfcGrid), not %s #%d" % (e.is_a(), e.id()))
+            return e
+        grids = self.m.by_type("IfcGrid")
+        for exact in (True, False):
+            found = [g for g in grids if (str(g.Name or "").strip() == text if exact else str(g.Name or "").strip().lower() == text.lower())]
+            if len(found) > 1:
+                raise DataspatiumError("%d grids are named %r; give the grid by its GlobalId (%s)" % (len(found), text, ", ".join(g.GlobalId for g in found)))
+            if found:
+                return found[0]
+        raise DataspatiumError("no grid named %r; the grids are %s" % (text, ", ".join(repr(_ifc_text(g.Name) or "") for g in grids) or "none"))
+
+    def grid_placed(self, axis):
+        """What stands on a grid axis: (the IfcVirtualGridIntersections that name it, the IfcGridPlacements at or toward them, the
+        products placed by those)."""
+        crossings = [x for x in self.m.get_inverse(axis) if x.is_a("IfcVirtualGridIntersection")]
+        placements = [p for x in crossings for p in self.m.get_inverse(x) if p.is_a("IfcGridPlacement")]
+        products = []
+        for p in placements:
+            products += [e for e in self.m.get_inverse(p) if e.is_a("IfcProduct") and e.ObjectPlacement == p and e not in products]
+        return crossings, placements, products
+
+    GRID_CHANGES = "{tag, move: [dx, dy]}, {tag, rename}, {add: u or v, tag, start, end} or {remove: tag}"
+
+    def op_edit_grid(self, op):
+        """A grid's axes changed in place, by the changes in order: {tag, move: [dx, dy]} moves an axis (its IfcPolyline) by metres
+        in the grid's plane, {tag, rename} gives it another tag, {add: u | v, tag, start, end} adds an axis to the grid's U or V
+        axes, {remove: tag} takes one out. Every change is checked before anything changes: an unknown tag, a tag that two axes
+        have, a tag given twice, a direction (U or V) left without an axis, more than MAX_GRID_AXES in one, and the removal of an
+        axis that an IfcGridPlacement stands on (its elements named) are refused. The IfcGridAxis instances that stay keep their
+        identity, so that the IfcVirtualGridIntersections of the placements on them stay valid and the elements placed on a moved
+        axis move with it (they are changed); the FootPrint follows (grid_footprint)."""
+        g = self.grid_named(op.get("grid"))
+        changes = op.get("changes")
+        if not isinstance(changes, (list, tuple)) or not changes:
+            raise DataspatiumError("changes must be a list of changes to the grid's axes: " + self.GRID_CHANGES)
+        if len(changes) > self.MAX_GRID_AXES:
+            raise DataspatiumError("at most %d changes in one step" % self.MAX_GRID_AXES)
+        axes = [{"dir": d, "tag": a.AxisTag, "axis": a, "move": (0.0, 0.0), "rename": None}
+                for d, given in (("u", g.UAxes), ("v", g.VAxes), ("w", g.WAxes)) for a in (given or ())]
+        label = _ifc_text(g.Name) or "#%d" % g.id()
+
+        def find(tag, where):
+            found = [x for x in axes if x["tag"] == tag]
+            if not found:
+                raise DataspatiumError("%s: grid %r has no axis tagged %r; its axes are %s" % (where, label, tag, ", ".join(str(x["tag"]) for x in axes)))
+            if len(found) > 1:
+                raise DataspatiumError("%s: %d axes of grid %r are tagged %r, so the tag names none of them; rename the grid's axes in another program first" % (where, len(found), label, tag))
+            return found[0]
+
+        def free(tag, where, mine=None):
+            if any(x["tag"] == tag and x is not mine for x in axes):
+                raise DataspatiumError("%s: grid %r has an axis tagged %r already" % (where, label, tag))
+
+        removed = []
+        for i, change in enumerate(changes):
+            where = "change %d" % (i + 1)
+            keys = set(change) if isinstance(change, dict) else None
+            if keys == {"remove"}:
+                x = find(self.grid_tag(change["remove"], where), where)
+                if x["dir"] in ("u", "v") and sum(1 for y in axes if y["dir"] == x["dir"]) == 1:
+                    raise DataspatiumError("%s: axis %r is the last of the %s axes of grid %r; a grid keeps at least one in each direction" % (where, x["tag"], x["dir"].upper(), label))
+                if x["axis"] is not None:
+                    crossings, placements, products = self.grid_placed(x["axis"])
+                    if products:
+                        raise DataspatiumError("%s: axis %r of grid %r cannot be removed, since %s stand%s on it (IfcGridPlacement); place %s otherwise first"
+                                               % (where, x["tag"], label, ", ".join(self.element_label(e) for e in products[:10]) + (" and %d more" % (len(products) - 10) if len(products) > 10 else ""),
+                                                  "s" if len(products) == 1 else "", "it" if len(products) == 1 else "them"))
+                    if crossings:
+                        raise DataspatiumError("%s: axis %r of grid %r cannot be removed, since %s refer%s to it" % (
+                            where, x["tag"], label, ", ".join("%s #%d" % (c.is_a(), c.id()) for c in (placements or crossings)[:10]), "s" if len(placements or crossings) == 1 else ""))
+                    removed.append(x["axis"])
+                axes.remove(x)
+            elif keys is not None and "add" in keys and keys <= {"add", "tag", "start", "end"}:
+                if change["add"] not in ("u", "v"):
+                    raise DataspatiumError("%s: add is u or v, the direction the new axis joins" % where)
+                tag = self.grid_tag(change.get("tag"), where)
+                free(tag, where)
+                if sum(1 for y in axes if y["dir"] == change["add"]) >= self.MAX_GRID_AXES:
+                    raise DataspatiumError("%s: a grid has at most %d %s axes" % (where, self.MAX_GRID_AXES, change["add"].upper()))
+                start, end = self.grid_line(change.get("start"), change.get("end"), where)
+                axes.append({"dir": change["add"], "tag": tag, "axis": None, "line": (start, end), "move": (0.0, 0.0), "rename": None})
+            elif keys == {"tag", "move"}:
+                x = find(self.grid_tag(change["tag"], where), where)
+                dx, dy = _cs_xy(change["move"], where + " move")
+                if not (math.isfinite(dx) and math.isfinite(dy)) or math.hypot(dx, dy) < 1e-9:
+                    raise DataspatiumError("%s: move must be [dx, dy] in metres, not both 0: nothing would move" % where)
+                if x["axis"] is not None and (x["axis"].AxisCurve is None or not x["axis"].AxisCurve.is_a("IfcPolyline")):
+                    raise DataspatiumError("%s: axis %r of grid %r is drawn as %s; only an axis drawn as an IfcPolyline is moved"
+                                           % (where, x["tag"], label, x["axis"].AxisCurve.is_a() if x["axis"].AxisCurve is not None else "nothing"))
+                x["move"] = (x["move"][0] + dx, x["move"][1] + dy)
+            elif keys == {"tag", "rename"}:
+                x = find(self.grid_tag(change["tag"], where), where)
+                tag = self.grid_tag(change["rename"], where + " rename")
+                if tag == x["tag"]:
+                    raise DataspatiumError("%s: axis %r has that tag already" % (where, tag))
+                free(tag, where, x)
+                x["tag"] = x["rename"] = tag
+            else:
+                raise DataspatiumError("%s must be one of %s" % (where, self.GRID_CHANGES))
+        # Everything is checked: change the grid.
+        moved = []
+        for x in axes:
+            a = x["axis"]
+            if a is None:  # added, and perhaps moved after: drawn where it ends up
+                (x0, y0), (x1, y1) = x["line"]
+                dx, dy = x["move"]
+                x["axis"] = self.grid_axis(x["tag"], (x0 + dx, y0 + dy), (x1 + dx, y1 + dy))
+                continue
+            if x["rename"] is not None:
+                a.AxisTag = x["rename"]
+            if x["move"] != (0.0, 0.0):
+                dx, dy = self.u(x["move"][0]), self.u(x["move"][1])
+                curve = a.AxisCurve
+                old = list(curve.Points)
+                curve.Points = [self.point(float(p.Coordinates[0]) + dx, float(p.Coordinates[1]) + dy) for p in old]
+                for p in old:
+                    self.drop(p)
+                moved.append(a)
+        g.UAxes = [x["axis"] for x in axes if x["dir"] == "u"]
+        g.VAxes = [x["axis"] for x in axes if x["dir"] == "v"]
+        g.WAxes = [x["axis"] for x in axes if x["dir"] == "w"] or None  # IFC2X3, IFC4 and IFC 4.3 all have the third direction
+        self.grid_footprint(g)
+        for a in removed:
+            self.drop(a)
+        for a in moved:
+            for e in self.grid_placed(a)[2]:
+                self.touch(e)
+        self.touch(g)
+        did = [("moved", len(moved)), ("renamed", sum(1 for x in axes if x["rename"] is not None and "line" not in x)),
+               ("added", sum(1 for x in axes if "line" in x)), ("removed", len(removed))]
+        self.notes.append("grid %r: %s; it has %s" % (label, ", ".join("%d %s" % (n, w) for w, n in did if n), self.grid_tags(g)))
+
     def building_place(self, op):
         """create_building's and copy_building's name, at, elevation and rotation, checked: (name, x, y, z, angle) in metres and
         degrees. The name is unique among the model's buildings and has no slash, which names a storey as building/storey."""
@@ -7497,14 +7940,21 @@ class _ChangeSet:
         taken = [b for b in self.m.by_type("IfcBuilding") if str(b.Name or "").strip().lower() == name.lower()]
         if taken:
             raise DataspatiumError("the model has a building named %r already (#%d); give the new one another name" % (name, taken[0].id()))
+        return (name,) + self.place_given(op)
+
+    def place_given(self, op):
+        """create_building's, copy_building's and create_site's at, elevation and rotation, checked: (x, y, z, angle) in metres and
+        degrees, at [0, 0], elevation 0 and rotation 0 when left out."""
         x, y = _cs_xy(op.get("at") if op.get("at") is not None else [0, 0], "at")
+        if not (math.isfinite(x) and math.isfinite(y)):
+            raise DataspatiumError("at must be [x, y] in metres")
         z = _cs_num(op, "elevation", 0.0)
         if abs(z) > self.MAX_DEPTH:
             raise DataspatiumError("elevation must be at most %g m above or below the project's zero" % self.MAX_DEPTH)
         angle = _cs_num(op, "rotation", 0.0, unit="degrees")
         if not math.isfinite(angle):
             raise DataspatiumError("rotation must be a number of degrees")
-        return name, x, y, z, angle
+        return x, y, z, angle
 
     # -- buildings that stand already, the neighbours' too (1.34.0, phase K5 of the course rebuild: the course's section 128)
     def op_create_existing_building(self, op):
@@ -7807,7 +8257,7 @@ class _ChangeSet:
         if B is None or abs(B[2][2] - 1.0) > 1e-9:
             raise DataspatiumError("building %r is not placed upright with an IfcLocalPlacement, so it cannot be copied" % _ifc_text(src.Name))
         plan = self.building_contents(src, bool(mirror))
-        site = self.site()
+        site = self.site_of(src)  # the copy is aggregated beside its original (copy_class), so placed in that site (1.46.0)
         top = int(self.m.get_max_id() or 0)
         saved = self.bookkeeping()
         try:
@@ -7838,7 +8288,7 @@ class _ChangeSet:
             for rel in getattr(c, "ContainsElements", None) or ():
                 for e in sorted(rel.RelatedElements, key=lambda e: e.id()):
                     if e.is_a("IfcGrid"):
-                        self.note_once("grid %r of %r is not copied; draw it in the copy with create_storeys_and_grid" % (_ifc_text(e.Name) or "", _ifc_text(c.Name)))
+                        self.note_once("grid %r of %r is not copied; draw it in the copy with create_grid" % (_ifc_text(e.Name) or "", _ifc_text(c.Name)))
                     elif self.of_drawing(e):  # since 1.37.0: a drawing is a view of the original, which the copy does not share
                         self.note_once("drawings and their labels in %r are not copied; make the copy's with create_drawing" % _ifc_text(src.Name))
                     elif e.is_a("IfcProduct") and all(e.id() != y.id() for y in inside):
