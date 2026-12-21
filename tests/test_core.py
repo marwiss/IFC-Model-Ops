@@ -33,7 +33,7 @@ CONSTANTS = {"max_ids": CS.MAX_IDS, "max_parents": CS.MAX_PARENTS, "max_rooms": 
              "max_layers": CS.MAX_LAYERS, "max_risers": CS.MAX_RISERS, "max_ramp_length": CS.MAX_RAMP_LENGTH, "max_railing_height": CS.MAX_RAILING_HEIGHT, "curtain_max_bays": CS.MAX_BAYS,
              "curtain_max_rows": CS.MAX_ROWS, "curtain_max_panels": CS.MAX_PANELS, "attribute_length": CS.IFC_TEXT,
              "template_properties": CS.MAX_TEMPLATE_PROPERTIES, "max_array": CS.MAX_ARRAY,
-             "max_terrain_points": CS.MAX_TERRAIN_POINTS, "max_terrain_triangles": CS.MAX_TERRAIN_TRIANGLES, "max_psets": CS.MAX_PSETS, "max_properties": CS.MAX_PROPERTIES,
+             "max_terrain_points": CS.MAX_TERRAIN_POINTS, "max_terrain_triangles": CS.MAX_TERRAIN_TRIANGLES, "max_psets": CS.MAX_PSETS, "max_properties": CS.MAX_PROPERTIES, "max_quantities": CS.MAX_QUANTITIES,
              "max_drawing_scale": CS.MAX_DRAWING_SCALE, "max_drawing_extent": CS.MAX_DRAWING_EXTENT, "max_labels": CS.MAX_LABELS,
              "slab_max_slope": CS.MAX_SLAB_SLOPE}
 # The value lists the core keeps, by the catalogue's name.
@@ -4436,6 +4436,43 @@ class TidyTest(unittest.TestCase):
         self.assertNotIn("EPset_Status", el.get_psets(wall), "the wall's own copy, left empty, is gone")
         self.assertEqual(el.get_psets(column)["EPset_Status"]["Status"], "NEW", "the column keeps the shared set")
         self.assertTrue(any("remove_properties took Status out of EPset_Status of 1 objects and types and removed 1 sets left empty" in n for n in cs.notes), cs.notes)
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        self.assertEqual(rule_errors(model), [])
+
+    def test_set_quantities(self):
+        """Quantities of the person's own method (1.45.0, F624 a): an IfcElementQuantity of its own with MethodOfMeasurement, in the
+        file's units, never measured over by the base quantities; a base set of another method stays as it is; Qto_, BaseQuantities,
+        a wrong kind or a negative value is refused."""
+        import ifcopenshell.util.element as el
+        model, cs = self.house()
+        wall = cs.refs["new-2"]
+        refused = [({"qto": "Qto_WallBaseQuantities", "method": "SS 21054:2020", "quantities": {"A": {"kind": "area", "value": 1}}}, "buildingSMART's sets"),
+                   ({"qto": "SE-ACME-42_Areas", "method": "BaseQuantities", "quantities": {"A": {"kind": "area", "value": 1}}}, "name the method of your own"),
+                   ({"qto": "SE-ACME-42_Areas", "method": "SS 21054:2020", "quantities": {"A": {"kind": "mass", "value": 1}}}, "needs kind"),
+                   ({"qto": "SE-ACME-42_Areas", "method": "SS 21054:2020", "quantities": {"A": {"kind": "area", "value": -1}}}, "zero or more"),
+                   ({"qto": "SE-ACME-42_Areas", "method": "SS 21054:2020", "quantities": {"N": {"kind": "count", "value": 1.5}}}, "whole number")]
+        for args, words in refused:
+            with self.assertRaises(core.ModelOpsError) as caught:
+                cs.apply([dict({"tool": "set_quantities", "ids": ["new-2"]}, **args)])
+            self.assertIn(words, str(caught.exception))
+        cs.apply([{"tool": "set_quantities", "ids": ["new-2"], "qto": "SE-ACME-42_Areas", "method": "SS 21054:2020",
+                   "quantities": {"BTA": {"kind": "area", "value": 12.5}, "Rooms": {"kind": "count", "value": 3}}}])
+        qto = next(r.RelatingPropertyDefinition for r in wall.IsDefinedBy if r.is_a("IfcRelDefinesByProperties") and r.RelatingPropertyDefinition.Name == "SE-ACME-42_Areas")
+        self.assertEqual((qto.is_a(), qto.MethodOfMeasurement, sorted(q.is_a() for q in qto.Quantities)),
+                         ("IfcElementQuantity", "SS 21054:2020", ["IfcQuantityArea", "IfcQuantityCount"]))
+        self.assertAlmostEqual(el.get_psets(wall, qtos_only=True)["SE-ACME-42_Areas"]["BTA"], 12.5)
+        # A base set written by another method is the person's: changing the wall measures it no more.
+        base = next(r.RelatingPropertyDefinition for r in wall.IsDefinedBy if r.is_a("IfcRelDefinesByProperties") and r.RelatingPropertyDefinition.Name == "Qto_WallBaseQuantities")
+        side = lambda: el.get_psets(wall, qtos_only=True)["Qto_WallBaseQuantities"]["GrossSideArea"]
+        before = side()
+        cs.apply([{"tool": "edit_element", "id": "new-2", "height": 3.5}])
+        self.assertGreater(side(), before, "measured on the geometry while its method is BaseQuantities")
+        base.MethodOfMeasurement = "SS 21054:2020"
+        kept = side()
+        cs.apply([{"tool": "edit_element", "id": "new-2", "height": 4}])
+        self.assertEqual(side(), kept, "and no more once it is another method's")
+        self.assertEqual(base.MethodOfMeasurement, "SS 21054:2020")
+        self.assertAlmostEqual(el.get_psets(wall, qtos_only=True)["SE-ACME-42_Areas"]["BTA"], 12.5, msg="and the own set stays")
         self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
         self.assertEqual(rule_errors(model), [])
 

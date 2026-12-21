@@ -35,7 +35,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.44.0"
+__version__ = "1.45.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1406,6 +1406,14 @@ class _ChangeSet:
             a set shared with others first made its own, a set left empty removed (op_remove_properties).
 
     And Q_NUMBER in a quantity set's template is written as an IfcQuantityNumber (IfcNumericMeasure), no longer as a length.
+
+    Since 1.45.0 (catalogue 1.38.0; F624 a: the base quantities follow the geometry, a person's quantities stand apart), a new
+    operation, and the base quantities measured only where their set's method is BaseQuantities or none:
+
+        set_quantities {ids, qto, method, quantities}
+            quantities of a method of measurement of the person's own in a quantity set of the name, MethodOfMeasurement the method,
+            each object's own (op_set_quantities); base_quantities and compute_quantities leave a set of another method as it is
+            (base_method).
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase")
@@ -13562,11 +13570,93 @@ class _ChangeSet:
         rels = self.qto_rels(e, name)
         if not props or any(len(r.RelatedObjects or ()) > 1 for r in rels):
             return
+        if rels and not self.base_method(rels[0].RelatingPropertyDefinition):
+            return  # measured by another method (a person's or a program's), which the geometry does not overrule (1.45.0)
         qto = rels[0].RelatingPropertyDefinition if rels else ifcopenshell.api.pset.add_qto(self.m, product=e, name=name)
         if not getattr(qto, "MethodOfMeasurement", None):
             qto.MethodOfMeasurement = "BaseQuantities"  # add_qto sets it only for names that end so, and QTY001 asks it of every Qto_ set
         ifcopenshell.api.pset.edit_qto(self.m, qto=qto, properties=props)
         return qto
+
+    BASE_METHOD = "BaseQuantities"
+
+    def base_method(self, qto):
+        """Whether a quantity set holds base quantities, which the core measures on the geometry: MethodOfMeasurement BaseQuantities,
+        or none given (as an older file writes them). Another method is a person's or a program's own, never measured over."""
+        method = str(getattr(qto, "MethodOfMeasurement", None) or "").strip()
+        return not method or method.lower() == self.BASE_METHOD.lower()
+
+    # -- quantities of the person's own method of measurement (1.45.0, catalogue 1.38.0, F624 a)
+    QUANTITY_KINDS = {"length": "IfcLengthMeasure", "area": "IfcAreaMeasure", "volume": "IfcVolumeMeasure", "count": "IfcCountMeasure",
+                      "weight": "IfcMassMeasure", "time": "IfcTimeMeasure", "number": "IfcNumericMeasure"}
+    MAX_QUANTITIES = 50
+
+    def op_set_quantities(self, op):
+        """Quantities of a method of measurement of the person's own (an area after a national standard, say) in a quantity set of the
+        name, on the objects of ids: an IfcElementQuantity with MethodOfMeasurement the method, which each object has of its own (one it
+        shares is made its own first), so that the base quantities (Qto_..., measured on the geometry) stay the geometry's and these are
+        never measured over. A length, an area and a volume are given in metres, square metres and cubic metres and written in the
+        file's units; a count is a whole number; a number quantity needs IFC4X3. The objects are changed."""
+        import ifcopenshell.api.pset
+        import ifcopenshell.util.element as el
+        name = op.get("qto")
+        if not isinstance(name, str) or not name.strip() or len(name.strip()) > self.IFC_TEXT:
+            raise DataspatiumError("qto is the quantity set's name, 1 to %d characters" % self.IFC_TEXT)
+        name = name.strip()
+        if name.lower().startswith(("qto_", "pset_")):
+            raise DataspatiumError("%s: Qto_ and Pset_ are buildingSMART's sets, and its base quantities are measured on the geometry "
+                                   "(compute_quantities); name a set of your own, such as SE-ACME-42_Areas" % name)
+        method = op.get("method")
+        if not isinstance(method, str) or not method.strip() or len(method.strip()) > self.IFC_TEXT:
+            raise DataspatiumError("method is the method of measurement, such as SS 21054:2020, 1 to %d characters" % self.IFC_TEXT)
+        method = method.strip()
+        if method.lower() == self.BASE_METHOD.lower():
+            raise DataspatiumError("BaseQuantities is the method of the base quantities, which are measured on the geometry; name the method of your own")
+        given = op.get("quantities")
+        if not isinstance(given, dict) or not given or len(given) > self.MAX_QUANTITIES:
+            raise DataspatiumError("quantities is an object of 1 to %d name: {kind, value}" % self.MAX_QUANTITIES)
+        per = {"length": self.scale, "area": self.unit_scale("AREAUNIT"), "volume": self.unit_scale("VOLUMEUNIT")}
+        values = {}
+        for key, q in given.items():
+            key = str(key).strip()
+            if not key or len(key) > self.IFC_TEXT:
+                raise DataspatiumError("a quantity's name is 1 to %d characters" % self.IFC_TEXT)
+            if not isinstance(q, dict) or q.get("kind") not in self.QUANTITY_KINDS:
+                raise DataspatiumError("%s.%s needs kind, one of %s, and value" % (name, key, ", ".join(self.QUANTITY_KINDS)))
+            kind = q["kind"]
+            value = q.get("value")
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+                raise DataspatiumError("%s.%s is a quantity of zero or more, not %r" % (name, key, value))
+            measure = self.QUANTITY_KINDS[kind]
+            if kind == "number" and _ifc_declaration(self.schema_def(), "IfcQuantityNumber") is None:
+                raise DataspatiumError("%s.%s is a number quantity, which %s has no class for (IfcQuantityNumber came in IFC4X3)" % (name, key, self.m.schema))
+            if kind == "count":
+                if value != int(value):
+                    raise DataspatiumError("%s.%s is a count, a whole number, not %g" % (name, key, value))
+                values[key] = self.m.create_entity(measure, int(value) if self.base_type(measure) == "INT" else float(int(value)))
+            else:
+                values[key] = self.m.create_entity(measure, round(float(value) / per.get(kind, 1.0), 9))
+        elements = self.elements(op)
+        for e in elements:
+            if not e.is_a("IfcObjectDefinition"):
+                raise DataspatiumError("#%d is an %s: quantities are written on objects and types" % (e.id(), e.is_a()))
+        for e in elements:
+            own = el.get_psets(e, qtos_only=True, should_inherit=False).get(name)
+            qto = self.m.by_id(own["id"]) if own and own.get("id") else None
+            if qto is not None and not qto.is_a("IfcElementQuantity"):
+                raise DataspatiumError("#%d has a property set named %s, not a quantity set" % (e.id(), name))
+            rels = (getattr(qto, "DefinesOccurrence", None) or getattr(qto, "PropertyDefinitionOf", None) or ()) if qto is not None else ()
+            if qto is not None and not e.is_a("IfcTypeObject") and sum(len(r.RelatedObjects or ()) for r in rels) > 1:
+                qto = ifcopenshell.api.pset.unshare_pset(self.m, products=[e], pset=qto)[0]
+            if qto is None:
+                if el.get_psets(e, psets_only=True, should_inherit=False).get(name):
+                    raise DataspatiumError("#%d has a property set named %s, not a quantity set" % (e.id(), name))
+                qto = ifcopenshell.api.pset.add_qto(self.m, product=e, name=name)
+            qto.MethodOfMeasurement = method
+            ifcopenshell.api.pset.edit_qto(self.m, qto=qto, properties=dict(values))
+            self.written.update((e.id(), name, key) for key in values)
+            self.touch(e)
+        self.notes.append("set_quantities wrote %s (%s) on %d objects" % (name, method, len(elements)))
 
     # -- base quantities measured on the geometry (catalogue 1.37.0, core 1.44.0)
     MEASURES = {"IfcLengthMeasure": "length", "IfcAreaMeasure": "area", "IfcVolumeMeasure": "volume"}
@@ -13656,6 +13746,8 @@ class _ChangeSet:
             wrote = False
             for name, values in sets.items():
                 shared = [r.RelatingPropertyDefinition for r in self.qto_rels(e, name) if len(r.RelatedObjects or ()) > 1]
+                if shared and not self.base_method(shared[0]):
+                    continue  # a set measured by another method is left as it is (1.45.0)
                 props = self.qto_props(name, values)
                 rest = {}
                 if shared and props:
