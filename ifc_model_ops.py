@@ -35,7 +35,9 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.42.0"
+__version__ = "1.43.0"
+# How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
+AXIS_SKEW = 1e-5
 
 
 class _NotMirrored(Exception):
@@ -1378,6 +1380,15 @@ class _ChangeSet:
             the task with its time, relationships and nested tasks (detach); a schedule left without tasks goes too.
     and a reader, phase_facts, which gives the schedules, the phases and each element's status and phases. delete_elements refuses
     a phase and removes an assignment left without elements, and a copied product is in its original's phases (share_phases).
+
+    Since 1.43.0 (catalogue 1.36.0; a type's layers edited as Bonsai edits them), a new operation:
+
+        edit_type {id, name, predefined_type, layers}
+            a layered type changed in place, keeping its GlobalId and its IfcMaterialLayerSet, whose layers are written anew in place
+            (relayer); every element whose IfcMaterialLayerSetUsage uses the set is checked and then fitted to a new thickness
+            (layer_fit: walls by edit_wall, slabs of create_slab's form by edit_slab, others by their extrusions, layer_items), the
+            usage keeping the layers' place about its reference line, a covering the face against what it covers. One element that
+            cannot take it refuses the step and the model stays as it was.
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase")
@@ -5124,7 +5135,7 @@ class _ChangeSet:
         why = None
         if rel is None:
             why = "it is in no storey, or its placement cannot be read"
-        elif not line or len(line) != 2 or abs(line[0][1] - line[1][1]) > self.u(1e-6) or abs(line[1][0] - line[0][0]) < self.u(0.01):
+        elif not line or len(line) != 2 or abs(line[0][1] - line[1][1]) > self.u(AXIS_SKEW) or abs(line[1][0] - line[0][0]) < self.u(0.01):
             why = "it has no straight Axis of two points along its x"
         elif box is None and quad is None:
             why = "its body is not one extruded rectangle along its axis"
@@ -5145,7 +5156,7 @@ class _ChangeSet:
                 "start": (a[0] * s, a[1] * s), "end": (b[0] * s, b[1] * s), "z": a[2], "off": middle - line[0][1],
                 "thickness": width * s, "height": float(box.Depth) * s, "base": _cs_axes(box.Position)[3][2]}
 
-    def edit_wall(self, wall, op, mirror=False, fitted=False):
+    def edit_wall(self, wall, op, mirror=False, fitted=False, fit=None, dry=False):
         """edit_element on a wall (wall_frame). start and end place it at the new start along the new axis and draw its Axis and body
         anew from start to end; thickness and height size its body. Its openings keep their place along it when its direction stays the
         same, else their offset from its start, get its new thickness and must stay within it. A new type types it with the layers
@@ -5154,7 +5165,10 @@ class _ChangeSet:
         it are fitted to the rooms the walls now enclose or noted (fit_spaces). With mirror (mirror_elements, whose start and end are
         the mirror images of the wall's end and start) its openings go where their mirror images lie along it. A wall that extend_walls
         fitted under a roof (wall_clips) is fitted under it again when it moves, and loses the roof's cut and its connection to the
-        roof when it is given a height; fitted is extend_walls' own height, which keeps the connection."""
+        roof when it is given a height; fitted is extend_walls' own height, which keeps the connection. fit is edit_type's (thickness,
+        across) in metres (1.43.0): the new thickness of its layers, and how far its body's middle moves across its axis, toward its
+        left, as the layers' place about the axis asks; dry checks that the wall takes it and changes nothing but square_wall's
+        profile, which a failed step puts back."""
         s = self.scale
         self.square_wall(wall)
         f = self.wall_frame(wall)
@@ -5165,10 +5179,11 @@ class _ChangeSet:
         length = math.dist(start, end)
         if length < 0.01:
             raise DataspatiumError("start and end are the same point")
-        thickness, typ = self.edit_thickness(wall, op, "wall", f["thickness"])
+        thickness, typ = self.edit_thickness(wall, op, "wall", f["thickness"]) if fit is None else (fit[0], None)
+        across = self.u(fit[1]) if fit is not None else 0.0  # file units
         height = _cs_num(op, "height", positive=True) if op.get("height") is not None else f["height"]
         moving = mirror or math.dist(start, f["start"]) > 1e-9 or math.dist(end, f["end"]) > 1e-9  # mirrored onto its own line, its openings still move
-        resizing = abs(thickness - f["thickness"]) > 1e-9
+        resizing = abs(thickness - f["thickness"]) > 1e-9 or abs(across) > 1e-12
         line = f["line"]
         u = ((end[0] - start[0]) / length, (end[1] - start[1]) / length)
         was = math.dist(f["start"], f["end"])
@@ -5185,7 +5200,7 @@ class _ChangeSet:
             if box is None or item is None:  # of another form, as Bonsai draws one (1.42.0): it moves with the wall as it is
                 box, item = (self.opening_extent(o, wall) if inside and (moving or resizing) else None), None
                 if box is not None:
-                    why = self.foreign_opening(o, wall, f, box, thickness if resizing else None, mirror and moving)
+                    why = self.foreign_opening(o, wall, f, box, thickness if resizing else None, mirror and moving, across)
                     if why:
                         raise DataspatiumError("%s in wall #%d %s; change the wall otherwise, or ask the person what to do with the opening" % (label, wall.id(), why))
             if box is None or not inside:
@@ -5212,6 +5227,8 @@ class _ChangeSet:
                                           "first move or resize it with edit_element (offset, width, height, sill), or ask the person whether to delete it" if item is not None
                                           else "its body is not create_opening's box, which edit_element moves; ask the person what to do with it"))
             plan.append((o, item, (nx, ny, oz), _cs_placement(opl), self.loose_fillings(o) if moving else []))
+        if dry:
+            return
         refit = bool(clips) and (moving or explicit)
         if refit:
             self.unclip(wall)
@@ -5225,7 +5242,7 @@ class _ChangeSet:
             p = self.own(f["box"], "SweptArea")
             p.XDim = round(hi - lo, 9)
             p.YDim = round(self.u(thickness), 9)
-            self.set_point(self.own(p, "Position"), "Location", (round((lo + hi) / 2.0, 9), round(new_line[0][1] + f["off"], 9)))
+            self.set_point(self.own(p, "Position"), "Location", (round((lo + hi) / 2.0, 9), round(new_line[0][1] + f["off"] + across, 9)))
         f["box"].Depth = round(self.u(height), 9)
         for o, item, at, before, loose in plan:
             if moving:
@@ -5234,11 +5251,15 @@ class _ChangeSet:
             if resizing and item is not None and self.is_recess(o):  # as deep as it was, from the face it was cut from
                 q = self.own(item, "SweptArea")
                 c = [float(v) for v in q.Position.Location.Coordinates]
-                c[1] += faces[o.id()] * (self.u(thickness) - self.u(f["thickness"])) / 2.0
+                c[1] += faces[o.id()] * (self.u(thickness) - self.u(f["thickness"])) / 2.0 + across
                 self.set_point(self.own(q, "Position"), "Location", [round(v, 9) for v in c])
-            elif resizing and item is not None:  # one of another form reaches through the new thickness already (foreign_opening)
+            elif resizing and item is not None:  # create_opening's box through the wall: as much wider, and across with its middle
                 q = self.own(item, "SweptArea")
                 q.YDim = round(float(q.YDim) + self.u(thickness) - self.u(f["thickness"]), 9)
+                if abs(across) > 1e-12:
+                    c = [float(v) for v in q.Position.Location.Coordinates]
+                    c[1] += across
+                    self.set_point(self.own(q, "Position"), "Location", [round(v, 9) for v in c])
             if moving or resizing:
                 self.touch(o)
         if typ is not None:
@@ -5354,12 +5375,14 @@ class _ChangeSet:
         d = _cs_unit([float(c) for c in item.ExtrudedDirection.DirectionRatios])
         return d is not None and 0.05 < abs(W[2][2]) < 1.0 - 1e-6 and abs(abs(_cs_turn(W, d)[2]) - 1.0) < 1e-9
 
-    def edit_slab(self, slab, op):
+    def edit_slab(self, slab, op, fit=None):
         """edit_element on a slab (slab_frame): outline (corners in metres in the storey's plane) draws its profile anew, closed on its
         first point (GEM111); thickness keeps its top where it is; a new type types it with the layers down from its top as create_slab
-        lays them; a typed slab takes its thickness from its layers."""
+        lays them; a typed slab takes its thickness from its layers. fit is edit_type's (thickness, rise) in metres (1.43.0): the new
+        thickness of its layers, and how far its top moves up, as the layers' place about its reference plane asks."""
         f = self.slab_frame(slab)
-        thickness, typ = self.edit_thickness(slab, op, "slab", f["thickness"])
+        thickness, typ = self.edit_thickness(slab, op, "slab", f["thickness"]) if fit is None else (fit[0], None)
+        top = f["top"] + (self.u(fit[1]) if fit is not None else 0.0)
         item = f["item"]
         if op.get("outline") is not None:
             outline = op["outline"]
@@ -5371,8 +5394,8 @@ class _ChangeSet:
             old = profile.OuterCurve
             profile.OuterCurve = self.closed([(round(x, 9), round(y, 9)) for x, y in local])
             self.drop(old)
-        if abs(thickness - f["thickness"]) > 1e-9:
-            z = round(f["top"] - self.u(thickness), 9)
+        if abs(thickness - f["thickness"]) > 1e-9 or abs(top - f["top"]) > 1e-12:
+            z = round(top - self.u(thickness), 9)
             if item.Position is None:
                 item.Position = self.axis3(0, 0, z)
             else:
@@ -9936,26 +9959,7 @@ class _ChangeSet:
         name = str(op.get("name") or "").strip()[:255]
         if not name:
             raise DataspatiumError("the type needs a name")
-        layers = op.get("layers")
-        if not isinstance(layers, (list, tuple)) or not layers or len(layers) > self.MAX_LAYERS:
-            raise DataspatiumError("layers must be a list of 1 to %d {material, thickness}, the thickness in metres" % self.MAX_LAYERS)
-        parsed = []
-        for i, layer in enumerate(layers):
-            material = str(layer.get("material") or "").strip()[:255] if isinstance(layer, dict) else ""
-            if not material:
-                raise DataspatiumError("layer %d needs a material" % (i + 1))
-            category = str(layer.get("category") or "").strip().lower() or None
-            role = str(layer.get("role") or "").strip().lower().replace(" ", "_").replace("-", "_") or None
-            if category is not None and category not in self.MATERIAL_CATEGORIES:
-                raise DataspatiumError("layer %d: category must be one of %s, or null" % (i + 1, ", ".join(self.MATERIAL_CATEGORIES)))
-            if role is not None and role not in self.LAYER_ROLES:
-                raise DataspatiumError("layer %d: role must be one of %s, or null" % (i + 1, ", ".join(self.LAYER_ROLES)))
-            try:
-                parsed.append((material, _cs_num(layer, "thickness", positive=True), category, role))
-            except DataspatiumError as exc:
-                raise DataspatiumError("layer %d: %s" % (i + 1, exc))
-        if sum(p[1] for p in parsed) > self.MAX_LAYERS_THICKNESS:
-            raise DataspatiumError("the layers add up to more than %g m" % self.MAX_LAYERS_THICKNESS)
+        parsed = self.parse_layers(op.get("layers"))
         twin = next((t for t in self.m.by_type(ifc_class) if str(t.Name or "").strip().lower() == name.lower()), None)
         if twin is not None:
             raise DataspatiumError("the model has an %s of the same name already (GlobalId %s, id %d); give its GlobalId as type, or choose another name"
@@ -9978,6 +9982,37 @@ class _ChangeSet:
         self.associate(t, self.m.create_entity("IfcMaterialLayerSet", MaterialLayers=made[::-1] if kind == "roof" else made, LayerSetName=name))
         self.register(t)
 
+    def parse_layers(self, layers):
+        """define_type's and edit_type's layers checked: [(material, thickness in metres, category or None, role or None)]."""
+        if not isinstance(layers, (list, tuple)) or not layers or len(layers) > self.MAX_LAYERS:
+            raise DataspatiumError("layers must be a list of 1 to %d {material, thickness}, the thickness in metres" % self.MAX_LAYERS)
+        parsed = []
+        for i, layer in enumerate(layers):
+            material = str(layer.get("material") or "").strip()[:255] if isinstance(layer, dict) else ""
+            if not material:
+                raise DataspatiumError("layer %d needs a material" % (i + 1))
+            category = str(layer.get("category") or "").strip().lower() or None
+            role = str(layer.get("role") or "").strip().lower().replace(" ", "_").replace("-", "_") or None
+            if category is not None and category not in self.MATERIAL_CATEGORIES:
+                raise DataspatiumError("layer %d: category must be one of %s, or null" % (i + 1, ", ".join(self.MATERIAL_CATEGORIES)))
+            if role is not None and role not in self.LAYER_ROLES:
+                raise DataspatiumError("layer %d: role must be one of %s, or null" % (i + 1, ", ".join(self.LAYER_ROLES)))
+            try:
+                parsed.append((material, _cs_num(layer, "thickness", positive=True), category, role))
+            except DataspatiumError as exc:
+                raise DataspatiumError("layer %d: %s" % (i + 1, exc))
+        if sum(p[1] for p in parsed) > self.MAX_LAYERS_THICKNESS:
+            raise DataspatiumError("the layers add up to more than %g m" % self.MAX_LAYERS_THICKNESS)
+        return parsed
+
+    def material_clash(self, name, category):
+        """Why the file's IfcMaterial of that name cannot take the category (named_material), or None."""
+        found = next((x for x in self.m.by_type("IfcMaterial") if str(x.Name or "") == name), None)
+        own = str(getattr(found, "Category", None) or "").strip() if found is not None else ""
+        if category and own and own.lower() != category:
+            return "the model's material %r has the category %r, not %r; give that category or null" % (name, own, category)
+        return None
+
     def named_material(self, name, category=None):
         """The file's IfcMaterial of that name, made when there is none; a category (IFC4 and later) goes to a material without one,
         and one the material has already must match it."""
@@ -9985,10 +10020,10 @@ class _ChangeSet:
         found = next((x for x in self.m.by_type("IfcMaterial") if str(x.Name or "") == name), None)
         if found is None:
             return ifcopenshell.api.material.add_material(self.m, name=name, category=category)
-        own = str(getattr(found, "Category", None) or "").strip()
-        if category and own and own.lower() != category:
-            raise DataspatiumError("the model's material %r has the category %r, not %r; give that category or null" % (name, own, category))
-        if category and not own:
+        clash = self.material_clash(name, category)
+        if clash:
+            raise DataspatiumError(clash)
+        if category and not str(getattr(found, "Category", None) or "").strip():
             found.Category = category
         return found
 
@@ -10734,6 +10769,292 @@ class _ChangeSet:
             if getattr(e, "PredefinedType", None) is not None and getattr(t, "PredefinedType", None) not in (None, "NOTDEFINED"):
                 e.PredefinedType = None
             self.touch(e)
+
+    # -- a type's layers changed in place, and the elements of its layers with them (1.43.0, catalogue 1.36.0)
+    def op_edit_type(self, op):
+        """A layered type (a wall, slab, roof or covering type, or any type with an IfcMaterialLayerSet) changed in place, as Bonsai
+        edits one, keeping its GlobalId and its IfcMaterialLayerSet: name (the set's LayerSetName too when it was the type's name),
+        predefined_type (from the class's list, a roof type staying ROOF) and layers, the full new list in define_type's form and
+        order, written into the set's layers in place (the first ones kept, materials found or made by name as define_type does).
+        When the layers' thickness changes, every element whose IfcMaterialLayerSetUsage uses the set is fitted to it (layer_fit),
+        and its usage keeps the layers' place about its reference line or plane (OffsetFromReferenceLine scaled, DirectionSense as it
+        is; a covering keeps the face of its last layer, the one against what it covers). Every element is checked before anything
+        changes: one that cannot take the new thickness refuses the step, naming it and why, and the model stays as it was (a wall
+        squared by the check gets its profile back, as for any failed step). An element of the type without a usage of the set keeps
+        its body, which a note says."""
+        t = self.entity(op.get("id"))
+        if not t.is_a("IfcTypeObject"):
+            raise DataspatiumError("id must name a type, not the %s #%d" % (t.is_a(), t.id()))
+        label = "%s #%d %r" % (t.is_a(), t.id(), _ifc_text(t.Name) or "")
+        s = self.type_layers(t)
+        if s is None:
+            raise DataspatiumError("%s has no material layers (IfcMaterialLayerSet): edit_type changes the layers of a wall, slab, roof or covering type; a door's or window's lining is edit_fill_type's" % label)
+        if not any(op.get(k) is not None for k in ("name", "predefined_type", "layers")):
+            raise DataspatiumError("nothing to change: give name, predefined_type or layers, and null for the rest")
+        roof = t.is_a("IfcSlabType") and str(getattr(t, "PredefinedType", None) or "") == "ROOF"
+        name = None
+        if op.get("name") is not None:
+            name = str(op["name"]).strip()[:255]
+            if not name:
+                raise DataspatiumError("name must not be empty; leave it null to keep the type's")
+            twin = next((x for x in self.m.by_type(t.is_a()) if x.id() != t.id() and str(x.Name or "").strip().lower() == name.lower()), None)
+            if twin is not None:
+                raise DataspatiumError("the model has an %s of the same name already (GlobalId %s, id %d); choose another name" % (t.is_a(), twin.GlobalId, twin.id()))
+        value = None
+        if op.get("predefined_type") is not None:
+            value = str(op["predefined_type"]).strip().upper()
+            if _ifc_enum_items(self.check_class(t.is_a())) is None:
+                raise DataspatiumError("an %s has no PredefinedType in %s; leave predefined_type null" % (t.is_a(), self.m.schema))
+            if t.is_a("IfcSlabType") and not roof and value == "ROOF":
+                raise DataspatiumError("%s is a slab type, whose layers lie from the top down; a roof type, whose layers lie from the bottom up, is made with define_type's kind roof" % label)
+            allowed = _cs_type_values(self.m, t.is_a(), "roof" if roof else None)
+            if value not in allowed:
+                raise DataspatiumError("%s is not a PredefinedType of %s in %s; it takes %s" % (value, label, self.m.schema, ", ".join(allowed)))
+        parsed, users, plans, old = None, [], [], self.m.schema == "IFC2X3"
+        if op.get("layers") is not None:
+            parsed = self.parse_layers(op["layers"])
+            for material, _thick, category, _role in parsed:
+                clash = None if old else self.material_clash(material, category)
+                if clash:
+                    raise DataspatiumError(clash)
+            others = [x for r in self.m.get_inverse(s) if r.is_a("IfcRelAssociatesMaterial") for x in (r.RelatedObjects or ())
+                      if x.is_a("IfcTypeObject") and x.id() != t.id()]
+            if others:
+                raise DataspatiumError("the layers of %s are also those of %s, which would change with them; give that type layers of its own first (define_type, change_type)"
+                                       % (label, ", ".join("%s #%d %r" % (x.is_a(), x.id(), _ifc_text(x.Name) or "") for x in others[:5])))
+            was = round(sum(float(x.LayerThickness or 0.0) for x in (s.MaterialLayers or ())) * self.scale, 9)
+            now = round(sum(p[1] for p in parsed), 9)
+            users = self.layer_users(s)
+            if abs(now - was) > 1e-9:
+                if was <= 0:
+                    raise DataspatiumError("the layers of %s are 0 m thick, so its elements cannot be fitted to new ones" % label)
+                plans = [self.layer_fit(e, u, was, now, label) for e, u in users]
+        # Everything is checked: from here on the model changes.
+        if parsed is not None:
+            self.relayer(s, parsed[::-1] if roof else parsed)
+            if old and any(c or r for _, _, c, r in parsed):
+                self.notes.append("type %s: IFC2X3 has no material categories or layer roles, so they were left out" % _ifc_text(t.Name))
+            for usage in {p["usage"].id(): p for p in plans}.values():
+                usage["usage"].OffsetFromReferenceLine = round(usage["offset"], 9) + 0.0
+            for p in plans:
+                self.apply_layer_fit(p)
+            for e, _u in users:
+                self.touch(e)
+            fitted = {e.id() for e, _u in users}
+            loose = [o for rel in (getattr(t, "Types", None) or getattr(t, "ObjectTypeOf", None) or ()) for o in (rel.RelatedObjects or ()) if o.id() not in fitted]
+            if loose:
+                self.notes.append("type %s: %s %s no layer set usage of its layers, so %s kept %s body as it was"
+                                  % (_ifc_text(t.Name), ", ".join(self.element_label(o) for o in loose[:10]) + (" and %d more" % (len(loose) - 10) if len(loose) > 10 else ""),
+                                     "has" if len(loose) == 1 else "have", "it" if len(loose) == 1 else "they", "its" if len(loose) == 1 else "their"))
+        if name is not None:
+            if s.LayerSetName is not None and str(s.LayerSetName).strip().lower() == str(t.Name or "").strip().lower():
+                s.LayerSetName = name
+            t.Name = name
+        if value is not None:
+            t.PredefinedType = value
+        self.touch(t)
+
+    def layer_users(self, s):
+        """[(element, usage)] of the elements whose IfcMaterialLayerSetUsage uses the layer set s, in the order of their STEP ids."""
+        out = {}
+        for usage in self.m.get_inverse(s):
+            if usage.is_a("IfcMaterialLayerSetUsage"):
+                for rel in self.m.get_inverse(usage):
+                    if rel.is_a("IfcRelAssociatesMaterial"):
+                        for e in rel.RelatedObjects or ():
+                            if e.is_a("IfcProduct"):
+                                out[e.id()] = (e, usage)
+        return [out[i] for i in sorted(out)]
+
+    def relayer(self, s, parsed):
+        """Write parsed layers (parse_layers, in the set's order) into the IfcMaterialLayerSet s in place: its first layers keep their
+        entities with a new material, thickness and role (the name and description of one whose material changes go), new ones are
+        made, and those left over are removed when nothing else uses them."""
+        old = self.m.schema == "IFC2X3"
+        was = list(s.MaterialLayers or ())
+        made = []
+        for i, (material, thick, category, role) in enumerate(parsed):
+            mat = self.named_material(material, None if old else category)
+            layer = was[i] if i < len(was) else self.m.create_entity("IfcMaterialLayer", Material=mat, LayerThickness=0.0)
+            if layer.Material is None or layer.Material.id() != mat.id():
+                layer.Material = mat
+                for attribute in ("Name", "Description"):
+                    if getattr(layer, attribute, None) is not None:
+                        setattr(layer, attribute, None)
+            layer.LayerThickness = round(self.u(thick), 9)
+            if not old:
+                layer.Category = self.LAYER_ROLES[role][0 if self.m.schema == "IFC4" else 1] if role is not None else None
+            made.append(layer)
+        s.MaterialLayers = made
+        for layer in was[len(made):]:
+            if not self.m.get_total_inverses(layer):
+                self.m.remove(layer)
+
+    def layer_fit(self, e, usage, was, now, label):
+        """How an element whose usage uses a type's layers takes their new thickness `now` (metres, from `was`), checked without
+        changing it, or a refusal that names it and why. The usage's layers run from OffsetFromReferenceLine (file units) along its
+        LayerSetDirection, toward its DirectionSense, over [lo, hi]; they are scaled about a fixed point a: the reference line or
+        plane (0), or for a covering the face of its last layer, the one against what it covers (define_type lists a covering's
+        layers from its exposed face in). A wall of the write tools' form is edit_wall's (fit: its new thickness and its body's
+        middle moved across as the layers' middle moves; square_wall first for Bonsai's, its openings by 1.42.0's rule), a slab of
+        create_slab's form edit_slab's (its top moved as the layers' top), and any other element is fitted by its extrusions
+        (layer_items)."""
+        what = "%s %s" % (e.is_a(), self.element_label(e))
+        direction, sense = str(usage.LayerSetDirection or ""), -1.0 if str(usage.DirectionSense or "") == "NEGATIVE" else 1.0
+        off, k = float(usage.OffsetFromReferenceLine or 0.0), now / was
+        lo, hi = (off, off + self.u(was)) if sense > 0 else (off - self.u(was), off)
+        a = (hi if sense > 0 else lo) if e.is_a("IfcCovering") else 0.0
+        nlo, nhi = a + (lo - a) * k, a + (hi - a) * k
+        plan = {"e": e, "usage": usage, "offset": nlo if sense > 0 else nhi, "a": a, "k": k, "thickness": now}
+        kind = self.edit_kind(e)
+        try:
+            if kind == "wall":
+                if direction != "AXIS2":
+                    raise DataspatiumError("its layers do not run across it (LayerSetDirection %s, not AXIS2)" % direction)
+                plan.update(how="wall", fit=(now, ((nlo + nhi) - (lo + hi)) / 2.0 * self.scale))
+                self.edit_wall(e, {}, fit=plan["fit"], dry=True)
+            elif kind == "slab" and direction == "AXIS3" and self.slab_form(e):
+                plan.update(how="slab", fit=(now, (nhi - hi) * self.scale))
+            else:
+                plan.update(how="items", items=self.layer_items(e, direction, a, lo, hi, k))
+        except DataspatiumError as exc:
+            raise DataspatiumError("the layers of %s would be %g m thick instead of %g m, which %s cannot take: %s" % (label, now, was, what, exc))
+        return plan
+
+    def slab_form(self, slab):
+        """Whether a slab is of create_slab's form, which edit_slab changes (slab_frame)."""
+        try:
+            self.slab_frame(slab)
+        except DataspatiumError:
+            return False
+        return True
+
+    def layer_items(self, e, direction, a, lo, hi, k):
+        """layer_fit for an element of another form: each item of its Body an IfcExtrudedAreaSolid, or one cut by half spaces (which
+        stay), either extruded along its layers' direction (its depth scaled and its start moved so that a keeps its place in the
+        layers, as a sloping roof slab keeps its underside) or, for layers across it (AXIS2), extruded straight up with its profile
+        across them (as Bonsai draws a cladding like a wall: the profile's y scaled about a). Its openings must reach through the
+        new body already, as 1.42.0 asks of Bonsai's openings in a wall; a recess is refused. Returns the items' plans; a refusal
+        names why."""
+        axis = {"AXIS2": (0.0, 1.0, 0.0), "AXIS3": (0.0, 0.0, 1.0)}.get(direction)
+        if axis is None:
+            raise DataspatiumError("its layers run %s, which the app does not fit" % ("along its x (AXIS1)" if direction == "AXIS1" else "in no direction it reads"))
+        rep = getattr(e, "Representation", None)
+        bodies = [r for r in (rep.Representations if rep is not None else ()) if (r.RepresentationIdentifier or "") == "Body"]
+        if len(bodies) != 1 or not bodies[0].Items:
+            raise DataspatiumError("it has no one Body representation to fit")
+        if len(getattr(rep, "ShapeOfProduct", None) or ()) > 1:
+            raise DataspatiumError("it shares its shape with other elements")
+        phi, out, span = (a - lo) / (hi - lo), [], None
+        for item in bodies[0].Items:
+            base = item
+            while base.is_a("IfcBooleanResult"):
+                if not base.SecondOperand.is_a("IfcHalfSpaceSolid"):
+                    raise DataspatiumError("its body is cut by a solid, which would not follow the new thickness")
+                base = base.FirstOperand
+            if not base.is_a("IfcExtrudedAreaSolid"):
+                raise DataspatiumError("its body is %s, not an extrusion the app fits" % ("its type's shape (IfcMappedItem)" if base.is_a("IfcMappedItem") else "an " + base.is_a()))
+            if sum(1 for r in self.m.get_inverse(base) if r.is_a("IfcRepresentation") or r.is_a("IfcBooleanResult")) > 1:
+                raise DataspatiumError("its body's solid is shared with other shapes")
+            d = _cs_unit(_cs_turn(_cs_axes(base.Position), [float(c) for c in base.ExtrudedDirection.DirectionRatios]))
+            along = _cs_dot(d, axis) if d is not None else 0.0
+            pts = [_cs_dot(p, axis) for p in _cs_item_points(base)]
+            grow = float(base.Depth) * (k - 1.0)
+            if abs(abs(along) - 1.0) < 1e-6:  # extruded along the layers: the start moves so that a keeps its place in them
+                step = -phi * grow if along > 0 else (1.0 - phi) * grow
+                out.append({"item": base, "how": "depth", "step": step, "depth": float(base.Depth) * k, "axis": axis})
+                reach = (min(pts) + step - (0.0 if along > 0 else grow), max(pts) + step + (grow if along > 0 else 0.0)) if pts else None
+            elif direction == "AXIS2" and self.upright(base) and self.scalable_profile(base.SweptArea):
+                out.append({"item": base, "how": "profile"})
+                reach = (a + (min(pts) - a) * k, a + (max(pts) - a) * k) if pts else None
+            else:
+                raise DataspatiumError("its body is not extruded across its layers (along its %s), nor straight up with its layers across its profile" % ("y" if direction == "AXIS2" else "z"))
+            if reach is not None:
+                span = reach if span is None else (min(span[0], reach[0]), max(span[1], reach[1]))
+        tol, s = self.u(0.001), self.scale
+        for rel in getattr(e, "HasOpenings", None) or ():
+            o = rel.RelatedOpeningElement
+            if self.is_recess(o):
+                raise DataspatiumError("its opening %s is a recess, whose depth would not follow" % self.element_label(o))
+            ext = self.opening_extent(o, e) if span is not None else None
+            got = (ext[4], ext[5]) if ext is not None and direction == "AXIS2" else (ext[2], ext[3]) if ext is not None else None
+            if got is None or got[0] > span[0] + tol or got[1] < span[1] - tol:
+                raise DataspatiumError("its opening %s does not reach through its new body%s; change the opening first, or ask the person what to do with it"
+                                       % (self.element_label(o), "" if got is None else " (it runs from %.4g to %.4g m, the body from %.4g to %.4g m)" % (got[0] * s, got[1] * s, span[0] * s, span[1] * s)))
+        return out
+
+    @staticmethod
+    def scalable_profile(p):
+        """Whether layer_items can scale a profile's y: an IfcRectangleProfileDef that is not turned, or an outline (with voids too) of
+        IfcPolylines or IfcIndexedPolyCurves of straight segments."""
+        if p.is_a() in ("IfcRectangleProfileDef", "IfcRoundedRectangleProfileDef"):
+            ref = getattr(p.Position, "RefDirection", None) if p.Position is not None else None
+            return ref is None or abs(float(ref.DirectionRatios[1])) < 1e-9 and float(ref.DirectionRatios[0]) > 0
+        if not p.is_a("IfcArbitraryClosedProfileDef"):
+            return False
+        for c in [p.OuterCurve] + list(getattr(p, "InnerCurves", None) or ()):
+            if not (c.is_a("IfcPolyline") or (c.is_a("IfcIndexedPolyCurve") and all(x.is_a("IfcLineIndex") for x in (c.Segments or ())))):
+                return False
+        return True
+
+    def apply_layer_fit(self, plan):
+        """Fit an element as layer_fit planned it."""
+        e = plan["e"]
+        if plan["how"] == "wall":
+            self.edit_wall(e, {}, fit=plan["fit"])
+        elif plan["how"] == "slab":
+            holes = self.slab_holes(e) if getattr(e, "HasOpenings", None) else []
+            self.edit_slab(e, {}, fit=plan["fit"])
+            if holes:  # openings of create_slab_opening's form go through it as before (1.33.0)
+                self.refit_slab_holes(e, holes)
+        else:
+            a, k = plan["a"], plan["k"]
+            for x in plan["items"]:
+                item = x["item"]
+                if x["how"] == "depth":
+                    if item.Position is None:
+                        item.Position = self.axis3(0, 0, 0)
+                    pos = self.own(item, "Position")
+                    c = ([float(v) for v in pos.Location.Coordinates] + [0.0, 0.0, 0.0])[:3]
+                    self.set_point(pos, "Location", [round(c[i] + x["step"] * x["axis"][i], 9) + 0.0 for i in range(3)])
+                    item.Depth = round(x["depth"], 9)
+                    continue
+                p = self.own(item, "SweptArea")
+                if p.is_a("IfcRectangleProfileDef"):
+                    if p.Position is None:
+                        p.Position = self.m.createIfcAxis2Placement2D(self.point(0.0, 0.0), None)
+                    pos = self.own(p, "Position")
+                    c = [float(v) for v in pos.Location.Coordinates]
+                    self.set_point(pos, "Location", (c[0], round(a + (c[1] - a) * k, 9) + 0.0))
+                    p.YDim = round(float(p.YDim) * k, 9)
+                    continue
+                was = p.OuterCurve
+                p.OuterCurve = self.scaled_curve(was, a, k)
+                self.drop(was)
+                inner = list(getattr(p, "InnerCurves", None) or ())
+                if inner:
+                    p.InnerCurves = [self.scaled_curve(c, a, k) for c in inner]
+                    for c in inner:
+                        self.drop(c)
+            if e.is_a("IfcCovering") and any(r.is_a("IfcRelDefinesByProperties") and r.RelatingPropertyDefinition.is_a("IfcElementQuantity")
+                                             and r.RelatingPropertyDefinition.Name == "Qto_CoveringBaseQuantities" for r in (getattr(e, "IsDefinedBy", None) or ())):
+                self.write_qto(e, "Qto_CoveringBaseQuantities", {"Width": ("length", plan["thickness"])})
+            whole = self.roof_of(e) if e.is_a("IfcSlab") else None
+            if whole is not None:
+                self.touch(whole)
+        self.touch(e)
+
+    def scaled_curve(self, curve, a, k):
+        """A new 2D outline like curve (an IfcPolyline or IfcIndexedPolyCurve) with each point's y at a + (y - a) * k."""
+        if curve.is_a("IfcPolyline"):
+            pts = [[float(c) for c in p.Coordinates] for p in curve.Points]
+            closed = len(pts) > 2 and pts[0] == pts[-1]
+            made = [self.point(*([q[0], round(a + (q[1] - a) * k, 9) + 0.0] + q[2:])) for q in (pts[:-1] if closed else pts)]
+            return self.m.createIfcPolyline(made + made[:1] if closed else made)
+        points = curve.Points
+        coords = [[float(c) for c in q] for q in points.CoordList]
+        scaled = self.m.create_entity(points.is_a(), CoordList=[[q[0], round(a + (q[1] - a) * k, 9) + 0.0] + q[2:] for q in coords])
+        return self.m.create_entity("IfcIndexedPolyCurve", Points=scaled, Segments=curve.Segments, SelfIntersect=curve.SelfIntersect)
 
     # -- another class for an element, in place (1.30.0, catalogue 1.26.0)
     # The predefined property sets (IfcPreDefinedPropertySet) that belong to doors and windows alone, by the classes they belong to.
@@ -13225,15 +13546,16 @@ class _ChangeSet:
             pts += [_cs_at(rel, (list(p) + [0.0])[:3]) for p in got]
         return pts
 
-    def foreign_opening(self, opening, wall, f, box, thickness=None, mirror=False):
+    def foreign_opening(self, opening, wall, f, box, thickness=None, mirror=False, across=0.0):
         """Why an opening of another form than create_opening's (opening_extent's box) cannot stay in a wall (wall_frame f) that
         edit_wall changes, or None: with thickness (metres) it must reach through the wall as thick already, for its body is not
-        resized, and be no recess; mirrored, its body must be its own mirror image along the wall, for it is moved, not mirrored."""
+        resized, and be no recess, its middle moved across by `across` (file units, edit_type); mirrored, its body must be its own
+        mirror image along the wall, for it is moved, not mirrored."""
         tol = self.u(0.001)
         if thickness is not None:
             if self.is_recess(opening):
                 return "is a recess whose body is not create_opening's box, so its depth cannot follow a new thickness"
-            cy, half = float(f["box"].SweptArea.Position.Location.Coordinates[1]), self.u(thickness) / 2.0
+            cy, half = float(f["box"].SweptArea.Position.Location.Coordinates[1]) + across, self.u(thickness) / 2.0
             if box[4] > cy - half + tol or box[5] < cy + half - tol:
                 return ("is not create_opening's box and does not reach through a wall %.4g m thick (it runs from %.4g to %.4g m across the wall's middle)"
                         % (thickness, (box[4] - cy) * self.scale, (box[5] - cy) * self.scale))

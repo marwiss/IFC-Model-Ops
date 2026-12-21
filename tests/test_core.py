@@ -5312,9 +5312,10 @@ class BonsaiWallTest(unittest.TestCase):
     MITRED = [(0.0, 0.0), (0.2, 0.2), (4.8, 0.2), (5.0, 0.0)]  # Bonsai's order, its layers on the axis's left
 
     @staticmethod
-    def model(corners=MITRED, length=5.0, closing=False):
+    def model(corners=MITRED, length=5.0, closing=False, tilt=0.0):
         """A storey Plan 1 and a wall W1 drawn as Bonsai draws it: its Axis an IfcIndexedPolyCurve from (0, 0) to (length, 0), its body
-        an IfcExtrudedAreaSolid 3 m high of an IfcArbitraryClosedProfileDef of the corners, its outline an IfcIndexedPolyCurve."""
+        an IfcExtrudedAreaSolid 3 m high of an IfcArbitraryClosedProfileDef of the corners, its outline an IfcIndexedPolyCurve; tilt
+        puts the Axis's end that far off its x, as Bonsai leaves a few micrometres."""
         import ifcopenshell.api.root
         import ifcopenshell.api.spatial
         model = base_model()
@@ -5327,7 +5328,7 @@ class BonsaiWallTest(unittest.TestCase):
         ifcopenshell.api.spatial.assign_container(model, products=[wall], relating_structure=storey)
         origin = model.createIfcAxis2Placement3D(model.createIfcCartesianPoint((0.0, 0.0, 0.0)), None, None)
         wall.ObjectPlacement = model.createIfcLocalPlacement(storey.ObjectPlacement, origin)
-        line = model.createIfcIndexedPolyCurve(model.createIfcCartesianPointList2D([(0.0, 0.0), (length, 0.0)]), None, None)
+        line = model.createIfcIndexedPolyCurve(model.createIfcCartesianPointList2D([(0.0, 0.0), (length, tilt)]), None, None)
         points = list(corners)
         outline = model.createIfcIndexedPolyCurve(model.createIfcCartesianPointList2D(points),
                                                   [model.create_entity("IfcLineIndex", list(range(1, len(points) + 1)) + [1])] if closing else None, None)
@@ -5416,6 +5417,16 @@ class BonsaiWallTest(unittest.TestCase):
                 self.assertIn(self.REFUSED, str(caught.exception))
                 self.assertEqual((model.get_max_id(), self.profile(wall)), (top, profile))
                 self.assertIn(self.REFUSED, cs.parameters(wall)["note"])
+
+    def test_axis_off_by_micrometres(self):
+        """An Axis whose end lies 3 micrometres off its x, as on Bonsai's walls in the course house, is straight; 0.1 mm is not."""
+        model, cs, wall = self.model(tilt=3e-6)
+        cs.apply([{"tool": "edit_element", "id": wall.GlobalId, "end": [4.5, 0]}])
+        self.assertEqual(self.rectangle(wall), (2.25, 0.1, 4.5, 0.2))
+        model, cs, wall = self.model(tilt=1e-4)
+        with self.assertRaises(core.ModelOpsError) as caught:
+            cs.apply([{"tool": "edit_element", "id": wall.GlobalId, "end": [4.5, 0]}])
+        self.assertIn("no straight Axis", str(caught.exception))
 
     def test_failed_step_puts_it_back(self):
         """A step refused once the wall is squared puts its profile back, and its note goes."""
@@ -5572,6 +5583,173 @@ class BonsaiOpeningTest(unittest.TestCase):
         with self.assertRaises(core.ModelOpsError) as caught:
             cs.apply([{"tool": "edit_element", "id": wall.GlobalId, "end": [4.5, 0]}])
         self.assertIn("is not placed in the wall", str(caught.exception))
+
+
+@unittest.skipUnless(HAS_IFCOPENSHELL, "IfcOpenShell is not installed")
+class EditTypeTest(unittest.TestCase):
+    """edit_type (1.43.0, catalogue 1.36.0): a layered type changed in place, and the elements of its layers fitted to them."""
+
+    @staticmethod
+    def layers(*pairs):
+        return [{"material": m, "thickness": t, "category": None, "role": None} for m, t in pairs]
+
+    @staticmethod
+    def extent(cs, e):
+        """The world's bounding box of an element's body, rounded to millimetres."""
+        pts = cs.world_points(e)
+        return tuple(tuple(round(f(p[i] for p in pts), 3) + 0.0 for i in range(3)) for f in (min, max))
+
+    @staticmethod
+    def usage(e):
+        import ifcopenshell.util.element as el
+        u = el.get_material(e, should_skip_usage=False)
+        return u.DirectionSense, round(float(u.OffsetFromReferenceLine), 6)
+
+    def test_walls_with_their_openings(self):
+        """Walls of create_wall's form take the new thickness, centred as their layers are; the set and its first layers keep their
+        entities, materials are found by name, and create_opening's openings reach through the new thickness."""
+        model = base_model()
+        cs = core.ChangeSet(model)
+        cs.apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}], "grid": None},
+                  {"tool": "define_type", "kind": "wall", "name": "YV1", "predefined_type": "SOLIDWALL",
+                   "layers": [{"material": "Brick", "thickness": 0.12, "category": "brick", "role": "outer_finish"},
+                              {"material": "Mineral wool", "thickness": 0.1, "category": None, "role": "insulation"},
+                              {"material": "Concrete", "thickness": 0.15, "category": "concrete", "role": "load_bearing"}]},
+                  {"tool": "create_wall", "storey": "Plan 1", "start": [0, 0], "end": [6, 0], "height": 3, "type": "new-1", "name": "W1"},
+                  {"tool": "create_wall", "storey": "Plan 1", "start": [6, 0], "end": [6, 4], "height": 3, "type": "new-1", "name": "W2"},
+                  {"tool": "create_opening", "wall_id": "new-2", "offset": 1, "width": 1, "height": 2.1, "sill": 0, "fill": "door"}])
+        t, w1 = cs.refs["new-1"], cs.refs["new-2"]
+        opening = w1.HasOpenings[0].RelatedOpeningElement
+        s = cs.type_layers(t)
+        guid, first, brick = t.GlobalId, s.MaterialLayers[0], s.MaterialLayers[0].Material
+        cs.apply([{"tool": "edit_type", "id": guid, "name": "YV2", "layers": [
+            {"material": "Brick", "thickness": 0.12, "category": "brick", "role": "outer_finish"},
+            {"material": "Wood fibre", "thickness": 0.2, "category": "wood", "role": "insulation"}]}])
+        self.assertEqual((t.GlobalId, t.Name, s.LayerSetName, cs.type_layers(t).id()), (guid, "YV2", "YV2", s.id()), "the same type and set, renamed")
+        self.assertEqual([(x.Material.Name, round(x.LayerThickness, 6)) for x in s.MaterialLayers], [("Brick", 0.12), ("Wood fibre", 0.2)])
+        self.assertEqual((s.MaterialLayers[0], s.MaterialLayers[0].Material), (first, brick), "the first layer and its material kept")
+        self.assertEqual(len(model.by_type("IfcMaterialLayer")), 2, "the layer left over is removed")
+        self.assertEqual(cs.parameters(w1)["thickness"], 0.32)
+        self.assertEqual(self.extent(cs, w1)[0][1], -0.16, "centred on its axis as before")
+        self.assertEqual(self.usage(w1), ("POSITIVE", -0.16))
+        self.assertEqual(round(core._ChangeSet.wall_box(opening).SweptArea.YDim, 6), 0.36, "the opening as much narrower, still through it")
+        self.assertIsNone(cs.opening_outside(opening, w1))
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        cs.apply([{"tool": "edit_type", "id": guid, "predefined_type": "PARTITIONING"}])
+        self.assertEqual((t.PredefinedType, cs.parameters(w1)["thickness"]), ("PARTITIONING", 0.32))
+
+    def test_ifc2x3(self):
+        """IFC2X3 has neither material categories nor layer roles, which a note says; the walls are fitted as in IFC4."""
+        model = base_model("IFC2X3")
+        cs = core.ChangeSet(model)
+        cs.apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}], "grid": None},
+                  {"tool": "define_type", "kind": "wall", "name": "YV1", "layers": self.layers(("Brick", 0.12), ("Concrete", 0.15))},
+                  {"tool": "create_wall", "storey": "Plan 1", "start": [0, 0], "end": [6, 0], "height": 3, "type": "new-1", "name": "W1"}])
+        cs.apply([{"tool": "edit_type", "id": "new-1", "layers": [{"material": "Brick", "thickness": 0.12, "category": "brick", "role": "outer_finish"},
+                                                                  {"material": "Concrete", "thickness": 0.2, "category": None, "role": None}]}])
+        self.assertEqual(cs.parameters(cs.refs["new-2"])["thickness"], 0.32)
+        self.assertTrue(any("IFC2X3 has no material categories" in n for n in cs.notes), cs.notes)
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
+    def bonsai(self, sense="POSITIVE"):
+        """BonsaiWallTest's wall, 0.2 m thick from its axis to its left (or with NEGATIVE to its right), typed by a wall type of one
+        layer with a usage of its own, offset 0, as Bonsai writes it."""
+        model, cs, wall = BonsaiWallTest.model(corners=[(0.0, 0.0), (0.2, 0.2), (4.8, 0.2), (5.0, 0.0)] if sense == "POSITIVE"
+                                               else [(0.0, 0.0), (0.2, -0.2), (4.8, -0.2), (5.0, 0.0)])
+        cs.apply([{"tool": "define_type", "kind": "wall", "name": "B1", "layers": self.layers(("Stud", 0.2))}])
+        t = cs.refs["new-1"]
+        cs.relate_type(wall, t)
+        cs.associate(wall, model.create_entity("IfcMaterialLayerSetUsage", ForLayerSet=cs.type_layers(t), LayerSetDirection="AXIS2",
+                                               DirectionSense=sense, OffsetFromReferenceLine=0.0))
+        return model, cs, wall, t
+
+    def test_bonsai_wall_from_its_face(self):
+        """A wall Bonsai drew from one face keeps that face on its axis, squared first, with Bonsai's opening reaching through."""
+        for sense, face in (("POSITIVE", (0.0, 0.25)), ("NEGATIVE", (-0.25, 0.0))):
+            with self.subTest(sense):
+                model, cs, wall, t = self.bonsai(sense)
+                o, _window = BonsaiOpeningTest.opening(model, wall)
+                cs.apply([{"tool": "edit_type", "id": t.GlobalId, "layers": self.layers(("Stud", 0.25))}])
+                self.assertEqual(self.extent(cs, wall)[0][1], face[0])
+                self.assertEqual(self.extent(cs, wall)[1][1], face[1])
+                self.assertEqual(self.usage(wall), (sense, 0.0), "the reference line stays at the face")
+                self.assertEqual(tuple(round(v, 6) for v in cs.opening_extent(o, wall)[4:]), (-0.3, 0.3), "Bonsai's opening as it was")
+                self.assertEqual(sum("square now" in n for n in cs.notes), 1)
+
+    def test_refused_leaves_the_model(self):
+        """A wall whose opening does not reach through the new thickness refuses the step, naming it, after another wall of the type
+        was squared by the check: the model is as it was, to the letter."""
+        model, cs, wall, t = self.bonsai()
+        cs.apply([{"tool": "copy_elements", "ids": [wall.GlobalId], "dx": 0, "dy": 3, "dz": 0}])
+        copy = cs.refs["new-2"]
+        o, _window = BonsaiOpeningTest.opening(model, copy, through=0.15)
+        self.assertLess(wall.id(), copy.id(), "the wall checked first is squared before the copy refuses")
+        text, notes = model.to_string(), list(cs.notes)
+        with self.assertRaises(core.ModelOpsError) as caught:
+            cs.apply([{"tool": "edit_type", "id": t.GlobalId, "name": "B2", "layers": self.layers(("Stud", 0.25))}])
+        message = str(caught.exception)
+        self.assertIn("IfcWall %s" % cs.element_label(copy), message)
+        self.assertIn("does not reach through a wall 0.25 m thick", message)
+        self.assertEqual(model.to_string(), text, "nothing changed")
+        self.assertEqual(cs.notes, notes)
+
+    def test_slab_roof_and_coverings(self):
+        """A slab keeps its top, a roof's slabs their undersides, a cladding the face on its wall and a flooring its underside on the
+        slab, with its width."""
+        import ifcopenshell.util.element as el
+        house = CoveringTest()
+        model, cs = house.house()
+        cs.apply([{"tool": "define_type", "kind": "slab", "name": "BJ1", "layers": self.layers(("Concrete", 0.2))},
+                  {"tool": "create_slab", "storey": "Plan 1", "outline": [[8, 0], [12, 0], [12, 3], [8, 3]], "type": "new-10", "name": "Deck"},
+                  {"tool": "define_type", "kind": "roof", "name": "T1", "layers": self.layers(("Tiles", 0.05), ("Rafters", 0.2))},
+                  {"tool": "create_roof", "storey": "Plan 1", "shape": "gable", "outline": [[14, 0], [20, 0], [20, 5], [14, 5]], "pitch": 30,
+                   "overhang": 0.3, "type": "new-12", "ridge": "x", "name": "Roof"},
+                  {"tool": "define_type", "kind": "covering", "name": "Board", "predefined_type": "CLADDING",
+                   "layers": self.layers(("Spruce", 0.022), ("Battens", 0.028))},
+                  {"tool": "create_coverings", "ids": ["new-3"], "type": "new-14"},
+                  {"tool": "create_coverings", "ids": ["new-8"], "type": "new-9"}])
+        deck, roof, cladding, flooring = cs.refs["new-11"], cs.refs["new-13"], cs.refs["new-15"], cs.refs["new-16"]
+        slabs = cs.parts_of(roof)
+        under = [self.extent(cs, x)[0][2] for x in slabs]
+        floor = self.extent(cs, flooring)
+        cs.apply([{"tool": "edit_type", "id": "new-10", "layers": self.layers(("Concrete", 0.3))},
+                  {"tool": "edit_type", "id": "new-12", "layers": self.layers(("Tiles", 0.05), ("Rafters", 0.25))},
+                  {"tool": "edit_type", "id": "new-14", "layers": self.layers(("Spruce", 0.022), ("Battens", 0.058))},
+                  {"tool": "edit_type", "id": "new-9", "layers": self.layers(("Oak", 0.014), ("Underlay", 0.016))}])
+        self.assertEqual((cs.parameters(deck)["thickness"], self.extent(cs, deck)[1][2]), (0.3, 2.7), "its top at the storey")
+        self.assertEqual([self.extent(cs, x)[0][2] for x in slabs], under, "the roof's undersides stay")
+        self.assertEqual(round(cs.roof_frame(roof)["thickness"], 6), 0.3)
+        self.assertEqual(self.extent(cs, cladding), ((-0.15, 4.1, 0.0), (6.1, 4.18, 2.7)), "on the wall's face, as thick as its layers")
+        self.assertEqual(self.usage(cladding), ("POSITIVE", -0.18))
+        self.assertEqual(el.get_pset(cladding, "Qto_CoveringBaseQuantities", "Width"), 0.08)
+        self.assertEqual(self.extent(cs, flooring), (floor[0], floor[1][:2] + (round(floor[1][2] + 0.008, 3),)), "its underside on the slab")
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
+    def test_notes_and_refusals(self):
+        """An element of the type without a usage of its layers keeps its body, with a note; what edit_type does not take is refused."""
+        model, cs, wall, t = self.bonsai()
+        cs.apply([{"tool": "create_wall", "storey": "Plan 1", "start": [0, 5], "end": [4, 5], "thickness": 0.2, "height": 3, "name": "Untyped"},
+                  {"tool": "define_type", "kind": "door", "name": "D1"},
+                  {"tool": "define_type", "kind": "slab", "name": "BJ1", "layers": self.layers(("Concrete", 0.2))},
+                  {"tool": "define_type", "kind": "wall", "name": "B9", "layers": self.layers(("Stud", 0.1))}])
+        plain = cs.refs["new-2"]
+        cs.relate_type(plain, t)  # typed, but without a usage of the type's layers
+        cs.apply([{"tool": "edit_type", "id": t.GlobalId, "layers": self.layers(("Stud", 0.22))}])
+        self.assertEqual(cs.parameters(plain)["thickness"], 0.2)
+        self.assertTrue(any("no layer set usage of its layers" in n and "Untyped" in n for n in cs.notes), cs.notes)
+        cs.associate(cs.refs["new-5"], cs.type_layers(t))  # B9 shares B1's layers from here on
+        for op, words in (({"id": "new-2", "name": "X"}, "must name a type"),
+                          ({"id": "new-3", "name": "X"}, "edit_fill_type"),
+                          ({"id": t.GlobalId}, "nothing to change"),
+                          ({"id": t.GlobalId, "name": "b9"}, "of the same name already"),
+                          ({"id": "new-4", "predefined_type": "ROOF"}, "kind roof"),
+                          ({"id": "new-4", "predefined_type": "PARTITIONING"}, "is not a PredefinedType"),
+                          ({"id": t.GlobalId, "layers": self.layers(("Stud", 0.3))}, "are also those of IfcWallType"),
+                          ({"id": "new-4", "layers": [{"material": "Stud", "thickness": 0, "category": None, "role": None}]}, "layer 1")):
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([dict({"tool": "edit_type"}, **op)])
+                self.assertIn(words, str(caught.exception))
 
 
 if __name__ == "__main__":
