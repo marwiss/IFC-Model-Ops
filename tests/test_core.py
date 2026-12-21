@@ -5312,9 +5312,10 @@ class BonsaiWallTest(unittest.TestCase):
     MITRED = [(0.0, 0.0), (0.2, 0.2), (4.8, 0.2), (5.0, 0.0)]  # Bonsai's order, its layers on the axis's left
 
     @staticmethod
-    def model(corners=MITRED, length=5.0, closing=False):
+    def model(corners=MITRED, length=5.0, closing=False, tilt=0.0):
         """A storey Plan 1 and a wall W1 drawn as Bonsai draws it: its Axis an IfcIndexedPolyCurve from (0, 0) to (length, 0), its body
-        an IfcExtrudedAreaSolid 3 m high of an IfcArbitraryClosedProfileDef of the corners, its outline an IfcIndexedPolyCurve."""
+        an IfcExtrudedAreaSolid 3 m high of an IfcArbitraryClosedProfileDef of the corners, its outline an IfcIndexedPolyCurve; tilt
+        puts the Axis's end that far off its x, as Bonsai leaves a few micrometres."""
         import ifcopenshell.api.root
         import ifcopenshell.api.spatial
         model = base_model()
@@ -5327,7 +5328,7 @@ class BonsaiWallTest(unittest.TestCase):
         ifcopenshell.api.spatial.assign_container(model, products=[wall], relating_structure=storey)
         origin = model.createIfcAxis2Placement3D(model.createIfcCartesianPoint((0.0, 0.0, 0.0)), None, None)
         wall.ObjectPlacement = model.createIfcLocalPlacement(storey.ObjectPlacement, origin)
-        line = model.createIfcIndexedPolyCurve(model.createIfcCartesianPointList2D([(0.0, 0.0), (length, 0.0)]), None, None)
+        line = model.createIfcIndexedPolyCurve(model.createIfcCartesianPointList2D([(0.0, 0.0), (length, tilt)]), None, None)
         points = list(corners)
         outline = model.createIfcIndexedPolyCurve(model.createIfcCartesianPointList2D(points),
                                                   [model.create_entity("IfcLineIndex", list(range(1, len(points) + 1)) + [1])] if closing else None, None)
@@ -5416,6 +5417,16 @@ class BonsaiWallTest(unittest.TestCase):
                 self.assertIn(self.REFUSED, str(caught.exception))
                 self.assertEqual((model.get_max_id(), self.profile(wall)), (top, profile))
                 self.assertIn(self.REFUSED, cs.parameters(wall)["note"])
+
+    def test_axis_off_by_micrometres(self):
+        """An Axis whose end lies 3 micrometres off its x, as on Bonsai's walls in the course house, is straight; 0.1 mm is not."""
+        model, cs, wall = self.model(tilt=3e-6)
+        cs.apply([{"tool": "edit_element", "id": wall.GlobalId, "end": [4.5, 0]}])
+        self.assertEqual(self.rectangle(wall), (2.25, 0.1, 4.5, 0.2))
+        model, cs, wall = self.model(tilt=1e-4)
+        with self.assertRaises(core.ModelOpsError) as caught:
+            cs.apply([{"tool": "edit_element", "id": wall.GlobalId, "end": [4.5, 0]}])
+        self.assertIn("no straight Axis", str(caught.exception))
 
     def test_failed_step_puts_it_back(self):
         """A step refused once the wall is squared puts its profile back, and its note goes."""

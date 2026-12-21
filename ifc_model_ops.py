@@ -36,6 +36,8 @@ import threading
 
 FORM = "dataspatium-tools/1"
 __version__ = "1.43.0"
+# How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
+AXIS_SKEW = 1e-5
 
 
 class _NotMirrored(Exception):
@@ -5133,7 +5135,7 @@ class _ChangeSet:
         why = None
         if rel is None:
             why = "it is in no storey, or its placement cannot be read"
-        elif not line or len(line) != 2 or abs(line[0][1] - line[1][1]) > self.u(1e-6) or abs(line[1][0] - line[0][0]) < self.u(0.01):
+        elif not line or len(line) != 2 or abs(line[0][1] - line[1][1]) > self.u(AXIS_SKEW) or abs(line[1][0] - line[0][0]) < self.u(0.01):
             why = "it has no straight Axis of two points along its x"
         elif box is None and quad is None:
             why = "its body is not one extruded rectangle along its axis"
