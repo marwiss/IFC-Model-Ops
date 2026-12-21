@@ -3189,6 +3189,21 @@ class SeparationLineTest(unittest.TestCase):
         self.assertFalse([b for s in (living, kitchen) for b in s.BoundedBy if b.RelatedBuildingElement is None])
         self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
 
+    def test_bounds_anew_keeping_faces(self):
+        """A wall made in a room bounds the space anew, and its boundaries whose faces stay as they were keep their geometry (1.40.1):
+        two versions on the same base that each add a wall in the room do not both rewrite every face of the space."""
+        model, cs = self.plan()
+        cs.apply([{"tool": "create_spaces", "storey": "Plan 0", "rooms": [{"at": [2, 2], "name": "Living room"}]}])
+        space = [x for x in model.by_type("IfcSpace") if x.Name == "Living room"][0]
+        before = {b.id(): b.ConnectionGeometry.id() for b in space.BoundedBy if b.ConnectionGeometry is not None}
+        self.assertTrue(before)
+        cs.apply([{"tool": "create_wall", "storey": "Plan 0", "start": [1.5, 1.0], "end": [3.5, 1.0], "thickness": 0.1, "height": 2.7}])
+        after = {b.id(): b.ConnectionGeometry.id() for b in space.BoundedBy if b.ConnectionGeometry is not None}
+        kept = [i for i in before if after.get(i) == before[i]]
+        self.assertTrue(kept, "unchanged faces keep their IfcConnectionSurfaceGeometry: %s -> %s" % (before, after))
+        self.assertEqual(sum(1 for _ in model.by_type("IfcConnectionSurfaceGeometry")), len(after), "no geometry left behind")
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
     def test_closes_an_open_room(self):
         """Three walls and a line across the open side make a room, which create_spaces finds."""
         model = base_model()

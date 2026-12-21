@@ -35,7 +35,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.40.0"
+__version__ = "1.40.1"
 
 
 class _NotMirrored(Exception):
@@ -2815,15 +2815,20 @@ class _ChangeSet:
             self.unbound(reuse)
             reuse = None
         rel = reuse if reuse is not None else self.m.create_entity(cls, GlobalId=guid or ifcopenshell.guid.new())
+        # A face as it was keeps its geometry, so that a version that bounds a space anew changes only what moved (two versions made
+        # on the same base then merge without a conflict on every boundary of the space).
+        plan = self.face_plan(space, face) if face is not None else None
         old = rel.ConnectionGeometry
-        if old is not None:
+        kept = old is not None and plan is not None and self.same_face(old, plan)
+        if old is not None and not kept:
             rel.ConnectionGeometry = None
             ifcopenshell.util.element.remove_deep2(self.m, old)
         rel.RelatingSpace = space
         rel.RelatedBuildingElement = element
         rel.PhysicalOrVirtualBoundary = "VIRTUAL" if virtual else "PHYSICAL"
         rel.InternalOrExternalBoundary = side
-        rel.ConnectionGeometry = self.face_geometry(space, face) if face is not None else None
+        if not kept:
+            rel.ConnectionGeometry = self.face_geometry(space, face, plan) if face is not None else None
         if first:
             rel.ParentBoundary = parent
         else:
@@ -2832,10 +2837,10 @@ class _ChangeSet:
             rel.OwnerHistory = self.owner
         return rel
 
-    def face_geometry(self, space, face):
-        """The IfcConnectionSurfaceGeometry of a face in the space's object coordinates, in file units. face: "o" (the plane's origin),
-        "x" (its u direction) and "z" (its normal, away from the space) in the world in metres, and "rings": the outer ring and the
-        holes as 3D points in the world in metres, on the plane."""
+    def face_plan(self, space, face):
+        """A face's geometry before it is written (face_geometry): its plane's origin, normal and u direction in the space's object
+        coordinates and file units, rounded as written, and its outer ring and holes as the corners of their closed polylines in the
+        plane's (u, v), the outer ring counter-clockwise about the normal and the holes clockwise."""
         from shapely.geometry import Polygon
         from shapely.geometry.polygon import orient
         back = _cs_invert(_cs_placement(space.ObjectPlacement))
@@ -2854,15 +2859,50 @@ class _ChangeSet:
         rings = [[uv(p) for p in ring] for ring in face["rings"]]
         poly = orient(Polygon(rings[0], rings[1:]), sign=1.0)  # the outer ring counter-clockwise about the normal, the holes clockwise
 
-        def curve(ring):
+        def corners(ring):
             pts = []
             for c in list(ring.coords)[:-1]:
                 if not pts or pts[-1] != c:
                     pts.append(c)
-            return self.closed(pts)
-        position = self.m.createIfcAxis2Placement3D(self.point(*[round(c, 9) + 0.0 for c in o]), self.direction(*[round(c, 12) + 0.0 for c in z]),
-                                                    self.direction(*[round(c, 12) + 0.0 for c in x]))
-        surface = self.m.createIfcCurveBoundedPlane(self.m.createIfcPlane(position), curve(poly.exterior), [curve(r) for r in poly.interiors])
+            while len(pts) > 1 and pts[-1] == pts[0]:
+                pts.pop()
+            return pts
+        return {"o": [round(c, 9) + 0.0 for c in o], "z": [round(c, 12) + 0.0 for c in z], "x": [round(c, 12) + 0.0 for c in x],
+                "outer": corners(poly.exterior), "holes": [corners(r) for r in poly.interiors]}
+
+    def same_face(self, geometry, plan):
+        """Whether an IfcConnectionSurfaceGeometry written by face_geometry is the face planned (face_plan): the same plane and the
+        same rings, corner by corner."""
+        surface = getattr(geometry, "SurfaceOnRelatingElement", None)
+        if surface is None or not surface.is_a("IfcCurveBoundedPlane") or getattr(geometry, "SurfaceOnRelatedElement", None) is not None:
+            return False
+        position = getattr(surface.BasisSurface, "Position", None)
+        if position is None or position.Axis is None or position.RefDirection is None:
+            return False
+
+        def near(a, b):
+            return a is not None and len(a) == len(b) and all(abs(float(p) - float(q)) <= 1e-9 for p, q in zip(a, b))
+
+        def ring(curve):
+            if curve is None or not curve.is_a("IfcPolyline"):
+                return None
+            pts = [tuple(p.Coordinates) for p in curve.Points]
+            return pts[:-1] if len(pts) > 1 and pts[-1] == pts[0] else pts
+
+        def rings_near(a, b):
+            return a is not None and len(a) == len(b) and all(near(p, q) for p, q in zip(a, b))
+        holes = list(surface.InnerBoundaries or ())
+        return (near(position.Location.Coordinates, plan["o"]) and near(position.Axis.DirectionRatios, plan["z"])
+                and near(position.RefDirection.DirectionRatios, plan["x"]) and rings_near(ring(surface.OuterBoundary), plan["outer"])
+                and len(holes) == len(plan["holes"]) and all(rings_near(ring(c), h) for c, h in zip(holes, plan["holes"])))
+
+    def face_geometry(self, space, face, plan=None):
+        """The IfcConnectionSurfaceGeometry of a face in the space's object coordinates, in file units. face: "o" (the plane's origin),
+        "x" (its u direction) and "z" (its normal, away from the space) in the world in metres, and "rings": the outer ring and the
+        holes as 3D points in the world in metres, on the plane; plan, when given, is the face's face_plan."""
+        plan = plan or self.face_plan(space, face)
+        position = self.m.createIfcAxis2Placement3D(self.point(*plan["o"]), self.direction(*plan["z"]), self.direction(*plan["x"]))
+        surface = self.m.createIfcCurveBoundedPlane(self.m.createIfcPlane(position), self.closed(plan["outer"]), [self.closed(r) for r in plan["holes"]])
         return self.m.createIfcConnectionSurfaceGeometry(surface, None)
 
     def maintained(self, rel):
