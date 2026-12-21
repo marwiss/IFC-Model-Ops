@@ -30,9 +30,9 @@ class CatalogueTest(unittest.TestCase):
     def test_real_catalogue_is_clean(self):
         self.assertEqual(check_catalogue.check(self.catalogue), [])
 
-    def test_sixty_four_operations_each_with_an_example(self):
+    def test_sixty_five_operations_each_with_an_example(self):
         ops = self.catalogue["operations"]
-        self.assertEqual(len(ops), 64)
+        self.assertEqual(len(ops), 65)
         self.assertTrue(all(o["examples"] for o in ops))
 
     def test_missing_required_key(self):
@@ -66,6 +66,9 @@ class CatalogueTest(unittest.TestCase):
         broken = copy.deepcopy(self.catalogue)
         self.op(broken, "assign_phase")["examples"][0]["operation"]["phase"] = "new-39"
         self.assertIn("operation assign_phase: examples[0]: phase new-39 names what create_existing_building made, of kind element, not phase", check_catalogue.check(broken))
+        broken = copy.deepcopy(self.catalogue)
+        self.op(broken, "edit_type")["examples"][0]["operation"]["id"] = "new-4"
+        self.assertIn("operation edit_type: examples[0]: id new-4 names what create_wall made, of kind element, not type", check_catalogue.check(broken))
         self.assertFalse(check_catalogue.in_change_set({"tool": "copy_elements", "ids": ["2Wq7Hn0xK4vBc9Ls1Df3gT"]}))
         self.assertEqual(check_catalogue.refs_made({"tool": "array_elements", "ids": ["new-1", "new-2"], "count": 3}, "per_item"), 4)
 

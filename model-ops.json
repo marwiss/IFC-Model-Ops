@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.35.0",
+  "catalogue": "1.36.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -43,7 +43,7 @@
       "value": 200,
       "unit": "characters",
       "applies": "validator",
-      "where": "the texts the validator cuts to this length: names, descriptions, long names, set_approval's texts, set_reference_designation's designations, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name; define_pset_template's names, ifc_class and predefined_type of change_class, create_assembly's name, predefined_type, object_type and type_name, create_coverings' name, create_slab_opening's name, define_type_from_element's name, create_separation_line's storey and name, create_terrain's name, create_building's name, long_name and description, create_storeys_and_grid's building, create_existing_building's name and building, create_property_line's name and land_id, copy_building's id and name, create_phase's name, identification, description, schedule and sequence_after, assign_phase's phase and remove_phase's id (set_attributes has attribute_length)"
+      "where": "the texts the validator cuts to this length: names, descriptions, long names, set_approval's texts, set_reference_designation's designations, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name; define_pset_template's names, ifc_class and predefined_type of change_class, create_assembly's name, predefined_type, object_type and type_name, create_coverings' name, create_slab_opening's name, define_type_from_element's name, create_separation_line's storey and name, create_terrain's name, create_building's name, long_name and description, create_storeys_and_grid's building, create_existing_building's name and building, create_property_line's name and land_id, copy_building's id and name, create_phase's name, identification, description, schedule and sequence_after, assign_phase's phase and remove_phase's id, edit_type's name (set_attributes has attribute_length)"
     },
     "attribute_length": {
       "value": 255,
@@ -126,12 +126,12 @@
       "applies": "both",
       "where": "a thickness, width, height or shape.depth given with a type equals the type's within this (create_wall, create_slab, create_roof, create_opening, create_element, edit_element)"
     },
-    "max_layers": {"value": 20, "unit": "count", "applies": "both", "where": "define_type: layers"},
+    "max_layers": {"value": 20, "unit": "count", "applies": "both", "where": "define_type and edit_type: layers"},
     "max_layers_thickness": {
       "value": 5,
       "unit": "m",
       "applies": "both",
-      "where": "define_type: the layers' thicknesses together; create_coverings: thickness"
+      "where": "define_type and edit_type: the layers' thicknesses together; create_coverings: thickness"
     },
     "fill_min_size": {
       "value": 0.3,
@@ -6617,6 +6617,91 @@
         {
           "tool": {"id": "2Qb7Lm0Xr9TfHw4kNc1vZa", "confirm": true},
           "operation": {"tool": "remove_phase", "id": "2Qb7Lm0Xr9TfHw4kNc1vZa", "confirm": true}
+        }
+      ]
+    },
+    {
+      "name": "edit_type",
+      "since": "1.36.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Change a wall, slab, roof or covering type's layers, name or predefined type in place, and its elements with it.",
+      "description": "Change a layered type (id: its GlobalId, id or ref; a wall, slab, roof or covering type, or any type whose material is an IfcMaterialLayerSet) in place, as Bonsai edits one, keeping its GlobalId and its layer set. name renames it (and its layer set when that has its name); predefined_type is its PredefinedType from its class's list (a roof type stays ROOF, a slab type does not become one); layers is the full new list of its layers in define_type's form and order, each {material, thickness in metres, category, role}: for a wall from its right side to its left, for a slab, a roof or a covering from the top down (a cladding from its outer face in). The layers are written into the set in place, materials found or made by name as define_type does; null keeps what the type has. When the layers' thickness changes, every element whose layer set usage uses them is fitted to it, and its usage keeps the layers' place about its reference line or plane (OffsetFromReferenceLine scaled in proportion, DirectionSense as it is: a centred wall stays centred, a wall drawn from one face keeps that face), a covering keeping the face against what it covers instead: walls as edit_element changes their thickness (also walls drawn by Bonsai, squared first, with openings that must reach through the new thickness already; create_opening's openings follow), slabs of create_slab's form as edit_element does, and other elements (roof slabs, coverings, slabs drawn by other programs) by their extrusions, whose openings must reach through the new body already. Every element is checked first: when one cannot take the new thickness the step is refused, naming it and why, and nothing changes. An element of the type without a layer set usage of its layers keeps its body, which a note says. Doors and windows are edit_fill_type's; a type that shares its layer set with another type is refused.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "edit_type"},
+          "id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "predefined_type": {"type": "string", "pattern": "^(?!USERDEFINED$)[A-Z][A-Z0-9_]*$"},
+          "layers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "material": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+                "thickness": {"type": "number", "exclusiveMinimum": 0},
+                "category": {"type": ["string", "null"], "enum": ["concrete", "steel", "aluminium", "block", "brick", "stone", "wood", "glass", "gypsum", "plastic", "earth", null], "x-enum": "material_categories"},
+                "role": {"type": ["string", "null"], "enum": ["load_bearing", "insulation", "inner_finish", "outer_finish", null], "x-enum": "layer_roles"}
+              },
+              "required": ["material", "thickness", "category", "role"],
+              "additionalProperties": false
+            },
+            "minItems": 1,
+            "maxItems": 20
+          }
+        },
+        "required": ["tool", "id"],
+        "additionalProperties": false,
+        "minProperties": 3
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {"type": ["integer", "string"]},
+          "name": {"type": ["string", "null"]},
+          "predefined_type": {"type": ["string", "null"]},
+          "layers": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "material": {"type": "string"},
+                "thickness": {"type": "number"},
+                "category": {"type": ["string", "null"], "enum": ["concrete", "steel", "aluminium", "block", "brick", "stone", "wood", "glass", "gypsum", "plastic", "earth", null], "x-enum": "material_categories"},
+                "role": {"type": ["string", "null"], "enum": ["load_bearing", "insulation", "inner_finish", "outer_finish", null], "x-enum": "layer_roles"}
+              }
+            }
+          }
+        }
+      },
+      "limits": ["text_length", "max_layers", "max_layers_thickness"],
+      "examples": [
+        {
+          "tool": {
+            "id": "new-1",
+            "name": null,
+            "predefined_type": null,
+            "layers": [
+              {"material": "Render", "thickness": 0.02, "category": null, "role": "outer_finish"},
+              {"material": "Mineral wool", "thickness": 0.13, "category": null, "role": "insulation"},
+              {"material": "Concrete", "thickness": 0.2, "category": "concrete", "role": "load_bearing"}
+            ]
+          },
+          "operation": {
+            "tool": "edit_type",
+            "id": "new-1",
+            "layers": [
+              {"material": "Render", "thickness": 0.02, "category": null, "role": "outer_finish"},
+              {"material": "Mineral wool", "thickness": 0.13, "category": null, "role": "insulation"},
+              {"material": "Concrete", "thickness": 0.2, "category": "concrete", "role": "load_bearing"}
+            ]
+          }
+        },
+        {
+          "tool": {"id": "2O2Fr$t4X7Zf8NOew3FLOH", "name": "YV2 (240)", "predefined_type": "SOLIDWALL", "layers": null},
+          "operation": {"tool": "edit_type", "id": "2O2Fr$t4X7Zf8NOew3FLOH", "name": "YV2 (240)", "predefined_type": "SOLIDWALL"}
         }
       ]
     }
