@@ -35,7 +35,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.43.1"
+__version__ = "1.44.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1393,6 +1393,19 @@ class _ChangeSet:
             (layer_fit: walls by edit_wall, slabs of create_slab's form by edit_slab, others by their extrusions, layer_items), the
             usage keeping the layers' place about its reference line, a covering the face against what it covers. One element that
             cannot take it refuses the step and the model stays as it was.
+
+    Since 1.44.0 (catalogue 1.37.0; base quantities on the geometry for every element, as Bonsai's Calculate quantities), a new
+    operation:
+
+        compute_quantities {ids}
+            the elements and spaces of ids, or of the whole model with ids null, measured on their geometry by ifc5d's IfcOpenShell
+            calculator after its rules for the schema (qto_rules) and written in their own Qto_ sets with MethodOfMeasurement
+            BaseQuantities (write_qto), a door's and a window's from their overall size; needs ifc5d (op_compute_quantities).
+        remove_properties {ids, pset, properties, confirm}
+            properties (or quantities) of the names taken out of the set of the name that each object or type of ids has of its own,
+            a set shared with others first made its own, a set left empty removed (op_remove_properties).
+
+    And Q_NUMBER in a quantity set's template is written as an IfcQuantityNumber (IfcNumericMeasure), no longer as a length.
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase")
@@ -1450,6 +1463,7 @@ class _ChangeSet:
         self.slid = set()  # ids of doors and windows that moved along a wall that stayed, for fit_spaces
         self.fill_sizes = {}  # (width, height) in metres of the door and window types this change set defines, by STEP id
         self.unbounded = set()  # ids of spaces a deleted element bounded, whose other faces space_boundaries writes anew
+        self.measured = set()  # ids of elements whose only change is their base quantities (compute_quantities); see reshaped
         self._hands = {}  # door and window type id -> its type of the other hand, made once (hand_type, 1.36.0)
         self._squared = []  # (extrusion, its old profile, the note) of the walls square_wall squared in this step
 
@@ -1682,6 +1696,7 @@ class _ChangeSet:
 
     def touch(self, e):
         self._step_touched.add(e.id())
+        self.measured.discard(e.id())  # changed by a step that is not only measuring
         if any(c["id"] == e.id() for c in self.created):
             return
         self.changed[e.id()] = self.record(e, self.container(e))
@@ -3253,7 +3268,7 @@ class _ChangeSet:
                 spaces[i] = self.m.by_id(i)
             except Exception:
                 continue  # the space itself was deleted
-        for i in dict.fromkeys([r["id"] for r in self.created] + list(self.changed)):
+        for i in self.reshaped():
             try:
                 e = self.m.by_id(i)
             except Exception:
@@ -11714,6 +11729,77 @@ class _ChangeSet:
         self.notes.append("remove_psets took %s off %d objects and types and removed %d sets that nothing else had"
                           % (", ".join(sorted(wanted)), len(changed), removed))
 
+    MAX_PROPERTIES = 50  # remove_properties' names in one step
+
+    def op_remove_properties(self, op):
+        """Properties (or quantities) of the names taken out of one set of the objects and types of ids (1.44.0): the set each has of
+        its own, never its type's through it; one it shares with other objects is first made its own (unshare_pset), so that the
+        others keep theirs. A set left without properties is removed (drop_pset). A name a set does not hold is refused, as is an
+        object without its own set of the name. The person confirms it, as remove_psets. The objects are changed, and a note gives
+        the counts."""
+        import ifcopenshell.api.pset
+        import ifcopenshell.util.element as el
+        if op.get("confirm") is not True:
+            raise DataspatiumError("removing properties needs confirm: true, which the person gives")
+        name = op.get("pset")
+        if not isinstance(name, str) or not name.strip() or len(name) > self.IFC_TEXT:
+            raise DataspatiumError("pset is the name of a property set of 1 to %d characters" % self.IFC_TEXT)
+        name = name.strip()
+        names = op.get("properties")
+        if not isinstance(names, (list, tuple)) or not names or len(names) > self.MAX_PROPERTIES:
+            raise DataspatiumError("properties must be a list of 1 to %d names of properties" % self.MAX_PROPERTIES)
+        if any(not isinstance(n, str) or not n.strip() or len(n) > self.IFC_TEXT for n in names):
+            raise DataspatiumError("each name in properties is a text of 1 to %d characters" % self.IFC_TEXT)
+        wanted = sorted({n.strip() for n in names})
+        if op.get("ids") is None:
+            raise DataspatiumError("name the objects and types in ids: properties are taken out of their own sets, never the whole model's")
+        objects = self.elements(op)
+        found = []
+        for e in objects:
+            if not e.is_a("IfcObjectDefinition"):
+                raise DataspatiumError("#%d is an %s: properties are taken out of objects' and types' sets" % (e.id(), e.is_a()))
+            qto = name.lower().startswith("qto_")
+            own = el.get_psets(e, psets_only=not qto, qtos_only=qto, should_inherit=False).get(name)
+            if not own or not own.get("id"):
+                raise DataspatiumError("#%d %s has no set of its own named %s" % (e.id(), e.is_a(), name))
+            pset = self.m.by_id(own["id"])
+            held = {str(p.Name) for p in (getattr(pset, "HasProperties", None) or getattr(pset, "Quantities", None) or ())}
+            missing = [n for n in wanted if n not in held]
+            if missing:
+                raise DataspatiumError("%s of #%d holds no %s" % (name, e.id(), ", ".join(missing)))
+            found.append((e, pset))
+        removed = 0
+        for e, pset in found:
+            rels = (getattr(pset, "DefinesOccurrence", None) or getattr(pset, "PropertyDefinitionOf", None) or ())
+            if not e.is_a("IfcTypeObject") and sum(len(r.RelatedObjects or ()) for r in rels) > 1:
+                pset = ifcopenshell.api.pset.unshare_pset(self.m, products=[e], pset=pset)[0]
+            if pset.is_a("IfcElementQuantity"):
+                ifcopenshell.api.pset.edit_qto(self.m, qto=pset, properties={n: None for n in wanted})
+                left = pset.Quantities
+            else:
+                ifcopenshell.api.pset.edit_pset(self.m, pset=pset, properties={n: None for n in wanted})
+                left = pset.HasProperties
+            if not left:
+                self.take_pset_off(e, pset)
+                if not self.pset_used(pset):
+                    self.drop_pset(pset)
+                removed += 1
+            self.touch(e)
+        self.notes.append("remove_properties took %s out of %s of %d objects and types and removed %d sets left empty"
+                          % (", ".join(wanted), name, len(found), removed))
+
+    def take_pset_off(self, e, pset):
+        """The set taken off the one object or type, its relationship removed when it relates nothing else."""
+        for x in list(self.m.get_inverse(pset)):
+            if x.is_a("IfcTypeObject") and x == e:
+                x.HasPropertySets = [p for p in (x.HasPropertySets or ()) if p != pset] or None
+            elif x.is_a("IfcRelDefinesByProperties") and e in (x.RelatedObjects or ()):
+                keep = [o for o in x.RelatedObjects if o != e]
+                if keep:
+                    x.RelatedObjects = keep
+                else:
+                    self.remove_relation(x)
+
     # The classes of the owner histories, from what refers to nothing of them to what refers to the others, in the order
     # tidy_owner_history merges them, so that what they refer to is merged first.
     OWNER_MERGE = ("IfcActorRole", "IfcAddress", "IfcOrganization", "IfcPerson", "IfcPersonAndOrganization", "IfcApplication", "IfcOwnerHistory")
@@ -13453,9 +13539,8 @@ class _ChangeSet:
         except Exception:
             return 1.0
 
-    def write_qto(self, e, name, values):
-        """values {quantity: (length | area | volume, metres, m² or m³)} as the element's quantity set `name`."""
-        import ifcopenshell.api.pset
+    def qto_props(self, name, values):
+        """values {quantity: (length | area | volume, metres, m² or m³)} as write_qto writes them: the template's names, the file's units."""
         names = _cs_qto_names(getattr(self.m, "schema_identifier", None) or self.m.schema, name)
         per = {"length": self.scale, "area": self.unit_scale("AREAUNIT"), "volume": self.unit_scale("VOLUMEUNIT")}
         props = {}
@@ -13463,14 +13548,137 @@ class _ChangeSet:
             spelled = key if names is None else names.get(key.lower())
             if spelled is not None:
                 props[spelled] = round(float(value) / per[kind], 9)
-        rels = [r for r in (getattr(e, "IsDefinedBy", None) or ()) if r.is_a("IfcRelDefinesByProperties") and hasattr(r.RelatingPropertyDefinition, "is_a")
+        return props
+
+    def qto_rels(self, e, name):
+        """The IfcRelDefinesByProperties that give the element an IfcElementQuantity of the name."""
+        return [r for r in (getattr(e, "IsDefinedBy", None) or ()) if r.is_a("IfcRelDefinesByProperties") and hasattr(r.RelatingPropertyDefinition, "is_a")
                 and r.RelatingPropertyDefinition.is_a("IfcElementQuantity") and r.RelatingPropertyDefinition.Name == name]
+
+    def write_qto(self, e, name, values):
+        """values {quantity: (length | area | volume, metres, m² or m³)} as the element's quantity set `name`."""
+        import ifcopenshell.api.pset
+        props = self.qto_props(name, values)
+        rels = self.qto_rels(e, name)
         if not props or any(len(r.RelatedObjects or ()) > 1 for r in rels):
             return
         qto = rels[0].RelatingPropertyDefinition if rels else ifcopenshell.api.pset.add_qto(self.m, product=e, name=name)
         if not getattr(qto, "MethodOfMeasurement", None):
             qto.MethodOfMeasurement = "BaseQuantities"  # add_qto sets it only for names that end so, and QTY001 asks it of every Qto_ set
         ifcopenshell.api.pset.edit_qto(self.m, qto=qto, properties=props)
+        return qto
+
+    # -- base quantities measured on the geometry (catalogue 1.37.0, core 1.44.0)
+    MEASURES = {"IfcLengthMeasure": "length", "IfcAreaMeasure": "area", "IfcVolumeMeasure": "volume"}
+    # A slab's Length, Depth and Width (its thickness, as buildingSMART's template says) are its sides from the longest to the
+    # shortest, whichever way the program laid its local axes: ifc5d's rules take Depth along Z and Width along Y, which fits a slab
+    # extruded sideways (as Tekla's hollow-core slabs are) but swaps the two of one extruded up (as most programs and the core make).
+    SLAB_SIDES = ("Length", "Depth", "Width")
+    SIDE_KEYS = {"(x)": "net_get_x", "(y)": "net_get_y", "(z)": "net_get_z"}  # measured beside the slab's quantities, then dropped
+    # ifc5d's IfcOpenShell rules give formulas for some twenty classes and leave the others' quantities empty (a proxy's, a door's,
+    # the distribution elements'). What any shape has whichever way it lies is measured for those too: its volume and its surface.
+    QTO_RULE_FILLS = {"GrossVolume": "gross_get_volume", "NetVolume": "net_get_volume", "Volume": "net_get_volume",
+                      "GrossSurfaceArea": "gross_get_area", "NetSurfaceArea": "net_get_area", "TotalSurfaceArea": "net_get_area"}
+
+    def qto_rules(self, qto):
+        """ifc5d's rule set for the file's schema with QTO_RULE_FILLS where it has no formula and a slab's three sides (SIDE_KEYS):
+        IFC4X3's for IFC4X3, IFC4's for IFC4 and for IFC2X3, whose entries are kept only for the classes IFC2X3 has (IFC2X3 has no
+        templates, so its sets get IFC4's names, as base_quantities gives them)."""
+        import copy
+        schema = str(getattr(self.m, "schema_identifier", None) or self.m.schema).upper()
+        rules = copy.deepcopy(qto.rules["IFC4X3QtoBaseQuantities" if schema.startswith("IFC4X3") else "IFC4QtoBaseQuantities"])
+        for queries in rules["calculators"].values():
+            if schema == "IFC2X3":
+                declared = self.schema_def()
+                for query in list(queries):
+                    classes = re.findall(r"\bIfc[A-Za-z0-9]+", query)
+                    if any(_ifc_declaration(declared, c) is None for c in classes):
+                        del queries[query]
+            for sets in queries.values():
+                for name, quantities in sets.items():
+                    if name == "Qto_SlabBaseQuantities":
+                        quantities.update(self.SIDE_KEYS)
+                    quantities.update({k: self.QTO_RULE_FILLS[k] for k, v in quantities.items() if not v and k in self.QTO_RULE_FILLS})
+        return rules
+
+    def filling_quantities(self, e):
+        """A door's or window's Width, Height, Area and Perimeter from its OverallWidth and OverallHeight (in metres), for the fillings
+        ifc5d's rules leave without quantities; None without both."""
+        w, h = getattr(e, "OverallWidth", None), getattr(e, "OverallHeight", None)
+        if not w or not h or w <= 0 or h <= 0:
+            return None
+        w, h = float(w) * self.scale, float(h) * self.scale
+        return {"Width": ("length", w), "Height": ("length", h), "Area": ("area", w * h), "Perimeter": ("length", 2 * (w + h))}
+
+    def op_compute_quantities(self, op):
+        """Base quantities measured on the geometry, as Bonsai's "Calculate quantities" with IfcOpenShell's calculator: the elements of
+        ids, or with ids null every IfcElement and IfcSpace of the model that has a representation, are measured by ifc5d's
+        IfcOpenShell calculator (IfcOpenShell's geometry kernel; ifc5d is IfcOpenShell's quantity take-off, LGPL-3.0, which the host
+        installs beside IfcOpenShell) after its rule set for the file's schema (qto_rules), gross without the openings and net with
+        them. Each element gets the Qto_ set the rules give its class, in the file's units, with the template's names and
+        MethodOfMeasurement BaseQuantities (write_qto): a set the element has of its own is updated, one it shares with others is left
+        alone when the values are the same, and otherwise the element leaves it for a set of its own with the other quantities of the
+        shared one, and lengths, areas and volumes
+        are written (weights and times are not). A slab's sides go from the longest to the shortest (SLAB_SIDES). A door or window gets Width, Height, Area and
+        Perimeter from its overall size. The elements this change set made or changed in the core's own forms get their exact values
+        from their parameters afterwards (base_quantities). Measuring alone neither bounds spaces anew nor sets IsExternal from the
+        topology (reshaped). A note counts the elements measured and those without geometry."""
+        try:
+            import ifc5d.qto as qto
+        except ImportError:
+            raise DataspatiumError("measuring quantities needs ifc5d, IfcOpenShell's quantity take-off (pip install ifc5d)")
+        if op.get("ids") is None:
+            elements = [e for e in self.m.by_type("IfcProduct") if (e.is_a("IfcElement") or e.is_a("IfcSpace")) and getattr(e, "Representation", None) is not None]
+        else:
+            elements = self.elements(op)
+        if not elements:
+            raise DataspatiumError("the model has no element with a representation to measure")
+        import ifcopenshell.api.pset
+        rules = self.qto_rules(qto)
+        measured = qto.quantify(self.m, set(elements), rules)
+        kinds = qto.get_quantity_measures(rules)
+        per = {"length": self.scale, "area": self.unit_scale("AREAUNIT"), "volume": self.unit_scale("VOLUMEUNIT")}
+        done = 0
+        for e in elements:
+            sets = {}
+            for name, values in (measured.get(e) or {}).items():
+                sides = sorted((values.pop(k, None) or 0.0 for k in self.SIDE_KEYS), reverse=True)
+                if name == "Qto_SlabBaseQuantities" and sides[-1] > 0:
+                    values.update({k: v for k, v in zip(self.SLAB_SIDES, sides) if k in values})
+                for key, value in values.items():
+                    kind = self.MEASURES.get(kinds.get(name, {}).get(key))
+                    if kind and isinstance(value, (int, float)) and math.isfinite(value) and value > 0:  # an open shell has no volume
+                        sets.setdefault(name, {})[key] = (kind, float(value) * per[kind])  # ifc5d gives the file's units; write_qto wants SI
+            if e.is_a("IfcDoor") or e.is_a("IfcWindow"):
+                name = "Qto_DoorBaseQuantities" if e.is_a("IfcDoor") else "Qto_WindowBaseQuantities"
+                for key, value in (self.filling_quantities(e) or {}).items():
+                    sets.setdefault(name, {}).setdefault(key, value)
+            wrote = False
+            for name, values in sets.items():
+                shared = [r.RelatingPropertyDefinition for r in self.qto_rels(e, name) if len(r.RelatedObjects or ()) > 1]
+                props = self.qto_props(name, values)
+                rest = {}
+                if shared and props:
+                    have = {q.Name: q[3] for q in (shared[0].Quantities or ())}
+                    if all(isinstance(have.get(k), (int, float)) and abs(have[k] - v) <= 1e-6 * max(1.0, abs(v)) for k, v in props.items()):
+                        continue  # the set the element shares says what it measures already
+                    # The element's own set from now on: the others keep theirs, and what was not measured comes along.
+                    ifcopenshell.api.pset.unassign_pset(self.m, products=[e], pset=shared[0])
+                    rest = {k: v for k, v in have.items() if k not in props and isinstance(v, (int, float))}
+                written = self.write_qto(e, name, values)
+                if written is not None:
+                    wrote = True
+                    if rest:
+                        ifcopenshell.api.pset.edit_qto(self.m, qto=written, properties=rest)
+            if wrote:
+                done += 1
+                only = e.id() not in self.changed and not any(r["id"] == e.id() for r in self.created)
+                self.touch(e)
+                if only:
+                    self.measured.add(e.id())
+        left = len(elements) - done
+        self.notes.append("quantities measured on %d of %d elements%s" % (
+            done, len(elements), "; %d without geometry, rules to measure by or a set of their own" % left if left else ""))
 
     def qto_wall(self, wall):
         """A wall of create_wall's form (wall_box): Length along its body's centreline as joined, Width, Height, the footprint, the
@@ -13767,7 +13975,7 @@ class _ChangeSet:
     VALUE_KINDS = {"P_BOUNDEDVALUE": "a bounded value (a range)", "P_LISTVALUE": "a list of values", "P_TABLEVALUE": "a table",
                    "P_REFERENCEVALUE": "a reference to another entity"}
     QUANTITY_MEASURES = {"Q_LENGTH": "IfcLengthMeasure", "Q_AREA": "IfcAreaMeasure", "Q_VOLUME": "IfcVolumeMeasure", "Q_COUNT": "IfcCountMeasure",
-                         "Q_WEIGHT": "IfcMassMeasure", "Q_TIME": "IfcTimeMeasure"}
+                         "Q_WEIGHT": "IfcMassMeasure", "Q_TIME": "IfcTimeMeasure", "Q_NUMBER": "IfcNumericMeasure"}
 
     def material_category(self, op, material):
         """The IfcMaterial.Category assign gives with its material, checked against MATERIAL_CATEGORIES; None without one, and in IFC2X3,
@@ -13904,6 +14112,8 @@ class _ChangeSet:
                 raise DataspatiumError("%s is a count, a whole number, not %g" % (where, number))
             # As a measure, so that edit_qto takes the quantity's class from it (IfcLengthMeasure gives IfcQuantityLength).
             spelled = self.QUANTITY_MEASURES.get(kind, "IfcLengthMeasure")
+            if kind == "Q_NUMBER" and _ifc_declaration(self.schema_def(), "IfcQuantityNumber") is None:
+                raise DataspatiumError("%s is a number quantity, which %s has no class for (IfcQuantityNumber came in IFC4X3); leave it out" % (where, self.m.schema))
             if kind == "Q_COUNT":
                 return self.m.create_entity(spelled, int(number) if self.base_type(spelled) == "INT" else float(int(number)))  # an integer in IFC4.3
             return self.m.create_entity(spelled, round(number / per.get(kind[2:].lower(), 1.0), 9))
@@ -14091,6 +14301,11 @@ class _ChangeSet:
             self.put_common(e, "IsExternal", value)
         return value
 
+    def reshaped(self):
+        """The ids of what the change set created or changed, without the elements whose only change is their base quantities
+        (compute_quantities), which neither bound spaces anew nor take IsExternal from the topology."""
+        return [i for i in dict.fromkeys([r["id"] for r in self.created] + list(self.changed)) if i not in self.measured]
+
     def write_external(self):
         """IsExternal at the end of apply. The walls the change set created or changed are external when they run along the outer
         boundary of their storey's topology (_ifc_topology: the union of its rooms, a courtyard's walls too) and internal when they
@@ -14099,7 +14314,7 @@ class _ChangeSet:
         wall counts as a wall (Pset_CurtainWallCommon; its parts are parts of it). The roof slabs and roofs the change set created or
         changed are external. A value that was in the model already stays (set_external)."""
         walls, storeys = [], {}
-        for i in dict.fromkeys([r["id"] for r in self.created] + list(self.changed)):
+        for i in self.reshaped():
             try:
                 e = self.m.by_id(i)
             except Exception:

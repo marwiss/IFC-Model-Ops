@@ -21,6 +21,7 @@ import ifc_model_ops as core  # noqa: E402
 with open(os.path.join(ROOT, "model-ops.json"), encoding="utf-8") as fh:
     CATALOGUE = json.load(fh)
 HAS_IFCOPENSHELL = importlib.util.find_spec("ifcopenshell") is not None
+HAS_IFC5D = importlib.util.find_spec("ifc5d") is not None
 CS = core._ChangeSet
 _spec = importlib.util.spec_from_file_location("check_catalogue", os.path.join(ROOT, "tools", "check_catalogue.py"))
 check_catalogue = importlib.util.module_from_spec(_spec)
@@ -32,7 +33,7 @@ CONSTANTS = {"max_ids": CS.MAX_IDS, "max_parents": CS.MAX_PARENTS, "max_rooms": 
              "max_layers": CS.MAX_LAYERS, "max_risers": CS.MAX_RISERS, "max_ramp_length": CS.MAX_RAMP_LENGTH, "max_railing_height": CS.MAX_RAILING_HEIGHT, "curtain_max_bays": CS.MAX_BAYS,
              "curtain_max_rows": CS.MAX_ROWS, "curtain_max_panels": CS.MAX_PANELS, "attribute_length": CS.IFC_TEXT,
              "template_properties": CS.MAX_TEMPLATE_PROPERTIES, "max_array": CS.MAX_ARRAY,
-             "max_terrain_points": CS.MAX_TERRAIN_POINTS, "max_terrain_triangles": CS.MAX_TERRAIN_TRIANGLES, "max_psets": CS.MAX_PSETS,
+             "max_terrain_points": CS.MAX_TERRAIN_POINTS, "max_terrain_triangles": CS.MAX_TERRAIN_TRIANGLES, "max_psets": CS.MAX_PSETS, "max_properties": CS.MAX_PROPERTIES,
              "max_drawing_scale": CS.MAX_DRAWING_SCALE, "max_drawing_extent": CS.MAX_DRAWING_EXTENT, "max_labels": CS.MAX_LABELS,
              "slab_max_slope": CS.MAX_SLAB_SLOPE}
 # The value lists the core keeps, by the catalogue's name.
@@ -113,8 +114,10 @@ def _base_parts(model, schema):
 def examples():
     """The catalogue's examples in its order, without those a new model cannot take: the ones that name an element by a GlobalId
     or a STEP id of another model, the rooms, which need walls that close (test_spaces), and those that take a type from a library,
-    which the host opens (LibraryTest). No later example names a room or a type from a library."""
-    return [ex["operation"] for op in CATALOGUE["operations"] for ex in op["examples"] if check_catalogue.in_change_set(ex["operation"])]
+    which the host opens (LibraryTest). No later example names a room or a type from a library. compute_quantities' examples need
+    ifc5d, which the host installs beside IfcOpenShell (test_compute_quantities); without it they are left out."""
+    return [ex["operation"] for op in CATALOGUE["operations"] for ex in op["examples"] if check_catalogue.in_change_set(ex["operation"])
+            and (HAS_IFC5D or ex["operation"]["tool"] != "compute_quantities")]
 
 
 @unittest.skipUnless(HAS_IFCOPENSHELL, "IfcOpenShell is not installed")
@@ -4406,6 +4409,44 @@ class TidyTest(unittest.TestCase):
         self.assertIn("no object has a property set named BBIM_Array", str(caught.exception))
         self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
         self.assertEqual(rule_errors(model), [])
+
+    def test_remove_properties(self):
+        """Properties taken out of an object's own set (1.44.0): a set it shares is first made its own, so the other keeps all; a set
+        left empty goes; a name the set lacks, an object without the set, no ids or no confirm is refused."""
+        import ifcopenshell.util.element as el
+        model, cs = self.house()
+        wall, column = cs.refs["new-2"], cs.refs["new-4"]
+        cs.apply([{"tool": "set_properties", "ids": ["new-2"], "pset": "EPset_Status", "properties": {"Status": "NEW"}},
+                  {"tool": "set_properties", "ids": ["new-2"], "pset": "SE-ACME-42_Note", "properties": {"A": "a", "B": "b"}}])
+        status = next(r for r in model.by_type("IfcRelDefinesByProperties") if r.RelatingPropertyDefinition.Name == "EPset_Status")
+        status.RelatedObjects = [wall, column]  # one set, shared by the wall and the column
+        refused = [({"tool": "remove_properties", "ids": ["new-2"], "pset": "SE-ACME-42_Note", "properties": ["A"]}, "confirm"),
+                   ({"tool": "remove_properties", "pset": "SE-ACME-42_Note", "properties": ["A"], "confirm": True}, "name the objects"),
+                   ({"tool": "remove_properties", "ids": ["new-2"], "pset": "SE-ACME-42_Note", "properties": ["C"], "confirm": True}, "holds no C"),
+                   ({"tool": "remove_properties", "ids": ["new-4"], "pset": "SE-ACME-42_Note", "properties": ["A"], "confirm": True}, "no set of its own named SE-ACME-42_Note")]
+        for op, words in refused:
+            with self.assertRaises(core.ModelOpsError) as caught:
+                cs.apply([op])
+            self.assertIn(words, str(caught.exception))
+        with removed_instances_refused():
+            cs.apply([{"tool": "remove_properties", "ids": ["new-2"], "pset": "SE-ACME-42_Note", "properties": ["A"], "confirm": True},
+                      {"tool": "remove_properties", "ids": ["new-2"], "pset": "EPset_Status", "properties": ["Status"], "confirm": True}])
+        self.assertEqual(el.get_psets(wall, should_inherit=False).get("SE-ACME-42_Note", {}).get("B"), "b", "the other property stays")
+        self.assertNotIn("A", el.get_psets(wall)["SE-ACME-42_Note"])
+        self.assertNotIn("EPset_Status", el.get_psets(wall), "the wall's own copy, left empty, is gone")
+        self.assertEqual(el.get_psets(column)["EPset_Status"]["Status"], "NEW", "the column keeps the shared set")
+        self.assertTrue(any("remove_properties took Status out of EPset_Status of 1 objects and types and removed 1 sets left empty" in n for n in cs.notes), cs.notes)
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        self.assertEqual(rule_errors(model), [])
+
+    def test_number_quantity(self):
+        """Q_NUMBER is written as an IfcQuantityNumber's measure (1.44.0), no longer as a length."""
+        import ifcopenshell.guid
+        model, cs = self.house()
+        template = model.create_entity("IfcSimplePropertyTemplate", GlobalId=ifcopenshell.guid.new(),
+                                       Name="Count of something", TemplateType="Q_NUMBER")
+        value = cs.property_value("Qto_Test", template, 3.5)
+        self.assertEqual((value.is_a(), value.wrappedValue), ("IfcNumericMeasure", 3.5))
 
     def people(self, model, n):
         """n owner histories of a program that writes one for every element, all the same person with an e-mail, in two versions of
