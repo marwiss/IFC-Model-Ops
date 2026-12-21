@@ -364,6 +364,10 @@ for every program that models through them: buttons and the mouse, code and AI, 
   with the reason, and the model stays as it was. An element of the type without a usage of its layers keeps its body, with a note;
   a layer set shared with another type, a door or window type (`edit_fill_type`) and a slab type made a roof type are refused.
   The wall tools also take a wall whose Axis ends up to 10 micrometres off its x (1e-6 m before), as Bonsai leaves some.
+- **Outlines closed cleanly** (1.43.1): every closed outline the core writes (rooms, coverings, slabs, their space boundaries) makes
+  corners closer than 0.1 mm one corner and leaves out a spike, a corner the outline goes out to and comes back from. Rooms found
+  between walls of other programs that meet a few micrometres apart repeated a corner and reached out to a wall's corner (bSI rules
+  GEM111 and SWE001).
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

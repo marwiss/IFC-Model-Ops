@@ -35,9 +35,13 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.43.0"
+__version__ = "1.43.1"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
+# Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
+# would otherwise give a room, a covering or a slab a repeated point (GEM111) and an edge within the precision of another (SWE001)
+# (1.43.1).
+OUTLINE_MERGE = 1e-4
 
 
 class _NotMirrored(Exception):
@@ -1853,11 +1857,26 @@ class _ChangeSet:
         return self.shape(self.m.createIfcExtrudedAreaSolid(profile, self.axis3(0, 0, z0), self.direction(0, 0, 1), float(height)))
 
     def closed(self, outline):
-        """A closed IfcPolyline through (x, y) corners: a repeated first corner at the end is dropped, and the line closes on the first
-        corner's own IfcCartesianPoint, not a copy of it (bSI rule GEM111)."""
-        corners = [tuple(float(v) for v in p) for p in outline]
-        while len(corners) > 1 and corners[-1] == corners[0]:
+        """A closed IfcPolyline through (x, y) corners: a corner within OUTLINE_MERGE of the one before is dropped, as is a repeated
+        first corner at the end, and so is a spike (a corner whose neighbours lie within OUTLINE_MERGE of each other: the outline
+        goes out to it and comes back); the line closes on the first corner's own IfcCartesianPoint, not a copy of it (bSI rules
+        GEM111 and SWE001)."""
+        near = self.u(OUTLINE_MERGE)
+        corners = []
+        for p in outline:
+            c = tuple(float(v) for v in p)
+            if not corners or math.dist(c, corners[-1]) >= near:
+                corners.append(c)
+        while len(corners) > 1 and math.dist(corners[-1], corners[0]) < near:
             corners.pop()
+        spike = True
+        while spike and len(corners) > 3:
+            n = len(corners)
+            spike = next((i for i in range(n) if math.dist(corners[i - 1], corners[(i + 1) % n]) < near), None)
+            if spike is not None:
+                # The tip goes, and the corner after it, which lies on the one before it.
+                drop = {spike, (spike + 1) % n}
+                corners = [c for k, c in enumerate(corners) if k not in drop]
         if len(corners) < 3:
             raise DataspatiumError("an outline needs at least three different corners")
         if len(corners) > self.MAX_OUTLINE:

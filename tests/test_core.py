@@ -5752,5 +5752,34 @@ class EditTypeTest(unittest.TestCase):
                 self.assertIn(words, str(caught.exception))
 
 
+
+@unittest.skipUnless(HAS_IFCOPENSHELL, "IfcOpenShell is not installed")
+class OutlineTest(unittest.TestCase):
+    """An outline closes without repeated points or spikes (closed, 1.43.1): the course house's walls meet a few micrometres apart,
+    and a room's outline found between them repeated a corner and went out to a wall's corner and back (GEM111, SWE001)."""
+
+    def corners(self, outline):
+        cs = core.ChangeSet(base_model())
+        line = cs.closed(outline)
+        pts = [tuple(round(v, 6) for v in p.Coordinates) for p in line.Points]
+        self.assertEqual(line.Points[0].id(), line.Points[-1].id())
+        return pts[:-1]
+
+    def test_near_corners_are_one(self):
+        """Corners 3 micrometres apart are one corner, also the last and the first."""
+        self.assertEqual(self.corners([(0, 0), (4, 0), (4, 3e-6), (4, 3), (0, 3), (3e-6, 0)]), [(0, 0), (4, 0), (4, 3), (0, 3)])
+
+    def test_spike_goes(self):
+        """A corner the outline goes out to and comes back from goes, with the corner it comes back to."""
+        rectangle = [(0.5, -0.5), (4, -0.5), (4, -3), (0.5, -3)]
+        self.assertEqual(self.corners([(0, 0)] + rectangle + [(0.5, -0.50003)]), [(4, -0.5), (4, -3), (0.5, -3), (0.5, -0.50003)])
+
+    def test_corners_apart_stay(self):
+        """Corners 0.1 mm apart and more stay, and an outline with too few corners left is refused."""
+        self.assertEqual(len(self.corners([(0, 0), (1e-4, 0), (1, 1), (0, 1)])), 4)
+        with self.assertRaises(core.ModelOpsError):
+            self.corners([(0, 0), (1, 0), (1e-6, 0)])
+
+
 if __name__ == "__main__":
     unittest.main()
