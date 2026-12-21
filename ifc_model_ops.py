@@ -35,7 +35,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.40.1"
+__version__ = "1.41.0"
 
 
 class _NotMirrored(Exception):
@@ -1436,6 +1436,7 @@ class _ChangeSet:
         self.fill_sizes = {}  # (width, height) in metres of the door and window types this change set defines, by STEP id
         self.unbounded = set()  # ids of spaces a deleted element bounded, whose other faces space_boundaries writes anew
         self._hands = {}  # door and window type id -> its type of the other hand, made once (hand_type, 1.36.0)
+        self._squared = []  # (extrusion, its old profile, the note) of the walls square_wall squared in this step
 
     # -- units, lookups and bookkeeping
     def u(self, metres):
@@ -4311,7 +4312,7 @@ class _ChangeSet:
             if any(y.id() != e.id() and self.placed_in(e, y) for y in group) or e.is_a("IfcOpeningElement") or e.is_a("IfcDoor") or e.is_a("IfcWindow"):
                 continue  # it goes with its wall, or with what it is placed in
             if e.is_a("IfcWall"):
-                f = self.wall_frame(e)
+                f = self.wall_frame(e, quads=True)
                 self.edit_wall(e, {"start": mirrored(f["end"]), "end": mirrored(f["start"])}, mirror=True)
             elif self.edit_kind(e) == "slab":
                 holes = self.slab_holes(e)
@@ -5103,11 +5104,13 @@ class _ChangeSet:
             if material is not None and (material.is_a("IfcMaterialLayerSetUsage") or material.is_a("IfcMaterial")) and self.m.get_total_inverses(material) == 0:
                 self.m.remove(material)  # not deep: a layer set stays with its type
 
-    def wall_frame(self, wall):
+    def wall_frame(self, wall, quads=False):
         """A wall of create_wall's form as edit_element reads it: its storey and the storey's absolute matrix S, its placement relative
         to the storey (rel), its Axis (representation, item and two points along its x, file units), its body (wall_box), its start and
         end in the storey's plane (metres), the storey-plane height of its axis (z, file units), its body's centre off the axis (off,
-        file units), its thickness and height (metres) and its body's base (file units); else the refusal of cannot."""
+        file units), its thickness and height (metres) and its body's base (file units); else the refusal of cannot. With quads also a
+        wall as Bonsai draws it (wall_quad), for what reads its measures and does not change its body, or squares it first (square_wall):
+        its body is then the extrusion, whose profile is no rectangle."""
         s = self.scale
         storey = self.container(wall)
         S = _cs_placement(storey.ObjectPlacement) if storey is not None else None
@@ -5116,13 +5119,14 @@ class _ChangeSet:
         axis_rep, axis_item = next(((r, i) for r in (rep.Representations if rep is not None else ()) if (r.RepresentationIdentifier or "") == "Axis" for i in (r.Items or ())), (None, None))
         line = _topo_curve(axis_item) if axis_item is not None else None
         box = self.wall_box(wall)
+        quad = self.wall_quad(wall) if box is None and quads else None
         rel = _cs_compose(_cs_invert(S), W) if S is not None and W is not None else None
         why = None
         if rel is None:
             why = "it is in no storey, or its placement cannot be read"
         elif not line or len(line) != 2 or abs(line[0][1] - line[1][1]) > self.u(1e-6) or abs(line[1][0] - line[0][0]) < self.u(0.01):
             why = "it has no straight Axis of two points along its x"
-        elif box is None:
+        elif box is None and quad is None:
             why = "its body is not one extruded rectangle along its axis"
         elif len(getattr(rep, "ShapeOfProduct", None) or ()) > 1:
             why = "it shares its shape with other elements"
@@ -5131,10 +5135,15 @@ class _ChangeSet:
         if why:
             raise self.cannot(wall, why, "create_wall")
         a, b = _cs_at(rel, (line[0][0], line[0][1], 0.0)), _cs_at(rel, (line[1][0], line[1][1], 0.0))
-        p = box.SweptArea
+        if box is not None:
+            p = box.SweptArea
+            middle, width = float(p.Position.Location.Coordinates[1]), float(p.YDim)
+        else:
+            box, _x0, _x1, y0, y1 = quad
+            middle, width = (y0 + y1) / 2.0, y1 - y0
         return {"storey": storey, "S": S, "rel": rel, "axis_rep": axis_rep, "axis_item": axis_item, "line": line, "box": box,
-                "start": (a[0] * s, a[1] * s), "end": (b[0] * s, b[1] * s), "z": a[2], "off": float(p.Position.Location.Coordinates[1]) - line[0][1],
-                "thickness": float(p.YDim) * s, "height": float(box.Depth) * s, "base": _cs_axes(box.Position)[3][2]}
+                "start": (a[0] * s, a[1] * s), "end": (b[0] * s, b[1] * s), "z": a[2], "off": middle - line[0][1],
+                "thickness": width * s, "height": float(box.Depth) * s, "base": _cs_axes(box.Position)[3][2]}
 
     def edit_wall(self, wall, op, mirror=False, fitted=False):
         """edit_element on a wall (wall_frame). start and end place it at the new start along the new axis and draw its Axis and body
@@ -5147,6 +5156,7 @@ class _ChangeSet:
         fitted under a roof (wall_clips) is fitted under it again when it moves, and loses the roof's cut and its connection to the
         roof when it is given a height; fitted is extend_walls' own height, which keeps the connection."""
         s = self.scale
+        self.square_wall(wall)
         f = self.wall_frame(wall)
         clips, explicit = self.wall_clips(wall), op.get("height") is not None
         roof = self.reached_roof(wall) if clips else None
@@ -5611,7 +5621,7 @@ class _ChangeSet:
             return round(float(v), 6)
         try:
             if kind == "wall":
-                f = self.wall_frame(e)
+                f = self.wall_frame(e, quads=True)
                 out.update(start=[r6(v) for v in f["start"]], end=[r6(v) for v in f["end"]], thickness=r6(f["thickness"]), height=r6(f["height"]), type=typed)
             elif kind == "slab":
                 f = self.slab_frame(e)
@@ -5662,6 +5672,7 @@ class _ChangeSet:
         wall = self.entity(op.get("id"))
         if self.edit_kind(wall) != "wall":
             raise DataspatiumError("%s #%d %r is not a wall: split_wall splits walls" % (wall.is_a(), wall.id(), _ifc_text(getattr(wall, "Name", None)) or ""))
+        self.square_wall(wall)  # before it is copied, so that the copy is square too
         f = self.wall_frame(wall)
         length = math.dist(f["start"], f["end"])
         at = _cs_num(op, "at", positive=True)
@@ -5722,7 +5733,7 @@ class _ChangeSet:
         for w in (a, b):
             if self.edit_kind(w) != "wall":
                 raise DataspatiumError("%s #%d %r is not a wall: merge_walls merges walls" % (w.is_a(), w.id(), _ifc_text(getattr(w, "Name", None)) or ""))
-        fa, fb = self.wall_frame(a), self.wall_frame(b)
+        fa, fb = self.wall_frame(a, quads=True), self.wall_frame(b, quads=True)
         la = math.dist(fa["start"], fa["end"])
         ua = ((fa["end"][0] - fa["start"][0]) / la, (fa["end"][1] - fa["start"][1]) / la)
         lb = math.dist(fb["start"], fb["end"])
@@ -5793,13 +5804,13 @@ class _ChangeSet:
             raise DataspatiumError("ids must not hold the wall to, which the others are aligned with")
         if len({w.id() for w in walls}) != len(walls):
             raise DataspatiumError("ids must not name a wall twice")
-        fr = self.wall_frame(ref)
+        fr = self.wall_frame(ref, quads=True)
         a, u, n, _l, off = self.wall_line(fr)
         sign = {"left": 1.0, "centre": 0.0, "right": -1.0}[side]
         target = a[0] * n[0] + a[1] * n[1] + off + sign * fr["thickness"] / 2.0
         moves = []
         for w in walls:
-            f = self.wall_frame(w)
+            f = self.wall_frame(w, quads=True)
             if f["storey"].id() != fr["storey"].id():
                 raise DataspatiumError("wall #%d is on another storey than wall #%d" % (w.id(), ref.id()))
             b, v, m, _lw, offw = self.wall_line(f)
@@ -5832,6 +5843,7 @@ class _ChangeSet:
             for w in walls:
                 if self.edit_kind(w) != "wall":
                     raise DataspatiumError("%s #%d %r is not a wall: extend_walls extends walls" % (w.is_a(), w.id(), _ifc_text(getattr(w, "Name", None)) or ""))
+                self.square_wall(w)  # put back should a wall not fit (unsquare)
                 self.roof_fit(w, roof, faces)  # every wall is checked before any changes
             for w in walls:
                 self.fit_to_roof(w, roof, faces)
@@ -5847,7 +5859,7 @@ class _ChangeSet:
         for w in walls:
             if self.edit_kind(w) != "wall":
                 raise DataspatiumError("%s #%d %r is not a wall: extend_walls extends walls" % (w.is_a(), w.id(), _ifc_text(getattr(w, "Name", None)) or ""))
-            f = self.wall_frame(w)
+            f = self.wall_frame(w, quads=True)
             B = _cs_compose(_cs_compose(_cs_invert(f["S"]), P), _cs_axes(g["item"].Position))  # the slab's body in the wall's storey
             under = B[3][2]
             T = _cs_compose(_cs_invert(f["S"]), _cs_placement(self.container(slab).ObjectPlacement))
@@ -12825,10 +12837,84 @@ class _ChangeSet:
         item = _cs_clip_chain(items[0])[0] if len(items) == 1 else None  # a wall that extend_walls fitted under a roof: its box
         if item is None or not item.is_a("IfcExtrudedAreaSolid") or not item.SweptArea.is_a("IfcRectangleProfileDef") or item.SweptArea.Position is None:
             return None
-        m, p = _cs_axes(item.Position), _cs_axes(item.SweptArea.Position)
+        p = _cs_axes(item.SweptArea.Position)
+        return item if _ChangeSet.upright(item) and abs(p[0][0] - 1.0) < 1e-9 else None
+
+    @staticmethod
+    def upright(item):
+        """Whether an IfcExtrudedAreaSolid is extruded straight up from a position that only lifts it (wall_box, wall_quad)."""
+        m = _cs_axes(item.Position)
         d = _cs_unit([float(c) for c in item.ExtrudedDirection.DirectionRatios])
-        upright = abs(m[0][0] - 1.0) < 1e-9 and abs(m[2][2] - 1.0) < 1e-9 and abs(m[3][0]) < 1e-9 and abs(m[3][1]) < 1e-9
-        return item if upright and d is not None and abs(d[2] - 1.0) < 1e-9 and abs(p[0][0] - 1.0) < 1e-9 else None
+        return (abs(m[0][0] - 1.0) < 1e-9 and abs(m[2][2] - 1.0) < 1e-9 and abs(m[3][0]) < 1e-9 and abs(m[3][1]) < 1e-9
+                and d is not None and abs(d[2] - 1.0) < 1e-9)
+
+    def wall_quad(self, element):
+        """The body of a wall as Bonsai draws it (1.41.0): one IfcExtrudedAreaSolid, upright as wall_box wants it, of an
+        IfcArbitraryClosedProfileDef whose outer curve (an IfcPolyline, or an IfcIndexedPolyCurve of straight segments) is a polygon of
+        four corners with two edges along x at different y, the wall's faces, and two ends joining them, square or mitred; (item, x0,
+        x1, y0, y1) in the item's coordinates (file units), x0 and x1 the corners' extreme x and y0 < y1 the faces'; else None."""
+        rep = getattr(element, "Representation", None)
+        bodies = [r for r in (rep.Representations if rep is not None else ()) if (r.RepresentationIdentifier or "") == "Body"]
+        items = list(bodies[0].Items or ()) if len(bodies) == 1 else []
+        item = items[0] if len(items) == 1 else None
+        if item is None or not item.is_a("IfcExtrudedAreaSolid") or item.SweptArea.is_a() != "IfcArbitraryClosedProfileDef" or not self.upright(item):
+            return None
+        curve = item.SweptArea.OuterCurve
+        if curve.is_a("IfcIndexedPolyCurve") and any(not s.is_a("IfcLineIndex") for s in (curve.Segments or ())):
+            return None
+        pts = _topo_curve(curve) if curve.is_a("IfcPolyline") or curve.is_a("IfcIndexedPolyCurve") else None
+        tol = self.u(1e-6)
+        if pts and len(pts) > 1 and math.dist(pts[0], pts[-1]) <= tol:
+            pts = pts[:-1]
+        if not pts or len(pts) != 4 or any(math.dist(pts[i], pts[i - 1]) <= tol for i in range(4)):
+            return None
+        for k in (0, 1):  # the faces are the edges k to k + 1 and k + 2 to k + 3, which run opposite ways
+            a, b, c, d = pts[k], pts[k + 1], pts[k + 2], pts[(k + 3) % 4]
+            if (abs(a[1] - b[1]) <= tol and abs(c[1] - d[1]) <= tol and abs(a[1] - c[1]) > tol
+                    and (b[0] - a[0]) * (d[0] - c[0]) < 0 and abs(b[0] - a[0]) > tol and abs(d[0] - c[0]) > tol):
+                xs = [p[0] for p in pts]
+                return item, min(xs), max(xs), min(a[1], c[1]), max(a[1], c[1])
+        return None
+
+    def square_wall(self, wall):
+        """Give a wall that Bonsai drew (wall_quad) the body create_wall draws, before a write tool changes the wall itself: its
+        extrusion's profile becomes the IfcRectangleProfileDef over its corners' extreme x and between its faces, so that its mitred
+        ends become square and the tools read it (wall_box). The extrusion is the wall's own, and its old profile, which no other
+        element's body changes with, is dropped when the step is done (drop_squared), or put back should the step fail (unsquare).
+        Nothing for a wall of create_wall's form or of another."""
+        if self.wall_box(wall) is not None:
+            return
+        quad = self.wall_quad(wall)
+        if quad is None:
+            return
+        item, x0, x1, y0, y1 = quad
+        if sum(1 for r in self.m.get_inverse(item) if r.is_a("IfcRepresentation")) != 1:
+            return  # its shape is shared: wall_frame refuses it
+        old = item.SweptArea
+        position = self.m.createIfcAxis2Placement2D(self.point(round((x0 + x1) / 2.0, 9), round((y0 + y1) / 2.0, 9)), None)
+        item.SweptArea = self.m.createIfcRectangleProfileDef("AREA", None, position, round(x1 - x0, 9), round(y1 - y0, 9))
+        note = "wall %s was drawn by another program with ends that may be mitred; they are square now, as create_wall draws them" % self.element_label(wall)
+        fresh = note not in self.notes
+        self.note_once(note)
+        self._squared.append((item, old, note if fresh else None))
+
+    def unsquare(self):
+        """Put back the profiles square_wall replaced in a step that failed, and take back its notes."""
+        while self._squared:
+            item, old, note = self._squared.pop()
+            new, item.SweptArea = item.SweptArea, old
+            self.drop(new)
+            if note in self.notes:
+                self.notes.remove(note)
+
+    def drop_squared(self):
+        """Drop the profiles square_wall replaced in a step that is done, when nothing uses them any more."""
+        for _item, old, _note in self._squared:
+            try:
+                self.drop(old)
+            except RuntimeError:  # removed already, with its wall (merge_walls)
+                pass
+        self._squared = []
 
     def cut_end(self, w, end, q):
         """Move the end of a wall's body on the side of its axis's start (end 0) or end (1) to the plan point q (metres, world) along
@@ -13781,15 +13867,19 @@ class _ChangeSet:
             if fn is None:
                 raise DataspatiumError("step %d: unknown operation %r" % (i + 1, name))
             mark = self.step_mark()
+            self._squared = []
             try:
                 with self.deriving(self.steps_done + 1):
                     fn(op)
                     self.owner_copies(mark["top"])
             except DataspatiumError as exc:
+                self.unsquare()
                 exc.args = ("step %d (%s): %s" % (i + 1, name, exc),)  # the same error, so that its global_id stays
                 raise
             except Exception as exc:
+                self.unsquare()
                 raise DataspatiumError("step %d (%s): %s: %s" % (i + 1, name, type(exc).__name__, exc))
+            self.drop_squared()
             self.steps_done += 1
             self.step_log.append(self.step_record(mark, self.steps_done, name))
 

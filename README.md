@@ -340,6 +340,12 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Space boundaries kept where they stay** (1.40.1): when a change set bounds a space anew (a wall made in it or moved beside it),
   a boundary whose face is as it was keeps its IfcConnectionSurfaceGeometry, so that two versions made on the same base that
   both change the room merge without a conflict on every face of the space.
+- **Walls drawn by Bonsai** (1.41.0): `edit_element`, `split_wall`, `merge_walls`, `align_walls`, `extend_walls` and
+  `mirror_elements` take a wall whose body is one upright extrusion of a closed outline of four corners with its two faces along
+  its axis and square or mitred ends, as Bonsai draws one. The wall they change gets create_wall's body first, a rectangle over
+  its corners' extreme x, so that its mitred ends become square (a note says so), and gets it back should the step fail;
+  `get_parameters` reads such a wall's measures without changing it, and a wall it aligns others with stays as drawn. A body of
+  another form is refused as before, and `create_footings` and `create_coverings` still want create_wall's body.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

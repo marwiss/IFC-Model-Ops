@@ -5304,5 +5304,130 @@ class RenovationTest(unittest.TestCase):
         self.assertEqual(len(made[0]), 6, "the schedule, two phases, the control, the sequence and the declaration")
 
 
+@unittest.skipUnless(HAS_IFCOPENSHELL, "IfcOpenShell is not installed")
+class BonsaiWallTest(unittest.TestCase):
+    """The write tools take a wall as Bonsai draws it, its body squared first (square_wall, 1.41.0)."""
+
+    REFUSED = "its body is not one extruded rectangle along its axis"
+    MITRED = [(0.0, 0.0), (0.2, 0.2), (4.8, 0.2), (5.0, 0.0)]  # Bonsai's order, its layers on the axis's left
+
+    @staticmethod
+    def model(corners=MITRED, length=5.0, closing=False):
+        """A storey Plan 1 and a wall W1 drawn as Bonsai draws it: its Axis an IfcIndexedPolyCurve from (0, 0) to (length, 0), its body
+        an IfcExtrudedAreaSolid 3 m high of an IfcArbitraryClosedProfileDef of the corners, its outline an IfcIndexedPolyCurve."""
+        import ifcopenshell.api.root
+        import ifcopenshell.api.spatial
+        model = base_model()
+        cs = core.ChangeSet(model)
+        cs.apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}], "grid": None}])
+        storey = model.by_type("IfcBuildingStorey")[0]
+        body = next(c for c in model.by_type("IfcGeometricRepresentationSubContext") if c.ContextIdentifier == "Body")
+        axis = next(c for c in model.by_type("IfcGeometricRepresentationSubContext") if c.ContextIdentifier == "Axis")
+        wall = ifcopenshell.api.root.create_entity(model, ifc_class="IfcWall", name="W1")
+        ifcopenshell.api.spatial.assign_container(model, products=[wall], relating_structure=storey)
+        origin = model.createIfcAxis2Placement3D(model.createIfcCartesianPoint((0.0, 0.0, 0.0)), None, None)
+        wall.ObjectPlacement = model.createIfcLocalPlacement(storey.ObjectPlacement, origin)
+        line = model.createIfcIndexedPolyCurve(model.createIfcCartesianPointList2D([(0.0, 0.0), (length, 0.0)]), None, None)
+        points = list(corners)
+        outline = model.createIfcIndexedPolyCurve(model.createIfcCartesianPointList2D(points),
+                                                  [model.create_entity("IfcLineIndex", list(range(1, len(points) + 1)) + [1])] if closing else None, None)
+        solid = model.createIfcExtrudedAreaSolid(model.createIfcArbitraryClosedProfileDef("AREA", None, outline),
+                                                 model.createIfcAxis2Placement3D(model.createIfcCartesianPoint((0.0, 0.0, 0.0)), None, None),
+                                                 model.createIfcDirection((0.0, 0.0, 1.0)), 3.0)
+        wall.Representation = model.createIfcProductDefinitionShape(None, None, [
+            model.createIfcShapeRepresentation(axis, "Axis", "Curve2D", [line]), model.createIfcShapeRepresentation(body, "Body", "SweptSolid", [solid])])
+        return model, cs, wall
+
+    @staticmethod
+    def profile(wall):
+        item = next(r for r in wall.Representation.Representations if r.RepresentationIdentifier == "Body").Items[0]
+        return item.SweptArea
+
+    def rectangle(self, wall):
+        """The squared body's profile as (centre x, centre y, XDim, YDim), rounded."""
+        p = self.profile(wall)
+        self.assertEqual(p.is_a(), "IfcRectangleProfileDef")
+        return tuple(round(float(v), 6) for v in list(p.Position.Location.Coordinates) + [p.XDim, p.YDim])
+
+    def test_read_only(self):
+        """get_parameters reads Bonsai's wall without changing it."""
+        model, cs, wall = self.model(closing=True)
+        top, profile = model.get_max_id(), self.profile(wall)
+        out = cs.parameters(wall)
+        self.assertEqual((out["kind"], out["start"], out["end"], out["thickness"], out["height"]), ("wall", [0.0, 0.0], [5.0, 0.0], 0.2, 3.0))
+        self.assertEqual((model.get_max_id(), self.profile(wall)), (top, profile), "nothing made, the profile as it was")
+        self.assertEqual(cs.notes, [])
+
+    def test_edit_end_and_thickness(self):
+        model, cs, wall = self.model(closing=True)
+        cs.apply([{"tool": "edit_element", "id": wall.GlobalId, "end": [4.5, 0]}])
+        self.assertEqual(self.rectangle(wall), (2.25, 0.1, 4.5, 0.2), "square, as long as its axis, its faces where they were")
+        self.assertEqual(CopyTurnMirrorTest.axis(cs, wall), [(0.0, 0.0), (4.5, 0.0)])
+        self.assertEqual(len(model.by_type("IfcArbitraryClosedProfileDef")), 0, "the old profile is dropped")
+        self.assertEqual(len(model.by_type("IfcCartesianPointList2D")), 0, "with its points (the Axis is drawn anew too)")
+        self.assertEqual(sum("square now" in n for n in cs.notes), 1, cs.notes)
+        cs.apply([{"tool": "edit_element", "id": wall.GlobalId, "thickness": 0.3}])
+        self.assertEqual(self.rectangle(wall), (2.25, 0.1, 4.5, 0.3))
+        self.assertEqual(sum("square now" in n for n in cs.notes), 1, "noted once")
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+
+    def test_height_keeps_the_footprint(self):
+        """A height alone keeps the length of its corners' extreme x."""
+        model, cs, wall = self.model(corners=[(-0.2, 0.0), (5.2, 0.0), (5.0, 0.2), (0.0, 0.2)])
+        cs.apply([{"tool": "edit_element", "id": wall.GlobalId, "height": 2.5}])
+        self.assertEqual(self.rectangle(wall), (2.5, 0.1, 5.4, 0.2))
+
+    def test_split_and_mirror(self):
+        model, cs, wall = self.model()
+        cs.apply([{"tool": "split_wall", "id": wall.GlobalId, "at": 2}])
+        new = next(w for w in model.by_type("IfcWall") if w.id() != wall.id())
+        self.assertEqual((self.rectangle(wall), self.rectangle(new)), ((1.0, 0.1, 2.0, 0.2), (1.5, 0.1, 3.0, 0.2)))
+        self.assertEqual(CopyTurnMirrorTest.axis(cs, new), [(2.0, 0.0), (5.0, 0.0)])
+        self.assertEqual(len(model.by_type("IfcArbitraryClosedProfileDef")), 0)
+        model, cs, wall = self.model()
+        cs.apply([{"tool": "mirror_elements", "ids": [wall.GlobalId], "start": [0, 1], "end": [1, 1]}])
+        self.assertEqual(CopyTurnMirrorTest.axis(cs, wall), [(5.0, 2.0), (0.0, 2.0)])
+        self.assertEqual(self.rectangle(wall)[2:], (5.0, 0.2))
+
+    def test_align_and_extend(self):
+        """Bonsai's wall as the wall to align with is read and stays as drawn; extended to a slab, it is squared."""
+        model, cs, wall = self.model()
+        profile = self.profile(wall)
+        cs.apply([{"tool": "create_wall", "storey": "Plan 1", "start": [0, 2], "end": [5, 2], "thickness": 0.1, "height": 3},
+                  {"tool": "align_walls", "ids": ["new-1"], "to": wall.GlobalId, "side": "left"}])
+        self.assertEqual(CopyTurnMirrorTest.axis(cs, cs.refs["new-1"]), [(0.0, 0.15), (5.0, 0.15)], "its centre 0.05 m inside the face at 0.2 m")
+        self.assertEqual(self.profile(wall), profile)
+        cs.apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 2", "elevation": 3.5}], "grid": None},
+                  {"tool": "create_slab", "storey": "Plan 2", "outline": [[0, 0], [5, 0], [5, 3], [0, 3]], "thickness": 0.2}])
+        slab = cs.refs["new-2"]
+        cs.apply([{"tool": "extend_walls", "ids": [wall.GlobalId], "to": slab.GlobalId}])
+        self.assertEqual(self.rectangle(wall), (2.5, 0.1, 5.0, 0.2))
+        self.assertEqual(cs.parameters(wall)["height"], 3.3, "up to the underside of the slab")
+
+    def test_other_bodies_refused(self):
+        """A profile of five corners, or one without two faces along its axis, is refused as before, and the model stays."""
+        for corners in ([(0.0, 0.0), (0.2, 0.2), (2.0, 0.3), (4.8, 0.2), (5.0, 0.0)], [(0.0, 0.0), (0.2, 0.2), (5.2, 0.3), (5.0, 0.1)],
+                        [(0.0, 0.0), (4.8, 0.2), (0.2, 0.2), (5.0, 0.0)]):
+            with self.subTest(corners=corners):
+                model, cs, wall = self.model(corners=corners)
+                top, profile = model.get_max_id(), self.profile(wall)
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([{"tool": "edit_element", "id": wall.GlobalId, "end": [4.5, 0]}])
+                self.assertIn(self.REFUSED, str(caught.exception))
+                self.assertEqual((model.get_max_id(), self.profile(wall)), (top, profile))
+                self.assertIn(self.REFUSED, cs.parameters(wall)["note"])
+
+    def test_failed_step_puts_it_back(self):
+        """A step refused once the wall is squared puts its profile back, and its note goes."""
+        model, cs, wall = self.model()
+        profile = self.profile(wall)
+        with self.assertRaises(core.ModelOpsError) as caught:
+            cs.apply([{"tool": "edit_element", "id": wall.GlobalId, "start": [5, 0]}])
+        self.assertIn("the same point", str(caught.exception))
+        self.assertEqual(self.profile(wall), profile)
+        self.assertEqual(len(model.by_type("IfcRectangleProfileDef")), 0)
+        self.assertEqual(cs.notes, [])
+
+
 if __name__ == "__main__":
     unittest.main()
