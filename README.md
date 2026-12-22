@@ -606,6 +606,8 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Stairs and terrains edited** (1.57.0, catalogue 1.48.0): `edit_element` takes `start`, `end`, `width`, `base` and `stair` (risers, riser
   height, tread, waist, landing, turn) for a stair, whose flights and landings keep their GlobalIds, and `heights` for a terrain, points
   that take a new height or are put into the surface. `parameters` reads a stair's measures back.
+- **A slab at a height of its own** (1.57.0, catalogue 1.48.0): `create_slab` and `edit_element` take `top`, the metres its top lies above
+  the storey, for a landing inside a stair, a split level or a roof deck; with `slope` or `falls` the height they start from.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

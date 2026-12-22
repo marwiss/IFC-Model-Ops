@@ -3355,6 +3355,21 @@ class _SolidForms:
         self.touch(e)
 
 
+    # -- the height of a slab's top (P-288)
+    def slab_top(self, slab):
+        """How far a slab's top lies above its storey, in metres, as create_slab's top gives it: a level one's top, a sloping one's where
+        its slope starts, and one with falls its edges. A slab of another form is refused (cannot)."""
+        falls = self.falls_body(slab)
+        if falls is None and not self.sloping_slab(slab):
+            f = self.slab_frame(slab)
+            return (f["M"][3][2] + float(f["item"].Depth)) * self.scale
+        storey = self.container(slab)
+        S = _cs_placement(storey.ObjectPlacement) if storey is not None else None
+        if S is None:
+            raise self.cannot(slab, "it is in no storey, or its placement cannot be read", "create_slab")
+        return (_cs_compose(_cs_invert(S), _cs_placement(slab.ObjectPlacement))[3][2] + (falls["z"] if falls is not None else 0.0)) * self.scale
+
+
 # ---- end of roofs, falls, bends, clipping and form changes ----------------------------------------------------------------------------
 
 
@@ -4990,7 +5005,8 @@ class _ChangeSet(_WallForms, _SolidForms):
         """A slab with a ref: its outline in the storey's plane (or the grid's), its top at the storey and thickness down, contained
         in the storey; since 1.52.0 with part_of a part of a whole on its storey (element_storey), aggregated in it and not contained
         itself, placed relative to it where the storey's plane is, and ROOF in a roof, LANDING in a stair or a ramp, else FLOOR. With
-        slope its top slopes one way (slab_slope), and since 1.57.0 with falls toward drains (fall_solid)."""
+        slope its top slopes one way (slab_slope), and since 1.57.0 with falls toward drains (fall_solid); top, metres above the storey
+        (negative below it), places it at a height of its own."""
         import ifcopenshell.api.aggregate
         op, typ = self.with_type(op, "slab")
         whole, storey = self.element_storey(op)
@@ -4999,6 +5015,7 @@ class _ChangeSet(_WallForms, _SolidForms):
         if not isinstance(outline, (list, tuple)) or len(outline) < 3:
             raise DataspatiumError("outline must be at least three [x, y] points")
         pts = [_cs_xy(p, "outline") for p in outline]
+        up = _cs_num(op, "top", 0.0)  # catalogue 1.48.0: a landing's or a roof deck's own height
         sloped = self.slab_slope(op.get("slope"), pts) if op.get("slope") is not None else None
         falls = op.get("falls")  # catalogue 1.48.0: its top falls toward drains
         if falls is not None:
@@ -5009,9 +5026,9 @@ class _ChangeSet(_WallForms, _SolidForms):
             falls, told = self.fall_solid(falls, pts, thickness)
         slab = self.root("IfcSlab", op.get("name") or "Slab")
         if whole is None:
-            slab.ObjectPlacement = self.placement(storey.ObjectPlacement, 0, 0, 0)
+            slab.ObjectPlacement = self.placement(storey.ObjectPlacement, 0, 0, self.u(up))
         else:
-            slab.ObjectPlacement = self.local_placement(storey, whole, 0.0, 0.0, 0.0, 1.0, 0.0)
+            slab.ObjectPlacement = self.local_placement(storey, whole, 0.0, 0.0, up, 1.0, 0.0)
         if falls is not None:
             slab.Representation = self.shape(falls)
             slab.Representation.Representations[0].RepresentationType = "Brep"
@@ -5024,7 +5041,7 @@ class _ChangeSet(_WallForms, _SolidForms):
             slab.Representation = self.shape(self.sloped_solid(pts, sloped, thickness))
             self.notes.append("slab %s rises %.4g degrees (%.4g %%) toward %.4g degrees, its top %.4g m to %.4g m above the storey"
                               % (_ifc_text(slab.Name), angle, 100.0 * math.tan(pitch), math.degrees(math.atan2(rise_to[1], rise_to[0])) % 360.0,
-                                 min(p[2] for p in top), max(p[2] for p in top)))
+                                 up + min(p[2] for p in top), up + max(p[2] for p in top)))
         if whole is None:
             self.predefined(slab, "FLOOR")
             self.contain(slab, storey)
@@ -8409,9 +8426,9 @@ class _ChangeSet(_WallForms, _SolidForms):
                 self.touch(space)
 
     # -- edit_element (recommendation 7 of the Praxi study, 17 of the native IFC study)
-    EDITS = {"wall": ("start", "end", "through", "thickness", "height", "slant", "type"), "slab": ("outline", "thickness", "slope", "type"),
+    EDITS = {"wall": ("start", "end", "through", "thickness", "height", "slant", "type"), "slab": ("outline", "thickness", "slope", "top", "type"),
              "opening": ("offset", "width", "height", "sill", "outline", "depth"), "stair": ("start", "end", "width", "base", "stair"), "terrain": ("heights",), "roof": ("outline", "pitch", "pitches", "overhang", "base")}
-    EDIT_FIELDS = ("name", "start", "end", "through", "thickness", "height", "slant", "type", "outline", "slope", "offset", "width", "sill", "depth", "stair", "heights", "pitch", "pitches", "overhang", "base")
+    EDIT_FIELDS = ("name", "start", "end", "through", "thickness", "height", "slant", "type", "outline", "slope", "top", "offset", "width", "sill", "depth", "stair", "heights", "pitch", "pitches", "overhang", "base")
 
     def op_edit_element(self, op):
         """Change an existing element in place and keep its GlobalId. The fields given (not null) must be name or those of the element's
@@ -8837,6 +8854,10 @@ class _ChangeSet(_WallForms, _SolidForms):
         first point (GEM111); thickness keeps its top where it is; a new type types it with the layers down from its top as create_slab
         lays them; a typed slab takes its thickness from its layers. fit is edit_type's (thickness, rise) in metres (1.43.0): the new
         thickness of its layers, and how far its top moves up, as the layers' place about its reference plane asks."""
+        if fit is None and op.get("top") is not None:  # catalogue 1.48.0
+            self.shift(slab, _cs_placement(self.container(slab).ObjectPlacement), (0.0, 0.0, self.u(_cs_num(op, "top") - self.slab_top(slab))))
+            if all(op.get(k) is None for k in ("outline", "thickness", "slope", "type")):
+                return self.touch(slab)
         if fit is None and (op.get("slope") is not None or self.sloping_slab(slab)):  # catalogue 1.48.0
             return self.edit_sloped_slab(slab, op)
         f = self.slab_frame(slab)
@@ -9145,6 +9166,7 @@ class _ChangeSet(_WallForms, _SolidForms):
                 elif f["slant"]:
                     out["slant"] = r6(math.degrees(f["slant"]))
             elif kind == "slab":
+                out["top"] = r6(self.slab_top(e))
                 f = self.sloped_frame(e) if self.sloping_slab(e) else self.slab_frame(e)
                 if "sloped" in f:
                     out["slope"] = {"direction": r6(math.degrees(math.atan2(f["sloped"][0][1], f["sloped"][0][0])) % 360.0), "angle": r6(f["sloped"][1]), "rise": None, "at": [r6(v) for v in f["at"]]}

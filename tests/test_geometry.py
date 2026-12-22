@@ -870,6 +870,26 @@ class ReshapeTest(GeometryTest):
                     cs.apply([{"tool": "edit_element", "id": e.GlobalId, "heights": [[90, 200, 1]]}])
                 self.assertIn("outside terrain", str(caught.exception))
 
+    def test_slab_top(self):
+        """A slab at a height of its own (P-288), level, sloping and with falls, a landing in a stair and a slab lifted with its opening."""
+        slab = {"tool": "create_slab", "storey": "Plan 2", "outline": [[0, 0], [4, 0], [4, 4], [0, 4]], "thickness": 0.2, "name": None}
+        falls = {"drains": [[2, 2]], "fall": 2, "depth": None, "underside": "level"}
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs = made([dict(slab, top=-1.5), dict(slab, top=0.5, slope={"direction": 0, "angle": None, "rise": 0.4, "at": None}), dict(slab, top=0.3, falls=falls),
+                                  self.stair(turn="left"), dict(slab, top=1.4, part_of="new-4", storey=None, outline=[[3, 3], [5, 3], [4, 5]]),
+                                  {"tool": "create_slab_opening", "slab_id": "new-1", "outline": None, "at": [1, 1], "width": 1, "length": 1, "depth": None, "side": None, "name": None}], schema)
+                e = [cs.refs["new-%d" % n] for n in range(1, 6)]
+                height = lambda x: (min(p[2] for p in measure(x)[1]), max(p[2] for p in measure(x)[1]))
+                self.assertEqual([height(x) for x in e[:3] + e[4:]], [(1.3, 1.5), (3.299, 3.9), (3.1, 3.3), (1.2, 1.4)])
+                self.assertEqual([cs.parameters(e[k])["top"] for k in (0, 1, 4)], [-1.5, 0.5, 1.4])
+                self.assertEqual((e[4].PredefinedType, el.get_aggregate(e[4])), ("LANDING", e[3]))
+                cs.apply([{"tool": "edit_element", "id": x.GlobalId, "top": top} for x, top in zip((e[0], e[1], e[2], e[4]), (-1, 0, 1, 1.5))])
+                self.assertEqual([height(x) for x in e[:3] + e[4:]], [(1.8, 2.0), (2.799, 3.4), (3.8, 4.0), (1.3, 1.5)])
+                cs.apply([{"tool": "edit_element", "id": e[0].GlobalId, "top": 0, "thickness": 0.3}, {"tool": "edit_element", "id": e[3].GlobalId, "base": 1}])
+                self.assertEqual((height(e[0]), height(e[4])), ((2.7, 3.0), (2.3, 2.5)))
+                self.sound(model, *e[:3], e[4])
+
     def test_roof_over_a_turned_outline(self):
         """Pitch and overhang of a roof over an outline that is no rectangle along the axes, read back as given; a turned roof too."""
         kite = [[0, 0], [6, -1], [8, 4], [3, 7], [-1, 4]]
