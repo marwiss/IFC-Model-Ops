@@ -9479,6 +9479,100 @@
           "operation": {"tool": "set_true_north", "angle": 2.5}
         }
       ]
+    },
+    {
+      "name": "assign_actor",
+      "since": "1.49.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Name the organisation that answers for elements, in a role, or take them from it.",
+      "description": "The organisation (company or authority) that has a role for elements (ids: elements, spaces, storeys, groups or tasks), such as the contractor of the ventilation or the supplier of the windows, by an IfcRelAssignsToActor from its IfcActor, only as the person or a document names it; never guess one, and never write a person's name. organization is its name: the actor the model has of it, such as its responsible party, is used, else one is made. role and user_role are as for set_responsible_party, or null when not given; an element may have several organisations, and one organisation several roles. remove true takes the elements from the organisation, in the role given or in every one; an actor that then answers for nothing goes. The organisation that answers for the whole model is set_responsible_party's.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "assign_actor"},
+          "ids": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 500,
+            "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}
+          },
+          "organization": {"type": "string", "maxLength": 255, "pattern": "\\S"},
+          "role": {
+            "type": ["string", "null"],
+            "enum": [
+              "ARCHITECT", "STRUCTURALENGINEER", "MECHANICALENGINEER", "ELECTRICALENGINEER", "CIVILENGINEER",
+              "ENGINEER", "CONSULTANT", "COSTENGINEER", "COMMISSIONINGENGINEER", "PROJECTMANAGER",
+              "CONSTRUCTIONMANAGER", "FIELDCONSTRUCTIONMANAGER", "CONTRACTOR", "SUBCONTRACTOR", "SUPPLIER",
+              "MANUFACTURER", "RESELLER", "CLIENT", "OWNER", "BUILDINGOWNER", "BUILDINGOPERATOR",
+              "FACILITIESMANAGER", "USERDEFINED", null
+            ],
+            "x-enum": "roles"
+          },
+          "user_role": {"type": ["string", "null"], "maxLength": 255, "pattern": "\\S"},
+          "remove": {"type": ["boolean", "null"]}
+        },
+        "required": ["tool", "ids", "organization"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {"type": ["integer", "string"]}
+          },
+          "organization": {"type": "string"},
+          "role": {
+            "type": ["string", "null"],
+            "enum": [
+              "ARCHITECT", "STRUCTURALENGINEER", "MECHANICALENGINEER", "ELECTRICALENGINEER", "CIVILENGINEER",
+              "ENGINEER", "CONSULTANT", "COSTENGINEER", "COMMISSIONINGENGINEER", "PROJECTMANAGER",
+              "CONSTRUCTIONMANAGER", "FIELDCONSTRUCTIONMANAGER", "CONTRACTOR", "SUBCONTRACTOR", "SUPPLIER",
+              "MANUFACTURER", "RESELLER", "CLIENT", "OWNER", "BUILDINGOWNER", "BUILDINGOPERATOR",
+              "FACILITIESMANAGER", "USERDEFINED", null
+            ],
+            "x-enum": "roles"
+          },
+          "user_role": {"type": ["string", "null"]},
+          "remove": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": ["party_text_length", "max_ids"],
+      "examples": [
+        {
+          "tool": {
+            "ids": ["new-4", "new-5"],
+            "organization": "Example Construction",
+            "role": "CONTRACTOR",
+            "user_role": null,
+            "remove": null
+          },
+          "operation": {
+            "tool": "assign_actor",
+            "ids": ["new-4", "new-5"],
+            "organization": "Example Construction",
+            "role": "CONTRACTOR"
+          }
+        },
+        {
+          "tool": {
+            "ids": ["new-5"],
+            "organization": "Example Construction",
+            "role": "CONTRACTOR",
+            "user_role": null,
+            "remove": true
+          },
+          "operation": {
+            "tool": "assign_actor",
+            "ids": ["new-5"],
+            "organization": "Example Construction",
+            "role": "CONTRACTOR",
+            "remove": true
+          }
+        }
+      ]
     }
   ],
   "tools": [

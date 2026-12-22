@@ -935,6 +935,7 @@ OPERATION_FIELDS = {
     "set_units": "length area volume angle currency convert",
     "create_context": "type identifier:200 target_view parent precision",
     "set_true_north": "angle",
+    "assign_actor": "ids organization role user_role remove",
 }
 # ---- the operations' fields: end ----
 
@@ -4901,7 +4902,122 @@ class _Units:
 # ---- end of the project's units, contexts and true north ---------------------------------------------------------------------------------
 
 
-class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units):
+# ---- who answers for what (1.58.0, catalogue 1.49.0; Dataspatium's P-682) ----------------------------------------------------------------
+class _Actors:
+    """The operation that gives elements the organisation that answers for them, or another party, and its reader."""
+
+    def actor_role(self, op):
+        """(role, user_role) of an operation, checked against IfcRoleEnum in the file's schema."""
+        role = str(op.get("role") or "").strip().upper() or None
+        user_role = str(op.get("user_role") or "").strip()[:255] or None
+        if role is not None:
+            items = _ifc_enum_items(self.check_class("IfcActorRole"), "Role") or ()
+            if role == "COMMISSIONINGENGINEER" and role not in items and "COMISSIONINGENGINEER" in items:
+                role = "COMISSIONINGENGINEER"  # IFC2X3's spelling
+            if role not in items:
+                raise DataspatiumError("role must be one of %s, or null" % ", ".join(items))
+        if role == "USERDEFINED" and not user_role:
+            raise DataspatiumError("role USERDEFINED needs user_role, the name of the role")
+        if user_role and role != "USERDEFINED":
+            raise DataspatiumError("user_role goes with role USERDEFINED")
+        return role, user_role
+
+    @staticmethod
+    def role_key(role):
+        """An IfcActorRole as (Role, UserDefinedRole); (None, None) for none."""
+        return (None, None) if role is None else (str(role.Role), _ifc_text(role.UserDefinedRole) or None)
+
+    def actors_of(self, name):
+        """The model's actors (no occupants) of an organisation of the name, in any case."""
+        return [a for a in self.m.by_type("IfcActor") if not a.is_a("IfcOccupant") and _ifc_text(getattr(self.party_of(a.TheActor), "Name", None)).strip().lower() == name.lower()]
+
+    def op_assign_actor(self, op):
+        """The organisation that has a role for elements (1.58.0): an IfcRelAssignsToActor with that ActingRole, from the IfcActor the
+        model has of the organisation already (the project's responsible party's, for one) or a new one named as it. One relationship
+        per actor and role takes in more elements. With remove true the elements leave the organisation, in the role or in every
+        one, and an actor that then answers for nothing goes. The project's own party is set_responsible_party's."""
+        import ifcopenshell.guid
+        name = str(op.get("organization") or "").strip()[:255]
+        if not name:
+            raise DataspatiumError("organization is required: the name of the company or authority")
+        role, user_role = self.actor_role(op)
+        elements = list(dict.fromkeys(self.elements(op)))
+        for e in elements:
+            if e.is_a("IfcProject"):
+                raise DataspatiumError("#%d is the IfcProject: set_responsible_party names who answers for the whole model" % e.id())
+            if not e.is_a("IfcObject") or e.is_a("IfcActor"):
+                raise DataspatiumError("#%d is an %s: an organisation answers for elements, spaces, storeys, groups and tasks" % (e.id(), e.is_a()))
+        actors = self.actors_of(name)
+        rels = [r for a in actors for r in (a.IsActingUpon or ()) if r.is_a() == "IfcRelAssignsToActor"]
+        if op.get("remove") is True:
+            if not actors:
+                raise DataspatiumError("organization: the model has no actor of %r; it has %s" % (name, _ifc_list([repr(p["organization"]) for p in self.party_facts() if p["organization"]]) or "none"))
+            gone, left = {e.id() for e in elements}, {e.id() for e in elements}
+            for r in rels:
+                if role is not None and self.role_key(r.ActingRole) != (role, user_role):
+                    continue
+                stay = [o for o in r.RelatedObjects if o.id() not in gone]
+                if len(stay) == len(r.RelatedObjects):
+                    continue
+                left -= {o.id() for o in r.RelatedObjects}
+                if stay:
+                    r.RelatedObjects = stay
+                    self.touch(r)
+                    continue
+                actor, acting = r.RelatingActor, r.ActingRole
+                self.remove_relation(r)
+                if not self.m.get_total_inverses(actor):
+                    who = actor.TheActor
+                    self.remove_relation(actor)  # an actor that answers for nothing any more, with its owner history
+                    self.party_unused([who])
+                self.party_unused([acting])
+            if left:
+                self.note_once("%s: not assigned to %r" % (_ifc_list(["#%d" % i for i in sorted(left)], 5), name))
+        else:
+            rel = next((r for r in rels if self.role_key(r.ActingRole) == (role, user_role) and not any(o.is_a("IfcProject") for o in r.RelatedObjects)), None)
+            if rel is None:
+                if actors:
+                    actor = actors[0]
+                else:
+                    org = next((o for o in self.m.by_type("IfcOrganization") if _ifc_text(o.Name).strip().lower() == name.lower()), None) or self.m.create_entity("IfcOrganization", Name=name)
+                    actor = self.m.create_entity("IfcActor", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, Name=_ifc_text(org.Name), TheActor=org)
+                    self.register(actor, ref=False)
+                acting = None
+                if role is not None:
+                    acting = next((r.ActingRole for r in rels if self.role_key(r.ActingRole) == (role, user_role)), None) or self.m.create_entity("IfcActorRole", Role=role, UserDefinedRole=user_role)
+                rel = self.m.create_entity("IfcRelAssignsToActor", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=elements, RelatingActor=actor, ActingRole=acting)
+                self.register(rel, ref=False)
+            else:
+                have = {o.id() for o in rel.RelatedObjects}
+                rel.RelatedObjects = list(rel.RelatedObjects) + [e for e in elements if e.id() not in have]
+                self.touch(rel)
+        for e in elements:
+            self._step_touched.add(e.id())
+
+    def party_facts(self):
+        """Who answers for what, as set_responsible_party and assign_actor take it (1.58.0): [{id: the actor's GlobalId, organization,
+        designation, contact_role, contact_person, role, user_role, project: whether for the whole model, ids: the GlobalIds of the
+        rest it answers for}], one per actor and role; an actor assigned to nothing has neither."""
+        out = []
+        for a in self.m.by_type("IfcActor"):
+            if a.is_a("IfcOccupant"):
+                continue
+            org = self.party_of(a.TheActor)
+            person = None if a.TheActor is None or org is a.TheActor else getattr(a.TheActor, "ThePerson", None) or (a.TheActor if a.TheActor.is_a("IfcPerson") else None)
+            base = {"id": a.GlobalId, "organization": _ifc_text(org.Name) if org is not None else None, "designation": _ifc_text(a.Name) or None, "contact_role": _ifc_text(a.Description) or None,
+                    "contact_person": None if person is None else " ".join(x for x in (_ifc_text(person.GivenName), _ifc_text(person.FamilyName)) if x) or None}
+            rels = sorted((r for r in (a.IsActingUpon or ()) if r.is_a("IfcRelAssignsToActor")), key=lambda r: r.id())
+            for r in rels or [None]:
+                role, user_role = self.role_key(r.ActingRole if r is not None else None)
+                held = list(r.RelatedObjects) if r is not None else []
+                out.append({**base, "role": role, "user_role": user_role, "project": any(o.is_a("IfcProject") for o in held), "ids": [o.GlobalId for o in held if not o.is_a("IfcProject")]})
+        return out
+
+
+# ---- end of who answers for what ---------------------------------------------------------------------------------------------------------
+
+
+class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors):
     """Applies a change set to an IfcOpenShell model and reports what it created, changed and deleted.
 
     The operations are the form "dataspatium-tools/1", which Dataregium takes in a change proposal as well; new operations and fields
@@ -17199,18 +17315,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units):
         name = text("organization")
         if not name:
             raise DataspatiumError("organization is required: the name of the company or authority that answers for the model")
-        role = str(op.get("role") or "").strip().upper() or None
-        user_role = text("user_role")
-        if role is not None:
-            items = _ifc_enum_items(self.check_class("IfcActorRole"), "Role") or ()
-            if role == "COMMISSIONINGENGINEER" and role not in items and "COMISSIONINGENGINEER" in items:
-                role = "COMISSIONINGENGINEER"  # IFC2X3's spelling
-            if role not in items:
-                raise DataspatiumError("role must be one of %s, or null" % ", ".join(items))
-        if role == "USERDEFINED" and not user_role:
-            raise DataspatiumError("role USERDEFINED needs user_role, the name of the role")
-        if user_role and role != "USERDEFINED":
-            raise DataspatiumError("user_role goes with role USERDEFINED")
+        role, user_role = self.actor_role(op)
         projects = self.m.by_type("IfcProject")
         if not projects:
             raise DataspatiumError("the model has no IfcProject to assign its responsible party to")
@@ -17247,6 +17352,10 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units):
             self.register(actor, ref=False)
             self.register(rel, ref=False)
             return
+        if org != old_org and len([r for r in (actor.IsActingUpon or ()) if r.is_a("IfcRelAssignsToActor")]) > 1:  # it answers for elements too (assign_actor), which keep it
+            actor = self.m.create_entity("IfcActor", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner)
+            rel.RelatingActor = actor
+            self.register(actor, ref=False)
         actor.Name, actor.Description, actor.TheActor = text("designation"), text("contact_role"), who
         rel.ActingRole = acting
         self.touch(actor)
@@ -26877,7 +26986,75 @@ def _merge_issues(result, inputs, sources):
     return issues
 
 
-def merge_models(base, others, *, guid_conflict="new", placement="map", named=False, check=True):
+def _merge_party_key(rel):
+    """An assignment to an actor by its organisation (or person) and role, to tell whether two files name the same party."""
+    who = rel.RelatingActor.TheActor
+    org = _ChangeSet.party_of(who)
+    return (_ifc_text(org.Name).strip().lower() if org is not None else str(who.get_info(include_identifier=False, recursive=True)), _Actors.role_key(rel.ActingRole))
+
+
+def _merge_party_rels(model):
+    """The assignments of a model's project to an actor that is no occupant."""
+    return [r for r in sorted(model.by_type("IfcRelAssignsToActor"), key=lambda r: r.id()) if r.RelatingActor is not None and not r.RelatingActor.is_a("IfcOccupant")
+            and any(o.is_a("IfcProject") for o in r.RelatedObjects)]
+
+
+def _merge_party_same(o, base):
+    """The other model without the parties of its project that the base's project has as well, which then answer for both; the model
+    itself when there are none, else a copy. Returns (the model, [the organisation and role of each left out])."""
+    import ifcopenshell
+    known = {_merge_party_key(r) for r in _merge_party_rels(base)}
+    if not any(_merge_party_key(r) in known for r in _merge_party_rels(o)):
+        return o, []
+    o = ifcopenshell.file.from_string(o.to_string())
+    out = []
+
+    gone = set()
+
+    def unused(e):
+        i = e.id()
+        if i in gone or e.is_a("IfcOwnerHistory") or (e.is_a("IfcObjectDefinition") and not e.is_a("IfcActor")) or o.get_total_inverses(e):
+            return
+        inner = [v for x in e if x is not None for v in (x if isinstance(x, tuple) else (x,)) if isinstance(v, ifcopenshell.entity_instance) and v.id()]
+        gone.add(i)
+        o.remove(e)
+        for x in {v.id(): v for v in inner if v.id() not in gone}.values():
+            unused(x)
+    for r in _merge_party_rels(o):
+        if _merge_party_key(r) in known:
+            org = _ChangeSet.party_of(r.RelatingActor.TheActor)
+            out.append({"organization": _ifc_text(org.Name) if org is not None else None, "role": _Actors.role_key(r.ActingRole)[0], "elements": 0, "base": True})
+            left = [x for x in r.RelatedObjects if not x.is_a("IfcProject")]
+            if left:
+                r.RelatedObjects = left
+            else:
+                unused(r)
+    return o, out
+
+
+def _merge_party_elements(result, sources, o):
+    """The parties of an added model's project given its elements instead, so that each part of the merged model says who answers for
+    it; a model without elements leaves them the project's. Returns [{organization, role, elements, base: False}]."""
+    mine = []
+    for i, (f, _j) in sorted(sources.items()):
+        if f is o:
+            try:
+                mine.append(result.by_id(i))
+            except RuntimeError:
+                continue  # it was made and dropped again
+    elements = [e for e in mine if e.is_a("IfcElement") and not e.is_a("IfcFeatureElement")]
+    out = []
+    for r in mine:
+        if not r.is_a("IfcRelAssignsToActor") or r.RelatingActor is None or r.RelatingActor.is_a("IfcOccupant") or not any(x.is_a("IfcProject") for x in r.RelatedObjects):
+            continue
+        org = _ChangeSet.party_of(r.RelatingActor.TheActor)
+        out.append({"organization": _ifc_text(org.Name) if org is not None else None, "role": _Actors.role_key(r.ActingRole)[0], "elements": len(elements), "base": False})
+        if elements:
+            r.RelatedObjects = list(dict.fromkeys([x for x in r.RelatedObjects if not x.is_a("IfcProject")] + elements))
+    return out
+
+
+def merge_models(base, others, *, guid_conflict="new", placement="map", named=False, check=True, parties=False):
     """Merge IFC models into one: a model and its linked models (architecture, structure, building services, each its own file)
     become one file. Returns ``(merged, report)``; ``base`` and ``others`` are not changed. Not an operation of the catalogue.
 
@@ -26921,6 +27098,11 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", named=Fa
     units. The base's then stands for both, the other's occurrences are of the base's type, and nothing is said twice. What has the
     same name and other content is never merged: both are kept, and the report's ``named_conflicts`` says what differs.
 
+    ``parties`` (1.58.0) keeps who answers for what apart: the organisation each other model's project is assigned to
+    (IfcRelAssignsToActor; set_responsible_party writes it) is then assigned that model's elements instead of the common project,
+    whose own party stays the base's, and one that the base's project has too, in the same role, answers for both and is not
+    repeated. False, as before, leaves every party on the project.
+
     The schemas must be the same (``schema_identifier``), and the units of length, area, volume and plane angle; a model that
     differs is refused with a ModelOpsError. With ``check`` the merged model is checked with IfcOpenShell (the schema, and the EXPRESS
     WHERE, global and UNIQUE rules on what the merge made or changed) and refused when it has anything its inputs do not.
@@ -26940,7 +27122,8 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", named=Fa
     (``merged``, ``new`` with ``new_global_id``, ``base`` or ``other``); ``named``, the kinds merged by name, and ``named_conflicts``,
     each name both use for other content: ``{input, kind, ifc_class, name, system (a reference's classification), global_id (a
     type's), differs (the attributes and what is said about it that differ), resolution}`` (``both`` kept, or ``base`` when it
-    belongs to an object both models have, which keeps the base's); and ``issues``, what the check found new (empty), or None
+    belongs to an object both models have, which keeps the base's); ``parties`` in each input's record, with ``parties`` on, ``[{organization,
+    role, elements, base}]`` (how many elements it was given; ``base`` when the base's project has it already); and ``issues``, what the check found new (empty), or None
     without the check."""
     import ifcopenshell
     if guid_conflict not in MERGE_CHOICES:
@@ -26986,7 +27169,12 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", named=Fa
                     record["placements"], shared = _merge_lay(o, base, matrix, unit, "model %d" % n)
                     loads = _merge_loads(o, base, matrix, shared)
                     record["placements"] += loads.pop("placements")
+            told = []
+            if parties:
+                o, told = _merge_party_same(o, base)
             inputs.append({**merger.add(o, n, unit if matrix is not None else None), "placement": record, "loads": loads})
+            if parties:
+                inputs[-1]["parties"] = told + _merge_party_elements(result, merger.sources, o)
         report = {"schema": result.schema_identifier, "guid_conflict": guid_conflict, "placement": placement, "named": list(kinds), "inputs": inputs,
                   "conflicts": merger.conflicts, "named_conflicts": merger.differ, "issues": None}
         if check:

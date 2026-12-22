@@ -288,7 +288,7 @@ TAKES_BY_OPERATION = {("cut_terrain", "id"): ("terrain",), ("copy_building", "id
                       ("set_task_time", "task"): ("phase",), ("link_tasks", "from"): ("phase",), ("link_tasks", "to"): ("phase",),
                       ("create_cost_item", "schedule"): ("cost_schedule",), ("create_cost_item", "parent"): ("cost_item",), ("assign_cost", "item"): ("cost_item",),
                       ("create_context", "parent"): ("context",),
-                      ("assign_cost", "ids"): ("element", "terrain", "phase", "spatial")}
+                      ("assign_cost", "ids"): ("element", "terrain", "phase", "spatial"), ("assign_actor", "ids"): ("element", "terrain", "phase", "spatial", "group", "building", "site", "storey")}
 ELEMENTS = ("element", "terrain")
 # The operations whose refs may name anything a ref names: set_entity_attributes changes any instance and refers to any.
 TAKES_ANY = ("set_entity_attributes",)
