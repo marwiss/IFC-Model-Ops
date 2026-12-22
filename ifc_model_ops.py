@@ -19424,7 +19424,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors):
         ones merge, and none is taken off an object (IFC4's OwnerHistory is optional, but dropping it would lose that record). With
         anonymise every person becomes the neutral user the core writes itself (Identification "user", FamilyName "User", no other
         names), which IfcPerson's rule IdentifiablePerson takes, and loses its addresses (telephone, e-mail, post), so that the
-        persons merge into one; organisations stay as they are. Last, what of these nothing refers to any more is removed. The person
+        persons merge into one; organisations stay as they are; the file header's author, organisation and authorisation are
+        emptied and a path in its file name is cut to the name (1.58.0). Last, what of these nothing refers to any more is removed. The person
         confirms it. A note gives the counts."""
         if op.get("confirm") is not True:
             raise DataspatiumError("tidying the owner histories needs confirm: true, which the person gives")
@@ -19435,6 +19436,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors):
         people = addresses = 0
         if anonymise:
             people, addresses = self.anonymise_people()
+            if _header_anonymise(self.m):
+                self.notes.append("the file header names no author, organisation or authorisation any more")
         for cls in self.OWNER_MERGE:
             if cls == "IfcApplication":
                 self.merge_applications()
@@ -27189,9 +27192,429 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", named=Fa
     return result, report
 
 
+# ---- another schema for a model, and the file's header (1.58.0; Dataspatium's P-676 and P-683) -------------------------------------------
+# IfcOpenShell's Migrator (ifcopenshell.util.schema) copies a file instance by instance into one of another schema. It gives up on the
+# first class the new schema does not have, puts some values in the wrong attribute and makes values up for what the new schema requires,
+# so _ifc_migrator mends that: every instance keeps its STEP id and GlobalId, a class that went becomes the one the schema has for it or
+# its nearest superclass, and what has no place is left out and counted, class by class and attribute by attribute.
+MIGRATE_SCHEMAS = ("IFC2X3", "IFC4", "IFC4X3_ADD2")
+_MIGRATE_STYLES = {"IfcDoorStyle": "IfcDoorType", "IfcWindowStyle": "IfcWindowType"}  # deprecated in IFC4 since the types took over
+_MIGRATE_CLASSES = {
+    "IFC4": {
+        **_MIGRATE_STYLES, "IfcElectricDistributionPoint": "IfcElectricDistributionBoard", "IfcElectricalCircuit": "IfcDistributionCircuit",
+        "IfcElectricHeaterType": "IfcSpaceHeaterType", "IfcGasTerminalType": "IfcBurnerType", "IfcElectricalElement": "IfcBuildingElementProxy",
+        "IfcEquipmentElement": "IfcBuildingElementProxy", "IfcExtendedMaterialProperties": "IfcMaterialProperties"},
+    "IFC4X3_ADD2": {**_MIGRATE_STYLES, "IfcProxy": "IfcBuildingElementProxy"},
+}
+# Material properties that were classes of their own are sets of IfcMaterialProperties in IFC4, the attributes' names the properties'.
+_MIGRATE_MATERIAL = {
+    "IfcGeneralMaterialProperties": "Pset_MaterialCommon", "IfcThermalMaterialProperties": "Pset_MaterialThermal",
+    "IfcMechanicalMaterialProperties": "Pset_MaterialMechanical", "IfcMechanicalSteelMaterialProperties": "Pset_MaterialSteel",
+    "IfcMechanicalConcreteMaterialProperties": "Pset_MaterialConcrete", "IfcOpticalMaterialProperties": "Pset_MaterialOptical",
+    "IfcHygroscopicMaterialProperties": "Pset_MaterialHygroscopic", "IfcFuelProperties": "Pset_MaterialFuel",
+    "IfcWaterProperties": "Pset_MaterialWater", "IfcProductsOfCombustionProperties": "Pset_MaterialCombustion",
+}
+_RESOURCES = ("IfcConstructionEquipmentResource", "IfcConstructionMaterialResource", "IfcConstructionProductResource", "IfcCrewResource", "IfcLaborResource", "IfcSubContractResource")
+_MIGRATE_NAMES = {  # an attribute's old name by the class and the new name, where the Migrator's tables lack it or go a step wrong; None for no old one
+    **{(c, n): None for c in _RESOURCES for n in ("LongDescription", "Usage", "PredefinedType")}, ("IfcDocumentInformation", "Location"): None, ("IfcLibraryInformation", "Location"): None,
+    ("IfcObjective", "LogicalAggregator"): None, ("IfcAsymmetricIShapeProfileDef", "BottomFlangeEdgeRadius"): None, ("IfcImageTexture", "Parameter"): None,
+    ("IfcApproval", "TimeOfApproval"): "ApprovalDateTime", ("IfcApproval", "Status"): "ApprovalStatus", ("IfcApproval", "Level"): "ApprovalLevel", ("IfcApproval", "Qualifier"): "ApprovalQualifier",
+    ("IfcCostSchedule", "Identification"): "ID", ("IfcProcedure", "LongDescription"): None, ("IfcProcedure", "PredefinedType"): "ProcedureType",
+    ("IfcStairFlight", "NumberOfRisers"): "NumberOfRiser", ("IfcCurveStyleFontAndScaling", "CurveStyleFont"): "CurveFont", ("IfcMaterialRelationship", "MaterialExpression"): "Expression",
+    ("IfcStructuralCurveConnection", "AxisDirection"): "Axis", ("IfcFillAreaStyle", "ModelOrDraughting"): "ModelorDraughting"}
+_MIGRATE_DATES = ("IfcCalendarDate", "IfcLocalTime", "IfcDateAndTime", "IfcCoordinatedUniversalTimeOffset")
+
+
+def _migrate_duration(seconds):
+    """A number of seconds as an IfcDuration: whole days, or whole seconds, or with their decimals."""
+    sign, seconds = "-" if seconds < 0 else "", round(abs(seconds), 3)
+    return sign + ("P%dD" % (seconds / 86400) if seconds % 86400 == 0 else "PT%sS" % (("%.3f" % seconds).rstrip("0").rstrip(".")))
+
+
+def _ifc_migrator(old, new):
+    """IfcOpenShell's Migrator from old to the empty new, one schema later, with the mending above; `mapped` counts the classes that
+    became others, `lost` the values without a place, as Class.Attribute, and `unset` what the new schema requires and the file does
+    not say. Returns it and the function that names the new class of an old one, or None."""
+    import ifcopenshell
+    from ifcopenshell.util.schema import Migrator
+    source, target = ifcopenshell.schema_by_name(old.schema_identifier), ifcopenshell.schema_by_name(new.schema_identifier)
+    here = {d.name(): d for d in target.entities()}
+    renamed = _MIGRATE_CLASSES[str(new.schema_identifier).upper()]
+    classes, names = {}, {}
+    time_unit = _ChangeSet(old).seconds_per_time(make=False) if old.schema == "IFC2X3" else 1.0
+
+    def attributes(schema, cls):
+        key = (schema.name(), cls)
+        if key not in names:
+            names[key] = [a.name() for a in schema.declaration_by_name(cls).all_attributes()]
+        return names[key]
+
+    def class_of(cls):
+        """The new class of an old one: its own, the one named above, or its nearest superclass that can stand by itself; or None."""
+        if cls not in classes:
+            found = renamed.get(cls) or ("IfcMaterialProperties" if cls in _MIGRATE_MATERIAL else None)
+            decl = source.declaration_by_name(cls).as_entity()
+            while found is None and decl is not None:
+                found = decl.name() if decl.name() in here and not here[decl.name()].is_abstract() else None
+                decl = decl.supertype()
+            classes[cls] = found
+        return classes[cls]
+
+    def empty(e, name):
+        try:
+            return getattr(e, name) is None
+        except RuntimeError:  # an attribute never written, as IfcOpenShell has it
+            return True
+
+    class Upgrader(Migrator):
+        mapped, lost, unset = {}, {}, {}
+
+        def migrate(self, element, new_file):
+            if element.id() == 0 and element.is_a("IfcCountMeasure") and isinstance(element.wrappedValue, float) and element.wrappedValue == int(element.wrappedValue):
+                try:
+                    return new_file.create_entity("IfcCountMeasure", int(element.wrappedValue))  # a whole number since IFC4.3
+                except Exception:
+                    pass
+            return super().migrate(element, new_file)
+
+        def migrate_class(self, element, new_file):
+            cls = class_of(element.is_a())
+            if element.is_a("IfcQuantityCount") and "IfcQuantityNumber" in here and element.CountValue != int(element.CountValue):
+                cls = "IfcQuantityNumber"
+            return new_file.create_entity(cls, id=element.id())
+
+        def old_name(self, was, cls, name):
+            """The old class's name of an attribute that the new one has under another. The Migrator's table shifts some classes'
+            attributes a step (IfcTask's Status to LongDescription): only a name the new class does not have itself counts."""
+            table = self.attributes_mapping.get((new.schema, old.schema)) or {}
+            if name in attributes(source, was):
+                return None
+            named = _MIGRATE_NAMES[cls, name] if (cls, name) in _MIGRATE_NAMES else table.get(cls, {}).get(name) or ("CountValue" if cls == "IfcQuantityNumber" and name == "NumberValue" else None)
+            return named if named and named in attributes(source, was) and named not in attributes(target, cls) else None
+
+        def find_equivalent_attribute(self, new_element, attribute, element, attributes_mapping, reverse_mapping=False):
+            named = self.old_name(element.is_a(), new_element.is_a(), attribute.name())
+            return getattr(element, named) if named else None
+
+        def generate_default_value(self, attribute, new_file):
+            """What the new schema requires and the file does not say: a list's own NOTDEFINED, or an empty text; nothing is made up."""
+            import ifcopenshell.util.attribute as at
+            kind = at.get_primitive_type(attribute)
+            return "NOTDEFINED" if kind == "enum" and "NOTDEFINED" in at.get_enum_items(attribute) else "" if kind == "string" else None
+
+        def migrate_attribute(self, attribute, element, new_file, new_element, new_element_schema):
+            name = attribute.name()
+            value = getattr(element, name, None)
+            if isinstance(value, ifcopenshell.entity_instance) and value.is_a() in _MIGRATE_DATES:
+                kind = attribute.type_of_attribute()
+                kind = kind.declared_type().name() if hasattr(kind, "declared_type") else "IfcDate"
+                text = _upgrade_date(value, kind)
+                if text:
+                    setattr(new_element, name, text)
+                else:
+                    self.lose(element.is_a(), name)
+                return
+            if name == "CountValue" and isinstance(value, float) and value == int(value) and "IfcQuantityNumber" in here:
+                new_element.CountValue = int(value)
+                return
+            was = name if name in attributes(source, element.is_a()) else self.old_name(element.is_a(), new_element.is_a(), name)
+            held = getattr(element, was) if was else None
+            kind = attribute.type_of_attribute()
+            kind = kind.declared_type() if hasattr(kind, "declared_type") else None
+            if isinstance(held, (int, float, str)) and kind is not None and kind.as_select_type():  # a plain number that is one of several types now
+                typed = next(a for a in source.declaration_by_name(element.is_a()).all_attributes() if a.name() == was).type_of_attribute().declared_type().name()
+                try:
+                    setattr(new_element, name, new_file.create_entity(typed, held))
+                except Exception:
+                    self.lose(element.is_a(), was)
+                return
+            if name == "TimeLag" and isinstance(value, float):  # a sequence's lag, a number in the file's time unit in IFC2X3
+                if value:
+                    lag = new_file.create_entity("IfcDuration", _migrate_duration(value * time_unit))
+                    new_element.TimeLag = new_file.create_entity("IfcLagTime", LagValue=lag, DurationType="NOTDEFINED")
+                return
+            try:
+                super().migrate_attribute(attribute, element, new_file, new_element, new_element_schema)
+            except RuntimeError:
+                self.lose(element.is_a(), was or name)  # a value of another type there
+            if not attribute.optional() and empty(new_element, name):
+                key = "%s.%s" % (new_element.is_a(), name)
+                self.unset[key] = self.unset.get(key, 0) + 1
+
+        def lose(self, cls, name):
+            key = "%s.%s" % (cls, name)
+            self.lost[key] = self.lost.get(key, 0) + 1
+
+        def migrate_attributes(self, element, new_file, new_element, new_element_schema):
+            super().migrate_attributes(element, new_file, new_element, new_element_schema)
+            was, cls = element.is_a(), new_element.is_a()
+            if was != cls:
+                key = "%s > %s" % (was, cls)
+                self.mapped[key] = self.mapped.get(key, 0) + 1
+            if was in _MIGRATE_MATERIAL:
+                props = []
+                for a in source.declaration_by_name(was).all_attributes():
+                    v = getattr(element, a.name())
+                    if a.name() == "Material" or v is None:
+                        continue
+                    if isinstance(v, (tuple, list, ifcopenshell.entity_instance)):
+                        self.lose(was, a.name())
+                        continue
+                    kind = a.type_of_attribute().declared_type().name()
+                    try:
+                        props.append(new_file.create_entity("IfcPropertySingleValue", Name=a.name(), NominalValue=new_file.create_entity(kind, v)))
+                    except Exception:
+                        self.lose(was, a.name())
+                new_element.Name = _MIGRATE_MATERIAL[was]
+                new_element.Properties = props
+                for key in [k for k in self.unset if k.startswith("IfcMaterialProperties.")]:
+                    self.unset.pop(key)
+                return new_element
+            taken = set(attributes(target, cls)) | {self.old_name(was, cls, n) for n in attributes(target, cls)}
+            if was in _MIGRATE_STYLES:
+                new_element.PredefinedType = "DOOR" if was == "IfcDoorStyle" else "WINDOW"
+                if was == "IfcWindowStyle":
+                    new_element.PartitioningType = element.OperationType
+                    self.unset.pop("IfcWindowType.PartitioningType", None)
+                    taken.add("OperationType")
+            for i, name in enumerate(attributes(source, was)):
+                value = element[i]
+                if name not in taken and value not in (None, (), "", False, "NOTDEFINED"):
+                    self.lose(was, name)
+                elif isinstance(value, str) and name in attributes(target, cls) and empty(new_element, name):
+                    self.lose(was, name)  # a value the new schema's list does not have
+            return new_element
+
+    return Upgrader(), class_of
+
+
+_MIGRATE_TIMES = (("ScheduleStart", "ScheduleFinish", "ActualStart", "ActualFinish", "EarlyStart", "EarlyFinish", "LateStart", "LateFinish", "StatusTime"),
+                  ("ScheduleDuration", "ActualDuration", "RemainingTime", "FreeFloat", "TotalFloat"))
+
+
+def _migrate_carried(old):
+    """What IFC2X3 says by classes IFC4 has no successor of, though IFC4 has the place: a task's times (IfcScheduleTimeControl, IFC4's
+    IfcTaskTime) and a cost item's values (IfcRelAssociatesAppliedValue, IFC4's CostValues). Returns ({task's id: its IfcTaskTime's
+    attributes}, {item's id: [its values' ids]}, the ids of the time controls and the relationships that are carried whole)."""
+    if old.schema != "IFC2X3":
+        return {}, {}, {}
+    cs = _ChangeSet(old)
+    times, values, whole = {}, {}, {}
+    for task in old.by_type("IfcTask"):
+        _rel, tt = cs.old_time(task)
+        if tt is None:
+            continue
+        got = {name: cs.when(getattr(tt, name)) for name in _MIGRATE_TIMES[0]}
+        for name in _MIGRATE_TIMES[1]:
+            v = getattr(tt, name)
+            got[name] = None if v is None else _migrate_duration(float(v) * cs.seconds_per_time(make=False))
+        got.update(IsCritical=tt.IsCritical, Completion=tt.Completion)
+        times[task.id()] = {k: v for k, v in got.items() if v is not None}
+        whole[tt.id()] = "IfcScheduleTimeControl > IfcTaskTime"
+    for rel in old.by_type("IfcRelAssociatesAppliedValue"):
+        items = [x for x in rel.RelatedObjects or () if x.is_a("IfcCostItem")]
+        if rel.RelatingAppliedValue is None or not rel.RelatingAppliedValue.is_a("IfcCostValue") or len(items) != len(rel.RelatedObjects or ()):
+            continue
+        for x in items:
+            values.setdefault(x.id(), []).append(rel.RelatingAppliedValue.id())
+        whole[rel.id()] = "IfcRelAssociatesAppliedValue > IfcCostItem.CostValues"
+    return times, values, whole
+
+
+def _migrate_step(old, schema):
+    """A model (which is changed) one schema later: (the new model, {mapped, dropped, lost, unset})."""
+    import contextlib
+    import io
+    import ifcopenshell
+    new = ifcopenshell.file(schema=schema)
+    new.assign_header_from(old)
+    if schema != "IFC4":  # IFC4.3 has the styles themselves in an IfcStyledItem
+        for wrap in old.by_type("IfcPresentationStyleAssignment"):
+            for item in [x for x in old.get_inverse(wrap) if x.is_a("IfcStyledItem")]:
+                item.Styles = list(dict.fromkeys(s for st in item.Styles for s in (st.Styles if st.is_a("IfcPresentationStyleAssignment") else (st,)) if s.id()))
+    migrator, class_of = _ifc_migrator(old, new)
+    source = ifcopenshell.schema_by_name(old.schema_identifier)
+    times, values, whole = _migrate_carried(old)
+    dropped, mapped = {}, {}
+    # What the new schema has no class for goes first, so that nothing refers to it; a relationship or a shape that then holds nothing
+    # goes too. A style assignment's styles are in its items, so it goes unsaid.
+    dates = {e.id() for cls in _MIGRATE_DATES for e in (old.by_type(cls, False) if old.schema == "IFC2X3" else ())}
+    gone = [e.id() for e in old if class_of(e.is_a()) is None and e.is_a() not in _MIGRATE_DATES]
+    while gone:
+        emptied = set()
+        for i in gone:
+            try:
+                e = old.by_id(i)
+            except RuntimeError:
+                continue
+            around = [x.id() for x in old.get_inverse(e)]
+            if i in whole:
+                mapped[whole[i]] = mapped.get(whole[i], 0) + 1
+            elif not e.is_a("IfcPresentationStyleAssignment"):
+                dropped[e.is_a()] = dropped.get(e.is_a(), 0) + 1
+            old.remove(e)
+            for j in around:
+                x = old.by_id(j) if j != i else None
+                if x is not None and any((v is None or v == ()) and not a.optional() for v, a in zip(x, source.declaration_by_name(x.is_a()).all_attributes())):
+                    emptied.add(j)
+        gone = sorted(emptied)
+    with contextlib.redirect_stdout(io.StringIO()):  # the Migrator prints what it cannot match
+        # The highest id first: what the Migrator makes itself then gets ids above every one of the file's.
+        for i in sorted((e.id() for e in old), reverse=True):
+            if i not in dates:
+                migrator.migrate(old.by_id(i), new)
+    for i, got in times.items():
+        new.by_id(i).TaskTime = new.create_entity("IfcTaskTime", **got)
+    for i, held in values.items():
+        new.by_id(i).CostValues = [new.by_id(j) for j in held]
+    for k, n in migrator.mapped.items():
+        mapped[k] = mapped.get(k, 0) + n
+    return new, {"mapped": mapped, "dropped": dropped, "lost": dict(migrator.lost), "unset": dict(migrator.unset)}
+
+
+def migrate_schema(model, schema="IFC4X3_ADD2"):
+    """A model rewritten to a later schema (1.58.0): IFC2X3 to IFC4 or IFC4X3_ADD2, and IFC4 to IFC4X3_ADD2. Returns ``(migrated,
+    report)``; ``model`` is not changed. Not an operation of the catalogue, since it makes another file.
+
+    Every instance keeps its STEP id and its GlobalId. A class the schema does not have becomes the one it has for it (IfcDoorStyle is
+    IfcDoorType, IfcEquipmentElement IfcBuildingElementProxy) or its nearest superclass, a value goes to the attribute that took over,
+    IFC2X3's times of a task and values of a cost item go to IfcTaskTime and CostValues, and its material property classes become
+    IfcMaterialProperties. What has no place is left out and told, and nothing is made up: what the new schema requires and the file
+    does not say stays empty and is told too, for the schema check finds it.
+
+    The report: ``from``, ``schema``, ``steps`` (the schemas passed), ``instances``, ``mapped`` ({class > class: count}), ``dropped``
+    ({class: count}, what has no class there), ``lost`` ({Class.Attribute: count}), ``unset`` ({Class.Attribute: count}) and ``guids``
+    ({before, after, missing: the first 50 gone}).
+
+    An earlier schema is refused: what the later one can say, such as IFC 4.3's facilities and alignments or IFC4's tessellated and
+    swept shapes, has no place there, so the result would be another model with the same GlobalIds; export it from the program that
+    made it instead."""
+    import ifcopenshell
+    asked = str(schema or "").strip().upper()
+    asked = {"IFC4X3": "IFC4X3_ADD2"}.get(asked, asked)
+    now = str(model.schema_identifier).upper()
+    if asked not in MIGRATE_SCHEMAS:
+        raise ModelOpsError("schema must be IFC4 or IFC4X3_ADD2, not %r" % (schema,))
+    if now not in MIGRATE_SCHEMAS:
+        raise ModelOpsError("the model is %s, and only %s are migrated" % (now, " and ".join(MIGRATE_SCHEMAS[:2])))
+    if asked == now:
+        raise ModelOpsError("the model is %s already" % now)
+    first, last = MIGRATE_SCHEMAS.index(now), MIGRATE_SCHEMAS.index(asked)
+    if last < first:
+        raise ModelOpsError("a model is not taken back from %s to %s: what only the later schema can say has no place there; export it from the program that made it" % (now, asked))
+    guids = {r.GlobalId for r in model.by_type("IfcRoot")}
+    report = {"from": now, "schema": asked, "steps": list(MIGRATE_SCHEMAS[first + 1:last + 1]), "instances": 0, "mapped": {}, "dropped": {}, "lost": {}, "unset": {}}
+    limit = sys.getrecursionlimit()
+    sys.setrecursionlimit(max(limit, 20000))
+    try:
+        result = ifcopenshell.file.from_string(model.to_string())
+        for step in report["steps"]:
+            result, told = _migrate_step(result, step)
+            for key, counts in told.items():
+                if key == "unset":
+                    report[key] = counts  # the last step's: what an earlier one left empty is still empty, or not required any more
+                    continue
+                for k, n in counts.items():
+                    report[key][k] = report[key].get(k, 0) + n
+    finally:
+        sys.setrecursionlimit(limit)
+    kept = {r.GlobalId for r in result.by_type("IfcRoot")}
+    report["instances"] = sum(1 for _e in result)
+    report["guids"] = {"before": len(guids), "after": len(kept & guids), "missing": sorted(guids - kept)[:50]}
+    return result, report
+
+
+# The view definition the header of a written file declares, per schema: the names buildingSMART's validation service accepts are
+# CoordinationView_V2.0 for IFC2X3 and ReferenceView_V1.2 for IFC4, the base views those schemas have. IFC4X3_ADD2 accepts only
+# ReferenceView and Alignment-basedView, and bSI rule IFC430 places IfcExtrudedAreaSolid, IfcMaterialLayerSetUsage,
+# IfcRelConnectsPathElements and IfcRelSpaceBoundary outside the IFC4.3 Reference View, so there the header says 'ViewDefinition
+# [notYetAssigned]', the neutral form of buildingSMART's own example files, rather than claim a view the file does not follow.
+HEADER_VIEWS = {"IFC2X3": "CoordinationView_V2.0", "IFC4": "ReferenceView_V1.2", "IFC4X3": None}
+HEADER_VALID = {"IFC2X3": ("CoordinationView_V2.0", "SpaceBoundaryAddonView", "BasicFMHandoverView", "StructuralAnalysisView"),
+                "IFC4": ("ReferenceView_V1.2", "IFC4Precast"), "IFC4X3": ("ReferenceView", "Alignment-basedView")}
+# What programs write for a person or an organisation nobody gave.
+HEADER_PLACEHOLDERS = ("", "none", "unknown", "undefined", "not defined", "not specified", "nobody", "n/a", "-", "?")
+
+
+def _header_view(entries, schema, new):
+    """FILE_DESCRIPTION.description: the entries (Comment, ExchangeRequirement, Option ...) kept, and the ViewDefinition entry the
+    schema's (HEADER_VIEWS) on a new file, or on a file whose own names no view the validation service accepts for its schema; a file's
+    valid view stays, since it is its author's statement."""
+    entries = [str(e) for e in (entries or ()) if str(e).strip()]
+    views = [e for e in entries if e.strip().startswith("ViewDefinition")]
+    named = []
+    for e in views:
+        found = re.search(r"\[(.*)\]", e)
+        named += [v.strip() for v in (found.group(1) if found else "").split(",") if v.strip()]
+    valid = HEADER_VALID.get(schema, ())
+    if not new and named and all(v in valid or "AddOnView" in v for v in named) and all(re.match(r"^ViewDefinition \[", e.strip()) for e in views):
+        return tuple(entries)
+    return tuple(["ViewDefinition [%s]" % (HEADER_VIEWS.get(schema) or "notYetAssigned")] + [e for e in entries if e not in views])
+
+
+def set_header(model, file_name=None, *, application=None, author=None, organization=None, authorization=None, new=False):
+    """The STEP header of a model about to be written (1.58.0; buildingSMART's header guide): FILE_DESCRIPTION with the view definition
+    (_header_view) and implementation level '2;1', and FILE_NAME with the file's name (a path is cut to it; None keeps the header's), the
+    time in ISO 8601 (UTC), the preprocessor and the originating system, 'developer - name - version' as the validation service reads it.
+    ``application`` is the host's {name, version, developer}; without it ifc-model-ops is the preprocessor and the originating system
+    stays. ``author``, ``organization`` and ``authorization`` are personal data: None keeps what the file says (a ``new`` file's are then
+    empty), a text or a list of texts is written, and "" empties it. A file changed keeps the originating system of another program.
+    Returns header_facts(model)."""
+    import datetime
+    import ifcopenshell
+    header, name = model.header, model.header.file_name
+    schema = "IFC4X3" if str(model.schema).upper().startswith("IFC4X3") else str(model.schema).upper()
+    given = {k: str((application or {}).get(k) or "").strip()[:255] for k in ("name", "version", "developer")}
+    if application is not None and not given["name"]:
+        raise ModelOpsError("application is {name, version, developer}, and its name is required")
+    header.file_description.description = _header_view(header.file_description.description, schema, new)
+    header.file_description.implementation_level = "2;1"
+    said = str(name.name or "") if file_name is None else str(file_name)
+    name.name = said.replace("\\", "/").rsplit("/", 1)[-1] or "model.ifc"
+    name.time_stamp = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat()
+    name.preprocessor_version = "%s (IfcOpenShell %s)" % (("%s %s" % (given["name"], given["version"])).strip() if application else "ifc-model-ops %s" % __version__, ifcopenshell.version)
+    origin = str(name.originating_system or "").strip()
+    if application and (new or not origin or origin.startswith("IfcOpenShell") or origin.startswith(given["developer"] or given["name"]) or origin.startswith(given["name"])):
+        name.originating_system = " - ".join(x for x in (given["developer"] or given["name"], given["name"], given["version"]) if x)
+    texts = lambda v: tuple(str(x or "").strip()[:255] for x in (v if isinstance(v, (list, tuple)) else (v,))) or ("",)  # noqa: E731
+    if author is not None or new:
+        name.author = texts(author)
+    if organization is not None or new:
+        name.organization = texts(organization)
+    if authorization is not None or new:
+        name.authorization = texts(authorization)[0]
+    return header_facts(model)
+
+
+def header_facts(model):
+    """What the file's header says (1.58.0): {file_name, time_stamp, author: [...], organization: [...], authorization, preprocessor,
+    originating_system, description: [...], schema, people: what it says of persons and their computers, that is the author,
+    organisation and authorisation that are given and a name with a path}."""
+    fn, about = model.header.file_name, model.header.file_description
+    author, organization = ([str(v) for v in x or () if str(v or "").strip()] for x in (fn.author, fn.organization))
+    name, authorization = str(fn.name or ""), str(fn.authorization or "")
+    people = [v for v in author + organization + [authorization] if v.strip().lower() not in HEADER_PLACEHOLDERS] + ([name] if "/" in name or "\\" in name else [])
+    return {"file_name": name, "time_stamp": str(fn.time_stamp or ""), "author": author, "organization": organization, "authorization": authorization, "preprocessor": str(fn.preprocessor_version or ""),
+            "originating_system": str(fn.originating_system or ""), "description": [str(x) for x in about.description or ()], "schema": model.schema_identifier, "people": people}
+
+
+def _header_anonymise(model):
+    """FILE_NAME's author, organisation and authorisation emptied and a path cut to the file's name; whether it said any of it."""
+    if not header_facts(model)["people"]:
+        return False
+    fn = model.header.file_name
+    fn.name = str(fn.name or "").replace("\\", "/").rsplit("/", 1)[-1]
+    fn.author, fn.organization, fn.authorization = ("",), ("",), ""
+    return True
+
+
+# ---- end of another schema and the file's header -----------------------------------------------------------------------------------------
+
+
 # ---- the public names --------------------------------------------------------------------------------------------------------
 # The names above keep the wheel's, so that each copy of the core is a diff away from the others. These are the ones to use.
 ChangeSet = _ChangeSet
 topology = _ifc_topology
 __all__ = ["FORM", "__version__", "ModelOpsError", "DataspatiumError", "ChangeSet", "topology", "new_model", "facts", "read_properties", "FACT_CLASSES",
-           "derived_global_id", "catalogue", "entity_attributes", "merge_models", "MERGE_CHOICES", "MERGE_PLACEMENTS", "MERGE_NAMED", "georeference_report"]
+           "derived_global_id", "catalogue", "entity_attributes", "merge_models", "MERGE_CHOICES", "MERGE_PLACEMENTS", "MERGE_NAMED", "georeference_report", "migrate_schema", "MIGRATE_SCHEMAS",
+           "set_header", "header_facts"]
