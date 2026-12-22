@@ -596,6 +596,10 @@
     "first_layers": {
       "values": ["right", "left", "top", "bottom"],
       "where": "rebuild_as_extrusion: first_layer"
+    },
+    "reflectance_methods": {
+      "values": ["BLINN", "FLAT", "GLASS", "MATT", "METAL", "MIRROR", "PHONG", "PLASTIC", "STRAUSS"],
+      "where": "set_material_style: surface.reflectance, IfcReflectanceMethodEnum"
     }
   },
   "operations": [
@@ -6669,10 +6673,10 @@
       "ref": "none",
       "server": true,
       "summary": "Give a material how a drawing draws it where it is cut: its outline, its hatching and its fill (IfcMaterialDefinitionRepresentation).",
-      "description": "How every material of the name (material) is drawn where a drawing cuts it, kept in the model: an IfcMaterialDefinitionRepresentation of the material whose IfcStyledRepresentation ('Style', 'Material') holds one IfcStyledItem with an IfcCurveStyle for the cut's outline (curve: colour #rrggbb and width in millimetres on the sheet) and an IfcFillAreaStyle for its area: hatching, up to four sets of parallel lines (IfcFillAreaStyleHatching: angle degrees counter-clockwise from the drawing's x axis, spacing between the lines and width in millimetres on the sheet, colour), and fill, a colour behind them. The styles are of draughting (ModelOrDraughting false): their widths and spacings stay the same on the sheet at every scale. With target_view null the style is the material's in every view (the model context); with target_view, and target_scale for one scale, it is the material's in that view's Annotation sub-context, which create_drawing's drawings of that view and scale share, so a material can be drawn otherwise at 1:50 than at 1:100. It replaces the material's style in the same context; remove true takes that style off (curve, hatching and fill null). Give curve, hatching or fill, or remove true. IFC2X3 is refused.",
+      "description": "How every material of the name (material) is drawn where a drawing cuts it, kept in the model: an IfcMaterialDefinitionRepresentation of the material whose IfcStyledRepresentation ('Style', 'Material') holds one IfcStyledItem with an IfcCurveStyle for the cut's outline (curve: colour #rrggbb and width in millimetres on the sheet) and an IfcFillAreaStyle for its area: hatching, up to four sets of parallel lines (IfcFillAreaStyleHatching: angle degrees counter-clockwise from the drawing's x axis, spacing between the lines and width in millimetres on the sheet, colour), and fill, a colour behind them. The styles are of draughting (ModelOrDraughting false): their widths and spacings stay the same on the sheet at every scale. With target_view null the style is the material's in every view (the model context); with target_view, and target_scale for one scale, it is the material's in that view's Annotation sub-context, which create_drawing's drawings of that view and scale share, so a material can be drawn otherwise at 1:50 than at 1:100. It replaces the material's style in the same context; remove true takes that style off (curve, hatching and fill null). Give curve, hatching or fill, or remove true. IFC2X3 is refused. Since catalogue 1.48.0 surface is how the material looks in 3D, in every schema, IFC2X3 too: colour #rrggbb, transparency from 0 (opaque) to 1, reflectance (FLAT, MATT, METAL, GLASS, PLASTIC ...) and roughness from 0 to 1, written as an IfcSurfaceStyle of the material in the model context (target_view null), which the elements of the material get where their shapes have no colour of their own; a note names those that have. The surface and the drawing of the cut are given apart: a step with only one leaves the other as it is, and remove_surface true takes the surface alone off (remove true takes both).",
       "operation": {
         "type": "object",
-        "description": "curve, hatching or fill is given, or remove is true and they are null.",
+        "description": "curve, hatching, fill or surface is given, or remove or remove_surface is true and they are null.",
         "properties": {
           "tool": {"const": "set_material_style"},
           "material": {"type": "string", "maxLength": 200, "pattern": "\\S"},
@@ -6707,7 +6711,9 @@
             "maxItems": 4
           },
           "fill": {"type": ["string", "null"], "pattern": "^#[0-9A-Fa-f]{6}$"},
-          "remove": {"type": ["boolean", "null"]}
+          "remove": {"type": ["boolean", "null"]},
+          "surface": {"type": ["object", "null"], "properties": {"colour": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$"}, "transparency": {"type": ["number", "null"], "minimum": 0, "maximum": 1}, "reflectance": {"type": ["string", "null"], "enum": ["BLINN", "FLAT", "GLASS", "MATT", "METAL", "MIRROR", "PHONG", "PLASTIC", "STRAUSS", null], "x-enum": "reflectance_methods"}, "roughness": {"type": ["number", "null"], "minimum": 0, "maximum": 1}}, "required": ["colour"], "additionalProperties": false},
+          "remove_surface": {"type": "boolean"}
         },
         "required": ["tool", "material"],
         "additionalProperties": false
@@ -6739,7 +6745,9 @@
             }
           },
           "fill": {"type": ["string", "null"]},
-          "remove": {"type": ["boolean", "null"]}
+          "remove": {"type": ["boolean", "null"]},
+          "surface": {"type": ["object", "null"], "properties": {"colour": {"type": "string"}, "transparency": {"type": "number"}, "reflectance": {"type": "string"}, "roughness": {"type": "number"}}},
+          "remove_surface": {"type": ["boolean", "null"]}
         }
       },
       "limits": ["max_drawing_scale", "text_length"],
@@ -6751,6 +6759,14 @@
         {
           "tool": {"material": "Mineral wool", "target_view": "PLAN_VIEW", "target_scale": 100, "curve": {"colour": "#000000", "width": 0.25}, "hatching": null, "fill": "#f2f2f2", "remove": null},
           "operation": {"tool": "set_material_style", "material": "Mineral wool", "target_view": "PLAN_VIEW", "target_scale": 100, "curve": {"colour": "#000000", "width": 0.25}, "fill": "#f2f2f2"}
+        },
+        {
+          "tool": {"material": "Concrete", "target_view": null, "target_scale": null, "curve": null, "hatching": null, "fill": null, "remove": null, "surface": {"colour": "#b5b2ab", "transparency": 0, "reflectance": "MATT", "roughness": 0.8}, "remove_surface": null},
+          "operation": {"tool": "set_material_style", "material": "Concrete", "surface": {"colour": "#b5b2ab", "transparency": 0, "reflectance": "MATT", "roughness": 0.8}}
+        },
+        {
+          "tool": {"material": "Glass", "target_view": null, "target_scale": null, "curve": null, "hatching": null, "fill": null, "remove": null, "surface": {"colour": "#a8c8d8", "transparency": 0.7}, "remove_surface": null},
+          "operation": {"tool": "set_material_style", "material": "Glass", "surface": {"colour": "#a8c8d8", "transparency": 0.7}}
         }
       ]
     },

@@ -588,6 +588,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   IfcGroup by its name; its members are checked by the class's rule as `create_group` checks them.
 - **Contained in a building or any other spatial element** (catalogue 1.48.0): `assign` takes `container`, an IfcBuilding, IfcSite, IfcSpace
   or other spatial element, beside `storey`, for what belongs to no one storey; the elements stay where they stand.
+- **Colour and surface of materials** (catalogue 1.48.0): `set_material_style` takes `surface`, the material's colour, transparency,
+  reflectance and roughness in 3D, an IfcSurfaceStyle in the material's IfcStyledRepresentation, in IFC2X3 too. It stands beside the
+  hatching of drawings, each kept when only the other is given, and `remove_surface` takes it off alone.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

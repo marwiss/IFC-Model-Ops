@@ -885,7 +885,7 @@ OPERATION_FIELDS = {
     "create_drawing": "name:200 identification:200 target_view target_scale camera(location axis ref_direction) volume(width height near far) storey members labels(element text:200 position extent) sheet(identification name revision status)",
     "update_drawing": "id name:200 identification:200 target_view target_scale camera(location axis ref_direction) volume(width height near far) storey members labels(element text:200 position extent) sheet(identification name revision status)",
     "remove_drawing": "id confirm",
-    "set_material_style": "material target_view target_scale curve(colour width) hatching(angle spacing colour width) fill remove",
+    "set_material_style": "material target_view target_scale curve(colour width) hatching(angle spacing colour width) fill remove surface(colour transparency reflectance roughness) remove_surface",
     "set_status": "ids status",
     "create_phase": "name:200 identification:200 description:200 schedule predefined_type start finish sequence_after",
     "assign_phase": "ids phase remove",
@@ -11207,14 +11207,108 @@ class _ChangeSet:
         return self.m.createIfcCurveStyle(name, None, self.m.create_entity("IfcPositiveLengthMeasure", round(self.u(width / 1000.0), 12)),
                                           self.m.createIfcColourRgb(None, *rgb), False)
 
+    # ---- the look of a material in 3D (P-487): begin ---------------------------------------------------------------------------
+    SURFACE_FIELDS = ("colour", "transparency", "reflectance", "roughness")
+    REFLECTANCES = ("BLINN", "FLAT", "GLASS", "MATT", "METAL", "MIRROR", "PHONG", "PLASTIC", "STRAUSS")  # IfcReflectanceMethodEnum
+
+    def surface_of(self, given):
+        """set_material_style's surface checked: {colour #rrggbb, transparency 0 (opaque) to 1, reflectance (REFLECTANCES), roughness
+        0 to 1}, all but the colour null when not given."""
+        if not isinstance(given, dict) or set(given) - set(self.SURFACE_FIELDS):
+            raise DataspatiumError("surface must be {colour: #rrggbb, transparency, reflectance, roughness}")
+        out = {"colour": self.colour_of(given.get("colour"), "surface.colour")}
+        for key in ("transparency", "roughness"):
+            v = given.get(key)
+            if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 1):
+                raise DataspatiumError("surface.%s is a number from 0 to 1, or null" % key)
+            out[key] = float(v) if v is not None else None
+        method = str(given.get("reflectance") or "").strip().upper() or None
+        if method is not None and method not in self.REFLECTANCES:
+            raise DataspatiumError("surface.reflectance must be one of %s, or null" % ", ".join(self.REFLECTANCES))
+        return {**out, "reflectance": method}
+
+    def surface_style(self, surface, name):
+        """An IfcSurfaceStyle of the material's name, on both sides: an IfcSurfaceStyleShading, or an IfcSurfaceStyleRendering where a
+        reflectance or a roughness is given, or a transparency in IFC2X3, whose shading has none."""
+        colour, seen = self.m.createIfcColourRgb(None, *surface["colour"]), surface["transparency"]
+        if surface["reflectance"] or surface["roughness"] is not None or (seen and self.m.schema == "IFC2X3"):
+            rough = self.m.create_entity("IfcSpecularRoughness", surface["roughness"]) if surface["roughness"] is not None else None
+            element = self.m.create_entity("IfcSurfaceStyleRendering", SurfaceColour=colour, Transparency=seen, SpecularHighlight=rough, ReflectanceMethod=surface["reflectance"] or "NOTDEFINED")
+        else:
+            element = self.m.create_entity("IfcSurfaceStyleShading", SurfaceColour=colour)
+            if self.m.schema != "IFC2X3" and seen is not None:
+                element.Transparency = seen
+        return self.m.createIfcSurfaceStyle(name, "BOTH", [element])
+
+    def restyle(self, materials, context, cut, looks):
+        """The style of the materials in the model context written anew as one IfcStyledItem: cut, the curve and fill styles, and
+        looks, the surface styles, each None to keep what a material has of them (another program's too)."""
+        for mat in materials:
+            mdr = next(iter(getattr(mat, "HasRepresentation", None) or ()), None)
+            old = [r for r in (mdr.Representations if mdr is not None else ()) if r.ContextOfItems == context]
+            had = []
+            for r in old:
+                for item in r.Items or ():
+                    for s in getattr(item, "Styles", None) or ():
+                        had += list(s.Styles) if s.is_a("IfcPresentationStyleAssignment") else [s]
+            styles = [s for s in had if not s.is_a("IfcSurfaceStyle")] if cut is None else list(cut)
+            styles += [s for s in had if s.is_a("IfcSurfaceStyle")] if looks is None else list(looks)
+            if not styles and not old:
+                self.note_once("the material %r has no surface to take off" % (_ifc_text(mat.Name) or ""))
+                continue
+            if styles:
+                if mdr is None:
+                    mdr = self.m.createIfcMaterialDefinitionRepresentation(None, None, [], mat)
+                held = [self.m.createIfcPresentationStyleAssignment(styles)] if self.m.schema == "IFC2X3" else styles
+                mdr.Representations = [r for r in mdr.Representations if r not in old] + [
+                    self.m.createIfcStyledRepresentation(context, "Style", "Material", [self.m.createIfcStyledItem(None, held, None)])]
+            else:
+                mdr.Representations = [r for r in mdr.Representations if r not in old]
+            for r in old:
+                self.drop(r, keep=[context])
+            if not mdr.Representations:
+                self.m.remove(mdr)
+
+    def own_colours(self, materials, name):
+        """A note of the elements of a material whose shapes have a surface style of their own, which IFC lets go before the
+        material's: they keep their look."""
+        import ifcopenshell.util.element as el
+        styled = {}
+
+        def coloured(item, depth=0):
+            if any(True for _ in getattr(item, "StyledByItem", None) or ()):
+                return True
+            return depth < 4 and item.is_a("IfcMappedItem") and any(coloured(i, depth + 1) for i in item.MappingSource.MappedRepresentation.Items or ())
+        for mat in materials:
+            for e in el.get_elements_by_material(self.m, mat):
+                rep = getattr(e, "Representation", None)
+                if rep is not None and any(r.RepresentationIdentifier == "Body" and any(coloured(i) for i in r.Items or ()) for r in rep.Representations):
+                    styled[e.id()] = e
+        if styled:
+            self.notes.append("%d elements of %s have a colour of their own on their shape, which goes before the material's: %s" % (
+                len(styled), name, _ifc_list([self.element_label(e) for e in styled.values()])))
+    # ---- the look of a material in 3D (P-487): end -----------------------------------------------------------------------------
+
     def op_set_material_style(self, op):
         """How a material is drawn where a drawing cuts it (1.37.0, catalogue 1.33.0): an IfcMaterialDefinitionRepresentation of
         every material of the name, its IfcStyledRepresentation ('Style', 'Material') holding one IfcStyledItem with the material's
         IfcCurveStyle (the cut's outline) and IfcFillAreaStyle (its hatching, IfcFillAreaStyleHatching, and a background colour),
         all of draughting, their widths and spacings millimetres on the sheet. The representation is in the model context (every
         view) or, with target_view, in that view's Annotation sub-context (drawing_context; target_scale too, one scale), and it
-        replaces the material's earlier one in the same context; remove true takes that one off. IFC2X3 is refused."""
-        self.drawing_schema()
+        replaces the material's earlier one in the same context; remove true takes that one off. IFC2X3 is refused.
+
+        Since catalogue 1.48.0 surface is how the material looks in 3D (surface_style), also in IFC2X3: an IfcSurfaceStyle beside
+        the curve and fill styles of the model context. The surface and the cut's drawing are given apart: what is not given stays,
+        and remove_surface takes the surface alone off."""
+        surface, remove_surface = op.get("surface"), op.get("remove_surface") is True
+        drawn = any(op.get(k) is not None for k in ("curve", "hatching", "fill", "target_view", "target_scale"))
+        if drawn or (op.get("remove") is not True and surface is None and not remove_surface):
+            self.drawing_schema()
+        if (surface is not None or remove_surface) and op.get("target_view") is not None:
+            raise DataspatiumError("surface is the material's look in 3D and belongs to no drawing view; leave target_view null, and give a view's hatching in a step of its own")
+        if remove_surface and (surface is not None or op.get("remove") is True):
+            raise DataspatiumError("remove_surface takes the surface off; leave surface and remove null with it")
+        surface = self.surface_of(surface) if surface is not None else None
         name = str(op.get("material") or "").strip()
         if not name:
             raise DataspatiumError("material (the name of one of the model's materials) is required")
@@ -11233,10 +11327,11 @@ class _ChangeSet:
                 raise DataspatiumError("target_scale is at most %d (1:%d)" % (self.MAX_DRAWING_SCALE, self.MAX_DRAWING_SCALE))
         remove = op.get("remove") is True
         curve, hatching, fill = op.get("curve"), op.get("hatching"), op.get("fill")
-        if remove and (curve is not None or hatching is not None or fill is not None):
-            raise DataspatiumError("remove takes the style off; give curve, hatching and fill null with it")
-        if not remove and curve is None and not hatching and fill is None:
-            raise DataspatiumError("give curve, hatching or fill, or remove true")
+        if remove and (curve is not None or hatching is not None or fill is not None or surface is not None):
+            raise DataspatiumError("remove takes the style off; give curve, hatching and fill null with it, and surface too")
+        cut = curve is not None or bool(hatching) or fill is not None
+        if not remove and not cut and surface is None and not remove_surface:
+            raise DataspatiumError("give curve, hatching or fill, surface, or remove or remove_surface true")
         if hatching is not None and (not isinstance(hatching, (list, tuple)) or len(hatching) > self.MAX_HATCHINGS):
             raise DataspatiumError("hatching is a list of at most %d sets of lines {angle, spacing, colour, width}, or null" % self.MAX_HATCHINGS)
         curve = self.curve_of(curve, "curve") if curve is not None else None
@@ -11257,6 +11352,12 @@ class _ChangeSet:
         if fills:
             styles.append(self.m.createIfcFillAreaStyle(name, fills, False))
         context = self.model_context() if view is None else self.drawing_context(str(view).strip().upper(), scale)
+        looks = [self.surface_style(surface, name)] if surface is not None else []
+        if view is None and not remove:
+            self.restyle(materials, context, styles if cut else None, looks if surface is not None or remove_surface else None)
+            if surface is not None:
+                self.own_colours(materials, name)
+            return
         for mat in materials:
             mdr = next(iter(getattr(mat, "HasRepresentation", None) or ()), None)
             old = [r for r in (mdr.Representations if mdr is not None else ()) if r.ContextOfItems == context]
