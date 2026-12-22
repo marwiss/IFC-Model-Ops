@@ -17451,7 +17451,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units):
     # -- more building elements, straight stairs, and door and window types (recommendations 4 and 11 of the native IFC study)
     # The classes create_element makes; IfcFurniture is IfcFurnishingElement in IFC2X3, IfcStair is a straight stair and
     # IfcCurtainWall a glass façade of panels between mullions and transoms. Since 1.52.0 plates, building element parts and mechanical
-    # fasteners, with a shape as a column's, mostly as parts of a whole (part_of).
+    # fasteners, with a shape as a column's, mostly as parts of a whole (part_of). Since 1.58.0 every other concrete IfcElement class of
+    # the file's schema as well (element_class), also without a shape.
     ELEMENT_CLASSES = ("IfcColumn", "IfcBeam", "IfcMember", "IfcFooting", "IfcPile", "IfcCovering", "IfcRailing", "IfcChimney",
                        "IfcShadingDevice", "IfcSanitaryTerminal", "IfcFurniture", "IfcFurnishingElement", "IfcStair", "IfcCurtainWall", "IfcRamp",
                        "IfcPlate", "IfcBuildingElementPart", "IfcMechanicalFastener")
@@ -19458,12 +19459,13 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units):
         self.notes.append("tidy_relations took %d parts out of a spatial container of their own; their wholes hold them" % parts)
 
     def op_create_element(self, op):
-        """A building element of ELEMENT_CLASSES with a ref: its class (element_class), PredefinedType and ObjectType checked against
+        """An element of ELEMENT_CLASSES, or since 1.58.0 of any concrete IfcElement class of the schema, with a ref: its class (element_class), PredefinedType and ObjectType checked against
         the schema (element_predefined), a SweptSolid body (element_body) placed at `at` and z in the storey's plane, turned by
         rotation (element_placement), and contained in the storey, or for a part (part_of) aggregated in its whole and on the whole's
         storey, never both; a covering with a host is, in IFC4 and later, a part of that element (IfcRelAggregates) or contained in
         that space, and only in IFC2X3 gets IfcRelCoversBldgElements or IfcRelCoversSpaces (cover); and a type gets its
-        IfcRelDefinesByType (relate_type). IfcStair goes to create_stair, IfcRamp to create_ramp, IfcCurtainWall to
+        IfcRelDefinesByType (relate_type). Without a shape it has none of its own (1.58.0): its type's representation maps, or a
+        placement alone, `at` null being the storey's origin. IfcStair goes to create_stair, IfcRamp to create_ramp, IfcCurtainWall to
         create_curtain_wall."""
         import ifcopenshell.api.aggregate
         cls = self.element_class(op.get("ifc_class"))
@@ -19482,7 +19484,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units):
         if op.get("stair") is not None:
             raise DataspatiumError("stair is for IfcStair; %s takes shape" % cls)
         path = self.path_points(op, cls, op["shape"]) if isinstance(op.get("shape"), dict) and op["shape"].get("path") is not None else None
-        shape = self.element_shape(op.get("shape") if path is None else dict(op["shape"], along="x"))
+        shape = {"profile": None, "depth": None, "along": "z"} if op.get("shape") is None else self.element_shape(op["shape"] if path is None else dict(op["shape"], along="x"))
         if path is not None:  # catalogue 1.48.0: a beam along a polyline
             run = next(((b[0] - a[0], b[1] - a[1]) for a, b in zip(path, path[1:]) if math.dist(a[:2], b[:2]) > 1e-6), (1.0, 0.0))
             shape.update(path=path, heading=(run[0] / math.hypot(*run), run[1] / math.hypot(*run)), depth=sum(math.dist(a, b) for a, b in zip(path, path[1:])))
@@ -19495,7 +19497,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units):
             if depth is not None and abs(depth - total) > 0.0005:
                 raise DataspatiumError("depth %g m differs from the %g m of the layers of type %r; leave depth null" % (depth, total, _ifc_text(typ.Name)))
             depth = total
-        if depth is None or depth <= 0:
+        if shape["profile"] is not None and (depth is None or depth <= 0):
             raise DataspatiumError("shape.depth is required (metres)")
         if op.get("host") not in (None, "") and cls != "IfcCovering":
             raise DataspatiumError("host is for IfcCovering: the element or space it covers; a part of a whole is part_of")
@@ -19504,12 +19506,16 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units):
         if object_type:
             e.ObjectType = object_type
         self.element_predefined(e, typ, op.get("predefined_type"))
-        e.ObjectPlacement = self.element_placement(op, shape, storey, whole)
+        if cls not in self.ELEMENT_CLASSES:
+            self.fill_required(e, e)
+        e.ObjectPlacement = self.element_placement(op if op.get("at") is not None or shape["profile"] is not None else dict(op, at=[0.0, 0.0]), shape, storey, whole)
         profiles = self.type_material(typ, "IfcMaterialProfileSet") if typ is not None and self.m.schema != "IFC2X3" else None
         if shape["profile"] == "type":
             if profiles is None or len(profiles.MaterialProfiles or ()) != 1 or profiles.MaterialProfiles[0].Profile is None:
                 raise DataspatiumError("shape.profile type takes the profile of a column or beam type with one; this element's type has none, so give its shape")
             e.Representation = self.element_body(shape, depth, profiles.MaterialProfiles[0].Profile)
+        elif shape["profile"] is None:
+            e.Representation = self.mapped_shape(typ)
         else:  # a shape of its own, also for a type with a profile (a library's types often have one)
             e.Representation = self.element_body(shape, depth)
         if whole is not None:
@@ -19526,6 +19532,16 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units):
             if path is None:
                 self.profile_axis(e, shape["along"], depth)
 
+    def mapped_shape(self, typ):
+        """The shape an element of a type takes from it: each of the type's representation maps in an IfcMappedItem as it is, in the
+        map's own context; None without a type or its maps."""
+        reps = []
+        for rmap in (getattr(typ, "RepresentationMaps", None) or ()) if typ is not None else ():
+            target = self.m.createIfcCartesianTransformationOperator3D(self.direction(1, 0, 0), self.direction(0, 1, 0), self.point(0, 0, 0), 1.0, self.direction(0, 0, 1))
+            old = rmap.MappedRepresentation
+            reps.append(self.m.createIfcShapeRepresentation(old.ContextOfItems, old.RepresentationIdentifier, "MappedRepresentation", [self.m.createIfcMappedItem(rmap, target)]))
+        return self.m.createIfcProductDefinitionShape(None, None, reps) if reps else None
+
     def profile_axis(self, e, along, depth):
         """The 'Axis' (Curve3D) IFC4.3 asks of an element with an IfcMaterialProfileSetUsage, beside its body: the line its profile's
         centre is extruded along (CardinalPoint 5), up from its placement or along its x."""
@@ -19536,12 +19552,10 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units):
 
     def element_class(self, value):
         """The class create_element writes, checked against the file's schema: IfcFurniture and IfcFurnishingElement are IfcFurniture
-        in IFC4 and later and IfcFurnishingElement in IFC2X3; a class the schema lacks (IfcChimney in IFC2X3) is an error."""
+        in IFC4 and later and IfcFurnishingElement in IFC2X3; a class the schema lacks (IfcChimney in IFC2X3) is an error. Since
+        1.58.0 any concrete IfcElement class (any_element_class)."""
         name = str(value or "").strip()
-        cls = next((c for c in self.ELEMENT_CLASSES if c.lower() == name.lower()), None)
-        if cls is None:
-            raise DataspatiumError("ifc_class must be one of %s; walls, slabs, roofs, openings with their doors and windows, and spaces have tools of their own"
-                                   % ", ".join(self.ELEMENT_CLASSES))
+        cls = next((c for c in self.ELEMENT_CLASSES if c.lower() == name.lower()), None) or self.any_element_class(name)
         if cls in ("IfcFurniture", "IfcFurnishingElement"):
             cls = "IfcFurnishingElement" if self.m.schema == "IFC2X3" else "IfcFurniture"
             if cls.lower() != name.lower():
@@ -19550,6 +19564,33 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units):
             self.check_class(cls)
         except DataspatiumError as exc:
             raise DataspatiumError("%s; create_element cannot make it in this file's schema, so leave it out or ask the person" % exc)
+        return cls
+
+    # The elements that IFC lets be only with something else, and what makes them.
+    BOUND_ELEMENTS = {"IfcFeatureElementSubtraction": "it is a hole in one element (IfcRelVoidsElement); create_opening makes it", "IfcFeatureElementAddition": "it is a projection of one element (IfcRelProjectsElement)"}
+    OWN_TOOLS = {"IfcWall": "create_wall", "IfcSlab": "create_slab", "IfcRoof": "create_roof", "IfcDoor": "create_opening", "IfcWindow": "create_opening"}
+
+    def any_element_class(self, name):
+        """The concrete IfcElement class of the file's schema by its name in any case (1.58.0). Refused with the reason: a class that is
+        no element or abstract, a feature that must belong to an element, the StandardCase and ElementedCase classes, which want a
+        material usage and are deprecated, and one whose required attributes only the person knows (a reinforcing bar in IFC2X3)."""
+        decl = next((d for d in self.schema_def().declarations() if d.name().lower() == name.lower() and d.as_entity() is not None), None)
+        cls = self.check_class(decl.name() if decl is not None else name or "an empty ifc_class").name()
+        if not self.kind_of(decl, "IfcElement"):
+            raise DataspatiumError("ifc_class must be a concrete IfcElement class, such as %s; %s is none: spaces, storeys, types and groups have tools of their own" % (", ".join(self.ELEMENT_CLASSES[:4]), cls))
+        for bound, why in self.BOUND_ELEMENTS.items():
+            if self.kind_of(decl, bound):
+                raise DataspatiumError("an %s cannot be made alone: %s" % (cls, why))
+        if cls == "IfcSurfaceFeature" and _ifc_declaration(self.schema_def(), "IfcRelAdheresToElement") is not None:
+            raise DataspatiumError("an IfcSurfaceFeature cannot be made alone in %s: it adheres to one element (IfcRelAdheresToElement)" % self.m.schema)
+        if cls.endswith("Case"):
+            raise DataspatiumError("%s wants a material layer or profile usage and is deprecated; give %s" % (cls, re.sub("(Standard|Elemented)Case$", "", cls)))
+        import ifcopenshell.util.attribute as at
+        needs = [a.name() for a in decl.all_attributes() if not a.optional() and a.name() not in ("GlobalId", "OwnerHistory", "Name") and at.get_primitive_type(a) not in ("enum", "boolean", "logical")]
+        if needs:
+            raise DataspatiumError("an %s needs %s in %s, which create_element does not take" % (cls, ", ".join(needs), self.m.schema))
+        if cls in self.OWN_TOOLS:
+            self.notes.append("%s makes an %s with what belongs to it (layers, joints, a filled opening); create_element makes the element and its shape alone" % (self.OWN_TOOLS[cls], cls))
         return cls
 
     def element_shape(self, shape):
@@ -19650,6 +19691,12 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units):
         schema = self.schema_def()
         names = [cls + "Type"] + (["IfcFurnitureType", "IfcSystemFurnitureElementType"] if cls == "IfcFurnishingElement" else [])
         allowed = [n for n in names if _ifc_declaration(schema, n) is not None]
+        if not allowed:
+            import ifcopenshell.util.type
+            try:
+                allowed = list(ifcopenshell.util.type.get_applicable_types(cls, schema=getattr(self.m, "schema_identifier", None) or self.m.schema))
+            except Exception:
+                pass
         if not allowed:
             raise DataspatiumError("%s has no type class in %s; leave type null" % (cls, schema.name()))
         if not any(t.is_a(n) for n in allowed):
