@@ -473,5 +473,49 @@ def BOXES(model):
     return [w.GlobalId for w in sorted(model.by_type("IfcWall"), key=lambda w: w.id())]
 
 
+class ArrayTest(unittest.TestCase):
+    POST = {"profile": "rectangle", "x": 0.1, "y": 0.1, "depth": 2}
+
+    def places(self, model):
+        return sorted(tuple(round(c[0], 3) for c in spans(e)[:2]) for e in model.by_type("IfcMember"))
+
+    def test_a_row_in_an_assembly(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model = house(schema)
+                cs = run(model, element("IfcMember", at=[1, 1], shape=self.POST), {"tool": "create_assembly", "ids": ["new-1"], "name": "Row"},
+                         {"tool": "array_elements", "ids": ["new-1"], "count": 4, "dx": 0.6, "dy": 0, "dz": 0, "assembly": "new-2"})
+                row, first = cs.refs["new-2"], cs.refs["new-1"]
+                self.assertEqual({k: v for k, v in core.ChangeSet(model).array_facts(row).items() if k != "ids"}, {"count": 4, "step": [0.6, 0, 0], "rows": {"count": 1, "step": None}})
+                guids = {e.GlobalId for e in model.by_type("IfcMember")}
+                cs = run(model, {"tool": "edit_array", "id": row.GlobalId, "count": 5, "step": [0.5, 0, 0], "rows": {"count": 2, "step": [0, 3, 0]}})
+                self.assertEqual(self.places(model), sorted((round(0.95 + 0.5 * i, 3), round(0.95 + 3 * j, 3)) for i in range(5) for j in range(2)))
+                self.assertLess(guids, {e.GlobalId for e in model.by_type("IfcMember")})
+                self.assertEqual(len(el.get_parts(row)), 10)
+                self.assertFalse(cs.refs)
+                facts = core.ChangeSet(model).array_facts(row)
+                self.assertEqual((facts["count"], facts["step"], facts["rows"]), (5, [0.5, 0, 0], {"count": 2, "step": [0, 3, 0]}))
+                refused(self, model, "needs confirm", {"tool": "edit_array", "id": row.GlobalId, "count": 2})
+                run(model, {"tool": "edit_array", "id": row.GlobalId, "count": 2, "rows": {"count": 1}, "confirm": True})
+                self.assertEqual(self.places(model), [(0.95, 0.95), (1.45, 0.95)])
+                self.assertIn(first, model.by_type("IfcMember"))
+                self.assertEqual(rule_errors(model), [])
+
+    def test_a_group_and_refusals(self):
+        model = house("IFC4")
+        cs = run(model, element("IfcMember", at=[1, 1], shape=self.POST), {"tool": "create_group", "name": "Posts", "ids": ["new-1"]})
+        group = cs.refs["new-2"]
+        refused(self, model, "step is required", {"tool": "edit_array", "id": group.GlobalId, "count": 3})
+        run(model, {"tool": "edit_array", "id": group.GlobalId, "count": 3, "step": [1, 1, 0]})
+        self.assertEqual(self.places(model), [(0.95, 0.95), (1.95, 1.95), (2.95, 2.95)])
+        self.assertTrue(all(e.ContainedInStructure for e in model.by_type("IfcMember")))
+        self.assertEqual(len(group.IsGroupedBy[0].RelatedObjects), 3)
+        refused(self, model, "already", {"tool": "edit_array", "id": group.GlobalId, "count": 3})
+        refused(self, model, "the same way", {"tool": "edit_array", "id": group.GlobalId, "rows": {"count": 2, "step": [2, 2, 0]}})
+        run(model, {"tool": "transform_elements", "ids": [model.by_type("IfcMember")[1].GlobalId], "dx": 0.3, "dy": 0, "dz": 0})
+        refused(self, model, "even row or grid", {"tool": "edit_array", "id": group.GlobalId, "count": 4})
+        refused(self, model, "must name an assembly", {"tool": "edit_array", "id": model.by_type("IfcMember")[0].GlobalId, "count": 4})
+
+
 if __name__ == "__main__":
     unittest.main()

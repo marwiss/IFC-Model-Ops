@@ -953,6 +953,7 @@ OPERATION_FIELDS = {
     "set_shape_aspect": "id name:200 description:200 items remove",
     "set_surface_texture": "id image extent(origin width height rotation) coordinates repeat remove",
     "create_plan_symbols": "ids replace remove",
+    "edit_array": "id count step rows(count step) confirm",
 }
 # ---- the operations' fields: end ----
 
@@ -8045,7 +8046,153 @@ class _PlanSymbols:
             self.note_once("%s opens in another way or has another body now, so its plan symbol is taken off" % self.element_label(e))
 
 
-class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _CoveringFits, _Constituents, _StairParts, _RoomFinishes, _Earthworks, _Leaders, _Pictures, _PlanSymbols):
+class _Arrays:
+    """A row or a grid of like elements read back from where they stand, and changed (1.60.0, catalogue 1.51.0). IFC has no array of
+    elements, and the core writes no property set of its own: what holds the row is an IfcElementAssembly or an IfcGroup, and its
+    counts and steps are those of its elements' placements."""
+
+    def array_of(self, holder):
+        """The row or grid of an assembly's parts or a group's elements: {"cells": {(i, j): element}, "a", "b": the steps [x, y, z] in the
+        storey's plane (file units; None along a direction with one element), "counts": (along a, along b)}; the reason as text when
+        they are none. The first element made is a corner of it, or any corner."""
+        if holder.is_a("IfcElementAssembly"):
+            mine = [p for r in holder.IsDecomposedBy or () if r.is_a("IfcRelAggregates") for p in r.RelatedObjects]
+        else:
+            mine = [o for r in getattr(holder, "IsGroupedBy", None) or () for o in r.RelatedObjects]
+        if not mine:
+            return "it holds no elements"
+        if len(mine) > self.MAX_IDS:
+            return "it holds more than %d elements" % self.MAX_IDS
+        if any(not e.is_a("IfcElement") or not self.movable(e) for e in mine):
+            return "not all it holds are elements with a place of their own"
+        import ifcopenshell.util.element as el
+        kinds = {(e.is_a(), getattr(el.get_type(e), "GlobalId", None)) for e in mine}
+        if len(kinds) > 1:
+            return "its elements are of several classes or types, so they are not one element repeated"
+        plane = _cs_invert(self.plane_of(mine[0]))
+        places = [_cs_compose(plane, _cs_placement(e.ObjectPlacement)) for e in mine]
+        if any(math.dist(m[k], places[0][k]) > 1e-6 for m in places for k in range(3)):
+            return "its elements are turned differently"
+        pts, tol = [m[3] for m in places], self.u(0.001)
+        if len(mine) == 1:
+            return {"cells": {(0, 0): mine[0]}, "a": None, "b": None, "counts": (1, 1)}
+        apart = lambda p, q: [round(q[k] - p[k], 9) for k in range(3)]  # noqa: E731
+        for o in [0] + sorted(range(1, len(pts)), key=lambda i: tuple(round(c / tol) for c in pts[i]))[:4]:
+            ways = sorted((apart(pts[o], q) for k, q in enumerate(pts) if k != o), key=lambda v: math.sqrt(_cs_dot(v, v)))
+            if math.sqrt(_cs_dot(ways[0], ways[0])) <= tol:
+                return "two of its elements stand in the same place"
+            firsts = ways[:8]
+            for a in firsts:
+                got = self.on_lattice(pts, pts[o], a, None, tol)
+                if got is not None:
+                    return {"cells": {k: mine[i] for k, i in got.items()}, "a": a, "b": None, "counts": (len(mine), 1)}
+            for a in firsts:
+                for b in firsts:
+                    c = _cs_cross(a, b)
+                    if math.sqrt(_cs_dot(c, c)) <= 1e-6 * _cs_dot(a, a):
+                        continue
+                    got = self.on_lattice(pts, pts[o], a, b, tol)
+                    if got is not None:
+                        n, m = max(k[0] for k in got) + 1, max(k[1] for k in got) + 1
+                        return {"cells": {k: mine[i] for k, i in got.items()}, "a": a, "b": b, "counts": (n, m)}
+        return "its elements do not stand in an even row or grid without gaps"
+
+    @staticmethod
+    def on_lattice(pts, o, a, b, tol):
+        """{(i, j): index} of points that fill a whole rectangle of the lattice o + i a + j b from its corner o, or None."""
+        aa, out = _cs_dot(a, a), {}
+        ab, bb = (_cs_dot(a, b), _cs_dot(b, b)) if b is not None else (0.0, 1.0)
+        det = aa * bb - ab * ab
+        for k, p in enumerate(pts):
+            v = [p[c] - o[c] for c in range(3)]
+            va, vb = _cs_dot(v, a), _cs_dot(v, b) if b is not None else 0.0
+            i, j = round((va * bb - vb * ab) / det), round((vb * aa - va * ab) / det)
+            if i < 0 or j < 0 or (i, j) in out or math.dist(v, [i * a[c] + (j * b[c] if b is not None else 0.0) for c in range(3)]) > tol:
+                return None
+            out[(i, j)] = k
+        return out if len(out) == (max(i for i, _ in out) + 1) * (max(j for _, j in out) + 1) else None
+
+    def array_facts(self, ref):
+        """A row or a grid as edit_array takes it, for a client's form: {count, step, rows: {count, step}, ids}, metres in the storey's
+        plane, a step null where there is one element; {"note"} when the assembly or group is none."""
+        got = self.array_of(self.entity(ref) if not hasattr(ref, "is_a") else ref)
+        if isinstance(got, str):
+            return {"note": got}
+        step = lambda v: None if v is None else [round(c * self.scale, 6) + 0.0 for c in v]  # noqa: E731
+        return {"count": got["counts"][0], "step": step(got["a"]), "rows": {"count": got["counts"][1], "step": step(got["b"])}, "ids": [got["cells"][k].GlobalId for k in sorted(got["cells"], key=lambda k: (k[1], k[0]))]}
+
+    def op_edit_array(self, op):
+        """The count and the step of a row, and of its rows when it is a grid, changed: the elements of an IfcElementAssembly or an IfcGroup
+        that stand evenly (array_of). Those that stay are moved and keep their GlobalIds, those too many are deleted (with confirm), and
+        those missing are copies of the first (copy_elements), which are parts of the assembly or in the group as it is."""
+        holder = self.entity(op.get("id"))
+        if not (holder.is_a("IfcElementAssembly") or holder.is_a("IfcGroup")):
+            raise DataspatiumError("id must name an assembly (IfcElementAssembly) or a group (IfcGroup) that holds the row, not %s #%d" % (holder.is_a(), holder.id()))
+        got = self.array_of(holder)
+        if isinstance(got, str):
+            raise DataspatiumError("%s %r is no row or grid to change: %s" % (holder.is_a(), _ifc_text(holder.Name) or "", got))
+        rows = op.get("rows")
+        if rows is not None and (not isinstance(rows, dict) or not set(rows) <= {"count", "step"}):
+            raise DataspatiumError("rows must be {count, step}, or null")
+        rows = rows or {}
+
+        def direction(given, count, step, what):
+            n = given.get("count")
+            if n is None:
+                n = count
+            if isinstance(n, bool) or not isinstance(n, (int, float)) or n != int(n) or not 1 <= n <= self.MAX_ARRAY:
+                raise DataspatiumError("%scount must be a whole number from 1 to %d" % (what, self.MAX_ARRAY))
+            v = given.get("step")
+            if v is not None:
+                if not isinstance(v, (list, tuple)) or len(v) != 3 or not all(_terrain_number(c) for c in v) or math.sqrt(_cs_dot(v, v)) < 0.001:
+                    raise DataspatiumError("%sstep must be [dx, dy, dz] metres from one element to the next, not all zero" % what)
+                v = [self.u(float(c)) for c in v]
+            elif step is None and n > 1:
+                raise DataspatiumError("%sstep is required: there is one element in that direction, so no distance to keep" % what)
+            return int(n), v or step or [0.0, 0.0, 0.0]
+        n, a = direction(op, got["counts"][0], got["a"], "")
+        m, b = direction(rows, got["counts"][1], got["b"], "rows.")
+        if n * m > self.MAX_IDS:
+            raise DataspatiumError("a row or grid has at most %d elements; this makes %d" % (self.MAX_IDS, n * m))
+        if n > 1 and m > 1:
+            c = _cs_cross(a, b)
+            if math.sqrt(_cs_dot(c, c)) <= 1e-6 * math.sqrt(_cs_dot(a, a) * _cs_dot(b, b)):
+                raise DataspatiumError("step and rows.step point the same way, so the rows would lie on each other")
+        gone = [e for (i, j), e in got["cells"].items() if i >= n or j >= m]
+        if gone and op.get("confirm") is not True:
+            raise DataspatiumError("the row gets %d elements fewer: deleting them needs confirm: true, which the person gives" % len(gone))
+        s, was = self.scale, [got["a"] or [0.0] * 3, got["b"] or [0.0] * 3]
+        moves = {}
+        for (i, j), e in got["cells"].items():
+            if i < n and j < m:
+                d = [i * (a[c] - was[0][c]) + j * (b[c] - was[1][c]) for c in range(3)]
+                if math.sqrt(_cs_dot(d, d)) > self.u(1e-6):
+                    moves[e.id()] = d
+        missing = [(i, j) for j in range(m) for i in range(n) if (i, j) not in got["cells"]]
+        if not gone and not moves and not missing:
+            raise DataspatiumError("the row has that count and step already")
+        if gone:
+            self.op_delete_elements({"ids": [e.GlobalId for e in gone], "confirm": True})
+        for k, d in moves.items():
+            self.op_transform_elements({"ids": [k], "dx": d[0] * s, "dy": d[1] * s, "dz": d[2] * s})
+        first = got["cells"][(0, 0)]
+        for i, j in missing:
+            made, count = len(self.created), self.n_created
+            d = [(i * a[c] + j * b[c]) * s for c in range(3)]
+            self.op_copy_elements({"ids": [first.id()], "dx": d[0], "dy": d[1], "dz": d[2]})
+            for r in self.created[made:]:  # listed by their GlobalIds: how many there are is not known before the step
+                r.pop("ref", None)
+            for k in range(count + 1, self.n_created + 1):
+                self.refs.pop("new-%d" % k, None)
+            self.n_created = count
+        self.notes.append("%s %r has %d element%s now%s" % (holder.is_a(), _ifc_text(holder.Name) or "", n * m, "" if n * m == 1 else "s", " in %d rows of %d" % (m, n) if m > 1 else ""))
+        if holder.is_a("IfcProduct"):
+            self.touch(holder)
+        else:
+            self._step_touched.add(holder.id())
+
+
+class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _CoveringFits, _Constituents, _StairParts, _RoomFinishes, _Earthworks, _Leaders, _Pictures, _PlanSymbols, _Arrays):
     """Applies a change set to an IfcOpenShell model and reports what it created, changed and deleted.
 
     The operations are the form "dataspatium-tools/1", which Dataregium takes in a change proposal as well; new operations and fields

@@ -5595,7 +5595,7 @@
       "ref": "per_item",
       "server": true,
       "summary": "Repeat elements along a line as ordinary copies, such as joists at a spacing.",
-      "description": "Make a row of count elements along a line (count: the elements in the row, the original included, 2 or more): each element given (ids: ids, GlobalIds or refs) and count - 1 copies of it, the k-th moved k times dx, dy, dz metres in its storey's plane, such as joists 0.6 m apart. The copies are made as copy_elements makes them: ordinary elements with their own GlobalIds, the same type, material and material usage, storey, classes and groups, a wall with its openings and a whole with its parts. Nothing in the model records the row (IFC has no place for it, and no property set of the app's own is written), so each copy can later be moved, changed or deleted on its own; to change the row, delete the copies and make it anew. With assembly (an IfcElementAssembly: its id, GlobalId or ref) the elements given are made its parts first, as create_assembly does, and their copies are parts of it too; copies of a part of any whole are parts of that whole. Each copy gets a ref, the first copies of all the elements given first, then the second ones, and so on.",
+      "description": "Make a row of count elements along a line (count: the elements in the row, the original included, 2 or more): each element given (ids: ids, GlobalIds or refs) and count - 1 copies of it, the k-th moved k times dx, dy, dz metres in its storey's plane, such as joists 0.6 m apart. The copies are made as copy_elements makes them: ordinary elements with their own GlobalIds, the same type, material and material usage, storey, classes and groups, a wall with its openings and a whole with its parts. Nothing in the model records the row (IFC has no place for it, and no property set of the app's own is written), so each copy can later be moved, changed or deleted on its own; edit_array (since catalogue 1.51.0) changes the count and the distances of a row that an assembly or a group holds. With assembly (an IfcElementAssembly: its id, GlobalId or ref) the elements given are made its parts first, as create_assembly does, and their copies are parts of it too; copies of a part of any whole are parts of that whole. Each copy gets a ref, the first copies of all the elements given first, then the second ones, and so on.",
       "operation": {
         "type": "object",
         "properties": {
@@ -11206,6 +11206,101 @@
           "operation": {
             "tool": "create_plan_symbols",
             "replace": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "edit_array",
+      "since": "1.51.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Change the count or the distances of a row or a grid of like elements that an assembly or a group holds.",
+      "description": "Change a row or a grid of like elements afterwards: how many they are and how far apart. IFC has no array of elements, so what holds the row is an assembly (IfcElementAssembly, such as array_elements' assembly) or a group (IfcGroup, whose members keep their storey), and its count and step are read from where its elements stand: all of one class and one type, turned the same way, evenly in a line or in a grid without gaps; anything else is refused with the reason. id is the assembly or the group. count is the elements along the row, the first included, and step [dx, dy, dz] metres from one to the next in the storey's plane; rows {count, step} is the other direction, so that a row given rows becomes a grid and rows.count 1 makes a grid a row. What is null stays as it is; a direction with one element has no distance to keep, so it needs its step. The first element stays where it is, the others that remain are moved and keep their GlobalIds, new ones are copies of the first as copy_elements makes them, parts of the assembly or members of the group too and listed as created without refs, and those too many are deleted, which needs confirm true. To change what the elements are, change their type.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "edit_array"
+          },
+          "id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "count": {"type": ["integer", "null"], "minimum": 1, "maximum": 200},
+          "step": {
+            "type": ["array", "null"],
+            "items": {"type": "number"},
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "rows": {
+            "type": ["object", "null"],
+            "properties": {
+              "count": {"type": ["integer", "null"], "minimum": 1, "maximum": 200},
+              "step": {
+                "type": ["array", "null"],
+                "items": {"type": "number"},
+                "minItems": 3,
+                "maxItems": 3
+              }
+            },
+            "additionalProperties": false
+          },
+          "confirm": {"type": ["boolean", "null"]}
+        },
+        "required": ["tool", "id"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {"type": ["integer", "string"]},
+          "count": {"type": ["integer", "null"]},
+          "step": {
+            "type": ["array", "null"],
+            "items": {"type": "number"}
+          },
+          "rows": {
+            "type": ["object", "null"],
+            "properties": {
+              "count": {"type": ["integer", "null"]},
+              "step": {
+                "type": ["array", "null"],
+                "items": {"type": "number"}
+              }
+            }
+          },
+          "confirm": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": ["max_array", "max_ids"],
+      "examples": [
+        {
+          "tool": {
+            "id": "3Jq0aWc5T8RfLm2VxZsN7e",
+            "count": 12,
+            "step": [0.6, 0, 0],
+            "rows": null,
+            "confirm": null
+          },
+          "operation": {
+            "tool": "edit_array",
+            "id": "3Jq0aWc5T8RfLm2VxZsN7e",
+            "count": 12,
+            "step": [0.6, 0, 0]
+          }
+        },
+        {
+          "tool": {
+            "id": "3Jq0aWc5T8RfLm2VxZsN7e",
+            "count": null,
+            "step": null,
+            "rows": {"count": 3, "step": [0, 4, 0]},
+            "confirm": null
+          },
+          "operation": {
+            "tool": "edit_array",
+            "id": "3Jq0aWc5T8RfLm2VxZsN7e",
+            "rows": {"count": 3, "step": [0, 4, 0]}
           }
         }
       ]
