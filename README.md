@@ -673,6 +673,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   every GlobalId and STEP id kept, and a report of what became another class, was left out or is missing. An earlier schema is refused.
 - **The file's header** (1.58.0): `set_header` writes FILE_DESCRIPTION and FILE_NAME as buildingSMART's guide has them, `header_facts` reads
   them, and `tidy_owner_history` with `anonymise` empties the author, organisation and authorisation there too.
+- **Many elements in one step** (1.59.0, catalogue 1.50.0): `create_elements` repeats one create operation (walls, openings, columns, slabs
+  and the like) for up to 500 `items`, over the fields `common` gives them all, with a ref each in the items' order. An item that cannot
+  be made refuses the whole step. A room of `create_spaces` may be drawn by its own `outline`, also where the walls close none.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

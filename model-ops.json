@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.49.0",
+  "catalogue": "1.50.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -39,7 +39,7 @@
       "value": 500,
       "unit": "count",
       "applies": "both",
-      "where": "ids of set_properties, set_classification, assign, transform_elements, rotate_elements, mirror_elements, copy_elements, delete_elements, set_document, set_group, set_approval, change_type, set_reference_designation (its designations), align_walls, extend_walls, create_footings, change_class, set_attributes (its items), create_assembly, remove_assembly, array_elements (its ids, and the copies of one step), create_coverings, set_status, assign_phase, add_to_assembly and create_group (its ids); materials and profiles of set_properties, materials of set_classification and remove_classification, remove_psets, remove_properties and set_quantities; storeys of create_grid"
+      "where": "ids of set_properties, set_classification, assign, transform_elements, rotate_elements, mirror_elements, copy_elements, delete_elements, set_document, set_group, set_approval, change_type, set_reference_designation (its designations), align_walls, extend_walls, create_footings, change_class, set_attributes (its items), create_assembly, remove_assembly, array_elements (its ids, and the copies of one step), create_coverings, set_status, assign_phase, add_to_assembly and create_group (its ids); the items of create_elements; materials and profiles of set_properties, materials of set_classification and remove_classification, remove_psets, remove_properties and set_quantities; storeys of create_grid"
     },
     "max_parents": {
       "value": 16,
@@ -120,7 +120,7 @@
       "value": 500,
       "unit": "count",
       "applies": "both",
-      "where": "create_element: the corners of shape.outline; create_slab_opening: the corners of outline; cut_terrain, create_existing_building and create_property_line: the corners of outline or points, and of cut_terrain's within and each outline of keep"
+      "where": "create_element: the corners of shape.outline; create_slab_opening: the corners of outline; cut_terrain, create_existing_building and create_property_line: the corners of outline or points, and of cut_terrain's within and each outline of keep; the corners of a room's outline in create_spaces"
     },
     "min_wall_length": {
       "value": 0.01,
@@ -331,6 +331,13 @@
     }
   },
   "enums": {
+    "repeated_operations": {
+      "values": [
+        "create_wall", "create_opening", "create_slab", "create_slab_opening", "create_element",
+        "create_separation_line", "create_property_line", "create_existing_building", "create_dimension"
+      ],
+      "where": "create_elements: operation, the create operations that make one element with one ref"
+    },
     "roof_shapes": {
       "values": ["gable", "hip", "shed", "flat", "gambrel", "mansard"],
       "where": "create_roof: shape"
@@ -2759,10 +2766,10 @@
       "ref": "per_item",
       "server": true,
       "summary": "Make the rooms the walls enclose into spaces.",
-      "description": "Create the rooms the walls enclose as spaces (IfcSpace), from the topology of the model as it stands at this step, so that walls created earlier in the change set count. Each space gets the room's outline extruded to its height, is aggregated in its storey, gets Qto_SpaceBaseQuantities, and gets space boundaries to the walls along its edge and to the doors and windows in them (a door created later in such a wall joins them). storey is the storey's name; null makes every room on every storey with rooms, and then rooms must be null. rooms lists the rooms: each by at, an [x, y] point inside it in metres in the storey's plane, or by index, its index in get_topology (the other null), with name from the room programme (such as Kitchen) and long_name or null; null makes every room, named Room 1, Room 2 … in the person's language. Give each listed room a number, unique in the building (such as the storey's number and two digits: 101, 102 … on Plan 1): the number becomes the space's Name, the name its LongName and long_name its description; with number null the name is the Name and long_name the LongName. room_type is the room's type when the brief gives one (such as Bedroom), written as ObjectType with PredefinedType USERDEFINED; null when not given. A room that a space covers already is left out. height is metres (null: up to the next storey, or the walls' height on the top storey). Answers one ref per listed room, in order; with rooms null the spaces get no refs. Since catalogue 1.29.0 the space reaches the walls' inner faces, as IFC defines a space and its floor area: its outline is the room the walls' axes enclose less the walls' bodies, so that its body does not overlap them, and its Qto_SpaceBaseQuantities are measured on that outline (GrossFloorArea and NetFloorArea alike, GrossPerimeter along the faces, the volumes of the body); before, the outline and the gross quantities followed the walls' axes. The topology (get_topology) still reads the rooms from the axes. A space follows a wall along it that moves or changes its thickness to its new face, also one drawn to the axes before. Since catalogue 1.48.0 a courtyard is no room: a closed area that lies inside the building with nothing above it (no slab, roof, covering or plate) while something covers every other room of the storey, or that an external space stands in. It gets no space with rooms null, which a note says, the walls and doors along it are external, and the topology lists it under courtyards. A listed room with external true (null: false) becomes an outdoor space, such as a courtyard or a light well (EXTERNAL, in IFC 4.3 IsExternal in Pset_SpaceCommon), and its area is a courtyard from then on.",
+      "description": "Create the rooms the walls enclose as spaces (IfcSpace), from the topology of the model as it stands at this step, so that walls created earlier in the change set count. Each space gets the room's outline extruded to its height, is aggregated in its storey, gets Qto_SpaceBaseQuantities, and gets space boundaries to the walls along its edge and to the doors and windows in them (a door created later in such a wall joins them). storey is the storey's name; null makes every room on every storey with rooms, and then rooms must be null. rooms lists the rooms: each by at, an [x, y] point inside it in metres in the storey's plane, or by index, its index in get_topology, or by outline (the other two null), with name from the room programme (such as Kitchen) and long_name or null; null makes every room, named Room 1, Room 2 … in the person's language. Give each listed room a number, unique in the building (such as the storey's number and two digits: 101, 102 … on Plan 1): the number becomes the space's Name, the name its LongName and long_name its description; with number null the name is the Name and long_name the LongName. room_type is the room's type when the brief gives one (such as Bedroom), written as ObjectType with PredefinedType USERDEFINED; null when not given. A room that a space covers already is left out. height is metres (null: up to the next storey, or the walls' height on the top storey). Answers one ref per listed room, in order; with rooms null the spaces get no refs. Since catalogue 1.29.0 the space reaches the walls' inner faces, as IFC defines a space and its floor area: its outline is the room the walls' axes enclose less the walls' bodies, so that its body does not overlap them, and its Qto_SpaceBaseQuantities are measured on that outline (GrossFloorArea and NetFloorArea alike, GrossPerimeter along the faces, the volumes of the body); before, the outline and the gross quantities followed the walls' axes. The topology (get_topology) still reads the rooms from the axes. A space follows a wall along it that moves or changes its thickness to its new face, also one drawn to the axes before. Since catalogue 1.48.0 a courtyard is no room: a closed area that lies inside the building with nothing above it (no slab, roof, covering or plate) while something covers every other room of the storey, or that an external space stands in. It gets no space with rooms null, which a note says, the walls and doors along it are external, and the topology lists it under courtyards. A listed room with external true (null: false) becomes an outdoor space, such as a courtyard or a light well (EXTERNAL, in IFC 4.3 IsExternal in Pset_SpaceCommon), and its area is a courtyard from then on. Since catalogue 1.50.0 a listed room may be drawn by its own outline, [[x, y], ...] in metres in the storey's plane, where the walls close none or there are none: its corners are the room's own edge, inside the walls, and nothing is taken off it. The walls, slabs, doors and windows that stand along it bound it. It may not overlap another listed room or a space of the storey.",
       "operation": {
         "type": "object",
-        "description": "rooms needs a storey; a room has at or index, not both; indexes and numbers are not repeated. default_name ({n} for the room's index) is null when rooms are listed.",
+        "description": "rooms needs a storey; a room has one of at, index and outline; indexes and numbers are not repeated. default_name ({n} for the room's index) is null when rooms are listed.",
         "properties": {
           "tool": {"const": "create_spaces"},
           "storey": {
@@ -2791,7 +2798,13 @@
                 },
                 "number": {"type": "string", "maxLength": 60, "pattern": "\\S"},
                 "room_type": {"type": "string", "maxLength": 200, "pattern": "\\S"},
-                "external": {"type": "boolean"}
+                "external": {"type": "boolean"},
+                "outline": {
+                  "type": ["array", "null"],
+                  "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+                  "minItems": 3,
+                  "maxItems": 500
+                }
               },
               "required": ["at", "index", "name", "long_name"],
               "additionalProperties": false
@@ -2840,6 +2853,10 @@
                 },
                 "external": {
                   "type": ["boolean", "null"]
+                },
+                "outline": {
+                  "type": ["array", "null"],
+                  "items": {"type": "array", "items": {"type": "number"}}
                 }
               },
               "required": ["at", "index", "name", "long_name", "number", "room_type"],
@@ -2851,8 +2868,42 @@
           }
         }
       },
-      "limits": ["text_length", "max_rooms", "room_number_length"],
+      "limits": ["text_length", "max_rooms", "room_number_length", "max_outline"],
       "examples": [
+        {
+          "tool": {
+            "storey": "Plan 1",
+            "rooms": [
+              {
+                "at": null,
+                "index": null,
+                "outline": [[20.1, 0.1], [25.9, 0.1], [25.9, 4.9], [20.1, 4.9]],
+                "name": "Open office",
+                "long_name": null,
+                "number": "103",
+                "room_type": null,
+                "external": null
+              }
+            ],
+            "height": 2.7
+          },
+          "operation": {
+            "tool": "create_spaces",
+            "storey": "Plan 1",
+            "rooms": [
+              {
+                "at": null,
+                "index": null,
+                "outline": [[20.1, 0.1], [25.9, 0.1], [25.9, 4.9], [20.1, 4.9]],
+                "name": "Open office",
+                "long_name": null,
+                "number": "103"
+              }
+            ],
+            "height": 2.7,
+            "default_name": null
+          }
+        },
         {
           "tool": {
             "storey": "Plan 1",
@@ -9570,6 +9621,129 @@
             "organization": "Example Construction",
             "role": "CONTRACTOR",
             "remove": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "create_elements",
+      "since": "1.50.0",
+      "effect": "create",
+      "ref": "per_item",
+      "server": true,
+      "summary": "Make many walls, openings, columns, slabs or the like in one step.",
+      "description": "Make up to max_ids elements of one create operation in one step, such as the walls of a storey read from a drawing, a grid's columns or the openings of a facade: a change set holds max_steps steps, and this is one. operation is the create operation repeated. common holds the fields all of them have, and items one object an element with its own; a field an item gives, also as null, goes before common's. Together they are a step of that operation, held to that operation's own schema and limits, where a required field that may be null and that neither gives is null. The items are made in order and each gives one ref, in the items' order, so an item may name the ref of an earlier one. An item that cannot be made refuses the whole step, and with it the change set: nothing is left half made, and the message names the item by its place in items, counted from 0.",
+      "operation": {
+        "type": "object",
+        "description": "common and items[n] together are a step of operation without tool: check them against that operation's schema.",
+        "properties": {
+          "tool": {"const": "create_elements"},
+          "operation": {
+            "type": "string",
+            "enum": [
+              "create_wall", "create_opening", "create_slab", "create_slab_opening", "create_element",
+              "create_separation_line", "create_property_line", "create_existing_building", "create_dimension"
+            ],
+            "x-enum": "repeated_operations"
+          },
+          "common": {"type": ["object", "null"]},
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 500,
+            "items": {"type": "object", "minProperties": 1}
+          }
+        },
+        "required": ["tool", "operation", "items"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "operation": {
+            "type": "string",
+            "enum": [
+              "create_wall", "create_opening", "create_slab", "create_slab_opening", "create_element",
+              "create_separation_line", "create_property_line", "create_existing_building", "create_dimension"
+            ],
+            "x-enum": "repeated_operations"
+          },
+          "common": {"type": ["object", "null"]},
+          "items": {
+            "type": "array",
+            "items": {"type": "object"}
+          }
+        }
+      },
+      "limits": ["max_ids"],
+      "examples": [
+        {
+          "tool": {
+            "operation": "create_wall",
+            "common": {"storey": "Plan 1", "thickness": 0.12, "height": 3},
+            "items": [
+              {"start": [20, 0], "end": [26, 0], "name": "North wall"},
+              {"start": [26, 0], "end": [26, 5], "name": null},
+              {"start": [26, 5], "end": [20, 5], "name": null, "thickness": 0.2}
+            ]
+          },
+          "operation": {
+            "tool": "create_elements",
+            "operation": "create_wall",
+            "common": {"storey": "Plan 1", "thickness": 0.12, "height": 3},
+            "items": [
+              {"start": [20, 0], "end": [26, 0], "name": "North wall"},
+              {"start": [26, 0], "end": [26, 5], "name": null},
+              {"start": [26, 5], "end": [20, 5], "name": null, "thickness": 0.2}
+            ]
+          }
+        },
+        {
+          "tool": {
+            "operation": "create_opening",
+            "common": {"width": 0.9, "height": 2.1, "sill": 0, "fill": "door"},
+            "items": [
+              {"wall_id": "new-79", "offset": 1},
+              {"wall_id": "new-81", "offset": 2}
+            ]
+          },
+          "operation": {
+            "tool": "create_elements",
+            "operation": "create_opening",
+            "common": {"width": 0.9, "height": 2.1, "sill": 0, "fill": "door"},
+            "items": [
+              {"wall_id": "new-79", "offset": 1},
+              {"wall_id": "new-81", "offset": 2}
+            ]
+          }
+        },
+        {
+          "tool": {
+            "operation": "create_element",
+            "common": {
+              "storey": "Plan 1",
+              "ifc_class": "IfcColumn",
+              "predefined_type": "COLUMN",
+              "shape": {"profile": "rectangle", "x": 0.3, "y": 0.3, "depth": 3}
+            },
+            "items": [
+              {"at": [22, 2], "name": "C1"},
+              {"at": [24, 2], "name": "C2"}
+            ]
+          },
+          "operation": {
+            "tool": "create_elements",
+            "operation": "create_element",
+            "common": {
+              "storey": "Plan 1",
+              "ifc_class": "IfcColumn",
+              "predefined_type": "COLUMN",
+              "shape": {"profile": "rectangle", "x": 0.3, "y": 0.3, "depth": 3}
+            },
+            "items": [
+              {"at": [22, 2], "name": "C1"},
+              {"at": [24, 2], "name": "C2"}
+            ]
           }
         }
       ]

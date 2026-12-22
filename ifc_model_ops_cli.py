@@ -200,6 +200,17 @@ def schema_problems(schema, value, where):
     return out
 
 
+def item_problems(ops, step, at):
+    """The problems of create_elements' items, each with the common fields a step of the operation the step repeats: a required
+    field that may be null and that neither gives is null."""
+    schema = ops[step["operation"]]["operation"]
+    nullable = {k: None for k in schema.get("required", ()) if k != "tool" and "null" in (schema["properties"][k].get("type") or ())}
+    out = []
+    for i, item in enumerate(step["items"]):
+        out += schema_problems(schema, {**nullable, **(step.get("common") or {}), **item, "tool": step["operation"]}, "%s.items[%d]" % (at, i))
+    return out
+
+
 def check_steps(steps, cat=None):
     """The errors of a change set's steps against the catalogue, without a model: a list of steps, at most max_steps of them,
     each an operation of the catalogue whose arguments its schema takes. Empty when the steps may be applied."""
@@ -226,7 +237,10 @@ def check_steps(steps, cat=None):
             out.append(error("unknown_operation", "%s.tool: %s is not an operation of the catalogue" % (at, json.dumps(name)),
                              step=i + 1, field=at + ".tool"))
             continue
-        for path, keyword, limit, message in schema_problems(op["operation"], step, at):
+        problems = list(schema_problems(op["operation"], step, at))
+        if name == "create_elements" and not problems:
+            problems = item_problems(ops, step, at)
+        for path, keyword, limit, message in problems:
             named = [n for n in limit_values.get(limit, ()) if n in op["limits"]] if keyword in LIMIT_KEYWORDS else []
             if named:
                 out.append(error("limit_exceeded", message, step=i + 1, field=path,

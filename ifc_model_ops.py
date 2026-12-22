@@ -39,7 +39,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.58.0"
+__version__ = "1.59.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -839,7 +839,7 @@ OPERATION_FIELDS = {
     "create_roof": "storey shape outline pitch overhang thickness ridge base name:200 type status lower_pitch break direction pitches",
     "create_opening": "wall_id offset width height sill fill name:200 type side depth",
     "create_element": "storey ifc_class predefined_type object_type:200 name:200 at z rotation shape(profile x y radius path outline wall flange fillet section depth along) stair(risers riser_height tread_length width thickness landing turn first angle rise max_riser end) part_of host type curtain(start end height base bays bay_width rows row_height) part_names(panel:60 mullion:60 transom:60) ramp(length rise width thickness landing) railing(path height rail spacing panel sides inset)",
-    "create_spaces": "storey rooms(at index name:200 long_name:200 number:60 room_type:200 external) height default_name",
+    "create_spaces": "storey rooms(at index name:200 long_name:200 number:60 room_type:200 external outline) height default_name",
     "set_properties": "ids materials profiles pset properties",
     "set_classification": "ids materials profiles system code name:200 uri edition:200 source:200 dictionary_uri parents(code name:200 uri)",
     "remove_classification": "ids materials profiles system code name",
@@ -938,6 +938,7 @@ OPERATION_FIELDS = {
     "create_context": "type identifier:200 target_view parent precision",
     "set_true_north": "angle",
     "assign_actor": "ids organization role user_role remove",
+    "create_elements": "operation common items",
 }
 # ---- the operations' fields: end ----
 
@@ -5029,7 +5030,76 @@ class _Actors:
 # ---- end of who answers for what ---------------------------------------------------------------------------------------------------------
 
 
-class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors):
+# ---- many elements in one step, and rooms from an outline (1.59.0, catalogue 1.50.0; Dataspatium's P-633) --------------------------------
+class _Many:
+    """create_elements, one step for what would be a step an element, and the rooms create_spaces draws from an outline."""
+    # The operations a step may repeat: each makes one element with one ref, so that the n-th item's ref is the step's n-th.
+    REPEATED = ("create_wall", "create_opening", "create_slab", "create_slab_opening", "create_element", "create_separation_line", "create_geographic_element",
+                "create_property_line", "create_existing_building", "create_dimension")
+
+    def op_create_elements(self, op):
+        """Up to MAX_IDS elements of one create operation in one step (1.59.0): each item's fields laid over `common`'s, held to the
+        operation's own fields and limits (checked_fields) and carried out by it, in order, with a ref each. An item may name the ref
+        of one before it. An item that cannot be made refuses the step, and with it the change set, as any step does."""
+        name = str(op.get("operation") or "").strip()
+        if name not in self.REPEATED:
+            raise DataspatiumError("operation is one of %s, not %r" % (", ".join(self.REPEATED), op.get("operation")))
+        common, items = op.get("common"), op.get("items")
+        if common is None:
+            common = {}
+        if not isinstance(common, dict):
+            raise DataspatiumError("common is an object of the fields every item of %s has, or null" % name)
+        if not isinstance(items, (list, tuple)) or not items:
+            raise DataspatiumError("items is a list of at least one object of %s's fields" % name)
+        if len(items) > self.MAX_IDS:
+            raise DataspatiumError("at most %d items in one step" % self.MAX_IDS)
+        for i, item in enumerate(items):
+            try:
+                if not isinstance(item, dict) or "tool" in item or "tool" in common:
+                    raise DataspatiumError("an item is an object of %s's fields, without tool" % name)
+                getattr(self, "op_" + name)(self.checked_fields({**common, **item}, name))
+            except DataspatiumError as exc:
+                exc.args = ("items[%d]: %s" % (i, exc),)  # the same error, so that its global_id stays
+                raise
+            except Exception as exc:
+                raise DataspatiumError("items[%d]: %s: %s" % (i, type(exc).__name__, exc))
+
+    def drawn_room(self, entry, i, frame):
+        """A listed room of create_spaces drawn by its outline (1.59.0): [[x, y], ...] in the storey's plane, the room's own edge
+        inside the walls, as the topology's rooms are but with no walls of its own; what stands along it bounds it all the same
+        (space_faces)."""
+        from shapely.geometry import Polygon
+        from shapely.geometry.polygon import orient
+        given = entry["outline"]
+        if entry.get("at") is not None or entry.get("index") is not None:
+            raise DataspatiumError("room %d has an outline: leave at and index null" % (i + 1))
+        if not isinstance(given, (list, tuple)) or not 3 <= len(given) <= self.MAX_OUTLINE:
+            raise DataspatiumError("room %d: outline must be three to %d [x, y] corners in metres" % (i + 1, self.MAX_OUTLINE))
+        at = [_cs_at(frame, (self.u(x), self.u(y), 0.0)) for x, y in (_cs_xy(p, "outline") for p in given)]
+        poly = Polygon([(p[0] * self.scale, p[1] * self.scale) for p in at])
+        if not poly.is_valid or poly.area < TOPOLOGY_MIN_ROOM:
+            raise DataspatiumError("room %d: its outline %s" % (i + 1, "encloses less than %g m2" % TOPOLOGY_MIN_ROOM if poly.is_valid else "crosses or touches itself"))
+        poly = orient(poly, sign=1.0)
+        return {"index": i + 1, "polygon": poly, "inside": poly, "walls": [], "area": poly.area, "drawn": True}
+
+    ROOM_OVERLAP = 0.01  # m2: a drawn room may share this much with another, as two drawn to a hair's breadth do
+
+    def rooms_apart(self, chosen, others):
+        """That no room drawn by its outline lies in another listed room or in a space the storey has; chosen as pick_rooms gives it,
+        others as [(space, its outline)]."""
+        for i, (room, _, _) in enumerate(chosen):
+            for k, (other, _, _) in enumerate(chosen[:i]):
+                if (room.get("drawn") or other.get("drawn")) and room["inside"].intersection(other["inside"]).area > self.ROOM_OVERLAP:
+                    raise DataspatiumError("rooms %d and %d overlap" % (k + 1, i + 1))
+            space = next((p for p, o in others if o is not None and room.get("drawn") and room["inside"].intersection(o).area > self.ROOM_OVERLAP), None)
+            if space is not None:
+                raise DataspatiumError("room %d: its outline overlaps the space %r" % (i + 1, _ifc_text(space.Name)))
+
+
+# ---- end of many elements in one step --------------------------------------------------------------------------------------------------
+
+
+class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many):
     """Applies a change set to an IfcOpenShell model and reports what it created, changed and deleted.
 
     The operations are the form "dataspatium-tools/1", which Dataregium takes in a change proposal as well; new operations and fields
@@ -5795,9 +5865,16 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors):
         rebuild_as_extrusion {ids, tolerance, openings, first_layer}: facets that are a prism made an extrusion.
         merge_stacked {ids, confirm}: walls or columns split by storey made one.
         repair_geometry {ids, tolerance}: repeated points, empty faces and representations without items taken away.
+
+    Since 1.59.0 (catalogue 1.50.0):
+
+        create_elements {operation, common, items}
+            many walls, openings, columns, slabs and the like in one step, each item a step of the operation with a ref (_Many).
+        create_spaces {rooms: [{..., outline}]}
+            a room drawn by its own outline, also where the walls close none.
     """
 
-    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_context")
+    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_context", "create_elements")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
@@ -8065,7 +8142,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors):
 
     def pick_rooms(self, topo, rooms, frame):
         """The listed rooms of one storey's topology, as (room, name, long name): each by a point inside it in the storey's plane, or by
-        its index in get_topology. A point that hits no room, an index that does not exist and a room named twice are errors."""
+        its index in get_topology, or since 1.59.0 drawn by an outline of its own (drawn_room). A point that hits no room, an index that does not exist and a room named twice are errors."""
         storey = _ifc_text(topo["_storey"].Name)
         back = _cs_invert(frame)
 
@@ -8077,6 +8154,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors):
         for i, entry in enumerate(rooms):
             if not isinstance(entry, dict) or not str(entry.get("name") or "").strip():
                 raise DataspatiumError("room %d needs a name" % (i + 1))
+            if entry.get("outline") is not None:  # catalogue 1.50.0
+                out.append(self.room_names(self.drawn_room(entry, i, frame), entry, i, out))
+                continue
             if entry.get("at") is not None:
                 x, y = _cs_xy(entry.get("at"), "at")
                 w = _cs_at(frame, (x / self.scale, y / self.scale, 0.0))
@@ -8184,7 +8264,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors):
         rooms = op.get("rooms")
         listed = rooms is not None
         if listed and (not isinstance(rooms, list) or not rooms):
-            raise DataspatiumError("rooms must be a list of {at or index, name, long_name}, or null for every room")
+            raise DataspatiumError("rooms must be a list of {at, index or outline, name, long_name}, or null for every room")
         if listed and len(rooms) > self.MAX_ROOMS:
             raise DataspatiumError("at most %d rooms in one step" % self.MAX_ROOMS)
         named = str(op.get("storey") or "").strip()
@@ -8193,7 +8273,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors):
         storey = self.storey(named) if named else None
         height = None if op.get("height") is None else _cs_num(op, "height", positive=True)
         found = [x for x in _ifc_topology(self.m, storeys={_ifc_text(storey.Name)} if storey is not None else None, shapes=True)
-                 if (x["rooms"] or (listed and x["courtyards"])) and (storey is None or x["_storey"].id() == storey.id())]
+                 if (x["rooms"] or (listed and (x["courtyards"] or any(isinstance(r, dict) and r.get("outline") is not None for r in rooms)))) and (storey is None or x["_storey"].id() == storey.id())]
         if not found:
             raise DataspatiumError("the walls enclose no room on %s; close the walls first (the preview's topology shows the open ends)"
                                    % ("storey %r" % _ifc_text(storey.Name) if storey is not None else "any storey"))
@@ -8212,12 +8292,14 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors):
             if not chosen:
                 continue
             external = {e["wall"] for e in topo["external"]} | {w for r, _, _ in chosen if (r.get("ifc") or {}).get("external") for w in r["walls"]}
-            ctx = self.bound_context({s.id(): (external, {w for r in topo["rooms"] for w in r["walls"]})})
+            ctx = self.bound_context({s.id(): (external, {w for r in topo["rooms"] for w in r["walls"]}) if topo["rooms"] or topo["courtyards"] else None})
             z = frame[3][2] * self.scale
             for room, _, _ in chosen:
-                room["inside"] = self.room_inside(room, s, ctx, z, z + h)
+                if not room.get("drawn"):
+                    room["inside"] = self.room_inside(room, s, ctx, z, z + h)
             # The storey's spaces so far: a room one of them covers is not made twice, and a name is not given twice.
             others = [(p, self.space_outline(p)) for rel in (getattr(s, "IsDecomposedBy", None) or ()) for p in rel.RelatedObjects if p.is_a("IfcSpace")]
+            self.rooms_apart(chosen, others)
             covered = [(room, name, next((p for p, o in others if o is not None and o.contains(room["inside"].representative_point())), None)) for room, name, _ in chosen]
             for room, name, space in covered:
                 if space is not None and listed:
