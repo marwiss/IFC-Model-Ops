@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests of the geometry operations of 1.57.0 (catalogue 1.48.0): walls joined with a mitre, a butt or a tee, mitred ends that stay,
-leaning walls, in IFC2X3, IFC4 and IFC 4.3. Bodies are measured with IfcOpenShell's kernel, against exact volumes and corners and against the base
+leaning and curved walls, in IFC2X3, IFC4 and IFC 4.3. Bodies are measured with IfcOpenShell's kernel, against exact volumes and corners and against the base
 quantities the core writes, and the models checked with the schemas' rules.
 
 Skipped without IfcOpenShell:
@@ -302,11 +302,111 @@ class LeaningWallTest(GeometryTest):
         self.assertEqual(e.Representation.Representations[0].RepresentationType, "Clipping")
         self.sound(model, e)
 
+    def test_footing(self):
+        """A leaning wall's strip footing lies centred under its foot."""
+        _model, cs = made([wall([0, 0], [4, 0], slant=10), {"tool": "create_footings", "ids": ["new-1"], "width": 0.5, "depth": 0.3, "name": None, "type": None}])
+        self.assertEqual(measure(cs.refs["new-2"])[1], {(x, y, z) for x in (0.0, 4.0) for y in (-0.25, 0.25) for z in (-0.3, 0.0)})
+
     def test_refusals(self):
         self.refused([wall([0, 0], [4, 0], slant=50)], "at most 45 degrees")
         self.refused([wall([0, 0], [4, 0], slant=20), opening("new-1", depth=0.05)], "leans")
         self.refused([wall([0, 0], [4, 0]), opening("new-1", depth=0.05), {"tool": "edit_element", "id": "new-1", "slant": 10}], "recess")
         self.refused([wall([0, 0], [4, 0], slant=20), {"tool": "create_coverings", "predefined_type": "CLADDING", "ids": ["new-1"], "thickness": 0.02, "side": "left"}], "leans")
+
+
+class CurvedWallTest(GeometryTest):
+    """create_wall's and edit_element's through (P-291)."""
+    ARC = dict(start=[0, 0], end=[4, 0], through=[2, 2])  # a half circle of radius 2 m, clockwise seen from above
+
+    def arc(self, **more):
+        return wall(**dict(self.ARC, **more))
+
+    def close(self, e, places=2):
+        """The kernel cuts the arcs in chords, so a curved body is a little less than its exact volume."""
+        self.assertAlmostEqual(measure(e)[0], quantities(e)["NetVolume"], places)
+
+    def test_body_axis_and_layers(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs = made([LeaningWallTest.LAYERS, self.arc(type="new-1")], schema)
+                e = cs.refs["new-2"]
+                q = quantities(e)
+                for name, value in (("Length", 2 * math.pi), ("Width", 0.2), ("Height", 3), ("NetVolume", 2 * math.pi * 0.2 * 3), ("NetSideArea", 6 * math.pi)):
+                    self.assertAlmostEqual(q[name], value, 5, name)
+                self.close(e)
+                radii = {round(math.dist(p[:2], (2, 0)), 3) for p in measure(e)[1]}
+                self.assertEqual(radii, {1.9, 2.1})
+                body, axis = (next(r for r in e.Representation.Representations if r.RepresentationIdentifier == k) for k in ("Body", "Axis"))
+                self.assertEqual((body.RepresentationType, axis.RepresentationType, axis.Items[0].is_a()), ("SweptSolid", "Curve2D", "IfcTrimmedCurve"))
+                self.assertEqual(body.Items[0].SweptArea.OuterCurve.is_a(), "IfcCompositeCurve" if schema == "IFC2X3" else "IfcIndexedPolyCurve")
+                self.assertEqual(el.get_material(e).is_a(), "IfcMaterialLayerSetUsage")
+                read = cs.parameters(e)
+                self.assertEqual((read["start"], read["end"], read["through"], read["radius"]), ([0.0, 0.0], [4.0, 0.0], [2.0, 2.0], 2.0))
+                self.assertEqual(rule_errors(model), [])
+
+    def test_door_and_window(self):
+        """An opening lies across the arc where offset says, its door in it, and follows a change of the arc."""
+        model, cs = made([self.arc(), opening("new-1", offset=math.pi - 0.5, width=1, fill="door", sill=0), opening("new-1", offset=0.5, width=0.6, height=1, fill="window", sill=1)])
+        e, door, window = (cs.refs["new-%d" % n] for n in (1, 2, 3))
+        self.close(e)
+        pts = measure(door)[1]
+        self.assertAlmostEqual(sum(p[0] for p in pts) / len(pts), 2, 1)
+        self.assertTrue(all(1.8 < p[1] < 2.2 for p in pts), pts)
+        self.assertEqual({k: round(cs.parameters(window)[k], 6) for k in ("offset", "width", "sill", "height")}, {"offset": 0.5, "width": 0.6, "sill": 1.0, "height": 1.0})
+        cs.apply([{"tool": "edit_element", "id": "new-3", "offset": 1, "width": 0.8}, {"tool": "edit_element", "id": e.GlobalId, "end": [0, 6], "thickness": 0.3, "height": 2.6}])
+        read = cs.parameters(e)
+        self.assertEqual((read["radius"], read["through"], read["thickness"], read["height"]), (3.0, [-3.0, 3.0], 0.3, 2.6))
+        self.assertAlmostEqual(cs.parameters(window)["offset"], 1.0, 6)
+        self.close(e)
+        self.assertEqual(rule_errors(model), [])
+
+    def test_mirrored_and_copied(self):
+        model, cs = made([self.arc(through=[2, 1]), opening("new-1", offset=0.5, fill="window")])
+        e, window = cs.refs["new-1"], cs.refs["new-2"]
+        volume = measure(e)[0]
+        cs.apply([{"tool": "copy_elements", "ids": [e.GlobalId], "dx": 0, "dy": 5, "dz": 0}, {"tool": "mirror_elements", "ids": [e.GlobalId], "start": [2, 0], "end": [2, 1]},
+                  {"tool": "rotate_elements", "ids": [e.GlobalId], "about": [2, 0], "angle": 90}])
+        copy = next(w for w in model.by_type("IfcWall") if w.id() != e.id())
+        self.assertAlmostEqual(measure(copy)[0], volume, 4)
+        self.assertAlmostEqual(measure(e)[0], volume, 4)
+        self.assertEqual(sorted(cs.parameters(copy)["through"]), [2.0, 6.0])
+        self.assertAlmostEqual(cs.parameters(window)["width"], 1.0, 6)
+        self.assertEqual(rule_errors(model), [])
+
+    def test_joints_and_room(self):
+        """A room of three straight walls and an arc: every corner joined with neither gap nor overlap, the room up to the arc's face."""
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs = made([wall([0, 0], [6, 0]), wall([6, 0], [6, 4]), wall([6, 4], [0, 4], through=[3, 5.5]), wall([0, 4], [0, 0]),
+                                  {"tool": "create_spaces", "storey": "Plan 1", "rooms": None, "height": None}], schema)
+                self.assertEqual(len(model.by_type("IfcRelConnectsPathElements")), 4)
+                walls = [cs.refs["new-%d" % n] for n in range(1, 5)]
+                self.close(walls[2])
+                for w in walls[:2]:
+                    self.close(w, 4)
+                room = model.by_type("IfcSpace")[0]
+                r = 3.75 - 0.1  # the arc's radius to its inner face; the arc's centre is (3, 1.75)
+                half = 2.9
+                exact = 5.8 * (1.75 - 0.1) + half * math.sqrt(r * r - half * half) + r * r * math.asin(half / r)
+                self.assertAlmostEqual(quantities(room)["NetFloorArea"], exact, delta=0.1)
+                self.assertGreaterEqual(len(model.by_type("IfcRelSpaceBoundary")), 6)
+                self.assertEqual(rule_errors(model), [])
+
+    def test_refusals(self):
+        self.refused([self.arc(through=[2, 0])], "on a line")
+        self.refused([self.arc(through=[2, 0.0001])], "on a line")
+        self.refused([self.arc(slant=5)], "upright")
+        self.refused([self.arc(through=[2, 2], thickness=4.5)], "radius")
+        self.refused([self.arc(), opening("new-1", depth=0.05)], "straight wall")
+        self.refused([self.arc(), {"tool": "edit_element", "id": "new-1", "slant": 5}], "upright")
+        self.refused([wall([0, 0], [4, 0]), {"tool": "edit_element", "id": "new-1", "through": [2, 1]}], "straight")
+        slab = {"tool": "create_slab", "storey": "Plan 2", "outline": [[0, 0], [6, 0], [6, 4], [0, 4]], "thickness": 0.2}
+        for step in ({"tool": "split_wall", "id": "new-1", "offset": 1}, {"tool": "merge_walls", "ids": ["new-1", "new-2"]},
+                     {"tool": "align_walls", "ids": ["new-1"], "to": "new-2", "side": "centre"}, {"tool": "extend_walls", "ids": ["new-1"], "to": "new-3"},
+                     {"tool": "create_footings", "ids": ["new-1"], "width": 0.5, "depth": 0.3, "name": None, "type": None},
+                     {"tool": "create_coverings", "predefined_type": "CLADDING", "ids": ["new-1"], "thickness": 0.02, "side": "left"}):
+            with self.subTest(step["tool"]):
+                self.refused([self.arc(), wall([4, 0], [8, 0]), slab, step], "curved")
 
 
 if __name__ == "__main__":

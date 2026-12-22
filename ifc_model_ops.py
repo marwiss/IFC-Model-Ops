@@ -6295,8 +6295,8 @@ class _ChangeSet(_WallForms):
             if any(y.id() != e.id() and self.placed_in(e, y) for y in group) or e.is_a("IfcOpeningElement") or e.is_a("IfcDoor") or e.is_a("IfcWindow"):
                 continue  # it goes with its wall, or with what it is placed in
             if e.is_a("IfcWall"):
-                f = self.wall_frame(e)
-                self.edit_wall(e, {"start": mirrored(f["end"]), "end": mirrored(f["start"])}, mirror=True)
+                f = self.arc_frame(e) or self.wall_frame(e)
+                self.edit_wall(e, dict({"start": mirrored(f["end"]), "end": mirrored(f["start"])}, **({"through": mirrored(f["through"])} if "through" in f else {})), mirror=True)
             elif self.edit_kind(e) == "slab":
                 holes = self.slab_holes(e)
                 if self.sloping_slab(e):  # catalogue 1.34.0: its exact mirror image, placed in its frame's and its shape mirrored

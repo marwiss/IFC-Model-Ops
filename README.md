@@ -574,7 +574,13 @@ for every program that models through them: buttons and the mouse, code and AI, 
   its left (negative toward its right). The body is an `IfcExtrudedAreaSolid` whose direction leans, the axis stays at the foot, the
   thickness is measured at right angles to the faces and the height straight up; the layer set's usage and the quantities follow.
   Openings, doors and windows lean with the wall, joints are cut in the plane where the faces meet, and the wall is taken up to slabs and
-  roofs as an upright one. Refused: a recess, a cladding and a footing on a leaning wall.
+  roofs as an upright one. A footing lies centred under its foot. Refused on it: a recess and a cladding.
+- **Curved walls** (1.57.0, catalogue 1.48.0): `through` on `create_wall` and `edit_element` is a third point of a circular arc between
+  the wall's start and end. The profile is two arcs and two lines in an `IfcIndexedPolyCurve` (IFC2X3: an `IfcCompositeCurve`), the Axis
+  an `IfcTrimmedCurve` of an `IfcCircle`, the layer set's usage as a straight wall's, and the quantities are exact. It is joined with
+  straight and curved walls it meets, holds openings, doors and windows across the arc, bounds rooms (whose edges follow it in chords)
+  and is moved, turned, mirrored and copied. Refused on it: a slant, a recess, a cladding, a footing, and splitting, merging, aligning
+  and extending.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
