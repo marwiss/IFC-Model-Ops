@@ -472,12 +472,22 @@ for every program that models through them: buttons and the mouse, code and AI, 
   distribution system takes ports; `delete_elements` deletes the ports on what it deletes. A stair's flights as parts of their own,
   nested components other than ports, and the copying of ports are not made yet.
 - **Merging models** (1.53.0, catalogue 1.45.0; since 1.53.1 also under IfcOpenShell 0.9.1, which refuses a removed instance; not an operation of the catalogue, so a server that applies change sets is not concerned):
-  `merge_models(base, others, guid_conflict="new")` makes one IFC file of a model and its linked models, such as architecture,
+  `merge_models(base, others, guid_conflict="new", placement="map")` makes one IFC file of a model and its linked models, such as architecture,
   structure and building services, each its own file, and returns it with a report; the inputs are not changed. The result keeps
   the base's STEP ids, IfcProject, units and representation contexts. Each other model's project is the base's, so its sites (or the
   buildings and facilities right under its project) come under the base's project with what they contain; its shapes use the base's
-  contexts of the same type, identifier and view (one the base lacks comes along), and its placements and owner histories stay as
-  they are, as the models of a federation share their coordinates. Identity is by GlobalId: an object both have with the same
+  contexts of the same type, identifier and view (one the base lacks comes along), and its owner histories stay as they are.
+  Since 1.55.0 its placements follow the map: when both models have a map conversion (IfcMapConversion, IfcMapConversionScaled with
+  the same factor along x and y, or IFC2X3's ePSet_MapConversion), its outermost placements (its IfcSite's, normally) are recomputed
+  so that everything keeps its map coordinates, with the eastings, northings, height, turn, Scale and units reckoned in and
+  TrueNorth never; no geometry changes, and the base's georeferencing stays the only one. Without a conversion in any of them the
+  models lie origin to origin, as models of a federation that share their coordinates. The merge is refused, with a `code` on the
+  error, when the map cannot tell: only one of the two has a conversion (`georef_missing`), other coordinate systems
+  (`georef_crs`; EPSG:5845 is EPSG:3006 with RH 2000) or height systems (`georef_vertical`), scales that differ or do not fit the
+  units (`georef_scale`), another coordinate operation (`georef_operation`), different WorldCoordinateSystems (`georef_wcs`) and a
+  placement along an alignment (`georef_placement`). `placement="origin"` lays them origin to origin all the same, for a person who
+  knows that they share their coordinates. A site, building or storey both have stays at the base's place, and what the other placed
+  in it keeps its own place on the map. Identity is by GlobalId: an object both have with the same
   content is kept once, and so is a site, building or storey of the same class whatever its content, so that a federation that
   shares its spatial structure gets one building with both models' contents. A GlobalId both have with other content is decided
   by `guid_conflict`: `new` gives the other's a new GlobalId, `base` keeps the base's (the other's relationships relate it instead)
@@ -485,7 +495,7 @@ for every program that models through them: buttons and the mouse, code and AI, 
   storey, of one type), and a type both have takes both models' occurrences. The schemas and the units of length, area, volume and
   plane angle must be the same; a model that differs is refused. The result is checked with IfcOpenShell (the schema, and the
   EXPRESS WHERE, global and UNIQUE rules on what the merge made or changed) and refused when it has anything the inputs do not. The
-  report gives per model the products and objects added, the objects merged by GlobalId, the GlobalIds renewed, the base's kept or
+  report gives per model how it was laid (`placement`: by map or origin, why, its turn and its offset in metres), the products and objects added, the objects merged by GlobalId, the GlobalIds renewed, the base's kept or
   replaced and the relationships re-pointed, joined and dropped, and lists the GlobalId conflicts with how each was decided. The
   approach follows IFC-DB's merge. Materials, classification systems and the like are not merged by name: a model brings its own.
 - **Georeferencing the native way** (1.54.0, catalogue 1.46.0): georeferencing and federation go wrong in many exports, and
@@ -537,7 +547,7 @@ The command line, `ifc-model-ops` (or `python -m ifc_model_ops_cli`):
     ifc-model-ops describe create_wall               an operation's schema, limits and examples, as JSON
     ifc-model-ops check steps.json                   the steps against the catalogue's schemas and limits, without a model
     ifc-model-ops apply in.ifc steps.json -o out.ifc [--changeset-id ID] [--dry-run]
-    ifc-model-ops merge base.ifc other.ifc... -o out.ifc [--guid-conflict new|base|other]
+    ifc-model-ops merge base.ifc other.ifc... -o out.ifc [--guid-conflict new|base|other] [--placement map|origin]
 
 A steps file is a JSON list of steps, each `{"tool": <operation>, ...its arguments}` as in a change set, or an object with that
 list as `steps` and optionally a `changeset_id`. `apply` checks the steps against the catalogue, applies them with the core and

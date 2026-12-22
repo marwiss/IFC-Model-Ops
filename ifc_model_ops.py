@@ -37,7 +37,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.54.0"
+__version__ = "1.55.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -18087,6 +18087,7 @@ def read_properties(model, obj, quantities=False):
 # ---- georeferencing (1.54.0, B-201): normalize_georeference and georeference_report ----------------------------------------
 GEOREF_ANGLE = 0.01  # degrees: two turns closer than this agree
 GEOREF_OFFSET = 0.001  # metres: a site placed nearer the origin than this is at it
+GEOREF_MAP_UNITS = {"METRE": 1.0, "MILLIMETRE": 0.001, "CENTIMETRE": 0.01, "FOOT": 0.3048, "US SURVEY FOOT": 1200.0 / 3937.0}  # ePSet_ProjectedCRS.MapUnit
 GEOREF_FAR = 1000.0  # metres: a building farther from the project's origin than this loses precision in many apps
 
 
@@ -18288,7 +18289,7 @@ def georeference_report(model):
                            "vertical_datum": values.get("VerticalDatum"), "map_projection": values.get("MapProjection"), "map_zone": values.get("MapZone"),
                            "map_unit": values.get("MapUnit")}
                 label = str(values.get("MapUnit") or "").upper()
-                map_unit = {"METRE": 1.0, "MILLIMETRE": 0.001, "CENTIMETRE": 0.01, "FOOT": 0.3048, "US SURVEY FOOT": 1200.0 / 3937.0}.get(label)
+                map_unit = GEOREF_MAP_UNITS.get(label)
             have = []
             if conv["on"] != "IfcProject":
                 issue("psets_on_site", "info", "The ePSet_MapConversion is on the %s; bSI's guide and IfcOpenShell read it on the IfcProject." % conv["on"])
@@ -18578,6 +18579,7 @@ def catalogue():
 # IFC-DB's merge (ifc_db/merge.py), done on IfcOpenShell's files instead of a graph: identity by GlobalId, the same content kept
 # once, a choice where the content differs, and the base's project, units and representation contexts kept.
 MERGE_CHOICES = ("new", "base", "other")
+MERGE_PLACEMENTS = ("map", "origin")  # how the models are laid in the base: by the map conversions, or origin to origin
 MERGE_UNITS = ("LENGTHUNIT", "AREAUNIT", "VOLUMEUNIT", "PLANEANGLEUNIT")  # the units every model merged must share with the base
 _MERGE_SKIP = ("GlobalId", "OwnerHistory")  # what does not count in an instance's content
 _MERGE_NAMES = {}
@@ -18634,6 +18636,186 @@ def _merge_unit(model, kind):
         return float(ifcopenshell.util.unit.calculate_unit_scale(model, kind)), name.lower()
     except Exception:
         return None, name.lower()
+
+
+# -- placing by the map (1.55.0, P-470): each other model laid in the base through both models' map conversions
+MERGE_SAME = 1e-6  # metres (and 1e-9 in a direction): two placements closer than this are the same
+MERGE_SCALE = 1e-9  # two scales closer than this, relatively, are the same: 7 mm in the whole of Sweden's northings
+
+
+def _merge_refuse(code, message):
+    """The ModelOpsError of models that cannot be laid by the map, with a ``code`` a host can put its own words to."""
+    exc = ModelOpsError(message + "; placement=\"origin\" lays the models origin to origin, for a person who knows that they share their coordinates")
+    exc.code = code
+    return exc
+
+
+def _merge_georef(model, name, unit):
+    """A model's map conversion for merge_models, in metres: {e, n, h, rotation (degrees), scale and scale_z (map metres per metre of
+    the model), crs, vertical}; None without one. A MapUnit that is not given is the metre and a Scale that is not given the file's
+    unit, as exporters mean them and as Dataspatium's 3D view places linked models. The sets of IFC2X3 (ePSet_MapConversion) are read
+    in a later schema too when it has no coordinate operation. Another operation than IfcMapConversion is refused."""
+    context = _geo_model_context(model)
+    operations = [] if model.schema == "IFC2X3" else list(model.by_type("IfcCoordinateOperation"))
+    if operations:
+        o = next((o for o in operations if context is not None and o.SourceCRS is not None and o.SourceCRS.id() == context.id()), operations[0])
+        if not o.is_a("IfcMapConversion") or o.SourceCRS is None or not o.SourceCRS.is_a("IfcGeometricRepresentationContext"):
+            raise _merge_refuse("georef_operation", "%s is georeferenced by an %s, which the merge does not reckon with: only an IfcMapConversion "
+                                "from the model's representation context" % (name, o.is_a()))
+        v = {k: getattr(o, k, None) for k in ("Eastings", "Northings", "OrthogonalHeight", "XAxisAbscissa", "XAxisOrdinate", "Scale", "FactorX", "FactorY", "FactorZ")}
+        target = o.TargetCRS
+        crs, vertical = (target.Name, getattr(target, "VerticalDatum", None)) if target is not None else (None, None)
+        map_unit = _geo_unit_metres(getattr(target, "MapUnit", None))
+    else:
+        found = _geo_psets(model)
+        if "epset_mapconversion" not in found:
+            return None
+        v = found["epset_mapconversion"][1]
+        c = found.get("epset_projectedcrs", (None, {}))[1]
+        crs, vertical, map_unit = c.get("Name"), c.get("VerticalDatum"), GEOREF_MAP_UNITS.get(str(c.get("MapUnit") or "").upper())
+
+    def num(key, default):
+        return default if v.get(key) is None else float(v[key])
+
+    map_unit = map_unit or 1.0
+    a, b = num("XAxisAbscissa", 1.0), num("XAxisOrdinate", 0.0)
+    scale = num("Scale", unit / map_unit) * map_unit / unit
+    fx, fy, fz = num("FactorX", 1.0), num("FactorY", 1.0), num("FactorZ", 1.0)
+    if not (scale * fx > 0 and scale * fz > 0) or abs(fx - fy) > MERGE_SCALE * abs(fx) or math.hypot(a, b) == 0:
+        raise _merge_refuse("georef_scale", "%s has a map conversion whose Scale, factors or x axis cannot be used (Scale %g, factors %g, %g and %g)"
+                            % (name, num("Scale", 1.0), fx, fy, fz))
+    return {"e": num("Eastings", 0.0) * map_unit, "n": num("Northings", 0.0) * map_unit, "h": num("OrthogonalHeight", 0.0) * map_unit,
+            "rotation": math.degrees(math.atan2(b, a)), "scale": scale * fx, "scale_z": scale * fz, "crs": _ifc_text(crs), "vertical": _ifc_text(vertical)}
+
+
+def _merge_crs(name):
+    """(the plan system, the height system) a CRS's name stands for, made comparable: the EPSG code of the plan, also of a compound code
+    (EPSG:5845 is EPSG:3006 with RH 2000), else the name's letters and digits; '' and None where it says nothing."""
+    text = str(name or "").strip()
+    code = re.search(r"(?:epsg\D{0,4}|^)(\d{4,6})\s*$", text, re.I)
+    if code:
+        return str(_cs_crs_plan(int(code.group(1)))), _cs_crs_height(int(code.group(1)))
+    return re.sub(r"[^a-z0-9]+", "", text.lower()), None
+
+
+def _merge_vertical(crs, vertical):
+    """A height system's name made comparable: the CRS's own (a compound code) or its VerticalDatum; EPSG:5613 is RH 2000."""
+    key = re.sub(r"[^a-z0-9]+", "", str(_merge_crs(crs)[1] or vertical or "").lower())
+    return "rh2000" if key in ("epsg5613", "5613") else key
+
+
+def _merge_place(base, other, number, unit):
+    """How a model is laid in the base by the map: (matrix, record), the matrix (_cs_axes' form, in the file's unit) that carries the
+    model's own coordinates into the base's, inverse(the base's conversion) after the model's, None when they are the same already;
+    the record is the report's ``placement``. TrueNorth is never read: with a map conversion it is information only. Refused with a
+    ModelOpsError (its ``code``): one of the two without a conversion, different coordinate or height systems, scales that differ or
+    do not fit the units, another coordinate operation, and different WorldCoordinateSystems."""
+    name = "model %d" % number
+    a, b = _merge_georef(base, "the base", unit), _merge_georef(other, name, unit)
+    record = {"by": "origin", "why": "none", "rotation": 0.0, "offset": [0.0, 0.0, 0.0], "crs": None, "crs_unknown": False, "placements": 0}
+    if a is None and b is None:
+        return None, record
+    if a is None or b is None:
+        raise _merge_refuse("georef_missing", "%s has a map conversion and %s has none, so the map cannot say where they lie to each other: give %s its map "
+                            "conversion first (set_site or normalize_georeference)" % ((name, "the base", "the base") if a is None else ("the base", name, name)))
+    p, q = _merge_crs(a["crs"])[0], _merge_crs(b["crs"])[0]
+    if p and q and p != q:
+        raise _merge_refuse("georef_crs", "%s is in %s and the base in %s: the merge does not convert between coordinate systems" % (name, b["crs"], a["crs"]))
+    p_z, q_z = _merge_vertical(a["crs"], a["vertical"]), _merge_vertical(b["crs"], b["vertical"])
+    if p_z and q_z and p_z not in q_z and q_z not in p_z:
+        raise _merge_refuse("georef_vertical", "%s has its heights in %s and the base in %s: the merge does not convert between height systems"
+                            % (name, _merge_crs(b["crs"])[1] or b["vertical"], _merge_crs(a["crs"])[1] or a["vertical"]))
+    if any(abs(b[k] / a[k] - 1.0) > MERGE_SCALE for k in ("scale", "scale_z")):
+        raise _merge_refuse("georef_scale", "%s has the map scale %.10g (%.10g in height) and the base %.10g (%.10g): placements cannot make up for different scales"
+                            % (name, b["scale"], b["scale_z"], a["scale"], a["scale_z"]))
+    wcs = [_cs_axes(c.WorldCoordinateSystem) if c is not None else _cs_axes(None) for c in (_geo_model_context(base), _geo_model_context(other))]
+    if not _merge_same(wcs[0], wcs[1], unit):
+        raise _merge_refuse("georef_wcs", "%s and the base have different WorldCoordinateSystems, which apps read differently" % name)
+    turn, back = _geo_wrap(b["rotation"] - a["rotation"]), math.radians(a["rotation"])
+    de, dn = b["e"] - a["e"], b["n"] - a["n"]
+    offset = [(math.cos(back) * de + math.sin(back) * dn) / a["scale"], (-math.sin(back) * de + math.cos(back) * dn) / a["scale"], (b["h"] - a["h"]) / a["scale_z"]]
+    record.update(by="map", why="same", crs=a["crs"] or b["crs"], crs_unknown=not (p and q))
+    c, s = _geo_clean(math.cos(math.radians(turn))), _geo_clean(math.sin(math.radians(turn)))
+    matrix = [[c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0], [v / unit for v in offset]]
+    if _merge_same(matrix, _cs_axes(None), unit):
+        return None, record
+    if abs(a["scale"] - 1.0) > 0.01:
+        raise _merge_refuse("georef_scale", "the map conversions' Scale does not fit the files' length unit (it makes a metre %g map metres), so the distance "
+                            "between the models on the map is not known: correct the Scale first" % a["scale"])
+    record.update(why="moved", rotation=turn, offset=offset)
+    return matrix, record
+
+
+def _merge_same(a, b, unit):
+    """Whether two placement matrices are the same: MERGE_SAME metres in the origin, 1e-9 in the axes."""
+    return all(abs(p - q) <= 1e-9 for u, v in zip(a[:3], b[:3]) for p, q in zip(u, v)) and all(abs(p - q) * unit <= MERGE_SAME for p, q in zip(a[3], b[3]))
+
+
+def _merge_axis(model, m):
+    """An IfcAxis2Placement3D of a matrix (_cs_axes' form), the axes left out when they are the project's."""
+    x, z, o = [[_geo_clean(c) for c in m[k]] for k in (0, 2, 3)]
+    point = model.create_entity("IfcCartesianPoint", tuple(o))
+    if x == [1.0, 0.0, 0.0] and z == [0.0, 0.0, 1.0]:
+        return model.create_entity("IfcAxis2Placement3D", point)
+    return model.create_entity("IfcAxis2Placement3D", point, model.create_entity("IfcDirection", tuple(z)), model.create_entity("IfcDirection", tuple(x)))
+
+
+def _merge_lay(model, base, matrix, unit, name):
+    """Lay a copy of another model in the base's coordinates: every placement relative to nothing (IfcSite's, normally) is carried by
+    ``matrix``, what is placed relative to it follows, and a shape without a placement is given one; no geometry changes. A placement
+    that thereby becomes that of the base's object of the same GlobalId takes its very numbers, so that the two still are one. The
+    number of placements written."""
+    for p in model.by_type("IfcObjectPlacement"):
+        if not p.is_a("IfcLocalPlacement") and not p.is_a("IfcGridPlacement"):
+            raise _merge_refuse("georef_placement", "%s has a %s (#%d): a placement along an alignment does not follow a change of the coordinates" % (name, p.is_a(), p.id()))
+    n = 0
+    for p in list(model.by_type("IfcLocalPlacement")):
+        if p.PlacementRelTo is not None:
+            continue
+        to = _cs_compose(matrix, _cs_axes(p.RelativePlacement))
+        twin = None
+        for x in p.PlacesObject or ():
+            try:
+                q = base.by_guid(x.GlobalId).ObjectPlacement
+            except Exception:
+                continue
+            if q is not None and q.is_a("IfcLocalPlacement") and q.PlacementRelTo is None and _merge_same(to, _cs_axes(q.RelativePlacement), unit):
+                twin = q.RelativePlacement
+                break
+        p.RelativePlacement = _merge_axis(model, to) if twin is None else model.add(twin)
+        n += 1
+    placement = None
+    for e in list(model.by_type("IfcProduct")):
+        if e.ObjectPlacement is None and e.Representation is not None:
+            if placement is None or model.schema == "IFC2X3":  # IFC2X3 places one object by a placement
+                placement = model.create_entity("IfcLocalPlacement", None, _merge_axis(model, matrix))
+                n += 1
+            e.ObjectPlacement = placement
+    return n
+
+
+_MERGE_GEOREF_SETS = ("epset_mapconversion", "epset_projectedcrs")
+
+
+def _merge_georeferenced(model):
+    """Whether a model has something _merge_strip takes away."""
+    return (model.schema != "IFC2X3" and bool(model.by_type("IfcCoordinateOperation"))) or \
+        any(str(p.Name or "").lower() in _MERGE_GEOREF_SETS for p in model.by_type("IfcPropertySet"))
+
+
+def _merge_strip(model):
+    """Take the georeferencing out of a copy of another model, since the merged model keeps the base's alone: its coordinate
+    operations with their CRS, and the sets ePSet_MapConversion and ePSet_ProjectedCRS."""
+    gone = []
+    if model.schema != "IFC2X3":
+        gone += list(model.by_type("IfcCoordinateOperation")) + list(model.by_type("IfcProjectedCRS"))
+    for pset in model.by_type("IfcPropertySet"):
+        if str(pset.Name or "").lower() in _MERGE_GEOREF_SETS:
+            gone += [r for r in model.get_inverse(pset) if r.is_a("IfcRelDefinesByProperties")]
+            gone.append(pset)
+            gone += [q for q in pset.HasProperties or () if model.get_total_inverses(q) == 1]
+    for i in dict.fromkeys(e.id() for e in gone):  # ids first: IfcOpenShell 0.9.1 refuses a removed instance
+        model.remove(model.by_id(i))
 
 
 class _MergeContent:
@@ -18723,7 +18905,45 @@ class _Merger:
                     out.append(x)
         return out
 
-    def add(self, o, index):
+    def georeference(self, context):
+        """A representation context that comes along gets the base's map conversion, one with the same values for every context (bSI
+        rule GRF001), and its TrueNorth, when the base has a conversion."""
+        first = _geo_model_context(self.base)
+        operation = next(iter((getattr(first, "HasCoordinateOperation", None) or ()) if first is not None else ()), None)
+        if operation is None:
+            return
+        source = self.r.by_id(operation.id())
+        c = self.r.create_entity(source.is_a())
+        for k in range(len(source)):
+            c[k] = source[k]
+        c.SourceCRS = context
+        self.created.add(c.id())
+        self.sources[c.id()] = (self.base, operation.id())
+        context.TrueNorth = self.r.by_id(first.id()).TrueNorth
+
+    def rehang(self, pairs, copies, unit):
+        """After a model was moved: what is placed relative to the placement of a site, a building or a storey both models have (one
+        in the merged model, at the base's place) is placed relative to the base's instead, without moving; the placement left without
+        an object is cleaned away with what nothing refers to. pairs: [(the other's spatial element, the merged model's)]; copies:
+        the merged model's instances by the other's STEP id."""
+        r = self.r
+        for x, b in pairs:
+            p, q = x.ObjectPlacement, b.ObjectPlacement
+            mine = copies.get(p.id()) if p is not None else None
+            if mine is None or q is None or mine.id() == q.id() or mine.PlacesObject:
+                continue
+            here, there = _cs_placement(p), _cs_placement(q)
+            if here is None or there is None:
+                continue
+            change = _cs_compose(_cs_invert(there), here)
+            same = _merge_same(change, _cs_axes(None), unit)
+            for child in [c for c in r.get_inverse(mine) if c.is_a("IfcLocalPlacement") and c.PlacementRelTo is not None and c.PlacementRelTo.id() == mine.id()]:
+                child.PlacementRelTo = q
+                if not same:
+                    child.RelativePlacement = _merge_axis(r, _cs_compose(change, _cs_axes(child.RelativePlacement)))
+
+    def add(self, o, index, moved=None):
+        """Add the model o, the index'th; moved is the file's length unit in metres when it was laid anew by the map (_merge_lay)."""
         import ifcopenshell
         import ifcopenshell.guid
         import ifcopenshell.util.element
@@ -19009,8 +19229,12 @@ class _Merger:
         for i, c in copies.items():
             if not _merge_gone(c, gone) and c.is_a("IfcGeometricRepresentationContext") and not c.is_a("IfcGeometricRepresentationSubContext"):
                 project.RepresentationContexts = tuple(project.RepresentationContexts or ()) + (c,)
+                self.georeference(c)
                 self.sources.setdefault(project.id(), self.source(project.id()))
                 rep["contexts_added"] += 1
+
+        if moved is not None:
+            self.rehang([(x, mapped[x.id()]) for x in o.by_type(spatial[0]) if x.id() in mapped and x.id() not in own], copies, moved)
 
         # What nothing refers to any more goes: the parts of what was dropped, and the old shape and placement of a replaced
         # instance; never a rooted instance or a representation context.
@@ -19118,16 +19342,28 @@ def _merge_issues(result, inputs, sources):
     return issues
 
 
-def merge_models(base, others, *, guid_conflict="new", check=True):
+def merge_models(base, others, *, guid_conflict="new", placement="map", check=True):
     """Merge IFC models into one: a model and its linked models (architecture, structure, building services, each its own file)
     become one file. Returns ``(merged, report)``; ``base`` and ``others`` are not changed. Not an operation of the catalogue.
 
     The merged model is a copy of ``base`` with its STEP ids, its IfcProject, units and representation contexts, to which each of
     ``others`` is added in turn. Each other model's project is the base's, so its sites (or the buildings and facilities right under
     its project) come under the base's project, with what they contain below them; its shapes use the base's contexts of the same
-    type, identifier, dimension and view (a context the base lacks comes along and joins the base's project); its placements stay
-    as they are, as the models of a federation share their coordinates; its owner histories come along as they are, and its
-    applications, units and the like are the base's where the base has the same (IFC makes an application's identifier unique).
+    type, identifier, dimension and view (a context the base lacks comes along and joins the base's project); its owner histories come
+    along as they are, and its applications, units and the like are the base's where the base has the same (IFC makes an
+    application's identifier unique).
+
+    ``placement`` says where the other models lie in the base (1.55.0). ``"map"``: when both have a map conversion (IfcMapConversion,
+    IfcMapConversionScaled with FactorX = FactorY, or IFC2X3's ePSet_MapConversion), the other's outermost placements (its IfcSite's,
+    normally) are recomputed so that everything keeps its map coordinates: eastings, northings, height, turn and scale are reckoned
+    in, never TrueNorth, and no geometry changes. When neither has one they lie origin to origin, as models of a federation that
+    share their coordinates. It is refused, with a ``code`` on the ModelOpsError, when the map cannot tell: one of the two lacks a
+    conversion (``georef_missing``), other coordinate systems (``georef_crs``) or height systems (``georef_vertical``), scales that
+    differ or do not fit the units (``georef_scale``), another coordinate operation (``georef_operation``), different
+    WorldCoordinateSystems (``georef_wcs``) or a placement along an alignment (``georef_placement``). ``"origin"`` lays them origin to
+    origin whatever they say, for a person who knows better. The merged model keeps the base's georeferencing alone, whatever the
+    others have. A site, building or storey both have stays at the base's place, and what the other placed relative to it keeps its
+    own place on the map.
 
     Identity is by GlobalId. An object of another model with a GlobalId the merged model has is the same object when its content is
     the same (its attributes, with what it refers to, the owner history left out), and so is a site, a building, a storey or another
@@ -19147,12 +19383,17 @@ def merge_models(base, others, *, guid_conflict="new", check=True):
     ``objects_added``, ``relationships_added``, ``objects_merged`` (by GlobalId), ``global_ids_renewed``, ``kept_base``,
     ``replaced_base``, ``relationships_repointed`` (that relate the base's objects), ``relationships_joined``,
     ``relationships_dropped`` (that relate nothing new), ``links_dropped``, ``base_links_removed`` and ``contexts_added``;
-    ``conflicts``, each GlobalId both had with other content: ``{input, global_id, ifc_class, base_class, resolution}``
+    and ``placement``: ``{by, why, rotation, offset, crs, crs_unknown, placements}``, how it was laid (``map`` or ``origin``), why
+    (``moved``, ``same`` already, ``none`` georeferenced or ``chosen``), its turn in degrees and its origin's offset in metres in the
+    base's coordinates, the CRS (``crs_unknown`` when one of the two does not name it, which is trusted to be the same) and the
+    number of placements recomputed; ``conflicts``, each GlobalId both had with other content: ``{input, global_id, ifc_class, base_class, resolution}``
     (``merged``, ``new`` with ``new_global_id``, ``base`` or ``other``); and ``issues``, what the check found new (empty), or None
     without the check."""
     import ifcopenshell
     if guid_conflict not in MERGE_CHOICES:
         raise ModelOpsError("guid_conflict is one of %s, not %r" % (", ".join(MERGE_CHOICES), guid_conflict))
+    if placement not in MERGE_PLACEMENTS:
+        raise ModelOpsError("placement is one of %s, not %r" % (", ".join(MERGE_PLACEMENTS), placement))
     others = list(others)
     if not others:
         raise ModelOpsError("give at least one model to merge into the base")
@@ -19168,14 +19409,28 @@ def merge_models(base, others, *, guid_conflict="new", check=True):
             if (a is None) != (b is None) or (a is not None and abs(a - b) > 1e-9 * max(abs(a), abs(b))):
                 raise ModelOpsError("model %d has its %s in %s and the base in %s: only models of the same units are merged; convert "
                                     "it first" % (n, kind[:-4].lower().replace("planeangle", "plane angle"), b_name, a_name))
+    unit = units["LENGTHUNIT"][0] or 1.0
+    places = []  # each other model's matrix and record, all known before anything is merged
+    for n, o in enumerate(others, 1):
+        if placement == "map":
+            places.append(_merge_place(base, o, n, unit))
+        else:
+            places.append((None, {"by": "origin", "why": "chosen", "rotation": 0.0, "offset": [0.0, 0.0, 0.0], "crs": None, "crs_unknown": False, "placements": 0}))
     limit = sys.getrecursionlimit()
     sys.setrecursionlimit(max(limit, 20000))
     try:
         result = ifcopenshell.file.from_string(base.to_string())
         _ifc_hold_ids(result, known=(_ifc_ids.get(id(base)) or {}).get("high", 0))
         merger = _Merger(result, base, guid_conflict)
-        inputs = [merger.add(o, n) for n, o in enumerate(others, 1)]
-        report = {"schema": result.schema_identifier, "guid_conflict": guid_conflict, "inputs": inputs, "conflicts": merger.conflicts,
+        inputs = []
+        for n, (o, (matrix, record)) in enumerate(zip(others, places), 1):
+            if matrix is not None or _merge_georeferenced(o):
+                o = ifcopenshell.file.from_string(o.to_string())  # the input is not changed
+                _merge_strip(o)
+                if matrix is not None:
+                    record["placements"] = _merge_lay(o, base, matrix, unit, "model %d" % n)
+            inputs.append({**merger.add(o, n, unit if matrix is not None else None), "placement": record})
+        report = {"schema": result.schema_identifier, "guid_conflict": guid_conflict, "placement": placement, "inputs": inputs, "conflicts": merger.conflicts,
                   "issues": None}
         if check:
             report["issues"] = _merge_issues(result, [base] + others, merger.sources)
@@ -19194,4 +19449,4 @@ def merge_models(base, others, *, guid_conflict="new", check=True):
 ChangeSet = _ChangeSet
 topology = _ifc_topology
 __all__ = ["FORM", "__version__", "ModelOpsError", "DataspatiumError", "ChangeSet", "topology", "new_model", "facts", "read_properties", "FACT_CLASSES",
-           "derived_global_id", "catalogue", "entity_attributes", "merge_models", "MERGE_CHOICES", "georeference_report"]
+           "derived_global_id", "catalogue", "entity_attributes", "merge_models", "MERGE_CHOICES", "MERGE_PLACEMENTS", "georeference_report"]
