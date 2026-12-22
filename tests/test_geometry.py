@@ -795,6 +795,81 @@ class ReshapeTest(GeometryTest):
                 cs.apply([dict({"tool": "edit_element"}, **step)])
             self.assertIn(text, str(caught.exception))
 
+    @staticmethod
+    def stair(**st):
+        stair = dict({"risers": 16, "riser_height": 0.175, "tread_length": 0.27, "width": 1, "thickness": None, "landing": None}, **st)
+        return {"tool": "create_element", "ifc_class": "IfcStair", "storey": "Plan 1", "name": "S", "predefined_type": None, "object_type": None, "type": None, "at": [1, 1], "z": None, "rotation": None,
+                "shape": None, "stair": stair, "part_of": None, "host": None}
+
+    def test_stair(self):
+        """A stair moved, sized, turned and straightened: as one drawn with the same measures, the parts it keeps with their GlobalIds,
+        materials and property sets."""
+        edits = [({"stair": {"risers": 17, "landing": 1.2}, "width": 1.2}, self.stair(risers=17, riser_height=2.8 / 17, width=1.2, landing=1.2)),
+                 ({"start": [2, 0], "end": [2, 5]}, None),
+                 ({"stair": {"turn": "left", "first": 7}, "start": [1, 1]}, None),
+                 ({"stair": {"angle": 180, "landing": 0}, "base": 0.5}, None),
+                 ({"stair": {"turn": "straight", "riser_height": 0.14}}, None)]
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs = made([self.stair(), {"tool": "assign", "ids": ["new-1"], "material": "Concrete"}], schema)
+                stair = cs.refs["new-1"]
+                first = cs.stair_parts(stair)[0]
+                guids, count = (stair.GlobalId, first.GlobalId), len(model.by_type("IfcPropertySet"))
+                for step, like in edits:
+                    before = cs.parameters(stair)
+                    cs.apply([dict({"tool": "edit_element", "id": guids[0]}, **step)])
+                    after = cs.parameters(stair)
+                    self.assertEqual((stair.GlobalId, cs.stair_frame(stair)["flights"][0].GlobalId), guids)
+                    self.assertAlmostEqual(after["stair"]["risers"] * after["stair"]["riser_height"], 2.8, 5)
+                    for k, v in step.items():
+                        want = v if k != "stair" else dict(before["stair"], **v)
+                        if k != "stair":
+                            self.assertEqual(after[k], v)
+                        for x in v if k == "stair" else ():
+                            self.assertEqual(after["stair"][x], {"straight": None, 0: None}.get(want[x], want[x]))
+                    if like is not None:
+                        twin, tw = made([like], schema)
+                        order = lambda x: x.is_a()
+                        for p, q in zip(sorted(cs.stair_parts(stair), key=order), sorted(tw.stair_parts(tw.refs["new-1"]), key=order)):
+                            self.assertEqual(measure(p)[1], measure(q)[1])
+                    parts = cs.stair_parts(stair)
+                    self.assertEqual(len(model.by_type("IfcStair")), 1)
+                    self.assertEqual(len(model.by_type("IfcStairFlight")), 1 if after["stair"]["turn"] is None else 2)
+                    self.assertEqual({el.get_material(p).Name for p in parts}, {"Concrete"})
+                    self.sound(model, *parts)
+                self.assertEqual((len(cs.stair_parts(stair)), cs.stair_facts(stair)["risers"], after["end"] is not None), (1, 20, True))
+                self.assertEqual(len(model.by_type("IfcPropertySet")), count, "no property set left behind")
+                self.assertEqual(str(getattr(stair, "ShapeType" if schema == "IFC2X3" else "PredefinedType")), "STRAIGHT_RUN_STAIR")
+        model, cs = made([self.stair(turn="left", landing=1)])
+        for step, text in (({"end": [5, 5]}, "straight stair"), ({"stair": {"riser_height": 0.16}}, "does not divide"), ({"stair": {"width": 2}}, "fields of their own"), ({"height": 3}, "takes start, end")):
+            with self.assertRaises(core.ModelOpsError) as caught:
+                cs.apply([dict({"tool": "edit_element", "id": "new-1"}, **step)])
+            self.assertIn(text, str(caught.exception))
+
+    def test_terrain(self):
+        """A height changed at a point, and points put into a triangle, onto an edge and onto the border: the surface stays closed."""
+        ground = {"tool": "create_terrain", "grid": {"origin": [100, 200], "step": 10, "rows": [[1, 1, 1], [1, 1, 1], [1, 1, 1]]}, "points": None, "triangles": None, "name": None}
+        for schema in SCHEMAS[1:]:
+            with self.subTest(schema):
+                model, cs = made([ground], schema)
+                e = cs.refs["new-1"]
+                cs.apply([{"tool": "edit_element", "id": e.GlobalId, "heights": [[110, 210, 3], [107, 202, 2], [115, 210, 2.5], [105, 200, 0], [105, 200, 0.5]]}])
+                read = cs.parameters(e)
+                self.assertEqual({k: read[k] for k in ("points", "triangles", "low", "high")}, {"points": 12, "triangles": 8 + 2 + 2 + 1, "low": 0.5, "high": 3.0})
+                _, _, points, triangles, _ = cs.terrain_of(e)
+                area = [((points[b][0] - points[a][0]) * (points[c][1] - points[a][1]) - (points[b][1] - points[a][1]) * (points[c][0] - points[a][0])) / 2 for a, b, c in triangles]
+                self.assertGreater(min(area), 0)
+                self.assertAlmostEqual(sum(area) * cs.scale ** 2, 400, 6)
+                edges = {}
+                for t in triangles:
+                    for a, b in zip(t, t[1:] + t[:1]):
+                        edges[frozenset((a, b))] = edges.get(frozenset((a, b)), 0) + 1
+                self.assertEqual(sorted(edges.values()).count(1), 9, "only the border's edges have one triangle")
+                self.assertEqual(rule_errors(model), [])
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([{"tool": "edit_element", "id": e.GlobalId, "heights": [[90, 200, 1]]}])
+                self.assertIn("outside terrain", str(caught.exception))
+
     def test_roof_over_a_turned_outline(self):
         """Pitch and overhang of a roof over an outline that is no rectangle along the axes, read back as given; a turned roof too."""
         kite = [[0, 0], [6, -1], [8, 4], [3, 7], [-1, 4]]

@@ -603,6 +603,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Sloping slabs, slab openings and recesses edited** (1.57.0, catalogue 1.48.0): `edit_element` takes `outline`, `thickness`, `slope` and
   `type` for a slab whose top slopes, and `slope` makes a level one slope; `outline` for an opening in a slab, and `depth` for a recess in a
   slab or a wall. `parameters` reads them back.
+- **Stairs and terrains edited** (1.57.0, catalogue 1.48.0): `edit_element` takes `start`, `end`, `width`, `base` and `stair` (risers, riser
+  height, tread, waist, landing, turn) for a stair, whose flights and landings keep their GlobalIds, and `heights` for a terrain, points
+  that take a new height or are put into the surface. `parameters` reads a stair's measures back.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

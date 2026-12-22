@@ -3145,6 +3145,216 @@ class _SolidForms:
         self.set_point(self.own(profile, "Position"), "Location", (cx, round((lo + hi) / 2.0 - y, 9)))
 
 
+    # -- form changes: stairs and terrains (P-74)
+    STAIR_KEYS = ("risers", "riser_height", "tread_length", "thickness", "landing", "turn", "first", "angle", "rise", "max_riser")
+    MAX_HEIGHTS = 100  # edit_element's heights, points of a terrain
+
+    def stair_frame(self, stair):
+        """A stair of create_element's form as edit_element reads it, in metres in its storey's plane: {"storey", "S", "parent": the absolute
+        matrices of its storey and of what its placement is relative to, "start", "base", "rotation" (degrees), "end" (a straight one's), "width", "stair":
+        create_element's stair fields, "flights": the flights as they rise, "landings": {"turn", "top"}}; else the refusal of cannot."""
+        import ifcopenshell.util.element as el
+        s = self.scale
+        storey = self.container(stair)
+        S, T = _cs_placement(storey.ObjectPlacement) if storey is not None else None, _cs_placement(getattr(stair, "ObjectPlacement", None))
+        form = "its flights and landings are not of create_element's form, with their risers, riser height and tread length in Pset_StairFlightCommon"
+        if S is None or T is None or not self.movable(stair):
+            raise self.cannot(stair, "it is in no storey, or its placement cannot be read", "create_element")
+        try:
+            layout, slabs = self.stair_layout(stair)
+        except DataspatiumError:
+            raise self.cannot(stair, form, "create_element") from None
+        rel = _cs_compose(_cs_invert(S), T)
+        parts = self.stair_parts(stair)
+        flights = sorted((p for p in parts if p.is_a("IfcStairFlight")), key=lambda f: (_cs_placement(f.ObjectPlacement) or [[0.0, 0.0, 0.0]] * 4)[3][2])
+        rects = [p for p in parts if not p.is_a("IfcStairFlight") and self.body_item(p)[1].SweptArea.is_a("IfcRectangleProfileDef")]
+        a, z = layout[0], layout[-1]
+        same = all(abs(f[k] - a[k]) < 1e-6 for f in layout for k in ("h", "g", "width"))
+        if len(layout) > 2 or len(rects) != len(slabs) or not same or math.hypot(*a["o"]) > 1e-6 or a["d"][0] < 1.0 - 1e-9 or abs(rel[2][2] - 1.0) > 1e-6:
+            raise self.cannot(stair, form, "create_element")
+        if any(getattr(p, "HasOpenings", None) for p in flights + rects):
+            raise self.cannot(stair, "its flights or landings have openings, which would not follow", "create_element")
+        n = sum(f["n"] for f in layout)
+        landings, deep = {"turn": None, "top": None}, None
+        for part, slab in zip(rects, slabs):
+            for key, k in (("turn", a["n"] if len(layout) == 2 else None), ("top", n)):
+                if k is not None and landings[key] is None and abs(slab["top"] - k * a["h"]) < 1e-6:
+                    landings[key] = part
+                    if key == "top":
+                        along = [c[0] * z["d"][0] + c[1] * z["d"][1] for c in slab["corners"]]
+                        deep = max(along) - min(along)
+                    break
+        turn = angle = None
+        if len(layout) == 2:
+            angle = 180 if z["d"][0] < -0.5 else 90
+            turn = "left" if z["o"][1] > 0 else "right"
+            if landings["turn"] is None or abs(z["o"][2] - a["n"] * a["h"]) > 1e-6:
+                raise self.cannot(stair, form, "create_element")
+        waist = (el.get_pset(flights[0], "Pset_StairFlightCommon") or {}).get("WaistThickness")
+        flat = landings["turn"] or landings["top"]
+        waist = float(waist) * s if waist else float(self.body_item(flat)[1].Depth) * s if flat is not None else max(0.2, a["h"])
+        start, run = (rel[3][0] * s, rel[3][1] * s), (n - 1) * a["g"]
+        return {"storey": storey, "S": S, "parent": _cs_placement(stair.ObjectPlacement.PlacementRelTo), "start": start, "base": rel[3][2] * s, "width": a["width"],
+                "rotation": math.degrees(math.atan2(rel[0][1], rel[0][0])), "end": None if turn else (start[0] + rel[0][0] * run, start[1] + rel[0][1] * run),
+                "stair": {"risers": n, "riser_height": a["h"], "tread_length": a["g"], "thickness": waist, "landing": deep, "turn": turn, "first": a["n"] if turn else None, "angle": angle},
+                "flights": flights, "landings": landings}
+
+    def edit_stair(self, stair, op):
+        """edit_element on a stair (stair_frame): start alone moves it, end (a straight one's) turns it and shares the run between its treads,
+        width and base size and lift it, and stair changes its fields as create_element's, null to keep. The stair is drawn by
+        create_stair and its flights and landings then take their new measures over, so that the stair and every part it still has keep
+        their GlobalIds, materials and property sets; a part more is made and one too many deleted."""
+        import ifcopenshell.api.aggregate
+        import ifcopenshell.api.pset
+        import ifcopenshell.api.root
+        import ifcopenshell.util.element as el
+        f = self.stair_frame(stair)
+        given = op.get("stair")
+        if given is not None and not isinstance(given, dict):
+            raise DataspatiumError("stair must be the stair fields to change, null for the rest")
+        given = {k: v for k, v in (given or {}).items() if v is not None}
+        wrong = [k for k in given if k not in self.STAIR_KEYS]
+        if wrong:
+            raise DataspatiumError("edit_element's stair takes %s, not %s; width, start and end are fields of their own" % (", ".join(self.STAIR_KEYS), ", ".join(wrong)))
+        st = dict(f["stair"])
+        rise = st["risers"] * st["riser_height"]
+        if any(k in given for k in ("risers", "riser_height", "rise", "max_riser")):
+            st.update(risers=None, riser_height=None)
+            if not ("risers" in given and "riser_height" in given):
+                st["rise"] = rise
+        turned = str(given.pop("turn", "") or "").strip().lower()
+        if turned not in ("", "left", "right", "straight"):
+            raise DataspatiumError("stair.turn must be left, right, straight or null (as it is)")
+        if turned == "straight":
+            st.update(turn=None, first=None, angle=None)
+        elif turned:
+            st["turn"] = turned
+        st.update(given)
+        if st.get("landing") == 0:
+            st["landing"] = None  # 0 takes the landing at the top away
+        if "first" not in given and (st["risers"] != f["stair"]["risers"] or not st["turn"]):
+            st["first"] = None
+        if st["thickness"] is not None and "thickness" not in given:  # a waist at least as thick as a riser is high
+            high = st["riser_height"] or (st["rise"] / st["risers"] if st["risers"] else 0.0)
+            st["thickness"] = max(st["thickness"], high)
+        st["width"] = f["width"] if op.get("width") is None else _cs_num(op, "width", positive=True)
+        at = f["start"] if op.get("start") is None else _cs_xy(op["start"], "start")
+        rotation = f["rotation"]
+        if op.get("end") is not None:
+            st["end"], rotation = list(_cs_xy(op["end"], "end")), None
+            if "tread_length" not in given:
+                st["tread_length"] = None
+        typ = el.get_type(stair)
+        own = str(getattr(typ, "PredefinedType", None) or "NOTDEFINED") if typ is not None else "NOTDEFINED"
+        form = "STRAIGHT_RUN_STAIR" if not st["turn"] else "HALF_TURN_STAIR" if st["angle"] == 180 else "QUARTER_TURN_STAIR"
+        if own not in ("NOTDEFINED", form):
+            raise DataspatiumError("its type %r is %s, so the stair cannot become a %s" % (_ifc_text(typ.Name), own, form))
+        made, name = len(self.created), _ifc_text(stair.Name) or "Stair"
+        self.create_stair({"ifc_class": "IfcStair", "storey": f["storey"].GlobalId, "at": list(at), "z": f["base"] if op.get("base") is None else _cs_num(op, "base"), "rotation": rotation, "name": name, "stair": st})
+        records = self.created[made:]
+        new = self.m.by_id(records[0]["id"])
+        g = self.stair_frame(new)
+        # The stair's own place, then its parts' in it.
+        T = _cs_placement(new.ObjectPlacement)
+
+        def place(x, world):
+            pl = x.ObjectPlacement
+            old, pl.RelativePlacement = pl.RelativePlacement, self.placement_of(_cs_compose(_cs_invert(_cs_placement(pl.PlacementRelTo)), world), False)
+            self.drop(old)
+        place(stair, T)
+        pairs = list(zip(f["flights"], g["flights"])) + [(f["landings"][k], g["landings"][k]) for k in ("turn", "top") if f["landings"][k] is not None and g["landings"][k] is not None]
+        named = re.compile(re.escape(name) + r" \d+")
+        for p, q in pairs:
+            place(p, _cs_compose(T, _cs_axes(q.ObjectPlacement.RelativePlacement)))
+            (rep, item), (_, solid) = self.body_item(p), self.body_item(q)
+            self.replace_item(rep, item, solid)
+            if named.fullmatch(_ifc_text(p.Name) or ""):
+                p.Name = q.Name  # numbered as create_stair does
+            for key in ("NumberOfRisers", "NumberOfRiser", "NumberOfTreads", "RiserHeight", "TreadLength"):
+                if hasattr(p, key):
+                    setattr(p, key, getattr(q, key))
+            self.touch(p)
+        for p, q, pset in [(stair, new, "Pset_StairCommon")] + [(p, q, "Pset_StairFlightCommon") for p, q in zip(f["flights"], g["flights"])]:
+            values = {k: v for k, v in (el.get_pset(q, pset) or {}).items() if k != "id"}
+            have = (el.get_pset(p, pset, should_inherit=False) or {}).get("id")
+            ifcopenshell.api.pset.edit_pset(self.m, pset=self.m.by_id(have) if have else ifcopenshell.api.pset.add_pset(self.m, product=p, name=pset), properties=values)
+        if own == "NOTDEFINED":
+            key = "ShapeType" if self.m.schema == "IFC2X3" else "PredefinedType"
+            setattr(stair, key, getattr(new, key))
+        # A part more joins the stair, with the material of a part of its kind; one too many goes.
+        kept, taken = {p.id() for p, _ in pairs}, {q.id() for _, q in pairs}
+        extra = [q for q in g["flights"] + [x for x in g["landings"].values() if x is not None] if q.id() not in taken]
+        gone = [p for p in f["flights"] + [x for x in f["landings"].values() if x is not None] if p.id() not in kept]
+        if extra:
+            ifcopenshell.api.aggregate.assign_object(self.m, products=extra, relating_object=stair)
+            for q in extra:
+                q.ObjectPlacement.PlacementRelTo = stair.ObjectPlacement
+                for like in f["flights"] + [stair]:
+                    rel = next((r for r in like.HasAssociations or () if r.is_a("IfcRelAssociatesMaterial")), None)
+                    if rel is not None:
+                        rel.RelatedObjects = list(rel.RelatedObjects) + [q]
+                        break
+        self.created = self.created[:made] + [r for r in records if r["id"] in {q.id() for q in extra}]
+        self.refs.pop(records[0]["ref"], None)
+        self.n_created -= 1
+        for x in [q for _, q in pairs] + [new]:
+            ifcopenshell.api.root.remove_product(self.m, product=x)
+        if gone:
+            self.op_delete_elements({"ids": [p.GlobalId for p in gone], "confirm": True})
+        rails = [p for p in self.parts_of(stair) if p.is_a("IfcRailing")]
+        if rails:
+            self.notes.append("the railing %s of stair %s keeps its shape: draw it anew along the stair" % (", ".join(self.element_label(p) for p in rails), name))
+        self.touch(stair)
+
+    def edit_terrain(self, e, op):
+        """edit_element's heights on a terrain (terrain_of): [x, y, z] in metres in the project's plan and height. A point the ground has
+        within a millimetre takes the height; else one is put in, dividing the triangle it lies in, or the two at the edge it lies on."""
+        rep, item, points, triangles, flags = self.terrain_of(e)
+        frame = _cs_placement(e.ObjectPlacement)
+        if frame is None or abs(frame[2][2] - 1.0) > 1e-9:
+            raise DataspatiumError("terrain #%d is not placed upright; its heights cannot be read in the project's plan" % e.id())
+        given = op.get("heights")
+        if not isinstance(given, (list, tuple)) or not 1 <= len(given) <= self.MAX_HEIGHTS or any(not isinstance(p, (list, tuple)) or len(p) != 3 or not all(_terrain_number(v) for v in p) for p in given):
+            raise DataspatiumError("heights must be 1 to %d points [x, y, z] in metres" % self.MAX_HEIGHTS)
+        if len(points) + len(given) > self.MAX_TERRAIN_POINTS or len(triangles) + 2 * len(given) > self.MAX_TERRAIN_TRIANGLES:
+            raise DataspatiumError("a terrain has at most %d points and %d triangles" % (self.MAX_TERRAIN_POINTS, self.MAX_TERRAIN_TRIANGLES))
+        back, near = _cs_invert(frame), self.u(0.001)
+
+        def off(p, a, b):
+            """How far p lies to the left of the line from a to b, seen from above."""
+            return ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) / max(math.hypot(b[0] - a[0], b[1] - a[1]), 1e-300)
+        for x, y, z in given:
+            p = tuple(_cs_at(back, [self.u(x), self.u(y), self.u(z)]))
+            at = next((i for i, q in enumerate(points) if abs(q[0] - p[0]) <= near and abs(q[1] - p[1]) <= near), None)
+            if at is not None:
+                points[at] = (points[at][0], points[at][1], p[2])
+                continue
+            hit = None
+            for k, t in enumerate(triangles):
+                a, b, c = (points[i] for i in t)
+                if not (min(a[0], b[0], c[0]) - near <= p[0] <= max(a[0], b[0], c[0]) + near and min(a[1], b[1], c[1]) - near <= p[1] <= max(a[1], b[1], c[1]) + near):
+                    continue
+                away = [off(p, a, b), off(p, b, c), off(p, c, a)]
+                if min(away) >= -near and (hit is None or min(away) > min(hit[1])):
+                    hit = (k, away)
+            if hit is None:
+                raise DataspatiumError("the point [%g, %g] lies outside terrain #%d" % (x, y, e.id()))
+            if flags[hit[0]] < -1:
+                raise DataspatiumError("the point [%g, %g] lies where the ground of terrain #%d is taken away" % (x, y, e.id()))
+            n, m = len(points), min(range(3), key=lambda j: hit[1][j])
+            points.append(p)
+            edge = {triangles[hit[0]][m], triangles[hit[0]][(m + 1) % 3]} if hit[1][m] <= near else None
+            split = [hit[0]] if edge is None else [k for k, t in enumerate(triangles) if edge <= set(t)]
+            for k in split:
+                t, flag = triangles[k], flags[k]
+                new = [(t[j], t[(j + 1) % 3], n) for j in range(3) if edge is None or {t[j], t[(j + 1) % 3]} != edge]
+                triangles[k] = new[0]
+                triangles += new[1:]
+                flags += [flag] * (len(new) - 1)
+        self.replace_item(rep, item, self.terrain_item(points, triangles, flags))
+        self.touch(e)
+
+
 # ---- end of roofs, falls, bends, clipping and form changes ----------------------------------------------------------------------------
 
 
@@ -8200,8 +8410,8 @@ class _ChangeSet(_WallForms, _SolidForms):
 
     # -- edit_element (recommendation 7 of the Praxi study, 17 of the native IFC study)
     EDITS = {"wall": ("start", "end", "through", "thickness", "height", "slant", "type"), "slab": ("outline", "thickness", "slope", "type"),
-             "opening": ("offset", "width", "height", "sill", "outline", "depth"), "roof": ("outline", "pitch", "pitches", "overhang", "base")}
-    EDIT_FIELDS = ("name", "start", "end", "through", "thickness", "height", "slant", "type", "outline", "slope", "offset", "width", "sill", "depth", "pitch", "pitches", "overhang", "base")
+             "opening": ("offset", "width", "height", "sill", "outline", "depth"), "stair": ("start", "end", "width", "base", "stair"), "terrain": ("heights",), "roof": ("outline", "pitch", "pitches", "overhang", "base")}
+    EDIT_FIELDS = ("name", "start", "end", "through", "thickness", "height", "slant", "type", "outline", "slope", "offset", "width", "sill", "depth", "stair", "heights", "pitch", "pitches", "overhang", "base")
 
     def op_edit_element(self, op):
         """Change an existing element in place and keep its GlobalId. The fields given (not null) must be name or those of the element's
@@ -8249,6 +8459,10 @@ class _ChangeSet(_WallForms, _SolidForms):
             return "opening"
         if e.is_a("IfcSlab"):
             return "roof slab" if self.roof_of(e) is not None else "slab"
+        if e.is_a("IfcStair"):  # catalogue 1.48.0
+            return "stair"
+        if e.is_a("IfcGeographicElement") and str(getattr(e, "PredefinedType", None) or "") == "TERRAIN":
+            return "terrain"
         return None
 
     @staticmethod
@@ -8955,6 +9169,14 @@ class _ChangeSet(_WallForms, _SolidForms):
                 out.update(shape=f["shape"], pitch=r6(f["pitch"]), overhang=r6(f["overhang"]), base=r6(f["base"]), outline=[[r6(q[0] * self.scale), r6(q[1] * self.scale)] for q in at])
                 if f["pitches"] is not None and len(set(f["pitches"])) > 1:
                     out.update(pitch=None, pitches=f["pitches"])
+            elif kind == "stair":
+                f = self.stair_frame(e)
+                out.update(start=[r6(v) for v in f["start"]], end=None if f["end"] is None else [r6(v) for v in f["end"]], base=r6(f["base"]), rotation=r6(f["rotation"]), width=r6(f["width"]),
+                           stair={k: r6(v) if isinstance(v, float) else v for k, v in f["stair"].items()}, type=typed)
+            elif kind == "terrain":
+                _, _, points, triangles, _ = self.terrain_of(e)
+                z = _cs_placement(e.ObjectPlacement)[3][2]
+                out.update(points=len(points), triangles=len(triangles), low=r6((min(p[2] for p in points) + z) * self.scale), high=r6((max(p[2] for p in points) + z) * self.scale))
             elif kind == "roof slab":
                 out["note"] = self.edit_refusal(e, kind, ["pitch"])
             else:
