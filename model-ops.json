@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.41.0",
+  "catalogue": "1.42.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -43,7 +43,7 @@
       "value": 200,
       "unit": "characters",
       "applies": "validator",
-      "where": "the texts the validator cuts to this length: names, descriptions, long names, set_approval's texts, set_reference_designation's designations, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name; define_pset_template's names, ifc_class and predefined_type of change_class, create_assembly's name, predefined_type, object_type and type_name, create_coverings' name, create_slab_opening's name, define_type_from_element's name, create_separation_line's storey and name, create_terrain's name, create_building's name, long_name and description, create_storeys_and_grid's building, create_existing_building's name and building, create_property_line's name and land_id, copy_building's id and name, create_phase's name, identification, description, schedule and sequence_after, assign_phase's phase and remove_phase's id, edit_type's name, create_site's name, long_name and description, create_building's site, create_grid's name, container, storeys and tags, edit_grid's grid and tags, create_dimension's container, name and description, set_properties' materials and profiles (set_attributes has attribute_length)"
+      "where": "the texts the validator cuts to this length: names, descriptions, long names, set_approval's texts, set_reference_designation's designations, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name; define_pset_template's names, ifc_class and predefined_type of change_class, create_assembly's name, predefined_type, object_type and type_name, create_coverings' name, create_slab_opening's name, define_type_from_element's name, create_separation_line's storey and name, create_terrain's name, create_building's name, long_name and description, create_storeys_and_grid's building, create_existing_building's name and building, create_property_line's name and land_id, copy_building's id and name, create_phase's name, identification, description, schedule and sequence_after, assign_phase's phase and remove_phase's id, edit_type's name, create_site's name, long_name and description, create_building's site, create_grid's name, container, storeys and tags, edit_grid's grid and tags, create_dimension's container, name and description, set_properties' materials and profiles, create_spatial's parent, name, long_name, description and object_type (set_attributes has attribute_length)"
     },
     "attribute_length": {
       "value": 255,
@@ -534,6 +534,10 @@
     "task_types": {
       "values": ["ADJUSTMENT", "ATTENDANCE", "CALIBRATION", "CONSTRUCTION", "DEMOLITION", "DISMANTLE", "DISPOSAL", "EMERGENCY", "INSPECTION", "INSTALLATION", "LOGISTIC", "MAINTENANCE", "MOVE", "OPERATION", "REMOVAL", "RENOVATION", "SAFETY", "SHUTDOWN", "STARTUP", "TESTING", "TROUBLESHOOTING", "NOTDEFINED"],
       "where": "create_phase: predefined_type, the IfcTask's PredefinedType (IfcTaskTypeEnum of IFC 4.3 without USERDEFINED; IFC4 lacks ADJUSTMENT, CALIBRATION, EMERGENCY, INSPECTION, SAFETY, SHUTDOWN, STARTUP, TESTING and TROUBLESHOOTING)"
+    },
+    "spatial_classes": {
+      "values": ["IfcSite", "IfcBuilding", "IfcBuildingStorey", "IfcSpace", "IfcSpatialZone", "IfcExternalSpatialElement", "IfcFacility", "IfcBridge", "IfcRoad", "IfcRailway", "IfcMarineFacility", "IfcFacilityPartCommon", "IfcBridgePart", "IfcRoadPart", "IfcRailwayPart", "IfcMarinePart"],
+      "where": "create_spatial: ifc_class, the spatial classes it makes, each in the schemas that have it (IfcSpatialZone and IfcExternalSpatialElement IFC4 and later, the facilities and their parts IFC 4.3) (catalogue 1.42.0)"
     }
   },
   "operations": [
@@ -7205,6 +7209,82 @@
         {
           "tool": {"container": "Building", "points": [[6, 5, 0], [6, 5, 5.8]], "name": null, "description": "Floor to ridge"},
           "operation": {"tool": "create_dimension", "container": "Building", "points": [[6, 5, 0], [6, 5, 5.8]], "description": "Floor to ridge"}
+        }
+      ]
+    },
+    {
+      "name": "create_spatial",
+      "since": "1.42.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Add a site, building, storey, space, zone or facility under the project or a spatial element, where IFC allows it.",
+      "description": "Add a spatial element of the class ifc_class (one of spatial_classes that the model's schema has) aggregated (IfcRelAggregates) in parent: the IfcProject (null or \"project\") or a spatial element named by its name (a storey also as building/storey, such as \"House B/Plan 1\"), GlobalId, id or a ref of create_site, create_building or create_spatial; a name that more than one spatial element has is refused, to be given by GlobalId. Only what the IFC standards allow under the parent is made, and anything else is refused with the classes that may go there: under IfcProject IfcSite and IfcBuilding (every schema), IfcSpatialZone (IFC4 only), IfcExternalSpatialElement and IfcSpace (IFC4, IFC 4.3) and the facilities (IFC 4.3), and in IFC2X3 at most one site; under IfcSite IfcSite, IfcBuilding and IfcSpace (every schema), IfcExternalSpatialElement (IFC4, IFC 4.3) and the facilities (IFC 4.3); under IfcBuilding IfcBuilding and IfcBuildingStorey (every schema) and IfcSpace (IFC 4.3); under IfcBuildingStorey IfcBuildingStorey and IfcSpace; under IfcSpace IfcSpace; in IFC 4.3 under a facility the same facility class, its own part class and IfcSpace, under a part IfcSpace, the same part class and the facilities, under IfcExternalSpatialElement IfcExternalSpatialElement and under IfcSpatialZone IfcSpatialZone. The facilities are IfcFacility, IfcBridge, IfcRoad, IfcRailway and IfcMarineFacility, and their part classes IfcFacilityPartCommon (IfcFacilityPart itself is abstract), IfcBridgePart, IfcRoadPart, IfcRailwayPart and IfcMarinePart. An element of its parent's own class (a site in a site, a building in a building, a part storey in a storey, a space in a space, a part in a part) has CompositionType PARTIAL, any other ELEMENT, where its class has the attribute (zones and external elements have none). Its origin lies at at [x, y] and elevation metres in the project's coordinates, its x axis turned rotation degrees counter-clockwise from the project's; each left out (null) is its parent's own origin, height and turn, and 0 under the project. Under the project it is placed relative to no other placement, as IFC places a site, else relative to its parent's. A storey gets Elevation, its height above its building's origin, in IFC4 and IFC2X3 (IFC 4.3 deprecates it), and a building ElevationOfRefHeight from its site's RefElevation, as create_building gives it. name is required: a site's unique among the model's sites, a building's among its buildings and without a slash, a storey's among the storeys of its building, any other's among its parent's children of its class; long_name, description and object_type (optional) are its LongName, Description and ObjectType. predefined_type (optional) is a value of the class's PredefinedType enumeration in the model's schema, checked, USERDEFINED with object_type; a class without one refuses it. usage_type (optional) is a facility part's UsageType (IfcFacilityUsageEnum: LATERAL, LONGITUDINAL, REGION, VERTICAL, USERDEFINED, NOTDEFINED), which IFC requires: NOTDEFINED when left out. A space made here has no shape (create_spaces makes rooms from the walls that enclose them); IFC2X3's space gets InteriorOrExteriorSpace NOTDEFINED. Answers the ref of the element.",
+      "operation": {
+        "type": "object",
+        "description": "ifc_class is one that parent takes in the model's schema; usage_type is given only for a facility's part; predefined_type USERDEFINED needs object_type.",
+        "properties": {
+          "tool": {"const": "create_spatial"},
+          "ifc_class": {
+            "type": "string",
+            "enum": ["IfcSite", "IfcBuilding", "IfcBuildingStorey", "IfcSpace", "IfcSpatialZone", "IfcExternalSpatialElement", "IfcFacility", "IfcBridge", "IfcRoad", "IfcRailway", "IfcMarineFacility", "IfcFacilityPartCommon", "IfcBridgePart", "IfcRoadPart", "IfcRailwayPart", "IfcMarinePart"],
+            "x-enum": "spatial_classes"
+          },
+          "parent": {"type": ["string", "integer", "null"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "long_name": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 200},
+          "predefined_type": {"type": ["string", "null"], "pattern": "^[A-Z][A-Z0-9_]*$"},
+          "object_type": {"type": ["string", "null"], "maxLength": 200},
+          "usage_type": {"type": ["string", "null"], "enum": ["LATERAL", "LONGITUDINAL", "REGION", "VERTICAL", "USERDEFINED", "NOTDEFINED", null]},
+          "at": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+          "elevation": {"type": ["number", "null"], "minimum": -200, "maximum": 200},
+          "rotation": {"type": ["number", "null"]}
+        },
+        "required": ["tool", "ifc_class", "name"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ifc_class": {"type": "string"},
+          "parent": {"type": ["string", "integer", "null"]},
+          "name": {"type": "string"},
+          "long_name": {"type": ["string", "null"]},
+          "description": {"type": ["string", "null"]},
+          "predefined_type": {"type": ["string", "null"]},
+          "object_type": {"type": ["string", "null"]},
+          "usage_type": {"type": ["string", "null"]},
+          "at": {"type": ["array", "null"], "items": {"type": "number"}},
+          "elevation": {"type": ["number", "null"]},
+          "rotation": {"type": ["number", "null"]}
+        }
+      },
+      "limits": ["text_length"],
+      "examples": [
+        {
+          "tool": {"ifc_class": "IfcSite", "parent": "North plot", "name": "North plot, east part", "long_name": null, "description": "Bought separately", "predefined_type": null, "object_type": null, "usage_type": null, "at": [40, 80], "elevation": null, "rotation": null},
+          "operation": {"tool": "create_spatial", "ifc_class": "IfcSite", "parent": "North plot", "name": "North plot, east part", "description": "Bought separately", "at": [40, 80]}
+        },
+        {
+          "tool": {"ifc_class": "IfcBuildingStorey", "parent": "Building/Plan 1", "name": "Mezzanine", "long_name": "Mezzanine over the hall", "description": null, "predefined_type": null, "object_type": null, "usage_type": null, "at": null, "elevation": 1.5, "rotation": null},
+          "operation": {"tool": "create_spatial", "ifc_class": "IfcBuildingStorey", "parent": "Building/Plan 1", "name": "Mezzanine", "long_name": "Mezzanine over the hall", "elevation": 1.5}
+        },
+        {
+          "tool": {"ifc_class": "IfcSpace", "parent": "Building/Plan 2", "name": "Living room", "long_name": null, "description": null, "predefined_type": "SPACE", "object_type": null, "usage_type": null, "at": null, "elevation": null, "rotation": null},
+          "operation": {"tool": "create_spatial", "ifc_class": "IfcSpace", "parent": "Building/Plan 2", "name": "Living room", "predefined_type": "SPACE"}
+        },
+        {
+          "tool": {"ifc_class": "IfcSpace", "parent": "new-57", "name": "Reading nook", "long_name": null, "description": null, "predefined_type": null, "object_type": null, "usage_type": null, "at": null, "elevation": null, "rotation": null},
+          "operation": {"tool": "create_spatial", "ifc_class": "IfcSpace", "parent": "new-57", "name": "Reading nook"}
+        },
+        {
+          "tool": {"ifc_class": "IfcRoad", "parent": "Site", "name": "Access road", "long_name": null, "description": null, "predefined_type": null, "object_type": null, "usage_type": null, "at": [0, 60], "elevation": 0, "rotation": 0},
+          "operation": {"tool": "create_spatial", "ifc_class": "IfcRoad", "parent": "Site", "name": "Access road", "at": [0, 60], "elevation": 0, "rotation": 0}
+        },
+        {
+          "tool": {"ifc_class": "IfcRoadPart", "parent": "new-59", "name": "Carriageway", "long_name": null, "description": null, "predefined_type": "CARRIAGEWAY", "object_type": null, "usage_type": "LONGITUDINAL", "at": null, "elevation": null, "rotation": null},
+          "operation": {"tool": "create_spatial", "ifc_class": "IfcRoadPart", "parent": "new-59", "name": "Carriageway", "predefined_type": "CARRIAGEWAY", "usage_type": "LONGITUDINAL"}
         }
       ]
     }

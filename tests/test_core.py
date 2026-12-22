@@ -42,7 +42,8 @@ VALUE_LISTS = {"roof_shapes": list(CS.ROOF_TYPES), "material_categories": list(C
                "layer_roles": list(CS.LAYER_ROLES), "statuses": list(CS.STATUSES), "door_operations": list(CS.DOOR_OPERATIONS),
                "window_partitions": list(CS.WINDOW_PARTITIONS), "element_classes": list(CS.ELEMENT_CLASSES),
                "drawing_views": list(CS.DRAWING_VIEWS), "document_statuses": list(CS.DOCUMENT_STATUSES),
-               "element_statuses": list(CS.ELEMENT_STATUSES), "task_types": list(CS.TASK_TYPES)}
+               "element_statuses": list(CS.ELEMENT_STATUSES), "task_types": list(CS.TASK_TYPES),
+               "spatial_classes": list(CS.SPATIAL_CLASSES)}
 
 
 class CatalogueTest(unittest.TestCase):
@@ -135,7 +136,7 @@ class CoreTest(unittest.TestCase):
         counted = [(o["tool"], check_catalogue.MAKES.get(o["tool"], "element")) for o in examples() for _ in range(check_catalogue.refs_made(o, kinds[o["tool"]]))]
         self.assertEqual(len(cs.refs), len(counted), "the refs check_catalogue counts are the ones the core gives")
         what = {"type": "IfcTypeObject", "building": "IfcBuilding", "terrain": "IfcGeographicElement", "annotation": "IfcAnnotation", "phase": "IfcTask", "element": "IfcElement",
-                "site": "IfcSite", "grid": "IfcGrid"}
+                "site": "IfcSite", "grid": "IfcGrid", "spatial": "IfcSpatialElement"}
         held = {r["ref"]: r["id"] for r in cs.created if r.get("ref")}
 
         def kept(ref):  # what a later example deleted or merged away is not read again
@@ -146,8 +147,8 @@ class CoreTest(unittest.TestCase):
         self.assertEqual([t for i, (t, k) in enumerate(counted) if kept("new-%d" % (i + 1)) is not None and not kept("new-%d" % (i + 1)).is_a(what[k])], [],
                          "and of the kinds it counts")
         first = model.by_type("IfcBuilding")[0]
-        self.assertEqual(len(cs.storeys_of(first)), 2)
-        self.assertEqual(len(model.by_type("IfcBuildingStorey")), 6, "and copy_building's two copies of them")
+        self.assertEqual(len(cs.storeys_of(first)), 3, "two, and create_spatial's part storey in the first")
+        self.assertEqual(len(model.by_type("IfcBuildingStorey")), 7, "and copy_building's two copies of the two")
 
         def home(e):  # the building an element stands in, through the wholes it is a part of
             while not e.ContainedInStructure and e.Decomposes:
@@ -3885,6 +3886,234 @@ class DimensionTest(unittest.TestCase):
                     cs.apply([dict({"tool": "create_dimension"}, **op)])
                 self.assertIn(words, str(caught.exception))
         self.assertEqual(list(model.by_type("IfcAnnotation")), [], "a refused step leaves nothing behind")
+
+
+@unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
+class SpatialTest(unittest.TestCase):
+    """create_spatial (1.49.0, catalogue 1.42.0; Dataspatium's PLAN 27 c, decision F621 a): the spatial classes under every parent
+    the IFC standards allow, per schema, and nothing else."""
+    FACILITIES = {"IfcFacility": "IfcFacilityPartCommon", "IfcBridge": "IfcBridgePart", "IfcRoad": "IfcRoadPart", "IfcRailway": "IfcRailwayPart",
+                  "IfcMarineFacility": "IfcMarinePart"}
+    SCHEMAS = ("IFC2X3", "IFC4", "IFC4X3_ADD2")
+
+    @classmethod
+    def table(cls, schema):
+        """The children each parent class takes in the schema, as the Dataspatium app's review of the standards gives them."""
+        f = set(cls.FACILITIES)
+        out = {"IfcProject": {"IfcSite", "IfcBuilding"}, "IfcSite": {"IfcSite", "IfcBuilding", "IfcSpace"}, "IfcBuilding": {"IfcBuilding", "IfcBuildingStorey"},
+               "IfcBuildingStorey": {"IfcBuildingStorey", "IfcSpace"}, "IfcSpace": {"IfcSpace"}}
+        if schema == "IFC4":
+            out["IfcProject"] |= {"IfcSpatialZone", "IfcExternalSpatialElement", "IfcSpace"}
+            out["IfcSite"] |= {"IfcExternalSpatialElement"}
+            out.update({"IfcExternalSpatialElement": set(), "IfcSpatialZone": set()})
+        if schema == "IFC4X3_ADD2":
+            out["IfcProject"] |= {"IfcExternalSpatialElement", "IfcSpace"} | f
+            out["IfcSite"] |= {"IfcExternalSpatialElement"} | f
+            out["IfcBuilding"] |= {"IfcSpace"}
+            out.update({"IfcExternalSpatialElement": {"IfcExternalSpatialElement"}, "IfcSpatialZone": {"IfcSpatialZone"}})
+            for facility, part in cls.FACILITIES.items():
+                out[facility] = {facility, part, "IfcSpace"}
+                out[part] = {"IfcSpace", part} | f
+        return out
+
+    def parent_of(self, model, cs, schema, cls):
+        """An element of the class to put children in: the base model's project, site and building, else one made by create_spatial
+        (an IfcSpatialZone in IFC 4.3, which no parent takes but a zone, by IfcOpenShell)."""
+        import ifcopenshell.api.root
+        if cls in self.made:
+            return self.made[cls]
+        fixed = {"IfcProject": model.by_type("IfcProject")[0], "IfcSite": model.by_type("IfcSite")[0], "IfcBuilding": model.by_type("IfcBuilding")[0]}
+        if cls in fixed:
+            return fixed[cls]
+        if cls == "IfcSpatialZone" and schema == "IFC4X3_ADD2":
+            self.made[cls] = ifcopenshell.api.root.create_entity(model, ifc_class="IfcSpatialZone", name="Zone")
+            return self.made[cls]
+        up = {"IfcBuildingStorey": "IfcBuilding", "IfcSpace": "IfcBuildingStorey", "IfcExternalSpatialElement": "IfcProject", "IfcSpatialZone": "IfcProject"}
+        up.update({f: "IfcSite" for f in self.FACILITIES})
+        up.update({p: f for f, p in self.FACILITIES.items()})
+        above = self.parent_of(model, cs, schema, up[cls])
+        cs.apply([{"tool": "create_spatial", "ifc_class": cls, "parent": above.GlobalId, "name": "The " + cls}])
+        self.made[cls] = cs.refs["new-%d" % cs.n_created]
+        return self.made[cls]
+
+    def test_every_combination(self):
+        """Each parent class of the schema takes exactly the table's children, each made once under it: aggregated there, PARTIAL in
+        its own class where the class has CompositionType, with a ref; the model keeps to the schema's rules."""
+        import ifcopenshell.util.element as el
+        for schema in self.SCHEMAS:
+            with self.subTest(schema):
+                model = base_model(schema)
+                cs = core.ChangeSet(model)
+                self.made = {}
+                table = self.table(schema)
+                for parent_class, children in table.items():
+                    self.assertEqual(set(cs.spatial_children(parent_class)), children, parent_class)
+                self.assertEqual(cs.spatial_children("IfcWall"), [])
+                made = 0
+                for parent_class, children in table.items():
+                    parent = self.parent_of(model, cs, schema, parent_class)
+                    for child in sorted(children):
+                        if schema == "IFC2X3" and (parent_class, child) == ("IfcProject", "IfcSite"):
+                            continue  # the base model's site is the one IFC2X3 allows (test_second_site_in_ifc2x3)
+                        with self.subTest(parent=parent_class, child=child):
+                            cs.apply([{"tool": "create_spatial", "ifc_class": child, "parent": parent.GlobalId, "name": "%s in %s" % (child, parent_class)}])
+                            e = cs.refs["new-%d" % cs.n_created]
+                            made += 1
+                            self.assertEqual((e.is_a(), e.Name, el.get_aggregate(e)), (child, "%s in %s" % (child, parent_class), parent))
+                            has = "CompositionType" in e.get_info()
+                            self.assertEqual(getattr(e, "CompositionType", None), ("PARTIAL" if child == parent_class else "ELEMENT") if has else None)
+                            if child in self.FACILITIES.values():
+                                self.assertEqual(e.UsageType, "NOTDEFINED", "IFC requires a part's UsageType")
+                            if schema == "IFC2X3" and child == "IfcSpace":
+                                self.assertEqual(e.InteriorOrExteriorSpace, "NOTDEFINED", "IFC2X3 requires it")
+                self.assertGreater(made, 8)
+                self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+                self.assertEqual(rule_errors(model), [])
+
+    def test_refused_where_ifc_does_not_allow_it(self):
+        """A child the parent does not take names what goes there; a class the schema lacks, or create_spatial does not make, names
+        the classes it makes; and a refused step leaves nothing behind."""
+        cases = (("IFC4X3_ADD2", {"ifc_class": "IfcBuildingStorey", "parent": "Site"},
+                  "IFC does not put IfcBuildingStorey under IfcSite 'Site' (IfcSite) in IFC4X3_ADD2; under it go IfcSite, IfcBuilding, IfcSpace, IfcExternalSpatialElement, IfcFacility"),
+                 ("IFC4", {"ifc_class": "IfcSpace", "parent": "Building"}, "under it go IfcBuilding, IfcBuildingStorey"),
+                 ("IFC4X3_ADD2", {"ifc_class": "IfcSpatialZone", "parent": None}, "IFC does not put IfcSpatialZone under the project (IfcProject)"),
+                 ("IFC4X3_ADD2", {"ifc_class": "IfcBuilding", "parent": None, "name": "A/B"}, "cannot have a slash"),
+                 ("IFC2X3", {"ifc_class": "IfcSpatialZone", "parent": None}, "ifc_class must be one of IfcSite, IfcBuilding, IfcBuildingStorey, IfcSpace in IFC2X3, not 'IfcSpatialZone'"),
+                 ("IFC4", {"ifc_class": "IfcRoad", "parent": "Site"}, "in IFC4, not 'IfcRoad'"),
+                 ("IFC4X3_ADD2", {"ifc_class": "IfcFacilityPart", "parent": "Site"}, "IfcFacilityPart is abstract: use IfcFacilityPartCommon"),
+                 ("IFC4X3_ADD2", {"ifc_class": "IfcWall", "parent": "Site"}, "ifc_class must be one of"),
+                 ("IFC2X3", {"ifc_class": "IfcSite", "parent": "project"}, "IFC2X3 puts at most one site under the project, which has 'Site'"))
+        for schema, op, words in cases:
+            with self.subTest(words):
+                model = base_model(schema)
+                before = len(model.by_type("IfcRoot"))
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    core.ChangeSet(model).apply([dict({"tool": "create_spatial", "name": "X"}, **op)])
+                self.assertIn(words, str(caught.exception))
+                self.assertEqual(len(model.by_type("IfcRoot")), before, "a refused step leaves nothing behind")
+
+    def test_second_site_in_ifc2x3(self):
+        """IFC2X3 takes one site under the project: refused beside the base model's, made when the project has none."""
+        model = base_model("IFC2X3")
+        project = model.by_type("IfcProject")[0]
+        for rel in list(project.IsDecomposedBy):
+            model.remove(rel)
+        cs = core.ChangeSet(model)
+        cs.apply([{"tool": "create_spatial", "ifc_class": "IfcSite", "name": "Only"}])
+        self.assertEqual([s.Name for r in project.IsDecomposedBy for s in r.RelatedObjects], ["Only"])
+        with self.assertRaises(core.ModelOpsError) as caught:
+            cs.apply([{"tool": "create_spatial", "ifc_class": "IfcSite", "name": "Second"}])
+        self.assertIn("at most one site under the project, which has 'Only'", str(caught.exception))
+
+    def test_placement_and_storey_elevation(self):
+        """at, elevation and rotation are the project's, each left out its parent's; a storey's Elevation is its height above its
+        building (not in IFC 4.3); a part storey is PARTIAL."""
+        for schema in self.SCHEMAS:
+            with self.subTest(schema):
+                model = base_model(schema)
+                cs = core.ChangeSet(model)
+                top = "Site" if schema == "IFC2X3" else None  # IFC2X3's project has its one site
+                cs.apply([{"tool": "create_spatial", "ifc_class": "IfcSite", "parent": top, "name": "North", "at": [100, 50], "elevation": 2, "rotation": 90},
+                          {"tool": "create_spatial", "ifc_class": "IfcSite", "parent": "North", "name": "North east"},
+                          {"tool": "create_spatial", "ifc_class": "IfcBuilding", "parent": "new-1", "name": "House N", "at": [110, 60], "elevation": 2.5, "rotation": 0},
+                          {"tool": "create_spatial", "ifc_class": "IfcBuildingStorey", "parent": "House N", "name": "Plan 1", "elevation": 2.5},
+                          {"tool": "create_spatial", "ifc_class": "IfcBuildingStorey", "parent": "House N", "name": "Plan 2", "elevation": 5.5},
+                          {"tool": "create_spatial", "ifc_class": "IfcBuildingStorey", "parent": "House N/Plan 2", "name": "Mezzanine", "elevation": 7}])
+                north, east, house, plan1, plan2, mezzanine = (cs.refs["new-%d" % i] for i in range(1, 7))
+                rows = lambda e: [[round(c, 9) + 0.0 for c in v] for v in core._cs_placement(e.ObjectPlacement)]  # noqa: E731
+                self.assertEqual(north.ObjectPlacement.PlacementRelTo, None if top is None else model.by_type("IfcSite")[0].ObjectPlacement)
+                self.assertEqual(north.CompositionType, "ELEMENT" if top is None else "PARTIAL")
+                self.assertEqual(rows(north), [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [100.0, 50.0, 2.0]])
+                self.assertEqual((east.ObjectPlacement.PlacementRelTo, rows(east)), (north.ObjectPlacement, rows(north)), "the parent's own place and turn")
+                self.assertEqual(east.CompositionType, "PARTIAL")
+                self.assertEqual(rows(house), [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [110.0, 60.0, 2.5]], "in the project's coordinates")
+                self.assertEqual(house.ObjectPlacement.PlacementRelTo, north.ObjectPlacement)
+                self.assertEqual(rows(mezzanine)[3], [110.0, 60.0, 7.0], "at the building's origin, at its own height")
+                self.assertEqual(mezzanine.CompositionType, "PARTIAL")
+                self.assertEqual([getattr(s, "Elevation", None) for s in (plan1, plan2, mezzanine)], [None] * 3 if schema == "IFC4X3_ADD2" else [0.0, 3.0, 4.5])
+                self.assertEqual(cs.storey("House N/Mezzanine"), mezzanine)
+                self.assertTrue(any("IfcBuildingStorey 'Mezzanine' is in IfcBuildingStorey 'Plan 2' as a part of it (CompositionType PARTIAL), at (110, 60), 7 m up, "
+                                    "turned 0 degrees" in n for n in cs.notes), cs.notes)
+                self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+                self.assertEqual(rule_errors(model), [])
+
+    def test_predefined_types(self):
+        """predefined_type checked against the class's enumeration in the schema, USERDEFINED with object_type; a part's usage_type."""
+        model = base_model()
+        cs = core.ChangeSet(model)
+        cs.apply([{"tool": "create_spatial", "ifc_class": "IfcRoad", "parent": "Site", "name": "Access road", "predefined_type": "USERDEFINED", "object_type": "Private road"},
+                  {"tool": "create_spatial", "ifc_class": "IfcRoadPart", "parent": "new-1", "name": "Carriageway", "predefined_type": "carriageway", "usage_type": "LONGITUDINAL"},
+                  {"tool": "create_spatial", "ifc_class": "IfcBridge", "parent": "Site", "name": "Bridge", "predefined_type": "ARCHED"},
+                  {"tool": "create_spatial", "ifc_class": "IfcSpace", "parent": "Building", "name": "Hall", "long_name": "Entrance hall", "predefined_type": "SPACE"}])
+        road, lane, bridge, hall = (cs.refs["new-%d" % i] for i in range(1, 5))
+        self.assertEqual((road.PredefinedType, road.ObjectType), ("USERDEFINED", "Private road"))
+        self.assertEqual((lane.PredefinedType, lane.UsageType, lane.CompositionType), ("CARRIAGEWAY", "LONGITUDINAL", "ELEMENT"))
+        self.assertEqual((bridge.PredefinedType, hall.PredefinedType, hall.LongName, hall.Representation), ("ARCHED", "SPACE", "Entrance hall", None))
+        for op, words in (({"ifc_class": "IfcRoad", "predefined_type": "USERDEFINED"}, "IfcRoad USERDEFINED needs ObjectType"),
+                          ({"ifc_class": "IfcBridge", "predefined_type": "SUSPENDED"}, "SUSPENDED is not a PredefinedType of IfcBridge in IFC4X3_ADD2; it takes ARCHED"),
+                          ({"ifc_class": "IfcSpace", "predefined_type": "INTERNAL"}, "INTERNAL is deprecated for IfcSpace"),
+                          ({"ifc_class": "IfcSite", "predefined_type": "ELEMENT"}, "IfcSite has no PredefinedType in IFC4X3_ADD2"),
+                          ({"ifc_class": "IfcSpace", "usage_type": "LATERAL"}, "usage_type is a facility part's"),
+                          ({"ifc_class": "IfcFacility", "parent": "new-1"}, "IFC does not put IfcFacility under IfcRoad 'Access road'"),
+                          ({"ifc_class": "IfcFacilityPartCommon", "parent": "new-1"}, "under it go IfcRoad, IfcRoadPart, IfcSpace")):
+            with self.subTest(words):
+                before = len(model.by_type("IfcRoot"))
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([dict({"tool": "create_spatial", "parent": "Site", "name": "Y"}, **op)])
+                self.assertIn(words, str(caught.exception))
+                self.assertEqual(len(model.by_type("IfcRoot")), before, "a refused step leaves nothing behind")
+        self.assertEqual(rule_errors(model), [])
+
+    def test_parent_and_names(self):
+        """The parent by name, building/storey, GlobalId, id and ref, a name two have refused; the new name's uniqueness."""
+        model = base_model()
+        cs = core.ChangeSet(model)
+        cs.apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}, {"name": "Plan 2", "elevation": 3}], "grid": None},
+                  {"tool": "create_spatial", "ifc_class": "IfcSpace", "parent": "plan 1", "name": "Hall"},
+                  {"tool": "create_spatial", "ifc_class": "IfcSpace", "parent": "Plan 2", "name": "Hall"},
+                  {"tool": "create_spatial", "ifc_class": "IfcSpace", "parent": "new-1", "name": "Nook"}])
+        hall1, hall2, nook = cs.refs["new-1"], cs.refs["new-2"], cs.refs["new-3"]
+        wall = {"tool": "create_wall", "storey": "Plan 1", "start": [0, 0], "end": [4, 0], "thickness": 0.2, "height": 3}
+        cs.apply([wall, {"tool": "create_spatial", "ifc_class": "IfcSpace", "parent": hall2.id(), "name": "Nook"},
+                  {"tool": "create_spatial", "ifc_class": "IfcSpace", "parent": hall2.GlobalId, "name": "Bay"}])
+        self.assertEqual(sorted(x.Name for r in hall2.IsDecomposedBy for x in r.RelatedObjects), ["Bay", "Nook"])
+        self.assertEqual(nook.CompositionType, "PARTIAL")
+        for op, words in (({"ifc_class": "IfcSpace", "parent": "Hall", "name": "X"}, "IfcSpace #%d, IfcSpace #%d are all named 'Hall'; give the parent by its GlobalId" % (hall1.id(), hall2.id())),
+                          ({"ifc_class": "IfcSpace", "parent": "Nowhere", "name": "X"}, "no spatial element named 'Nowhere'"),
+                          ({"ifc_class": "IfcSpace", "parent": "new-4", "name": "X"}, "parent must name the project or a spatial element"),
+                          ({"ifc_class": "IfcSpace", "parent": True, "name": "X"}, "parent names the project"),
+                          ({"ifc_class": "IfcSpace", "parent": "new-1", "name": "nook"}, "IfcSpace 'Hall' has an IfcSpace named 'nook' already"),
+                          ({"ifc_class": "IfcBuildingStorey", "parent": "Plan 1", "name": "plan 2"}, "building 'Building' has an IfcBuildingStorey named 'plan 2' already"),
+                          ({"ifc_class": "IfcSite", "parent": "Site", "name": "site"}, "the model has an IfcSite named 'site' already"),
+                          ({"ifc_class": "IfcSpace", "parent": "Plan 1", "name": " "}, "an IfcSpace needs a name"),
+                          ({"ifc_class": "IfcSpace", "parent": "Plan 1", "name": "Z", "elevation": 300}, "at most 200 m"),
+                          ({"ifc_class": "IfcSpace", "parent": "Plan 1", "name": "Z", "at": [1]}, "at must be [x, y]")):
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([dict({"tool": "create_spatial"}, **op)])
+                self.assertIn(words, str(caught.exception))
+        self.assertEqual(rule_errors(model), [])
+
+    def test_refs_in_the_same_change_set(self):
+        """What create_spatial makes is named by its ref in later steps: a building's site, a storey's building, a grid's and a
+        dimension's container, and another create_spatial's parent."""
+        import ifcopenshell.util.element as el
+        model = base_model()
+        cs = core.ChangeSet(model)
+        cs.apply([{"tool": "create_spatial", "ifc_class": "IfcSite", "name": "North", "at": [0, 80]},
+                  {"tool": "create_building", "name": "Shed", "site": "new-1"},
+                  {"tool": "create_spatial", "ifc_class": "IfcBuilding", "parent": "new-1", "name": "House"},
+                  {"tool": "create_storeys_and_grid", "building": "new-3", "storeys": [{"name": "Ground", "elevation": 0}], "grid": None},
+                  {"tool": "create_spatial", "ifc_class": "IfcBuildingStorey", "parent": "new-3", "name": "Loft", "elevation": 3},
+                  dict({"tool": "create_grid", "name": "Loft grid", "container": "new-4", "rectangular": {"x_spacing": 4, "x_count": 1, "y_spacing": 4, "y_count": 1}}),
+                  {"tool": "create_dimension", "container": "new-4", "points": [[0, 80, 3], [4, 80, 3]]},
+                  {"tool": "create_spatial", "ifc_class": "IfcSpace", "parent": "new-4", "name": "Attic"}])
+        site, shed, house, loft = cs.refs["new-1"], cs.refs["new-2"], cs.refs["new-3"], cs.refs["new-4"]
+        self.assertEqual((el.get_aggregate(shed), el.get_aggregate(house), el.get_aggregate(loft)), (site, site, house))
+        self.assertEqual([s.Name for s in cs.storeys_of(house)], ["Ground", "Loft"])
+        self.assertEqual((el.get_container(cs.refs["new-5"]), el.get_container(cs.refs["new-6"]), el.get_aggregate(cs.refs["new-7"])), (loft, loft, loft))
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        self.assertEqual(rule_errors(model), [])
 
 
 @unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")

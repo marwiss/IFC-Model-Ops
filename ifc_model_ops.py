@@ -35,7 +35,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.48.0"
+__version__ = "1.49.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1439,9 +1439,20 @@ class _ChangeSet:
         create_dimension {container, points, name, description}
             an IfcAnnotation DIMENSION with a ref, as Bonsai writes a dimension, contained in a site, a building or a storey, its
             polyline through the points (project coordinates) in plan when they lie at one height, else in 3D (op_create_dimension).
+
+    Since 1.49.0 (catalogue 1.42.0; Dataspatium's PLAN 27 c, decision F621 a: the spatial classes the core could not make yet,
+    under any parent IFC allows), a new operation:
+
+        create_spatial {ifc_class, parent, name, long_name, description, predefined_type, object_type, usage_type, at, elevation,
+                        rotation}
+            a site, building, storey, space, spatial zone, external spatial element, or in IFC 4.3 a facility or a facility's part
+            (SPATIAL_CLASSES) with a ref, aggregated in the IfcProject or a spatial element (spatial_parent) where the standards allow
+            it (spatial_children), PARTIAL in a parent of its own class; placed as create_building places a building, each place
+            left out its parent's (spatial_place); a storey's Elevation, a part's UsageType, predefined types checked
+            (op_create_spatial). An IfcSpace made so has no shape; create_spaces makes rooms from walls.
     """
 
-    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension")
+    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
@@ -3399,6 +3410,8 @@ class _ChangeSet:
                 if solid is not None and x["foot"].intersects(solid[0]) and any(x["z0"] - self.BOUND_TOUCH <= z <= x["z1"] + self.BOUND_TOUCH for z in solid[1:]):
                     spaces[s.id()] = s
         for s in sorted(spaces.values(), key=lambda s: s.id()):
+            if s.Representation is None:  # a space without a shape yet, such as create_spatial makes, has no faces to bound
+                continue
             if not self.bound_space(s, ctx):
                 self.note_once("the boundaries of space %s keep their faces: the app reads only a space in a storey whose body is extruded "
                                "straight up from a polygon" % self.element_label(s))
@@ -7697,8 +7710,8 @@ class _ChangeSet:
                           % (name, _ifc_text(projects[0].Name) or "", x, y, z, angle))
 
     def site_named(self, given):
-        """create_building's site: an IfcSite by its name, GlobalId, STEP id or a ref of create_site; null is the model's first site,
-        made under the project when it has none (site)."""
+        """create_building's site: an IfcSite by its name, GlobalId, STEP id or a ref of create_site (or of create_spatial, 1.49.0);
+        null is the model's first site, made under the project when it has none (site)."""
         if given is None or (isinstance(given, str) and not given.strip()):
             return self.site()
         if isinstance(given, bool):
@@ -7720,6 +7733,219 @@ class _ChangeSet:
         """The IfcSite a building is aggregated in; the model's first site (site) when it is in none."""
         up = next((r.RelatingObject for r in (getattr(building, "Decomposes", None) or ()) if r.is_a("IfcRelAggregates")), None)
         return up if up is not None and up.is_a("IfcSite") else self.site()
+
+    # -- the spatial structure IFC allows (1.49.0, catalogue 1.42.0; Dataspatium's PLAN 27 c, decision F621 a)
+    FACILITIES = ("IfcFacility", "IfcBridge", "IfcRoad", "IfcRailway", "IfcMarineFacility")  # IFC 4.3's facilities beside the building
+    # Each facility's own part class; IfcFacilityPart itself is abstract, and IfcFacilityPartCommon is the part of an IfcFacility.
+    FACILITY_PARTS = {"IfcFacility": "IfcFacilityPartCommon", "IfcBridge": "IfcBridgePart", "IfcRoad": "IfcRoadPart", "IfcRailway": "IfcRailwayPart",
+                      "IfcMarineFacility": "IfcMarinePart"}
+    # spatial_classes: the classes create_spatial makes, each in the schemas that have it.
+    SPATIAL_CLASSES = ("IfcSite", "IfcBuilding", "IfcBuildingStorey", "IfcSpace", "IfcSpatialZone", "IfcExternalSpatialElement",
+                       "IfcFacility", "IfcBridge", "IfcRoad", "IfcRailway", "IfcMarineFacility",
+                       "IfcFacilityPartCommon", "IfcBridgePart", "IfcRoadPart", "IfcRailwayPart", "IfcMarinePart")
+
+    def spatial_children(self, parent):
+        """The classes IFC lets an IfcRelAggregates put under a parent of the class `parent` in the model's schema, after the
+        Dataspatium app's review of the standards (decision F621 a); an empty list where nothing may go:
+            IfcProject: IfcSite, IfcBuilding; IfcSpatialZone (IFC4 only); IfcExternalSpatialElement and IfcSpace (IFC4, IFC 4.3);
+                the facilities (IFC 4.3). In IFC2X3 at most one site (op_create_spatial).
+            IfcSite: IfcSite, IfcBuilding, IfcSpace; IfcExternalSpatialElement (IFC4, IFC 4.3); the facilities (IFC 4.3).
+            IfcBuilding: IfcBuilding, IfcBuildingStorey; IfcSpace (IFC 4.3).
+            IfcBuildingStorey: IfcBuildingStorey, IfcSpace.  IfcSpace: IfcSpace.
+            a facility (IFC 4.3): the same facility, its own part class (FACILITY_PARTS) and IfcSpace.
+            a facility's part (IFC 4.3): IfcSpace, the same part class and the facilities.
+            IfcExternalSpatialElement and IfcSpatialZone (IFC 4.3): one of their own class.
+        The facilities are FACILITIES: IfcFacility, IfcBridge, IfcRoad, IfcRailway and IfcMarineFacility (IfcBuilding, which IFC 4.3
+        makes an IfcFacility too, is named where it may go)."""
+        schema = self.m.schema
+        x3, ifc4 = schema == "IFC4X3", schema in ("IFC4", "IFC4X3")
+        facilities = list(self.FACILITIES) if x3 else []
+        if parent == "IfcProject":
+            return ["IfcSite", "IfcBuilding"] + (["IfcSpatialZone"] if schema == "IFC4" else []) + (["IfcExternalSpatialElement", "IfcSpace"] if ifc4 else []) + facilities
+        if parent == "IfcSite":
+            return ["IfcSite", "IfcBuilding", "IfcSpace"] + (["IfcExternalSpatialElement"] if ifc4 else []) + facilities
+        if parent == "IfcBuilding":
+            return ["IfcBuilding", "IfcBuildingStorey"] + (["IfcSpace"] if x3 else [])
+        if parent == "IfcBuildingStorey":
+            return ["IfcBuildingStorey", "IfcSpace"]
+        if parent == "IfcSpace":
+            return ["IfcSpace"]
+        if not x3:
+            return []
+        if parent in self.FACILITY_PARTS:
+            return [parent, self.FACILITY_PARTS[parent], "IfcSpace"]
+        if parent in self.FACILITY_PARTS.values():
+            return ["IfcSpace", parent] + facilities
+        if parent in ("IfcExternalSpatialElement", "IfcSpatialZone"):
+            return [parent]
+        return []
+
+    def spatial_parent(self, given):
+        """create_spatial's parent: the IfcProject for null or "project", else the project or a spatial element by its name (a storey
+        also as building/storey), GlobalId, STEP id or ref. A name that more than one spatial element has is refused, naming them
+        with their GlobalIds."""
+        projects = self.m.by_type("IfcProject")
+        if given is None or (isinstance(given, str) and given.strip().lower() in ("", "project")):
+            if not projects:
+                raise DataspatiumError("the model has no IfcProject")
+            return projects[0]
+        if isinstance(given, bool):
+            raise DataspatiumError("parent names the project (null or \"project\") or a spatial element: its name, GlobalId, id or ref")
+        text = str(given).strip()
+        if isinstance(given, int) or text in self.refs or (len(text) == 22 and self.GUID_CHARS.issuperset(text) and not text.isdigit()):
+            e = self.entity(given)
+            if not (e.is_a("IfcProject") or e.is_a("IfcSpatialElement") or e.is_a("IfcSpatialStructureElement")):
+                raise DataspatiumError("parent must name the project or a spatial element (a site, a building, a storey, a space ...), not %s #%d" % (e.is_a(), e.id()))
+            return e
+        pool = [e for e in self.m.by_type("IfcSpatialElement" if self.m.schema != "IFC2X3" else "IfcSpatialStructureElement")] + list(projects)
+        for exact in (True, False):
+            found = [e for e in pool if (str(e.Name or "").strip() == text if exact else str(e.Name or "").strip().lower() == text.lower())]
+            if len(found) > 1:
+                raise DataspatiumError("%s are all named %r; give the parent by its GlobalId (%s)%s" % (
+                    ", ".join("%s #%d" % (e.is_a(), e.id()) for e in found), text, ", ".join(e.GlobalId for e in found),
+                    ", or a storey as building/storey" if all(e.is_a("IfcBuildingStorey") for e in found) else ""))
+            if found:
+                return found[0]
+        if "/" in text and self.m.by_type("IfcBuildingStorey"):
+            try:
+                return self.storey(text)
+            except DataspatiumError:
+                pass
+        names = [repr(_ifc_text(e.Name) or "") + " (" + e.is_a() + ")" for e in pool if not e.is_a("IfcProject")]
+        raise DataspatiumError("no spatial element named %r; they are %s, and the project is null or \"project\"" % (text, ", ".join(names[:30]) or "none"))
+
+    def op_create_spatial(self, op):
+        """A spatial element of the classes SPATIAL_CLASSES under a parent IFC allows (spatial_children): an IfcSite, IfcBuilding,
+        IfcBuildingStorey, IfcSpace, IfcSpatialZone or IfcExternalSpatialElement, or in IFC 4.3 a facility (IfcFacility, IfcBridge,
+        IfcRoad, IfcRailway, IfcMarineFacility) or a facility's part (IfcFacilityPartCommon, IfcBridgePart, IfcRoadPart,
+        IfcRailwayPart, IfcMarinePart), with a ref, aggregated (IfcRelAggregates) in the IfcProject or in a spatial element
+        (spatial_parent), so that later steps name it as they name what create_site and create_building make. A child of its parent's
+        own class (a site in a site, a building in a building, a part storey in a storey, a space in a space, a part in a part) has
+        CompositionType PARTIAL, any other ELEMENT, where its class has the attribute. Its origin lies at `at` and `elevation` in the
+        project's coordinates, its x axis turned `rotation` degrees from the project's, each its parent's own when left out (0 under
+        the project); under the project it is placed relative to no other placement, as IFC places a site, else relative to its
+        parent's (project_placement). A storey gets Elevation, its height above its building's origin (not in IFC 4.3, which
+        deprecates it, IFC102), a building ElevationOfRefHeight from its site's RefElevation as create_building gives it.
+        predefined_type is checked against the class's enumeration (USERDEFINED with object_type, its ObjectType), and a facility's
+        part takes usage_type (IfcFacilityUsageEnum, NOTDEFINED when left out), which IFC requires. An IfcSpace made here has no
+        shape: create_spaces makes rooms from the walls that enclose them. IFC2X3's space gets InteriorOrExteriorSpace NOTDEFINED.
+        The name is required; a site's is unique among the model's sites, a building's among its buildings (without a slash), a
+        storey's among the storeys of its building, and any other among its parent's children of its class."""
+        import ifcopenshell.api.aggregate
+        given = op.get("ifc_class")
+        ifc_class = str(given or "").strip()
+        known = [c for c in self.SPATIAL_CLASSES if _ifc_declaration(self.schema_def(), c) is not None]
+        match = next((c for c in self.SPATIAL_CLASSES if c.lower() == ifc_class.lower()), None)
+        if match is None or match not in known:
+            hint = "; IfcFacilityPart is abstract: use IfcFacilityPartCommon, or the part class of the facility" if ifc_class.lower() == "ifcfacilitypart" else ""
+            raise DataspatiumError("ifc_class must be one of %s in %s, not %r%s" % (", ".join(known), self.schema_def().name(), ifc_class, hint))
+        ifc_class = match
+        parent = self.spatial_parent(op.get("parent"))
+        allowed = self.spatial_children(parent.is_a())
+        if ifc_class not in allowed:
+            where = "the project" if parent.is_a("IfcProject") else "%s %r" % (parent.is_a(), _ifc_text(parent.Name) or "#%d" % parent.id())
+            raise DataspatiumError("IFC does not put %s under %s (%s) in %s; under it go %s" % (
+                ifc_class, where, parent.is_a(), self.schema_def().name(), ", ".join(allowed) or "no spatial element"))
+        if ifc_class == "IfcSite" and parent.is_a("IfcProject") and self.m.schema == "IFC2X3":
+            held = [s for r in (parent.IsDecomposedBy or ()) for s in r.RelatedObjects if s.is_a("IfcSite")]
+            if held:
+                raise DataspatiumError("IFC2X3 puts at most one site under the project, which has %r (#%d); put the new site in it" % (_ifc_text(held[0].Name) or "", held[0].id()))
+        name = str(op.get("name") or "").strip()[:self.IFC_TEXT]
+        if not name:
+            raise DataspatiumError("an %s needs a name" % ifc_class)
+        self.spatial_name_free(ifc_class, name, parent)
+        x, y, z, angle = self.spatial_place(op, parent)
+        attributes = {a.name() for a in self.check_class(ifc_class).all_attributes()}
+        predefined = str(op.get("predefined_type") or "").strip().upper()
+        if predefined and "PredefinedType" not in attributes:
+            raise DataspatiumError("%s has no PredefinedType in %s" % (ifc_class, self.schema_def().name()))
+        usage = str(op.get("usage_type") or "").strip().upper()
+        if usage and "UsageType" not in attributes:
+            raise DataspatiumError("usage_type is a facility part's (IfcFacilityUsageEnum); %s has none" % ifc_class)
+        partial = ifc_class == parent.is_a()
+        e = self.root(ifc_class, name)
+        try:  # the enumerations are checked on the new element, which goes again when one is refused
+            if "CompositionType" in attributes:
+                e.CompositionType = "PARTIAL" if partial else "ELEMENT"
+            for key, attribute in (("long_name", "LongName"), ("description", "Description"), ("object_type", "ObjectType")):
+                value = str(op.get(key) or "").strip()[:self.IFC_TEXT]
+                if value:
+                    setattr(e, attribute, value)
+            if predefined:
+                self.predefined(e, predefined)
+            if "UsageType" in attributes:
+                self.check_enum(e, usage or "NOTDEFINED", "UsageType")
+                e.UsageType = usage or "NOTDEFINED"
+            if "InteriorOrExteriorSpace" in attributes:  # IFC2X3 requires it of a space
+                e.InteriorOrExteriorSpace = "NOTDEFINED"
+        except DataspatiumError:
+            self.m.remove(e)
+            raise
+        if parent.is_a("IfcProject"):
+            a = math.radians(angle)
+            e.ObjectPlacement = self.matrix_placement(None, [[math.cos(a), math.sin(a), 0.0], [-math.sin(a), math.cos(a), 0.0], [0.0, 0.0, 1.0],
+                                                             [self.u(x), self.u(y), self.u(z)]])
+        else:
+            e.ObjectPlacement = self.project_placement(parent.ObjectPlacement, x, y, z, angle)
+        ifcopenshell.api.aggregate.assign_object(self.m, products=[e], relating_object=parent)
+        if self.m.schema != "IFC4X3" and ifc_class == "IfcBuildingStorey":
+            building = self.building_of(e)
+            base = _cs_placement(building.ObjectPlacement) if building is not None else None
+            e.Elevation = self.u(z) - (base[3][2] if base is not None else 0.0)
+        if self.m.schema != "IFC4X3" and ifc_class == "IfcBuilding":
+            site = self.spatial_above(e, "IfcSite")
+            if site is not None and site.RefElevation is not None:
+                e.ElevationOfRefHeight = float(site.RefElevation) + self.u(z)
+        self.register(e, None if parent.is_a("IfcProject") else parent)
+        self.notes.append("%s %r is in %s %r%s, at (%g, %g), %g m up, turned %g degrees%s" % (
+            ifc_class, name, "project" if parent.is_a("IfcProject") else parent.is_a(), _ifc_text(parent.Name) or "",
+            " as a part of it (CompositionType PARTIAL)" if partial and "CompositionType" in attributes else "", x, y, z, angle,
+            "; it has no shape: create_spaces makes rooms from the walls" if ifc_class == "IfcSpace" else ""))
+
+    def spatial_above(self, e, ifc_class):
+        """The nearest element of the class that e is aggregated in, through its wholes, or None."""
+        for _ in range(16):
+            e = next((r.RelatingObject for r in (getattr(e, "Decomposes", None) or ()) if r.is_a("IfcRelAggregates")), None)
+            if e is None or e.is_a(ifc_class):
+                return e
+        return None
+
+    def spatial_name_free(self, ifc_class, name, parent):
+        """create_spatial's name checked: a site's unique among the model's sites, a building's among its buildings and without a
+        slash (which names a storey as building/storey), a storey's among the storeys of its building, and any other among its
+        parent's children of its class."""
+        def taken(items):
+            return next((x for x in items if x.is_a() == ifc_class and str(x.Name or "").strip().lower() == name.lower()), None)
+        if ifc_class == "IfcBuilding" and "/" in name:
+            raise DataspatiumError("a building's name cannot have a slash, which names a storey as building/storey")
+        if ifc_class in ("IfcSite", "IfcBuilding"):
+            pool, where = self.m.by_type(ifc_class), "the model"
+        elif ifc_class == "IfcBuildingStorey":
+            building = parent if parent.is_a("IfcBuilding") else self.building_of(parent)
+            pool, where = (self.storeys_of(building) if building is not None else []), "building %r" % (_ifc_text(getattr(building, "Name", None)) or "")
+        else:
+            pool, where = [x for r in (parent.IsDecomposedBy or ()) for x in r.RelatedObjects], "%s %r" % (parent.is_a(), _ifc_text(parent.Name) or "")
+        hit = taken(pool)
+        if hit is not None:
+            raise DataspatiumError("%s has an %s named %r already (#%d); give the new one another name" % (where, ifc_class, name, hit.id()))
+
+    def spatial_place(self, op, parent):
+        """create_spatial's at, elevation and rotation, checked as place_given checks them (x, y, z, angle in metres and degrees in the
+        project's coordinates); each left out is the parent's own origin and turn, or 0 under the project."""
+        given = dict(op)
+        if not parent.is_a("IfcProject"):
+            frame = _cs_placement(parent.ObjectPlacement)
+            if frame is None:
+                raise DataspatiumError("the placement of %s #%d cannot be followed; place it with an IfcLocalPlacement" % (parent.is_a(), parent.id()))
+            s = self.scale
+            if given.get("at") is None:
+                given["at"] = [frame[3][0] * s, frame[3][1] * s]
+            if given.get("elevation") is None:
+                given["elevation"] = frame[3][2] * s
+            if given.get("rotation") is None:
+                given["rotation"] = math.degrees(math.atan2(frame[0][1], frame[0][0]))
+        x, y, z, angle = self.place_given(given)
+        return round(x, 9) + 0.0, round(y, 9) + 0.0, round(z, 9) + 0.0, round(angle, 9) + 0.0
 
     GRID_HOMES = ("IfcSite", "IfcBuilding", "IfcBuildingStorey")
 
