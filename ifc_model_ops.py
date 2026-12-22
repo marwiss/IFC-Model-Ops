@@ -876,11 +876,11 @@ OPERATION_FIELDS = {
     "array_elements": "ids count dx dy dz assembly",
     "remove_assembly": "ids",
     "create_coverings": "ids predefined_type type thickness height side name:200 base top",
-    "create_slab_opening": "slab_id outline at width length depth side name:200",
+    "create_slab_opening": "slab_id outline at width length depth side name:200 stair clear_height margin",
     "define_type_from_element": "id name:200",
     "create_separation_line": "storey start end name:200",
     "create_terrain": "grid(origin step rows) points triangles name:200",
-    "cut_terrain": "id outline level slope margin within keep",
+    "cut_terrain": "id outline level slope margin within keep earthworks",
     "create_building": "name:200 long_name:200 description:200 at elevation rotation site",
     "create_existing_building": "name:200 outline base height top status building roof(shape eaves ridge_along) mesh(points triangles)",
     "create_property_line": "outline points kind name:200 land_id:200",
@@ -6524,11 +6524,11 @@ class _CoveringFits:
             raise DataspatiumError("height is at most %g m" % self.MAX_DEPTH)
         found = {}
         for e in self.elements(op):
-            mine = [c for c in self.coverings_of(e) if c.is_a("IfcCovering") and self.covering_kind(c) in self.ROOM_COVERINGS] if e.is_a("IfcSpace") else [e]
+            mine = [c for c in self.coverings_of(e) if c.is_a("IfcCovering") and self.covering_kind(c) in self.ROOM_COVERINGS + ("CLADDING",)] if e.is_a("IfcSpace") else [e]
             if not mine:
-                raise DataspatiumError("space %s has no flooring or ceiling to update; create_coverings makes one" % self.element_label(e))
+                raise DataspatiumError("space %s has no flooring, ceiling or wall finish to update; create_coverings makes one" % self.element_label(e))
             found.update((c.id(), c) for c in mine)
-        if (height is not None or under) and not any(self.covering_kind(c) == "CEILING" for c in found.values()):
+        if (height is not None or under) and not any(self.covering_kind(c) == "CEILING" or under and self.covering_kind(c) == "CLADDING" for c in found.values()):
             raise DataspatiumError("height and under_slab are for ceilings, and none is given; a flooring lies on the room's floor")
         self.join_now()
         ctx = self.bound_context()
@@ -6574,9 +6574,11 @@ class _CoveringFits:
         (e), its body (rep), its items and their prisms, and its thickness (metres)."""
         label = "%s %s" % (c.is_a(), self.element_label(c))
         kind = self.covering_kind(c) if c.is_a("IfcCovering") else None
+        space = self.covered_space(c) if kind is not None else None
+        if kind == "CLADDING" and space is not None:
+            return self.refit_finish(c, space, under, ctx)
         if kind not in self.ROOM_COVERINGS:
-            raise DataspatiumError("%s is not a flooring or a ceiling: update_coverings fits those to their rooms" % label)
-        space = self.covered_space(c)
+            raise DataspatiumError("%s is not a flooring, a ceiling or a room's wall finish: update_coverings fits those to their rooms" % label)
         if space is None:
             raise DataspatiumError("%s covers no room (IfcSpace), so there is nothing to fit it to; make it anew with create_coverings on the room" % label)
         m, rep = _cs_placement(getattr(c, "ObjectPlacement", None)), getattr(c, "Representation", None)
@@ -6603,6 +6605,8 @@ class _CoveringFits:
     def lay_covering(self, plan):
         """A flooring's or a ceiling's body, place and quantities made as its plan (covering_plan) has them, its solids changed in place so
         that their styles stay; whether anything changed."""
+        if "cells" in plan:
+            return self.lay_finish(plan)
         from shapely.geometry import Polygon
         from shapely.ops import unary_union
         c, pieces, t, s = plan["e"], plan["pieces"], plan["thickness"], self.scale
@@ -7247,7 +7251,282 @@ class _StairParts:
         return {"GrossVolume": ("volume", volume)} if getattr(e, "HasOpenings", None) else {"GrossVolume": ("volume", volume), "NetVolume": ("volume", volume)}
 
 
-class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _CoveringFits, _Constituents, _StairParts):
+class _RoomFinishes:
+    """The finish on the walls of a room, and the opening a stair needs in the slab above it (1.60.0, catalogue 1.51.0)."""
+
+    def finish_plan(self, space, thickness, ctx, base=None, top=None, height=None, floor=None, ceiling=None):
+        """What create_coverings draws of a room's wall finish (CLADDING on an IfcSpace), read before anything changes: covering_space's
+        plan of its floor, with "cells" [(outline in the world's plan, bottom, top)] in metres, "gross" and "net". Along each edge of the
+        room's outline that a wall stands behind, thickness into the room with mitred corners, from the floor (or base, metres above the
+        storey) up to the room's ceiling (its CEILING covering's or the lowest slab's underside, or the space's top), top (above the
+        storey) or height above its base, and no higher than the wall, less the openings through it; recesses stay covered. floor and
+        ceiling are heights in the world, for update_coverings."""
+        from shapely.geometry import LineString, Polygon
+        from shapely.geometry.polygon import orient
+        plan = self.covering_space(space, "FLOORING", thickness, None, ctx)
+        label, storey, s = "%s %s" % (space.is_a(), self.element_label(space)), plan["storey"], self.scale
+        level = self.covering_space(space, "CEILING", 0.0, None, ctx)["z0"]
+        for c in self.coverings_of(space):
+            if c.is_a("IfcCovering") and self.covering_kind(c) == "CEILING":
+                got = [self.swept_prism(i, _cs_placement(c.ObjectPlacement)) for i in self.solids_of(c)]
+                level = min([level] + [p[1] for p in got if p is not None and p[1] > plan["z0"] + 0.1])
+        ground = _cs_placement(storey.ObjectPlacement)[3][2] * s
+        low = ground + base if base is not None else max(plan["z0"], floor if floor is not None else plan["z0"])
+        high = ground + top if top is not None else low + height if height is not None else min(level, ceiling) if ceiling is not None else level
+        if low < plan["z0"] - 0.0005 or high > level + 0.0005 or high - low < 0.01:
+            raise DataspatiumError("the wall finish of %s would go from %.4g to %.4g m above its floor, and the room from 0 to %.4g m" % (label, low - plan["z0"], high - plan["z0"], level - plan["z0"]))
+        walls, holes, unread, clipped = [], [], 0, []
+        for w in self.ctx_walls(ctx, storey):
+            if w["w"] <= 0:
+                continue
+            prism = self.prism_of(w["e"])
+            foot, z0, z1 = prism if prism is not None else (w["band"],) + (w["z"] or (low, high))
+            if min(foot.distance(p) for p in plan["pieces"]) > 0.05 or z0 > high - 1e-6 or z1 < low + 1e-6:
+                continue
+            walls.append((foot, z0, z1))
+            if self.wall_clips(w["e"]):
+                clipped.append(w["e"])
+            for v in getattr(w["e"], "HasOpenings", None) or ():
+                o = v.RelatedOpeningElement
+                if self.is_recess(o):
+                    continue
+                got = self.prism_of(o)
+                if got is None:
+                    unread += 1
+                else:
+                    holes.append(got)
+        cells, gross, net = [], 0.0, 0.0
+        for piece in plan["pieces"]:
+            ring = orient(piece, 1.0)
+            for loop in [ring.exterior] + list(ring.interiors):  # the room to the left of each edge
+                pts = [p[:2] for p in loop.coords[:-1]]
+                k = len(pts)
+                ways = [_cs_unit([pts[(i + 1) % k][0] - pts[i][0], pts[(i + 1) % k][1] - pts[i][1]]) for i in range(k)]
+                inner = []
+                for i, p in enumerate(pts):
+                    (ax, ay), (bx, by) = ways[i - 1], ways[i]
+                    f = thickness / max(1.0 + ax * bx + ay * by, 0.2)
+                    inner.append((p[0] - (ay + by) * f, p[1] + (ax + bx) * f))
+                for i, p in enumerate(pts):
+                    q, (dx, dy) = pts[(i + 1) % k], ways[i]
+                    length = math.dist(p, q)
+                    behind = LineString([(p[0] + dy * 0.005, p[1] - dx * 0.005), (q[0] + dy * 0.005, q[1] - dx * 0.005)])  # 5 mm into the wall
+                    backs, gaps = [], []
+                    for shapes, into in ((walls, backs), (holes, gaps)):  # the stretches of the edge, in metres from its start, before each
+                        for foot, z0, z1 in shapes:
+                            got = behind.intersection(foot)
+                            for g in getattr(got, "geoms", [got]):
+                                if g.geom_type == "LineString" and not g.is_empty:
+                                    at = sorted((c[0] - p[0]) * dx + (c[1] - p[1]) * dy for c in g.coords)
+                                    into.append((0.0 if at[0] < 0.006 else at[0], length if at[-1] > length - 0.006 else at[-1], z0, z1))
+                    if not backs:
+                        continue
+                    stops, run = sorted({0.0, length} | {c for x in backs + gaps for c in x[:2]}), []
+                    for a, b in zip(stops, stops[1:]):
+                        m = (a + b) / 2.0
+                        mine = [x for x in backs if x[0] <= m <= x[1]]
+                        if b - a < 1e-6 or not mine:
+                            continue
+                        z0, z1 = max(low, min(x[2] for x in mine)), min(high, max(x[3] for x in mine))
+                        spans = [(z0, z1)] if z1 - z0 > 1e-6 else []
+                        gross += (b - a) * max(z1 - z0, 0.0)
+                        for _, _, g0, g1 in (x for x in gaps if x[0] <= m <= x[1]):
+                            spans = [t for c, e in spans for t in ((c, min(e, g0)), (max(c, g1), e)) if t[1] - t[0] > 1e-6]
+                        net += (b - a) * sum(e - c for c, e in spans)
+                        if run and abs(run[-1][1] - a) < 1e-6 and run[-1][2] == spans:
+                            run[-1] = (run[-1][0], b, spans)
+                        else:
+                            run.append((a, b, spans))
+                    quad = Polygon([p, q, inner[(i + 1) % k], inner[i]])
+                    quad = (quad if quad.is_valid else quad.buffer(0)).intersection(ring)
+                    for a, b, spans in run:
+                        # Cut square at the ends of a stretch, but not at the edge's own, where the corner is mitred.
+                        c, e = -10.0 * thickness if a <= 0.0 else a, length + 10.0 * thickness if b >= length else b
+                        band = Polygon([(p[0] + dx * u - dy * v, p[1] + dy * u + dx * v) for u, v in ((c, -1.0), (e, -1.0), (e, thickness + 1.0), (c, thickness + 1.0))])
+                        cells += [(part, z0, z1) for part in self.polygons(quad.intersection(band)) if part.area > 1e-7 for z0, z1 in spans]
+        if not cells:
+            raise DataspatiumError("no wall stands round %s between %.4g and %.4g m above its floor, so there is none to finish" % (label, low - plan["z0"], high - plan["z0"]))
+        notes = []
+        if unread:
+            notes.append("the wall finish of %s covers %d opening%s whose body is not one upright box" % (label, unread, "" if unread == 1 else "s"))
+        if clipped:
+            notes.append("%s cut under a roof, which the wall finish of %s does not follow: give top where they are lower than the room" % (", ".join(self.element_label(w) for w in clipped[:5]) + (" are" if len(clipped) > 1 else " is"), label))
+        plan.update(cells=cells, gross=gross, net=net, z0=low, thickness=thickness, note="; ".join(notes) or None)
+        return plan
+
+    def finish_solids(self, plan, m):
+        """The solids of a finish_plan in an element's coordinates, its placement the matrix m (file units)."""
+        back, s = _cs_invert(m), self.scale
+
+        def at(x, y):
+            return _cs_at(back, (x / s, y / s, m[3][2]))[:2]
+        return [self.m.createIfcExtrudedAreaSolid(self.covering_profile(p, at), self.axis3(0, 0, round(z0 / s - m[3][2], 9) + 0.0), self.direction(0, 0, 1), round((z1 - z0) / s, 9))
+                for p, z0, z1 in plan["cells"]]
+
+    def finish_quantities(self, c, plan):
+        self.write_qto(c, "Qto_CoveringBaseQuantities", {"Width": ("length", plan["thickness"]), "GrossArea": ("area", plan["gross"]), "NetArea": ("area", plan["net"])})
+
+    def make_finish(self, plan, typ, name):
+        """The IfcCovering CLADDING of a finish_plan, covering its room as a flooring does (cover_host). A type's layers stay the type's:
+        a layer usage has one direction, and a room's walls have several."""
+        e = self.root("IfcCovering", name)
+        self.element_predefined(e, typ, "CLADDING")
+        e.ObjectPlacement = self.placement(plan["parent"].ObjectPlacement, 0.0, 0.0, round(plan["z0"] / self.scale - plan["P"][3][2], 9) + 0.0)
+        e.Representation = self.shape(*self.finish_solids(plan, _cs_placement(e.ObjectPlacement)))
+        self.contain(e, plan["storey"])
+        self.cover_host(plan["host"], e)
+        self.register(e, plan["storey"])
+        if typ is not None:
+            self.relate_type(e, typ)
+        self.finish_quantities(e, plan)
+        if plan["note"]:
+            self.notes.append(plan["note"])
+
+    def refit_finish(self, c, space, under, ctx):
+        """covering_plan of a room's wall finish: from the level it has, or the floor when that is higher, to the height it has, or with
+        under_slab the ceiling, never past it."""
+        m, items = _cs_placement(getattr(c, "ObjectPlacement", None)), self.solids_of(c)
+        prisms = [self.swept_prism(i, m) for i in items] if m is not None and self.movable(c) and abs(m[2][2] - 1.0) < 1e-6 else []
+        if not prisms or None in prisms or len(getattr(c.Representation, "ShapeOfProduct", None) or ()) > 1:
+            raise DataspatiumError("%s is not drawn as create_coverings draws a room's wall finish, so it cannot be fitted in place; delete it and make it anew when the person asks" % self.full_label(c))
+        layers = self.layers_of(c)
+        t = layers[0] if layers is not None and layers[0] > 0 else self.width_of(c)
+        if t is None:
+            raise DataspatiumError("%s states no thickness (Qto_CoveringBaseQuantities.Width or its type's layers), so it cannot be fitted" % self.full_label(c))
+        plan = self.finish_plan(space, t, ctx, floor=min(p[1] for p in prisms), ceiling=None if under else max(p[2] for p in prisms))
+        plan.update(e=c, items=items, prisms=prisms, rep=next(r for r in c.Representation.Representations if r.RepresentationIdentifier == "Body"))
+        return plan
+
+    def width_of(self, c):
+        """A covering's Width in Qto_CoveringBaseQuantities, in metres, or None."""
+        import ifcopenshell.util.element as el
+        v = (el.get_pset(c, "Qto_CoveringBaseQuantities") or {}).get("Width")
+        return round(float(v) * self.scale, 9) if v else None
+
+    def lay_finish(self, plan):
+        """A wall finish's body and quantities as its refit_finish has them; whether anything changed."""
+        c = plan["e"]
+        same = len(plan["cells"]) == len(plan["prisms"]) and all(abs(a[1] - b[1]) < 1e-6 and abs(a[2] - b[2]) < 1e-6 and a[0].symmetric_difference(b[0]).area < 1e-6
+                                                                  for a, b in zip(plan["cells"], plan["prisms"]))
+        if not same:
+            self.swap_solids(plan["rep"], plan["items"], self.finish_solids(plan, _cs_placement(c.ObjectPlacement)))
+        self.finish_quantities(c, plan)
+        if plan["note"]:
+            self.note_once(plan["note"])
+        if not same:
+            self.touch(c)
+        return not same
+
+    # -- the opening a stair needs
+
+    def stair_well(self, op, slab, f):
+        """create_slab_opening's outline from a stair (create_element's form): the [x, y] corners, in metres in the slab's storey, of where
+        the slab's underside lies lower than clear_height above the nosings' line of a flight, or above a landing, each flight as wide as it
+        is and margin more on its sides; the last riser, the front edge of the floor above, ends it."""
+        from shapely.geometry import Polygon
+        from shapely.ops import unary_union
+        if any(op.get(k) is not None for k in ("outline", "at", "width", "length", "depth", "side")):
+            raise DataspatiumError("an opening for a stair takes its outline from it: leave outline, at, width, length, depth and side null")
+        stair = self.entity(op.get("stair"))
+        if not stair.is_a("IfcStair"):
+            raise DataspatiumError("stair must name an IfcStair, not %s" % self.full_label(stair))
+        if op.get("clear_height") is None:
+            raise DataspatiumError("clear_height is required with stair: the metres to keep free above the nosings and landings")
+        clear, margin = _cs_num(op, "clear_height", positive=True), _cs_num(op, "margin", 0.0)
+        if clear > self.MAX_DEPTH or not 0 <= margin <= 5.0:
+            raise DataspatiumError("clear_height is at most %g m and margin from 0 to 5 m" % self.MAX_DEPTH)
+        s, T = self.scale, _cs_placement(stair.ObjectPlacement)
+        if abs(f["world"][2][2]) < 1.0 - 1e-6 or T is None or abs(T[2][2] - 1.0) > 1e-6:
+            raise DataspatiumError("a stair's opening is for a level slab over a stair that stands upright; give outline")
+        try:
+            flights, landings = self.stair_layout(stair)
+        except DataspatiumError:
+            raise DataspatiumError("the flights of %s are not of create_element's form, so its opening cannot be found; give outline" % self.full_label(stair)) from None
+        faces = sorted((f["world"][3][2] + z * f["world"][2][2]) * s for z in f["faces"])
+        ground, areas, lead = T[3][2] * s, [], None
+        for x in flights:
+            (ox, oy, oz), (dx, dy), run = x["o"], x["d"], (x["n"] - 1) * x["g"]
+            foot = ground + oz
+            if foot > faces[1] - 1e-6:
+                continue  # it rises from the slab or above it
+            start = (faces[0] - clear - foot - x["h"]) * x["g"] / x["h"]
+            if start > run - 1e-6:
+                continue
+            if faces[0] - foot < clear - 1e-6 and x is flights[0]:
+                self.note_once("the slab lies %.4g m above the foot of %s, less than the clear height %g m, which the opening does not mend" % (faces[0] - foot, self.full_label(stair), clear))
+            start, half = max(start, 0.0), x["width"] / 2.0 + margin
+            lead = (start, x is flights[0]) if lead is None else lead
+            areas.append(Polygon([(ox + dx * a - dy * b, oy + dy * a + dx * b) for a, b in ((start, -half), (run, -half), (run, half), (start, half))]))
+        areas += [Polygon(x["corners"]) for x in landings if faces[0] - ground - x["top"] < clear - 1e-6 and ground + x["top"] < faces[1] + 0.0005]
+        if not areas:
+            raise DataspatiumError("%s keeps %g m free under slab %s all the way, so it needs no opening there" % (self.full_label(stair), clear, self.element_label(slab)))
+        whole = unary_union([a.buffer(1e-5, join_style=2) for a in areas]).buffer(-1e-5, join_style=2).simplify(1e-5)
+        parts = self.polygons(whole)
+        if len(parts) != 1:
+            raise DataspatiumError("the parts of %s that need the opening do not meet; give an outline for each" % self.full_label(stair))
+        back = _cs_invert(f["S"])
+        pts = [_cs_at(back, _cs_at(T, (x / s, y / s, 0.0))) for x, y in parts[0].exterior.coords[:-1]]
+        if lead is not None:
+            self.notes.append("the opening for %s begins %.4g m from the first riser of its %s flight" % (self.full_label(stair), lead[0], "first" if lead[1] else "next"))
+        return [(round(p[0] * s, 6) + 0.0, round(p[1] * s, 6) + 0.0) for p in pts]
+
+
+class _Earthworks:
+    """The volumes of earth a cut in the terrain moves (1.60.0, catalogue 1.51.0)."""
+
+    def earth_volumes(self, before, after, triangles, flags):
+        """(cut, fill) in m³ between two surfaces of the same triangles, before and after a point's height changed: over each triangle the
+        difference is a plane, whose parts below and above zero are measured exactly. Triangles that are voids (flag -2) hold no ground."""
+        cut = fill = 0.0
+        for t, flag in zip(triangles, flags):
+            h = sorted(after[i][2] - before[i][2] for i in t)
+            if flag == -2 or (h[0] == 0.0 and h[2] == 0.0):
+                continue
+            a, b, c = (before[i] for i in t)
+            area = abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / 2.0
+            whole = area * sum(h) / 3.0
+            if h[0] >= 0.0:
+                fill += whole
+            elif h[2] <= 0.0:
+                cut -= whole
+            elif h[1] >= 0.0:  # one corner lower: the pyramid at it
+                low = area * -h[0] ** 3 / (3.0 * (h[1] - h[0]) * (h[2] - h[0]))
+                cut += low
+                fill += whole + low
+            else:  # one corner higher
+                high = area * h[2] ** 3 / (3.0 * (h[2] - h[1]) * (h[2] - h[0]))
+                fill += high
+                cut += high - whole
+        s = self.scale ** 3
+        return cut * s, fill * s
+
+    def note_earth(self, terrain, volumes, write):
+        """The volumes in a note and, with cut_terrain's earthworks, in the model (IFC 4.3): an IfcEarthworksCut that voids the terrain, with
+        its UndisturbedVolume, and an IfcEarthworksFill in the site, with its CompactedVolume, each only when it has any. They have a
+        place and no shape: the terrain's surface has theirs already."""
+        import ifcopenshell.api.feature
+        cut, fill = volumes
+        label = self.full_label(terrain)
+        self.notes.append("the cut in %s takes %.4g m³ of ground away and fills %.4g m³, between the surfaces before and after it (no swelling or compaction counted)" % (label, cut, fill))
+        if not write:
+            return
+        site, name = self.container(terrain) or self.site(), _ifc_text(terrain.Name) or "Terrain"
+        for cls, value, kind, qto, quantity in (("IfcEarthworksCut", cut, "CUT", "Qto_EarthworksCutBaseQuantities", "UndisturbedVolume"),
+                                                ("IfcEarthworksFill", fill, "NOTDEFINED", "Qto_EarthworksFillBaseQuantities", "CompactedVolume")):
+            if value < 0.001:
+                continue
+            e = self.root(cls, "%s %s" % (name, "cut" if kind == "CUT" else "fill"))
+            self.predefined(e, kind)
+            e.ObjectPlacement = self.m.createIfcLocalPlacement(terrain.ObjectPlacement, self.axis3(0, 0, 0))
+            if kind == "CUT":
+                ifcopenshell.api.feature.add_feature(self.m, feature=e, element=terrain)
+            else:
+                self.contain(e, site)
+            self.register(e, site, ref=False)
+            self.write_qto(e, qto, {quantity: ("volume", value)})
+
+
+class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _CoveringFits, _Constituents, _StairParts, _RoomFinishes, _Earthworks):
     """Applies a change set to an IfcOpenShell model and reports what it created, changed and deleted.
 
     The operations are the form "dataspatium-tools/1", which Dataregium takes in a change proposal as well; new operations and fields
@@ -9582,7 +9861,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         if not slab.is_a("IfcSlab"):
             raise DataspatiumError("slab_id must name a slab (IfcSlab, a roof's slab too), not %s; an opening in a wall is create_opening's" % slab.is_a())
         f = self.slab_plane(slab)
-        local = [self.plane_point(f, p) for p in self.slab_opening_plan(op)]
+        local = [self.plane_point(f, p) for p in (self.slab_opening_plan(op) if op.get("stair") in (None, "") else self.stair_well(op, slab, f))]
         hole, area = Polygon(local), self.scale * self.scale
         if not hole.is_valid or hole.area * area < 1e-6:
             raise DataspatiumError("the opening's outline crosses itself or encloses no area")
@@ -9620,6 +9899,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         """create_slab_opening's outline as (x, y) corners in metres in the storey's plane: outline, or the rectangle from at (its
         corner of the least x and y) width along x and length along y."""
         outline, at = op.get("outline"), op.get("at")
+        if op.get("clear_height") is not None or op.get("margin") is not None:
+            raise DataspatiumError("clear_height and margin are for the opening of a stair: give stair too")
         if outline is not None and (at is not None or op.get("width") is not None or op.get("length") is not None):
             raise DataspatiumError("give outline, or at with width and length, not both")
         if outline is not None:
@@ -14108,16 +14389,22 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 raise DataspatiumError("top must lie at least 0.01 m above base")
         name = str(op.get("name") or "").strip()[:255] or (_ifc_text(typ.Name) if typ is not None and typ.Name else kind.capitalize())
         for e in hosts:
-            if (self.edit_kind(e) != "wall") if kind == "CLADDING" else not e.is_a("IfcSlab") if kind in self.SLAB_COVERINGS else not e.is_a("IfcSpace"):
+            if (self.edit_kind(e) != "wall" and not e.is_a("IfcSpace")) if kind == "CLADDING" else not e.is_a("IfcSlab") if kind in self.SLAB_COVERINGS else not e.is_a("IfcSpace"):
                 break  # refused below, before anything is joined
         else:
             self.join_now()
         ctx, sides = self.bound_context(), {}
-        plans = [self.covering_wall(e, thickness, height, side, sides, levels) if kind == "CLADDING" else
+        if side is not None and any(e.is_a("IfcSpace") for e in hosts):
+            raise DataspatiumError("side is the face of a wall: a room's walls are finished on the faces toward it, so leave side null")
+        plans = [self.finish_plan(e, thickness, ctx, levels["base"], levels["top"], height) if kind == "CLADDING" and e.is_a("IfcSpace") else
+                 self.covering_wall(e, thickness, height, side, sides, levels) if kind == "CLADDING" else
                  self.covering_slab(e, thickness, side or "top") if kind in self.SLAB_COVERINGS else self.covering_space(e, kind, thickness, height, ctx)
                  for e in hosts]
         for plan in plans:
-            self.make_covering(plan, kind, typ, layers, thickness, name)
+            if "cells" in plan:
+                self.make_finish(plan, typ, name)
+            else:
+                self.make_covering(plan, kind, typ, layers, thickness, name)
 
     @staticmethod
     def polygons(geometry):
@@ -14144,7 +14431,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         from shapely.ops import unary_union
         label = "%s #%d %r" % (space.is_a(), space.id(), _ifc_text(getattr(space, "Name", None)) or "")
         if not space.is_a("IfcSpace"):
-            raise DataspatiumError("%s is not a space: FLOORING and CEILING cover spaces (IfcSpace), CLADDING covers walls" % label)
+            raise DataspatiumError("%s is not a space: FLOORING and CEILING cover spaces (IfcSpace), CLADDING covers walls and the walls of a space" % label)
         storey = self.space_storey(space)
         if storey is None:
             raise DataspatiumError("%s lies in no storey, so its covering would have none" % label)
@@ -15368,6 +15655,13 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         within, keep = op.get("within"), op.get("keep")
         if (within is not None or keep is not None) and slope is None and margin is None:
             raise DataspatiumError("within and keep bound the band that slope or margin shapes: give one of them too")
+        works = op.get("earthworks")
+        if works not in (None, True, False):
+            raise DataspatiumError("earthworks must be true, false or null")
+        if works and self.m.schema != "IFC4X3":
+            raise DataspatiumError("earthworks needs IFC 4.3: %s has no IfcEarthworksCut or IfcEarthworksFill; leave it null, and a note gives the volumes" % self.m.schema)
+        if works and level is None:
+            raise DataspatiumError("earthworks gives the volumes down and up to a level: give level too")
 
         def ring(given, what):
             if not isinstance(given, (list, tuple)) or len(given) < 3:
@@ -15390,11 +15684,12 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             if not triangles:
                 raise DataspatiumError("the outline covers all of terrain #%d; delete it instead" % e.id())
         else:
-            flat = {i for k in inside for i in triangles[k]}
+            flat, before = {i for k in inside for i in triangles[k]}, points
             if slope is not None or margin is not None:
-                points, triangles, flags = self.terrain_band(points, triangles, flags, local, flat, level, slope,
+                points, triangles, flags, before = self.terrain_band(points, triangles, flags, local, flat, level, slope,
                                                              self.u(margin) if margin is not None else None, within, keep)
             points = [(p[0], p[1], level) if i in flat else p for i, p in enumerate(points)]
+            self.note_earth(e, self.earth_volumes(before, points, triangles, flags), works)  # 1.60.0
         triangles, flags = self.terrain_tidy(points, triangles, flags)
         points, triangles = self.terrain_compact(points, triangles)
         self.replace_item(rep, item, self.terrain_item(points, triangles, flags))
@@ -15545,7 +15840,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         The points of `flat` (inside the outline and on it) are left for the caller to lay at the level. The band ends at the outline
         `within` (the plot's boundary, say) and leaves out the outlines of `keep` (other pads, say), whose rings are cut into the surface
         too, so that the ground beyond them, and on them, stays as it is; with margin, e is then the distance from the nearest of these
-        edges. Returns (points, triangles, flags), every triangle still counter-clockwise seen from above, since no point moves in
+        edges. Returns (points, triangles, flags, the points as they were), every triangle still counter-clockwise seen from above, since no point moves in
         plan."""
         from shapely.geometry import Point, Polygon
         from shapely.geometry.polygon import orient
@@ -15553,7 +15848,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         pad = orient(Polygon(outline), 1.0)
         width = margin if margin is not None else self.terrain_reach(points, triangles, pad, level, slope)
         if width < self.u(0.01):
-            return points, triangles, flags  # the ground lies at the level all round: nothing to slope
+            return points, triangles, flags, points  # the ground lies at the level all round: nothing to slope
         band = Polygon(pad.buffer(width, 4).exterior)
         region = band
         rings = [list(band.exterior.coords)[:-1]]
@@ -15587,7 +15882,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             elif abs(z - level) > slope * d:
                 z = level + math.copysign(slope * d, z - level)
             out[i] = (p[0], p[1], z)
-        return out, triangles, flags
+        return out, triangles, flags, points
 
     def terrain_tidy(self, points, triangles, flags):
         """The triangles (and their flags) without any whose area seen from above is below what create_terrain takes (twice the area

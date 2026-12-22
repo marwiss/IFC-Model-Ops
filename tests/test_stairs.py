@@ -146,5 +146,141 @@ class BoardsTest(unittest.TestCase):
         refused(self, house("IFC2X3"), "nested_in needs IFC4", element("IfcSanitaryTerminal", storey=None, nested_in="new-1", at=[0, 0]))
 
 
+BOX = [wall([0, 0], [6, 0]), wall([6, 0], [6, 4]), wall([6, 4], [0, 4]), wall([0, 4], [0, 0])]  # 5.8 by 3.8 m inside
+SPACES = {"tool": "create_spaces", "storey": "Plan 1", "rooms": [{"at": [1, 1], "name": "Bath"}], "height": 2.7}
+
+
+class FinishTest(unittest.TestCase):
+    def room(self, schema, *more):
+        model = house(schema)
+        cs = run(model, *BOX, {"tool": "create_opening", "wall_id": "new-1", "offset": 1, "width": 0.9, "height": 2.1, "fill": None},
+                 {"tool": "create_opening", "wall_id": "new-3", "offset": 2, "width": 1.2, "height": 1.2, "sill": 0.9, "fill": "window"}, SPACES, *more)
+        return model, cs
+
+    def test_a_room_s_walls(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs = self.room(schema, {"tool": "create_coverings", "ids": ["new-7"], "predefined_type": "CLADDING", "thickness": 0.02, "name": "Tiles"})
+                space, tiles = cs.refs["new-7"], cs.refs["new-8"]
+                gross, holes = 2 * (5.8 + 3.8) * 2.7, 0.9 * 2.1 + 1.2 * 1.2
+                self.assertAlmostEqual(quantity(tiles, "GrossArea"), gross, 4)
+                self.assertAlmostEqual(quantity(tiles, "NetArea"), gross - holes, 4)
+                corners = 4 * 0.02 * 0.02 * 2.7  # the mitred corners, which two faces share
+                self.assertAlmostEqual(measure(tiles)[0], (gross - holes) * 0.02 - corners, 4)
+                near(self, spans(tiles), ((0.1, 5.9), (0.1, 3.9), (0, 2.7)))
+                self.assertEqual((tiles.PredefinedType, core.ChangeSet(model).covered_space(tiles)), ("CLADDING", space))
+                self.assertEqual(rule_errors(model), [])
+                # the room grows, and the finish with it
+                run(model, edit_wall(cs.refs["new-1"], [0, 0], [7, 0]), edit_wall(cs.refs["new-2"], [7, 0], [7, 4]), edit_wall(cs.refs["new-3"], [7, 4], [0, 4]),
+                    {"tool": "update_coverings", "ids": [space.GlobalId]})
+                near(self, spans(tiles)[:2], ((0.1, 6.9), (0.1, 3.9)))
+                self.assertAlmostEqual(quantity(tiles, "GrossArea"), gross + 2 * 2.7, 4)
+
+    def test_height_and_ceiling(self):
+        model, cs = self.room("IFC4", {"tool": "create_coverings", "ids": ["new-7"], "predefined_type": "CEILING", "thickness": 0.05, "height": 2.4},
+                              {"tool": "create_coverings", "ids": ["new-7"], "predefined_type": "CLADDING", "thickness": 0.02},
+                              {"tool": "create_coverings", "ids": ["new-7"], "predefined_type": "CLADDING", "thickness": 0.01, "base": 1, "height": 1})
+        near(self, spans(cs.refs["new-9"])[2:], ((0, 2.4),))
+        near(self, spans(cs.refs["new-10"])[2:], ((1, 2),))
+        space = cs.refs["new-7"].GlobalId
+        refused(self, model, "leave side null", {"tool": "create_coverings", "ids": [space], "predefined_type": "CLADDING", "thickness": 0.02, "side": "left"})
+        refused(self, model, "and the room from 0 to 2.4 m", {"tool": "create_coverings", "ids": [space], "predefined_type": "CLADDING", "thickness": 0.02, "height": 2.6})
+
+    def test_a_wall_that_ends_in_the_room(self):
+        """It is finished on both sides and round its end."""
+        model = house("IFC4")
+        cs = run(model, *BOX, wall([3, 0], [3, 2], thickness=0.1), SPACES, {"tool": "create_coverings", "ids": ["new-6"], "predefined_type": "CLADDING", "thickness": 0.02})
+        self.assertAlmostEqual(quantity(cs.refs["new-7"], "NetArea"), (2 * (5.8 + 3.8) + 2 * 1.9) * 2.7, 4)
+
+
+def edit_wall(e, start, end):
+    return {"tool": "edit_element", "id": e.GlobalId, "start": start, "end": end}
+
+
+class StairWellTest(unittest.TestCase):
+    SLAB = {"tool": "create_slab", "storey": "Plan 1", "outline": [[-3, -3], [9, -3], [9, 9], [-3, 9]], "thickness": 0.2}
+
+    def test_from_the_clear_height(self):
+        for schema in SCHEMAS:
+            for turn, begins in ((None, 0.68), (90, 0.68), (180, 0.0)):
+                with self.subTest("%s %s" % (schema, turn)):
+                    model = house(schema)
+                    st = {"risers": 16, "riser_height": 0.175, "tread_length": 0.28, "width": 1.0}
+                    if turn:
+                        st.update(turn="left", angle=turn)
+                    cs = run(model, element("IfcStair", at=[1, 1], stair=st), dict(self.SLAB, top=2.8),
+                             {"tool": "create_slab_opening", "slab_id": "new-2", "stair": "new-1", "clear_height": 2.0, "margin": 0.05})
+                    slab, hole = cs.refs["new-2"], cs.refs["new-3"]
+                    x, y, _ = spans(hole)
+                    self.assertAlmostEqual(x[0], 1 + begins, 4)
+                    if turn is None:
+                        near(self, (x, y), ((1 + begins, 1 + 15 * 0.28), (0.45, 1.55)))
+                        self.assertAlmostEqual(12 * 12 - quantity(slab, "NetArea"), (15 * 0.28 - begins) * 1.1, 3)
+                    self.assertTrue(any("begins 0.68 m from the first riser" in n for n in cs.notes), cs.notes)
+                    self.assertEqual(rule_errors(model), [])
+
+    def test_refusals(self):
+        model = house("IFC4")
+        cs = run(model, element("IfcStair", at=[1, 1], stair=STEPS), dict(self.SLAB, top=4.2))
+        stair, slab = cs.refs["new-1"].GlobalId, cs.refs["new-2"].GlobalId
+        well = {"tool": "create_slab_opening", "slab_id": slab, "stair": stair, "clear_height": 2}
+        refused(self, model, "needs no opening", well)
+        refused(self, model, "clear_height is required", dict(well, clear_height=None))
+        refused(self, model, "leave outline", dict(well, at=[0, 0]))
+        refused(self, model, "give stair too", dict(well, stair=None))
+
+
+class EarthTest(unittest.TestCase):
+    """A slope of 1:10 along x, 20 by 20 m, cut to a level."""
+    GROUND = {"tool": "create_terrain", "grid": {"origin": [0, 0], "step": 2, "rows": [[0.2 * x for x in range(11)]] * 11}}
+    PAD = [[5, 5], [15, 5], [15, 15], [5, 15]]
+
+    def test_volumes(self):
+        for schema in SCHEMAS[1:]:
+            with self.subTest(schema):
+                model = house(schema)
+                works = True if schema.startswith("IFC4X3") else None
+                cs = run(model, self.GROUND, {"tool": "cut_terrain", "id": "new-1", "outline": self.PAD, "level": 1.0, "margin": 0.01, "earthworks": works})
+                # 10 m of slope from 0.5 to 1.5: half is a wedge of 5 by 10 by 0.5 / 2
+                note = next(n for n in cs.notes if "takes" in n)
+                self.assertIn("takes 12.5", note)
+                self.assertIn("fills 12.5", note)
+                if works:
+                    cut, fill = model.by_type("IfcEarthworksCut")[0], model.by_type("IfcEarthworksFill")[0]
+                    self.assertEqual(cut.VoidsElements[0].RelatingBuildingElement, cs.refs["new-1"])
+                    self.assertAlmostEqual(quantity(cut, "UndisturbedVolume"), 12.5, 1)
+                    self.assertAlmostEqual(quantity(fill, "CompactedVolume"), 12.5, 1)
+                    measure(cs.refs["new-1"])
+                    run(model, {"tool": "cut_terrain", "id": cs.refs["new-1"].GlobalId, "outline": [[1, 1], [3, 1], [3, 3], [1, 3]], "level": 0, "earthworks": True})
+                    self.assertEqual(len(model.by_type("IfcEarthworksCut")), 2)
+                self.assertEqual(rule_errors(model), [])
+
+    def test_exact_between_surfaces(self):
+        """The volumes are those between the two surfaces, whatever the band is."""
+        model = house("IFC4")
+        cs = run(model, self.GROUND)
+        ground = cs.refs["new-1"]
+
+        def under():
+            _, _, points, triangles, _ = core.ChangeSet(model).terrain_of(ground)
+            total = 0.0
+            for t in triangles:
+                a, b, c = (points[i] for i in t)
+                total += abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / 6 * (a[2] + b[2] + c[2])
+            return total * cs.scale ** 3
+        for more in ({"slope": 0.5}, {"margin": 2}, {}):
+            before = under()
+            cs2 = core.ChangeSet(model)
+            seen, measured = [], cs2.earth_volumes
+            cs2.earth_volumes = lambda *a: seen.append(measured(*a)) or seen[-1]
+            cs2.apply([dict({"tool": "cut_terrain", "id": ground.GlobalId, "outline": self.PAD, "level": 0.6 + 0.3 * len(more)}, **more)])
+            self.assertAlmostEqual(under() - before, seen[0][1] - seen[0][0], 3)
+
+    def test_refusals(self):
+        old, new = house("IFC4"), house("IFC4X3_ADD2")
+        for model, words, more in ((old, "earthworks needs IFC 4.3", {"level": 1}), (new, "give level too", {})):
+            refused(self, model, words, self.GROUND, dict({"tool": "cut_terrain", "id": "new-1", "outline": self.PAD, "earthworks": True}, **more))
+
+
 if __name__ == "__main__":
     unittest.main()

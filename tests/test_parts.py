@@ -209,7 +209,7 @@ class CoveringTest(unittest.TestCase):
         clad = run(model, {"tool": "create_coverings", "ids": [wall_2.GlobalId], "predefined_type": "CLADDING", "thickness": 0.02}).refs["new-1"]
         run(model, {"tool": "create_spaces", "storey": "Plan 1", "rooms": [{"name": "Out", "outline": [[20, 0], [22, 0], [22, 2], [20, 2]]}], "height": 2.7})
         other = [s for s in model.by_type("IfcSpace") if s != space][0]
-        for op, why in (({"ids": [clad.GlobalId]}, "not a flooring"), ({"ids": [other.GlobalId]}, "no flooring or ceiling"), ({"ids": [floor.GlobalId], "height": 2}, "for ceilings"),
+        for op, why in (({"ids": [clad.GlobalId]}, "not a flooring"), ({"ids": [other.GlobalId]}, "no flooring, ceiling or wall finish"), ({"ids": [floor.GlobalId], "height": 2}, "for ceilings"),
                         ({"ids": [ceiling.GlobalId], "height": 2, "under_slab": True}, "not both")):
             with self.assertRaisesRegex(core.DataspatiumError, why):
                 run(model, dict({"tool": "update_coverings"}, **op))
