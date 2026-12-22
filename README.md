@@ -585,6 +585,10 @@ for every program that models through them: buttons and the mouse, code and AI, 
   or none (`null`, a gable), over an outline with inner corners too: the faces are those of the weighted straight skeleton, one `IfcSlab`
   `ROOF` per side, their undersides meeting exactly in hips, ridges and valleys. The `IfcRoof` is `HIP_ROOF`, or `FREEFORM` where a side is
   a gable. `extend_walls` fits a wall under the faces above it, and refuses one that crosses a valley.
+- **Falls toward drains** (1.57.0, catalogue 1.48.0): `falls` on `create_slab` makes a roof deck or a wet room's floor whose top falls to its
+  drains: level at the edges and along the ridges midway between drains, by the least `fall` in percent or a `depth`, with a level underside
+  or one parallel to the top. The body is an `IfcFacetedBrep` (all three schemas); area, perimeter and volume are exact, also net of openings
+  through it, and it bounds the rooms over and under it.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

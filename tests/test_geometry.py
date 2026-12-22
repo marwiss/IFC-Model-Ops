@@ -494,5 +494,73 @@ class PitchedRoofTest(GeometryTest):
         self.refused([self.roof([[0, 0], [5, 0], [10, 0], [10, 6], [0, 6]], [30, 40, 30, 30, 30])], "one pitch")
 
 
+class FallsTest(GeometryTest):
+    """create_slab's falls (P-295)."""
+
+    def deck(self, outline, drains, fall=None, depth=None, underside="level", **more):
+        return dict({"tool": "create_slab", "storey": "Plan 1", "outline": outline, "thickness": 0.3, "name": "Deck",
+                     "falls": {"drains": drains, "fall": fall, "depth": depth, "underside": underside}}, **more)
+
+    def test_one_drain(self):
+        """A pyramid cut out of the slab's top: volume, corners, the least fall along the diagonal and quantities."""
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs = made([self.deck([[0, 0], [6, 0], [6, 8], [0, 8]], [[3, 4]], fall=1)], schema)
+                e = cs.refs["new-1"]
+                self.assertAlmostEqual(measure(e)[0], 48 * 0.3 - 48 * 0.05 / 3, 6)
+                self.assertEqual(measure(e)[1], {(x, y, z) for x in (0.0, 6.0) for y in (0.0, 8.0) for z in (0.0, -0.3)} | {(3.0, 4.0, -0.05)})
+                self.assertEqual((quantities(e)["GrossArea"], quantities(e)["Perimeter"]), (48.0, 28.0))
+                self.assertNotIn("Width", quantities(e))
+                self.assertEqual(e.Representation.Representations[0].RepresentationType, "Brep")
+                self.assertTrue(any("1 % at the least" in n for n in cs.notes), cs.notes)
+                self.sound(model, e)
+
+    def test_two_drains_and_a_hole(self):
+        """Two drains in an L share a level ridge midway; an opening through the deck leaves its net volume exact."""
+        L = [[0, 0], [10, 0], [10, 4], [4, 4], [4, 9], [0, 9]]
+        hole = {"tool": "create_slab_opening", "slab_id": "new-1", "outline": None, "at": [7, 1], "width": 1, "length": 1, "depth": None, "side": None, "name": None}
+        for underside in ("level", "parallel"):
+            for schema in SCHEMAS:
+                with self.subTest((underside, schema)):
+                    model, cs = made([self.deck(L, [[2, 2], [7.5, 2], [2, 7]], depth=0.06, underside=underside), hole], schema)
+                    e = cs.refs["new-1"]
+                    self.sound(model, e)
+                    self.assertAlmostEqual(quantities(e)["GrossVolume"], 60 * 0.3 - (60 * 0.06 / 3 if underside == "level" else 0), 6)
+                    self.assertEqual(quantities(e)["NetArea"], 59.0)
+                    self.assertTrue(any(abs(p[0] - 4.75) < 1e-6 and p[2] == 0.0 for p in measure(e)[1]), "the ridge between the first two")
+
+    def test_typed_mirrored_and_moved(self):
+        steps = [{"tool": "define_type", "kind": "slab", "name": "Deck", "layers": [{"material": "Screed", "thickness": 0.05}, {"material": "Concrete", "thickness": 0.2}]},
+                 self.deck([[0, 0], [6, 0], [6, 4], [0, 4]], [[1, 1]], fall=2, underside="parallel", thickness=None, type="new-1")]
+        model, cs = made(steps)
+        e = cs.refs["new-2"]
+        self.assertEqual((quantities(e)["Width"], el.get_material(e).is_a()), (0.25, "IfcMaterialLayerSetUsage"))
+        volume = measure(e)[0]
+        self.assertAlmostEqual(volume, 24 * 0.25, 6)
+        cs.apply([{"tool": "mirror_elements", "ids": [e.GlobalId], "start": [0, 0], "end": [0, 1]}, {"tool": "transform_elements", "ids": [e.GlobalId], "dx": 1, "dy": 0, "dz": 0}])
+        self.assertAlmostEqual(measure(e)[0], volume, 6)
+        self.assertEqual(min(measure(e)[1], key=lambda p: p[2])[:2], (0.0, 1.0))
+        self.sound(model, e)
+
+    def test_room_under_it(self):
+        """A room between two such slabs has them as its floor and its ceiling."""
+        box = [[0, 0], [4, 0], [4, 4], [0, 4]]
+        model, cs = made([wall(a, b) for a, b in zip(box, box[1:] + box[:1])] + [self.deck(box, [[2, 2]], depth=0.02), self.deck(box, [[2, 2]], depth=0.05, storey="Plan 2"),
+                         {"tool": "create_spaces", "storey": "Plan 1", "rooms": None, "height": 2.7}])
+        room = model.by_type("IfcSpace")[0]
+        self.assertEqual({r.RelatedBuildingElement.id() for r in model.by_type("IfcRelSpaceBoundary") if r.RelatingSpace == room and r.RelatedBuildingElement.is_a("IfcSlab")},
+                         {cs.refs["new-5"].id(), cs.refs["new-6"].id()})
+        self.assertEqual(rule_errors(model), [])
+
+    def test_refusals(self):
+        box = [[0, 0], [6, 0], [6, 8], [0, 8]]
+        self.refused([self.deck(box, [[7, 4]], fall=1)], "within the slab")
+        self.refused([self.deck(box, [[3, 4]], fall=1, depth=0.1)], "one of the two")
+        self.refused([self.deck(box, [[3, 4]], depth=0.295)], "not deep enough")
+        self.refused([self.deck([[0, 0], [10, 0], [10, 4], [4, 4], [4, 9], [0, 9]], [[8, 2]], fall=1)], "add a drain")
+        self.refused([self.deck(box, [[3, 4]], fall=1, slope={"direction": 0, "angle": 2, "rise": None, "at": None})], "not both")
+        self.refused([self.deck(box, [[3, 4]], fall=1), {"tool": "create_slab_opening", "slab_id": "new-1", "outline": None, "at": [1, 1], "width": 1, "length": 1, "depth": 0.1, "side": None, "name": None}], "recess")
+
+
 if __name__ == "__main__":
     unittest.main()
