@@ -35,7 +35,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.47.0"
+__version__ = "1.48.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -3625,18 +3625,34 @@ class _ChangeSet:
         """Properties of one set on elements or types. A set named Pset_... or Qto_... must be IfcOpenShell's template of that name in
         the file's schema (property_template), and its properties are spelled and checked as the template says (checked_properties); a
         Qto_ set becomes an IfcElementQuantity. A set of the model's own takes text, numbers and booleans as they come, though not a
-        number with its unit written after it. The element's own set of the name is edited, never its type's (put_properties)."""
+        number with its unit written after it. The element's own set of the name is edited, never its type's (put_properties).
+        Since 1.48.0 a value may be of each kind a template names (property_value), and the set may go on materials (materials: their
+        names or STEP ids) and profiles (profiles: their ProfileNames or STEP ids) beside or instead of ids (property_resources)."""
         name = str(op.get("pset") or "").strip()
         props = op.get("properties")
         if not name or not isinstance(props, dict) or not props:
             raise DataspatiumError("pset and properties (an object of name: value) are required")
+        if op.get("ids") is None and op.get("materials") is None and op.get("profiles") is None:
+            raise DataspatiumError("give ids (elements, types or the spatial structure), materials (the model's materials by name or id), profiles (its profiles by name or id) or a mix")
         template, name = self.property_template(name)
         values = self.checked_properties(template, name, props)
-        elements = self.elements(op)
+        elements = self.elements(op) if op.get("ids") is not None else []
+        # A material or a profile named among ids by its STEP id is taken as one of materials or profiles.
+        named = [e.id() for e in elements if any(e.is_a(c) for c in self.RESOURCE_CLASSES if _ifc_declaration(self.schema_def(), c) is not None)]
+        elements = [e for e in elements if e.id() not in named]
+        resources = self.property_resources(dict(op, materials=list(op.get("materials") or ()) + [i for i in named if not self.m.by_id(i).is_a("IfcProfileDef")] or None,
+                                                 profiles=list(op.get("profiles") or ()) + [i for i in named if self.m.by_id(i).is_a("IfcProfileDef")] or None), template, name)
+        for e in elements:
+            if template is not None and not self.project_template(template) and self.resource_template(template):
+                raise DataspatiumError("%s is a set of %s, not of an %s: give the %s in %s" % (
+                    name, template.ApplicableEntity, e.is_a(), *(("material", "materials") if "Material" in str(template.ApplicableEntity) else ("profile", "profiles"))))
         own = template is not None and self.project_template(template)
         if own:
             for e in elements:
                 self.template_fits(template, e)
+        for x in resources:
+            self.put_properties(x, template, name, values)
+            self._step_touched.add(x.id())  # the material or the profile is what the step changed
         for e in elements:
             pset = self.put_properties(e, template, name, values)
             if own:
@@ -3649,6 +3665,77 @@ class _ChangeSet:
                     if prop in values:
                         self.marks[prop].pop(e.id(), None)
             self.touch(e)
+
+    RESOURCE_CLASSES = ("IfcMaterialDefinition", "IfcMaterial", "IfcProfileDef")
+
+    def resource_template(self, template):
+        """Whether a standard template applies only to materials and profiles (its ApplicableEntity names nothing else), such as
+        Pset_MaterialCommon and Pset_ProfileMechanical."""
+        classes = self.template_classes(template)
+        return bool(classes) and all(c.startswith("IfcMaterial") or "ProfileDef" in c for c in classes)
+
+    @staticmethod
+    def template_classes(template):
+        """The classes of a template's ApplicableEntity, without a predefined type or a category after a slash, nor IFC2X3's schema
+        part before one (IFCSHAREDBLDGELEMENTS/IfcBeam)."""
+        out = []
+        for entry in str(template.ApplicableEntity or "").split(","):
+            parts = [p.strip() for p in entry.split("/")]
+            cls = next((p for p in parts if p.startswith("Ifc")), "")
+            cls = re.split(r"[\[\s(]", cls)[0]
+            if cls:
+                out.append(cls)
+        return out
+
+    def property_resources(self, op, template, name):
+        """set_properties' materials and profiles (1.48.0): each material of the names given (every IfcMaterial of a name) or the
+        IfcMaterialDefinition of a STEP id, each profile of the ProfileNames given or the IfcProfileDef of a STEP id. A quantity set goes
+        on objects only; a standard set (Pset_) only where its template applies (its ApplicableEntity names the material's or the
+        profile's class or a class above it); a project template (define_pset_template) applies to objects only. IFC2X3 writes a
+        material's set as an IfcExtendedMaterialProperties and has no property sets on profiles, which is refused."""
+        out = []
+        for field, base, label, attr in (("materials", ("IfcMaterialDefinition", "IfcMaterial"), "material", "Name"), ("profiles", ("IfcProfileDef",), "profile", "ProfileName")):
+            given = op.get(field)
+            if given is None:
+                continue
+            if not isinstance(given, (list, tuple)) or not given:
+                raise DataspatiumError("%s must be a list of the model's %ss, by name or STEP id, or null" % (field, label))
+            if len(given) > self.MAX_IDS:
+                raise DataspatiumError("at most %d %s in one step" % (self.MAX_IDS, field))
+            if field == "profiles" and self.m.schema == "IFC2X3":
+                raise DataspatiumError("IFC2X3 has no property sets on profiles (its IfcProfileProperties are fixed attributes; IfcProfileProperties with properties came with IFC4)")
+            pool = [x for b in base if _ifc_declaration(self.schema_def(), b) is not None for x in self.m.by_type(b)]
+            for item in given:
+                if isinstance(item, int) and not isinstance(item, bool):
+                    x = self.entity_by_id(field, item)
+                    if not any(x.is_a(b) for b in base if _ifc_declaration(self.schema_def(), b) is not None):
+                        raise DataspatiumError("#%d is an %s, not a %s" % (item, x.is_a(), label))
+                    found = [x]
+                else:
+                    text = str(item or "").strip()
+                    found = [x for x in pool if text and x.is_a("IfcMaterial" if label == "material" else "IfcProfileDef") and str(getattr(x, attr, None) or "") == text]
+                    if not found:
+                        known = sorted({str(getattr(x, attr)) for x in pool if getattr(x, attr, None)})
+                        raise DataspatiumError("the model has no %s named %r; its %ss are %s" % (label, text, label, ", ".join(known[:30]) or "none"))
+                out.extend(x for x in found if x not in out)
+        for x in out:
+            what = "%s %s" % (x.is_a(), _ifc_text(getattr(x, "Name", None) or getattr(x, "ProfileName", None)) or "#%d" % x.id())
+            if name.lower().startswith("qto_"):
+                raise DataspatiumError("%s: a quantity set goes on objects and types, not on a %s" % (what, "profile" if x.is_a("IfcProfileDef") else "material"))
+            if template is None:
+                continue
+            if self.project_template(template):
+                raise DataspatiumError("%s: the template %s applies to %s, not to a material or a profile" % (what, template.Name, template.ApplicableEntity or "IfcObject"))
+            classes = [c for c in self.template_classes(template)]
+            fits = []
+            for c in classes:
+                if c == "IfcMaterialDefinition" and _ifc_declaration(self.schema_def(), c) is None:
+                    c = "IfcMaterial"
+                if _ifc_declaration(self.schema_def(), c) is not None and x.is_a(c):
+                    fits.append(c)
+            if not fits:
+                raise DataspatiumError("%s: %s is a set of %s, not of an %s" % (what, name, template.ApplicableEntity, x.is_a()))
+        return out
 
     # -- property set templates of the project's own (1.30.0, catalogue 1.26.0)
     TEMPLATE_TYPES = ("PSET_TYPEDRIVENOVERRIDE", "PSET_OCCURRENCEDRIVEN", "PSET_TYPEDRIVENONLY")
@@ -14599,8 +14686,19 @@ class _ChangeSet:
                    ("IfcCurtainWall", "Pset_CurtainWallCommon"), ("IfcCurtainWallType", "Pset_CurtainWallCommon"))
     LENGTH_MEASURES = ("IfcLengthMeasure", "IfcPositiveLengthMeasure", "IfcNonNegativeLengthMeasure")
     ANGLE_MEASURES = ("IfcPlaneAngleMeasure", "IfcPositivePlaneAngleMeasure")
-    VALUE_KINDS = {"P_BOUNDEDVALUE": "a bounded value (a range)", "P_LISTVALUE": "a list of values", "P_TABLEVALUE": "a table",
-                   "P_REFERENCEVALUE": "a reference to another entity"}
+    # The kinds of property a template names (IfcSimplePropertyTemplate.TemplateType, and P_COMPLEX of an IfcComplexPropertyTemplate),
+    # as a message says them and as set_properties takes them (1.48.0, catalogue 1.41.0).
+    VALUE_KINDS = {"P_SINGLEVALUE": "a single value", "P_ENUMERATEDVALUE": "one of its values", "P_BOUNDEDVALUE": "a bounded value (a range)",
+                   "P_LISTVALUE": "a list of values", "P_TABLEVALUE": "a table", "P_REFERENCEVALUE": "a reference to another entity",
+                   "P_COMPLEX": "a complex property"}
+    VALUE_FORMS = {"P_SINGLEVALUE": "a text, a number or true/false", "P_ENUMERATEDVALUE": "one of its values (a list of them for several)",
+                   "P_BOUNDEDVALUE": '{"lower": ..., "upper": ..., "set_point": ...}', "P_LISTVALUE": '{"list": [...]}',
+                   "P_TABLEVALUE": '{"defining": [...], "defined": [...]}', "P_REFERENCEVALUE": '{"material": name or id} or {"reference": id}',
+                   "P_COMPLEX": '{"properties": {name: value}}'}
+    # The keys of a value given as an object, by the kind they make; ifc_class goes with reference (read_properties gives it).
+    VALUE_KEYS = (("P_LISTVALUE", {"list"}), ("P_BOUNDEDVALUE", {"lower", "upper", "set_point"}), ("P_TABLEVALUE", {"defining", "defined"}),
+                  ("P_REFERENCEVALUE", {"material", "reference", "ifc_class"}), ("P_COMPLEX", {"properties"}))
+    MAX_PROPERTY_VALUES = 250  # the values of a list, and of each of a table's two lists
     QUANTITY_MEASURES = {"Q_LENGTH": "IfcLengthMeasure", "Q_AREA": "IfcAreaMeasure", "Q_VOLUME": "IfcVolumeMeasure", "Q_COUNT": "IfcCountMeasure",
                          "Q_WEIGHT": "IfcMassMeasure", "Q_TIME": "IfcTimeMeasure", "Q_NUMBER": "IfcNumericMeasure"}
 
@@ -14657,7 +14755,8 @@ class _ChangeSet:
     def checked_properties(self, template, name, props):
         """{property: value} to write: for a template's set each property spelled as the template has it, with its value checked
         (property_value), and a property the template lacks an error with the nearest names; for a set of the model's own the values as
-        they come, but never a number with its unit written after it."""
+        they come, but never a number with its unit written after it, and a value given as an object as its keys say (own_kind_value).
+        A complex property's template passes for a set's, for the properties in it."""
         out = {}
         props_of = {str(p.Name).lower(): p for p in ((template.HasPropertyTemplates or ()) if template is not None else ()) if p.Name}
         for key, value in props.items():
@@ -14665,6 +14764,9 @@ class _ChangeSet:
             if not key:
                 raise DataspatiumError("every property needs a name")
             if template is None:
+                if isinstance(value, (dict, list, tuple)):
+                    out[key] = self.own_kind_value("%s.%s" % (name, key), value)
+                    continue
                 self.no_unit("%s.%s" % (name, key), value)
                 out[key] = _ifc_value(value)
                 continue
@@ -14722,16 +14824,25 @@ class _ChangeSet:
         false). A measure is a number, without a unit written after it: above zero for a positive measure, at least zero for a
         non-negative one and 0 to 1 for a normalised ratio, a whole number for an integer or a count; lengths, areas and volumes come in
         metres, m² and m³ and angles in degrees, and are written in the file's units. A label or an identifier is text without a unit
-        after a number (a number becomes its text), a date YYYY-MM-DD, and an enumeration one of its values in any case. A quantity
-        (Q_LENGTH, Q_AREA ...) is a number of zero or more in the same units. A bounded, list, table or reference value is refused:
-        set_properties writes single values. A measure the file's schema lacks (IFC4's date in IFC2X3) is written as a label or a real."""
+        after a number (a number becomes its text), a date YYYY-MM-DD, and an enumeration one of its values in any case (a list of them
+        for several). A quantity (Q_LENGTH, Q_AREA ...) is a number of zero or more in the same units. Since 1.48.0 the template's other
+        kinds are written as well, each given as an object (VALUE_FORMS): a bounded value {lower, upper, set_point}, a list {list}, a
+        table {defining, defined} (the template's PrimaryMeasureType the defining values', its SecondaryMeasureType the defined
+        values'), a reference {material} or {reference} (reference_target) and a complex property {properties} (complex_value); a value
+        of another kind than the template's is refused, naming the template. A measure the file's schema lacks (IFC4's date in IFC2X3)
+        is written as a label or a real."""
         where = "%s.%s" % (pset, prop.Name)
+        if prop.is_a("IfcComplexPropertyTemplate"):
+            return self.complex_value(pset, prop, value)
         kind = str(prop.TemplateType or "P_SINGLEVALUE").strip()
         measure = str(prop.PrimaryMeasureType or "").strip() or None
         if kind.startswith("Ifc"):  # three properties of IFC4's templates name their measure as the template type
             kind, measure = "P_SINGLEVALUE", measure or kind
+        given = self.value_kind(where, value)
         per = {"length": self.scale, "area": self.unit_scale("AREAUNIT"), "volume": self.unit_scale("VOLUMEUNIT")}
         if kind.startswith("Q_"):
+            if given != "P_SINGLEVALUE":
+                raise DataspatiumError("%s is a quantity, a number, not %s" % (where, self.VALUE_KINDS[given]))
             number = self.number_of(where, value, kind)
             if number < 0:
                 raise DataspatiumError("%s is a quantity of zero or more, not %g" % (where, number))
@@ -14747,19 +14858,71 @@ class _ChangeSet:
         if kind == "P_ENUMERATEDVALUE":
             enumerators = prop.Enumerators
             items = [str(getattr(v, "wrappedValue", v)) for v in ((enumerators.EnumerationValues or ()) if enumerators is not None else ())]
-            hit = None if isinstance(value, bool) else next((i for i in items if i.lower() == str(value).strip().lower()), None)
-            if hit is None:
-                raise DataspatiumError("%s takes one of %s, not %r" % (where, ", ".join(items), value))
-            return ("enum", hit, "IfcLabel", str(getattr(enumerators, "Name", None) or "PEnum_" + str(prop.Name)), items)
-        if kind != "P_SINGLEVALUE":
-            raise DataspatiumError("%s is %s, which set_properties does not write; leave it out" % (where, self.VALUE_KINDS.get(kind, kind)))
-        measure = measure or "IfcLabel"
+            chosen = value if isinstance(value, (list, tuple)) and value else [value]
+            if len(chosen) > self.MAX_PROPERTY_VALUES:
+                raise DataspatiumError("%s: at most %d values" % (where, self.MAX_PROPERTY_VALUES))
+            hits = []
+            for one in chosen:
+                hit = None if isinstance(one, (bool, dict, list, tuple)) else next((i for i in items if i.lower() == str(one).strip().lower()), None)
+                if hit is None:
+                    raise DataspatiumError("%s takes one of %s (the template %s), not %r" % (where, ", ".join(items), pset, one))
+                if hit not in hits:
+                    hits.append(hit)
+            return ("enum", hits, "IfcLabel", str(getattr(enumerators, "Name", None) or "PEnum_" + str(prop.Name)), items)
+        if kind not in self.VALUE_KINDS or kind == "P_COMPLEX":
+            raise DataspatiumError("%s is %s, which set_properties does not write; leave it out" % (where, kind))
+        if given != kind:
+            raise DataspatiumError("%s is %s in the template %s, not %s: give it as %s"
+                                   % (where, self.VALUE_KINDS[kind], pset, self.VALUE_KINDS[given], self.VALUE_FORMS[kind]))
+        if kind == "P_SINGLEVALUE":
+            return self.measure_value(where, measure or "IfcLabel", value)
+        if kind == "P_LISTVALUE":
+            return ("list", self.measure_list(where, measure, value.get("list"), "list"))
+        if kind == "P_BOUNDEDVALUE":
+            return ("bounded", self.bounds(where, measure, value))
+        if kind == "P_TABLEVALUE":
+            return ("table",) + self.table(where, measure, str(prop.SecondaryMeasureType or "").strip() or None, value)
+        return ("reference", self.reference_target(where, measure, value))
+
+    def value_kind(self, where, value):
+        """The kind a value is given as: P_SINGLEVALUE for a text, a number, a boolean or a list (an enumeration's values), else the kind
+        the keys of its object make (VALUE_KEYS), the keys of one kind only."""
+        if not isinstance(value, dict):
+            return "P_SINGLEVALUE"
+        keys = set(value)
+        for kind, allowed in self.VALUE_KEYS:
+            if keys and keys <= allowed:
+                if kind == "P_REFERENCEVALUE" and len(keys & {"material", "reference"}) != 1:
+                    break
+                return kind
+        raise DataspatiumError("%s: a value given as an object is one of %s" % (where, "; ".join(self.VALUE_FORMS[k] for k, _ in self.VALUE_KEYS)))
+
+    def measure_value(self, where, measure, value):
+        """A single value of the measure as the file takes it (property_value's rules for a single value); a select of measures (such as
+        IfcValue) takes the value's own: a boolean IfcBoolean, a whole number IfcInteger, another number IfcReal, a text IfcLabel."""
+        if measure == "IfcComplexNumber" and _ifc_declaration(self.schema_def(), measure) is not None:
+            if not isinstance(value, (list, tuple)) or len(value) != 2 or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in value):
+                raise DataspatiumError("%s is a complex number (IfcComplexNumber), [real part, imaginary part], not %r" % (where, value))
+            return self.m.create_entity(measure, [float(v) for v in value])
+        if isinstance(value, (dict, list, tuple)) or value is None:
+            raise DataspatiumError("%s is a single value (%s), not %s" % (where, measure, "null" if value is None else "a list" if isinstance(value, (list, tuple)) else "an object"))
+        decl = _ifc_declaration(self.schema_def(), measure)
+        if decl is not None and decl.as_select_type() is not None:
+            if isinstance(value, bool):
+                measure = "IfcBoolean"
+            elif isinstance(value, int):
+                measure = "IfcInteger"
+            elif isinstance(value, float):
+                measure = "IfcReal"
+            else:
+                measure = "IfcLabel"
         base = self.base_type(measure)
         if base is None and _ifc_declaration(self.schema_def(), measure) is None:  # a measure of a later schema
             base = "BOOL" if measure in ("IfcBoolean", "IfcLogical") else "STRING" if measure in ("IfcDate", "IfcDateTime", "IfcTime", "IfcDuration", "IfcURIReference") else "DOUBLE"
             spelled = {"BOOL": "IfcBoolean", "STRING": "IfcLabel"}.get(base, "IfcReal")
         else:
             spelled = measure
+        per = {"length": self.scale, "area": self.unit_scale("AREAUNIT"), "volume": self.unit_scale("VOLUMEUNIT")}
         if base in ("BOOL", "LOGICAL"):
             flag = value if isinstance(value, bool) else {"true": True, "false": False}.get(str(value).strip().lower())
             if flag is None:
@@ -14782,7 +14945,7 @@ class _ChangeSet:
                 number = math.radians(number) / self.unit_scale("PLANEANGLEUNIT")
             return self.m.create_entity(spelled, int(number) if base == "INT" else round(float(number), 12))
         if base == "STRING":
-            if isinstance(value, bool) or value is None:
+            if isinstance(value, bool):
                 raise DataspatiumError("%s is text (%s), not %r" % (where, measure, value))
             text = (str(int(value)) if float(value).is_integer() else repr(float(value))) if isinstance(value, (int, float)) else str(value).strip()
             if measure == "IfcDate" and not (len(text) == 10 and text[4] == "-" and text[7] == "-" and text.replace("-", "").isdigit()):
@@ -14793,11 +14956,192 @@ class _ChangeSet:
             return self.m.create_entity(spelled, text)
         raise DataspatiumError("%s is a %s, which set_properties does not write; leave it out" % (where, measure))
 
+    def measure_list(self, where, measure, given, field):
+        """A list's (or a table's column's) values, each a single value of the measure (measure_value), 1 to MAX_PROPERTY_VALUES of them,
+        all of one measure (IFC's rule on a list's and a table's values); a property of a set of the model's own (measure None) takes
+        the values' own measure, as own_kind_value does."""
+        if not isinstance(given, (list, tuple)) or not given or len(given) > self.MAX_PROPERTY_VALUES:
+            raise DataspatiumError("%s: %s is a list of 1 to %d values" % (where, field, self.MAX_PROPERTY_VALUES))
+        if measure is None:
+            measure = self.own_measure(where, given)
+        out = [self.measure_value("%s %s[%d]" % (where, field, i), measure, v) for i, v in enumerate(given)]
+        if len({v.is_a() for v in out}) > 1:
+            raise DataspatiumError("%s: the values of %s are of one kind, not %s" % (where, field, ", ".join(sorted({v.is_a() for v in out}))))
+        return out
+
+    def own_measure(self, where, values):
+        """The measure of plain values of a set of the model's own: IfcBoolean for booleans, IfcInteger for whole numbers, IfcReal for
+        numbers with a decimal among them, IfcLabel for texts; a mix of these refused."""
+        kinds = set()
+        for v in values:
+            if isinstance(v, bool):
+                kinds.add("IfcBoolean")
+            elif isinstance(v, (int, float)):
+                kinds.add("IfcInteger" if isinstance(v, int) else "IfcReal")
+            elif isinstance(v, str):
+                self.no_unit(where, v)
+                kinds.add("IfcLabel")
+            else:
+                raise DataspatiumError("%s: each value is a text, a number or true/false" % where)
+        if kinds == {"IfcInteger", "IfcReal"}:
+            return "IfcReal"
+        if len(kinds) != 1:
+            raise DataspatiumError("%s: the values are of one kind, texts, numbers or true/false, not a mix" % where)
+        return kinds.pop()
+
+    def bounds(self, where, measure, value):
+        """A bounded value's {attribute: value}: lower, upper and set_point (each optional, null for none) as single values of the
+        measure, at least a lower or an upper bound, the lower not above the upper, and no set point in IFC2X3 (it came with IFC4)."""
+        given = {k: value.get(k) for k in ("lower", "upper", "set_point") if value.get(k) is not None}
+        if "lower" not in given and "upper" not in given:
+            raise DataspatiumError("%s: a bounded value needs a lower or an upper bound, or both" % where)
+        if "set_point" in given and self.m.schema == "IFC2X3":
+            raise DataspatiumError("%s: IFC2X3's bounded value has no set point (SetPointValue came with IFC4); leave set_point out" % where)
+        if measure is None:
+            measure = self.own_measure(where, list(given.values()))
+        out = {attr: self.measure_value("%s %s" % (where, key), measure, given[key])
+               for key, attr in (("lower", "LowerBoundValue"), ("upper", "UpperBoundValue"), ("set_point", "SetPointValue")) if key in given}
+        lo, hi = out.get("LowerBoundValue"), out.get("UpperBoundValue")
+        if lo is not None and hi is not None and isinstance(lo.wrappedValue, (int, float)) and not isinstance(lo.wrappedValue, bool) and lo.wrappedValue > hi.wrappedValue:
+            raise DataspatiumError("%s: the lower bound %r is above the upper %r" % (where, given["lower"], given["upper"]))
+        return out
+
+    def table(self, where, defining, defined, value):
+        """A table's (defining values, defined values): two lists of equal length (MAX_PROPERTY_VALUES at most), the defining values
+        each once, each list of one measure (the template's PrimaryMeasureType and SecondaryMeasureType)."""
+        left, right = value.get("defining"), value.get("defined")
+        if not isinstance(left, (list, tuple)) or not isinstance(right, (list, tuple)) or len(left) != len(right):
+            raise DataspatiumError("%s: a table is {\"defining\": [...], \"defined\": [...]}, two lists of equal length" % where)
+        out = (self.measure_list(where, defining, left, "defining"), self.measure_list(where, defined, right, "defined"))
+        seen = [v.wrappedValue for v in out[0]]
+        if len(set(map(str, seen))) != len(seen):
+            raise DataspatiumError("%s: each defining value is given once" % where)
+        return out
+
+    def reference_target(self, where, measure, value):
+        """The entity a reference value names: {material} a material of the model by its name (one material of the name) or its STEP id,
+        {reference} an entity of the model by its STEP id; with ifc_class (as read_properties gives it) the entity is of that class.
+        It is an entity IfcPropertyReferenceValue may name in the file's schema (IfcObjectReferenceSelect: a material, a person, an
+        organization, an external reference, a time series, ...) and of the template's class (measure), IfcMaterialDefinition taken as
+        IfcMaterial in IFC2X3. Nothing is made here: a person, a document, a time series ... are named by the id of one the model has."""
+        if "material" in value:
+            given = value["material"]
+            if isinstance(given, int) and not isinstance(given, bool):
+                target = self.entity_by_id(where, given)
+                if not target.is_a("IfcMaterial"):
+                    raise DataspatiumError("%s: #%d is an %s, not a material" % (where, given, target.is_a()))
+            else:
+                name = str(given or "").strip()
+                found = [x for x in self.m.by_type("IfcMaterial") if name and str(x.Name or "") == name]
+                if not found:
+                    known = sorted({str(x.Name) for x in self.m.by_type("IfcMaterial") if x.Name})
+                    raise DataspatiumError("%s: the model has no material named %r; its materials are %s" % (where, name, ", ".join(known[:30]) or "none"))
+                if len(found) > 1:
+                    raise DataspatiumError("%s: %d materials are named %r; give one by its id, {\"material\": %d}" % (where, len(found), name, found[0].id()))
+                target = found[0]
+        else:
+            given = value["reference"]
+            if isinstance(given, bool) or not isinstance(given, int):
+                raise DataspatiumError("%s: reference is the STEP id of an entity of the model" % where)
+            target = self.entity_by_id(where, given)
+        if value.get("ifc_class") is not None and not target.is_a(str(value["ifc_class"])):
+            raise DataspatiumError("%s: #%d is an %s, not an %s" % (where, target.id(), target.is_a(), value["ifc_class"]))
+        allowed = [d.name() for d in self.schema_def().declaration_by_name("IfcObjectReferenceSelect").select_list()]
+        if not any(target.is_a(c) for c in allowed):
+            raise DataspatiumError("%s: a reference names one of %s, not an %s" % (where, ", ".join(allowed), target.is_a()))
+        if measure:
+            wanted = "IfcMaterial" if measure == "IfcMaterialDefinition" and _ifc_declaration(self.schema_def(), measure) is None else measure
+            if _ifc_declaration(self.schema_def(), wanted) is not None and not target.is_a(wanted):
+                raise DataspatiumError("%s names an %s in its template, not an %s" % (where, measure, target.is_a()))
+        return target
+
+    def entity_by_id(self, where, i):
+        try:
+            return self.m.by_id(int(i))
+        except Exception:
+            raise DataspatiumError("%s: the model has no entity #%s" % (where, i))
+
+    def complex_value(self, pset, prop, value):
+        """A complex property (IfcComplexPropertyTemplate, P_COMPLEX) given as {"properties": {name: value}}: each property checked
+        against the complex template's own (checked_properties), one level deep; written whole, with the template's UsageName."""
+        where = "%s.%s" % (pset, prop.Name)
+        if self.value_kind(where, value) != "P_COMPLEX":
+            raise DataspatiumError("%s is a complex property in the template %s: give it as %s" % (where, pset, self.VALUE_FORMS["P_COMPLEX"]))
+        inner = value["properties"]
+        if not isinstance(inner, dict) or not inner:
+            raise DataspatiumError("%s: properties is an object of name: value" % where)
+        if any(isinstance(v, dict) and "properties" in v for v in inner.values()):
+            raise DataspatiumError("%s: a complex property inside a complex property is not written" % where)
+        return ("complex", str(prop.UsageName or prop.Name), self.checked_properties(prop, where, inner))
+
+    def own_kind_value(self, where, value):
+        """A value of a set of the model's own given as an object or a list: its kind as its keys say (value_kind), its values of their
+        own measure (own_measure); a list alone is refused, since a list of values is {"list": [...]}."""
+        if isinstance(value, (list, tuple)):
+            raise DataspatiumError("%s: a list of values is given as {\"list\": [...]}" % where)
+        kind = self.value_kind(where, value)
+        if kind == "P_LISTVALUE":
+            return ("list", self.measure_list(where, None, value.get("list"), "list"))
+        if kind == "P_BOUNDEDVALUE":
+            return ("bounded", self.bounds(where, None, value))
+        if kind == "P_TABLEVALUE":
+            left, right = value.get("defining"), value.get("defined")
+            ok = isinstance(left, (list, tuple)) and isinstance(right, (list, tuple)) and left and right
+            return ("table",) + self.table(where, self.own_measure(where, left) if ok else None, self.own_measure(where, right) if ok else None, value)
+        if kind == "P_REFERENCEVALUE":
+            return ("reference", self.reference_target(where, None, value))
+        inner = value["properties"]
+        if not isinstance(inner, dict) or not inner:
+            raise DataspatiumError("%s: properties is an object of name: value" % where)
+        out = {}
+        for key, v in inner.items():
+            key = str(key).strip()
+            if not key:
+                raise DataspatiumError("%s: every property needs a name" % where)
+            if isinstance(v, dict) and "properties" in v:
+                raise DataspatiumError("%s: a complex property inside a complex property is not written" % where)
+            out[key] = self.own_kind_value("%s.%s" % (where, key), v) if isinstance(v, (dict, list, tuple)) else self.measure_value("%s.%s" % (where, key), self.own_measure(where, [v]), v)
+        return ("complex", where.rsplit(".", 1)[-1], out)
+
+    def make_property(self, name, value):
+        """The IfcProperty of a checked value: an IfcPropertySingleValue of a measure, an IfcPropertyEnumeratedValue of an "enum", and
+        the list, bounded, table, reference and complex values of their tuples (property_value, own_kind_value)."""
+        if not isinstance(value, tuple):
+            return self.m.create_entity("IfcPropertySingleValue", Name=name, NominalValue=value)
+        kind = value[0]
+        if kind == "enum":
+            _, hits, measure, enum_name, items = value
+            return self.m.create_entity("IfcPropertyEnumeratedValue", Name=name, EnumerationValues=[self.m.create_entity(measure, h) for h in hits],
+                                        EnumerationReference=self.enumeration(enum_name, measure, items))
+        if kind == "list":
+            return self.m.create_entity("IfcPropertyListValue", Name=name, ListValues=value[1])
+        if kind == "bounded":
+            return self.m.create_entity("IfcPropertyBoundedValue", Name=name, **value[1])
+        if kind == "table":
+            return self.m.create_entity("IfcPropertyTableValue", Name=name, DefiningValues=value[1], DefinedValues=value[2])
+        if kind == "reference":
+            return self.m.create_entity("IfcPropertyReferenceValue", Name=name, PropertyReference=value[1])
+        _, usage, inner = value
+        return self.m.create_entity("IfcComplexProperty", Name=name, UsageName=usage[:self.IFC_TEXT],
+                                    HasProperties=[self.make_property(k, v) for k, v in inner.items()])
+
+    def drop_property(self, prop):
+        """A property the set held under a name now written anew, removed when nothing else holds it: a complex property with the
+        properties in it, never what a reference names."""
+        if self.m.get_total_inverses(prop) > 0:
+            return
+        inner = list(prop.HasProperties or ()) if prop.is_a("IfcComplexProperty") else []
+        self.m.remove(prop)
+        for p in inner:
+            self.drop_property(p)
+
     def put_properties(self, e, template, name, values):
-        """Checked values on one element or type: a Qto_ set as an IfcElementQuantity (add_qto, edit_qto), another as an IfcPropertySet.
-        The element's own set of the name is edited, never its type's, and one it shares with other elements is first made its own
-        (unshare_pset); an enumeration is written as an IfcPropertyEnumeratedValue unless the set holds it as a single value already.
-        Returns the set written."""
+        """Checked values on one element or type, or (1.48.0) a material or a profile: a Qto_ set as an IfcElementQuantity (add_qto,
+        edit_qto), another as an IfcPropertySet (on a material an IfcMaterialProperties, IFC2X3's IfcExtendedMaterialProperties, on a
+        profile an IfcProfileProperties). The element's own set of the name is edited, never its type's, and one it shares with other
+        elements is first made its own (unshare_pset); an enumeration is written as an IfcPropertyEnumeratedValue unless the set holds
+        it as a single value already. A value of another kind (a list, a bounded value, a table, a reference, a complex property), or
+        one written over a property of another kind, replaces the property of its name (make_property). Returns the set written."""
         import ifcopenshell.api.pset
         import ifcopenshell.util.element as el
         qto = template is not None and name.lower().startswith("qto_")
@@ -14812,20 +15156,33 @@ class _ChangeSet:
             ifcopenshell.api.pset.edit_qto(self.m, qto=pset, properties=values)
             return pset
         pset = pset or ifcopenshell.api.pset.add_pset(self.m, product=e, name=name)
-        held = {str(p.Name): p for p in (getattr(pset, "HasProperties", None) or ())}
-        out = {}
+        field = next(f for f in ("HasProperties", "Properties", "ExtendedProperties") if hasattr(pset, f))
+        held = {str(p.Name): p for p in (getattr(pset, field, None) or ())}
+        out, dropped = {}, []
         for key, value in values.items():
-            if isinstance(value, tuple) and value and value[0] == "enum":
-                _, hit, measure, enum_name, items = value
-                prop = held.get(key)
+            prop = held.get(key)
+            plain, is_enum = not isinstance(value, tuple), isinstance(value, tuple) and value[0] == "enum"
+            if prop is not None and not ((plain and prop.is_a("IfcPropertySingleValue")) or (is_enum and prop.is_a() in ("IfcPropertySingleValue", "IfcPropertyEnumeratedValue"))):
+                dropped.append(prop)  # edit_pset edits single and enumerated values only: a property of another kind is written anew
+                prop = None
+            if isinstance(value, tuple) and value[0] == "enum":
+                _, hits, measure, enum_name, items = value
                 if prop is not None and prop.is_a("IfcPropertyEnumeratedValue"):
-                    value = [hit]  # edit_pset keeps the property's enumeration
-                elif prop is not None:
-                    value = self.m.create_entity(measure, hit)  # the set holds it as a single value
+                    value = list(hits)  # edit_pset keeps the property's enumeration
+                elif prop is not None and len(hits) == 1:
+                    value = self.m.create_entity(measure, hits[0])  # the set holds it as a single value
                 else:
-                    value = self.m.create_entity("IfcPropertyEnumeratedValue", Name=key, EnumerationValues=[self.m.create_entity(measure, hit)],
-                                                 EnumerationReference=self.enumeration(enum_name, measure, items))
+                    if prop is not None:
+                        dropped.append(prop)
+                    value = self.make_property(key, value)
+            elif not plain:
+                value = self.make_property(key, value)
             out[key] = value
+        if dropped:
+            gone = {p.id() for p in dropped}
+            setattr(pset, field, [p for p in (getattr(pset, field, None) or ()) if p.id() not in gone])
+            for p in dropped:
+                self.drop_property(p)
         ifcopenshell.api.pset.edit_pset(self.m, pset=pset, properties=out)
         return pset
 
@@ -15826,12 +16183,105 @@ FACT_CLASSES = ("IfcProduct", "IfcTypeObject", "IfcRelationship", "IfcMaterial",
                 "IfcExternalReferenceRelationship")
 
 
+def _property_json(model, prop, leaf):
+    """A property as set_properties takes it (1.48.0, catalogue 1.41.0), each value through leaf: a single value as it is, an
+    enumerated value its one value (a list of them when it holds several), a list value {"list": [...]}, a bounded value {"lower",
+    "upper", "set_point"} (those it has), a table {"defining": [...], "defined": [...]}, a reference {"material": name} for a material
+    whose name no other material has (its id otherwise) and {"reference": id, "ifc_class": class} for anything else, a complex
+    property {"properties": {name: value}}; another property, such as an IfcPropertyReferenceValue without a reference, as
+    {"ifc_class": class}."""
+    if prop.is_a("IfcPropertySingleValue"):
+        return leaf(prop.NominalValue)
+    if prop.is_a("IfcPropertyEnumeratedValue"):
+        values = [leaf(v) for v in prop.EnumerationValues or ()]
+        return values[0] if len(values) == 1 else values
+    if prop.is_a("IfcPropertyListValue"):
+        return {"list": [leaf(v) for v in prop.ListValues or ()]}
+    if prop.is_a("IfcPropertyBoundedValue"):
+        return {key: leaf(getattr(prop, attr, None)) for key, attr in (("lower", "LowerBoundValue"), ("upper", "UpperBoundValue"), ("set_point", "SetPointValue"))
+                if getattr(prop, attr, None) is not None}
+    if prop.is_a("IfcPropertyTableValue"):
+        return {"defining": [leaf(v) for v in prop.DefiningValues or ()], "defined": [leaf(v) for v in prop.DefinedValues or ()]}
+    if prop.is_a("IfcPropertyReferenceValue") and prop.PropertyReference is not None:
+        target = prop.PropertyReference
+        if target.is_a("IfcMaterial") and target.Name and sum(1 for m in model.by_type("IfcMaterial") if m.Name == target.Name) == 1:
+            return {"material": target.Name}
+        if target.is_a("IfcMaterial"):
+            return {"material": target.id()}
+        return {"reference": target.id(), "ifc_class": target.is_a()}
+    if prop.is_a("IfcComplexProperty"):
+        return {"properties": {str(p.Name): _property_json(model, p, leaf) for p in prop.HasProperties or ()}}
+    return {"ifc_class": prop.is_a()}
+
+
+def read_properties(model, obj, quantities=False):
+    """The property sets an object or a type has of its own (not its type's), a material's or (IFC4 and later) a profile's, as
+    {set name: {property: value}}, each value in the form set_properties takes it (_property_json), so that a set read can be written
+    back as it was (1.48.0). Lengths are metres, areas square metres, volumes cubic metres and angles degrees, as set_properties takes
+    them; other measures are the file's. With quantities, the quantity sets (IfcElementQuantity) instead, each quantity a number in
+    the same units. ifcopenshell.util.element.get_psets leaves out reference values and gives bounded values and tables as their
+    attributes: this gives every kind."""
+    import ifcopenshell.util.unit as uu
+
+    def scale(kind):
+        try:
+            return float(uu.calculate_unit_scale(model, kind) or 1.0)
+        except Exception:
+            return 1.0
+    length, area, volume, angle = scale("LENGTHUNIT"), scale("AREAUNIT"), scale("VOLUMEUNIT"), scale("PLANEANGLEUNIT")
+    factors = {"IfcLengthMeasure": length, "IfcPositiveLengthMeasure": length, "IfcNonNegativeLengthMeasure": length,
+               "IfcAreaMeasure": area, "IfcVolumeMeasure": volume}
+
+    def leaf(v):
+        if v is None:
+            return None
+        x = getattr(v, "wrappedValue", v)
+        if isinstance(x, tuple):  # IfcComplexNumber
+            return list(x)
+        if isinstance(x, bool) or not isinstance(x, (int, float)):
+            return x
+        cls = v.is_a() if hasattr(v, "is_a") else None
+        if cls in factors:
+            return round(x * factors[cls], 9)
+        if cls in ("IfcPlaneAngleMeasure", "IfcPositivePlaneAngleMeasure"):
+            return round(math.degrees(x * angle), 9)
+        return x
+
+    if obj.is_a("IfcTypeObject"):
+        definitions = list(obj.HasPropertySets or ())
+    elif obj.is_a("IfcObjectDefinition"):
+        definitions = []
+        for rel in getattr(obj, "IsDefinedBy", None) or ():
+            if rel.is_a("IfcRelDefinesByProperties"):
+                d = rel.RelatingPropertyDefinition
+                definitions.extend(d.wrappedValue if d.is_a("IfcPropertySetDefinitionSet") else [d])
+    elif model.schema == "IFC2X3" and obj.is_a("IfcMaterial"):
+        definitions = [d for d in model.by_type("IfcExtendedMaterialProperties") if d.Material == obj]
+    else:
+        definitions = list(getattr(obj, "HasProperties", None) or ()) if model.schema != "IFC2X3" else []
+    out = {}
+    for d in definitions:
+        if quantities:
+            if d.is_a("IfcElementQuantity"):
+                factor = {"IfcQuantityLength": length, "IfcQuantityArea": area, "IfcQuantityVolume": volume}
+                out[str(d.Name)] = {str(q.Name): (round(q[3] * factor[q.is_a()], 9) if q.is_a() in factor and q[3] is not None else q[3]) for q in d.Quantities or ()}
+            continue
+        if d.is_a("IfcPropertySet"):
+            props = d.HasProperties
+        elif d.is_a("IfcExtendedProperties") or d.is_a("IfcExtendedMaterialProperties"):  # a material's or a profile's
+            props = getattr(d, "Properties", None) or getattr(d, "ExtendedProperties", None)
+        else:
+            continue  # a quantity set, or a predefined set such as a door's lining (IfcPreDefinedPropertySet), has no properties
+        out.setdefault(str(d.Name), {}).update({str(p.Name): _property_json(model, p, leaf) for p in props or ()})
+    return out
+
+
 def facts(model, digits=3):
     """The facts of a model that the conformance cases compare (conformance/README.md): what every copy of the core must give for
     the same steps on the same base, on any version of IfcOpenShell. Not the file's bytes, nor the GlobalIds, nor the order of the
     instances: the classes and how many of each, the storeys and the grid, the elements with their storey, type, material,
     quantities and properties, the types, the materials with their category, properties and library references (since 1.5.0), the
-    rooms with what bounds them, the openings and what fills them, the classification (a material's too, since 1.8.0), the documents referred to (since 1.9.0, when there are any) and the place on earth. Lengths are metres, areas square metres, volumes cubic metres and angles degrees, rounded to `digits`
+    rooms with what bounds them, the openings and what fills them, the classification (a material's too, since 1.8.0), the documents referred to (since 1.9.0, when there are any), the profiles' property sets (since 1.48.0, when there are any) and the place on earth. A property of another kind than a single or an enumerated value is given as set_properties takes it (since 1.48.0). Lengths are metres, areas square metres, volumes cubic metres and angles degrees, rounded to `digits`
     decimals, and every list is sorted. Elements are named by their class and name, which a conformance case keeps unique."""
     import math
     import ifcopenshell.util.element as ue
@@ -15852,6 +16302,8 @@ def facts(model, digits=3):
         v = getattr(v, "wrappedValue", v)
         if v is None or isinstance(v, (bool, str)):
             return v
+        if isinstance(v, tuple):  # IfcComplexNumber
+            return [num(x) for x in v]
         return num(v) if isinstance(v, (int, float)) else str(v)
 
     def label(e):
@@ -15866,11 +16318,17 @@ def facts(model, digits=3):
                     quantities["%s.%s" % (d.Name, q.Name)] = num(q[3], factors.get(q.is_a(), 1.0))
             elif d.is_a("IfcPropertySet"):
                 for p in d.HasProperties or ():
-                    if p.is_a("IfcPropertySingleValue"):
-                        props["%s.%s" % (d.Name, p.Name)] = plain(p.NominalValue)
-                    elif p.is_a("IfcPropertyEnumeratedValue"):
-                        props["%s.%s" % (d.Name, p.Name)] = [plain(v) for v in p.EnumerationValues or ()]
+                    props["%s.%s" % (d.Name, p.Name)] = value(p)
         return dict(sorted(props.items())), dict(sorted(quantities.items()))
+
+    def value(p):
+        """A property's value: a single value, an enumeration's values as a list, and since 1.48.0 the other kinds as set_properties
+        takes them (_property_json)."""
+        if p.is_a("IfcPropertySingleValue"):
+            return plain(p.NominalValue)
+        if p.is_a("IfcPropertyEnumeratedValue"):
+            return [plain(v) for v in p.EnumerationValues or ()]
+        return _property_json(model, p, plain)
 
     def own_sets(e):
         return sets(rel.RelatingPropertyDefinition for rel in (getattr(e, "IsDefinedBy", None) or ()) if rel.is_a("IfcRelDefinesByProperties"))
@@ -15933,8 +16391,7 @@ def facts(model, digits=3):
             held = [d for d in model.by_type("IfcMaterialProperties") if d.Material == m]
         for d in held or ():
             for p in getattr(d, "Properties", None) or getattr(d, "ExtendedProperties", None) or ():
-                if p.is_a("IfcPropertySingleValue"):
-                    props["%s.%s" % (d.Name, p.Name)] = plain(p.NominalValue)
+                props["%s.%s" % (d.Name, p.Name)] = value(p)
         refs = []
         for rel in getattr(m, "HasExternalReferences", None) or ():
             r = rel.RelatingReference
@@ -15946,6 +16403,13 @@ def facts(model, digits=3):
         materials.append({"material": m.Name, "category": getattr(m, "Category", None), "properties": dict(sorted(props.items())),
                           "references": refs})
     materials.sort(key=lambda r: (r["material"] or "", r["category"] or ""))
+    # A profile's property sets (1.48.0), named as "<its class> <its ProfileName>", when there are any (IFC4 and later).
+    profiles = {}
+    for x in (model.by_type("IfcProfileDef") if model.schema != "IFC2X3" else []):
+        for d in getattr(x, "HasProperties", None) or ():
+            for p in getattr(d, "Properties", None) or ():
+                profiles.setdefault("%s %s" % (x.is_a(), x.ProfileName), {})["%s.%s" % (d.Name, p.Name)] = value(p)
+    profiles = {k: dict(sorted(v.items())) for k, v in sorted(profiles.items())}
     openings = sorted([label(rel.RelatingBuildingElement), sorted(label(f.RelatedBuildingElement) for f in (rel.RelatedOpeningElement.HasFillings or ()))]
                       for rel in model.by_type("IfcRelVoidsElement"))
     classification = {}
@@ -16008,7 +16472,7 @@ def facts(model, digits=3):
     return {"schema": getattr(model, "schema_identifier", None) or model.schema, "counts": dict(sorted(counts.items())), "storeys": storeys, "grid": grid, "elements": elements,
             "types": types, "materials": materials, "spaces": spaces, "openings": openings, "classification": classification, "site": site,
             "georeferencing": georeferencing, **({"class_parents": dict(sorted(class_parents.items()))} if class_parents else {}),
-            **({"documents": documents} if documents else {})}
+            **({"documents": documents} if documents else {}), **({"profiles": profiles} if profiles else {})}
 
 
 def catalogue():
@@ -16031,5 +16495,5 @@ def catalogue():
 # The names above keep the wheel's, so that each copy of the core is a diff away from the others. These are the ones to use.
 ChangeSet = _ChangeSet
 topology = _ifc_topology
-__all__ = ["FORM", "__version__", "ModelOpsError", "DataspatiumError", "ChangeSet", "topology", "new_model", "facts", "FACT_CLASSES",
+__all__ = ["FORM", "__version__", "ModelOpsError", "DataspatiumError", "ChangeSet", "topology", "new_model", "facts", "read_properties", "FACT_CLASSES",
            "derived_global_id", "catalogue"]

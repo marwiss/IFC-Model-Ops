@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.40.0",
+  "catalogue": "1.41.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -31,7 +31,7 @@
       "value": 500,
       "unit": "count",
       "applies": "both",
-      "where": "ids of set_properties, set_classification, assign, transform_elements, rotate_elements, mirror_elements, copy_elements, delete_elements, set_document, set_group, set_approval, change_type, set_reference_designation (its designations), align_walls, extend_walls, create_footings, change_class, set_attributes (its items), create_assembly, remove_assembly, array_elements (its ids, and the copies of one step), create_coverings, set_status and assign_phase; materials of set_classification and remove_classification, remove_psets, remove_properties and set_quantities; storeys of create_grid"
+      "where": "ids of set_properties, set_classification, assign, transform_elements, rotate_elements, mirror_elements, copy_elements, delete_elements, set_document, set_group, set_approval, change_type, set_reference_designation (its designations), align_walls, extend_walls, create_footings, change_class, set_attributes (its items), create_assembly, remove_assembly, array_elements (its ids, and the copies of one step), create_coverings, set_status and assign_phase; materials and profiles of set_properties, materials of set_classification and remove_classification, remove_psets, remove_properties and set_quantities; storeys of create_grid"
     },
     "max_parents": {
       "value": 16,
@@ -43,7 +43,7 @@
       "value": 200,
       "unit": "characters",
       "applies": "validator",
-      "where": "the texts the validator cuts to this length: names, descriptions, long names, set_approval's texts, set_reference_designation's designations, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name; define_pset_template's names, ifc_class and predefined_type of change_class, create_assembly's name, predefined_type, object_type and type_name, create_coverings' name, create_slab_opening's name, define_type_from_element's name, create_separation_line's storey and name, create_terrain's name, create_building's name, long_name and description, create_storeys_and_grid's building, create_existing_building's name and building, create_property_line's name and land_id, copy_building's id and name, create_phase's name, identification, description, schedule and sequence_after, assign_phase's phase and remove_phase's id, edit_type's name, create_site's name, long_name and description, create_building's site, create_grid's name, container, storeys and tags, edit_grid's grid and tags, create_dimension's container, name and description (set_attributes has attribute_length)"
+      "where": "the texts the validator cuts to this length: names, descriptions, long names, set_approval's texts, set_reference_designation's designations, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name; define_pset_template's names, ifc_class and predefined_type of change_class, create_assembly's name, predefined_type, object_type and type_name, create_coverings' name, create_slab_opening's name, define_type_from_element's name, create_separation_line's storey and name, create_terrain's name, create_building's name, long_name and description, create_storeys_and_grid's building, create_existing_building's name and building, create_property_line's name and land_id, copy_building's id and name, create_phase's name, identification, description, schedule and sequence_after, assign_phase's phase and remove_phase's id, edit_type's name, create_site's name, long_name and description, create_building's site, create_grid's name, container, storeys and tags, edit_grid's grid and tags, create_dimension's container, name and description, set_properties' materials and profiles (set_attributes has attribute_length)"
     },
     "attribute_length": {
       "value": 255,
@@ -67,7 +67,7 @@
       "value": 1000,
       "unit": "characters",
       "applies": "validator",
-      "where": "set_properties: a text value"
+      "where": "set_properties: a text value, also one in a list, a bounded value, a table or a complex property"
     },
     "room_number_length": {
       "value": 60,
@@ -292,7 +292,8 @@
     "max_drawing_scale": {"value": 100000, "unit": "ratio", "applies": "both", "where": "create_drawing, update_drawing and set_material_style: target_scale, the denominator of the scale, more than 0 (0.5 for 2:1)"},
     "max_drawing_extent": {"value": 10000, "unit": "m", "applies": "both", "where": "create_drawing and update_drawing: the view volume's width, height and far, and a label's extent"},
     "max_labels": {"value": 500, "unit": "count", "applies": "both", "where": "create_drawing and update_drawing: labels"},
-    "max_dimension_points": {"value": 100, "unit": "count", "applies": "both", "where": "create_dimension: points, at least 2"}
+    "max_dimension_points": {"value": 100, "unit": "count", "applies": "both", "where": "create_dimension: points, at least 2"},
+    "max_property_values": {"value": 250, "unit": "count", "applies": "both", "where": "set_properties: the values of a list value ({\"list\": [...]}), of each of a table's two lists (defining, defined) and of an enumeration's values given as a list"}
   },
   "enums": {
     "roof_shapes": {
@@ -2774,11 +2775,11 @@
       "effect": "change",
       "ref": "none",
       "server": true,
-      "summary": "Set properties of one property or quantity set on elements or types.",
-      "description": "Set properties in one property set (pset) on elements or types (ids: ids or refs): properties is a list of {name, value} with string, number or boolean values. Use IFC's own sets first (Pset_… for properties, Qto_… for quantities, such as Pset_WallCommon): the app checks them against the schema's templates when the change set is applied, so give the template's property names; a boolean is true or false, a measure a number without its unit (40, not \"40 dB\"; lengths in metres, areas m², volumes m³, angles degrees), an enumeration one of its values. A set of your own must never start with Pset_ or Qto_: name it country-origin-project_Name (such as SE-ACME-42_Acoustics), its properties in PascalCase without å, ä or ö, and its values without units. Never set IsExternal on walls, doors, windows or roofs, which the app sets from the topology, nor the base quantities, which it computes. Missing sets are created. Since catalogue 1.26.0 a set whose template the project library holds (define_pset_template) is checked against that template as the Pset_ sets are, only on the classes the template applies to, and related to it by an IfcRelDefinesByTemplate. Status in an element's common set (Pset_WallCommon and the like) is IFC's enumeration (PEnum_ElementStatus: NEW, EXISTING, DEMOLISH, TEMPORARY, OTHER, NOTKNOWN, UNSET) in any case, and since catalogue 1.33.0 a Status or LoadBearing it writes stays, also on an element whose create step in the same change set gave another.",
+      "summary": "Set properties of one property or quantity set on elements, types, materials or profiles.",
+      "description": "Set properties in one property set (pset) on elements or types (ids: ids or refs): properties is a list of {name, value} with string, number or boolean values. Use IFC's own sets first (Pset_… for properties, Qto_… for quantities, such as Pset_WallCommon): the app checks them against the schema's templates when the change set is applied, so give the template's property names; a boolean is true or false, a measure a number without its unit (40, not \"40 dB\"; lengths in metres, areas m², volumes m³, angles degrees, other measures in the file's units, such as kelvin), an enumeration one of its values. A set of your own must never start with Pset_ or Qto_: name it country-origin-project_Name (such as SE-ACME-42_Acoustics), its properties in PascalCase without å, ä or ö, and its values without units. Never set IsExternal on walls, doors, windows or roofs, which the app sets from the topology, nor the base quantities, which it computes. Missing sets are created. Since catalogue 1.26.0 a set whose template the project library holds (define_pset_template) is checked against that template as the Pset_ sets are, only on the classes the template applies to, and related to it by an IfcRelDefinesByTemplate. Status in an element's common set (Pset_WallCommon and the like) is IFC's enumeration (PEnum_ElementStatus: NEW, EXISTING, DEMOLISH, TEMPORARY, OTHER, NOTKNOWN, UNSET) in any case, and since catalogue 1.33.0 a Status or LoadBearing it writes stays, also on an element whose create step in the same change set gave another. Since catalogue 1.41.0 a value is of the kind its template names, and a set of your own takes each kind too: a single value as above (a complex number, IfcComplexNumber, as [real, imaginary]); an enumeration one of its values, or a list of them for several; a bounded value {\"lower\": ..., \"upper\": ..., \"set_point\": ...} (a lower or an upper bound or both, the lower not above the upper; no set_point in IFC2X3); a list {\"list\": [...]} of values of one kind; a table {\"defining\": [...], \"defined\": [...]}, two lists of equal length, each defining value once; a reference {\"material\": name or STEP id} to a material of the model, or {\"reference\": STEP id} to an entity of the model that IFC lets a property name (a person, an organization, a document or library reference, a time series ...), of the template's class; nothing is made for a reference, so name only what the model has. A complex property {\"properties\": {name: value}} is written whole, each value of its own template's kind, one level deep. A value of another kind than the template's is refused, naming the template. Since catalogue 1.41.0 the set may also go on materials (materials: their names, each naming every material of the name, or STEP ids) and profiles (profiles: their ProfileNames or STEP ids), beside or instead of ids: a Pset_ set only where its template applies (Pset_MaterialCommon, Pset_MaterialThermal ... on materials, Pset_ProfileMechanical ... on profiles), and never a Qto_ set; a material's and a profile's sets are refused on elements. IFC2X3 writes a material's set as an IfcExtendedMaterialProperties and has no sets on profiles, which is refused.",
       "operation": {
         "type": "object",
-        "description": "pset is not Pset_ or Qto_ alone; a text value is not a number with one of value_units after it.",
+        "description": "pset is not Pset_ or Qto_ alone; a text value is not a number with one of value_units after it; ids, materials, profiles or a mix are given; a value given as an object has the keys of one kind.",
         "properties": {
           "tool": {"const": "set_properties"},
           "ids": {
@@ -2791,18 +2792,52 @@
             "minItems": 1,
             "maxItems": 500
           },
+          "materials": {
+            "type": ["array", "null"],
+            "items": {"type": ["string", "integer"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+            "minItems": 1,
+            "maxItems": 500
+          },
+          "profiles": {
+            "type": ["array", "null"],
+            "items": {"type": ["string", "integer"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+            "minItems": 1,
+            "maxItems": 500
+          },
           "pset": {"type": "string", "maxLength": 200, "pattern": "\\S"},
           "properties": {
             "type": "object",
             "minProperties": 1,
             "propertyNames": {"maxLength": 200, "pattern": "\\S"},
             "additionalProperties": {
-              "type": ["string", "number", "boolean"],
-              "maxLength": 1000
+              "type": ["string", "number", "boolean", "array", "object"],
+              "maxLength": 1000,
+              "items": {"type": ["string", "number", "boolean"], "maxLength": 1000},
+              "minItems": 1,
+              "maxItems": 250,
+              "minProperties": 1,
+              "properties": {
+                "list": {"type": "array", "items": {"type": ["string", "number", "boolean"], "maxLength": 1000}, "minItems": 1, "maxItems": 250},
+                "lower": {"type": ["string", "number", "boolean", "null"], "maxLength": 1000},
+                "upper": {"type": ["string", "number", "boolean", "null"], "maxLength": 1000},
+                "set_point": {"type": ["string", "number", "boolean", "null"], "maxLength": 1000},
+                "defining": {"type": "array", "items": {"type": ["string", "number", "boolean"], "maxLength": 1000}, "minItems": 1, "maxItems": 250},
+                "defined": {"type": "array", "items": {"type": ["string", "number", "boolean"], "maxLength": 1000}, "minItems": 1, "maxItems": 250},
+                "material": {"type": ["string", "integer"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+                "reference": {"type": "integer", "minimum": 1},
+                "ifc_class": {"type": "string", "maxLength": 200, "pattern": "^Ifc[A-Za-z0-9]+$"},
+                "properties": {
+                  "type": "object",
+                  "minProperties": 1,
+                  "propertyNames": {"maxLength": 200, "pattern": "\\S"},
+                  "additionalProperties": {"type": ["string", "number", "boolean", "array", "object"], "maxLength": 1000}
+                }
+              },
+              "additionalProperties": false
             }
           }
         },
-        "required": ["tool", "ids", "pset", "properties"],
+        "required": ["tool", "pset", "properties"],
         "additionalProperties": false
       },
       "tool": {
@@ -2814,6 +2849,8 @@
               "type": ["integer", "string"]
             }
           },
+          "materials": {"type": ["array", "null"], "items": {"type": ["string", "integer"]}},
+          "profiles": {"type": ["array", "null"], "items": {"type": ["string", "integer"]}},
           "pset": {"type": "string"},
           "properties": {
             "type": "array",
@@ -2822,7 +2859,7 @@
               "properties": {
                 "name": {"type": "string"},
                 "value": {
-                  "type": ["string", "number", "boolean"]
+                  "type": ["string", "number", "boolean", "array", "object"]
                 }
               },
               "required": ["name", "value"],
@@ -2831,7 +2868,7 @@
           }
         }
       },
-      "limits": ["max_ids", "text_length", "property_value_length"],
+      "limits": ["max_ids", "text_length", "property_value_length", "max_property_values"],
       "examples": [
         {
           "tool": {
@@ -2864,6 +2901,30 @@
             "pset": "SE-ACME-42_Structure",
             "properties": {"ExposureClass": "XC1", "Prefabricated": true}
           }
+        },
+        {
+          "tool": {"ids": ["new-4"], "pset": "Pset_EnvironmentalCondition", "properties": [{"name": "ReferenceAirRelativeHumidity", "value": {"lower": 0.3, "upper": 0.6, "set_point": 0.45}}]},
+          "operation": {"tool": "set_properties", "ids": ["new-4"], "pset": "Pset_EnvironmentalCondition", "properties": {"ReferenceAirRelativeHumidity": {"lower": 0.3, "upper": 0.6, "set_point": 0.45}}}
+        },
+        {
+          "tool": {"ids": ["new-11"], "pset": "SE-ACME-42_Access", "properties": [{"name": "KeyGroups", "value": {"list": ["A", "B", "Master"]}}]},
+          "operation": {"tool": "set_properties", "ids": ["new-11"], "pset": "SE-ACME-42_Access", "properties": {"KeyGroups": {"list": ["A", "B", "Master"]}}}
+        },
+        {
+          "tool": {"materials": ["Oak"], "pset": "Pset_MechanicalBeamInPlane", "properties": [{"name": "BendingStrength", "value": 24000000}, {"name": "InstabilityFactors", "value": {"defining": [1, 2, 4], "defined": [1.0, 0.85, 0.6]}}]},
+          "operation": {"tool": "set_properties", "materials": ["Oak"], "pset": "Pset_MechanicalBeamInPlane", "properties": {"BendingStrength": 24000000, "InstabilityFactors": {"defining": [1, 2, 4], "defined": [1.0, 0.85, 0.6]}}}
+        },
+        {
+          "tool": {"ids": ["new-12"], "pset": "SE-ACME-42_Structure", "properties": [{"name": "Grout", "value": {"material": "Concrete"}}]},
+          "operation": {"tool": "set_properties", "ids": ["new-12"], "pset": "SE-ACME-42_Structure", "properties": {"Grout": {"material": "Concrete"}}}
+        },
+        {
+          "tool": {"ids": ["new-10"], "pset": "SE-ACME-42_Finish", "properties": [{"name": "FrameColour", "value": {"properties": {"Red": 40, "Green": 40, "Blue": 40, "Name": "Anthracite"}}}]},
+          "operation": {"tool": "set_properties", "ids": ["new-10"], "pset": "SE-ACME-42_Finish", "properties": {"FrameColour": {"properties": {"Red": 40, "Green": 40, "Blue": 40, "Name": "Anthracite"}}}}
+        },
+        {
+          "tool": {"profiles": ["IPE 300"], "pset": "Pset_ProfileMechanical", "properties": [{"name": "MassPerLength", "value": 42.2}, {"name": "CrossSectionArea", "value": 0.005381}]},
+          "operation": {"tool": "set_properties", "profiles": ["IPE 300"], "pset": "Pset_ProfileMechanical", "properties": {"MassPerLength": 42.2, "CrossSectionArea": 0.005381}}
         }
       ]
     },
