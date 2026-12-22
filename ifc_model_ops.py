@@ -838,14 +838,14 @@ OPERATION_FIELDS = {
     "create_slab": "storey outline thickness name:200 type load_bearing status part_of slope(direction angle rise at) falls(drains fall depth underside) top",
     "create_roof": "storey shape outline pitch overhang thickness ridge base name:200 type status lower_pitch break direction pitches",
     "create_opening": "wall_id offset width height sill fill name:200 type side depth",
-    "create_element": "storey ifc_class predefined_type object_type:200 name:200 at z rotation shape(profile x y radius path outline wall flange fillet section depth along) stair(risers riser_height tread_length width thickness landing turn first angle rise max_riser end) part_of host type curtain(start end height base bays bay_width rows row_height) part_names(panel:60 mullion:60 transom:60) ramp(length rise width thickness landing) railing(path height rail spacing panel sides inset)",
+    "create_element": "storey ifc_class predefined_type object_type:200 name:200 at z rotation shape(profile x y radius path outline wall flange fillet section depth along) stair(risers riser_height tread_length width thickness landing turn first angle rise max_riser end tread_thickness riser_thickness stringers(thickness depth sides)) part_of host type curtain(start end height base bays bay_width rows row_height) part_names(panel:60 mullion:60 transom:60) ramp(length rise width thickness landing) railing(path height rail spacing panel sides inset) nested_in",
     "create_spaces": "storey rooms(at index name:200 long_name:200 number:60 room_type:200 external outline) height default_name",
     "set_properties": "ids materials profiles pset properties",
     "set_classification": "ids materials profiles system code name:200 uri edition:200 source:200 dictionary_uri parents(code name:200 uri)",
     "remove_classification": "ids materials profiles system code name",
     "assign": "ids storey material category container",
     "set_material": "material category density resource(library version date library_uri code name:200 uri) rename:200 description:200",
-    "edit_element": "id name:200 start end outline thickness height width offset sill base pitch overhang type slant through pitches slope(direction angle rise at) depth stair(risers riser_height tread_length thickness landing turn first angle rise max_riser) heights top shape(profile x y radius wall flange fillet section depth) falls(drains fall depth underside) level straight",
+    "edit_element": "id name:200 start end outline thickness height width offset sill base pitch overhang type slant through pitches slope(direction angle rise at) depth stair(risers riser_height tread_length thickness landing turn first angle rise max_riser tread_thickness riser_thickness stringers(thickness depth sides)) heights top shape(profile x y radius wall flange fillet section depth) falls(drains fall depth underside) level straight",
     "transform_elements": "ids dx dy dz",
     "delete_elements": "ids confirm contents container",
     "set_site": "latitude longitude elevation crs eastings northings rotation site_name:200 vertical_datum:60",
@@ -3302,7 +3302,7 @@ class _SolidForms:
 
 
     # -- form changes: stairs and terrains (P-74)
-    STAIR_KEYS = ("risers", "riser_height", "tread_length", "thickness", "landing", "turn", "first", "angle", "rise", "max_riser")
+    STAIR_KEYS = ("risers", "riser_height", "tread_length", "thickness", "landing", "turn", "first", "angle", "rise", "max_riser", "tread_thickness", "riser_thickness", "stringers")
     MAX_HEIGHTS = 100  # edit_element's heights, points of a terrain
 
     def stair_frame(self, stair):
@@ -3328,7 +3328,7 @@ class _SolidForms:
         same = all(abs(f[k] - a[k]) < 1e-6 for f in layout for k in ("h", "g", "width"))
         if len(layout) > 2 or len(rects) != len(slabs) or not same or math.hypot(*a["o"]) > 1e-6 or a["d"][0] < 1.0 - 1e-9 or abs(rel[2][2] - 1.0) > 1e-6:
             raise self.cannot(stair, form, "create_element")
-        if any(getattr(p, "HasOpenings", None) for p in flights + rects):
+        if any(getattr(p, "HasOpenings", None) for p in flights + rects + self.stringers_of(stair)):
             raise self.cannot(stair, "its flights or landings have openings, which would not follow", "create_element")
         n = sum(f["n"] for f in layout)
         landings, deep = {"turn": None, "top": None}, None
@@ -3350,10 +3350,11 @@ class _SolidForms:
         flat = landings["turn"] or landings["top"]
         waist = float(waist) * s if waist else float(self.body_item(flat)[1].Depth) * s if flat is not None else max(0.2, a["h"])
         start, run = (rel[3][0] * s, rel[3][1] * s), (n - 1) * a["g"]
+        built, stringers = self.built_of(stair, flights, layout)
         return {"storey": storey, "S": S, "parent": _cs_placement(stair.ObjectPlacement.PlacementRelTo), "start": start, "base": rel[3][2] * s, "width": a["width"],
                 "rotation": math.degrees(math.atan2(rel[0][1], rel[0][0])), "end": None if turn else (start[0] + rel[0][0] * run, start[1] + rel[0][1] * run),
-                "stair": {"risers": n, "riser_height": a["h"], "tread_length": a["g"], "thickness": waist, "landing": deep, "turn": turn, "first": a["n"] if turn else None, "angle": angle},
-                "flights": flights, "landings": landings}
+                "stair": {"risers": n, "riser_height": a["h"], "tread_length": a["g"], "thickness": waist, "landing": deep, "turn": turn, "first": a["n"] if turn else None, "angle": angle, **built},
+                "flights": flights, "landings": landings, "stringers": stringers}
 
     def edit_stair(self, stair, op):
         """edit_element on a stair (stair_frame): start alone moves it, end (a straight one's) turns it and shares the run between its treads,
@@ -3385,6 +3386,12 @@ class _SolidForms:
             st.update(turn=None, first=None, angle=None)
         elif turned:
             st["turn"] = turned
+        if isinstance(given.get("stringers"), dict):  # 1.60.0: what is given of them, the rest as it is
+            given["stringers"] = dict(st.get("stringers") or {}, **{k: v for k, v in given["stringers"].items() if v is not None})
+        elif st.get("stringers") and any(k in given for k in ("risers", "riser_height", "rise", "max_riser", "tread_length", "tread_thickness")):
+            st["stringers"] = dict(st["stringers"], depth=None)  # deep enough for the new steps, found again
+        if given.get("tread_thickness") == 0:
+            st["riser_thickness"] = None
         st.update(given)
         if st.get("landing") == 0:
             st["landing"] = None  # 0 takes the landing at the top away
@@ -3419,11 +3426,12 @@ class _SolidForms:
             self.drop(old)
         place(stair, T)
         pairs = list(zip(f["flights"], g["flights"])) + [(f["landings"][k], g["landings"][k]) for k in ("turn", "top") if f["landings"][k] is not None and g["landings"][k] is not None]
+        pairs += [(p, g["stringers"][k]) for k, p in f["stringers"].items() if k in g["stringers"]]
         named = re.compile(re.escape(name) + r" \d+")
         for p, q in pairs:
             place(p, _cs_compose(T, _cs_axes(q.ObjectPlacement.RelativePlacement)))
-            (rep, item), (_, solid) = self.body_item(p), self.body_item(q)
-            self.replace_item(rep, item, solid)
+            solids = self.solids_of(p)
+            self.swap_solids(next(r for r in p.Representation.Representations if r.RepresentationIdentifier == "Body"), solids, self.solids_of(q))
             if named.fullmatch(_ifc_text(p.Name) or ""):
                 p.Name = q.Name  # numbered as create_stair does
             for key in ("NumberOfRisers", "NumberOfRiser", "NumberOfTreads", "RiserHeight", "TreadLength"):
@@ -3439,13 +3447,13 @@ class _SolidForms:
             setattr(stair, key, getattr(new, key))
         # A part more joins the stair, with the material of a part of its kind; one too many goes.
         kept, taken = {p.id() for p, _ in pairs}, {q.id() for _, q in pairs}
-        extra = [q for q in g["flights"] + [x for x in g["landings"].values() if x is not None] if q.id() not in taken]
-        gone = [p for p in f["flights"] + [x for x in f["landings"].values() if x is not None] if p.id() not in kept]
+        extra = [q for q in g["flights"] + [x for x in g["landings"].values() if x is not None] + list(g["stringers"].values()) if q.id() not in taken]
+        gone = [p for p in f["flights"] + [x for x in f["landings"].values() if x is not None] + list(f["stringers"].values()) if p.id() not in kept]
         if extra:
             ifcopenshell.api.aggregate.assign_object(self.m, products=extra, relating_object=stair)
             for q in extra:
                 q.ObjectPlacement.PlacementRelTo = stair.ObjectPlacement
-                for like in f["flights"] + [stair]:
+                for like in (list(f["stringers"].values()) if q.is_a("IfcMember") else []) + f["flights"] + [stair]:
                     rel = next((r for r in like.HasAssociations or () if r.is_a("IfcRelAssociatesMaterial")), None)
                     if rel is not None:
                         rel.RelatedObjects = list(rel.RelatedObjects) + [q]
@@ -6870,7 +6878,376 @@ class _Constituents:
                                   "description": _ifc_text(c.Description)} for c in parts]}
 
 
-class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _CoveringFits, _Constituents):
+class _StairParts:
+    """Stair and ramp flights as parts of their own, stairs of tread boards with risers and stringers, and components nested in an
+    element as they are made (1.60.0, catalogue 1.51.0)."""
+
+    MAX_FLIGHTS = 50  # the flights of one stair or ramp
+
+    def op_create_element(self, op):
+        """An element of its class (make_element), and since 1.60.0 nested in another one with nested_in: made in the storey of its host,
+        which it is then a component of (op_nest_elements: IfcRelNests, IFC4 and later)."""
+        host = op.get("nested_in")
+        if host in (None, ""):
+            return self.make_element(op)
+        if self.m.schema == "IFC2X3":
+            raise DataspatiumError("nested_in needs IFC4 or later: in IFC2X3 IfcRelNests orders processes and does not hold a component in its host; leave it null, or convert the model to IFC4")
+        if op.get("part_of") not in (None, "") or op.get("host") not in (None, ""):
+            raise DataspatiumError("an element is nested in one, a part of one or covers one: give one of nested_in, part_of and host")
+        e, seen = self.entity(host), set()
+        if not e.is_a("IfcElement") or e.is_a("IfcFeatureElement"):
+            raise DataspatiumError("nested_in must name an element, no opening, not %s" % self.full_label(e))
+        up, storey = e, self.container(e)
+        while storey is None and up is not None and up.id() not in seen:  # nested in what is nested
+            seen.add(up.id())
+            up = self.nest_of(up) or self.whole_of(up)
+            storey = self.container(up) if up is not None else None
+        if storey is None or not storey.is_a("IfcBuildingStorey"):
+            raise DataspatiumError("%s lies on no storey, so its components cannot be placed" % self.full_label(e))
+        if op.get("storey") not in (None, "") and self.storey(op.get("storey")).id() != storey.id():
+            raise DataspatiumError("a component lies on its host's storey %r; leave storey null" % _ifc_text(storey.Name))
+        n = self.n_created
+        self.make_element(dict(op, storey=storey.GlobalId, nested_in=None))
+        self.op_nest_elements({"ids": ["new-%d" % (n + 1)], "host": host})
+
+    def create_whole(self, op, cls):
+        """An IfcStair or IfcRamp alone, with neither shape nor parts, for flights that name it as their part_of: of the predefined type
+        given, contained in the storey at `at` and z."""
+        if op.get("part_of") not in (None, "") or op.get("host") not in (None, ""):
+            raise DataspatiumError("a %s is not part_of another element and covers nothing, so part_of and host must be null" % cls[3:].lower())
+        storey, typ = self.storey(op.get("storey")), self.element_type(op, cls)
+        e = self.root(cls, str(op.get("name") or "").strip()[:255] or cls[3:])
+        if str(op.get("object_type") or "").strip():
+            e.ObjectType = str(op["object_type"]).strip()[:255]
+        value = str(op.get("predefined_type") or "").strip().upper()
+        if self.m.schema == "IFC2X3":
+            if self.check_enum(e, value, "ShapeType"):
+                e.ShapeType = value
+        else:
+            self.element_predefined(e, typ, value)
+        e.ObjectPlacement = self.element_placement(op if op.get("at") is not None else dict(op, at=[0.0, 0.0]), {"profile": None}, storey, None)
+        self.contain(e, storey)
+        self.register(e, storey)
+        if typ is not None:
+            self.relate_type(e, typ)
+
+    def create_flight(self, op, cls):
+        """create_element's IfcStairFlight or IfcRampFlight (1.60.0): one flight with a ref, from the middle of its foot at `at` and z in the
+        storey's plane, rising in the direction of rotation; a part of a stair or a ramp (part_of), whose counts it then changes
+        (count_stair), or in the storey by itself. It is drawn and described as create_stair and create_ramp do theirs."""
+        import ifcopenshell.api.aggregate
+        import ifcopenshell.api.pset
+        ramp = cls == "IfcRampFlight"
+        key, other = ("ramp", "stair") if ramp else ("stair", "ramp")
+        st = op.get(key)
+        if not isinstance(st, dict):
+            raise DataspatiumError("an %s needs %s: %s" % (cls, key, "{length, rise, width, thickness}" if ramp else "{risers, riser_height, tread_length, width, thickness}"))
+        if op.get("shape") is not None or op.get(other) is not None or op.get("host") not in (None, ""):
+            raise DataspatiumError("an %s takes %s, not shape, %s or host" % (cls, key, other))
+        wrong = [k for k in ("landing", "turn", "first", "angle") if st.get(k) is not None]
+        if wrong:
+            raise DataspatiumError("one flight has no %s: make the landing as a slab with part_of (create_slab, predefined_type LANDING), and the next flight by itself" % " or ".join(wrong))
+        whole, storey = self.element_storey(op)
+        if whole is not None and not whole.is_a("IfcRamp" if ramp else "IfcStair"):
+            raise DataspatiumError("an %s is a part of an %s, not of %s" % (cls, "IfcRamp" if ramp else "IfcStair", self.full_label(whole)))
+        if whole is not None and sum(p.is_a(cls) for p in self.stair_parts(whole)) >= self.MAX_FLIGHTS:
+            raise DataspatiumError("%s has %d flights, the most it may have" % (self.full_label(whole), self.MAX_FLIGHTS))
+        z = _cs_num(op, "z", 0.0)
+        typ = self.element_type(op, cls)
+        if ramp:
+            (x, y), a = _cs_xy(op.get("at"), "at"), math.radians(_cs_num(op, "rotation", 0.0, unit="degrees"))
+            length, rise, width, t = self.ramp_measures(st)
+            solids, build = [self.ramp_solid(length, rise, width, t)], None
+        else:
+            x, y, a, run = self.stair_way(op, st)
+            n, h, g, rise = self.stair_measures(st, storey, z, run)
+            width, t = _cs_num(st, "width", 1.0, positive=True), _cs_num(st, "thickness", max(0.2, h), positive=True)
+            build = self.stair_build(st, h, g, width, t)
+            if build["stringers"] and whole is None:
+                raise DataspatiumError("stringers are parts of the stair beside its flights: give part_of, or leave stair.stringers null")
+            solids = self.flight_solids(n, h, g, width, t, build)
+        e = self.root(cls, str(op.get("name") or "").strip()[:255] or cls[3:])
+        if str(op.get("object_type") or "").strip():
+            e.ObjectType = str(op["object_type"]).strip()[:255]
+        self.element_predefined(e, typ, op.get("predefined_type") or (None if typ is not None and str(getattr(typ, "PredefinedType", None) or "NOTDEFINED") != "NOTDEFINED" or ramp and self.m.schema == "IFC2X3" else "STRAIGHT"))
+        e.ObjectPlacement = self.local_placement(storey, whole, x, y, z, round(math.cos(a), 12) + 0.0, round(math.sin(a), 12) + 0.0)
+        e.Representation = self.shape(*solids)
+        parts = [e]
+        if build is not None and build["stringers"]:
+            for k, solid in self.stringer_solids(n, h, g, width, build).items():
+                parts.append(self.stringer(e, "%s %s stringer" % (_ifc_text(e.Name), k), solid))
+        if whole is not None:
+            ifcopenshell.api.aggregate.assign_object(self.m, products=parts, relating_object=whole)
+        else:
+            self.contain(e, storey)
+        for part in parts:
+            self.register(part, storey, ref=part is e)
+        if ramp:
+            slope = math.atan2(rise, length) / self.unit_scale("PLANEANGLEUNIT")
+            values = {"Slope": round(slope, 9), "ClearWidth": self.u(width)}
+        else:
+            values = self.flight_values(e, n, h, g, t, build)
+        pset = ifcopenshell.api.pset.add_pset(self.m, product=e, name="Pset_RampFlightCommon" if ramp else "Pset_StairFlightCommon")
+        ifcopenshell.api.pset.edit_pset(self.m, pset=pset, properties=values)
+        if typ is not None:
+            self.relate_type(e, typ)
+        if whole is not None:
+            self.touch(whole)
+            if not ramp:
+                self.count_stair(whole)
+
+    def flight_values(self, flight, n, h, g, t, build):
+        """A flight's Pset_StairFlightCommon; in IFC2X3 the same counts and measures are its attributes too (deprecated from IFC4 on)."""
+        if self.m.schema == "IFC2X3":
+            flight.NumberOfRiser, flight.NumberOfTreads, flight.RiserHeight, flight.TreadLength = n, n - 1, self.u(h), self.u(g)
+        values = {"NumberOfRiser": n, "NumberOfTreads": n - 1, "RiserHeight": self.u(h), "TreadLength": self.u(g)}
+        if build["tread"] is None:
+            values["WaistThickness"] = self.u(t)
+        return values
+
+    def count_stair(self, stair):
+        """A stair's Pset_StairCommon after a flight more: the risers and treads of its flights together, and their riser height and tread
+        length when they are the same; left alone when a flight does not state its own, or the set is shared."""
+        import ifcopenshell.api.pset
+        import ifcopenshell.util.element as el
+        flights = [p for p in self.stair_parts(stair) if p.is_a("IfcStairFlight")]
+        sets = [el.get_pset(f, "Pset_StairFlightCommon") or {} for f in flights]
+        if any(not s.get("NumberOfRiser") or not s.get("RiserHeight") or not s.get("TreadLength") for s in sets):
+            return self.note_once("%s has flights that do not state their risers, so its Pset_StairCommon is left as it was" % self.full_label(stair))
+        values = {"NumberOfRiser": int(sum(s["NumberOfRiser"] for s in sets)), "NumberOfTreads": int(sum(s.get("NumberOfTreads") or s["NumberOfRiser"] - 1 for s in sets))}
+        for key in ("RiserHeight", "TreadLength", "WaistThickness"):
+            alike = [s.get(key) for s in sets]
+            values[key] = alike[0] if None not in alike and max(alike) - min(alike) < self.u(1e-6) else None
+        have = el.get_pset(stair, "Pset_StairCommon", should_inherit=False) or {}
+        template = _cs_pset_templates(getattr(self.m, "schema_identifier", None) or self.m.schema).get("pset_staircommon")
+        known = {p.Name for p in (getattr(template, "HasPropertyTemplates", None) or ())}
+        values = {k: v for k, v in values.items() if k in known and (v is not None or k in have)}
+        pset = self.m.by_id(have["id"]) if have.get("id") else ifcopenshell.api.pset.add_pset(self.m, product=stair, name="Pset_StairCommon")
+        if self.m.get_total_inverses(pset) <= 1:
+            ifcopenshell.api.pset.edit_pset(self.m, pset=pset, properties=values)
+        form = str(getattr(stair, "ShapeType" if self.m.schema == "IFC2X3" else "PredefinedType", None) or "")
+        if len(flights) > 1 and form == "STRAIGHT_RUN_STAIR":
+            self.note_once("%s is a STRAIGHT_RUN_STAIR, a stair of one flight, and has %d now: give it the type of its form with set_attributes (such as TWO_STRAIGHT_RUN_STAIR or QUARTER_TURN_STAIR)" % (self.full_label(stair), len(flights)))
+
+    def ramp_measures(self, rp):
+        """(length, rise, width, thickness) of create_element's ramp, checked, in metres."""
+        length, rise = _cs_num(rp, "length", positive=True), _cs_num(rp, "rise", positive=True)
+        if length > self.MAX_RAMP_LENGTH:
+            raise DataspatiumError("ramp.length is at most %g m on the plan, not %g" % (self.MAX_RAMP_LENGTH, length))
+        if rise >= length:
+            raise DataspatiumError("ramp.rise (%g m) must be less than its length (%g m): a steeper way up is a stair" % (rise, length))
+        return length, rise, _cs_num(rp, "width", 1.2, positive=True), _cs_num(rp, "thickness", 0.2, positive=True)
+
+    def stair_way(self, op, st):
+        """(x, y, angle, run) of create_element's stair or stair flight: its foot, the direction it rises in (radians) from rotation or, since
+        catalogue 1.34.0, toward stair.end, and then the run between them, else None."""
+        x, y = _cs_xy(op.get("at"), "at")
+        a = math.radians(_cs_num(op, "rotation", 0.0, unit="degrees"))
+        if st.get("end") is None:
+            return x, y, a, None
+        if st.get("turn") is not None:
+            raise DataspatiumError("stair.end is for a straight stair; a stair that turns takes at and rotation")
+        ex, ey = _cs_xy(st.get("end"), "stair.end")
+        run = math.hypot(ex - x, ey - y)
+        if run < 0.1:
+            raise DataspatiumError("stair.end must lie at least 0.1 m from at")
+        towards = math.atan2(ey - y, ex - x)
+        if op.get("rotation") is not None and abs((math.degrees(towards - a) + 180.0) % 360.0 - 180.0) > 0.01:
+            raise DataspatiumError("rotation %g degrees is not the direction from at to stair.end (%.2f degrees); leave rotation null" % (math.degrees(a), math.degrees(towards) % 360.0))
+        return x, y, towards, run
+
+    # -- a stair of boards: treads, risers between them and the stringers that carry them
+
+    def stair_build(self, st, h, g, width, t):
+        """How a stair's flights are built, checked: {"tread": a tread board's thickness or None for a solid flight, "riser": a riser board's
+        or None for an open stair, "stringers": {"thickness", "depth", "sides": ("left", "right")} or None}, in metres."""
+        tread = None if st.get("tread_thickness") in (None, 0) else _cs_num(st, "tread_thickness", positive=True)
+        riser = None if st.get("riser_thickness") in (None, 0) else _cs_num(st, "riser_thickness", positive=True)
+        if tread is None and riser is not None:
+            raise DataspatiumError("stair.riser_thickness is the boards between treads: give tread_thickness too; a solid flight has its risers in its body")
+        if tread is not None and tread > h - 0.01:
+            raise DataspatiumError("stair.tread_thickness (%g m) must leave at least 0.01 m under a riser of %.4g m" % (tread, h))
+        if riser is not None and riser > g - 0.01:
+            raise DataspatiumError("stair.riser_thickness (%g m) must be less than the tread length (%.4g m)" % (riser, g))
+        if tread is None and t < h - 1e-9:
+            raise DataspatiumError("stair.thickness (%g m, the waist at right angles to the slope) must be at least the riser height (%g m)" % (t, h))
+        given, stringers = st.get("stringers"), None
+        if given is not None:
+            if not isinstance(given, dict):
+                raise DataspatiumError("stair.stringers must be {thickness, depth, sides}, or null")
+            sides = str(given.get("sides") or "both").strip().lower()
+            if sides not in ("left", "right", "both", "none"):
+                raise DataspatiumError("stair.stringers.sides must be left, right or both (null), seen as the stair rises")
+            sides = {"both": ("left", "right"), "none": ()}.get(sides, (sides,))
+            if sides:
+                thick = _cs_num(given, "thickness", positive=True)
+                least = (h + (tread or 0.0)) * g / math.hypot(g, h)  # what reaches from the nosings' line past the treads
+                depth = _cs_num(given, "depth", max(0.25, math.ceil(least * 100.0) / 100.0), positive=True)
+                if depth < least - 1e-9:
+                    raise DataspatiumError("stair.stringers.depth (%g m, at right angles to the slope) must be at least %.4g m to carry the treads" % (depth, least))
+                if thick * len(sides) > width - 0.1:
+                    raise DataspatiumError("stringers of %g m leave less than 0.1 m of the stair's width (%g m) for the treads" % (thick, width))
+                stringers = {"thickness": thick, "depth": depth, "sides": sides}
+        return {"tread": tread, "riser": riser, "stringers": stringers}
+
+    def upright_plate(self, pts, y0, y1):
+        """A profile [(x, z)] in the vertical plane of a flight's walking line, extruded across it from y1 to y0 (metres in, file units out)."""
+        u = self.u
+        profile = self.m.createIfcArbitraryClosedProfileDef("AREA", None, self.closed([(u(px), u(pz)) for px, pz in pts]))
+        position = self.m.createIfcAxis2Placement3D(self.point(0.0, u(y1), 0.0), self.direction(0, -1, 0), self.direction(1, 0, 0))
+        return self.m.createIfcExtrudedAreaSolid(profile, position, self.direction(0, 0, 1), u(y1 - y0))
+
+    def flight_solids(self, n, h, g, width, t, build):
+        """The solids of a flight: the one of flight_solid, or a board for each tread and then one for each riser under a tread, the first
+        riser's face at x = 0 (the last riser is the front edge of the landing or the floor above, as in flight_solid). Its stringers
+        stand within the width, so the boards end at them."""
+        s = build["stringers"]
+        y0 = -width / 2.0 + (s["thickness"] if s and "right" in s["sides"] else 0.0)
+        y1 = width / 2.0 - (s["thickness"] if s and "left" in s["sides"] else 0.0)
+        tread, riser = build["tread"], build["riser"]
+        if tread is None:
+            return [self.upright_plate(self.flight_outline(n, h, g, t), y0, y1)]
+        out = [self.upright_plate([(i * g, (i + 1) * h - tread), ((i + 1) * g, (i + 1) * h - tread), ((i + 1) * g, (i + 1) * h), (i * g, (i + 1) * h)], y0, y1) for i in range(n - 1)]
+        if riser is not None:
+            out += [self.upright_plate([(i * g, i * h), (i * g + riser, i * h), (i * g + riser, (i + 1) * h - tread), (i * g, (i + 1) * h - tread)], y0, y1) for i in range(n - 1)]
+        return out
+
+    def stringer_solids(self, n, h, g, width, build):
+        """{side: the solid of the flight's stringer on it}: from the floor and a plumb cut under the first nosing to a plumb cut at the last
+        riser, its upper edge along the nosings and `depth` at right angles to the slope."""
+        s = build["stringers"]
+        run, rise, drop = (n - 1) * g, n * h, s["depth"] * math.hypot(g, h) / g
+        pts = [(0.0, 0.0), (0.0, h), (run, rise)]
+        pts += [(run, 0.0)] if rise - drop <= 1e-9 else [(run, rise - drop), ((drop - h) * g / h, 0.0)]
+        if pts[-1][0] < 1e-9:
+            pts.pop()  # just deep enough: its lower edge begins at the foot
+        return {k: self.upright_plate(pts, *((width / 2.0 - s["thickness"], width / 2.0) if k == "left" else (-width / 2.0, -width / 2.0 + s["thickness"]))) for k in s["sides"]}
+
+    def stringer(self, flight, name, solid):
+        """An IfcMember STRINGER at its flight's place."""
+        e = self.root("IfcMember", name[:255])
+        if self.m.schema == "IFC2X3":
+            e.ObjectType = "Stringer"  # its members have no PredefinedType
+        self.predefined(e, "STRINGER")
+        e.ObjectPlacement = self.m.createIfcLocalPlacement(flight.ObjectPlacement.PlacementRelTo, self.placement_of(_cs_axes(flight.ObjectPlacement.RelativePlacement), False))
+        e.Representation = self.shape(solid)
+        return e
+
+    def stringers_of(self, stair):
+        """The stringers (is_stringer) a stair aggregates."""
+        return [p for p in self.parts_of(stair) if self.is_stringer(p)] if stair.is_a("IfcStair") else []
+
+    @staticmethod
+    def is_stringer(e):
+        """Whether an element is an IfcMember STRINGER, its own or its type's; in IFC2X3, whose members have no PredefinedType, one of
+        ObjectType Stringer."""
+        import ifcopenshell.util.element as el
+        return e.is_a("IfcMember") and str(el.get_predefined_type(e) or getattr(e, "ObjectType", None) or "").upper() == "STRINGER"
+
+    def solids_of(self, e):
+        """The items of an element's one 'Body' when each is one IfcExtrudedAreaSolid; else none."""
+        rep = getattr(e, "Representation", None)
+        bodies = [r for r in (rep.Representations if rep is not None else ()) if (r.RepresentationIdentifier or "") == "Body"]
+        items = list(bodies[0].Items or ()) if len(bodies) == 1 else []
+        return items if items and all(i.is_a() == "IfcExtrudedAreaSolid" and i.Position is not None for i in items) else []
+
+    def across(self, e):
+        """(y0, y1) of an element drawn by upright_plate, in its own coordinates and file units; None for another form."""
+        spans = []
+        for i in self.solids_of(e):
+            m = _cs_axes(i.Position)
+            if abs(m[2][1] + 1.0) > 1e-6:
+                return None
+            spans.append((m[3][1] - float(i.Depth), m[3][1]))
+        return (min(a for a, _ in spans), max(b for _, b in spans)) if spans else None
+
+    def flight_width(self, stair, flight, item):
+        """A flight's width in file units: twice as far as its body, or a stringer at its place, reaches from the walking line."""
+        reach = self.across(flight)
+        if reach is None:
+            return float(item.Depth)
+        far, here = max(abs(c) for c in reach), _cs_placement(flight.ObjectPlacement)
+        for p in self.stringers_of(stair):
+            m, y = _cs_placement(p.ObjectPlacement), self.across(p)
+            if m is not None and y is not None and all(math.dist(a, b) < 1e-6 for a, b in zip(m[:3], here[:3])) and math.dist(m[3], here[3]) < self.u(1e-6):
+                far = max([far] + [abs(c) for c in y])
+        return 2.0 * far
+
+    def built_of(self, stair, flights, layout):
+        """stair_build's fields of a stair drawn so, read back from its bodies, and its stringers: ({"tread_thickness", "riser_thickness",
+        "stringers"}, those that are none left out, {(the flight's place, side): stringer})."""
+        s, out = self.scale, {}
+        solids = self.solids_of(flights[0])
+        pts = _cs_profile_points(solids[0].SweptArea)
+        low, high = min(p[1] for p in pts), max(p[1] for p in pts)
+        n = layout[0]["n"]
+        if low * s > 1e-6:
+            out["tread_thickness"] = round((high - low) * s, 9)
+            if len(solids) == 2 * (n - 1):
+                xs = [p[0] for p in _cs_profile_points(solids[n - 1].SweptArea)]
+                out["riser_thickness"] = round((max(xs) - min(xs)) * s, 9)
+        members = {}
+        for k, f in enumerate(flights):
+            here = _cs_placement(f.ObjectPlacement)
+            for p in self.stringers_of(stair):
+                m, y = _cs_placement(p.ObjectPlacement), self.across(p)
+                if m is not None and y is not None and math.dist(m[3], here[3]) < self.u(1e-6):
+                    members[(k, "left" if y[0] + y[1] > 0 else "right")] = p
+        if members:
+            (k, _), p = min(members.items(), key=lambda x: x[0])
+            y, (h, g) = self.across(p), (layout[k]["h"], layout[k]["g"])
+            pts = _cs_profile_points(self.solids_of(p)[0].SweptArea)
+            end = max(q[0] for q in pts)
+            plumb = [q[1] for q in pts if abs(q[0] - end) < self.u(1e-6)]
+            sides = {side for _, side in members}
+            out["stringers"] = {"thickness": round((y[1] - y[0]) * s, 9), "depth": round((max(plumb) - min(plumb)) * s * g / math.hypot(g, h), 9) if min(plumb) * s > 1e-6 else None,
+                                "sides": "both" if len(sides) == 2 else sides.pop()}
+        return out, members
+
+    def swap_solids(self, rep, old, new):
+        """The solids of a body replaced by others, however many: as replace_item when they are one for one, else the first one's styles on all."""
+        if len(old) == len(new):
+            for a, b in zip(old, new):
+                self.replace_item(rep, a, b)
+            return
+        styled = [r for r in self.m.get_inverse(old[0]) if r.is_a("IfcStyledItem")]
+        rep.Items = list(new)
+        for i in new:
+            for r in styled:
+                self.m.create_entity("IfcStyledItem", Item=i, Styles=r.Styles, Name=r.Name)
+        for i in old:
+            for r in list(self.m.get_inverse(i)):
+                if r.is_a("IfcStyledItem"):
+                    self.m.remove(r)
+                elif r.is_a("IfcPresentationLayerAssignment"):
+                    r.AssignedItems = [x for x in r.AssignedItems if x.id() != i.id()] + [x for x in new if x.id() not in {y.id() for y in r.AssignedItems}]
+                elif r.is_a("IfcShapeRepresentation") and r.OfShapeAspect:
+                    self.thin_aspect(r.OfShapeAspect[0], [i], "the rest of the shape")
+        for i in old:
+            self.drop(i)
+
+    def qto_stringer(self, e):
+        """A stringer drawn by upright_plate: Length its longest edge along the slope and its volumes; None for another form."""
+        face = self.right_prism(e) if self.across(e) is not None else None
+        if face is None:
+            return None
+        pts = _cs_profile_points(self.solids_of(e)[0].SweptArea)
+        values = {"Length": ("length", max(math.dist(a, b) for a, b in zip(pts, pts[1:] + pts[:1])) * self.scale), "GrossVolume": ("volume", face[0] * face[5])}
+        if not (getattr(e, "HasOpenings", None) or ()):
+            values["NetVolume"] = values["GrossVolume"]
+        return values
+
+    def qto_boards(self, e):
+        """The volumes of a flight of boards: each one's profile times its extrusion; None for another form."""
+        from shapely.geometry import Polygon
+        solids = self.solids_of(e) if self.across(e) is not None else []
+        if len(solids) < 2:
+            return None
+        volume = sum(Polygon(_cs_profile_points(i.SweptArea)).area * float(i.Depth) for i in solids) * self.scale ** 3
+        return {"GrossVolume": ("volume", volume)} if getattr(e, "HasOpenings", None) else {"GrossVolume": ("volume", volume), "NetVolume": ("volume", volume)}
+
+
+class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _CoveringFits, _Constituents, _StairParts):
     """Applies a change set to an IfcOpenShell model and reports what it created, changed and deleted.
 
     The operations are the form "dataspatium-tools/1", which Dataregium takes in a change proposal as well; new operations and fields
@@ -8134,8 +8511,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
     def placement(self, parent, x, y, z, dx=1.0, dy=0.0):
         return self.m.createIfcLocalPlacement(parent, self.axis3(x, y, z, dx, dy))
 
-    def shape(self, solid):
-        rep = self.m.createIfcShapeRepresentation(self.body(), "Body", "SweptSolid", [solid])
+    def shape(self, *solids):
+        rep = self.m.createIfcShapeRepresentation(self.body(), "Body", "SweptSolid", list(solids))
         return self.m.createIfcProductDefinitionShape(None, None, [rep])
 
     def box(self, length, width, height, x0=0.0, y0=0.0, z0=0.0):
@@ -11005,7 +11382,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 self.contain(e, storey)
             if material:
                 mat = self.named_material(str(material), category)  # the file's material of the name, or a new one
-                for target in [e] + [p for p in self.stair_parts(e) if p.id() not in own]:
+                for target in [e] + [p for p in self.stair_parts(e) + self.stringers_of(e) if p.id() not in own]:
                     try:
                         ifcopenshell.api.material.unassign_material(self.m, products=[target])
                     except Exception:
@@ -21537,7 +21914,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 parts += 1
         self.notes.append("tidy_relations took %d parts out of a spatial container of their own; their wholes hold them" % parts)
 
-    def op_create_element(self, op):
+    def make_element(self, op):
         """An element of ELEMENT_CLASSES, or since 1.58.0 of any concrete IfcElement class of the schema, with a ref: its class (element_class), PredefinedType and ObjectType checked against
         the schema (element_predefined), a SweptSolid body (element_body) placed at `at` and z in the storey's plane, turned by
         rotation (element_placement), and contained in the storey, or for a part (part_of) aggregated in its whole and on the whole's
@@ -21548,8 +21925,12 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         create_curtain_wall."""
         import ifcopenshell.api.aggregate
         cls = self.element_class(op.get("ifc_class"))
+        if cls in ("IfcStairFlight", "IfcRampFlight") and op.get("shape") is None and (op.get("stair") is not None or op.get("ramp") is not None):
+            return self.create_flight(op, cls)
+        if cls in ("IfcStair", "IfcRamp") and op.get("stair") is None and op.get("ramp") is None and op.get("shape") is None and str(op.get("predefined_type") or "").strip():
+            return self.create_whole(op, cls)
         if op.get("ramp") is not None and cls != "IfcRamp":
-            raise DataspatiumError("ramp is for IfcRamp; %s takes %s" % (cls, "stair" if cls == "IfcStair" else "curtain" if cls == "IfcCurtainWall" else "shape"))
+            raise DataspatiumError("ramp is for IfcRamp and IfcRampFlight; %s takes %s" % (cls, "stair" if cls == "IfcStair" else "curtain" if cls == "IfcCurtainWall" else "shape"))
         if cls == "IfcStair":
             return self.create_stair(op)
         if cls == "IfcRamp":
@@ -21561,7 +21942,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 raise DataspatiumError("railing is for IfcRailing; %s takes shape" % cls)
             return self.create_railing(op)
         if op.get("stair") is not None:
-            raise DataspatiumError("stair is for IfcStair; %s takes shape" % cls)
+            raise DataspatiumError("stair is for IfcStair and IfcStairFlight; %s takes shape" % cls)
         path = self.path_points(op, cls, op["shape"]) if isinstance(op.get("shape"), dict) and op["shape"].get("path") is not None else None
         shape = {"profile": None, "depth": None, "along": "z"} if op.get("shape") is None else self.element_shape(op["shape"] if path is None else dict(op["shape"], along="x"))
         if path is not None:  # catalogue 1.48.0: a beam along a polyline
@@ -21910,7 +22291,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
 
     def create_stair(self, op):
         """create_element's IfcStair: a straight stair (STRAIGHT_RUN_STAIR; ShapeType in IFC2X3) with a ref, contained in the storey at
-        `at` and z, rising in the direction of rotation, that aggregates one sloped IfcStairFlight STRAIGHT (flight_solid) with its
+        `at` and z, rising in the direction of rotation, that aggregates one sloped IfcStairFlight STRAIGHT (flight_solids) with its
         number of risers and treads, riser height and tread length as attributes and in Pset_StairFlightCommon, and with a landing
         an IfcSlab LANDING at the top: the flight's width, `landing` metres long, its top at the stair's height and as thick as the
         flight. With turn (1.17.0) it is a quarter-turn stair (QUARTER_TURN_STAIR): its first `first` risers (half, rounded down, when
@@ -21932,25 +22313,12 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         if turn not in (None, "left", "right"):
             raise DataspatiumError("stair.turn must be left, right or null (straight)")
         storey = self.storey(op.get("storey"))
-        x, y = _cs_xy(op.get("at"), "at")
+        x, y, a, run = self.stair_way(op, st)
         z = _cs_num(op, "z", 0.0)
-        a, run = math.radians(_cs_num(op, "rotation", 0.0, unit="degrees")), None
-        if st.get("end") is not None:  # catalogue 1.34.0: a straight stair from at to end
-            if turn is not None:
-                raise DataspatiumError("stair.end is for a straight stair; a stair that turns takes at and rotation")
-            ex, ey = _cs_xy(st.get("end"), "stair.end")
-            run = math.hypot(ex - x, ey - y)
-            if run < 0.1:
-                raise DataspatiumError("stair.end must lie at least 0.1 m from at")
-            towards = math.atan2(ey - y, ex - x)
-            if op.get("rotation") is not None and abs((math.degrees(towards - a) + 180.0) % 360.0 - 180.0) > 0.01:
-                raise DataspatiumError("rotation %g degrees is not the direction from at to stair.end (%.2f degrees); leave rotation null" % (math.degrees(a), math.degrees(towards) % 360.0))
-            a = towards
         n, h, g, rise = self.stair_measures(st, storey, z, run)
         width = _cs_num(st, "width", 1.0, positive=True)
         t = _cs_num(st, "thickness", max(0.2, h), positive=True)
-        if t < h - 1e-9:
-            raise DataspatiumError("stair.thickness (%g m, the waist at right angles to the slope) must be at least the riser height (%g m)" % (t, h))
+        build = self.stair_build(st, h, g, width, t)
         landing = None if st.get("landing") is None else _cs_num(st, "landing", positive=True)
         first = st.get("first")
         if turn is None and first is not None:
@@ -21989,18 +22357,13 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             self.element_predefined(stair, typ, value if typ is None or str(getattr(typ, "PredefinedType", None) or "NOTDEFINED") == "NOTDEFINED" else None)
         self.contain(stair, storey)
         self.register(stair, storey)
-        # IFC4 deprecates the flight's own counts and measures (buildingSMART's rule IFC102); Pset_StairFlightCommon below has them.
-        names = {d.name() for d in self.check_class("IfcStairFlight").all_attributes()} if self.m.schema == "IFC2X3" else set()
         parts, flights = [], []
         def add_flight(k, x0, y0, z0, dx, dy):
             """A flight of k risers from its first riser's foot at (x0, y0, z0) in the stair's coordinates, rising along (dx, dy)."""
             flight = self.root("IfcStairFlight", "%s %d" % (name, len(parts) + 1))
             flight.ObjectPlacement = self.placement(stair.ObjectPlacement, self.u(x0), self.u(y0), self.u(z0), dx, dy)
-            flight.Representation = self.shape(self.flight_solid(k, h, g, width, t))
+            flight.Representation = self.shape(*self.flight_solids(k, h, g, width, t, build))
             self.predefined(flight, "STRAIGHT")
-            for key, v in (("NumberOfRisers", k), ("NumberOfRiser", k), ("NumberOfTreads", k - 1), ("RiserHeight", self.u(h)), ("TreadLength", self.u(g))):
-                if key in names:
-                    setattr(flight, key, v)
             parts.append(flight)
             flights.append((flight, k))
         def add_landing(length, x0, y0, z_top, dx=1.0, dy=0.0, across=None):
@@ -22032,17 +22395,22 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             top = (run - (n - first - 1) * g, side * width, -1.0, 0.0)
         if landing is not None:
             add_landing(landing, top[0], top[1], n * h, top[2], top[3])
+        if build["stringers"]:  # 1.60.0
+            for flight, k in flights:
+                for solid in self.stringer_solids(k, h, g, width, build).values():
+                    parts.append(self.stringer(flight, "%s %d" % (name, len(parts) + 1), solid))
         ifcopenshell.api.aggregate.assign_object(self.m, products=parts, relating_object=stair)
         for part in parts:
             self.register(part, storey, ref=False)
         for flight, k in flights:
             pset = ifcopenshell.api.pset.add_pset(self.m, product=flight, name="Pset_StairFlightCommon")
-            ifcopenshell.api.pset.edit_pset(self.m, pset=pset, properties={"NumberOfRiser": k, "NumberOfTreads": k - 1, "RiserHeight": self.u(h), "TreadLength": self.u(g),
-                                                                           "WaistThickness": self.u(t)})
+            ifcopenshell.api.pset.edit_pset(self.m, pset=pset, properties=self.flight_values(flight, k, h, g, t, build))
         # The whole stair's counts and measures (catalogue 1.34.0), as IFC's Pset_StairCommon has them in the file's schema.
         template = _cs_pset_templates(getattr(self.m, "schema_identifier", None) or self.m.schema).get("pset_staircommon")
         known = {p.Name for p in (getattr(template, "HasPropertyTemplates", None) or ())}
-        values = {"NumberOfRiser": n, "NumberOfTreads": n - len(flights), "RiserHeight": self.u(h), "TreadLength": self.u(g), "WaistThickness": self.u(t)}
+        values = {"NumberOfRiser": n, "NumberOfTreads": n - len(flights), "RiserHeight": self.u(h), "TreadLength": self.u(g)}
+        if build["tread"] is None:
+            values["WaistThickness"] = self.u(t)
         pset = ifcopenshell.api.pset.add_pset(self.m, product=stair, name="Pset_StairCommon")
         ifcopenshell.api.pset.edit_pset(self.m, pset=pset, properties={k: v for k, v in values.items() if k in known})
         self.notes.append("stair %s: %d risers of %.4g m and %d treads of %.4g m rise %.4g m over a run of %.4g m; 2R+G %.4g m, pitch %.1f degrees"
@@ -22124,8 +22492,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             return None
         h, g = out[0][2], out[0][3]
         n = sum(o[1] for o in out)
-        _, item = self.body_item(out[0][0])
-        width = float(item.Depth) * self.scale if item is not None and item.is_a("IfcExtrudedAreaSolid") else None
+        item = next(iter(self.solids_of(out[0][0])), None)
+        width = self.flight_width(stair, out[0][0], item) * self.scale if item is not None else None
         r = lambda v: round(v, 6)
         return {"risers": n, "treads": n - len(out), "riser_height": r(h), "tread_length": r(g), "rise": r(n * h), "run": r((n - len(out)) * g),
                 "step": r(2.0 * h + g), "pitch": round(math.degrees(math.atan2(h, g)), 3), "width": None if width is None else r(width),
@@ -22146,14 +22514,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         rp = op.get("ramp")
         if not isinstance(rp, dict):
             raise DataspatiumError("an IfcRamp needs ramp: {length, rise, width, thickness, landing}")
-        length = _cs_num(rp, "length", positive=True)
-        rise = _cs_num(rp, "rise", positive=True)
-        if length > self.MAX_RAMP_LENGTH:
-            raise DataspatiumError("ramp.length is at most %g m on the plan, not %g" % (self.MAX_RAMP_LENGTH, length))
-        if rise >= length:
-            raise DataspatiumError("ramp.rise (%g m) must be less than its length (%g m): a steeper way up is a stair" % (rise, length))
-        width = _cs_num(rp, "width", 1.2, positive=True)
-        t = _cs_num(rp, "thickness", 0.2, positive=True)
+        length, rise, width, t = self.ramp_measures(rp)
         landing = None if rp.get("landing") is None else _cs_num(rp, "landing", positive=True)
         value = str(op.get("predefined_type") or "").strip().upper() or "STRAIGHT_RUN_RAMP"
         if value != "STRAIGHT_RUN_RAMP":
@@ -22325,7 +22686,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         for part in self.stair_parts(stair) if T is not None else ():
             P = _cs_placement(part.ObjectPlacement)
             M = _cs_compose(_cs_invert(T), P) if P is not None else None
-            _, item = self.body_item(part)
+            item = next(iter(self.solids_of(part)), None) if part.is_a("IfcStairFlight") else self.body_item(part)[1]
             if M is None or abs(M[2][2] - 1.0) > 1e-6 or item is None or not item.is_a("IfcExtrudedAreaSolid"):
                 why = "its part #%d is not a flight or landing of create_element's form" % part.id()
                 break
@@ -22338,7 +22699,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                     why = "its flight #%d does not state its risers, riser height and tread length in Pset_StairFlightCommon" % part.id()
                     break
                 flights.append({"o": tuple(c * s for c in M[3]), "d": (M[0][0], M[0][1]), "n": k, "h": float(ps["RiserHeight"]) * s,
-                                "g": float(ps["TreadLength"]) * s, "width": float(item.Depth) * s})
+                                "g": float(ps["TreadLength"]) * s, "width": self.flight_width(stair, part, item) * s})
             elif item.SweptArea.is_a("IfcRectangleProfileDef"):
                 c = [float(v) for v in item.SweptArea.Position.Location.Coordinates]
                 X, Y = float(item.SweptArea.XDim) / 2.0, float(item.SweptArea.YDim) / 2.0
@@ -22453,9 +22814,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         position = self.m.createIfcAxis2Placement3D(self.point(0.0, u(width) / 2.0, 0.0), self.direction(0, -1, 0), self.direction(1, 0, 0))
         return self.m.createIfcExtrudedAreaSolid(profile, position, self.direction(0, 0, 1), u(width))
 
-    def flight_solid(self, n, h, g, width, t):
-        """A straight flight in its stair's coordinates (metres in, file units out): the steps' profile in the vertical plane of the
-        walking line, x the run and z the rise from the first riser's foot at (0, 0), extruded across the width centred on that line.
+    def flight_outline(self, n, h, g, t):
+        """A straight flight in the vertical plane of its walking line, [(x, z)] in metres, x the run and z the rise from the first
+        riser's foot at (0, 0), which flight_solids extrudes across the width.
         It has the first n - 1 risers of h and the n - 1 treads of g; the last riser is the front edge of the landing or the floor
         above, which begins at x = (n - 1) g, where the flight ends in a vertical cut. Its underside runs parallel to the nosings' line,
         t below it at right angles, and meets the floor, on which the first step stands."""
@@ -22468,10 +22829,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             pts.append((run, 0.0))  # a short, thick flight is one block
         else:
             pts += [(run, rise - drop), ((drop - h) * g / h, 0.0)]
-        u = self.u
-        profile = self.m.createIfcArbitraryClosedProfileDef("AREA", None, self.closed([(u(px), u(pz)) for px, pz in pts]))
-        position = self.m.createIfcAxis2Placement3D(self.point(0.0, u(width) / 2.0, 0.0), self.direction(0, -1, 0), self.direction(1, 0, 0))
-        return self.m.createIfcExtrudedAreaSolid(profile, position, self.direction(0, 0, 1), u(width))
+        return pts
 
     # -- glass façades: a curtain wall of panels between mullions and transoms on an even grid, and its type with its parts' types
     CURTAIN_SIZES = (0.05, 0.15, 0.03)  # metres: a member's width in the façade's plane and depth across it, and a panel's thickness
@@ -23569,6 +23927,10 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         """A column, beam or member of one profile extruded at right angles to it (right_prism), as create_element and the curtain
         walls draw them: Length the extrusion's, CrossSectionArea the profile's, OuterSurfaceArea its sides (perimeter × length),
         GrossSurfaceArea with its two ends and GrossVolume; Net as Gross when it has no openings. None for another form."""
+        if self.is_stringer(e):
+            values = self.qto_stringer(e)
+            if values:
+                return values
         face = self.right_prism(e)
         if face is None:
             return self.qto_path(e)
@@ -23595,12 +23957,12 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         return {"Length": ("length", length * self.scale)}
 
     def qto_flight(self, e, face=None):
-        """A stair flight of one profile extruded at right angles to it (right_prism), as create_stair draws it (flight_solid: the
+        """A stair flight of one profile extruded at right angles to it (right_prism), as create_stair draws it (flight_outline: the
         steps' outline extruded across the width): GrossVolume the profile's area times the extrusion, and NetVolume as Gross when it
         has no openings. None for another form. qto_footing passes the face it has read."""
         face = face or self.right_prism(e)
         if face is None:
-            return None
+            return self.qto_boards(e)
         values = {"GrossVolume": ("volume", face[0] * face[5])}
         if not (getattr(e, "HasOpenings", None) or ()):
             values["NetVolume"] = ("volume", face[0] * face[5])
