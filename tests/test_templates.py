@@ -424,6 +424,85 @@ class PropertyKindsTest(unittest.TestCase):
                      "IFC2X3's bounded value has no set point")
         self.refused(cs, {"tool": "set_properties", "profiles": [profile.id()], "pset": "SE-ACME-42_Profile", "properties": {"A": 1}}, "IFC2X3 has no property sets on profiles")
 
+    def sets_on_resources(self, schema):
+        """Concrete and Oak with Pset_MaterialCommon, Oak with a set of its own holding a list, IPE 300 (and a copy of the same
+        name without sets, as a copied element's profile is) with Pset_ProfileMechanical except in IFC2X3, and the wall with a set
+        holding a list."""
+        m, cs, x = self.model(schema)
+        steps = [{"tool": "set_properties", "materials": ["Concrete", "Oak"], "pset": "Pset_MaterialCommon", "properties": {"MassDensity": 2400, "Porosity": 0.1}},
+                 {"tool": "set_properties", "materials": ["Oak"], "pset": "SE-ACME-42_Wood", "properties": {"Grade": "C24", "Kinds": {"list": ["a", "b"]}}},
+                 {"tool": "set_properties", "ids": [x["IfcWall"].GlobalId], "pset": "SE-ACME-42_Kinds", "properties": {"L": {"list": [1, 2]}, "T": "x"}}]
+        profiles = []
+        if schema != "IFC2X3":
+            profiles = [m.create_entity("IfcIShapeProfileDef", ProfileType="AREA", ProfileName="IPE 300", OverallWidth=0.15, OverallDepth=0.3, WebThickness=0.0071,
+                                        FlangeThickness=0.0107) for _ in range(2)]
+            steps.append({"tool": "set_properties", "profiles": [profiles[0].id()], "pset": "Pset_ProfileMechanical", "properties": {"MassPerLength": 42.2, "CrossSectionArea": 0.005381}})
+        cs.apply(steps)
+        materials = {y.Name: y for y in m.by_type("IfcMaterial")}
+        return m, cs, x["IfcWall"], materials["Concrete"], materials["Oak"], profiles
+
+    def test_remove_from_materials_and_profiles(self):
+        """remove_psets and remove_properties on materials and profiles (1.50.0, PLAN 19 d), named as set_properties names them: a
+        material's or a profile's set is its own, the other materials keep theirs, a set left empty goes with what only it held, a
+        same-named profile without the set is passed over, and a list goes out of an object's set too."""
+        from test_core import rule_errors
+        for schema in ("IFC4X3_ADD2", "IFC4"):
+            with self.subTest(schema):
+                m, cs, wall, concrete, oak, (ipe, copy) = self.sets_on_resources(schema)
+                for step, words in (({"tool": "remove_properties", "materials": ["Concrete"], "pset": "SE-ACME-42_Wood", "properties": ["Grade"], "confirm": True},
+                                     "#%d IfcMaterial has no set of its own named SE-ACME-42_Wood" % concrete.id()),
+                                    ({"tool": "remove_properties", "materials": ["Oak"], "pset": "SE-ACME-42_Wood", "properties": ["Colour"], "confirm": True}, "holds no Colour"),
+                                    ({"tool": "remove_properties", "pset": "SE-ACME-42_Wood", "properties": ["Grade"], "confirm": True},
+                                     "name the objects and types in ids, the materials in materials or the profiles in profiles"),
+                                    ({"tool": "remove_properties", "profiles": [copy.id()], "pset": "Pset_ProfileMechanical", "properties": ["MassPerLength"], "confirm": True},
+                                     "#%d IfcIShapeProfileDef has no set of its own named Pset_ProfileMechanical" % copy.id()),
+                                    ({"tool": "remove_properties", "materials": ["Oak"], "pset": "SE-ACME-42_Wood", "properties": ["Grade"]}, "confirm"),
+                                    ({"tool": "remove_psets", "materials": ["Steel"], "psets": ["Pset_MaterialCommon"], "confirm": True}, "the model has no material named 'Steel'"),
+                                    ({"tool": "remove_psets", "materials": [wall.id()], "psets": ["Pset_MaterialCommon"], "confirm": True}, "is an IfcWall, not a material"),
+                                    ({"tool": "remove_psets", "materials": ["Concrete"], "psets": ["SE-ACME-42_Wood"], "confirm": True},
+                                     "no material of materials has a property set named SE-ACME-42_Wood"),
+                                    ({"tool": "remove_psets", "profiles": ["IPE 300"], "psets": ["Pset_ProfileMechanical"]}, "confirm")):
+                    with self.subTest(words):
+                        self.refused(cs, step, words)
+                lists = len(m.by_type("IfcPropertyListValue"))
+                cs.apply([{"tool": "remove_properties", "materials": ["Oak"], "pset": "SE-ACME-42_Wood", "properties": ["Kinds"], "confirm": True},
+                          {"tool": "remove_properties", "profiles": ["IPE 300"], "pset": "Pset_ProfileMechanical", "properties": ["CrossSectionArea"], "confirm": True},
+                          {"tool": "remove_psets", "materials": ["Concrete"], "psets": ["Pset_MaterialCommon"], "confirm": True},
+                          {"tool": "remove_properties", "ids": [wall.GlobalId], "pset": "SE-ACME-42_Kinds", "properties": ["L"], "confirm": True}])
+                self.assertEqual(core.read_properties(m, oak), {"Pset_MaterialCommon": {"MassDensity": 2400.0, "Porosity": 0.1}, "SE-ACME-42_Wood": {"Grade": "C24"}},
+                                 "Oak keeps its Pset_MaterialCommon")
+                self.assertEqual(core.read_properties(m, concrete), {})
+                self.assertEqual((core.read_properties(m, ipe), core.read_properties(m, copy)), ({"Pset_ProfileMechanical": {"MassPerLength": 42.2}}, {}))
+                self.assertEqual(core.read_properties(m, wall), {"SE-ACME-42_Kinds": {"T": "x"}}, "a list goes out of an object's set")
+                self.assertEqual(len(m.by_type("IfcPropertyListValue")), lists - 2)
+                self.assertIn(concrete.id(), cs.step_log[-3]["changed"], "the material is what the step changed")
+                self.assertTrue(any("remove_psets took Pset_MaterialCommon off 1 materials and removed 1 sets that nothing else had" in n for n in cs.notes), cs.notes)
+                self.assertTrue(any("remove_properties took CrossSectionArea out of Pset_ProfileMechanical of 1 profiles and removed 0 sets left empty" in n for n in cs.notes), cs.notes)
+                # A material or a profile by its STEP id, also among ids; a set left empty goes.
+                cs.apply([{"tool": "remove_properties", "ids": [oak.id()], "pset": "SE-ACME-42_Wood", "properties": ["Grade"], "confirm": True},
+                          {"tool": "remove_psets", "profiles": [ipe.id()], "psets": ["Pset_ProfileMechanical"], "confirm": True}])
+                self.assertEqual(sorted(core.read_properties(m, oak)), ["Pset_MaterialCommon"])
+                self.assertEqual((m.by_type("IfcProfileProperties"), len(m.by_type("IfcMaterialProperties"))), ((), 1))
+                self.assertEqual([y.is_a() for y in m if (y.is_a("IfcProperty") or y.is_a("IfcPropertyEnumeration")) and not m.get_total_inverses(y)], [], "no property left behind")
+                self.assertEqual((len(m.by_type("IfcMaterial")), len(m.by_type("IfcProfileDef"))), (2, 2), "the materials and profiles stay")
+                self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+                self.assertEqual([x for x in rule_errors(m) if WRITTEN.search(str(x.get("instance") or ""))], [], "the sets and properties left keep the rules")
+
+    def test_remove_from_materials_ifc2x3(self):
+        """IFC2X3's material sets (IfcExtendedMaterialProperties) are taken off as IFC4's are; profiles have none there."""
+        from test_core import rule_errors
+        m, cs, wall, concrete, oak, _ = self.sets_on_resources("IFC2X3")
+        cs.apply([{"tool": "remove_properties", "materials": ["Oak"], "pset": "SE-ACME-42_Wood", "properties": ["Kinds"], "confirm": True},
+                  {"tool": "remove_psets", "materials": [concrete.id()], "psets": ["Pset_MaterialCommon"], "confirm": True}])
+        self.assertEqual(core.read_properties(m, oak), {"Pset_MaterialCommon": {"MassDensity": 2400.0, "Porosity": 0.1}, "SE-ACME-42_Wood": {"Grade": "C24"}})
+        self.assertEqual(core.read_properties(m, concrete), {})
+        self.assertEqual(len(m.by_type("IfcExtendedMaterialProperties")), 2)
+        self.assertEqual([y.is_a() for y in m if y.is_a("IfcProperty") and not m.get_total_inverses(y)], [])
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        self.assertEqual([x for x in rule_errors(m) if WRITTEN.search(str(x.get("instance") or ""))], [])
+        profile = m.create_entity("IfcRectangleProfileDef", ProfileType="AREA", ProfileName="R1", XDim=0.1, YDim=0.2)
+        self.refused(cs, {"tool": "remove_psets", "profiles": [profile.id()], "psets": ["Pset_ProfileMechanical"], "confirm": True}, "IFC2X3 has no property sets on profiles")
+
 
 if __name__ == "__main__":
     unittest.main()

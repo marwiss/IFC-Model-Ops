@@ -35,7 +35,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.49.0"
+__version__ = "1.50.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1450,6 +1450,22 @@ class _ChangeSet:
             it (spatial_children), PARTIAL in a parent of its own class; placed as create_building places a building, each place
             left out its parent's (spatial_place); a storey's Elevation, a part's UsageType, predefined types checked
             (op_create_spatial). An IfcSpace made so has no shape; create_spaces makes rooms from walls.
+
+    Since 1.50.0 (catalogue 1.43.0; Dataspatium's PLAN 27 d and 19 d: radial grids, and sets taken off materials and profiles as
+    set_properties writes them), new fields:
+
+        create_grid {..., radial | rectangular | u_axes and v_axes}
+            radial {center, radii, angles, start_angle, end_angle, inner, outer}: the U axes circles of radii about center, tagged
+            A, B, … from the inside out (IfcCircle, or an IfcTrimmedCurve of one trimmed by parameter from start_angle to
+            end_angle), the V axes radial lines at angles tagged 1, 2, …, from inner to outer (grid_radial), PredefinedType RADIAL;
+            and an item of u_axes or v_axes may be {tag, arc: {center, radius, start_angle, end_angle}} (grid_arc).
+        edit_grid {grid, changes}
+            {add: u | v, tag, arc} adds a circular axis, and move moves a circular axis too (move_grid_curve); a RECTANGULAR grid
+            that gets one becomes IRREGULAR.
+        remove_psets {ids, materials, profiles, psets, confirm}, remove_properties {ids, materials, profiles, pset, properties, confirm}
+            sets and properties taken off materials and profiles, named as set_properties names them (property_holders,
+            resource_set); remove_properties takes out properties of every kind (take_properties).
+    and a slab that follows the grids (grid_outline) takes in their circular axes too (grid_curve_points).
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial")
@@ -1961,10 +1977,8 @@ class _ChangeSet:
         pts = []
         for g in self.m.by_type("IfcGrid"):
             for axis in list(g.UAxes or []) + list(g.VAxes or []):
-                curve = axis.AxisCurve
-                for p in (curve.Points if curve.is_a("IfcPolyline") else []):
-                    c = list(p.Coordinates)
-                    pts.append((c[0] * self.scale, c[1] * self.scale))
+                # a polyline's points, and since 1.50.0 a circle's or an arc's too (grid_curve_points)
+                pts += [(x * self.scale, y * self.scale) for x, y in self.grid_curve_points(axis.AxisCurve)]
         if not pts:
             raise DataspatiumError("give an outline, or create a grid first so that the slab can follow it")
         xs = [p[0] for p in pts]
@@ -2064,13 +2078,195 @@ class _ChangeSet:
         v = [(str(j + 1), (0.0, j * ys), (width, j * ys)) for j in range(yn + 1)]
         return u, v
 
-    def grid_axis(self, tag, start, end):
-        """An IfcGridAxis of the tag, its AxisCurve a 2D IfcPolyline from start to end (metres in the grid's plane), SameSense true."""
-        curve = self.m.createIfcPolyline([self.point(self.u(start[0]), self.u(start[1])), self.point(self.u(end[0]), self.u(end[1]))])
+    def grid_axis(self, tag, start, end=None):
+        """An IfcGridAxis of the tag, SameSense true: its AxisCurve a 2D IfcPolyline from start to end (metres in the grid's plane),
+        or (1.50.0) with start an arc of grid_arc and no end, a circle or an arc of one (grid_arc_curve)."""
+        if end is None:
+            curve = self.grid_arc_curve(start)
+        else:
+            curve = self.m.createIfcPolyline([self.point(self.u(start[0]), self.u(start[1])), self.point(self.u(end[0]), self.u(end[1]))])
         return self.m.createIfcGridAxis(tag, curve, True)
 
+    # -- radial grids and circular axes (1.50.0, catalogue 1.43.0; Dataspatium's PLAN 27 d)
+    RADIAL_KEYS = ("center", "radii", "angles", "start_angle", "end_angle", "inner", "outer")
+    ARC_KEYS = ("center", "radius", "start_angle", "end_angle")
+
+    def grid_arc_curve(self, arc):
+        """A circular axis's curve in the grid's plane: the IfcCircle of arc's center and radius (metres), its Position an
+        IfcAxis2Placement2D along the grid's x, so that its parameter 0 lies on the grid's x; with a start and an end (degrees
+        counter-clockwise from the grid's x) an IfcTrimmedCurve of it from start to end, trimmed by parameter, which for a conic is
+        its angle in the file's plane angle unit (IfcParameterValue), SenseAgreement true and MasterRepresentation PARAMETER. A full
+        circle stays the closed IfcCircle: IfcGridAxis takes any IfcCurve of dimension 2 (WR1) and IFC names the IfcCircle for
+        radial grids, and the FootPrint's IfcGeometricCurveSet takes it too."""
+        (cx, cy), r = arc["center"], arc["radius"]
+        circle = self.m.createIfcCircle(self.m.createIfcAxis2Placement2D(self.point(self.u(cx), self.u(cy)), None), self.u(r))
+        if arc["start"] is None:
+            return circle
+        per = math.radians(1.0) / self.unit_scale("PLANEANGLEUNIT")  # the file's angle unit per degree
+        t1, t2 = ((round(a % 360.0, 9) % 360.0) * per for a in (arc["start"], arc["end"]))
+        return self.m.createIfcTrimmedCurve(circle, [self.m.createIfcParameterValue(t1)], [self.m.createIfcParameterValue(t2)], True, "PARAMETER")
+
+    @staticmethod
+    def grid_number(value, where, name, unit="metres"):
+        """A finite number given for name, checked (not a boolean)."""
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise DataspatiumError("%s: %s must be a number (%s)" % (where, name, unit))
+        return float(value)
+
+    def grid_center(self, given, where):
+        """A circle's center, checked: [x, y] in metres in the grid's plane; null is the grid's origin [0, 0]."""
+        x, y = _cs_xy(given if given is not None else [0, 0], where + " center")
+        if not (math.isfinite(x) and math.isfinite(y)):
+            raise DataspatiumError("%s center must be [x, y] in metres" % where)
+        return x, y
+
+    def grid_sweep(self, given, where):
+        """start_angle and end_angle, checked: (None, None) for a full circle, given by neither; else degrees counter-clockwise
+        from the grid's x, end_angle above start_angle by more than 0 and less than 360 (the arc runs counter-clockwise)."""
+        a, b = given.get("start_angle"), given.get("end_angle")
+        if a is None and b is None:
+            return None, None
+        if a is None or b is None:
+            raise DataspatiumError("%s: give start_angle and end_angle both (degrees counter-clockwise from the grid's x), or neither for full circles" % where)
+        a, b = self.grid_number(a, where, "start_angle", "degrees"), self.grid_number(b, where, "end_angle", "degrees")
+        if not 0 < b - a < 360:
+            raise DataspatiumError("%s: end_angle must lie above start_angle by more than 0 and less than 360 degrees (the arc runs counter-clockwise); "
+                                   "leave both null for full circles" % where)
+        return a, b
+
+    def grid_arc(self, given, where):
+        """A circular axis given as arc {center, radius, start_angle, end_angle}, checked: {center (x, y), radius, start, end} in
+        metres and degrees (start and end None for a full circle), the arc at least 0.01 m long."""
+        if not isinstance(given, dict) or set(given) - set(self.ARC_KEYS):
+            raise DataspatiumError("%s arc must be an object {center, radius, start_angle, end_angle}" % where)
+        center = self.grid_center(given.get("center"), where)
+        r = self.grid_number(given.get("radius"), where, "radius")
+        if r < 0.01:
+            raise DataspatiumError("%s: radius must be at least 0.01 m" % where)
+        start, end = self.grid_sweep(given, where)
+        if start is not None and r * math.radians(end - start) < 0.01:
+            raise DataspatiumError("%s: the arc must be at least 0.01 m long" % where)
+        return {"center": center, "radius": r, "start": start, "end": end}
+
+    def grid_radial(self, radial):
+        """A radial grid {center, radii, angles, start_angle, end_angle, inner, outer} as its axes (u, v) in the grid's own plane, as
+        Revit exports a radial grid: the U axes are the circles of radii (metres, increasing, each at least 0.01 m beyond the one
+        before) about center (null: the grid's origin), tagged A, B, … from the inside out, full circles, or arcs from start_angle
+        to end_angle (degrees counter-clockwise from the grid's x); the V axes are the radial lines at angles (degrees, increasing,
+        within less than a turn, and within the arcs when they are arcs), tagged 1, 2, … counter-clockwise, each from inner
+        (null: 0, the center) to outer (null: the largest radius) metres from the center."""
+        if not isinstance(radial, dict) or set(radial) - set(self.RADIAL_KEYS):
+            raise DataspatiumError("radial must be an object {center, radii, angles, start_angle, end_angle, inner, outer}")
+        cx, cy = self.grid_center(radial.get("center"), "radial")
+        lists = {}
+        for key, what in (("radii", "radii of the circular axes, metres"), ("angles", "angles of the radial axes, degrees")):
+            given = radial.get(key)
+            if not isinstance(given, (list, tuple)) or not given or len(given) > self.MAX_GRID_AXES:
+                raise DataspatiumError("radial %s must be a list of 1 to %d %s, increasing" % (key, self.MAX_GRID_AXES, what))
+            lists[key] = [self.grid_number(v, "radial", key, what.split(", ")[1]) for v in given]
+        radii, angles = lists["radii"], lists["angles"]
+        if radii[0] < 0.01 or any(b - a < 0.01 for a, b in zip(radii, radii[1:])):
+            raise DataspatiumError("radial radii must increase, each at least 0.01 m beyond the one before and the first at least 0.01 m")
+        if any(b <= a for a, b in zip(angles, angles[1:])) or angles[-1] - angles[0] >= 360:
+            raise DataspatiumError("radial angles must increase, all within less than a full turn (360 degrees)")
+        start, end = self.grid_sweep(radial, "radial")
+        if start is not None:
+            for a in angles:
+                if (a - start) % 360.0 > end - start + 1e-9:
+                    raise DataspatiumError("radial: the angle %g lies outside the arcs, which run from start_angle %g to end_angle %g" % (a, start, end))
+            if radii[0] * math.radians(end - start) < 0.01:
+                raise DataspatiumError("radial: the innermost arc must be at least 0.01 m long")
+        inner = self.grid_number(radial["inner"], "radial", "inner") if radial.get("inner") is not None else 0.0
+        outer = self.grid_number(radial["outer"], "radial", "outer") if radial.get("outer") is not None else radii[-1]
+        if inner < 0 or outer - inner < 0.01:
+            raise DataspatiumError("radial: inner must be 0 or more and outer at least 0.01 m beyond it (the radial axes run from inner to outer metres from the center)")
+        u = [(_cs_label(i), {"center": (cx, cy), "radius": r, "start": start, "end": end}) for i, r in enumerate(radii)]
+        v = []
+        for j, a in enumerate(angles):
+            c, s = math.cos(math.radians(a)), math.sin(math.radians(a))
+            v.append((str(j + 1), (round(cx + inner * c, 9) + 0.0, round(cy + inner * s, 9) + 0.0), (round(cx + outer * c, 9) + 0.0, round(cy + outer * s, 9) + 0.0)))
+        return u, v
+
+    @staticmethod
+    def grid_circle(curve):
+        """The IfcCircle of a circular axis: the curve itself, or the basis of an IfcTrimmedCurve of one; None for another curve."""
+        if curve is not None and curve.is_a("IfcTrimmedCurve"):
+            curve = curve.BasisCurve
+        return curve if curve is not None and curve.is_a("IfcCircle") else None
+
+    def grid_curve_points(self, curve):
+        """The (x, y) points of a grid axis's curve in file units, in the grid's plane, enough for its extent: an IfcPolyline's
+        points, or 64 along an IfcCircle or an arc of one (an IfcTrimmedCurve trimmed by parameter or by points); none for another
+        curve."""
+        if curve is None:
+            return []
+        if curve.is_a("IfcPolyline"):
+            return [(float(p.Coordinates[0]), float(p.Coordinates[1])) for p in curve.Points]
+        circle = self.grid_circle(curve)
+        if circle is None or circle.Position is None:
+            return []
+        loc = [float(c) for c in circle.Position.Location.Coordinates]
+        ref = getattr(circle.Position, "RefDirection", None)
+        ox, oy = ([float(c) for c in ref.DirectionRatios][:2] if ref is not None else [1.0, 0.0])
+        n = math.hypot(ox, oy) or 1.0
+        ox, oy = ox / n, oy / n
+        r = float(circle.Radius)
+        t0, sweep = 0.0, 2 * math.pi
+        if curve.is_a("IfcTrimmedCurve"):
+            per = self.unit_scale("PLANEANGLEUNIT")
+
+            def angle(trim):
+                for t in trim:
+                    if t.is_a("IfcParameterValue"):
+                        return float(t.wrappedValue) * per
+                for t in trim:
+                    if t.is_a("IfcCartesianPoint"):
+                        dx, dy = float(t.Coordinates[0]) - loc[0], float(t.Coordinates[1]) - loc[1]
+                        return math.atan2(-oy * dx + ox * dy, ox * dx + oy * dy)
+                return None
+            a1, a2 = angle(curve.Trim1), angle(curve.Trim2)
+            if a1 is not None and a2 is not None:
+                if not curve.SenseAgreement:
+                    a1, a2 = a2, a1
+                t0, sweep = a1, (a2 - a1) % (2 * math.pi) or 2 * math.pi
+        out = []
+        for i in range(65):
+            t = t0 + sweep * i / 64.0
+            c, s = r * math.cos(t), r * math.sin(t)
+            out.append((loc[0] + c * ox - s * oy, loc[1] + c * oy + s * ox))
+        return out
+
+    def move_grid_curve(self, curve, dx, dy):
+        """A grid axis's curve moved by dx and dy (file units) in the grid's plane, in place: an IfcPolyline's points, or an
+        IfcCircle's Position (with an arc's trimming points); a circle another curve shares too is first made the axis's own."""
+        if curve.is_a("IfcPolyline"):
+            old = list(curve.Points)
+            curve.Points = [self.point(float(p.Coordinates[0]) + dx, float(p.Coordinates[1]) + dy) for p in old]
+            for p in old:
+                self.drop(p)
+            return
+        circle = self.grid_circle(curve)
+        if curve.is_a("IfcTrimmedCurve") and self.m.get_total_inverses(circle) > 1:
+            circle = self.m.createIfcCircle(circle.Position, circle.Radius)
+            curve.BasisCurve = circle
+        pos = circle.Position
+        c = [float(v) for v in pos.Location.Coordinates]
+        at = self.point(c[0] + dx, c[1] + dy, *c[2:])
+        if pos.is_a("IfcAxis2Placement2D"):
+            circle.Position = self.m.createIfcAxis2Placement2D(at, pos.RefDirection)
+        else:
+            circle.Position = self.m.createIfcAxis2Placement3D(at, pos.Axis, pos.RefDirection)
+        self.drop(pos)
+        if curve.is_a("IfcTrimmedCurve"):
+            for attr in ("Trim1", "Trim2"):
+                old = [t for t in getattr(curve, attr) if t.is_a("IfcCartesianPoint")]
+                setattr(curve, attr, [self.point(float(t.Coordinates[0]) + dx, float(t.Coordinates[1]) + dy, *[float(v) for v in t.Coordinates[2:]])
+                                      if t.is_a("IfcCartesianPoint") else t for t in getattr(curve, attr)])
+                for p in old:
+                    self.drop(p)
+
     def write_grid(self, name, container, origin, angle, u, v, predefined=None):
-        """An IfcGrid of the axes u and v ((tag, start, end) in metres in its own plane), placed at origin [x, y] (metres) in the plane
+        """An IfcGrid of the axes u and v ((tag, start, end) in metres in its own plane, or (tag, arc) for a circular axis), placed at origin [x, y] (metres) in the plane
         of the container (a site, a building or a storey) and turned angle degrees, contained in it (IfcRelContainedInSpatialStructure,
         bSI rule SPS007), with PredefinedType predefined where the schema has one (IFC4 and later) and its FootPrint (grid_footprint)."""
         u_axes = [self.grid_axis(*a) for a in u]
@@ -3649,12 +3845,7 @@ class _ChangeSet:
             raise DataspatiumError("give ids (elements, types or the spatial structure), materials (the model's materials by name or id), profiles (its profiles by name or id) or a mix")
         template, name = self.property_template(name)
         values = self.checked_properties(template, name, props)
-        elements = self.elements(op) if op.get("ids") is not None else []
-        # A material or a profile named among ids by its STEP id is taken as one of materials or profiles.
-        named = [e.id() for e in elements if any(e.is_a(c) for c in self.RESOURCE_CLASSES if _ifc_declaration(self.schema_def(), c) is not None)]
-        elements = [e for e in elements if e.id() not in named]
-        resources = self.property_resources(dict(op, materials=list(op.get("materials") or ()) + [i for i in named if not self.m.by_id(i).is_a("IfcProfileDef")] or None,
-                                                 profiles=list(op.get("profiles") or ()) + [i for i in named if self.m.by_id(i).is_a("IfcProfileDef")] or None), template, name)
+        elements, resources = self.property_holders(op, template, name)
         for e in elements:
             if template is not None and not self.project_template(template) and self.resource_template(template):
                 raise DataspatiumError("%s is a set of %s, not of an %s: give the %s in %s" % (
@@ -3680,6 +3871,44 @@ class _ChangeSet:
             self.touch(e)
 
     RESOURCE_CLASSES = ("IfcMaterialDefinition", "IfcMaterial", "IfcProfileDef")
+
+    def property_holders(self, op, template, name):
+        """What set_properties writes on, and (1.50.0) what remove_psets and remove_properties take sets and properties off: (the
+        objects and types of ids, the materials and profiles of property_resources). A material or a profile named among ids by its
+        STEP id is taken as one of materials or profiles."""
+        elements = self.elements(op) if op.get("ids") is not None else []
+        named = [e.id() for e in elements if any(e.is_a(c) for c in self.RESOURCE_CLASSES if _ifc_declaration(self.schema_def(), c) is not None)]
+        elements = [e for e in elements if e.id() not in named]
+        resources = self.property_resources(dict(op, materials=list(op.get("materials") or ()) + [i for i in named if not self.m.by_id(i).is_a("IfcProfileDef")] or None,
+                                                 profiles=list(op.get("profiles") or ()) + [i for i in named if self.m.by_id(i).is_a("IfcProfileDef")] or None), template, name)
+        return elements, resources
+
+    def by_name_only(self, op, resources):
+        """The materials and profiles of property_holders that a name gave, not a STEP id (in materials, profiles or ids), each
+        with its name: {STEP id: name}. remove_properties skips one without the set when another of its name has it, as the
+        profile of a copied element, of the same name, may have none (1.50.0); remove_psets takes sets only off those that have them."""
+        given = {i for i in list(op.get("materials") or ()) + list(op.get("profiles") or ()) + list(op.get("ids") or ()) if isinstance(i, int) and not isinstance(i, bool)}
+        return {x.id(): "%s %s" % ("profile" if x.is_a("IfcProfileDef") else "material", getattr(x, "ProfileName" if x.is_a("IfcProfileDef") else "Name", None))
+                for x in resources if x.id() not in given}
+
+    @staticmethod
+    def holders_label(objects, resources):
+        """What lost sets or properties, as the notes count it: '3 objects and types', '2 materials and 1 profiles' (the objects
+        named whenever no material or profile is)."""
+        n = sum(1 for x in resources if x.is_a("IfcProfileDef"))
+        parts = [(objects, "objects and types")] if objects or not resources else []
+        return " and ".join("%d %s" % (k, w) for k, w in parts + [(len(resources) - n, "materials"), (n, "profiles")] if k or w == "objects and types")
+
+    def resource_set(self, x, pset):
+        """A material's or a profile's own set taken off it (1.50.0): the IfcMaterialProperties (IFC2X3's IfcExtendedMaterialProperties)
+        or IfcProfileProperties removed, which is the material's or the profile's alone, and its properties with it where no other
+        set holds them (drop_property); the material or the profile stays, and so does what a property refers to."""
+        field = next(f for f in ("Properties", "ExtendedProperties", "HasProperties") if hasattr(pset, f))
+        props = list(getattr(pset, field, None) or ())
+        self.m.remove(pset)
+        for p in props:
+            self.drop_property(p)
+        self._step_touched.add(x.id())
 
     def resource_template(self, template):
         """Whether a standard template applies only to materials and profiles (its ApplicableEntity names nothing else), such as
@@ -8033,34 +8262,42 @@ class _ChangeSet:
         return a, b
 
     def grid_input(self, op):
-        """create_grid's axes, checked: (u, v, predefined type), u and v lists of (tag, start, end) in metres in the grid's own plane:
-        from rectangular, the system of grid_system (RECTANGULAR), or from u_axes and v_axes, each 1 to MAX_GRID_AXES {tag, start,
-        end} (no predefined type). The tags are unique within the grid."""
-        rect, u_axes, v_axes = op.get("rectangular"), op.get("u_axes"), op.get("v_axes")
-        if rect is not None and (u_axes is not None or v_axes is not None):
-            raise DataspatiumError("give rectangular, or u_axes and v_axes, not both")
+        """create_grid's axes, checked: (u, v, predefined type), u and v lists of (tag, start, end) in metres in the grid's own plane,
+        or (tag, arc) for a circular axis (grid_arc): from rectangular, the system of grid_system (RECTANGULAR); since 1.50.0 from
+        radial, the system of grid_radial (RADIAL); or from u_axes and v_axes, each 1 to MAX_GRID_AXES {tag, start, end} or (1.50.0)
+        {tag, arc} (no predefined type). One of the three, never two. The tags are unique within the grid."""
+        rect, radial, u_axes, v_axes = op.get("rectangular"), op.get("radial"), op.get("u_axes"), op.get("v_axes")
+        given = [k for k, v in (("rectangular", rect), ("radial", radial)) if v is not None] + (["u_axes and v_axes"] if u_axes is not None or v_axes is not None else [])
+        if len(given) > 1:
+            raise DataspatiumError("give one of rectangular, radial, or u_axes and v_axes, not both %s and %s" % (given[0], given[1]))
         if rect is not None:
             if not isinstance(rect, dict):
                 raise DataspatiumError("rectangular must be an object with x_spacing, x_count, y_spacing and y_count")
             return self.grid_system(rect) + ("RECTANGULAR",)
+        if radial is not None:
+            return self.grid_radial(radial) + ("RADIAL",)
         if u_axes is None or v_axes is None:
-            raise DataspatiumError("give the axes: rectangular {x_spacing, x_count, y_spacing, y_count}, or u_axes and v_axes, lists of {tag, start, end}")
+            raise DataspatiumError("give the axes: rectangular {x_spacing, x_count, y_spacing, y_count}, radial {center, radii, angles, start_angle, "
+                                   "end_angle, inner, outer}, or u_axes and v_axes, lists of {tag, start, end} or {tag, arc}")
         out, tags = [], set()
         for key, given in (("u_axes", u_axes), ("v_axes", v_axes)):
             if not isinstance(given, (list, tuple)) or not given:
-                raise DataspatiumError("%s must be a list of 1 to %d axes {tag, start, end}" % (key, self.MAX_GRID_AXES))
+                raise DataspatiumError("%s must be a list of 1 to %d axes {tag, start, end} or {tag, arc}" % (key, self.MAX_GRID_AXES))
             if len(given) > self.MAX_GRID_AXES:
                 raise DataspatiumError("%s has at most %d axes" % (key, self.MAX_GRID_AXES))
             axes = []
             for i, item in enumerate(given):
                 where = "%s[%d]" % (key, i)
-                if not isinstance(item, dict) or set(item) - {"tag", "start", "end"}:
-                    raise DataspatiumError("%s must be an object {tag, start, end}" % where)
+                if not isinstance(item, dict) or not (set(item) <= {"tag", "start", "end"} or set(item) == {"tag", "arc"}):
+                    raise DataspatiumError("%s must be an object {tag, start, end}, or {tag, arc} for a circular axis" % where)
                 tag = self.grid_tag(item.get("tag"), where)
                 if tag in tags:
                     raise DataspatiumError("%s: the tag %r is given twice; each axis of a grid has a tag of its own" % (where, tag))
                 tags.add(tag)
-                axes.append((tag,) + self.grid_line(item.get("start"), item.get("end"), where))
+                if "arc" in item:
+                    axes.append((tag, self.grid_arc(item["arc"], where)))
+                else:
+                    axes.append((tag,) + self.grid_line(item.get("start"), item.get("end"), where))
             out.append(axes)
         return out[0], out[1], None
 
@@ -8068,7 +8305,8 @@ class _ChangeSet:
         """A grid of its own: an IfcGrid with a ref, its name unique among the model's grids, contained in a site, a building or a
         storey (grid_container; IfcRelContainedInSpatialStructure, bSI rule SPS007) and referenced in the storeys it applies to as
         well (grid_storeys; IfcRelReferencedInSpatialStructure). Its axes (grid_input) are a rectangular system as
-        create_storeys_and_grid draws one, or u_axes and v_axes given one by one, each an IfcGridAxis with an IfcPolyline AxisCurve
+        create_storeys_and_grid draws one, a radial system (1.50.0, grid_radial), or u_axes and v_axes given one by one, each an
+        IfcGridAxis with an IfcPolyline AxisCurve, or for a circular axis an IfcCircle or an IfcTrimmedCurve of one (grid_arc_curve),
         and SameSense true, in the grid's plane, placed at origin in the container's plane and turned rotation degrees; the grid
         gets its FootPrint (write_grid)."""
         import ifcopenshell.api.spatial
@@ -8138,12 +8376,14 @@ class _ChangeSet:
             products += [e for e in self.m.get_inverse(p) if e.is_a("IfcProduct") and e.ObjectPlacement == p and e not in products]
         return crossings, placements, products
 
-    GRID_CHANGES = "{tag, move: [dx, dy]}, {tag, rename}, {add: u or v, tag, start, end} or {remove: tag}"
+    GRID_CHANGES = "{tag, move: [dx, dy]}, {tag, rename}, {add: u or v, tag, start, end}, {add: u or v, tag, arc} or {remove: tag}"
 
     def op_edit_grid(self, op):
-        """A grid's axes changed in place, by the changes in order: {tag, move: [dx, dy]} moves an axis (its IfcPolyline) by metres
-        in the grid's plane, {tag, rename} gives it another tag, {add: u | v, tag, start, end} adds an axis to the grid's U or V
-        axes, {remove: tag} takes one out. Every change is checked before anything changes: an unknown tag, a tag that two axes
+        """A grid's axes changed in place, by the changes in order: {tag, move: [dx, dy]} moves an axis (its IfcPolyline, or since
+        1.50.0 its IfcCircle or the circle of its IfcTrimmedCurve: move_grid_curve) by metres in the grid's plane, {tag, rename}
+        gives it another tag, {add: u | v, tag, start, end} adds a straight axis to the grid's U or V axes and (1.50.0) {add: u | v,
+        tag, arc} a circular one (grid_arc), {remove: tag} takes one out. A RECTANGULAR grid that gets a circular axis becomes
+        IRREGULAR, since IFC's axes agree with the grid's PredefinedType. Every change is checked before anything changes: an unknown tag, a tag that two axes
         have, a tag given twice, a direction (U or V) left without an axis, more than MAX_GRID_AXES in one, and the removal of an
         axis that an IfcGridPlacement stands on (its elements named) are refused. The IfcGridAxis instances that stay keep their
         identity, so that the IfcVirtualGridIntersections of the placements on them stay valid and the elements placed on a moved
@@ -8189,23 +8429,24 @@ class _ChangeSet:
                             where, x["tag"], label, ", ".join("%s #%d" % (c.is_a(), c.id()) for c in (placements or crossings)[:10]), "s" if len(placements or crossings) == 1 else ""))
                     removed.append(x["axis"])
                 axes.remove(x)
-            elif keys is not None and "add" in keys and keys <= {"add", "tag", "start", "end"}:
+            elif keys is not None and "add" in keys and (keys <= {"add", "tag", "start", "end"} or keys == {"add", "tag", "arc"}):
                 if change["add"] not in ("u", "v"):
                     raise DataspatiumError("%s: add is u or v, the direction the new axis joins" % where)
                 tag = self.grid_tag(change.get("tag"), where)
                 free(tag, where)
                 if sum(1 for y in axes if y["dir"] == change["add"]) >= self.MAX_GRID_AXES:
                     raise DataspatiumError("%s: a grid has at most %d %s axes" % (where, self.MAX_GRID_AXES, change["add"].upper()))
-                start, end = self.grid_line(change.get("start"), change.get("end"), where)
-                axes.append({"dir": change["add"], "tag": tag, "axis": None, "line": (start, end), "move": (0.0, 0.0), "rename": None})
+                line = (self.grid_arc(change["arc"], where),) if "arc" in keys else self.grid_line(change.get("start"), change.get("end"), where)
+                axes.append({"dir": change["add"], "tag": tag, "axis": None, "line": line, "move": (0.0, 0.0), "rename": None})
             elif keys == {"tag", "move"}:
                 x = find(self.grid_tag(change["tag"], where), where)
                 dx, dy = _cs_xy(change["move"], where + " move")
                 if not (math.isfinite(dx) and math.isfinite(dy)) or math.hypot(dx, dy) < 1e-9:
                     raise DataspatiumError("%s: move must be [dx, dy] in metres, not both 0: nothing would move" % where)
-                if x["axis"] is not None and (x["axis"].AxisCurve is None or not x["axis"].AxisCurve.is_a("IfcPolyline")):
-                    raise DataspatiumError("%s: axis %r of grid %r is drawn as %s; only an axis drawn as an IfcPolyline is moved"
-                                           % (where, x["tag"], label, x["axis"].AxisCurve.is_a() if x["axis"].AxisCurve is not None else "nothing"))
+                curve = x["axis"].AxisCurve if x["axis"] is not None else None
+                if x["axis"] is not None and (curve is None or not (curve.is_a("IfcPolyline") or (self.grid_circle(curve) is not None and self.grid_circle(curve).Position is not None))):
+                    raise DataspatiumError("%s: axis %r of grid %r is drawn as %s; only an axis drawn as an IfcPolyline, an IfcCircle or an "
+                                           "IfcTrimmedCurve of one is moved" % (where, x["tag"], label, curve.is_a() if curve is not None else "nothing"))
                 x["move"] = (x["move"][0] + dx, x["move"][1] + dy)
             elif keys == {"tag", "rename"}:
                 x = find(self.grid_tag(change["tag"], where), where)
@@ -8221,24 +8462,27 @@ class _ChangeSet:
         for x in axes:
             a = x["axis"]
             if a is None:  # added, and perhaps moved after: drawn where it ends up
-                (x0, y0), (x1, y1) = x["line"]
                 dx, dy = x["move"]
-                x["axis"] = self.grid_axis(x["tag"], (x0 + dx, y0 + dy), (x1 + dx, y1 + dy))
+                if len(x["line"]) == 1:
+                    arc = dict(x["line"][0])
+                    arc["center"] = (arc["center"][0] + dx, arc["center"][1] + dy)
+                    x["axis"] = self.grid_axis(x["tag"], arc)
+                else:
+                    (x0, y0), (x1, y1) = x["line"]
+                    x["axis"] = self.grid_axis(x["tag"], (x0 + dx, y0 + dy), (x1 + dx, y1 + dy))
                 continue
             if x["rename"] is not None:
                 a.AxisTag = x["rename"]
             if x["move"] != (0.0, 0.0):
-                dx, dy = self.u(x["move"][0]), self.u(x["move"][1])
-                curve = a.AxisCurve
-                old = list(curve.Points)
-                curve.Points = [self.point(float(p.Coordinates[0]) + dx, float(p.Coordinates[1]) + dy) for p in old]
-                for p in old:
-                    self.drop(p)
+                self.move_grid_curve(a.AxisCurve, self.u(x["move"][0]), self.u(x["move"][1]))
                 moved.append(a)
         g.UAxes = [x["axis"] for x in axes if x["dir"] == "u"]
         g.VAxes = [x["axis"] for x in axes if x["dir"] == "v"]
         g.WAxes = [x["axis"] for x in axes if x["dir"] == "w"] or None  # IFC2X3, IFC4 and IFC 4.3 all have the third direction
         self.grid_footprint(g)
+        irregular = getattr(g, "PredefinedType", None) == "RECTANGULAR" and any(self.grid_circle(x["axis"].AxisCurve) is not None for x in axes)
+        if irregular:
+            g.PredefinedType = "IRREGULAR"
         for a in removed:
             self.drop(a)
         for a in moved:
@@ -8247,7 +8491,8 @@ class _ChangeSet:
         self.touch(g)
         did = [("moved", len(moved)), ("renamed", sum(1 for x in axes if x["rename"] is not None and "line" not in x)),
                ("added", sum(1 for x in axes if "line" in x)), ("removed", len(removed))]
-        self.notes.append("grid %r: %s; it has %s" % (label, ", ".join("%d %s" % (n, w) for w, n in did if n), self.grid_tags(g)))
+        self.notes.append("grid %r: %s; it has %s%s" % (label, ", ".join("%d %s" % (n, w) for w, n in did if n), self.grid_tags(g),
+                                                       "; with a circular axis it is IRREGULAR, no longer RECTANGULAR" if irregular else ""))
 
     # -- a measurement written as a dimension (1.47.0, catalogue 1.40.0; Dataspatium's Mät, decision F623 a)
     MAX_DIMENSION_POINTS = 100  # max_dimension_points: the points of one dimension
@@ -12522,7 +12767,11 @@ class _ChangeSet:
         held is written the standard's way (BBIM_Array, EPset_Status): from the objects and types of ids, or with ids null from every
         object and type that has one. A set that no other object or type has goes with its properties (drop_pset); one shared with
         others stays theirs. A standard set (Pset_, Qto_) is taken only off the objects named, never off the whole model at once. The
-        person confirms it, as delete_elements. The objects are changed, and a note gives the counts."""
+        person confirms it, as delete_elements. The objects are changed, and a note gives the counts.
+        Since 1.50.0 sets are taken off materials (materials: their names or STEP ids) and profiles (profiles: their ProfileNames or
+        STEP ids) as set_properties writes them (property_holders), beside or instead of ids; each such set is its material's or its
+        profile's alone and goes with its properties (resource_set). With materials or profiles given and ids null, only they lose
+        sets, not the whole model's objects."""
         if op.get("confirm") is not True:
             raise DataspatiumError("removing property sets needs confirm: true, which the person gives")
         names = op.get("psets")
@@ -12531,19 +12780,22 @@ class _ChangeSet:
         if any(not isinstance(n, str) or not n.strip() or len(n) > self.IFC_TEXT for n in names):
             raise DataspatiumError("each name in psets is a text of 1 to %d characters" % self.IFC_TEXT)
         wanted = {n.strip() for n in names}
-        objects = None
-        if op.get("ids") is not None:
-            objects = self.elements(op)
+        objects, resources = None, []
+        if op.get("ids") is not None or op.get("materials") is not None or op.get("profiles") is not None:
+            objects, resources = self.property_holders(op, None, "")
             for e in objects:
                 if not e.is_a("IfcObjectDefinition"):
-                    raise DataspatiumError("#%d is an %s: property sets are taken off objects and types" % (e.id(), e.is_a()))
+                    raise DataspatiumError("#%d is an %s: property sets are taken off objects, types, materials and profiles" % (e.id(), e.is_a()))
         else:
             standard = sorted(n for n in wanted if n.startswith(("Pset_", "Qto_")))
             if standard:
                 raise DataspatiumError("%s %s buildingSMART's standard; name the objects to take it off in ids, never the whole model at once"
                                        % (", ".join(standard), "is" if len(standard) == 1 else "are"))
+        import ifcopenshell.util.element as el
+        on_resources = [(x, self.m.by_id(v["id"])) for x in resources for k, v in sorted(el.get_psets(x, psets_only=True, should_inherit=False).items())
+                        if k in wanted and v.get("id")]
         found, owners = {}, {}
-        for pset in self.m.by_type("IfcPropertySetDefinition"):
+        for pset in (self.m.by_type("IfcPropertySetDefinition") if objects is None or objects else ()):
             if str(getattr(pset, "Name", None) or "") not in wanted:
                 continue
             for x in self.m.get_inverse(pset):
@@ -12552,8 +12804,12 @@ class _ChangeSet:
                     if objects is None or o in objects:
                         found[pset.id()] = pset
                         owners.setdefault(pset.id(), {})[o.id()] = o
-        if not found:
-            raise DataspatiumError("no %s has a property set named %s" % ("object" if objects is None else "object of ids", ", ".join(sorted(wanted))))
+        if not found and not on_resources:
+            given = (["object of ids"] if objects else []) + (["material of materials"] if any(not x.is_a("IfcProfileDef") for x in resources) else []) \
+                + (["profile of profiles"] if any(x.is_a("IfcProfileDef") for x in resources) else [])
+            raise DataspatiumError("no %s has a property set named %s" % ("object" if objects is None else " or ".join(given), ", ".join(sorted(wanted))))
+        for x, pset in on_resources:
+            self.resource_set(x, pset)
         removed = 0
         changed = {}
         for pid, pset in found.items():
@@ -12582,8 +12838,12 @@ class _ChangeSet:
                 removed += 1
         for o in changed.values():
             self.touch(o)
-        self.notes.append("remove_psets took %s off %d objects and types and removed %d sets that nothing else had"
-                          % (", ".join(sorted(wanted)), len(changed), removed))
+        touched = []
+        for x, _ in on_resources:
+            if x not in touched:
+                touched.append(x)
+        self.notes.append("remove_psets took %s off %s and removed %d sets that nothing else had"
+                          % (", ".join(sorted(wanted)), self.holders_label(len(changed), touched), removed + len(on_resources)))
 
     MAX_PROPERTIES = 50  # remove_properties' names in one step
 
@@ -12592,7 +12852,11 @@ class _ChangeSet:
         its own, never its type's through it; one it shares with other objects is first made its own (unshare_pset), so that the
         others keep theirs. A set left without properties is removed (drop_pset). A name a set does not hold is refused, as is an
         object without its own set of the name. The person confirms it, as remove_psets. The objects are changed, and a note gives
-        the counts."""
+        the counts.
+        Since 1.50.0 properties are taken out of the sets of materials (materials: their names or STEP ids) and profiles (profiles:
+        their ProfileNames or STEP ids) as set_properties writes them (property_holders), beside or instead of ids; such a set is
+        its material's or its profile's alone, and one left empty goes (resource_set). A property of every kind is taken out
+        (take_properties), a list, a bounded value, a table, a reference or a complex property too."""
         import ifcopenshell.api.pset
         import ifcopenshell.util.element as el
         if op.get("confirm") is not True:
@@ -12607,25 +12871,36 @@ class _ChangeSet:
         if any(not isinstance(n, str) or not n.strip() or len(n) > self.IFC_TEXT for n in names):
             raise DataspatiumError("each name in properties is a text of 1 to %d characters" % self.IFC_TEXT)
         wanted = sorted({n.strip() for n in names})
-        if op.get("ids") is None:
-            raise DataspatiumError("name the objects and types in ids: properties are taken out of their own sets, never the whole model's")
-        objects = self.elements(op)
+        if op.get("ids") is None and op.get("materials") is None and op.get("profiles") is None:
+            raise DataspatiumError("name the objects and types in ids, the materials in materials or the profiles in profiles: properties are "
+                                   "taken out of their own sets, never the whole model's")
+        objects, resources = self.property_holders(op, None, "")
+        named = self.by_name_only(op, resources)
+        qto = name.lower().startswith("qto_")
+        having = {named[x.id()] for x in resources if x.id() in named and el.get_psets(x, psets_only=True, should_inherit=False).get(name)}
         found = []
-        for e in objects:
-            if not e.is_a("IfcObjectDefinition"):
-                raise DataspatiumError("#%d is an %s: properties are taken out of objects' and types' sets" % (e.id(), e.is_a()))
-            qto = name.lower().startswith("qto_")
+        for e in objects + resources:
+            if e in objects and not e.is_a("IfcObjectDefinition"):
+                raise DataspatiumError("#%d is an %s: properties are taken out of the sets of objects, types, materials and profiles" % (e.id(), e.is_a()))
             own = el.get_psets(e, psets_only=not qto, qtos_only=qto, should_inherit=False).get(name)
+            if (not own or not own.get("id")) and named.get(e.id()) in having:
+                continue  # another of its name has the set
             if not own or not own.get("id"):
                 raise DataspatiumError("#%d %s has no set of its own named %s" % (e.id(), e.is_a(), name))
             pset = self.m.by_id(own["id"])
-            held = {str(p.Name) for p in (getattr(pset, "HasProperties", None) or getattr(pset, "Quantities", None) or ())}
+            held = {str(p.Name) for p in self.set_properties_of(pset)}
             missing = [n for n in wanted if n not in held]
             if missing:
                 raise DataspatiumError("%s of #%d holds no %s" % (name, e.id(), ", ".join(missing)))
             found.append((e, pset))
         removed = 0
         for e, pset in found:
+            if e in resources:  # a material's or a profile's set is its own: none to unshare
+                if not self.take_properties(pset, wanted):
+                    self.resource_set(e, pset)
+                    removed += 1
+                self._step_touched.add(e.id())
+                continue
             rels = (getattr(pset, "DefinesOccurrence", None) or getattr(pset, "PropertyDefinitionOf", None) or ())
             if not e.is_a("IfcTypeObject") and sum(len(r.RelatedObjects or ()) for r in rels) > 1:
                 pset = ifcopenshell.api.pset.unshare_pset(self.m, products=[e], pset=pset)[0]
@@ -12633,16 +12908,42 @@ class _ChangeSet:
                 ifcopenshell.api.pset.edit_qto(self.m, qto=pset, properties={n: None for n in wanted})
                 left = pset.Quantities
             else:
-                ifcopenshell.api.pset.edit_pset(self.m, pset=pset, properties={n: None for n in wanted})
-                left = pset.HasProperties
+                left = self.take_properties(pset, wanted)
             if not left:
                 self.take_pset_off(e, pset)
                 if not self.pset_used(pset):
                     self.drop_pset(pset)
                 removed += 1
             self.touch(e)
-        self.notes.append("remove_properties took %s out of %s of %d objects and types and removed %d sets left empty"
-                          % (", ".join(wanted), name, len(found), removed))
+        objects_found = sum(1 for e, _ in found if e not in resources)
+        on = [e for e, _ in found if e in resources]
+        self.notes.append("remove_properties took %s out of %s of %s and removed %d sets left empty"
+                          % (", ".join(wanted), name, self.holders_label(objects_found, on), removed))
+
+    @staticmethod
+    def set_properties_of(pset):
+        """The properties a set holds: an IfcPropertySet's HasProperties, a quantity set's Quantities, an IfcMaterialProperties' or
+        IfcProfileProperties' Properties, IFC2X3's IfcExtendedMaterialProperties' ExtendedProperties."""
+        for field in ("HasProperties", "Quantities", "Properties", "ExtendedProperties"):
+            if hasattr(pset, field):
+                return list(getattr(pset, field, None) or ())
+        return []
+
+    def take_properties(self, pset, names):
+        """The properties of the names taken out of a property set (an IfcPropertySet, a material's or a profile's set), each
+        removed where no other set holds it (drop_property), whatever its kind (1.50.0; IfcOpenShell's edit_pset takes out only
+        single and enumerated values). Returns the properties left; a set left without any keeps its last ones for its owner to
+        remove it, since IFC's sets hold at least one."""
+        field = next(f for f in ("HasProperties", "Properties", "ExtendedProperties") if hasattr(pset, f))
+        held = list(getattr(pset, field, None) or ())
+        gone = [p for p in held if str(p.Name) in names]
+        left = [p for p in held if p not in gone]
+        if not left:
+            return []
+        setattr(pset, field, left)
+        for p in gone:
+            self.drop_property(p)
+        return left
 
     def take_pset_off(self, e, pset):
         """The set taken off the one object or type, its relationship removed when it relates nothing else."""
@@ -15357,9 +15658,12 @@ class _ChangeSet:
         if self.m.get_total_inverses(prop) > 0:
             return
         inner = list(prop.HasProperties or ()) if prop.is_a("IfcComplexProperty") else []
+        enumeration = prop.EnumerationReference if prop.is_a("IfcPropertyEnumeratedValue") else None
         self.m.remove(prop)
         for p in inner:
             self.drop_property(p)
+        if enumeration is not None and self.m.get_total_inverses(enumeration) == 0:  # since 1.50.0 its enumeration too, when no other has it
+            self.m.remove(enumeration)
 
     def put_properties(self, e, template, name, values):
         """Checked values on one element or type, or (1.48.0) a material or a profile: a Qto_ set as an IfcElementQuantity (add_qto,

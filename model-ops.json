@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.42.0",
+  "catalogue": "1.43.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -43,7 +43,7 @@
       "value": 200,
       "unit": "characters",
       "applies": "validator",
-      "where": "the texts the validator cuts to this length: names, descriptions, long names, set_approval's texts, set_reference_designation's designations, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name; define_pset_template's names, ifc_class and predefined_type of change_class, create_assembly's name, predefined_type, object_type and type_name, create_coverings' name, create_slab_opening's name, define_type_from_element's name, create_separation_line's storey and name, create_terrain's name, create_building's name, long_name and description, create_storeys_and_grid's building, create_existing_building's name and building, create_property_line's name and land_id, copy_building's id and name, create_phase's name, identification, description, schedule and sequence_after, assign_phase's phase and remove_phase's id, edit_type's name, create_site's name, long_name and description, create_building's site, create_grid's name, container, storeys and tags, edit_grid's grid and tags, create_dimension's container, name and description, set_properties' materials and profiles, create_spatial's parent, name, long_name, description and object_type (set_attributes has attribute_length)"
+      "where": "the texts the validator cuts to this length: names, descriptions, long names, set_approval's texts, set_reference_designation's designations, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name; define_pset_template's names, ifc_class and predefined_type of change_class, create_assembly's name, predefined_type, object_type and type_name, create_coverings' name, create_slab_opening's name, define_type_from_element's name, create_separation_line's storey and name, create_terrain's name, create_building's name, long_name and description, create_storeys_and_grid's building, create_existing_building's name and building, create_property_line's name and land_id, copy_building's id and name, create_phase's name, identification, description, schedule and sequence_after, assign_phase's phase and remove_phase's id, edit_type's name, create_site's name, long_name and description, create_building's site, create_grid's name, container, storeys and tags, edit_grid's grid and tags, create_dimension's container, name and description, set_properties' materials and profiles, create_spatial's parent, name, long_name, description and object_type, remove_psets' and remove_properties' materials and profiles (set_attributes has attribute_length)"
     },
     "attribute_length": {
       "value": 255,
@@ -197,7 +197,7 @@
       "value": 101,
       "unit": "count",
       "applies": "both",
-      "where": "create_grid: u_axes and v_axes, each; edit_grid: the axes of one direction after an add, and changes; one more than grid_max_bays, as a grid of that many bays has"
+      "where": "create_grid: u_axes and v_axes, each, and radial.radii and radial.angles (catalogue 1.43.0); edit_grid: the axes of one direction after an add, and changes; one more than grid_max_bays, as a grid of that many bays has"
     },
     "roof_max_pitch": {
       "value": 75,
@@ -5937,8 +5937,8 @@
       "effect": "delete",
       "ref": "none",
       "server": true,
-      "summary": "Take properties or quantities of given names out of one set of objects and types.",
-      "description": "Take the properties (or quantities) named in properties out of the set named pset that each object or type of ids has of its own, never its type's set through it: a set the object shares with other objects is first made its own, so that the others keep theirs, and a set left without properties is removed. Each object and type of ids must have its own set of the name holding every name given; otherwise the step is refused. To change a value write it with set_properties instead; to take a whole set off use remove_psets. Only when the person asked for it in this conversation; confirm must be true to say so, and the person confirms again before approval. A note gives the counts.",
+      "summary": "Take properties or quantities of given names out of one set of objects, types, materials or profiles.",
+      "description": "Take the properties (or quantities) named in properties out of the set named pset that each object or type of ids has of its own, never its type's set through it: a set the object shares with other objects is first made its own, so that the others keep theirs, and a set left without properties is removed. Since catalogue 1.43.0 also out of the sets of materials (materials: the model's materials by name, every material of a name, or STEP id) and profiles (profiles: by ProfileName or STEP id), named as set_properties names them, beside or instead of ids; a material's or a profile's set (IfcMaterialProperties, IFC2X3's IfcExtendedMaterialProperties, IfcProfileProperties) is its own alone, and one left without properties is removed. ids, materials, profiles or a mix are given. Each object, type, material and profile named must have its own set of the name holding every name given; otherwise the step is refused. A property of any kind goes, a list, a bounded value, a table, a reference or a complex property too. To change a value write it with set_properties instead; to take a whole set off use remove_psets. Only when the person asked for it in this conversation; confirm must be true to say so, and the person confirms again before approval. A note gives the counts.",
       "operation": {
         "type": "object",
         "properties": {
@@ -5949,17 +5949,31 @@
             "minItems": 1,
             "maxItems": 500
           },
+          "materials": {
+            "type": ["array", "null"],
+            "items": {"type": ["string", "integer"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+            "minItems": 1,
+            "maxItems": 500
+          },
+          "profiles": {
+            "type": ["array", "null"],
+            "items": {"type": ["string", "integer"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+            "minItems": 1,
+            "maxItems": 500
+          },
           "pset": {"type": "string", "maxLength": 200, "pattern": "\\S"},
           "properties": {"type": "array", "items": {"type": "string", "maxLength": 200, "pattern": "\\S"}, "minItems": 1, "maxItems": 50},
           "confirm": {"const": true}
         },
-        "required": ["tool", "ids", "pset", "properties", "confirm"],
+        "required": ["tool", "pset", "properties", "confirm"],
         "additionalProperties": false
       },
       "tool": {
         "type": "object",
         "properties": {
           "ids": {"type": "array", "items": {"type": ["integer", "string"]}},
+          "materials": {"type": ["array", "null"], "items": {"type": ["string", "integer"]}},
+          "profiles": {"type": ["array", "null"], "items": {"type": ["string", "integer"]}},
           "pset": {"type": "string"},
           "properties": {"type": "array", "items": {"type": "string"}},
           "confirm": {"type": ["boolean", "null"]}
@@ -5970,6 +5984,10 @@
         {
           "tool": {"ids": ["new-4"], "pset": "Pset_WallCommon", "properties": ["FireRating"], "confirm": true},
           "operation": {"tool": "remove_properties", "ids": ["new-4"], "pset": "Pset_WallCommon", "properties": ["FireRating"], "confirm": true}
+        },
+        {
+          "tool": {"profiles": ["IPE 300"], "pset": "Pset_ProfileMechanical", "properties": ["CrossSectionArea"], "confirm": true},
+          "operation": {"tool": "remove_properties", "profiles": ["IPE 300"], "pset": "Pset_ProfileMechanical", "properties": ["CrossSectionArea"], "confirm": true}
         }
       ]
     },
@@ -6034,8 +6052,8 @@
       "effect": "delete",
       "ref": "none",
       "server": true,
-      "summary": "Take property sets of given names off objects and types, such as a program's own set once its content is written IFC's way.",
-      "description": "Take the property sets (or quantity sets) named in psets off the objects and types of ids (elements, types, the spatial structure), or with ids null off every object and type that has one, such as a modelling program's own set (BBIM_Array, EPset_Status) once what it held is written the standard's way. A set that no other object or type has is removed with its properties and its relationships; one that others share stays theirs. A standard set of buildingSMART (a name that begins with Pset_ or Qto_) is taken only off the objects named in ids, never off the whole model at once. A name no object has is no error as long as one of them is found; none found is refused. Only when the person asked for it in this conversation; confirm must be true to say so, and the person confirms again before approval. A note gives the counts.",
+      "summary": "Take property sets of given names off objects, types, materials or profiles, such as a program's own set once its content is written IFC's way.",
+      "description": "Take the property sets (or quantity sets) named in psets off the objects and types of ids (elements, types, the spatial structure), or with ids null off every object and type that has one, such as a modelling program's own set (BBIM_Array, EPset_Status) once what it held is written the standard's way. A set that no other object or type has is removed with its properties and its relationships; one that others share stays theirs. Since catalogue 1.43.0 sets are taken off materials (materials: the model's materials by name, every material of a name, or STEP id) and profiles (profiles: by ProfileName or STEP id) too, named as set_properties names them, beside or instead of ids; a material's or a profile's set is its own alone and goes with its properties, and other materials and profiles keep theirs. With materials or profiles given and ids null only they lose sets; with all three null every object and type that has one does, never a material or a profile. A standard set of buildingSMART (a name that begins with Pset_ or Qto_) is taken only off the objects, materials and profiles named, never off the whole model at once. A name no object has is no error as long as one of them is found; none found is refused. Only when the person asked for it in this conversation; confirm must be true to say so, and the person confirms again before approval. A note gives the counts.",
       "operation": {
         "type": "object",
         "properties": {
@@ -6043,6 +6061,18 @@
           "ids": {
             "type": ["array", "null"],
             "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+            "minItems": 1,
+            "maxItems": 500
+          },
+          "materials": {
+            "type": ["array", "null"],
+            "items": {"type": ["string", "integer"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+            "minItems": 1,
+            "maxItems": 500
+          },
+          "profiles": {
+            "type": ["array", "null"],
+            "items": {"type": ["string", "integer"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
             "minItems": 1,
             "maxItems": 500
           },
@@ -6056,6 +6086,8 @@
         "type": "object",
         "properties": {
           "ids": {"type": ["array", "null"], "items": {"type": ["integer", "string"]}},
+          "materials": {"type": ["array", "null"], "items": {"type": ["string", "integer"]}},
+          "profiles": {"type": ["array", "null"], "items": {"type": ["string", "integer"]}},
           "psets": {"type": "array", "items": {"type": "string"}},
           "confirm": {"type": ["boolean", "null"]}
         }
@@ -6069,6 +6101,10 @@
         {
           "tool": {"ids": ["new-4"], "psets": ["Pset_WallCommon"], "confirm": true},
           "operation": {"tool": "remove_psets", "ids": ["new-4"], "psets": ["Pset_WallCommon"], "confirm": true}
+        },
+        {
+          "tool": {"ids": null, "materials": ["Oak"], "profiles": null, "psets": ["Pset_MechanicalBeamInPlane"], "confirm": true},
+          "operation": {"tool": "remove_psets", "materials": ["Oak"], "psets": ["Pset_MechanicalBeamInPlane"], "confirm": true}
         }
       ]
     },
@@ -6965,11 +7001,11 @@
       "effect": "create",
       "ref": "one",
       "server": true,
-      "summary": "Add a grid of its own to a site, a building or a storey, rectangular or axis by axis (IfcGrid).",
-      "description": "Add a grid named name (required, unique among the model's grids): an IfcGrid contained (IfcRelContainedInSpatialStructure) in container, a site, a building or a storey, named by its name (a storey as building/storey, such as \"House B/Plan 1\", where storeys of two buildings have its name), GlobalId, id or a ref of create_site or create_building; a name that more than one of them has is refused, to be given by GlobalId. IFC puts a grid in the spatial structure, never directly in the project (bSI rule SPS007), so the project is refused. storeys (optional) lists other storeys the grid applies to as well, by name, building/storey or GlobalId; it is referenced in each (IfcRelReferencedInSpatialStructure). The axes are either rectangular {x_spacing, x_count, y_spacing, y_count}, as create_storeys_and_grid draws its grid: x_count bays of x_spacing metres along x (U axes A, B, ...) and y_count bays of y_spacing along y (V axes 1, 2, ...), with A1 at the grid's origin (PredefinedType RECTANGULAR in IFC4 and later); or u_axes and v_axes, lists of 1 to max_grid_axes {tag, start [x, y], end [x, y]}, each axis a straight line at least 0.01 m long. Tags are unique within the grid. Every axis is an IfcGridAxis with an IfcPolyline AxisCurve and SameSense true. The axes' coordinates are metres in the grid's own plane, which lies at origin [x, y] (null: [0, 0]) in the container's plane, turned rotation degrees counter-clockwise (null: 0). The grid gets a FootPrint representation (GeometricCurveSet) of its axes' curves, so that viewers draw it. Answers the ref of the grid.",
+      "summary": "Add a grid of its own to a site, a building or a storey, rectangular, radial or axis by axis (IfcGrid).",
+      "description": "Add a grid named name (required, unique among the model's grids): an IfcGrid contained (IfcRelContainedInSpatialStructure) in container, a site, a building or a storey, named by its name (a storey as building/storey, such as \"House B/Plan 1\", where storeys of two buildings have its name), GlobalId, id or a ref of create_site or create_building; a name that more than one of them has is refused, to be given by GlobalId. IFC puts a grid in the spatial structure, never directly in the project (bSI rule SPS007), so the project is refused. storeys (optional) lists other storeys the grid applies to as well, by name, building/storey or GlobalId; it is referenced in each (IfcRelReferencedInSpatialStructure). The axes are either rectangular {x_spacing, x_count, y_spacing, y_count}, as create_storeys_and_grid draws its grid: x_count bays of x_spacing metres along x (U axes A, B, ...) and y_count bays of y_spacing along y (V axes 1, 2, ...), with A1 at the grid's origin (PredefinedType RECTANGULAR in IFC4 and later); or radial (catalogue 1.43.0) {center [x, y] (null: the grid's origin), radii, angles, start_angle, end_angle, inner, outer}, a radial grid as Revit exports one: the U axes are circles about center of the radii (1 to max_grid_axes metres, increasing, each at least 0.01 m beyond the one before), tagged A, B, ... from the inside out, full circles when start_angle and end_angle are null, else arcs running counter-clockwise from start_angle to end_angle (degrees counter-clockwise from the grid's x, end_angle above start_angle by less than 360); the V axes are radial lines at the angles (1 to max_grid_axes degrees, increasing, within less than a full turn, and within the arcs when they are arcs), tagged 1, 2, ..., each from inner (null: 0, the center) to outer (null: the largest radius) metres from the center (PredefinedType RADIAL in IFC4 and later); or u_axes and v_axes, lists of 1 to max_grid_axes axes, each {tag, start [x, y], end [x, y]}, a straight line at least 0.01 m long, or (catalogue 1.43.0) {tag, arc {center [x, y] (null: [0, 0]), radius, start_angle, end_angle}}, a full circle with both angles null or an arc at least 0.01 m long. One of rectangular, radial, or u_axes and v_axes is given. Tags are unique within the grid. Every axis is an IfcGridAxis with SameSense true: a straight one has an IfcPolyline AxisCurve, a full circle an IfcCircle (IFC names the IfcCircle for radial grids, and IfcGridAxis takes any 2D curve), an arc an IfcTrimmedCurve of an IfcCircle trimmed by parameter, its angle in the file's plane angle unit (SenseAgreement true, MasterRepresentation PARAMETER); the circle's own x is the grid's x. The axes' coordinates are metres in the grid's own plane, which lies at origin [x, y] (null: [0, 0]) in the container's plane, turned rotation degrees counter-clockwise (null: 0). The grid gets a FootPrint representation (GeometricCurveSet) of its axes' curves, so that viewers draw it. Answers the ref of the grid.",
       "operation": {
         "type": "object",
-        "description": "rectangular is not null, or u_axes and v_axes are not null; not both.",
+        "description": "rectangular is not null, radial is not null, or u_axes and v_axes are not null; only one of the three. An item of u_axes or v_axes is {tag, start, end} or {tag, arc}.",
         "properties": {
           "tool": {"const": "create_grid"},
           "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
@@ -6990,6 +7026,20 @@
             "required": ["x_spacing", "x_count", "y_spacing", "y_count"],
             "additionalProperties": false
           },
+          "radial": {
+            "type": ["object", "null"],
+            "properties": {
+              "center": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+              "radii": {"type": "array", "items": {"type": "number", "minimum": 0.01}, "minItems": 1, "maxItems": 101},
+              "angles": {"type": "array", "items": {"type": "number"}, "minItems": 1, "maxItems": 101},
+              "start_angle": {"type": ["number", "null"]},
+              "end_angle": {"type": ["number", "null"]},
+              "inner": {"type": ["number", "null"], "minimum": 0},
+              "outer": {"type": ["number", "null"], "exclusiveMinimum": 0}
+            },
+            "required": ["radii", "angles"],
+            "additionalProperties": false
+          },
           "u_axes": {
             "type": ["array", "null"],
             "items": {
@@ -6997,9 +7047,20 @@
               "properties": {
                 "tag": {"type": "string", "maxLength": 200, "pattern": "\\S"},
                 "start": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
-                "end": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}
+                "end": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+                "arc": {
+                  "type": "object",
+                  "properties": {
+                    "center": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+                    "radius": {"type": "number", "minimum": 0.01},
+                    "start_angle": {"type": ["number", "null"]},
+                    "end_angle": {"type": ["number", "null"]}
+                  },
+                  "required": ["radius"],
+                  "additionalProperties": false
+                }
               },
-              "required": ["tag", "start", "end"],
+              "required": ["tag"],
               "additionalProperties": false
             },
             "minItems": 1,
@@ -7012,9 +7073,20 @@
               "properties": {
                 "tag": {"type": "string", "maxLength": 200, "pattern": "\\S"},
                 "start": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
-                "end": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}
+                "end": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+                "arc": {
+                  "type": "object",
+                  "properties": {
+                    "center": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+                    "radius": {"type": "number", "minimum": 0.01},
+                    "start_angle": {"type": ["number", "null"]},
+                    "end_angle": {"type": ["number", "null"]}
+                  },
+                  "required": ["radius"],
+                  "additionalProperties": false
+                }
               },
-              "required": ["tag", "start", "end"],
+              "required": ["tag"],
               "additionalProperties": false
             },
             "minItems": 1,
@@ -7043,16 +7115,41 @@
             "required": ["x_spacing", "x_count", "y_spacing", "y_count"],
             "additionalProperties": false
           },
+          "radial": {
+            "type": ["object", "null"],
+            "properties": {
+              "center": {"type": ["array", "null"], "items": {"type": "number"}},
+              "radii": {"type": "array", "items": {"type": "number"}},
+              "angles": {"type": "array", "items": {"type": "number"}},
+              "start_angle": {"type": ["number", "null"]},
+              "end_angle": {"type": ["number", "null"]},
+              "inner": {"type": ["number", "null"]},
+              "outer": {"type": ["number", "null"]}
+            },
+            "required": ["radii", "angles"],
+            "additionalProperties": false
+          },
           "u_axes": {
             "type": ["array", "null"],
             "items": {
               "type": "object",
               "properties": {
                 "tag": {"type": "string"},
-                "start": {"type": "array", "items": {"type": "number"}},
-                "end": {"type": "array", "items": {"type": "number"}}
+                "start": {"type": ["array", "null"], "items": {"type": "number"}},
+                "end": {"type": ["array", "null"], "items": {"type": "number"}},
+                "arc": {
+                  "type": ["object", "null"],
+                  "properties": {
+                    "center": {"type": ["array", "null"], "items": {"type": "number"}},
+                    "radius": {"type": "number"},
+                    "start_angle": {"type": ["number", "null"]},
+                    "end_angle": {"type": ["number", "null"]}
+                  },
+                  "required": ["radius"],
+                  "additionalProperties": false
+                }
               },
-              "required": ["tag", "start", "end"],
+              "required": ["tag"],
               "additionalProperties": false
             }
           },
@@ -7062,10 +7159,21 @@
               "type": "object",
               "properties": {
                 "tag": {"type": "string"},
-                "start": {"type": "array", "items": {"type": "number"}},
-                "end": {"type": "array", "items": {"type": "number"}}
+                "start": {"type": ["array", "null"], "items": {"type": "number"}},
+                "end": {"type": ["array", "null"], "items": {"type": "number"}},
+                "arc": {
+                  "type": ["object", "null"],
+                  "properties": {
+                    "center": {"type": ["array", "null"], "items": {"type": "number"}},
+                    "radius": {"type": "number"},
+                    "start_angle": {"type": ["number", "null"]},
+                    "end_angle": {"type": ["number", "null"]}
+                  },
+                  "required": ["radius"],
+                  "additionalProperties": false
+                }
               },
-              "required": ["tag", "start", "end"],
+              "required": ["tag"],
               "additionalProperties": false
             }
           },
@@ -7076,7 +7184,7 @@
       "limits": ["text_length", "grid_max_bays", "max_grid_axes", "max_ids"],
       "examples": [
         {
-          "tool": {"name": "Plot grid", "container": "new-50", "storeys": null, "rectangular": {"x_spacing": 10, "x_count": 3, "y_spacing": 10, "y_count": 2}, "u_axes": null, "v_axes": null, "origin": [-5, -5], "rotation": 15},
+          "tool": {"name": "Plot grid", "container": "new-50", "storeys": null, "rectangular": {"x_spacing": 10, "x_count": 3, "y_spacing": 10, "y_count": 2}, "radial": null, "u_axes": null, "v_axes": null, "origin": [-5, -5], "rotation": 15},
           "operation": {"tool": "create_grid", "name": "Plot grid", "container": "new-50", "rectangular": {"x_spacing": 10, "x_count": 3, "y_spacing": 10, "y_count": 2}, "origin": [-5, -5], "rotation": 15}
         },
         {
@@ -7085,6 +7193,7 @@
             "container": "Building",
             "storeys": ["Building/Plan 1", "Building/Plan 2"],
             "rectangular": null,
+            "radial": null,
             "u_axes": [{"tag": "A", "start": [0, -1], "end": [0, 11]}, {"tag": "B", "start": [6, -1], "end": [6, 11]}, {"tag": "C", "start": [12, -1], "end": [12, 11]}],
             "v_axes": [{"tag": "1", "start": [-1, 0], "end": [13, 0]}, {"tag": "2", "start": [-1, 5], "end": [13, 5]}, {"tag": "3", "start": [-1, 10], "end": [13, 10]}],
             "origin": null,
@@ -7098,6 +7207,25 @@
             "u_axes": [{"tag": "A", "start": [0, -1], "end": [0, 11]}, {"tag": "B", "start": [6, -1], "end": [6, 11]}, {"tag": "C", "start": [12, -1], "end": [12, 11]}],
             "v_axes": [{"tag": "1", "start": [-1, 0], "end": [13, 0]}, {"tag": "2", "start": [-1, 5], "end": [13, 5]}, {"tag": "3", "start": [-1, 10], "end": [13, 10]}]
           }
+        },
+        {
+          "tool": {
+            "name": "Rotunda grid",
+            "container": "Building/Plan 1",
+            "storeys": null,
+            "rectangular": null,
+            "radial": {"center": [6, 5], "radii": [4, 8], "angles": [0, 45, 90, 135, 180], "start_angle": 0, "end_angle": 180, "inner": 2, "outer": null},
+            "u_axes": null,
+            "v_axes": null,
+            "origin": null,
+            "rotation": null
+          },
+          "operation": {
+            "tool": "create_grid",
+            "name": "Rotunda grid",
+            "container": "Building/Plan 1",
+            "radial": {"center": [6, 5], "radii": [4, 8], "angles": [0, 45, 90, 135, 180], "start_angle": 0, "end_angle": 180, "inner": 2}
+          }
         }
       ]
     },
@@ -7108,7 +7236,7 @@
       "ref": "none",
       "server": true,
       "summary": "Move, rename, add or remove a grid's axes.",
-      "description": "Change the axes of grid, named by its name, GlobalId, id or a ref of create_grid, by the changes in order, each one of: {tag, move [dx, dy]}, which moves the axis tagged tag by dx and dy metres in the grid's plane (across it to keep it parallel; along it slides it), {tag, rename}, which gives it the tag rename, {add, tag, start [x, y], end [x, y]}, which adds a straight axis to the grid's U axes (add u) or V axes (add v), and {remove}, which takes out the axis tagged remove. Every change is checked before anything changes, and the step is refused for an unknown tag, a tag that two of the grid's axes have, a new tag the grid has already, an axis shorter than 0.01 m, a direction (U or V) that would be left without an axis or would get more than max_grid_axes, an axis drawn otherwise than as a polyline to move, and an axis to remove that an element is placed on through an IfcGridPlacement (the elements are named; place them otherwise first). The axes that stay keep their identity (the same IfcGridAxis), so that grid placements on them stay valid, and an element placed on a moved axis moves with it. The grid's FootPrint follows its axes.",
+      "description": "Change the axes of grid, named by its name, GlobalId, id or a ref of create_grid, by the changes in order, each one of: {tag, move [dx, dy]}, which moves the axis tagged tag by dx and dy metres in the grid's plane (across it to keep it parallel; along it slides it), {tag, rename}, which gives it the tag rename, {add, tag, start [x, y], end [x, y]}, which adds a straight axis to the grid's U axes (add u) or V axes (add v), {add, tag, arc {center, radius, start_angle, end_angle}} (catalogue 1.43.0), which adds a circular axis as create_grid's u_axes take one, and {remove}, which takes out the axis tagged remove. A circular axis moves as a straight one does (its circle's center moves), and a grid of PredefinedType RECTANGULAR that gets a circular axis becomes IRREGULAR. Every change is checked before anything changes, and the step is refused for an unknown tag, a tag that two of the grid's axes have, a new tag the grid has already, an axis shorter than 0.01 m, a direction (U or V) that would be left without an axis or would get more than max_grid_axes, an axis drawn otherwise than as a polyline, a circle or an arc of a circle to move, and an axis to remove that an element is placed on through an IfcGridPlacement (the elements are named; place them otherwise first). The axes that stay keep their identity (the same IfcGridAxis), so that grid placements on them stay valid, and an element placed on a moved axis moves with it. The grid's FootPrint follows its axes.",
       "operation": {
         "type": "object",
         "properties": {
@@ -7125,6 +7253,17 @@
                 "add": {"enum": ["u", "v"]},
                 "start": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
                 "end": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+                "arc": {
+                  "type": "object",
+                  "properties": {
+                    "center": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+                    "radius": {"type": "number", "minimum": 0.01},
+                    "start_angle": {"type": ["number", "null"]},
+                    "end_angle": {"type": ["number", "null"]}
+                  },
+                  "required": ["radius"],
+                  "additionalProperties": false
+                },
                 "remove": {"type": "string", "maxLength": 200, "pattern": "\\S"}
               },
               "minProperties": 1,
@@ -7152,6 +7291,17 @@
                 "add": {"type": ["string", "null"]},
                 "start": {"type": ["array", "null"], "items": {"type": "number"}},
                 "end": {"type": ["array", "null"], "items": {"type": "number"}},
+                "arc": {
+                  "type": ["object", "null"],
+                  "properties": {
+                    "center": {"type": ["array", "null"], "items": {"type": "number"}},
+                    "radius": {"type": "number"},
+                    "start_angle": {"type": ["number", "null"]},
+                    "end_angle": {"type": ["number", "null"]}
+                  },
+                  "required": ["radius"],
+                  "additionalProperties": false
+                },
                 "remove": {"type": ["string", "null"]}
               }
             }
@@ -7163,6 +7313,10 @@
         {
           "tool": {"grid": "new-52", "changes": [{"tag": "B", "move": [0.6, 0]}, {"tag": "3", "rename": "4"}, {"add": "v", "tag": "3", "start": [-1, 7.5], "end": [13, 7.5]}, {"remove": "C"}]},
           "operation": {"tool": "edit_grid", "grid": "new-52", "changes": [{"tag": "B", "move": [0.6, 0]}, {"tag": "3", "rename": "4"}, {"add": "v", "tag": "3", "start": [-1, 7.5], "end": [13, 7.5]}, {"remove": "C"}]}
+        },
+        {
+          "tool": {"grid": "Rotunda grid", "changes": [{"add": "u", "tag": "C", "arc": {"center": [6, 5], "radius": 10, "start_angle": 0, "end_angle": 180}}, {"tag": "A", "move": [0, 0.5]}]},
+          "operation": {"tool": "edit_grid", "grid": "Rotunda grid", "changes": [{"add": "u", "tag": "C", "arc": {"center": [6, 5], "radius": 10, "start_angle": 0, "end_angle": 180}}, {"tag": "A", "move": [0, 0.5]}]}
         }
       ]
     },
@@ -7275,16 +7429,16 @@
           "operation": {"tool": "create_spatial", "ifc_class": "IfcSpace", "parent": "Building/Plan 2", "name": "Living room", "predefined_type": "SPACE"}
         },
         {
-          "tool": {"ifc_class": "IfcSpace", "parent": "new-57", "name": "Reading nook", "long_name": null, "description": null, "predefined_type": null, "object_type": null, "usage_type": null, "at": null, "elevation": null, "rotation": null},
-          "operation": {"tool": "create_spatial", "ifc_class": "IfcSpace", "parent": "new-57", "name": "Reading nook"}
+          "tool": {"ifc_class": "IfcSpace", "parent": "new-58", "name": "Reading nook", "long_name": null, "description": null, "predefined_type": null, "object_type": null, "usage_type": null, "at": null, "elevation": null, "rotation": null},
+          "operation": {"tool": "create_spatial", "ifc_class": "IfcSpace", "parent": "new-58", "name": "Reading nook"}
         },
         {
           "tool": {"ifc_class": "IfcRoad", "parent": "Site", "name": "Access road", "long_name": null, "description": null, "predefined_type": null, "object_type": null, "usage_type": null, "at": [0, 60], "elevation": 0, "rotation": 0},
           "operation": {"tool": "create_spatial", "ifc_class": "IfcRoad", "parent": "Site", "name": "Access road", "at": [0, 60], "elevation": 0, "rotation": 0}
         },
         {
-          "tool": {"ifc_class": "IfcRoadPart", "parent": "new-59", "name": "Carriageway", "long_name": null, "description": null, "predefined_type": "CARRIAGEWAY", "object_type": null, "usage_type": "LONGITUDINAL", "at": null, "elevation": null, "rotation": null},
-          "operation": {"tool": "create_spatial", "ifc_class": "IfcRoadPart", "parent": "new-59", "name": "Carriageway", "predefined_type": "CARRIAGEWAY", "usage_type": "LONGITUDINAL"}
+          "tool": {"ifc_class": "IfcRoadPart", "parent": "new-60", "name": "Carriageway", "long_name": null, "description": null, "predefined_type": "CARRIAGEWAY", "object_type": null, "usage_type": "LONGITUDINAL", "at": null, "elevation": null, "rotation": null},
+          "operation": {"tool": "create_spatial", "ifc_class": "IfcRoadPart", "parent": "new-60", "name": "Carriageway", "predefined_type": "CARRIAGEWAY", "usage_type": "LONGITUDINAL"}
         }
       ]
     }

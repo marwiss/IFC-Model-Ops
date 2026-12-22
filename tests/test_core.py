@@ -3798,6 +3798,187 @@ class SiteGridTest(unittest.TestCase):
                     cs.apply([{"tool": "edit_grid", "grid": grid, "changes": [{"tag": "A", "rename": "Z"}]}])
                 self.assertIn(words, str(caught.exception))
 
+    @staticmethod
+    def circles(g):
+        """The grid's circular axes as {tag: (class, [cx, cy], radius, [trim1, trim2] or None)}, in its own plane and units."""
+        out = {}
+        for axes in (g.UAxes, g.VAxes):
+            for a in axes:
+                c = core.ChangeSet.grid_circle(a.AxisCurve)
+                if c is not None:
+                    trims = ([round(float(t.wrappedValue), 9) + 0.0 for t in a.AxisCurve.Trim1 + a.AxisCurve.Trim2 if t.is_a("IfcParameterValue")]
+                             if a.AxisCurve.is_a("IfcTrimmedCurve") else None)
+                    out[a.AxisTag] = (a.AxisCurve.is_a(), [round(v, 9) + 0.0 for v in c.Position.Location.Coordinates], round(float(c.Radius), 9), trims)
+        return out
+
+    @staticmethod
+    def drawn(g):
+        """The points IfcOpenShell's geometry draws of the grid's FootPrint (curves included), in the grid's own plane."""
+        import ifcopenshell.geom
+        settings = ifcopenshell.geom.settings()
+        settings.set("dimensionality", ifcopenshell.ifcopenshell_wrapper.CURVES)
+        v = ifcopenshell.geom.create_shape(settings, g).geometry.verts
+        return [(v[i], v[i + 1]) for i in range(0, len(v), 3)]
+
+    RADIAL = {"center": [6, 5], "radii": [4, 8], "angles": [0, 45, 90, 135, 180], "start_angle": 0, "end_angle": 180, "inner": 2}
+
+    def test_radial_grids(self):
+        """A radial grid of arcs and one of full circles (1.50.0, PLAN 27 d), and circular axes given one by one, in every schema:
+        circles tagged A, B, … from the inside out (U), radial lines 1, 2, … (V), as Revit exports a radial grid; an arc is an
+        IfcTrimmedCurve of an IfcCircle trimmed by parameter in radians here, a full circle the IfcCircle; the FootPrint holds them,
+        IfcOpenShell draws them, and the schema's rules hold."""
+        import ifcopenshell.util.element as el
+        for schema in ("IFC4X3_ADD2", "IFC4", "IFC2X3"):
+            with self.subTest(schema):
+                model, cs = self.site_and_house(schema)
+                cs.apply([{"tool": "create_grid", "name": "Rotunda", "container": "House N/Plan 1", "radial": self.RADIAL, "origin": [1, 2], "rotation": 90},
+                          {"tool": "create_grid", "name": "Ring", "container": "House N", "radial": {"center": None, "radii": [3, 6, 9], "angles": [-30, 90, 210]}},
+                          {"tool": "create_grid", "name": "Mixed", "container": "North",
+                           "u_axes": [{"tag": "R", "arc": {"center": None, "radius": 5, "start_angle": 300, "end_angle": 420}}, {"tag": "S", "arc": {"center": [1, 1], "radius": 2}}],
+                           "v_axes": [{"tag": "1", "start": [0, 0], "end": [10, 0]}]}])
+                rotunda, ring, mixed = cs.refs["new-3"], cs.refs["new-4"], cs.refs["new-5"]
+                self.assertEqual(([a.AxisTag for a in rotunda.UAxes], [a.AxisTag for a in rotunda.VAxes]), (["A", "B"], ["1", "2", "3", "4", "5"]))
+                self.assertEqual(self.circles(rotunda), {"A": ("IfcTrimmedCurve", [6.0, 5.0], 4.0, [0.0, round(math.pi, 9)]), "B": ("IfcTrimmedCurve", [6.0, 5.0], 8.0, [0.0, round(math.pi, 9)])})
+                arc = rotunda.UAxes[0].AxisCurve
+                self.assertEqual((arc.SenseAgreement, arc.MasterRepresentation, arc.BasisCurve.Position.is_a(), arc.BasisCurve.Position.RefDirection), (True, "PARAMETER", "IfcAxis2Placement2D", None))
+                lines = {a.AxisTag: [[round(c, 9) + 0.0 for c in p.Coordinates] for p in a.AxisCurve.Points] for a in rotunda.VAxes}
+                self.assertEqual((lines["1"], lines["3"], lines["5"]), ([[8.0, 5.0], [14.0, 5.0]], [[6.0, 7.0], [6.0, 13.0]], [[4.0, 5.0], [-2.0, 5.0]]),
+                                 "each from inner 2 m to the largest radius, 8 m, from the center")
+                self.assertTrue(all(a.SameSense for axes in (rotunda.UAxes, rotunda.VAxes) for a in axes))
+                self.assertEqual(self.circles(ring), {t: ("IfcCircle", [0.0, 0.0], r, None) for t, r in (("A", 3.0), ("B", 6.0), ("C", 9.0))})
+                ring_lines = {a.AxisTag: [[round(c, 9) + 0.0 for c in p.Coordinates] for p in a.AxisCurve.Points] for a in ring.VAxes}
+                self.assertEqual(ring_lines["2"], [[0.0, 0.0], [0.0, 9.0]], "from the center, at null inner")
+                self.assertEqual(self.circles(mixed), {"R": ("IfcTrimmedCurve", [0.0, 0.0], 5.0, [round(math.radians(300), 9), round(math.radians(60), 9)]),
+                                                       "S": ("IfcCircle", [1.0, 1.0], 2.0, None)}, "420 degrees is 60, across 0 counter-clockwise")
+                self.assertEqual([getattr(g, "PredefinedType", None) for g in (rotunda, ring, mixed)], [None, None, None] if schema == "IFC2X3" else ["RADIAL", "RADIAL", None])
+                self.assertEqual(el.get_container(rotunda), cs.storeys_of(cs.refs["new-2"])[0])
+                for g in (rotunda, ring, mixed):
+                    self.check_footprint(g)
+                drawn = self.drawn(rotunda)
+                outer = [p for p in drawn if abs(math.dist(p, (6, 5)) - 8) < 1e-6]
+                self.assertTrue(outer and all(p[1] > 5 - 1e-6 for p in outer), "the arcs run counter-clockwise from 0 to 180 degrees, above the center")
+                self.assertTrue(any(math.dist(p, (-2, 5)) < 1e-6 for p in outer) and any(math.dist(p, (14, 5)) < 1e-6 for p in outer))
+                around = [p for p in self.drawn(ring) if abs(math.hypot(*p) - 9) < 1e-6]
+                self.assertTrue(all(any(sx * p[0] > 6 or sy * p[1] > 6 for p in around) for sx, sy in ((1, 0), (-1, 0), (0, 1), (0, -1))), "a full circle drawn all round")
+                self.assertTrue(any("grid 'Rotunda' has 2 U axes (A to B) and 5 V axes (1 to 5), in storey 'House N/Plan 1'" in n for n in cs.notes), cs.notes)
+                self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+                self.assertEqual(rule_errors(model), [])
+
+    def test_radial_in_degrees(self):
+        """A model whose plane angle unit is the degree trims its arcs in degrees, and a slab that follows the grids takes in their
+        circular axes (grid_curve_points)."""
+        import ifcopenshell.api.unit
+        model = base_model("IFC4")
+        assignment = model.by_type("IfcUnitAssignment")[0]
+        radian = next(u for u in assignment.Units if getattr(u, "UnitType", None) == "PLANEANGLEUNIT")
+        degree = ifcopenshell.api.unit.add_conversion_based_unit(model, name="degree")
+        assignment.Units = [u for u in assignment.Units if u != radian] + [degree]
+        cs = core.ChangeSet(model)
+        cs.apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}], "grid": None},
+                  {"tool": "create_grid", "name": "Quarter", "container": "Plan 1", "radial": {"radii": [5], "angles": [0, 90], "start_angle": 0, "end_angle": 90}}])
+        g = cs.refs["new-1"]
+        self.assertEqual(self.circles(g)["A"][3], [0.0, 90.0], "parameters in the model's degrees")
+        drawn = [p for p in self.drawn(g) if abs(math.hypot(*p) - 5) < 1e-6]
+        self.assertTrue(all(p[0] > -1e-6 and p[1] > -1e-6 for p in drawn) and any(math.dist(p, (0, 5)) < 1e-6 for p in drawn), "a quarter circle")
+        self.assertEqual([[round(c, 6) + 0.0 for c in p] for p in cs.grid_outline()], [[0.0, 0.0], [5.0, 0.0], [5.0, 5.0], [0.0, 5.0]])
+        cs.apply([{"tool": "create_grid", "name": "Round", "container": "Plan 1", "radial": {"center": [20, 0], "radii": [2], "angles": [0]}}])
+        self.assertEqual([[round(c, 6) + 0.0 for c in p] for p in cs.grid_outline()], [[0.0, -2.0], [22.0, -2.0], [22.0, 5.0], [0.0, 5.0]], "the full circle all round")
+        self.assertEqual(rule_errors(model), [])
+
+    def test_radial_refused(self):
+        model, cs = self.site_and_house()
+        rect = {"x_spacing": 6, "x_count": 1, "y_spacing": 5, "y_count": 1}
+        radial = {"radii": [4, 8], "angles": [0, 90]}
+        line = {"tag": "1", "start": [0, 0], "end": [10, 0]}
+        for op, words in (({"rectangular": rect, "radial": radial}, "not both rectangular and radial"),
+                          ({"radial": radial, "u_axes": [line], "v_axes": [dict(line, tag="2")]}, "not both radial and u_axes and v_axes"),
+                          ({"radial": [4, 8]}, "radial must be an object {center, radii, angles"),
+                          ({"radial": dict(radial, spokes=3)}, "radial must be an object {center, radii, angles"),
+                          ({"radial": dict(radial, radii=[])}, "radial radii must be a list of 1 to 101 radii"),
+                          ({"radial": dict(radial, angles=list(range(102)))}, "radial angles must be a list of 1 to 101 angles"),
+                          ({"radial": dict(radial, radii=["4"])}, "radial: radii must be a number"),
+                          ({"radial": dict(radial, radii=[8, 4])}, "radial radii must increase"),
+                          ({"radial": dict(radial, radii=[0])}, "the first at least 0.01 m"),
+                          ({"radial": dict(radial, angles=[0, 0])}, "radial angles must increase"),
+                          ({"radial": dict(radial, angles=[0, 360])}, "within less than a full turn"),
+                          ({"radial": dict(radial, start_angle=0)}, "give start_angle and end_angle both"),
+                          ({"radial": dict(radial, start_angle=90, end_angle=90)}, "end_angle must lie above start_angle"),
+                          ({"radial": dict(radial, start_angle=0, end_angle=360)}, "leave both null for full circles"),
+                          ({"radial": dict(radial, angles=[0, 120], start_angle=0, end_angle=90)}, "the angle 120 lies outside the arcs, which run from start_angle 0 to end_angle 90"),
+                          ({"radial": dict(radial, radii=[0.01], angles=[0], start_angle=0, end_angle=10)}, "the innermost arc must be at least 0.01 m long"),
+                          ({"radial": dict(radial, inner=8)}, "inner must be 0 or more and outer at least 0.01 m beyond it"),
+                          ({"radial": dict(radial, inner=-1)}, "inner must be 0 or more"),
+                          ({"radial": dict(radial, center=[1])}, "radial center must be [x, y]"),
+                          ({"u_axes": [{"tag": "R", "arc": {"radius": 0}}], "v_axes": [line]}, "u_axes[0]: radius must be at least 0.01 m"),
+                          ({"u_axes": [{"tag": "R", "arc": {"radius": 2, "start_angle": 0}}], "v_axes": [line]}, "u_axes[0]: give start_angle and end_angle both"),
+                          ({"u_axes": [{"tag": "R", "arc": {"radius": 2}, "start": [0, 0]}], "v_axes": [line]}, "u_axes[0] must be an object {tag, start, end}, or {tag, arc}"),
+                          ({"u_axes": [{"tag": "R", "arc": {"radius": 2, "spin": 1}}], "v_axes": [line]}, "u_axes[0] arc must be an object {center, radius, start_angle, end_angle}"),
+                          ({"u_axes": [{"tag": "R", "arc": {"radius": 0.01, "start_angle": 0, "end_angle": 1}}], "v_axes": [line]}, "the arc must be at least 0.01 m long")):
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([dict({"tool": "create_grid", "name": "G", "container": "North"}, **op)])
+                self.assertIn(words, str(caught.exception))
+        self.assertEqual(len(model.by_type("IfcGrid")), 0, "a refused step leaves nothing behind")
+
+    def test_edit_radial(self):
+        """edit_grid on circular axes (1.50.0): an arc added (and moved after), an arc and a full circle moved (their circles'
+        centers), renamed and removed; the axes that stay keep their identity and nothing is left behind; a RECTANGULAR grid that
+        gets a circular axis is IRREGULAR."""
+        for schema in ("IFC4X3_ADD2", "IFC4", "IFC2X3"):
+            with self.subTest(schema):
+                model, cs = self.site_and_house(schema)
+                cs.apply([{"tool": "create_grid", "name": "Rotunda", "container": "House N/Plan 1", "radial": self.RADIAL},
+                          {"tool": "create_grid", "name": "Ring", "container": "House N", "radial": {"radii": [3], "angles": [0, 180]}},
+                          {"tool": "create_grid", "name": "Rect", "container": "House N/Plan 2", "rectangular": {"x_spacing": 6, "x_count": 1, "y_spacing": 5, "y_count": 1}}])
+                rotunda, ring, rect = cs.refs["new-3"], cs.refs["new-4"], cs.refs["new-5"]
+                a = rotunda.UAxes[0]
+                cs = core.ChangeSet(model)
+                cs.apply([{"tool": "edit_grid", "grid": "Rotunda", "changes": [
+                    {"tag": "A", "move": [1, 0]}, {"add": "u", "tag": "C", "arc": {"center": [6, 5], "radius": 10, "start_angle": 0, "end_angle": 180}},
+                    {"tag": "C", "move": [0, 1]}, {"tag": "B", "rename": "B2"}, {"remove": "5"}]},
+                          {"tool": "edit_grid", "grid": "Ring", "changes": [{"tag": "A", "move": [-2, 0.5]}]},
+                          {"tool": "edit_grid", "grid": "Rect", "changes": [{"add": "v", "tag": "R", "arc": {"radius": 3}}]}])
+                pi = round(math.pi, 9)
+                self.assertEqual(self.circles(rotunda), {"A": ("IfcTrimmedCurve", [7.0, 5.0], 4.0, [0.0, pi]), "B2": ("IfcTrimmedCurve", [6.0, 5.0], 8.0, [0.0, pi]),
+                                                         "C": ("IfcTrimmedCurve", [6.0, 6.0], 10.0, [0.0, pi])})
+                self.assertEqual(rotunda.UAxes[0].id(), a.id(), "the moved axis keeps its identity")
+                self.assertEqual([x.AxisTag for x in rotunda.VAxes], ["1", "2", "3", "4"])
+                self.assertEqual(self.circles(ring)["A"], ("IfcCircle", [-2.0, 0.5], 3.0, None))
+                self.assertEqual((self.circles(rect)["R"], getattr(rect, "PredefinedType", None)), (("IfcCircle", [0.0, 0.0], 3.0, None), None if schema == "IFC2X3" else "IRREGULAR"))
+                for g in (rotunda, ring, rect):
+                    self.check_footprint(g)
+                for cls in ("IfcCartesianPoint", "IfcAxis2Placement2D", "IfcCircle", "IfcTrimmedCurve", "IfcPolyline", "IfcGridAxis"):
+                    self.assertEqual([x for x in model.by_type(cls) if not model.get_total_inverses(x)], [], cls + ": nothing left behind")
+                self.assertTrue(any("grid 'Rotunda': 1 moved, 1 renamed, 1 added, 1 removed; it has 3 U axes (A to C) and 4 V axes (1 to 4)" in n for n in cs.notes), cs.notes)
+                self.assertEqual(any("with a circular axis it is IRREGULAR, no longer RECTANGULAR" in n for n in cs.notes), schema != "IFC2X3")
+                self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+                self.assertEqual(rule_errors(model), [])
+
+    def test_edit_radial_shared_and_refused(self):
+        """A circle two arcs share is made the moved axis's own, and an arc trimmed by points moves its points; adding an arc with
+        a start, a bad arc and moving a curve of another kind are refused."""
+        model, cs = self.site_and_house()
+        cs.apply([{"tool": "create_grid", "name": "Rotunda", "container": "House N/Plan 1", "radial": self.RADIAL}])
+        g = cs.refs["new-3"]
+        a, b = g.UAxes
+        old = b.AxisCurve.BasisCurve
+        b.AxisCurve.BasisCurve = a.AxisCurve.BasisCurve  # B's arc on A's circle: two axes share one circle
+        cs.drop(old)
+        a.AxisCurve.Trim1 = [cs.point(10.0, 5.0)] + list(a.AxisCurve.Trim1)
+        cs = core.ChangeSet(model)
+        cs.apply([{"tool": "edit_grid", "grid": "Rotunda", "changes": [{"tag": "A", "move": [0, 1]}]}])
+        self.assertEqual((self.circles(g)["A"][1], self.circles(g)["B"][1]), ([6.0, 6.0], [6.0, 5.0]), "B keeps the circle where it was")
+        self.assertEqual(list(a.AxisCurve.Trim1[0].Coordinates), [10.0, 6.0], "the trimming point moved with the arc")
+        g.VAxes[0].AxisCurve = model.createIfcEllipse(model.createIfcAxis2Placement2D(cs.point(0.0, 0.0), None), 2.0, 1.0)
+        for changes, words in (([{"add": "u", "tag": "C", "arc": {"radius": 10}, "start": [0, 0]}], "change 1 must be one of"),
+                               ([{"add": "u", "tag": "C", "arc": {"radius": -1}}], "change 1: radius must be at least 0.01 m"),
+                               ([{"add": "u", "tag": "C", "arc": {"radius": 10, "end_angle": 5}}], "give start_angle and end_angle both"),
+                               ([{"tag": "1", "move": [1, 0]}], "axis '1' of grid 'Rotunda' is drawn as IfcEllipse; only an axis drawn as an IfcPolyline, an IfcCircle or an IfcTrimmedCurve of one is moved")):
+            with self.subTest(words):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([{"tool": "edit_grid", "grid": "Rotunda", "changes": changes}])
+                self.assertIn(words, str(caught.exception))
+
     def test_copy_into_its_site(self):
         """copy_building places the copy in its original's site, where copy_class aggregates it."""
         import ifcopenshell.util.element as el
