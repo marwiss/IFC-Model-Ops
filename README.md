@@ -471,7 +471,7 @@ for every program that models through them: buttons and the mouse, code and AI, 
   as parts. In IFC 4.3 `set_group` now makes an IfcBuiltSystem and serves the buildings by IfcRelReferencedInSpatialStructure, and a
   distribution system takes ports; `delete_elements` deletes the ports on what it deletes. A stair's flights as parts of their own,
   nested components other than ports, and the copying of ports are not made yet.
-- **Merging models** (1.53.0, catalogue 1.45.0; not an operation of the catalogue, so a server that applies change sets is not concerned):
+- **Merging models** (1.53.0, catalogue 1.45.0; since 1.53.1 also under IfcOpenShell 0.9.1, which refuses a removed instance; not an operation of the catalogue, so a server that applies change sets is not concerned):
   `merge_models(base, others, guid_conflict="new")` makes one IFC file of a model and its linked models, such as architecture,
   structure and building services, each its own file, and returns it with a report; the inputs are not changed. The result keeps
   the base's STEP ids, IfcProject, units and representation contexts. Each other model's project is the base's, so its sites (or the

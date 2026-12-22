@@ -37,7 +37,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.53.0"
+__version__ = "1.53.1"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -18238,6 +18238,14 @@ def _merge_pairs(u, v):
             yield from _merge_pairs(a, b)
 
 
+def _merge_gone(e, gone):
+    """Whether merge_models has removed e: its id is in gone, or IfcOpenShell (0.9.1 in Pyodide) refuses the removed instance."""
+    try:
+        return e.id() in gone
+    except RuntimeError:
+        return True
+
+
 def _merge_refs(model, e):
     """The instances an instance refers to directly (typed values left out)."""
     return [x for x in model.traverse(e, max_levels=1)[1:] if x.id()]
@@ -18550,17 +18558,17 @@ class _Merger:
 
         # Root contexts the base has none of join the base's project.
         for i, c in copies.items():
-            if c.id() not in gone and c.is_a("IfcGeometricRepresentationContext") and not c.is_a("IfcGeometricRepresentationSubContext"):
+            if not _merge_gone(c, gone) and c.is_a("IfcGeometricRepresentationContext") and not c.is_a("IfcGeometricRepresentationSubContext"):
                 project.RepresentationContexts = tuple(project.RepresentationContexts or ()) + (c,)
                 self.sources.setdefault(project.id(), self.source(project.id()))
                 rep["contexts_added"] += 1
 
         # What nothing refers to any more goes: the parts of what was dropped, and the old shape and placement of a replaced
         # instance; never a rooted instance or a representation context.
-        work = [c for i, c in copies.items() if c.id() not in gone and i not in looseness and not c.is_a("IfcRoot")] + old
+        work = [c for i, c in copies.items() if not _merge_gone(c, gone) and i not in looseness and not c.is_a("IfcRoot")] + old
         while work:
             e = work.pop()
-            if e.id() in gone or e.is_a("IfcRoot") or e.is_a("IfcRepresentationContext") or r.get_total_inverses(e):
+            if _merge_gone(e, gone) or e.is_a("IfcRoot") or e.is_a("IfcRepresentationContext") or r.get_total_inverses(e):
                 continue
             refs = [q for q in _merge_refs(r, e) if not q.is_a("IfcRoot")]
             gone.add(e.id())
@@ -18569,7 +18577,7 @@ class _Merger:
             work.extend(refs)
 
         for i, c in copies.items():
-            if c.id() in gone or c.id() in others_ids:
+            if _merge_gone(c, gone) or c.id() in others_ids:
                 continue
             rep["instances_added"] += 1
             if c.is_a("IfcProduct"):
