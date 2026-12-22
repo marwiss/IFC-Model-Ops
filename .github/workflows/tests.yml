@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# The core's whole suite for a branch prov/<name>, with both versions of IfcOpenShell the hosts use: the server's and the browser's.
+# The core's whole suite for a branch prov/<name>, with the version of IfcOpenShell on PyPI. The browser's 0.9.1 is
+# tried in Dataspatium's own suite before a release.
 # No secrets are used.
 name: Tests
 on:
@@ -19,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ifcopenshell: ['0.9.0.post1', '0.9.1']
+        ifcopenshell: ['0.9.0.post1']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
