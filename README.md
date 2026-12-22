@@ -440,7 +440,10 @@ for every program that models through them: buttons and the mouse, code and AI, 
   attribute's type in the model's schema with IfcOpenShell's schema: the simple type, an enumeration's items, a reference only to a
   class the type allows, an aggregate's bounds, a typed value only in a select that holds its type, null only where the attribute
   is optional; the GlobalId, inverse and derived attributes, the class and the STEP id guard are never changed, and no instance is
-  made or removed, so the STEP ids stay. The WHERE rules are left to the preview's checks. `entity_attributes(model, id)` reads an
+  made or removed, so the STEP ids stay. The schema is the file's own (`FILE_SCHEMA`), and once written the step must break none
+  of its rules that held before: the WHERE rules of the instance and of the instances that refer to it or that it refers to
+  (IfcOpenShell's compiled EXPRESS, where it has them), the global rules, the UNIQUE rules, `LIST OF UNIQUE` and the INVERSE
+  counts; a refusal names the rule, and a rule the file broke already does not count. `entity_attributes(model, id)` reads an
   instance's attributes with their types (optional, bounds, enumeration items, the classes a reference takes) and values in the
   same form, so that a value read can be written back as it was.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.

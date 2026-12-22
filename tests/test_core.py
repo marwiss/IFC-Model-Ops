@@ -37,7 +37,7 @@ CONSTANTS = {"max_ids": CS.MAX_IDS, "max_parents": CS.MAX_PARENTS, "max_rooms": 
              "max_drawing_scale": CS.MAX_DRAWING_SCALE, "max_drawing_extent": CS.MAX_DRAWING_EXTENT, "max_labels": CS.MAX_LABELS,
              "slab_max_slope": CS.MAX_SLAB_SLOPE, "grid_max_bays": CS.MAX_GRID_BAYS, "max_grid_axes": CS.MAX_GRID_AXES,
              "max_dimension_points": CS.MAX_DIMENSION_POINTS, "max_property_values": CS.MAX_PROPERTY_VALUES,
-             "entity_text_length": core.ENTITY_TEXT, "max_entity_values": core.ENTITY_VALUES}
+             "entity_text_length": core.ENTITY_TEXT, "max_entity_values": core.ENTITY_VALUES, "rule_instances": core.RULE_INSTANCES}
 # The value lists the core keeps, by the catalogue's name.
 VALUE_LISTS = {"roof_shapes": list(CS.ROOF_TYPES), "material_categories": list(CS.MATERIAL_CATEGORIES),
                "layer_roles": list(CS.LAYER_ROLES), "statuses": list(CS.STATUSES), "door_operations": list(CS.DOOR_OPERATIONS),
@@ -6692,8 +6692,12 @@ class EntityAttributesTest(unittest.TestCase):
         """id and a reference may name what an earlier step of the change set made, by its ref."""
         for schema in self.SCHEMAS:
             with self.subTest(schema=schema):
+                import ifcopenshell.guid
                 model = self.model(schema)
-                rel = next(r for r in model.by_type("IfcRelAggregates") if r.RelatingObject.is_a("IfcSite"))
+                history = (model.by_type("IfcOwnerHistory") or [None])[0]
+                storey = model.create_entity("IfcBuildingStorey", GlobalId=ifcopenshell.guid.new(), OwnerHistory=history, Name="Plan 1")
+                rel = model.create_entity("IfcRelAggregates", GlobalId=ifcopenshell.guid.new(), OwnerHistory=history,
+                                          RelatingObject=model.by_type("IfcBuilding")[0], RelatedObjects=(storey,))
                 cs = core.ChangeSet(model)
                 cs.apply([{"tool": "create_building", "name": "Garage", "long_name": None, "description": None, "at": [20, 2], "elevation": None, "rotation": None},
                           {"tool": "set_entity_attributes", "id": "new-1", "attributes": {"LongName": "Garage and store"}},
@@ -6757,6 +6761,111 @@ class EntityAttributesTest(unittest.TestCase):
                     self.assertEqual(str(e), text)
                 with self.assertRaises(core.ModelOpsError):
                     core.entity_attributes(model, 987654)
+
+    # ISO 10303-21 as IfcOpenShell writes it: a text's apostrophe doubled and its backslash too, a character outside ASCII as
+    # \X2\ (UTF-16) or, in a text with one outside the BMP, \X4\, a REAL always with its point and an exponent of two digits at least.
+    TEXTS = (("it's", "'it''s'"), ("back\\slash", "'back\\\\slash'"), ("åäö", "'\\X2\\00E500E400F6\\X0\\'"),
+             ("emoji \U0001F600", "'emoji \\X4\\0001F600\\X0\\'"), ("line\nbreak", "'line\\X2\\000A\\X0\\break'"),
+             ("å \U0001F600", "'\\X4\\000000E5\\X0\\ \\X4\\0001F600\\X0\\'"), ("\\X2\\00E5\\X0\\", "'\\\\X2\\\\00E5\\\\X0\\\\'"))
+    REALS = (([1, 1e-12, -0.0], "(1.,1.E-12,-0.)"), ([0.1, 1e20, 2.5e-5], "(0.1,1.E+20,2.5E-05)"),
+             ([100, 10000.0, 100000.0], "(100.,10000.,1.E+05)"), ([0.001, 0.0001, 123456789.125], "(0.001,1.E-04,123456789.125)"))
+
+    @staticmethod
+    def lines(model):
+        """The model written: its lines, and the model read back."""
+        import tempfile
+        import ifcopenshell
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "m.ifc")
+            model.write(path)
+            with open(path, "r", encoding="ascii") as fh:  # ISO 10303-21 is ASCII: everything else is escaped
+                text = fh.read().splitlines()
+            return text, ifcopenshell.open(path)
+
+    def test_part21_round_trip(self):
+        """A text and a REAL written by set_entity_attributes are the record's ISO 10303-21 text exactly, read back the same by
+        IfcOpenShell, and nothing else in the file changes: no other line, not the header."""
+        import math
+        for schema in self.SCHEMAS:
+            with self.subTest(schema=schema):
+                model = self.model(schema)
+                prop = model.create_entity("IfcPropertySingleValue", Name="P")
+                point = model.create_entity("IfcCartesianPoint", Coordinates=(0.0, 0.0, 0.0))
+                for text, written in self.TEXTS:
+                    before, _ = self.lines(model)
+                    self.setx(model, prop.id(), {"Name": text})
+                    after, back = self.lines(model)
+                    line = "#%d=IFCPROPERTYSINGLEVALUE(%s,$,$,$);" % (prop.id(), written)
+                    self.assertIn(line, after)
+                    self.assertEqual(back.by_id(prop.id()).Name, text)
+                    self.assertEqual([x for x in after if not x.startswith("#%d=" % prop.id())], [x for x in before if not x.startswith("#%d=" % prop.id())],
+                                     "only the record's own line changes, and not the header")
+                for given, written in self.REALS:
+                    self.setx(model, point.id(), {"Coordinates": given})
+                    after, back = self.lines(model)
+                    self.assertIn("#%d=IFCCARTESIANPOINT(%s);" % (point.id(), written), after)
+                    read = back.by_id(point.id()).Coordinates
+                    self.assertEqual(list(read), [float(x) for x in given])
+                    self.assertEqual([math.copysign(1, x) for x in read], [math.copysign(1, x) for x in given], "-0. stays negative")
+                self.refused(model, prop.id(), {"Name": "nul\x00"}, "U+0000")
+                self.refused(model, prop.id(), {"Name": "half \ud800"}, "lone surrogate")
+
+    def test_schema_rules(self):
+        """Once written, the step breaks none of the schema's rules that held: a WHERE rule of a value's type, of the instance's
+        entity and of an entity that refers to it, a global rule, an INVERSE count, a UNIQUE rule and a LIST OF UNIQUE; each
+        refusal names the rule. A rule the file broke already does not stop a step."""
+        import ifcopenshell.guid
+        for schema in self.SCHEMAS:
+            with self.subTest(schema=schema):
+                model = self.model(schema)
+                site, placement, axis, point = self.site_parts(model)
+                history = (model.by_type("IfcOwnerHistory") or [None])[0]
+                root = lambda cls, **kw: model.create_entity(cls, GlobalId=ifcopenshell.guid.new(), OwnerHistory=history, **kw)
+                # a type's WHERE rule: a positive length
+                profile = model.create_entity("IfcRectangleProfileDef", ProfileType="AREA", Position=model.create_entity(
+                    "IfcAxis2Placement2D", Location=model.create_entity("IfcCartesianPoint", Coordinates=(0.0, 0.0))), XDim=1.0, YDim=1.0)
+                self.refused(model, profile.id(), {"XDim": -1}, "IfcPositiveLengthMeasure.WR1")
+                self.setx(model, profile.id(), {"XDim": 2})
+                # an entity's WHERE rule on the instance that refers to the one changed: a 3D placement's point
+                said = self.refused(model, point.id(), {"Coordinates": [1, 2]}, "IfcAxis2Placement3D.", "on IfcAxis2Placement3D #%d" % axis.id())
+                self.assertIn(schema, said)
+                # the instance's own entity rule: an aggregation of itself
+                building = model.by_type("IfcBuilding")[0]
+                storey, other = root("IfcBuildingStorey", Name="Plan 1"), root("IfcBuildingStorey", Name="Plan 2")
+                rel = root("IfcRelAggregates", RelatingObject=building, RelatedObjects=(storey,))
+                self.refused(model, rel.id(), {"RelatingObject": {"ref": storey.id()}}, "IfcRelAggregates.NoSelfReference" if schema != "IFC2X3" else "IfcRelDecomposes.WR31")
+                # an INVERSE count: a part in two aggregations
+                part, part2 = root("IfcBuildingElementProxy", Name="Part 1"), root("IfcBuildingElementProxy", Name="Part 2")
+                root("IfcRelAggregates", RelatingObject=other, RelatedObjects=(part,))
+                rel2 = root("IfcRelAggregates", RelatingObject=other, RelatedObjects=(part2,))
+                self.refused(model, rel2.id(), {"RelatedObjects": [{"ref": part.id()}]}, "the inverse Decomposes of IfcBuildingElementProxy #%d would hold 2" % part.id())
+                # a SET holds each item once, and a LIST OF UNIQUE too; a LIST without UNIQUE may repeat an item
+                self.refused(model, rel.id(), {"RelatedObjects": [{"ref": storey.id()}, {"ref": storey.id()}]}, "SET: each item once")
+                p1, p2, p3 = (model.create_entity("IfcCartesianPoint", Coordinates=c) for c in ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)))
+                loop = model.create_entity("IfcPolyLoop", Polygon=(p1, p2, p3))
+                self.refused(model, loop.id(), {"Polygon": [{"ref": p1.id()}, {"ref": p2.id()}, {"ref": p3.id()}, {"ref": p1.id()}]},
+                             "LIST of unique items", "#%d is in it twice" % p1.id())
+                line = model.create_entity("IfcPolyline", Points=(p1, p2))
+                self.setx(model, line.id(), {"Points": [{"ref": p1.id()}, {"ref": p2.id()}, {"ref": p3.id()}, {"ref": p1.id()}]})
+                # a UNIQUE rule: two applications of one identifier
+                org = model.create_entity("IfcOrganization", Name="Example")
+                first = model.create_entity("IfcApplication", ApplicationDeveloper=org, Version="1", ApplicationFullName="A", ApplicationIdentifier="a")
+                second = model.create_entity("IfcApplication", ApplicationDeveloper=org, Version="1", ApplicationFullName="B", ApplicationIdentifier="b")
+                self.refused(model, second.id(), {"ApplicationIdentifier": "a"}, "IfcApplication.UR1", "#%d has the same" % first.id())
+                # a global rule: the contexts' world coordinate system
+                context = next(c for c in model.by_type("IfcGeometricRepresentationContext") if not c.is_a("IfcGeometricRepresentationSubContext"))
+                plan = model.create_entity("IfcGeometricRepresentationContext", ContextType="Plan", CoordinateSpaceDimension=2,
+                                           Precision=context.Precision, WorldCoordinateSystem=context.WorldCoordinateSystem)
+                direction = lambda *xyz: model.create_entity("IfcDirection", DirectionRatios=xyz)
+                turned = model.create_entity("IfcAxis2Placement3D", Location=model.create_entity("IfcCartesianPoint", Coordinates=(0.0, 0.0, 0.0)),
+                                             Axis=direction(0.0, 1.0, 0.0), RefDirection=direction(1.0, 0.0, 0.0))
+                self.refused(model, plan.id(), {"WorldCoordinateSystem": {"ref": turned.id()}}, "the global rule IfcRepresentationContextSameWCS of %s" % schema)
+                # what the file broke before does not stop a step: a 2D point in a 3D placement, changed to another 2D point
+                flat = model.create_entity("IfcCartesianPoint", Coordinates=(1.0, 1.0))
+                model.create_entity("IfcAxis2Placement3D", Location=flat)
+                self.setx(model, flat.id(), {"Coordinates": [2, 2]})
+                twin = model.create_entity("IfcApplication", ApplicationDeveloper=org, Version="2", ApplicationFullName="C", ApplicationIdentifier="a")
+                self.setx(model, twin.id(), {"ApplicationFullName": "D"})
 
 
 if __name__ == "__main__":

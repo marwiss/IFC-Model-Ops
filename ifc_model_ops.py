@@ -1475,7 +1475,10 @@ class _ChangeSet:
             (a number, a text, a logical, {enum}, {ref}, a list, {type, value} in a select, null for $) checked against the schema
             (entity_value, simple_value, entity_target): never the GlobalId, an inverse or derived attribute, the class, the STEP
             id guard or a reference to the instance itself; no instance made or removed, so the STEP ids stay
-            (op_set_entity_attributes). The WHERE rules are the preview's.
+            (op_set_entity_attributes). The schema is the file's own; once written, the step must break no rule of it that held
+            before: the WHERE rules of the instance and of those that refer to it or that it refers to, the global rules, the
+            UNIQUE rules, LIST OF UNIQUE and the INVERSE counts (rules_kept, _ifc_where_rules), or it is refused with the rule's
+            name; IfcOpenShell writes the values as ISO 10303-21 has them.
     and entity_attributes(model, id), the attributes of an instance with their types and values in the same form, for an editor.
     """
 
@@ -4258,9 +4261,14 @@ class _ChangeSet:
         message lists those it has), an inverse or derived one, the GlobalId (and any IfcGloballyUniqueId), a change of class, a
         reference to the instance itself or to an instance the model lacks, the STEP id guard and making another one. Every value
         is checked before any is written, and IfcOpenShell's own check of the value (ifcopenshell.validate.assert_valid) follows each
-        write; a failure puts every value back. No instance is made or removed, so no STEP id changes. The WHERE rules of the
-        entity and its types, and the rules between instances, are the preview's (the schema check, buildingSMART's rules and, at
-        approval, the EXPRESS rules), not this step's."""
+        write. The schema in force is the file's own (FILE_SCHEMA): its LIST OF UNIQUE (LIST_UNIQUE) and a SET hold each item once,
+        and once written the step must break none of the schema's rules that held before it: the WHERE rules of the instance's
+        entity and its values' types and of the entities of the instances that refer to it or that it refers to (before or after),
+        the global rules (IfcSingleProjectInstance, IfcRepresentationContextSameWCS ...), the UNIQUE rules (UNIQUE_RULES) and the
+        INVERSE attributes' counts of the instances it refers to (before or after). The WHERE and global rules are IfcOpenShell's
+        compiled EXPRESS (_ifc_where_rules) and are left out where IfcOpenShell lacks them. A rule the file broke already does not
+        count; one the step breaks is named in the refusal, and a refusal puts every value back. No instance is made or removed,
+        so no STEP id changes; the file's header is not touched, and IfcOpenShell writes the values as ISO 10303-21 has them."""
         import ifcopenshell.validate
         ref = op.get("id")
         if ref is None or isinstance(ref, bool) or not isinstance(ref, (int, str)):
@@ -4302,10 +4310,24 @@ class _ChangeSet:
             plan.append((i, name, self.entity_value(t, value, "%s %s" % (label, name), count)))
         if any(x == e for _, _, v in plan for x in _ifc_instances_in(v)):
             raise DataspatiumError("%s cannot refer to itself" % label)
+        family = _ifc_family(self.m)
+        for i, name, v in plan:
+            self.unique_items(decl, name, v, "%s %s" % (label, name), family)
         after = {i: v for i, _, v in plan}
         if e.is_a("IfcDocumentReference") and after.get(2, e[2]) == STEP_ID_GUARD and str(after.get(1, e[1])).strip().isdigit():
             raise DataspatiumError("%s: %s is the STEP id guard's name, which no other document reference takes" % (label, STEP_ID_GUARD))
         old = [(i, e[i]) for i, _, _ in plan]
+        # The schema's rules before the step, on what it can touch: the instance, those that refer to it, and the instances its old
+        # and new values refer to.
+        rules = _ifc_where_rules(getattr(self.m, "schema_identifier", None) or self.m.schema)
+        targets = {x.id(): x for _, v in old for x in _ifc_instances_in(v)}
+        targets.update({x.id(): x for _, _, v in plan for x in _ifc_instances_in(v)})
+        targets.pop(e.id(), None)
+        referrers = sorted(self.m.get_inverse(e), key=lambda x: x.id())[:RULE_INSTANCES]
+        scope = [e] + [x for x in referrers if x.id() not in targets] + [targets[k] for k in sorted(targets)]
+        rules_before = _ifc_rules_broken(self.m, rules, scope, values_of=[e], files=True)
+        inverse_before = _ifc_inverses_broken(self.m, targets.values())
+        twins_before = _ifc_unique_twins(self.m, e, family)
         try:
             for i, name, v in plan:
                 e[i] = v
@@ -4317,6 +4339,7 @@ class _ChangeSet:
                     ok = True  # a type IfcOpenShell's check does not know: the value has passed entity_value already
                 if not ok:
                     raise DataspatiumError("%s: IfcOpenShell finds the value of %s not valid for %s" % (label, name, _ifc_type_json(attrs[i].type_of_attribute()).get("name") or name))
+            self.rules_kept(e, label, scope, rules, rules_before, targets, inverse_before, family, twins_before)
         except Exception as exc:
             for i, v in reversed(old):
                 try:
@@ -4331,6 +4354,46 @@ class _ChangeSet:
                 if rec["id"] == e.id():
                     rec["name"] = _ifc_text(e.Name)
         self.touch(e)
+
+    def unique_items(self, decl, name, v, where, family):
+        """A LIST OF UNIQUE (LIST_UNIQUE, by the entity that declares the attribute) with an item twice is refused."""
+        depth = LIST_UNIQUE.get(family, {}).get("%s.%s" % (_ifc_declared_by(decl, name), name))
+        if depth is None or not isinstance(v, (tuple, list)):
+            return
+        lists = [v]
+        for _ in range(depth):
+            lists = [x for inner in lists for x in inner if isinstance(x, (tuple, list))]
+        for items in lists:
+            seen = set()
+            for k, x in enumerate(items):
+                key = _ifc_value_key(x)
+                if key in seen:
+                    shown = ("#%d" % x.id()) if hasattr(x, "id") and callable(x.id) and x.id() else repr(_ifc_value_json(self.schema_def(), None, x))
+                    raise DataspatiumError("%s is a LIST of unique items: %s is in it twice" % (where, shown))
+                seen.add(key)
+
+    def rules_kept(self, e, label, scope, rules, rules_before, targets, inverse_before, family, twins_before):
+        """After set_entity_attributes has written its values: a DataspatiumError naming the first rule of the schema the step breaks
+        that held before it (a WHERE rule, a global rule, an INVERSE count or a UNIQUE rule), with how many more."""
+        schema = getattr(self.m, "schema_identifier", None) or self.m.schema
+        said = []
+        for rule, at in sorted(_ifc_rules_broken(self.m, rules, scope, values_of=[e], files=True) - rules_before, key=lambda x: (x[0], x[1] or 0)):
+            if at is None:
+                said.append("%s: the global rule %s of %s would be broken" % (label, rule, schema))
+            elif at == e.id():
+                said.append("%s: the rule %s of %s would be broken" % (label, rule, schema))
+            else:
+                said.append("%s: the rule %s of %s would be broken on %s #%d" % (label, rule, schema, self.m.by_id(at).is_a(), at))
+        for (inv, at), n in sorted(_ifc_inverses_broken(self.m, targets.values()).items()):
+            if (inv, at) not in inverse_before:
+                t = self.m.by_id(at)
+                said.append("%s: the inverse %s of %s #%d would hold %d instances, which the schema of %s does not allow" % (label, inv, t.is_a(), at, n, schema))
+        for rule, twins in sorted(_ifc_unique_twins(self.m, e, family).items()):
+            new = [x for x in twins if x not in twins_before.get(rule, [])]
+            if new:
+                said.append("%s: the rule %s holds its values unique, and #%d has the same" % (label, rule, new[0]))
+        if said:
+            raise DataspatiumError(said[0] + (" (and %d more)" % (len(said) - 1) if len(said) > 1 else ""))
 
     def entity_value(self, t, v, where, count):
         """A value of set_entity_attributes' JSON form made into what IfcOpenShell writes for an attribute of type t (a list item's
@@ -4352,9 +4415,9 @@ class _ChangeSet:
             if len(v) < low or (high >= 0 and len(v) > high):
                 raise DataspatiumError("%s is a %s of %s items, not %d" % (where, kind, bounds, len(v)))
             items = tuple(self.entity_value(base.type_of_element(), x, "%s[%d]" % (where, k), count) for k, x in enumerate(v))
-            refs = [x.id() for x in items if hasattr(x, "id") and callable(x.id) and x.id()]
-            if kind == "SET" and len(set(refs)) != len(refs):
-                raise DataspatiumError("%s is a SET: each instance once" % where)
+            keys = [_ifc_value_key(x) for x in items]
+            if kind == "SET" and len(set(keys)) != len(keys):
+                raise DataspatiumError("%s is a SET: each item once" % where)
             return items
         if isinstance(base, w.simple_type):
             return self.simple_value(str(base.declared_type()).lower(), names, v, where)
@@ -4409,6 +4472,8 @@ class _ChangeSet:
             most = self.IFC_TEXT if any(n in SHORT_TEXTS for n in names) else ENTITY_TEXT
             if not isinstance(v, str) or len(v) > most:
                 raise wrong("a text of at most %d characters" % most)
+            if any(c == "\x00" or "\ud800" <= c <= "\udfff" for c in v):
+                raise wrong("a text without U+0000 or a lone surrogate, which ISO 10303-21 cannot carry")
             return v
         if kind == "binary":
             if not isinstance(v, str) or not v or len(v) > ENTITY_TEXT or set(v) - {"0", "1"}:
@@ -17006,6 +17071,222 @@ def entity_attributes(model, ref):
         out.append({"name": a.name(), "position": i, "optional": bool(a.optional()), "derived": bool(derived[i]),
                     "locked": any(n in LOCKED_TYPES for n in names), "type": _ifc_type_json(t), "value": value})
     return {"id": e.id(), "ifc_class": e.is_a(), "schema": schema.name(), "attributes": out}
+
+
+# ---- the schema's rules for one change (1.51.0) --------------------------------------------------------------------------------
+# What IfcOpenShell's schema wrapper does not say, from the EXPRESS schemas themselves: the aggregates declared LIST OF UNIQUE (the
+# depth of the UNIQUE, 0 for the outer list; a SET is unique by itself) and the entities' UNIQUE rules (IfcRoot.UR1, the GlobalId,
+# is left out: set_entity_attributes never changes a GlobalId). By the schema's family: IFC4X3 stands for IFC4X3_ADD2 and the
+# IFC 4.3 drafts.
+LIST_UNIQUE = {
+    "IFC2X3": {"IfcConstraintAggregationRelationship.RelatedConstraints": 0, "IfcGrid.UAxes": 0, "IfcGrid.VAxes": 0, "IfcGrid.WAxes": 0,
+               "IfcMove.PunchList": 0, "IfcPath.EdgeList": 0, "IfcPolyLoop.Polygon": 0, "IfcProjectOrderRecord.Records": 0,
+               "IfcPropertyEnumeration.EnumerationValues": 0, "IfcPropertyTableValue.DefiningValues": 0,
+               "IfcTypeProduct.RepresentationMaps": 0, "IfcVirtualGridIntersection.IntersectingAxes": 0},
+    "IFC4": {"IfcGrid.UAxes": 0, "IfcGrid.VAxes": 0, "IfcGrid.WAxes": 0, "IfcIndexedPolygonalFaceWithVoids.InnerCoordIndices": 1,
+             "IfcPath.EdgeList": 0, "IfcPolyLoop.Polygon": 0, "IfcPropertyEnumeration.EnumerationValues": 0,
+             "IfcPropertyTableValue.DefiningValues": 0, "IfcStructuralLoadConfiguration.Locations": 0,
+             "IfcTypeProduct.RepresentationMaps": 0, "IfcVirtualGridIntersection.IntersectingAxes": 0},
+    "IFC4X3": {"IfcGrid.UAxes": 0, "IfcGrid.VAxes": 0, "IfcGrid.WAxes": 0, "IfcIndexedPolygonalFaceWithVoids.InnerCoordIndices": 1,
+               "IfcPath.EdgeList": 0, "IfcPolyLoop.Polygon": 0, "IfcPolygonalFaceSet.Faces": 0, "IfcPropertyEnumeration.EnumerationValues": 0,
+               "IfcPropertyTableValue.DefiningValues": 0, "IfcStructuralLoadConfiguration.Locations": 0,
+               "IfcTextureCoordinateIndicesWithVoids.InnerTexCoordIndices": 1, "IfcTypeProduct.RepresentationMaps": 0,
+               "IfcVirtualGridIntersection.IntersectingAxes": 0},
+}
+UNIQUE_RULES = {
+    "IFC2X3": [("IfcActionRequest", "UR2", ("RequestID",)), ("IfcApplication", "UR1", ("ApplicationIdentifier",)),
+               ("IfcApplication", "UR2", ("ApplicationFullName", "Version")), ("IfcCostSchedule", "UR2", ("ID",)),
+               ("IfcFuelProperties", "UR11", ("Material",)), ("IfcGeneralMaterialProperties", "UR11", ("Material",)),
+               ("IfcHygroscopicMaterialProperties", "UR11", ("Material",)), ("IfcMechanicalMaterialProperties", "UR11", ("Material",)),
+               ("IfcOpticalMaterialProperties", "UR11", ("Material",)), ("IfcOrderAction", "UR2", ("ActionID",)),
+               ("IfcPermit", "UR2", ("PermitID",)), ("IfcProductsOfCombustionProperties", "UR11", ("Material",)),
+               ("IfcProjectOrder", "UR2", ("ID",)), ("IfcPropertyEnumeration", "UR1", ("Name",)),
+               ("IfcThermalMaterialProperties", "UR11", ("Material",)), ("IfcWaterProperties", "UR11", ("Material",))],
+    "IFC4": [("IfcApplication", "UR1", ("ApplicationIdentifier",)), ("IfcApplication", "UR2", ("ApplicationFullName", "Version")),
+             ("IfcPropertyEnumeration", "UR1", ("Name",))],
+    "IFC4X3": [("IfcApplication", "UR1", ("ApplicationIdentifier",)), ("IfcApplication", "UR2", ("ApplicationFullName", "Version")),
+               ("IfcPropertyEnumeration", "UR1", ("Name",))],
+}
+RULE_INSTANCES = 20000  # the most instances whose WHERE rules one set_entity_attributes step tries (the instance and those referring to it)
+_RULES = {}
+
+
+def _ifc_family(model):
+    """The schema's family for LIST_UNIQUE and UNIQUE_RULES: IFC2X3, IFC4 or IFC4X3."""
+    name = str(getattr(model, "schema", "") or "").upper()
+    return "IFC4X3" if name.startswith("IFC4X") else name
+
+
+def _ifc_value_key(v):
+    """A value as the schema compares it for UNIQUE: an instance by its STEP id, a typed value by its type and value, a list item
+    by item, a number by its value (1 and 1.0 alike)."""
+    import ifcopenshell
+    if isinstance(v, ifcopenshell.entity_instance):
+        return ("#", v.id()) if v.id() else (v.is_a(), _ifc_value_key(v.wrappedValue))
+    if isinstance(v, (tuple, list)):
+        return tuple(_ifc_value_key(x) for x in v)
+    if isinstance(v, bool):
+        return ("b", v)
+    if isinstance(v, (int, float)):
+        return ("n", float(v))
+    return ("v", v)
+
+
+def _ifc_declared_by(decl, name):
+    """The entity that declares an attribute (decl or one of its supertypes), by name; None for none."""
+    while decl is not None:
+        if any(a.name() == name for a in decl.attributes()):
+            return decl.name()
+        decl = decl.supertype()
+    return None
+
+
+def _ifc_where_rules(schema_identifier):
+    """The schema's WHERE rules and global rules as IfcOpenShell compiles them from EXPRESS (ifcopenshell/express/rules/<schema>.py):
+    {"entity": [rule class], "type": {type name: [rule class]} (a defined type's rules hold for the types defined from it too),
+    "file": [rule class]}; None where the rules are not at hand (an IfcOpenShell without them). Compiled once per schema, run as
+    plain Python asserts (IfcOpenShell's own runner needs pytest for its messages, which only the rule's name replaces here)."""
+    key = str(schema_identifier or "").upper()
+    if key in _RULES:
+        return _RULES[key]
+    out = None
+    try:
+        import os
+        import ifcopenshell
+        import ifcopenshell.ifcopenshell_wrapper as w
+        path = os.path.join(os.path.dirname(ifcopenshell.__file__), "express", "rules", "%s.py" % key)
+        if os.path.exists(path):
+            with open(path, "r", encoding="utf-8") as fh:
+                source = fh.read()
+            scope = {}
+            exec(compile(source, "%s.py" % key, "exec"), scope)
+            rules = [r for r in scope.values() if isinstance(r, type) and hasattr(r, "SCOPE")]
+            S = w.schema_by_name(key)
+            subtypes = {}
+            for d in S.declarations():
+                if isinstance(d, w.type_declaration) and isinstance(d.declared_type(), w.named_type):
+                    subtypes.setdefault(d.declared_type().declared_type().name(), []).append(d.name())
+            types = {}
+            for r in rules:
+                if r.SCOPE == "type":
+                    stack = [r.TYPE_NAME]
+                    while stack:
+                        nm = stack.pop()
+                        types.setdefault(nm, []).append(r)
+                        stack.extend(subtypes.get(nm, []))
+            out = {"entity": [r for r in rules if r.SCOPE == "entity"], "type": types, "file": [r for r in rules if r.SCOPE == "file"]}
+    except Exception:
+        out = None
+    _RULES[key] = out
+    return out
+
+
+def _ifc_rules_broken(model, rules, instances, values_of=(), files=False):
+    """The rules broken: {(rule, STEP id or None)}: the entity rules of each instance (by its class and its supertypes'), the type
+    rules of the attribute values of each instance in values_of, and with files the global rules. A rule that cannot be evaluated
+    on the instance counts as broken, as in IfcOpenShell's own runner; only what a change adds is refused, so a file's own faults
+    do not count."""
+    import ifcopenshell
+    import ifcopenshell.ifcopenshell_wrapper as w
+    broken = set()
+    if not rules:
+        return broken
+    settings = ifcopenshell.settings
+    unpack, compare = settings.unpack_non_aggregate_inverses, getattr(settings, "compare_instances_by_value", False)
+    settings.unpack_non_aggregate_inverses = True
+    settings.compare_instances_by_value = True
+    try:
+        def run(R, arg):
+            try:
+                R()(arg)
+                return True
+            except RecursionError:
+                return True
+            except Exception:
+                return False
+        schema = w.schema_by_name(str(model.schema_identifier))
+        by_class = {}
+        for inst in instances:
+            cls = inst.is_a()
+            if cls not in by_class:
+                names, d = set(), schema.declaration_by_name(cls)
+                while d is not None:
+                    names.add(d.name().lower())
+                    d = d.supertype()
+                by_class[cls] = [R for R in rules["entity"] if R.TYPE_NAME.lower() in names]
+            for R in by_class[cls]:
+                if not run(R, inst):
+                    broken.add(("%s.%s" % (R.TYPE_NAME, R.RULE_NAME), inst.id()))
+
+        def check(value, t, inst):
+            if value is None:
+                return
+            name = None
+            u = t
+            while isinstance(u, w.named_type):
+                u = u.declared_type()
+            if isinstance(u, (w.type_declaration, w.enumeration_type, w.select_type, w.entity)):
+                name = u.name()
+            for R in rules["type"].get(name, []):
+                if not run(R, value):
+                    broken.add(("%s.%s" % (R.TYPE_NAME, R.RULE_NAME), inst.id()))
+            while isinstance(u, w.type_declaration):
+                u = u.declared_type()
+                while isinstance(u, w.named_type):
+                    u = u.declared_type()
+            if isinstance(value, (list, tuple)) and isinstance(u, w.aggregation_type):
+                for x in value:
+                    check(x, u.type_of_element(), inst)
+            elif isinstance(value, ifcopenshell.entity_instance) and not value.id():
+                check(value.wrappedValue, schema.declaration_by_name(value.is_a()), inst)
+        for inst in values_of:
+            decl = schema.declaration_by_name(inst.is_a())
+            for a, val, derived in zip(decl.all_attributes(), list(inst), decl.derived()):
+                if not derived:
+                    check(val, a.type_of_attribute(), inst)
+        if files:
+            for R in rules["file"]:
+                if not run(R, model):
+                    broken.add((R.__name__, None))
+    finally:
+        settings.unpack_non_aggregate_inverses = unpack
+        settings.compare_instances_by_value = compare
+    return broken
+
+
+def _ifc_inverses_broken(model, instances):
+    """The inverse attributes of the instances whose count the schema does not allow: {(inverse, STEP id): count}."""
+    import ifcopenshell.validate
+    schema = _ifc_schema(getattr(model, "schema_identifier", None) or model.schema)
+    out = {}
+    for t in instances:
+        for inv in schema.declaration_by_name(t.is_a()).all_inverse_attributes():
+            try:
+                val = getattr(t, inv.name())
+            except Exception:
+                continue
+            val = tuple(val) if isinstance(val, (list, tuple)) else (() if val is None else (val,))
+            try:
+                ifcopenshell.validate.assert_valid_inverse(inv, val, schema)
+            except Exception:
+                out[(inv.name(), t.id())] = len(val)
+    return out
+
+
+def _ifc_unique_twins(model, e, family):
+    """The UNIQUE rules of UNIQUE_RULES that an instance shares its values with another instance in: {rule: [STEP ids]}."""
+    out = {}
+    for entity, label, names in UNIQUE_RULES.get(family, []):
+        if not e.is_a(entity):
+            continue
+        try:
+            mine = tuple(_ifc_value_key(getattr(e, n)) for n in names)
+            twins = [x.id() for x in model.by_type(entity) if x.id() != e.id() and tuple(_ifc_value_key(getattr(x, n)) for n in names) == mine]
+        except Exception:
+            continue
+        if twins:
+            out["%s.%s" % (entity, label)] = twins
+    return out
 
 
 # The schemas a new model can be written in (OB-06): the newest first, which is the default.
