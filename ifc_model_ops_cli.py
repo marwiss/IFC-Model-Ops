@@ -8,7 +8,7 @@
     ifc-model-ops check <steps.json>                   the steps against the catalogue's schemas and limits, without a model
     ifc-model-ops apply <in.ifc> <steps.json> -o <out.ifc> [--changeset-id ID] [--dry-run]
                                                        a change set applied, with what each step created, changed and deleted
-    ifc-model-ops merge <base.ifc> <other.ifc>... -o <out.ifc> [--guid-conflict new|base|other]
+    ifc-model-ops merge <base.ifc> <other.ifc>... -o <out.ifc> [--guid-conflict new|base|other] [--placement map|origin]
                                                        models merged into one file (merge_models), with its report
 
 A steps file is a JSON list of steps (each {"tool": <operation>, ...its arguments}), or an object with that list as "steps" and
@@ -432,7 +432,7 @@ def run_changeset(model, steps, changeset_id=None, findings_limit=50, cat=None):
             "global_ids": cs.global_ids() if changeset_id is not None else None}
 
 
-def merge_files(base, others, output, guid_conflict="new"):
+def merge_files(base, others, output, guid_conflict="new", placement="map"):
     """Merge IFC files into one with the core's merge_models and write it: ({ok, output, base, others, ...the report}, exit code),
     or ({ok: false, errors}, 1) when the core refuses the models and ({ok: false, errors}, 2) for a file error."""
     _, err = ifc_path(output, False)
@@ -447,11 +447,13 @@ def merge_files(base, others, output, guid_conflict="new"):
             return {"ok": False, "errors": [err]}, 2
         models.append(model)
     try:
-        merged, report = core.merge_models(models[0], models[1:], guid_conflict=guid_conflict)
+        merged, report = core.merge_models(models[0], models[1:], guid_conflict=guid_conflict, placement=placement)
     except core.ModelOpsError as exc:
         found = getattr(exc, "report", None) or {}
-        return {"ok": False, "errors": [error("model_error", str(exc), hint="Convert the models to the base's schema and units first, "
-                                              "or choose another --guid-conflict.")], "issues": found.get("issues")}, 1
+        code = getattr(exc, "code", None)
+        hint = "Put the models' georeferencing right first, or give --placement origin when they share their coordinates." if code else \
+            "Convert the models to the base's schema and units first, or choose another --guid-conflict."
+        return {"ok": False, "errors": [error(code or "model_error", str(exc), hint=hint)], "issues": found.get("issues")}, 1
     err = save_model(merged, output)
     if err:
         err["field"] = "output"
@@ -505,6 +507,9 @@ def parser():
     m.add_argument("--guid-conflict", choices=core.MERGE_CHOICES, default="new",
                    help="a GlobalId both have with other content: new gives the other's a new GlobalId (the default), base keeps "
                         "the base's, other puts the other's in its place")
+    m.add_argument("--placement", choices=core.MERGE_PLACEMENTS, default="map",
+                   help="map lays each model where its map conversion puts it in the base (the default; origin to origin when none has "
+                        "one), origin lays them origin to origin whatever they say")
     return p
 
 
@@ -532,7 +537,7 @@ def main(argv=None):
         _print(found)
         return 0
     if args.command == "merge":
-        result, code = merge_files(args.base, args.others, args.output, args.guid_conflict)
+        result, code = merge_files(args.base, args.others, args.output, args.guid_conflict, args.placement)
         _print(result)
         return code
     data, err = _read_json(args.steps)
