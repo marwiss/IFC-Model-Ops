@@ -9596,13 +9596,14 @@ class _ChangeSet(_WallForms, _SolidForms):
         self.deleted.append(rec)
         self.changed.pop(b.id(), None)
         self.unbounded.update(x.RelatingSpace.id() for x in (getattr(b, "ProvidesBoundaries", None) or ()) if x.RelatingSpace is not None)
+        gone = b.id()  # a deleted instance has no id to ask for
         self.moving_wall(b)
         self.unjoin(b)
         ifcopenshell.api.root.remove_product(self.m, product=b)
         self.edit_wall(a, {"start": start, "end": end})
         for other in beyond:
-            self.pass_kind(b.id(), a.id(), other)
-        self.join_kinds.pop(frozenset((a.id(), b.id())), None)
+            self.pass_kind(gone, a.id(), other)
+        self.join_kinds.pop(frozenset((a.id(), gone)), None)
         if cut is not None:
             self.recut_end(a, far, cut)
 
