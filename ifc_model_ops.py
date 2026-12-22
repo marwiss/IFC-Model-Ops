@@ -845,7 +845,7 @@ OPERATION_FIELDS = {
     "remove_classification": "ids materials profiles system code name",
     "assign": "ids storey material category container",
     "set_material": "material category density resource(library version date library_uri code name:200 uri) rename:200 description:200",
-    "edit_element": "id name:200 start end outline thickness height width offset sill base pitch overhang type slant through pitches slope(direction angle rise at) depth stair(risers riser_height tread_length thickness landing turn first angle rise max_riser) heights top shape(profile x y radius wall flange fillet section depth)",
+    "edit_element": "id name:200 start end outline thickness height width offset sill base pitch overhang type slant through pitches slope(direction angle rise at) depth stair(risers riser_height tread_length thickness landing turn first angle rise max_riser) heights top shape(profile x y radius wall flange fillet section depth) falls(drains fall depth underside) level straight",
     "transform_elements": "ids dx dy dz",
     "delete_elements": "ids confirm contents container",
     "set_site": "latitude longitude elevation crs eastings northings rotation site_name:200 vertical_datum:60",
@@ -1919,6 +1919,8 @@ class _WallForms:
         """edit_wall on a curved wall (arc_frame): start, through and end draw its arc anew; an end moved alone keeps how far the arc
         turns; thickness, height and type as a straight wall's. Its openings keep their distance along the arc from its start (mirrored,
         from its end)."""
+        if op.get("straight") is True:  # catalogue 1.50.0
+            return self.straighten_wall(wall, f, op)
         given = {k: _cs_xy(op[k], k) for k in ("start", "through", "end") if op.get(k) is not None}
         start, end = given.get("start", f["start"]), given.get("end", f["end"])
         thickness, typ = self.edit_thickness(wall, op, "wall", f["thickness"]) if fit is None else (fit[0], None)
@@ -5811,7 +5813,146 @@ class _CurtainGrid:
         return {"vertical": [r6(x["at"] - g["x0"]) for x in g["v"]], "horizontal": [r6(x["at"] - g["z0"]) for x in g["h"]], "panels": panels}
 
 
-class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid):
+class _FormsBack:
+    """edit_element on forms that were made and are changed or made plain again (catalogue 1.50.0): falls on a slab that stands already, a
+    slab made level, and a curved wall made straight."""
+
+    def slab_falls(self, slab):
+        """A slab with falls as edit_element reads it: {falls: create_slab's {drains, fall, depth, underside}, outline (the storey's plane),
+        thickness (metres), zero: its edges' height in its own coordinates (file units)}; None for a slab without."""
+        got = self.falls_body(slab)
+        if got is None:
+            return None
+        s, rel = self.scale, self.slab_rel(slab)
+        plan = lambda p: tuple(round(c * s, 9) + 0.0 for c in _cs_at(rel, (p[0], p[1], 0.0))[:2])
+        depths, longest = {}, {}
+        for t in got["top"]:
+            low = min(t, key=lambda p: p[2])
+            depths[low[:2]] = (got["z"] - low[2]) * s
+            longest[low[:2]] = max([longest.get(low[:2], 0.0)] + [math.dist(low[:2], p[:2]) * s for p in t])
+        same = max(depths.values()) - min(depths.values()) < 1e-6
+        first = next(iter(depths))
+        falls = {"drains": [plan(d) for d in depths], "fall": None if same else round(100.0 * depths[first] / longest[first], 6), "depth": round(depths[first], 9) if same else None,
+                 "underside": "level" if got["level"] else "parallel"}
+        return {"falls": falls, "outline": [plan(p) for p in list(got["outline"].exterior.coords)[:-1]], "thickness": got["thickness"] * s, "zero": got["z"]}
+
+    def slab_rel(self, slab):
+        """A slab's placement in its storey's plane (file units); the refusal of cannot for one in no storey or that does not lie level there."""
+        storey = self.container(slab)
+        S, P = _cs_placement(storey.ObjectPlacement) if storey is not None else None, _cs_placement(getattr(slab, "ObjectPlacement", None))
+        rel = _cs_compose(_cs_invert(S), P) if S is not None and P is not None else None
+        if rel is None or abs(rel[2][2] - 1.0) > 1e-6:
+            raise self.cannot(slab, "it is in no storey, or its placement is not level in it", "create_slab")
+        return rel
+
+    def edit_falls(self, slab, op):
+        """edit_element on a slab that has falls, gets them (falls, create_slab's) or is made level (level true): its body drawn anew over
+        its outline or a new one, its edges where the slab's top (slab_top) is and as thick there as it was or as thickness or a type says.
+        With slope it is made level first and then slopes. Openings through it stay (op_edit_element)."""
+        level = op.get("level") is True
+        if (op.get("falls") is not None) + (op.get("slope") is not None) + level > 1:
+            raise DataspatiumError("give one of slope, falls and level")
+        rel, had = self.slab_rel(slab), self.slab_falls(slab)
+        if had is None and self.sloping_slab(slab):
+            now = dict(self.sloped_frame(slab), zero=0.0)
+        elif had is None:
+            now = self.slab_frame(slab)
+            now["zero"] = now["top"]
+            if level:
+                raise DataspatiumError("slab %s is level already" % self.element_label(slab))
+        else:
+            now = had
+        rep, item = self.body_item(slab)
+        if len(getattr(slab.Representation, "ShapeOfProduct", None) or ()) > 1:
+            raise self.cannot(slab, "it shares its shape with other elements", "create_slab")
+        falls = op.get("falls") if op.get("falls") is not None else None if level or op.get("slope") is not None else had["falls"]
+        thickness, typ = self.edit_thickness(slab, op, "slab", now["thickness"])
+        pts = now["outline"] if op.get("outline") is None else self.shape_outline(op["outline"])
+        back = _cs_invert(rel)
+        local = lambda x, y, z=0.0: [round(c, 9) + 0.0 for c in (*_cs_at(back, (x, y, rel[3][2]))[:2], z + now["zero"])]
+        if falls is not None:
+            layered = typ if typ is not None else self.layers_of(slab)
+            if layered and falls.get("underside") != "parallel":
+                raise DataspatiumError("the layers of slab %s are of one thickness all over: give falls.underside parallel" % self.element_label(slab))
+            if any(h["kind"] != "through" for h in self.slab_holes(slab)):
+                raise DataspatiumError("slab %s has a recess, which would have no one depth under a top with falls; delete the recess first" % self.element_label(slab))
+            solid, told = self.fall_solid(falls, pts, thickness)
+            for p in {p.id(): p for f in solid.Outer.CfsFaces for p in f.Bounds[0].Bound.Polygon}.values():
+                p.Coordinates = local(*p.Coordinates)
+            self.notes.append("slab %s %s" % (_ifc_text(slab.Name), told))
+        else:
+            z = round(now["zero"] - self.u(thickness), 9)
+            profile = self.m.createIfcArbitraryClosedProfileDef("AREA", None, self.closed([tuple(local(self.u(x), self.u(y))[:2]) for x, y in pts]))
+            solid = self.m.createIfcExtrudedAreaSolid(profile, self.axis3(0, 0, z), self.direction(0, 0, 1), round(self.u(thickness), 9))
+        self.replace_item(rep, item, solid)
+        rep.RepresentationType = "Brep" if falls is not None else "SweptSolid"
+        if typ is not None:
+            self.untype(slab)
+            self.give_type(slab, typ, "AXIS3", "NEGATIVE", 0.0)
+        if op.get("slope") is not None:
+            return self.edit_sloped_slab(slab, {"slope": op["slope"]})
+        self.touch(slab)
+
+    def straighten_wall(self, wall, f, op):
+        """edit_element's straight on a curved wall (arc_frame): the wall runs straight from its start to its end, or to those given, with its
+        GlobalId, type, thickness, height and foot. An opening keeps its size and height and the share of the wall's length its middle lay
+        at, with its doors and windows; one that would not fit is refused."""
+        if op.get("through") is not None:
+            raise DataspatiumError("give through, a point the arc goes by, or straight, not both")
+        label = self.element_label(wall)
+        start = _cs_xy(op["start"], "start") if op.get("start") is not None else f["start"]
+        end = _cs_xy(op["end"], "end") if op.get("end") is not None else f["end"]
+        length = math.dist(start, end)
+        if length < self.MIN_WALL:
+            raise DataspatiumError("start and end are the same point")
+        thickness, typ = self.edit_thickness(wall, op, "wall", f["thickness"])
+        foot, drop, height = self.new_foot(wall, f, op)
+        placed = []
+        for rel in getattr(wall, "HasOpenings", None) or ():
+            o = rel.RelatedOpeningElement
+            box = self.opening_box(o, wall)
+            if box is None or not self.placed_in(o, wall) or self.is_recess(o):
+                raise DataspatiumError("opening %s in wall %s is not one create_opening made through it, so it does not follow the wall; ask the person what to do with it" % (self.element_label(o), label))
+            x0, x1, z0, z1 = (c * self.scale for c in box)
+            width = x1 - x0
+            at = (x0 + x1) / 2.0 * length / f["length"] - width / 2.0
+            if at < -0.001 or at + width > length + 0.001 or z0 < foot * self.scale - 0.001 or z1 > foot * self.scale + height + 0.001:
+                raise DataspatiumError("opening %s would reach beyond wall %s, %.3g m long when it is straight; move or resize it first with edit_element" % (self.element_label(o), label, length))
+            for other, a, w, b0, b1 in placed:
+                if at < a + w - 0.001 and a < at + width - 0.001 and z0 < b1 - 0.001 and b0 < z1 - 0.001:
+                    raise DataspatiumError("openings %s and %s would overlap in the shorter, straight wall; move or resize one first with edit_element" % (self.element_label(other), self.element_label(o)))
+            placed.append((o, at, width, z0, z1))
+        self.moving_wall(wall)
+        self.unjoin(wall)
+        form = self.wall_form(wall)
+        self.place_wall(wall, f, start, ((end[0] - start[0]) / length, (end[1] - start[1]) / length))
+        item, u, off = form["item"], self.u, f["off"]
+        self.swap_profile(item, self.m.createIfcRectangleProfileDef("AREA", None, self.m.createIfcAxis2Placement2D(self.point(round(u(length / 2.0), 9), round(u(off), 9)), None),
+                                                                    round(u(length), 9), round(u(thickness), 9)))
+        item.Depth = round(u(height), 9)
+        if drop:
+            self.set_foot(item, foot)
+        rep, axis = next((r, i) for r in wall.Representation.Representations if (r.RepresentationIdentifier or "") == "Axis" for i in r.Items)
+        self.replace_item(rep, axis, self.m.createIfcPolyline([self.point(0.0, 0.0), self.point(round(u(length), 9), 0.0)]))
+        for o, at, width, z, _ in placed:
+            before, loose, b = _cs_placement(o.ObjectPlacement), self.loose_fillings(o), self.wall_box(o)
+            low = _cs_axes(b.Position)[3][2]
+            self.set_local(o.ObjectPlacement, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [u(at), u(off), u(z) - low]])
+            p = self.own(b, "SweptArea")
+            p.XDim, p.YDim = round(u(width), 9), round(u(thickness + 0.04), 9)
+            self.set_point(self.own(p, "Position"), "Location", (round(u(width / 2.0), 9), 0.0))
+            self.follow(o, before, loose)
+            for x in [r.RelatedBuildingElement for r in (getattr(o, "HasFillings", None) or ())]:
+                self.slid.add(x.id())
+                self.touch(x)
+            self.touch(o)
+        if typ is not None:
+            self.untype(wall)
+            self.give_type(wall, typ, "AXIS2", "POSITIVE", off - thickness / 2.0)
+        self.touch(wall)
+
+
+class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack):
     """Applies a change set to an IfcOpenShell model and reports what it created, changed and deleted.
 
     The operations are the form "dataspatium-tools/1", which Dataregium takes in a change proposal as well; new operations and fields
@@ -6588,6 +6729,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             a road, water, a tree or another IfcGeographicElement on the site (_Landscape).
         edit_element {shape: {profile, x, y, radius, wall, flange, fillet, section, depth}, base, outline, start, end}
             the measures of columns, beams, plates, footings and other elements of one extruded profile (_Shapes); a wall's base.
+        edit_element {falls, level, straight}
+            falls on a slab that stands already, a slab made level again and a curved wall made straight (_FormsBack).
         edit_curtain_wall {id, lines: [{direction, line, at, remove}], panels: [{bay, row, type, ifc_class}]}
             a curtain wall's lines moved, added and removed, and its panels changed, in one step (_CurtainGrid).
         copy_elements
@@ -11031,10 +11174,10 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 self.touch(space)
 
     # -- edit_element (recommendation 7 of the Praxi study, 17 of the native IFC study)
-    EDITS = {"wall": ("start", "end", "through", "thickness", "height", "slant", "base", "type"), "slab": ("outline", "thickness", "slope", "top", "type"),
+    EDITS = {"wall": ("start", "end", "through", "thickness", "height", "slant", "base", "straight", "type"), "slab": ("outline", "thickness", "slope", "falls", "level", "top", "type"),
              "opening": ("offset", "width", "height", "sill", "outline", "depth"), "stair": ("start", "end", "width", "base", "stair"), "terrain": ("heights",), "roof": ("outline", "pitch", "pitches", "overhang", "base"),
              "shape": ("shape", "outline", "start", "end", "base")}
-    EDIT_FIELDS = ("name", "start", "end", "through", "thickness", "height", "slant", "type", "outline", "slope", "top", "offset", "width", "sill", "depth", "stair", "heights", "pitch", "pitches", "overhang", "base", "shape")
+    EDIT_FIELDS = ("name", "start", "end", "through", "thickness", "height", "slant", "type", "outline", "slope", "top", "offset", "width", "sill", "depth", "stair", "heights", "pitch", "pitches", "overhang", "base", "shape", "straight", "falls", "level")
 
     def op_edit_element(self, op):
         """Change an existing element in place and keep its GlobalId. The fields given (not null) must be name or those of the element's
@@ -11221,6 +11364,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         curved = self.arc_frame(wall)
         if curved is not None:
             return self.edit_arc_wall(wall, curved, op, mirror, fit, dry)
+        if op.get("straight") is True:
+            raise DataspatiumError("wall %s is straight already" % self.element_label(wall))
         if op.get("through") is not None:
             raise DataspatiumError("wall %s is straight: through is for a curved wall, which create_wall draws with through" % self.element_label(wall))
         f = self.wall_frame(wall)
@@ -11495,8 +11640,10 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         thickness of its layers, and how far its top moves up, as the layers' place about its reference plane asks."""
         if fit is None and op.get("top") is not None:  # catalogue 1.48.0
             self.shift(slab, _cs_placement(self.container(slab).ObjectPlacement), (0.0, 0.0, self.u(_cs_num(op, "top") - self.slab_top(slab))))
-            if all(op.get(k) is None for k in ("outline", "thickness", "slope", "type")):
+            if all(op.get(k) is None for k in ("outline", "thickness", "slope", "falls", "level", "type")):
                 return self.touch(slab)
+        if fit is None and (op.get("falls") is not None or op.get("level") is not None or self.falls_body(slab) is not None):  # catalogue 1.50.0
+            return self.edit_falls(slab, op)
         if fit is None and (op.get("slope") is not None or self.sloping_slab(slab)):  # catalogue 1.48.0
             return self.edit_sloped_slab(slab, op)
         f = self.slab_frame(slab)
@@ -11807,7 +11954,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                     out["slant"] = r6(math.degrees(f["slant"]))
             elif kind == "slab":
                 out["top"] = r6(self.slab_top(e))
-                f = self.sloped_frame(e) if self.sloping_slab(e) else self.slab_frame(e)
+                f = self.slab_falls(e) or (self.sloped_frame(e) if self.sloping_slab(e) else self.slab_frame(e))
+                if "falls" in f:
+                    out["falls"] = dict(f["falls"], drains=[[r6(v) for v in d] for d in f["falls"]["drains"]])
                 if "sloped" in f:
                     out["slope"] = {"direction": r6(math.degrees(math.atan2(f["sloped"][0][1], f["sloped"][0][0])) % 360.0), "angle": r6(f["sloped"][1]), "rise": None, "at": [r6(v) for v in f["at"]]}
                 out.update(outline=[[r6(v) for v in p] for p in f["outline"]], thickness=r6(f["thickness"]), type=typed)

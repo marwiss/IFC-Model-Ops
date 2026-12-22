@@ -684,6 +684,8 @@ for every program that models through them: buttons and the mouse, code and AI, 
   `copy_elements` copies dimensions.
 - **A curtain wall's grid** (1.59.0, catalogue 1.50.0): `edit_curtain_wall` reads the grid from the members and panels, and moves, adds and
   removes lines and gives panels another plate type or makes them doors and windows, in one step. The parts that stay keep their GlobalIds.
+- **Falls, level slabs and straight walls in place** (1.59.0, catalogue 1.50.0): `edit_element` gives a slab that stands already `falls`,
+  keeps them when its outline or thickness changes, and makes it `level` again; `straight` makes a curved wall straight with its openings.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
