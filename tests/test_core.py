@@ -5815,7 +5815,7 @@ class ShapesTest(unittest.TestCase):
                 usage = [r.RelatingMaterial for r in terrace.HasAssociations if r.is_a("IfcRelAssociatesMaterial")][0]
                 self.assertEqual((usage.is_a(), usage.DirectionSense), ("IfcMaterialLayerSetUsage", "NEGATIVE"))
                 self.assertTrue(any(n.startswith("slab Ramp rises 4.764 degrees (8.333 %) toward 0 degrees") for n in cs.notes))
-                self.assertIn("its top slopes", cs.parameters(ramp)["note"])
+                self.assertEqual(cs.parameters(ramp)["slope"]["direction"], 0, "read back since 1.57.0, so that it can be changed")
                 self.assertEqual(rule_errors(model), [])
                 core.ChangeSet(model).apply([{"tool": "mirror_elements", "ids": [ramp.id()], "start": [0, -1], "end": [6, -1]}])
                 pts, after = _shape(ramp)
