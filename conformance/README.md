@@ -9,7 +9,9 @@ near Lund, and it grows with the phases of the modelling: each phase is done whe
 
 The second is **Planering** (`planering.json`): a small wall and floor with the time they are built in, what they cost, who answers for
 them, a boiler without a shape, and the project's units, contexts and true north. Since 1.59.0 it also has two columns made in one step, a
-glass wall whose grid is changed in place, and the calendar the schedule works by.
+glass wall whose grid is changed in place, and the calendar the schedule works by. Since 1.60.0 it
+has a door moved to another wall and turned, a drawn room whose flooring and ceiling are fitted to it, the boiler's constituents and a
+named part of a shape as well.
 
 ## The form of a case
 

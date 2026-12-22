@@ -1,9 +1,9 @@
 {
  "form": "dataspatium-tools/1",
- "catalogue": "1.50.0",
+ "catalogue": "1.51.0",
  "name": "planering",
  "title": "Planering, the time, cost and basis of a small work",
- "description": "Two walls and a boiler without a shape in a model in millimetres, a plan context with a footprint sub-context and true north, the work schedule with a task in two parts, their order and a milestone, a budget whose items follow the walls' net side area or have a quantity of their own, and the organisations that answer for the model, the walls and the boiler. Since 1.59.0 also two columns made in one step and one of them changed, a glass wall whose grid is changed, the calendar the schedule works by, and a cost item changed.",
+ "description": "Two walls and a boiler without a shape in a model in millimetres, a plan context with a footprint sub-context and true north, the work schedule with a task in two parts, their order and a milestone, a budget whose items follow the walls' net side area or have a quantity of their own, and the organisations that answer for the model, the walls and the boiler. Since 1.59.0 also two columns made in one step and one of them changed, a glass wall whose grid is changed, the calendar the schedule works by, and a cost item changed. Since 1.60.0 it also has a door moved to another wall, a room whose flooring and ceiling are fitted to it, and a boiler of two constituents.",
  "base": {
   "schema": "IFC4X3_ADD2"
  },
@@ -556,6 +556,143 @@
     ],
     "quantities": null
    }
+  ],
+  [
+   "set_constituents",
+   {
+    "set": null,
+    "name": "Boiler parts",
+    "description": null,
+    "constituents": [
+     {
+      "name": "Casing",
+      "material": "Steel",
+      "fraction": 0.8,
+      "category": null,
+      "description": null
+     },
+     {
+      "name": "Insulation",
+      "material": "Mineral wool",
+      "fraction": 0.2,
+      "category": null,
+      "description": null
+     }
+    ],
+    "ids": [
+     "new-5"
+    ]
+   }
+  ],
+  [
+   "create_opening",
+   {
+    "wall_id": "new-3",
+    "offset": 2,
+    "width": 0.9,
+    "height": 2.1,
+    "sill": 0,
+    "fill": "door",
+    "name": "Door"
+   }
+  ],
+  [
+   "move_opening",
+   {
+    "id": "new-18",
+    "wall_id": "new-4",
+    "offset": 1.5,
+    "sill": null
+   }
+  ],
+  [
+   "flip_fill",
+   {
+    "ids": [
+     "new-18"
+    ],
+    "flip": "side"
+   }
+  ],
+  [
+   "set_shape_aspect",
+   {
+    "id": "new-14",
+    "name": "Shaft",
+    "description": null,
+    "items": null,
+    "remove": null
+   }
+  ],
+  [
+   "create_spaces",
+   {
+    "storey": "Plan 1",
+    "rooms": [
+     {
+      "at": null,
+      "index": null,
+      "name": "Room",
+      "long_name": null,
+      "number": null,
+      "room_type": null,
+      "external": null,
+      "outline": [
+       [
+        0,
+        0.1
+       ],
+       [
+        5.9,
+        0.1
+       ],
+       [
+        5.9,
+        4
+       ],
+       [
+        0,
+        4
+       ]
+      ]
+     }
+    ],
+    "height": 2.7,
+    "default_name": null
+   }
+  ],
+  [
+   "create_coverings",
+   {
+    "ids": [
+     "new-19"
+    ],
+    "predefined_type": "FLOORING",
+    "thickness": 0.02,
+    "name": "Floor finish"
+   }
+  ],
+  [
+   "create_coverings",
+   {
+    "ids": [
+     "new-19"
+    ],
+    "predefined_type": "CEILING",
+    "thickness": 0.013,
+    "height": 2.4,
+    "name": "Ceiling"
+   }
+  ],
+  [
+   "update_coverings",
+   {
+    "ids": [
+     "new-19"
+    ],
+    "height": 2.5,
+    "under_slab": null
+   }
   ]
  ],
  "steps": [
@@ -921,10 +1058,115 @@
      }
     }
    ]
+  },
+  {
+   "tool": "set_constituents",
+   "name": "Boiler parts",
+   "constituents": [
+    {
+     "name": "Casing",
+     "material": "Steel",
+     "fraction": 0.8
+    },
+    {
+     "name": "Insulation",
+     "material": "Mineral wool",
+     "fraction": 0.2
+    }
+   ],
+   "ids": [
+    "new-5"
+   ]
+  },
+  {
+   "tool": "create_opening",
+   "wall_id": "new-3",
+   "offset": 2,
+   "width": 0.9,
+   "height": 2.1,
+   "sill": 0,
+   "fill": "door",
+   "name": "Door"
+  },
+  {
+   "tool": "move_opening",
+   "id": "new-18",
+   "wall_id": "new-4",
+   "offset": 1.5
+  },
+  {
+   "tool": "flip_fill",
+   "ids": [
+    "new-18"
+   ],
+   "flip": "side"
+  },
+  {
+   "tool": "set_shape_aspect",
+   "id": "new-14",
+   "name": "Shaft"
+  },
+  {
+   "tool": "create_spaces",
+   "storey": "Plan 1",
+   "rooms": [
+    {
+     "at": null,
+     "index": null,
+     "name": "Room",
+     "long_name": null,
+     "outline": [
+      [
+       0,
+       0.1
+      ],
+      [
+       5.9,
+       0.1
+      ],
+      [
+       5.9,
+       4
+      ],
+      [
+       0,
+       4
+      ]
+     ]
+    }
+   ],
+   "height": 2.7,
+   "default_name": null
+  },
+  {
+   "tool": "create_coverings",
+   "ids": [
+    "new-19"
+   ],
+   "predefined_type": "FLOORING",
+   "thickness": 0.02,
+   "name": "Floor finish"
+  },
+  {
+   "tool": "create_coverings",
+   "ids": [
+    "new-19"
+   ],
+   "predefined_type": "CEILING",
+   "thickness": 0.013,
+   "height": 2.4,
+   "name": "Ceiling"
+  },
+  {
+   "tool": "update_coverings",
+   "ids": [
+    "new-19"
+   ],
+   "height": 2.5
   }
  ],
  "made_with": {
-  "core": "1.59.0",
+  "core": "1.60.0",
   "ifcopenshell": "0.9.0.post1",
   "python": "3.13"
  },
@@ -935,22 +1177,30 @@
    "IfcBuilding": 1,
    "IfcBuildingStorey": 1,
    "IfcColumn": 2,
+   "IfcCovering": 2,
    "IfcCurtainWall": 1,
-   "IfcElementQuantity": 30,
-   "IfcMaterial": 2,
+   "IfcDoor": 1,
+   "IfcElementQuantity": 34,
+   "IfcMaterial": 4,
    "IfcMember": 16,
+   "IfcOpeningElement": 1,
    "IfcPlate": 8,
-   "IfcRelAggregates": 4,
+   "IfcPropertySet": 1,
+   "IfcRelAggregates": 5,
    "IfcRelAssignsToActor": 3,
    "IfcRelAssignsToControl": 4,
-   "IfcRelAssociatesMaterial": 2,
+   "IfcRelAssociatesMaterial": 3,
    "IfcRelConnectsPathElements": 1,
-   "IfcRelContainedInSpatialStructure": 1,
+   "IfcRelContainedInSpatialStructure": 2,
    "IfcRelDeclares": 1,
-   "IfcRelDefinesByProperties": 30,
+   "IfcRelDefinesByProperties": 35,
+   "IfcRelFillsElement": 1,
    "IfcRelNests": 1,
    "IfcRelSequence": 2,
+   "IfcRelSpaceBoundary1stLevel": 3,
+   "IfcRelVoidsElement": 1,
    "IfcSite": 1,
+   "IfcSpace": 1,
    "IfcWall": 2,
    "IfcWindow": 1
   },
@@ -967,7 +1217,7 @@
     "predefined_type": "WATER",
     "storey": "Plan 1",
     "type": null,
-    "material": null,
+    "material": "IfcMaterialConstituentSet",
     "quantities": {},
     "properties": {}
    },
@@ -1006,6 +1256,32 @@
     "properties": {}
    },
    {
+    "element": "IfcCovering Ceiling",
+    "predefined_type": "CEILING",
+    "storey": "Room",
+    "type": null,
+    "material": null,
+    "quantities": {
+     "Qto_CoveringBaseQuantities.GrossArea": 23.01,
+     "Qto_CoveringBaseQuantities.NetArea": 23.01,
+     "Qto_CoveringBaseQuantities.Width": 0.013
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcCovering Floor finish",
+    "predefined_type": "FLOORING",
+    "storey": "Room",
+    "type": null,
+    "material": null,
+    "quantities": {
+     "Qto_CoveringBaseQuantities.GrossArea": 23.01,
+     "Qto_CoveringBaseQuantities.NetArea": 23.01,
+     "Qto_CoveringBaseQuantities.Width": 0.02
+    },
+    "properties": {}
+   },
+   {
     "element": "IfcCurtainWall Facade",
     "predefined_type": "NOTDEFINED",
     "storey": "Plan 1",
@@ -1017,6 +1293,20 @@
      "Qto_CurtainWallQuantities.Length": 6.0,
      "Qto_CurtainWallQuantities.NetSideArea": 16.2,
      "Qto_CurtainWallQuantities.Width": 0.15
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcDoor Door",
+    "predefined_type": "DOOR",
+    "storey": "Plan 1",
+    "type": null,
+    "material": null,
+    "quantities": {
+     "Qto_DoorBaseQuantities.Area": 1.89,
+     "Qto_DoorBaseQuantities.Height": 2.1,
+     "Qto_DoorBaseQuantities.Perimeter": 6.0,
+     "Qto_DoorBaseQuantities.Width": 0.9
     },
     "properties": {}
    },
@@ -1452,8 +1742,8 @@
      "Qto_WallBaseQuantities.Height": 2.7,
      "Qto_WallBaseQuantities.Length": 3.9,
      "Qto_WallBaseQuantities.NetFootPrintArea": 0.78,
-     "Qto_WallBaseQuantities.NetSideArea": 10.53,
-     "Qto_WallBaseQuantities.NetVolume": 2.106,
+     "Qto_WallBaseQuantities.NetSideArea": 8.64,
+     "Qto_WallBaseQuantities.NetVolume": 1.728,
      "Qto_WallBaseQuantities.Width": 0.2
     },
     "properties": {}
@@ -1486,10 +1776,51 @@
     "category": "glass",
     "properties": {},
     "references": []
+   },
+   {
+    "material": "Mineral wool",
+    "category": null,
+    "properties": {},
+    "references": []
+   },
+   {
+    "material": "Steel",
+    "category": null,
+    "properties": {},
+    "references": []
    }
   ],
-  "spaces": [],
-  "openings": [],
+  "spaces": [
+   {
+    "space": "IfcSpace Room",
+    "long_name": null,
+    "storey": "Plan 1",
+    "quantities": {
+     "Qto_SpaceBaseQuantities.GrossFloorArea": 23.01,
+     "Qto_SpaceBaseQuantities.GrossPerimeter": 19.6,
+     "Qto_SpaceBaseQuantities.GrossVolume": 62.127,
+     "Qto_SpaceBaseQuantities.Height": 2.7,
+     "Qto_SpaceBaseQuantities.NetFloorArea": 23.01,
+     "Qto_SpaceBaseQuantities.NetVolume": 62.127
+    },
+    "properties": {
+     "Pset_SpaceCommon.IsExternal": false
+    },
+    "bounded_by": [
+     "IfcDoor Door",
+     "IfcWall Wall 1",
+     "IfcWall Wall 2"
+    ]
+   }
+  ],
+  "openings": [
+   [
+    "IfcWall Wall 2",
+    [
+     "IfcDoor Door"
+    ]
+   ]
+  ],
   "classification": {},
   "site": [
    {
@@ -1656,7 +1987,7 @@
       },
       {
        "name": "NetSideArea",
-       "value": 10.53,
+       "value": 8.64,
        "unit": "m2",
        "element": "IfcWall Wall 2"
       }
@@ -1720,6 +2051,28 @@
     "assigned": []
    }
   ],
+  "constituents": {
+   "Boiler parts": [
+    [
+     "Casing",
+     "Steel",
+     0.8
+    ],
+    [
+     "Insulation",
+     "Mineral wool",
+     0.2
+    ]
+   ]
+  },
+  "shape_aspects": {
+   "IfcColumn Column 1": [
+    [
+     "Shaft",
+     1
+    ]
+   ]
+  },
   "global_ids": [
    [
     5,
@@ -2148,6 +2501,132 @@
     "36Oj9JXOc92OmnspfHzjcf"
    ],
    [
+    30,
+    1,
+    "IfcRelAssociatesMaterial",
+    "177u6$Pek2O8P9abMGG_9h"
+   ],
+   [
+    31,
+    1,
+    "IfcOpeningElement",
+    "1Mt75J79_CjunDik4WKygX"
+   ],
+   [
+    31,
+    2,
+    "IfcRelVoidsElement",
+    "0uQjq3DDE9oxZNQxpxkY_D"
+   ],
+   [
+    31,
+    3,
+    "IfcDoor",
+    "0UVFcbBxUA_RNgUM1V4Qpo"
+   ],
+   [
+    31,
+    4,
+    "IfcRelFillsElement",
+    "0744Z$2FQ6lApuyBWeb4ju"
+   ],
+   [
+    35,
+    1,
+    "IfcSpace",
+    "2IXiQGn4Y9_uU6eHd$td9z"
+   ],
+   [
+    35,
+    2,
+    "IfcRelAggregates",
+    "2kEDw6XC640PNJmnGovD32"
+   ],
+   [
+    35,
+    3,
+    "IfcElementQuantity",
+    "2dgiCXfKg0oh0lA8sRQKKS"
+   ],
+   [
+    35,
+    4,
+    "IfcRelDefinesByProperties",
+    "3jremvZk2EPvQK0H4ordpB"
+   ],
+   [
+    35,
+    5,
+    "IfcPropertySet",
+    "2GDdqK8mAFCAktwxtqCT5j"
+   ],
+   [
+    35,
+    6,
+    "IfcRelDefinesByProperties",
+    "39dd1xIl62PhvJiubVzi7t"
+   ],
+   [
+    35,
+    7,
+    "IfcRelSpaceBoundary1stLevel",
+    "0$ufFLpv_Fj9RZn8ALyyra"
+   ],
+   [
+    35,
+    8,
+    "IfcRelSpaceBoundary1stLevel",
+    "22Cf30rGcEEQRo6UFIOCQs"
+   ],
+   [
+    35,
+    9,
+    "IfcRelSpaceBoundary1stLevel",
+    "2NaFCnxVwAEQN_Vk1R02XG"
+   ],
+   [
+    36,
+    1,
+    "IfcCovering",
+    "1tqQh7oMA0wgW_LAP0p8cT"
+   ],
+   [
+    36,
+    2,
+    "IfcRelContainedInSpatialStructure",
+    "245N7e2YAF7AZ0OV1i5D$h"
+   ],
+   [
+    36,
+    3,
+    "IfcElementQuantity",
+    "3gQUwWaVo5i8eVswBO6qOu"
+   ],
+   [
+    36,
+    4,
+    "IfcRelDefinesByProperties",
+    "3N6brbx764eQHBNmYgbVHO"
+   ],
+   [
+    37,
+    1,
+    "IfcCovering",
+    "0yUUmFt92DZetqKpmI7n1L"
+   ],
+   [
+    37,
+    2,
+    "IfcElementQuantity",
+    "1qpuWEcsICaxW$CyM2v1a0"
+   ],
+   [
+    37,
+    3,
+    "IfcRelDefinesByProperties",
+    "34$HgNtAUApxX8GiYSqUhl"
+   ],
+   [
     0,
     1,
     "IfcElementQuantity",
@@ -2482,6 +2961,18 @@
     56,
     "IfcRelDefinesByProperties",
     "2OkjR4X6kDM8_7WrlgCnu0"
+   ],
+   [
+    0,
+    57,
+    "IfcElementQuantity",
+    "3GDkbBHl_BqB0qbat6O_jj"
+   ],
+   [
+    0,
+    58,
+    "IfcRelDefinesByProperties",
+    "3WoVTqGv23rPsWbDxG7E0F"
    ]
   ]
  }

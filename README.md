@@ -698,6 +698,17 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Work calendars** (1.59.0, catalogue 1.50.0): `create_work_calendar` makes an `IfcWorkCalendar` with its working times and days off,
   `edit_work_calendar` changes it and `assign_work_calendar` gives it to work schedules, tasks and resources; `schedule_facts()` reads
   them back as `calendars`. IFC2X3 has none. `set_header` no longer writes an IfcOpenShell version that the installed wheel does not give.
+- **Openings moved between walls, and doors flipped** (1.60.0, catalogue 1.51.0): `move_opening` puts an opening with its door or window in
+  another wall, straight, leaning or curved, on any storey: the opening goes through the new wall whatever its thickness, what stood flush
+  with a face stands flush with the new wall's, and quantities, room boundaries, storey and IsExternal follow. `flip_fill` turns doors and
+  windows toward the wall's other face (`side`), moves the hinges to the other jamb (`hand`) or both: a mirror image takes the type of the
+  other hand, as `mirror_elements` does it, which now holds for IFC2X3's door and window styles too. Every GlobalId is kept.
+- **Floorings and ceilings that follow their room** (1.60.0, catalogue 1.51.0): `update_coverings` fits a room's IfcCovering FLOORING and
+  CEILING to it again: outline, height, layers and `Qto_CoveringBaseQuantities`, the GlobalIds, types and colours kept, and after the rooms
+  have followed their walls when both are in one change set.
+- **What the parts are made of** (1.60.0, catalogue 1.51.0): `set_constituents` makes or changes an `IfcMaterialConstituentSet` and gives it
+  to elements and types (IFC4 and later), and `set_shape_aspect` names parts of a shape with an `IfcShapeAspect`, by the same name as the
+  constituent's. `ChangeSet.shape_parts` reads the parts, aspects and constituents for a form, and `facts` gives `constituents` and `shape_aspects`.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

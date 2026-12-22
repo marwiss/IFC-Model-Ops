@@ -39,7 +39,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.59.0"
+__version__ = "1.60.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -6619,7 +6619,7 @@ class _CoveringFits:
                             self.m.create_entity("IfcStyledItem", Item=items[i], Styles=r.Styles, Name=r.Name)
                     continue
                 item = items[i]
-                old = item.SweptArea, item.Position, item.ExtrudedDirection
+                old = item.ExtrudedDirection, item.Position, item.SweptArea  # the direction first: the position may share it
                 item.SweptArea, item.Depth = profile, round(self.u(t), 9)
                 item.Position, item.ExtrudedDirection = self.axis3(0, 0, 0), self.direction(0, 0, 1)
                 for x in old:
@@ -27767,10 +27767,19 @@ def facts(model, digits=3):
         georeferencing.append({"crs": c["crs"], "vertical_datum": _geo_psets(model).get("epset_projectedcrs", (None, {}))[1].get("VerticalDatum"),
                                "eastings": num(c["eastings"]), "northings": num(c["northings"]), "height": num(c["height"]),
                                "rotation": num(c["rotation"]), "scale": num(c["scale"])})
+    # The parts' materials and the parts of the shapes (1.60.0), when there are any.
+    constituents = {} if model.schema == "IFC2X3" else {x.Name: [[c.Name, c.Material.Name, num(c.Fraction)] for c in x.MaterialConstituents or ()] for x in model.by_type("IfcMaterialConstituentSet")}
+    aspects = {}
+    for a in model.by_type("IfcShapeAspect"):
+        home = a.PartOfProductDefinitionShape
+        owners = home.ShapeOfProduct if home.is_a("IfcProductDefinitionShape") else [t for t in model.get_inverse(home) if t.is_a("IfcTypeProduct")]
+        for e in owners:
+            aspects.setdefault(label(e), []).append([a.Name, sum(len(r.Items) for r in a.ShapeRepresentations)])
     return {"schema": getattr(model, "schema_identifier", None) or model.schema, "counts": dict(sorted(counts.items())), "storeys": storeys, "grid": grid, "elements": elements,
             "types": types, "materials": materials, "spaces": spaces, "openings": openings, "classification": classification, "site": site,
             "georeferencing": georeferencing, **({"class_parents": dict(sorted(class_parents.items()))} if class_parents else {}), **_work_facts(model, num),
-            **({"documents": documents} if documents else {}), **({"profiles": profiles} if profiles else {})}
+            **({"documents": documents} if documents else {}), **({"profiles": profiles} if profiles else {}),
+            **({"constituents": dict(sorted(constituents.items()))} if constituents else {}), **({"shape_aspects": {k: sorted(v) for k, v in sorted(aspects.items())}} if aspects else {})}
 
 
 def catalogue():
