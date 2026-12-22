@@ -19722,6 +19722,8 @@ class _ChangeSet(_WallForms, _SolidForms):
                     if name == "Qto_SlabBaseQuantities":
                         quantities.update(self.SIDE_KEYS)
                     quantities.update({k: self.QTO_RULE_FILLS[k] for k, v in quantities.items() if not v and k in self.QTO_RULE_FILLS})
+                    for k in [k for k, v in quantities.items() if "weight" in str(v or "")]:
+                        del quantities[k]  # not written, and ifc5d stops at a profile without a material when it weighs one (1.57.0)
         return rules
 
     def filling_quantities(self, e):
