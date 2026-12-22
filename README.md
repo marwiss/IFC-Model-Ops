@@ -678,6 +678,12 @@ for every program that models through them: buttons and the mouse, code and AI, 
   be made refuses the whole step. A room of `create_spaces` may be drawn by its own `outline`, also where the walls close none.
 - **Roads, water and trees** (1.59.0, catalogue 1.50.0): `create_geographic_element` makes an `IfcGeographicElement` on the site from points and
   triangles, an outline, a path with a width, or a tree's height and crown, with `object_type` or IFC 4.3's `VEGETATION`. IFC2X3 is refused.
+- **The measures of columns, beams, plates and footings** (1.59.0, catalogue 1.50.0): `edit_element` takes `shape` for any element whose body
+  is one profile extruded at right angles to it, standing or lying level: the sizes that change, another profile, or `depth`, with `base`,
+  a standing polygon's `outline` and a lying element's `start` and `end`. A wall takes `base`: its foot moves and its top stays.
+  `copy_elements` copies dimensions.
+- **A curtain wall's grid** (1.59.0, catalogue 1.50.0): `edit_curtain_wall` reads the grid from the members and panels, and moves, adds and
+  removes lines and gives panels another plate type or makes them doors and windows, in one step. The parts that stay keep their GlobalIds.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

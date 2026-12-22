@@ -1,0 +1,181 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The measures of columns, beams, plates and footings, a wall's base and copied dimensions (edit_element, copy_elements), 1.59.0,
+catalogue 1.50.0."""
+import importlib.util
+import os
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+import ifc_model_ops as core  # noqa: E402
+if importlib.util.find_spec("ifcopenshell") is None:
+    raise unittest.SkipTest("needs IfcOpenShell")
+import ifcopenshell.util.element as el  # noqa: E402
+from test_core import base_model, rule_errors  # noqa: E402
+from test_geometry import measure  # noqa: E402
+
+SCHEMAS = ("IFC2X3", "IFC4", "IFC4X3_ADD2")
+
+
+def house(schema):
+    model = base_model(schema)
+    run(model, {"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}], "grid": None})
+    return model
+
+
+def run(model, *ops):
+    """The steps on the model, finished as a change set."""
+    cs = core.ChangeSet(model)
+    cs.apply(list(ops))
+    cs.finish()
+    return cs
+
+
+def element(schema, cls, shape, **fields):
+    model = house(schema)
+    cs = run(model, dict({"tool": "create_element", "ifc_class": cls, "at": [2, 3], "shape": shape}, **fields))
+    e = model.by_id(cs.refs["new-1"].id())
+    return model, e
+
+
+def edit(model, e, **fields):
+    """edit_element on e, which keeps its GlobalId; what get_parameters then reads."""
+    guid = e.GlobalId
+    run(model, dict({"tool": "edit_element", "id": guid}, **fields))
+    assert model.by_guid(guid).id() == e.id()
+    return core._ChangeSet(model).parameters(e)
+
+
+def quantity(e, name):
+    return next((v[name] for v in el.get_psets(e, qtos_only=True).values() if name in v), None)
+
+
+class ShapeTest(unittest.TestCase):
+    def test_column(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, e = element(schema, "IfcColumn", {"profile": "rectangle", "x": 0.3, "y": 0.4, "depth": 3})
+                before = len(list(model))
+                p = edit(model, e, shape={"x": 0.5, "depth": 2.5}, base=0.5)
+                self.assertEqual((p["kind"], p["shape"]["x"], p["shape"]["y"], p["shape"]["depth"], p["base"], p["along"]), ("shape", 0.5, 0.4, 2.5, 0.5, "z"))
+                self.assertEqual(len(list(model)), before)
+                pts = measure(e)[1]
+                self.assertEqual((min(q[2] for q in pts), max(q[2] for q in pts)), (0.5, 3.0))
+                self.assertEqual((min(q[0] for q in pts), max(q[0] for q in pts)), (1.75, 2.25))
+                self.assertAlmostEqual(quantity(e, "GrossVolume"), 0.5, 6)
+                p = edit(model, e, shape={"profile": "i", "x": 0.2, "y": 0.19, "wall": 0.0065, "flange": 0.01, "section": "HEA200"})
+                self.assertEqual((p["shape"]["profile"], p["shape"]["section"], p["shape"]["depth"]), ("i", "HEA200", 2.5))
+                p = edit(model, e, shape={"y": 0.24})
+                self.assertEqual((p["shape"]["section"], p["shape"]["wall"], p["shape"]["y"]), (None, 0.0065, 0.24))
+                self.assertEqual(rule_errors(model), [])
+
+    def test_beam(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, e = element(schema, "IfcBeam", {"profile": "rectangle", "x": 0.2, "y": 0.4, "depth": 4, "along": "x"}, z=2.7, rotation=90)
+                p = core._ChangeSet(model).parameters(e)
+                self.assertEqual((p["start"], p["end"], p["base"]), ([2, 3], [2, 7], 2.7))
+                p = edit(model, e, end=[8, 11])
+                self.assertEqual((p["start"], p["end"], p["shape"]["depth"]), ([2, 3], [8, 11], 10))
+                p = edit(model, e, start=[8, 1], base=3, shape={"y": 0.5})
+                self.assertEqual((p["start"], p["end"], p["base"], p["shape"]["y"]), ([8, 1], [8, 11], 3, 0.5))
+                p = edit(model, e, shape={"depth": 6})
+                self.assertEqual((p["start"], p["end"]), ([8, 1], [8, 7]))
+                p = edit(model, e, end=[8, 9], shape={"depth": 2})
+                self.assertEqual((p["start"], p["end"]), ([8, 7], [8, 9]))
+                self.assertAlmostEqual(quantity(e, "Length"), 2, 6)
+                pts = measure(e)[1]
+                self.assertEqual((min(q[2] for q in pts), max(q[2] for q in pts)), (2.75, 3.25))
+                self.assertEqual(rule_errors(model), [])
+
+    def test_plate_and_footing(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, e = element(schema, "IfcPlate", {"profile": "polygon", "outline": [[0, 0], [2, 0], [2, 1], [0, 1]], "depth": 0.02}, rotation=90)
+                p = edit(model, e, outline=[[1, 1], [4, 1], [4, 3], [1, 3]], shape={"depth": 0.03}, base=1)
+                self.assertEqual((p["outline"], p["base"], p["shape"]["depth"]), ([[1, 1], [4, 1], [4, 3], [1, 3]], 1, 0.03))
+                self.assertAlmostEqual(quantity(e, "GrossVolume"), 0.18, 6)
+                p = edit(model, e, shape={"profile": "circle", "radius": 0.5})
+                xs, ys = list(zip(*measure(e)[1]))[:2]
+                self.assertEqual([round(v, 2) for v in (min(xs), max(xs), min(ys), max(ys), p["shape"]["radius"])], [2, 3, 1.5, 2.5, 0.5])
+                self.assertEqual(rule_errors(model), [])
+                model, e = element(schema, "IfcFooting", {"profile": "rectangle", "x": 1, "y": 1, "depth": 0.3}, z=-0.5)
+                p = edit(model, e, shape={"x": 1.5, "depth": 0.4}, base=-0.6)
+                self.assertEqual((p["base"], p["shape"]["x"]), (-0.6, 1.5))
+                self.assertAlmostEqual(quantity(e, "GrossVolume"), 0.6, 6)
+
+    def test_typed_column(self):
+        for schema in ("IFC4", "IFC4X3_ADD2"):
+            with self.subTest(schema):
+                model = house(schema)
+                run(model, {"tool": "define_type", "kind": "column", "name": "P1", "layers": None, "profile": {"profile": "rectangle", "x": 0.3, "y": 0.3}, "material": "Concrete"},
+                    {"tool": "create_element", "ifc_class": "IfcColumn", "type": "new-1", "at": [0, 0], "shape": {"profile": "type", "depth": 3}})
+                e, = model.by_type("IfcColumn")
+                profile = core._ChangeSet.body_item(e)[1].SweptArea
+                edit(model, e, shape={"depth": 4})
+                axis = next(r for r in e.Representation.Representations if r.RepresentationIdentifier == "Axis").Items[0]
+                self.assertAlmostEqual(axis.Points[1].Coordinates[2] * core._ChangeSet(model).scale, 4, 9)
+                self.assertEqual(core._ChangeSet.body_item(e)[1].SweptArea, profile)
+                with self.assertRaisesRegex(core.DataspatiumError, "its type's"):
+                    edit(model, e, shape={"x": 0.4})
+                self.assertEqual(rule_errors(model), [])
+
+    def test_refused(self):
+        model, e = element("IFC4", "IfcColumn", {"profile": "rectangle", "x": 0.3, "y": 0.4, "depth": 3})
+        for fields, why in (({"shape": {"radius": 1}}, "takes x, y"), ({"shape": {"profile": "circle"}}, "radius"), ({"shape": {}}, "nothing"),
+                            ({"shape": {"size": 1}}, "no field size"), ({"start": [0, 0]}, "stands"), ({"thickness": 1}, "not thickness"),
+                            ({"outline": [[0, 0], [1, 1], [1, 0], [0, 1]]}, "crosses"), ({"outline": [[0, 0], [1, 0], [1, 1]], "shape": {"x": 1}}, "either"),
+                            ({"shape": {"depth": 500}}, "at most")):
+            with self.subTest(fields), self.assertRaisesRegex(core.DataspatiumError, why):
+                edit(model, e, **fields)
+
+
+class WallBaseTest(unittest.TestCase):
+    def test_base(self):
+        for schema in SCHEMAS:
+            for through in (None, [3, 1]):
+                with self.subTest(schema, through=through):
+                    model = house(schema)
+                    cs = run(model, dict({"tool": "create_wall", "start": [0, 0], "end": [6, 0], "height": 3, "thickness": 0.2}, **({"through": through} if through else {})),
+                             {"tool": "create_opening", "wall_id": "new-1", "offset": 2, "width": 1, "height": 1, "sill": 1, "fill": "window"})
+                    e = cs.refs["new-1"]
+                    place = [list(core._cs_placement(w.ObjectPlacement)[3]) for w in model.by_type("IfcWindow")]
+                    p = edit(model, e, base=-1)
+                    self.assertEqual((p["base"], p["height"]), (-1, 4))
+                    p = edit(model, e, base=0.5, height=2)
+                    self.assertEqual((p["base"], p["height"]), (0.5, 2))
+                    zs = [q[2] for q in measure(e)[1]]
+                    self.assertEqual((min(zs), max(zs)), (0.5, 2.5))
+                    self.assertEqual([list(core._cs_placement(w.ObjectPlacement)[3]) for w in model.by_type("IfcWindow")], place)
+                    for fields, why in (({"base": 1.5}, "below the wall's new foot"), ({"base": 2.5}, "at or above"), ({"base": 30}, "at most")):
+                        with self.assertRaisesRegex(core.DataspatiumError, why):
+                            edit(model, e, **fields)
+                    self.assertEqual(rule_errors(model), [])
+
+
+class CopyDimensionTest(unittest.TestCase):
+    def test_copy(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model = house(schema)
+                cs = run(model, {"tool": "create_dimension", "points": [[0, 0, 0], [5, 0, 0]], "name": "A", "container": "Plan 1"})
+                old = cs.refs["new-1"]
+                cs = run(model, {"tool": "copy_elements", "ids": [old.GlobalId], "dx": 0, "dy": 2, "dz": 0})
+                new = cs.refs["new-1"]
+                self.assertEqual((new.ObjectType, len(model.by_type("IfcAnnotation"))), ("DIMENSION", 2))
+                self.assertNotEqual((new.GlobalId, new.Representation), (old.GlobalId, old.Representation))
+                a, b = (core._cs_placement(x.ObjectPlacement)[3] for x in (old, new))
+                self.assertAlmostEqual((b[1] - a[1]) * core._ChangeSet(model).scale, 2, 9)
+                self.assertEqual(len(new.ContainedInStructure), 1)
+                self.assertEqual(rule_errors(model), [])
+                old.ObjectType = "TEXT"
+                if hasattr(old, "PredefinedType"):
+                    old.PredefinedType = "USERDEFINED"
+                with self.assertRaisesRegex(core.DataspatiumError, "other annotations"):
+                    run(model, {"tool": "copy_elements", "ids": [old.GlobalId], "dx": 1, "dy": 0, "dz": 0})
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -225,7 +225,7 @@
       "applies": "both",
       "where": "create_slab: slope.angle, or the angle slope.rise gives across the outline (catalogue 1.34.0)"
     },
-    "max_depth": {"value": 200, "unit": "m", "applies": "both", "where": "create_element: shape.depth; create_coverings: height; create_building and copy_building: elevation, above or below; create_existing_building: the height from base to top, and a mesh's from its lowest point to its highest; cut_terrain: margin; create_port: each of at's coordinates, either way (catalogue 1.45.0)"},
+    "max_depth": {"value": 200, "unit": "m", "applies": "both", "where": "create_element and edit_element: shape.depth; create_coverings: height; create_building and copy_building: elevation, above or below; create_existing_building: the height from base to top, and a mesh's from its lowest point to its highest; cut_terrain: margin; create_port: each of at's coordinates, either way (catalogue 1.45.0)"},
     "min_risers": {
       "value": 2,
       "unit": "count",
@@ -266,25 +266,25 @@
       "value": 100,
       "unit": "count",
       "applies": "both",
-      "where": "create_element for an IfcCurtainWall: curtain.bays, or the bays that curtain.bay_width gives"
+      "where": "create_element for an IfcCurtainWall: curtain.bays, or the bays that curtain.bay_width gives; edit_curtain_wall: the same after its step (catalogue 1.50.0)"
     },
     "curtain_max_rows": {
       "value": 40,
       "unit": "count",
       "applies": "both",
-      "where": "create_element for an IfcCurtainWall: curtain.rows, or the rows that curtain.row_height gives"
+      "where": "create_element for an IfcCurtainWall: curtain.rows, or the rows that curtain.row_height gives; edit_curtain_wall: the same after its step (catalogue 1.50.0)"
     },
     "curtain_max_panels": {
       "value": 200,
       "unit": "count",
       "applies": "both",
-      "where": "create_element for an IfcCurtainWall: its bays times its rows"
+      "where": "create_element for an IfcCurtainWall: its bays times its rows; edit_curtain_wall: the same after its step (catalogue 1.50.0)"
     },
     "curtain_min_panel": {
       "value": 0.05,
       "unit": "m",
       "applies": "both",
-      "where": "create_element for an IfcCurtainWall: each panel's width and height between the members"
+      "where": "create_element for an IfcCurtainWall: each panel's width and height between the members; edit_curtain_wall: the same after its step (catalogue 1.50.0)"
     },
     "max_latitude": {"value": 90, "unit": "deg", "applies": "both", "where": "set_site: latitude, from -90 to 90"},
     "max_longitude": {"value": 180, "unit": "deg", "applies": "both", "where": "set_site: longitude, from -180 to 180"},
@@ -3689,11 +3689,11 @@
       "effect": "change",
       "ref": "none",
       "server": true,
-      "summary": "Change a wall, slab, opening, roof, stair or terrain in place, keeping its GlobalId.",
-      "description": "Change an existing element in place, keeping its GlobalId: id is its id, GlobalId or ref, and every other field is null to keep it. A wall takes start and end ([x, y] metres in its storey's plane), thickness, height and type; its openings keep their place along it while its direction stays the same (else their offset from its start), the app joins it anew with the walls it meets, and the spaces along it follow the rooms the walls then enclose (the report names one they no longer enclose). A slab takes outline (its [x, y] corners in metres), thickness and type, its top staying where it is. An opening, or the door or window in it, takes offset (metres from the wall's start), width, height and sill; the opening and its door or window change together and must stay within the wall. A roof takes pitch, overhang and base (the eaves' height above the storey), and its roof slabs follow. Any element takes name. A typed wall or slab takes its thickness from its type, so give another wall or slab type (define_type) to change it. get_parameters reads an element's current measures. Change elements with this instead of deleting and recreating them. A mitred end of a wall stays mitred where that end and the wall's direction stay, and is cut square where it moves (catalogue 1.48.0; join_walls mitres it again). A straight wall also takes slant, the degrees it leans toward its left (negative toward its right, 0 upright; catalogue 1.48.0), and its openings, doors and windows lean with it. A curved wall also takes through, a point its arc goes by between start and end (catalogue 1.48.0); an end moved alone keeps how far the arc turns. A straight wall takes no through, nor a curved one slant. Since catalogue 1.48.0 a roof (not gambrel or mansard) also takes outline, its [x, y] corners in metres without the overhang, and pitches, a pitch for each side of its outline in order, null for a gable, as create_roof's; a roof whose sides differ needs pitches with a new outline. The IfcRoof and its slabs keep their GlobalIds, a slab is added or taken away where the faces are more or fewer, roof lights stay where they lie in the plan and dormers where they stand; a change of the face under a dormer is refused. A slab whose top slopes takes outline (over the same plane), thickness and type as a level one, and slope as create_slab's makes any slab's top slope that way (catalogue 1.48.0). An opening in a slab takes outline, its corners in metres in the storey's plane, and a recess, in a slab or a wall, depth, metres from the face it is cut from. A stair of create_element takes start (alone it moves the stair, whose direction stays), end (a straight one's; the run is shared between its treads), width, base (its foot's height above the storey) and stair, its other measures as create_element's, null to keep: risers or riser_height alone keeps the rise, landing 0 takes the top landing away and turn straight the turn. The stair and the flights and landings it still has keep their GlobalIds; a railing along it does not follow. A terrain takes heights, [x, y, z] points in metres in the project's plan and height: a point the ground has there is moved to the height, else one is put in (catalogue 1.48.0). A slab also takes top, its top's height above the storey (catalogue 1.48.0).",
+      "summary": "Change a wall, slab, opening, roof, stair, terrain, column, beam, plate or footing in place, keeping its GlobalId.",
+      "description": "Change an existing element in place, keeping its GlobalId: id is its id, GlobalId or ref, and every other field is null to keep it. A wall takes start and end ([x, y] metres in its storey's plane), thickness, height and type; its openings keep their place along it while its direction stays the same (else their offset from its start), the app joins it anew with the walls it meets, and the spaces along it follow the rooms the walls then enclose (the report names one they no longer enclose). A slab takes outline (its [x, y] corners in metres), thickness and type, its top staying where it is. An opening, or the door or window in it, takes offset (metres from the wall's start), width, height and sill; the opening and its door or window change together and must stay within the wall. A roof takes pitch, overhang and base (the eaves' height above the storey), and its roof slabs follow. Any element takes name. A typed wall or slab takes its thickness from its type, so give another wall or slab type (define_type) to change it. get_parameters reads an element's current measures. Change elements with this instead of deleting and recreating them. A mitred end of a wall stays mitred where that end and the wall's direction stay, and is cut square where it moves (catalogue 1.48.0; join_walls mitres it again). A straight wall also takes slant, the degrees it leans toward its left (negative toward its right, 0 upright; catalogue 1.48.0), and its openings, doors and windows lean with it. A curved wall also takes through, a point its arc goes by between start and end (catalogue 1.48.0); an end moved alone keeps how far the arc turns. A straight wall takes no through, nor a curved one slant. Since catalogue 1.48.0 a roof (not gambrel or mansard) also takes outline, its [x, y] corners in metres without the overhang, and pitches, a pitch for each side of its outline in order, null for a gable, as create_roof's; a roof whose sides differ needs pitches with a new outline. The IfcRoof and its slabs keep their GlobalIds, a slab is added or taken away where the faces are more or fewer, roof lights stay where they lie in the plan and dormers where they stand; a change of the face under a dormer is refused. A slab whose top slopes takes outline (over the same plane), thickness and type as a level one, and slope as create_slab's makes any slab's top slope that way (catalogue 1.48.0). An opening in a slab takes outline, its corners in metres in the storey's plane, and a recess, in a slab or a wall, depth, metres from the face it is cut from. A stair of create_element takes start (alone it moves the stair, whose direction stays), end (a straight one's; the run is shared between its treads), width, base (its foot's height above the storey) and stair, its other measures as create_element's, null to keep: risers or riser_height alone keeps the rise, landing 0 takes the top landing away and turn straight the turn. The stair and the flights and landings it still has keep their GlobalIds; a railing along it does not follow. A terrain takes heights, [x, y, z] points in metres in the project's plan and height: a point the ground has there is moved to the height, else one is put in (catalogue 1.48.0). A slab also takes top, its top's height above the storey (catalogue 1.48.0). Since catalogue 1.50.0 a wall also takes base, its foot's height above the storey: its top stays unless height is given with it, and its openings stay where they are, so none may lie below the new foot. And any other element whose body is one profile extruded at right angles to it, standing or lying level (a column, beam, member, plate, footing, pile, covering and the like), takes shape: the sizes of its profile that change, or with profile another profile with its sizes, and depth, its height or length, null for what stays (x across and y up a lying one, as in create_element). A standing one grows from its foot and takes base, its foot's height above the storey, and a polygon's outline, its corners in the storey's plane; a lying one grows from its start and takes start and end, the ends of its axis in the storey's plane, and base, its axis's height. New sizes without section take the old designation off. A profile that is its type's, a thickness its type's layers give and a shape mapped from its type are the type's to change (edit_type, change_type); one that slopes or runs along a path, and parts of a curtain wall (edit_curtain_wall), stair, ramp or roof, are refused.",
       "operation": {
         "type": "object",
-        "description": "At least one field besides id; besides name, the fields of one kind of element: a wall start, end, through (a curved one), thickness, height, slant (a straight one) and type; a slab outline, thickness, slope, top and type; an opening, door or window offset, width, height and sill; a recess in a wall depth too; an opening in a slab outline and, a recess, depth; a roof outline, pitch or pitches, overhang and base; a stair start, end, width, base and stair; a terrain heights.",
+        "description": "At least one field besides id; besides name, the fields of one kind of element: a wall start, end, through (a curved one), thickness, height, slant (a straight one), base and type; a slab outline, thickness, slope, top and type; an opening, door or window offset, width, height and sill; a recess in a wall depth too; an opening in a slab outline and, a recess, depth; a roof outline, pitch or pitches, overhang and base; a stair start, end, width, base and stair; a terrain heights; an element of one extruded profile, such as a column, beam, plate or footing, shape, base, outline (a standing polygon) and start and end (a lying one).",
         "properties": {
           "tool": {"const": "edit_element"},
           "id": {
@@ -3744,7 +3744,8 @@
           "depth": {"type": "number", "exclusiveMinimum": 0},
           "stair": {"type": "object", "properties": {"risers": {"type": ["integer", "null"], "minimum": 2, "maximum": 60}, "riser_height": {"type": ["number", "null"], "exclusiveMinimum": 0}, "tread_length": {"type": ["number", "null"], "exclusiveMinimum": 0}, "thickness": {"type": "number", "exclusiveMinimum": 0}, "landing": {"type": ["number", "null"], "minimum": 0}, "turn": {"type": ["string", "null"], "enum": ["left", "right", "straight", null]}, "first": {"type": ["integer", "null"], "minimum": 2}, "angle": {"type": ["integer", "null"], "enum": [90, 180, null]}, "rise": {"type": ["number", "null"], "exclusiveMinimum": 0}, "max_riser": {"type": ["number", "null"], "exclusiveMinimum": 0}}, "additionalProperties": false},
           "heights": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, "minItems": 1, "maxItems": 100},
-          "top": {"type": "number"}
+          "top": {"type": "number"},
+          "shape": {"type": "object", "properties": {"profile": {"type": ["string", "null"], "enum": ["rectangle", "circle", "i", "l", "u", "t", "rectangle_hollow", "circle_hollow", null]}, "x": {"type": ["number", "null"], "exclusiveMinimum": 0}, "y": {"type": ["number", "null"], "exclusiveMinimum": 0}, "radius": {"type": ["number", "null"], "exclusiveMinimum": 0}, "wall": {"type": ["number", "null"], "exclusiveMinimum": 0}, "flange": {"type": ["number", "null"], "exclusiveMinimum": 0}, "fillet": {"type": ["number", "null"], "exclusiveMinimum": 0}, "section": {"type": ["string", "null"], "maxLength": 60}, "depth": {"type": ["number", "null"], "exclusiveMinimum": 0}}, "additionalProperties": false}
         },
         "required": ["tool", "id"],
         "additionalProperties": false
@@ -3807,10 +3808,11 @@
           "depth": {"type": ["number", "null"]},
           "stair": {"type": ["object", "null"], "properties": {"risers": {"type": ["integer", "null"]}, "riser_height": {"type": ["number", "null"]}, "tread_length": {"type": ["number", "null"]}, "thickness": {"type": ["number", "null"]}, "landing": {"type": ["number", "null"]}, "turn": {"type": ["string", "null"]}, "first": {"type": ["integer", "null"]}, "angle": {"type": ["integer", "null"]}, "rise": {"type": ["number", "null"]}, "max_riser": {"type": ["number", "null"]}}, "additionalProperties": false},
           "heights": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}}},
-          "top": {"type": ["number", "null"]}
+          "top": {"type": ["number", "null"]},
+          "shape": {"type": ["object", "null"], "properties": {"profile": {"type": ["string", "null"], "enum": ["rectangle", "circle", "i", "l", "u", "t", "rectangle_hollow", "circle_hollow", null]}, "x": {"type": ["number", "null"]}, "y": {"type": ["number", "null"]}, "radius": {"type": ["number", "null"]}, "wall": {"type": ["number", "null"]}, "flange": {"type": ["number", "null"]}, "fillet": {"type": ["number", "null"]}, "section": {"type": ["string", "null"]}, "depth": {"type": ["number", "null"]}}, "additionalProperties": false}
         }
       },
-      "limits": ["text_length", "min_outline_corners", "min_wall_length", "roof_max_pitch", "type_tolerance", "wall_max_slant", "wall_max_arc_radius", "roof_max_sides", "slab_max_slope", "max_outline", "terrain_max_heights"],
+      "limits": ["text_length", "min_outline_corners", "min_wall_length", "roof_max_pitch", "type_tolerance", "wall_max_slant", "wall_max_arc_radius", "roof_max_sides", "slab_max_slope", "max_outline", "terrain_max_heights", "max_depth"],
       "examples": [
         {
           "tool": {
@@ -4720,7 +4722,7 @@
       "ref": "per_item",
       "server": true,
       "summary": "Copy elements, moved by a displacement in their storey's plane.",
-      "description": "Copy elements (ids or refs) by dx, dy, dz metres in their storey's plane (null: 0), each copy with new GlobalIds, its own placement, shape and property sets and the same type, material, storey, classes and groups. A wall is copied with its openings, doors and windows, a whole (a roof, a stair, a curtain wall) with its parts, and a door or window with its opening in the same wall, where the copy must stay within the wall. Spaces can be copied too. Connections are made anew: copied walls are joined where they meet other walls, and spaces get their boundaries. Each element given gets a ref to its copy, in the order given, for later steps. With dx, dy and dz all 0 the copies lie on the originals, to be mirrored or turned next. The site, the building, the storeys, grids and types are never copied. Since catalogue 1.29.0 the copies can also be turned: angle degrees, counter-clockwise seen from above, about the vertical line through about ([x, y] metres in the storey's plane), as rotate_elements turns, before they are moved by dx, dy and dz, so that a wing, a stair or a bay can be copied to a turned place in one step. Without angle (null or 0, or a whole turn) nothing turns and about may be left out; with a turn about is required. Since catalogue 1.33.0 a copy joins none of the drawings (create_drawing) its original is a member of, and no label names it. Since catalogue 1.35.0 a copy is in the phases (assign_phase) its original is in, as it has its status. Since catalogue 1.48.0 an element's ports (create_port) are copied with it, and elements copied together are connected as their originals are (connect_ports); a port connected to an element that is not copied stands open, which a note says.",
+      "description": "Copy elements (ids or refs) by dx, dy, dz metres in their storey's plane (null: 0), each copy with new GlobalIds, its own placement, shape and property sets and the same type, material, storey, classes and groups. A wall is copied with its openings, doors and windows, a whole (a roof, a stair, a curtain wall) with its parts, and a door or window with its opening in the same wall, where the copy must stay within the wall. Spaces can be copied too. Connections are made anew: copied walls are joined where they meet other walls, and spaces get their boundaries. Each element given gets a ref to its copy, in the order given, for later steps. With dx, dy and dz all 0 the copies lie on the originals, to be mirrored or turned next. The site, the building, the storeys, grids and types are never copied; of annotations only dimensions are (catalogue 1.50.0). Since catalogue 1.29.0 the copies can also be turned: angle degrees, counter-clockwise seen from above, about the vertical line through about ([x, y] metres in the storey's plane), as rotate_elements turns, before they are moved by dx, dy and dz, so that a wing, a stair or a bay can be copied to a turned place in one step. Without angle (null or 0, or a whole turn) nothing turns and about may be left out; with a turn about is required. Since catalogue 1.33.0 a copy joins none of the drawings (create_drawing) its original is a member of, and no label names it. Since catalogue 1.35.0 a copy is in the phases (assign_phase) its original is in, as it has its status. Since catalogue 1.48.0 an element's ports (create_port) are copied with it, and elements copied together are connected as their originals are (connect_ports); a port connected to an element that is not copied stands open, which a note says.",
       "operation": {
         "type": "object",
         "properties": {
@@ -9731,7 +9733,7 @@
               "storey": "Plan 1",
               "ifc_class": "IfcColumn",
               "predefined_type": "COLUMN",
-              "shape": {"profile": "rectangle", "x": 0.3, "y": 0.3, "depth": 3}
+              "shape": {"profile": "rectangle", "x": 0.3, "y": 0.3, "radius": null, "outline": null, "depth": 3, "along": "z"}
             },
             "items": [
               {"at": [22, 2], "name": "C1"},
@@ -9745,7 +9747,7 @@
               "storey": "Plan 1",
               "ifc_class": "IfcColumn",
               "predefined_type": "COLUMN",
-              "shape": {"profile": "rectangle", "x": 0.3, "y": 0.3, "depth": 3}
+              "shape": {"profile": "rectangle", "x": 0.3, "y": 0.3, "radius": null, "outline": null, "depth": 3, "along": "z"}
             },
             "items": [
               {"at": [22, 2], "name": "C1"},
@@ -9958,6 +9960,136 @@
             "name": "Oak",
             "object_type": "VEGETATION",
             "tree": {"at": [-8, 12, 0.3], "height": 14, "crown": 9, "trunk": 0.6}
+          }
+        }
+      ]
+    },
+    {
+      "name": "edit_curtain_wall",
+      "since": "1.50.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Change a curtain wall's grid: move, add and remove its lines, and give its panels other types or classes.",
+      "description": "Change the grid of a curtain wall (id, its id, GlobalId or ref) in one step. Its grid is read from its parts: the upright members make the vertical lines, the level ones the horizontal, numbered from 1 at its start and at its foot as get_parameters gives them, and what stands in a field between them is the panel of a bay and a row. lines, null for none: each is {direction, line, at, remove}. A line with at, metres from the curtain wall's start (a vertical one) or foot (a horizontal one) to the line's middle, is moved there; with remove true it is taken away, and its member and the parts of the field after it are deleted, the field before it taking its place; line null with at adds a line there, whose member and the parts of the new field after it are copies of those beside them, with their type and material. The numbers are those before the step. The outer lines stay, the lines keep their order, and every field stays at least 0.05 m wide. panels, null for none: each is {bay, row, type, ifc_class}, numbered after the lines have changed: type gives the panel a plate type (IfcPlateType), laid about the middle of the old thickness; ifc_class makes it an IfcDoor, an IfcWindow or an IfcPlate again in place, off its type. The parts that stay keep their GlobalIds and materials; parts named by their place get their new numbers; the parts made and deleted are in the change set's result. A door or a window changes size with its field when its shape is one extruded profile; one with its type's shape keeps its field as it is, and neither is divided by a new line. A curtain wall whose parts do not each fill one field, or whose members slope, is refused.",
+      "operation": {
+        "type": "object",
+        "description": "lines, panels or both. Each of lines has at or remove true; without line it is a new one. Each of panels has type, ifc_class IfcPlate with type, or ifc_class.",
+        "properties": {
+          "tool": {"const": "edit_curtain_wall"},
+          "id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "lines": {
+            "type": ["array", "null"],
+            "minItems": 1,
+            "maxItems": 140,
+            "items": {
+              "type": "object",
+              "properties": {
+                "direction": {"type": "string", "enum": ["vertical", "horizontal"]},
+                "line": {"type": ["integer", "null"], "minimum": 2},
+                "at": {"type": ["number", "null"]},
+                "remove": {"type": ["boolean", "null"]}
+              },
+              "required": ["direction"],
+              "additionalProperties": false
+            }
+          },
+          "panels": {
+            "type": ["array", "null"],
+            "minItems": 1,
+            "maxItems": 200,
+            "items": {
+              "type": "object",
+              "properties": {
+                "bay": {"type": "integer", "minimum": 1},
+                "row": {"type": "integer", "minimum": 1},
+                "type": {
+                  "type": ["integer", "string", "null"],
+                  "minimum": 1,
+                  "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"
+                },
+                "ifc_class": {"type": ["string", "null"], "enum": ["IfcPlate", "IfcDoor", "IfcWindow", null]}
+              },
+              "required": ["bay", "row"],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["tool", "id"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {"type": ["integer", "string"]},
+          "lines": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "direction": {"type": "string"},
+                "line": {"type": ["integer", "null"]},
+                "at": {"type": ["number", "null"]},
+                "remove": {"type": ["boolean", "null"]}
+              },
+              "required": ["direction", "line", "at", "remove"],
+              "additionalProperties": false
+            }
+          },
+          "panels": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "bay": {"type": "integer"},
+                "row": {"type": "integer"},
+                "type": {"type": ["integer", "string", "null"]},
+                "ifc_class": {"type": ["string", "null"]}
+              },
+              "required": ["bay", "row", "type", "ifc_class"],
+              "additionalProperties": false
+            }
+          }
+        }
+      },
+      "limits": ["curtain_max_bays", "curtain_max_rows", "curtain_max_panels", "curtain_min_panel"],
+      "examples": [
+        {
+          "tool": {
+            "id": "2O2Fr$t4X7Zf8NOew3FLOH",
+            "lines": [
+              {"direction": "vertical", "line": 2, "at": 1.8, "remove": null},
+              {"direction": "vertical", "line": 3, "at": null, "remove": true},
+              {"direction": "horizontal", "line": null, "at": 2.1, "remove": null}
+            ],
+            "panels": null
+          },
+          "operation": {
+            "tool": "edit_curtain_wall",
+            "id": "2O2Fr$t4X7Zf8NOew3FLOH",
+            "lines": [
+              {"direction": "vertical", "line": 2, "at": 1.8},
+              {"direction": "vertical", "line": 3, "remove": true},
+              {"direction": "horizontal", "at": 2.1}
+            ]
+          }
+        },
+        {
+          "tool": {
+            "id": "2O2Fr$t4X7Zf8NOew3FLOH",
+            "lines": null,
+            "panels": [
+              {"bay": 1, "row": 1, "type": null, "ifc_class": "IfcDoor"},
+              {"bay": 2, "row": 1, "type": "0O2Fr$t4X7Zf8NOew3FLOK", "ifc_class": null}
+            ]
+          },
+          "operation": {
+            "tool": "edit_curtain_wall",
+            "id": "2O2Fr$t4X7Zf8NOew3FLOH",
+            "panels": [
+              {"bay": 1, "row": 1, "ifc_class": "IfcDoor"},
+              {"bay": 2, "row": 1, "type": "0O2Fr$t4X7Zf8NOew3FLOK"}
+            ]
           }
         }
       ]
