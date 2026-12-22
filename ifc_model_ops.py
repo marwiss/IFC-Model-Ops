@@ -3029,6 +3029,122 @@ class _SolidForms:
         self.touch(roof)
 
 
+    # -- form changes: sloping slabs, openings in slabs and recesses (P-74)
+    def sloped_solid(self, pts, sloped, thickness, lift=0.0):
+        """The body of a slab with a sloping top (slab_slope) over pts, in the storey's plane (metres), its top lift metres higher: the top
+        drawn in its plane and extruded straight down, so that its edges stay plumb."""
+        rise_to, angle, height = sloped
+        pitch = math.radians(angle)
+        fall = (-rise_to[0], -rise_to[1])
+        sin, cos = math.sin(pitch), math.cos(pitch)
+        return self.plane_solid([(x, y, lift + height(x, y)) for x, y in pts], (fall[0] * sin, fall[1] * sin, cos), (-fall[1], fall[0], 0.0), thickness / cos, (0.0, -sin, -cos))
+
+    def sloped_frame(self, slab):
+        """A slab of create_slab's sloping form as edit_element reads it: {"rel": its placement in the storey, "outline", "sloped":
+        slab_slope's (direction, angle, height above the slab's own zero), "thickness", "at": a point where its top lies at that
+        zero}, in metres in the storey's plane; else the refusal of cannot."""
+        s = self.scale
+        rep, item = self.body_item(slab)
+        storey = self.container(slab)
+        S, P = _cs_placement(storey.ObjectPlacement) if storey is not None else None, _cs_placement(getattr(slab, "ObjectPlacement", None))
+        pts = _cs_profile_points(item.SweptArea) if self.sloping_slab(slab) and item.SweptArea.is_a() == "IfcArbitraryClosedProfileDef" else []
+        why = None
+        if S is None or P is None:
+            why = "it is in no storey, or its placement cannot be read"
+        elif len(pts) < 3:
+            why = "its body is not one outline of straight edges in a sloping plane, extruded straight up or down"
+        elif len(getattr(slab.Representation, "ShapeOfProduct", None) or ()) > 1:
+            why = "it shares its shape with other elements"
+        if why:
+            raise self.cannot(slab, why, "create_slab")
+        rel = _cs_compose(_cs_invert(S), P)
+        M = _cs_compose(rel, _cs_axes(item.Position))
+        d = _cs_turn(M, _cs_unit([float(c) for c in item.ExtrudedDirection.DirectionRatios]))
+        lift = max(0.0, d[2]) * float(item.Depth)  # extruded up, the top lies at the far end
+        top = [[c * s for c in _cs_at(M, (q[0], q[1], 0.0))] for q in pts]
+        top = [(q[0], q[1], q[2] + (lift - rel[3][2]) * s) for q in top]
+        n = [c if M[2][2] > 0 else -c for c in M[2]]
+        h = math.hypot(n[0], n[1])
+        to, tan = (round(-n[0] / h, 12) + 0.0, round(-n[1] / h, 12) + 0.0), h / n[2]
+        base = top[0][0] * to[0] + top[0][1] * to[1] - top[0][2] / tan
+        low = min(top, key=lambda q: q[2])
+        at = (low[0] - to[0] * low[2] / tan, low[1] - to[1] * low[2] / tan)
+        return {"rel": rel, "rep": rep, "item": item, "outline": [q[:2] for q in top], "sloped": (to, math.degrees(math.atan(tan)), lambda x, y: (x * to[0] + y * to[1] - base) * tan),
+                "thickness": float(item.Depth) * s * abs(n[2]), "at": at}
+
+    def edit_sloped_slab(self, slab, op):
+        """edit_element on a slab whose top slopes, or that slope makes slope: outline over the same plane, slope as create_slab's, thickness
+        at right angles to the top and type; the slab keeps its GlobalId and, but for a new slope, its plane."""
+        if self.sloping_slab(slab):
+            f, lift = self.sloped_frame(slab), 0.0
+        else:
+            g = self.slab_frame(slab)
+            rep, item = self.body_item(slab)
+            f = {"rel": _cs_compose(g["M"], _cs_invert(_cs_axes(item.Position))), "rep": rep, "item": item, "outline": g["outline"], "thickness": g["thickness"], "sloped": None}
+            lift = g["top"] * self.scale
+        thickness, typ = self.edit_thickness(slab, op, "slab", f["thickness"])
+        pts = f["outline"]
+        if op.get("outline") is not None:
+            if not isinstance(op["outline"], (list, tuple)) or len(op["outline"]) < 3:
+                raise DataspatiumError("outline must be at least three [x, y] points")
+            pts = [_cs_xy(p, "outline") for p in op["outline"]]
+        sloped = self.slab_slope(op["slope"], pts) if op.get("slope") is not None else f["sloped"]
+        solid = self.sloped_solid(pts, sloped, thickness, lift)
+        back = _cs_invert(f["rel"])
+        back = _cs_compose(back, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, f["rel"][3][2]]])
+        position = solid.Position
+        solid.Position = self.placement_of(_cs_compose(back, _cs_axes(position)), False)
+        self.drop(position)
+        self.replace_item(f["rep"], f["item"], solid)
+        if typ is not None:
+            self.untype(slab)
+            self.give_type(slab, typ, "AXIS3", "NEGATIVE", 0.0)
+        self.touch(slab)
+
+    def edit_slab_opening(self, opening, slab, op):
+        """edit_element on an opening create_slab_opening made: outline ([x, y] corners in metres in the storey's plane) and, for a recess,
+        its depth from the face it is cut from."""
+        from shapely.geometry import Polygon
+        wrong = [k for k in self.EDITS["opening"] if op.get(k) is not None and k not in ("outline", "depth")]
+        if wrong:
+            raise DataspatiumError("opening %s is in a slab, so it takes outline, depth or name, not %s" % (self.element_label(opening), ", ".join(wrong)))
+        h = next((h for h in self.slab_holes(slab) if h["opening"].id() == opening.id()), None)
+        if h is None:
+            raise self.cannot(opening, "it is not an opening of create_slab_opening's form in a slab the app reads", "create_slab_opening")
+        f = self.slab_plane(slab)
+        if op.get("outline") is not None:
+            h["plan"] = self.slab_opening_plan({"outline": op["outline"]})
+            local = Polygon([self.plane_point(f, p) for p in h["plan"]])
+            if not local.is_valid or local.area * self.scale ** 2 < 1e-6:
+                raise DataspatiumError("the opening's outline crosses itself or encloses no area")
+            if local.intersection(f["outline"]).area * self.scale ** 2 < 1e-6:
+                raise DataspatiumError("the opening would lie outside slab %s, as seen from above" % self.element_label(slab))
+        if op.get("depth") is not None:
+            if h["kind"] == "through":
+                raise DataspatiumError("opening %s goes through the slab and has no depth; delete it and make a recess with create_slab_opening instead" % self.element_label(opening))
+            h["depth"] = self.u(_cs_num(op, "depth", positive=True))
+            if h["depth"] >= abs(f["faces"][1] - f["faces"][0]) - self.u(0.001):
+                raise DataspatiumError("a recess %g m deep does not stop inside slab %s, %g m thick" % (op["depth"], self.element_label(slab), abs(f["faces"][1] - f["faces"][0]) * self.scale))
+        self.refit_slab_holes(slab, [h])
+        self.touch(slab)
+
+    def edit_recess(self, f, op):
+        """The depth of a recess in a wall (opening_frame), from the face it is cut from."""
+        opening, wall, item, form = f["opening"], f["wall"], f["item"], f["form"]
+        if not self.is_recess(opening):
+            raise DataspatiumError("opening %s goes through the wall and has no depth; delete it and make a recess with create_opening instead" % self.element_label(opening))
+        depth = self.u(_cs_num(op, "depth", positive=True))
+        if depth >= form["y1"] - form["y0"] - self.u(0.001):
+            raise DataspatiumError("a recess %g m deep does not stop inside wall %s, %g m thick" % (op["depth"], self.element_label(wall), (form["y1"] - form["y0"]) * self.scale))
+        y = _cs_compose(_cs_invert(_cs_placement(wall.ObjectPlacement)), _cs_placement(opening.ObjectPlacement))[3][1]
+        profile = self.own(item, "SweptArea")
+        cx, cy = [float(c) for c in profile.Position.Location.Coordinates][:2]
+        lo, hi = y + cy - float(profile.YDim) / 2.0, y + cy + float(profile.YDim) / 2.0
+        lo, hi = (form["y1"] - depth, hi) if hi > form["y1"] else (lo, form["y0"] + depth)
+        profile.YDim = round(hi - lo, 9)
+        self.set_point(self.own(profile, "Position"), "Location", (cx, round((lo + hi) / 2.0 - y, 9)))
+
+
 # ---- end of roofs, falls, bends, clipping and form changes ----------------------------------------------------------------------------
 
 
@@ -4694,12 +4810,8 @@ class _ChangeSet(_WallForms, _SolidForms):
             slab.Representation = self.prism([(self.u(x), self.u(y)) for x, y in pts], self.u(thickness), -self.u(thickness))
         else:  # catalogue 1.34.0: its top in the sloping plane, drawn there and extruded straight down, so that its edges stay plumb
             rise_to, angle, height = sloped
-            pitch = math.radians(angle)
-            fall = (-rise_to[0], -rise_to[1])
-            top = [(x, y, height(x, y)) for x, y in pts]
-            sin, cos = math.sin(pitch), math.cos(pitch)
-            solid = self.plane_solid(top, (fall[0] * sin, fall[1] * sin, cos), (-fall[1], fall[0], 0.0), thickness / cos, (0.0, -sin, -cos))
-            slab.Representation = self.shape(solid)
+            pitch, top = math.radians(angle), [(x, y, height(x, y)) for x, y in pts]
+            slab.Representation = self.shape(self.sloped_solid(pts, sloped, thickness))
             self.notes.append("slab %s rises %.4g degrees (%.4g %%) toward %.4g degrees, its top %.4g m to %.4g m above the storey"
                               % (_ifc_text(slab.Name), angle, 100.0 * math.tan(pitch), math.degrees(math.atan2(rise_to[1], rise_to[0])) % 360.0,
                                  min(p[2] for p in top), max(p[2] for p in top)))
@@ -8087,9 +8199,9 @@ class _ChangeSet(_WallForms, _SolidForms):
                 self.touch(space)
 
     # -- edit_element (recommendation 7 of the Praxi study, 17 of the native IFC study)
-    EDITS = {"wall": ("start", "end", "through", "thickness", "height", "slant", "type"), "slab": ("outline", "thickness", "type"),
-             "opening": ("offset", "width", "height", "sill"), "roof": ("outline", "pitch", "pitches", "overhang", "base")}
-    EDIT_FIELDS = ("name", "start", "end", "through", "thickness", "height", "slant", "type", "outline", "offset", "width", "sill", "pitch", "pitches", "overhang", "base")
+    EDITS = {"wall": ("start", "end", "through", "thickness", "height", "slant", "type"), "slab": ("outline", "thickness", "slope", "type"),
+             "opening": ("offset", "width", "height", "sill", "outline", "depth"), "roof": ("outline", "pitch", "pitches", "overhang", "base")}
+    EDIT_FIELDS = ("name", "start", "end", "through", "thickness", "height", "slant", "type", "outline", "slope", "offset", "width", "sill", "depth", "pitch", "pitches", "overhang", "base")
 
     def op_edit_element(self, op):
         """Change an existing element in place and keep its GlobalId. The fields given (not null) must be name or those of the element's
@@ -8511,6 +8623,8 @@ class _ChangeSet(_WallForms, _SolidForms):
         first point (GEM111); thickness keeps its top where it is; a new type types it with the layers down from its top as create_slab
         lays them; a typed slab takes its thickness from its layers. fit is edit_type's (thickness, rise) in metres (1.43.0): the new
         thickness of its layers, and how far its top moves up, as the layers' place about its reference plane asks."""
+        if fit is None and (op.get("slope") is not None or self.sloping_slab(slab)):  # catalogue 1.48.0
+            return self.edit_sloped_slab(slab, op)
         f = self.slab_frame(slab)
         thickness, typ = self.edit_thickness(slab, op, "slab", f["thickness"]) if fit is None else (fit[0], None)
         top = f["top"] + (self.u(fit[1]) if fit is not None else 0.0)
@@ -8568,7 +8682,18 @@ class _ChangeSet(_WallForms, _SolidForms):
         wall's body. A door or window placed in the opening follows it (one placed elsewhere is moved as much), and their bodies,
         OverallWidth and OverallHeight take the new size; a door or window that moved bounds the spaces whose edge it then stands on
         (fit_spaces)."""
+        host = next((r.RelatingBuildingElement for r in (getattr(e, "VoidsElements", None) or ())), None)
+        if host is not None and host.is_a("IfcSlab"):  # catalogue 1.48.0
+            return self.edit_slab_opening(e, host, op)
+        if op.get("outline") is not None:
+            raise DataspatiumError("%s is in a wall, so it takes offset, width, height and sill; outline is for an opening in a slab" % self.element_label(e))
         f = self.opening_frame(e)
+        if op.get("depth") is not None:
+            self.edit_recess(f, op)
+            if all(op.get(k) is None for k in ("offset", "width", "height", "sill")):
+                self.touch(f["opening"])
+                self.touch(f["wall"])
+                return
         opening, wall, item, fillings = f["opening"], f["wall"], f["item"], f["fillings"]
         offset, width, sill, height = f["offset"], f["width"], f["sill"], f["height"]
         new = {k: (_cs_num(op, k, positive=k in ("width", "height")) if op.get(k) is not None else v)
@@ -8806,10 +8931,23 @@ class _ChangeSet(_WallForms, _SolidForms):
                 elif f["slant"]:
                     out["slant"] = r6(math.degrees(f["slant"]))
             elif kind == "slab":
-                f = self.slab_frame(e)
+                f = self.sloped_frame(e) if self.sloping_slab(e) else self.slab_frame(e)
+                if "sloped" in f:
+                    out["slope"] = {"direction": r6(math.degrees(math.atan2(f["sloped"][0][1], f["sloped"][0][0])) % 360.0), "angle": r6(f["sloped"][1]), "rise": None, "at": [r6(v) for v in f["at"]]}
                 out.update(outline=[[r6(v) for v in p] for p in f["outline"]], thickness=r6(f["thickness"]), type=typed)
             elif kind == "opening":
+                host = next((r.RelatingBuildingElement for r in (getattr(e, "VoidsElements", None) or ())), None)
+                if host is not None and host.is_a("IfcSlab"):
+                    h = next((h for h in self.slab_holes(host) if h["opening"].id() == e.id()), None)
+                    if h is None:
+                        raise self.cannot(e, "it is not an opening of create_slab_opening's form in a slab the app reads", "create_slab_opening")
+                    out.update(slab=host.id(), outline=[[r6(v) for v in p] for p in h["plan"]], depth=None if h["depth"] is None else r6(h["depth"] * self.scale), side=None if h["kind"] == "through" else h["kind"])
+                    return out
                 f = self.opening_frame(e)
+                if self.is_recess(f["opening"]) and f["form"]["arc"] is None:
+                    y = _cs_compose(_cs_invert(_cs_placement(f["wall"].ObjectPlacement)), _cs_placement(f["opening"].ObjectPlacement))[3][1] + float(f["item"].SweptArea.Position.Location.Coordinates[1])
+                    half, y0, y1 = float(f["item"].SweptArea.YDim) / 2.0, f["form"]["y0"], f["form"]["y1"]
+                    out.update(depth=r6((min(y + half, y1) - max(y - half, y0)) * self.scale), side="left" if y + half > y1 else "right")
                 out.update(wall=f["wall"].id(), offset=r6(f["offset"]), width=r6(f["width"]), height=r6(f["height"]), sill=r6(f["sill"]))
             elif kind == "roof":
                 f = self.roof_plan(e)

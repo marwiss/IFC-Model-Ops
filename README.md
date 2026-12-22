@@ -309,7 +309,7 @@ for every program that models through them: buttons and the mouse, code and AI, 
   Diameter, and Qto_RailingBaseQuantities its length along the slope. `create_slab`'s `slope` (`direction`, `angle` or `rise`,
   `at`) makes a slab whose top slopes, such as a ramp or a terrace with a fall: drawn in the sloping plane and extruded straight
   down, so that its edges stay plumb and its layers lie down from its top; `mirror_elements` mirrors it exactly with its openings,
-  and `edit_element` changes only its name. `create_roof` follows an outline that is not a rectangle along x and y, which it
+  and `edit_element` changed only its name until 1.57.0. `create_roof` follows an outline that is not a rectangle along x and y, which it
   replaced by its bounding box before: flat and shed roofs over any outline that does not cross itself, gable and hip roofs over a
   convex one (a hip roof's faces where each side is the nearest, the straight skeleton of a convex outline), the overhang widening
   the whole outline; `direction` turns a gable's ridge or a shed's fall any way. A gable or hip roof over an outline that is not
@@ -600,6 +600,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **A roof's outline and pitches edited** (1.57.0, catalogue 1.48.0): `edit_element` takes `outline` and `pitches` for a roof, and `pitch`
   and `overhang` for one over any outline too. The `IfcRoof` keeps its GlobalId and so does every slab that still has a face, the openings
   move to the slab that is there now, and dormers stay where they stand or stop the change. `parameters` gives the outline and pitches.
+- **Sloping slabs, slab openings and recesses edited** (1.57.0, catalogue 1.48.0): `edit_element` takes `outline`, `thickness`, `slope` and
+  `type` for a slab whose top slopes, and `slope` makes a level one slope; `outline` for an opening in a slab, and `depth` for a recess in a
+  slab or a wall. `parameters` reads them back.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

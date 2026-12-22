@@ -756,6 +756,45 @@ class ReshapeTest(GeometryTest):
                 self.assertAlmostEqual(self.plan_area(roof), 60, 4)
                 self.assertEqual(rule_errors(model), [])
 
+    def test_sloping_slab(self):
+        """A sloping slab's outline, slope and thickness, its opening staying in the plan, and a level slab made to slope."""
+        slab = {"tool": "create_slab", "storey": "Plan 1", "outline": [[0, 0], [6, 0], [6, 4], [0, 4]], "thickness": 0.2, "name": None, "slope": {"direction": 0, "angle": None, "rise": 0.6, "at": None}}
+        hole = {"tool": "create_slab_opening", "slab_id": "new-1", "outline": None, "at": [1, 1], "width": 1, "length": 1, "depth": None, "side": None, "name": None}
+        cos = math.cos(math.atan(0.1))
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs = made([slab, hole], schema)
+                e = cs.refs["new-1"]
+                self.assertEqual(cs.parameters(e)["slope"], {"direction": 0.0, "angle": round(math.degrees(math.atan(0.1)), 6), "rise": None, "at": [0.0, 0.0]})
+                cs.apply([{"tool": "edit_element", "id": e.GlobalId, "outline": [[0, 0], [8, 0], [8, 4], [0, 4]], "thickness": 0.25}])
+                self.assertAlmostEqual(measure(e)[0], 31 * 0.25 / cos, 6)
+                self.assertIn((8.0, 4.0, 0.8), measure(e)[1])
+                cs.apply([{"tool": "edit_element", "id": e.GlobalId, "slope": {"direction": 90, "angle": None, "rise": 0.4, "at": None}}, {"tool": "edit_element", "id": "new-2", "outline": [[2, 1], [4, 1], [4, 3]]}])
+                self.assertAlmostEqual(measure(e)[0], 30 * 0.25 / cos, 6)
+                self.assertIn((0.0, 4.0, 0.4), measure(e)[1])
+                self.assertEqual(cs.parameters(cs.refs["new-2"])["outline"], [[2.0, 1.0], [4.0, 1.0], [4.0, 3.0]])
+                self.sound(model, e)
+        model, cs = made([dict(slab, slope=None), {"tool": "transform_elements", "ids": ["new-1"], "dx": 0, "dy": 0, "dz": 1}, {"tool": "edit_element", "id": "new-1", "slope": slab["slope"]}])
+        self.assertTrue({(0.0, 0.0, 1.0), (6.0, 4.0, 1.6)} <= measure(cs.refs["new-1"])[1])
+        self.sound(model, cs.refs["new-1"])
+
+    def test_recesses(self):
+        """The depth of a recess in a slab, from its underside, and in a wall, from its right face."""
+        slab = {"tool": "create_slab", "storey": "Plan 1", "outline": [[0, 0], [6, 0], [6, 4], [0, 4]], "thickness": 0.3, "name": None}
+        model, cs = made([slab, {"tool": "create_slab_opening", "slab_id": "new-1", "outline": None, "at": [1, 1], "width": 1, "length": 1, "depth": 0.1, "side": "bottom", "name": None},
+                          wall([0, 0], [4, 0]), opening("new-3", depth=0.05, side="right"),
+                          {"tool": "edit_element", "id": "new-2", "depth": 0.2, "outline": [[1, 1], [3, 1], [3, 2], [1, 2]]}, {"tool": "edit_element", "id": "new-4", "depth": 0.12, "width": 1.5}])
+        self.assertAlmostEqual(measure(cs.refs["new-1"])[0], 24 * 0.3 - 2 * 0.2, 6)
+        self.assertAlmostEqual(measure(cs.refs["new-3"])[0], 2.4 - 3 * 0.12, 6)
+        self.assertEqual({k: cs.parameters(cs.refs["new-2"])[k] for k in ("depth", "side")}, {"depth": 0.2, "side": "bottom"})
+        self.assertEqual({k: cs.parameters(cs.refs["new-4"])[k] for k in ("depth", "side", "width")}, {"depth": 0.12, "side": "right", "width": 1.5})
+        self.sound(model, cs.refs["new-1"], cs.refs["new-3"])
+        for step, text in (({"id": "new-2", "depth": 0.3}, "does not stop inside"), ({"id": "new-4", "depth": 0.2}, "does not stop inside"), ({"id": "new-2", "width": 1}, "takes outline"),
+                           ({"id": "new-4", "outline": [[0, 0], [1, 0], [1, 1]]}, "is in a wall"), ({"id": "new-2", "outline": [[9, 9], [10, 9], [10, 10]]}, "outside slab")):
+            with self.assertRaises(core.ModelOpsError) as caught:
+                cs.apply([dict({"tool": "edit_element"}, **step)])
+            self.assertIn(text, str(caught.exception))
+
     def test_roof_over_a_turned_outline(self):
         """Pitch and overhang of a roof over an outline that is no rectangle along the axes, read back as given; a turned roof too."""
         kite = [[0, 0], [6, -1], [8, 4], [3, 7], [-1, 4]]
