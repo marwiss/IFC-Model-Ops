@@ -939,6 +939,7 @@ OPERATION_FIELDS = {
     "set_true_north": "angle",
     "assign_actor": "ids organization role user_role remove",
     "create_elements": "operation common items",
+    "create_geographic_element": "name:200 description:200 object_type:200 predefined_type points triangles outline path width tree(at height crown trunk)",
 }
 # ---- the operations' fields: end ----
 
@@ -5099,7 +5100,133 @@ class _Many:
 # ---- end of many elements in one step --------------------------------------------------------------------------------------------------
 
 
-class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many):
+# ---- roads, water, trees and the like (1.59.0, catalogue 1.50.0; Dataspatium's P-634) ----------------------------------------------------
+class _Landscape:
+    """create_geographic_element: what lies and stands on the site beside its terrain, each an IfcGeographicElement."""
+    MAX_WIDTH = 500.0
+    MAX_TREE = 150.0
+    TREE_CLEAR = 0.25  # how much of a tree's height its trunk shows under the crown
+    TREE_STEPS = 12  # the crown's half ellipse in as many straight pieces
+
+    def op_create_geographic_element(self, op):
+        """An IfcGeographicElement with a ref (1.59.0), contained in the IfcSite and placed so that its coordinates are the project's,
+        as create_terrain places the ground: a surface through points and triangles, over an outline or along a path of a width, an
+        IfcTriangulatedFaceSet that is not closed, or a tree, a trunk extruded and a crown revolved. Its PredefinedType is the
+        schema's, else USERDEFINED with the object_type given, else NOTDEFINED."""
+        if self.m.schema == "IFC2X3":
+            raise DataspatiumError("IFC2X3 has no IfcGeographicElement; use IFC4 or IFC 4.3")
+        forms = [k for k in ("points", "outline", "path", "tree") if op.get(k) is not None]
+        if len(forms) != 1:
+            raise DataspatiumError("give one of points with triangles, outline, path with width, and tree, not %s" % (" and ".join(forms) or "none"))
+        for key, form in (("triangles", "points"), ("width", "path")):
+            if (op.get(key) is not None) != (form in forms):
+                raise DataspatiumError("%s goes with %s" % (key, form))
+        object_type, description = (str(op.get(k) or "").strip()[:200] or None for k in ("object_type", "description"))
+        kind = str(op.get("predefined_type") or "").strip().upper() or ("USERDEFINED" if object_type else "NOTDEFINED")
+        if kind == "TERRAIN":
+            raise DataspatiumError("the ground itself is create_terrain's")
+        if self.m.schema == "IFC4" and kind in ("VEGETATION", "SOIL_BORING_POINT"):
+            raise DataspatiumError("%s came with IFC 4.3: in IFC4 leave predefined_type null and give it as object_type" % kind)
+        if forms == ["tree"]:
+            at, body, name = self.tree_body(op["tree"])
+        else:
+            at, name = (0.0, 0.0, 0.0), object_type or "Surface"
+            if forms == ["points"]:
+                points, triangles = self.terrain_input({"points": op["points"], "triangles": op["triangles"]})
+            else:
+                points, triangles = self.outline_surface(op["outline"]) if forms == ["outline"] else self.path_surface(op["path"], _cs_num(op, "width", positive=True))
+                points = [tuple(self.u(c) for c in p) for p in points]
+            coords = self.m.createIfcCartesianPointList3D([[round(c, 9) + 0.0 for c in p] for p in points])
+            faces = self.m.create_entity("IfcTriangulatedFaceSet", Coordinates=coords, Closed=False, CoordIndex=[[i + 1 for i in t] for t in triangles])
+            body = self.m.createIfcShapeRepresentation(self.body(), "Body", "Tessellation", [faces])
+        site = self.site()
+        e = self.root("IfcGeographicElement", str(op.get("name") or "").strip() or name)
+        e.Description, e.ObjectType = description, object_type
+        self.predefined(e, kind)
+        e.ObjectPlacement = self.project_placement(site.ObjectPlacement, *at)
+        e.Representation = self.m.createIfcProductDefinitionShape(None, None, [body])
+        self.contain(e, site)
+        self.register(e, site)
+
+    def ground_points(self, given, key, least):
+        """[(x, y, z)] of a list of points in metres, a point over the one before it left out."""
+        if not isinstance(given, (list, tuple)) or not all(isinstance(p, (list, tuple)) and len(p) == 3 and all(_terrain_number(v) for v in p) for p in given):
+            raise DataspatiumError("%s is a list of [x, y, z] in metres" % key)
+        out = []
+        for p in given:
+            if not out or math.dist(p[:2], out[-1][:2]) >= OUTLINE_MERGE:
+                out.append(tuple(float(v) for v in p))
+        if key == "outline" and len(out) > 1 and math.dist(out[0][:2], out[-1][:2]) < OUTLINE_MERGE:
+            out.pop()
+        if len(out) < least or len(given) > self.MAX_OUTLINE + 1:
+            raise DataspatiumError("%s must be %d to %d different points seen from above" % (key, least, self.MAX_OUTLINE))
+        return out
+
+    def outline_surface(self, given):
+        """The surface over an outline as points and triangles, its corners alone, each at its own height."""
+        from shapely.geometry import Polygon
+        ring = self.ground_points(given, "outline", 3)
+        shape = Polygon([p[:2] for p in ring])
+        if not shape.is_valid or shape.area < 1e-4:
+            raise DataspatiumError("the outline crosses or touches itself, or encloses nothing")
+        if not shape.exterior.is_ccw:
+            ring.reverse()
+        return ring, _terrain_ears(ring)
+
+    def path_surface(self, given, width):
+        """The band width metres wide along a path, mitred at its bends and level across it, as points (a left and a right one a point
+        of the path) and triangles."""
+        if width > self.MAX_WIDTH:
+            raise DataspatiumError("width is at most %g m" % self.MAX_WIDTH)
+        path, points = self.ground_points(given, "path", 2), []
+        runs = [_cs_unit([b[0] - a[0], b[1] - a[1], 0.0]) for a, b in zip(path, path[1:])]
+        for i, p in enumerate(path):
+            a, b = runs[max(i - 1, 0)], runs[min(i, len(runs) - 1)]
+            cos = 1.0 + a[0] * b[0] + a[1] * b[1]  # the mitre's direction is the two normals' sum, its length half the width over this
+            if cos < 0.05:
+                raise DataspatiumError("the path turns back on itself at point %d" % i)
+            n = [-(a[1] + b[1]) * width / 2.0 / cos, (a[0] + b[0]) * width / 2.0 / cos]
+            points += [(p[0] + n[0], p[1] + n[1], p[2]), (p[0] - n[0], p[1] - n[1], p[2])]
+        triangles = []
+        for i, d in enumerate(runs):
+            l0, r0, l1, r1 = range(2 * i, 2 * i + 4)
+            for a, b in ((l0, l1), (r0, r1)):
+                if (points[b][0] - points[a][0]) * d[0] + (points[b][1] - points[a][1]) * d[1] <= 1e-6:
+                    raise DataspatiumError("the path bends too sharply between points %d and %d for a band %g m wide: give fewer or rounder bends, or a smaller width" % (i, i + 1, width))
+            triangles += [(r0, r1, l1), (r0, l1, l0)]
+        return points, triangles
+
+    def tree_body(self, tree):
+        """(its foot, the representation, a name) of a tree: a crown, an ellipsoid as high as the tree or on a trunk."""
+        import ifcopenshell.util.unit
+        if not isinstance(tree, dict):
+            raise DataspatiumError("tree is {at, height, crown, trunk}")
+        at = self.ground_points([tree.get("at")], "tree.at", 1)[0]
+        height, crown = _cs_num(tree, "height", positive=True), _cs_num(tree, "crown", positive=True)
+        trunk = None if tree.get("trunk") is None else _cs_num(tree, "trunk", positive=True)
+        if height > self.MAX_TREE or crown > self.MAX_TREE:
+            raise DataspatiumError("a tree's height and crown are at most %g m" % self.MAX_TREE)
+        if trunk is not None and trunk >= crown:
+            raise DataspatiumError("trunk is the trunk's diameter, less than the crown's %g m" % crown)
+        u, solids = self.u, []
+        low = height * self.TREE_CLEAR if trunk is not None else 0.0
+        if trunk is not None:  # up into the crown's middle, so that they meet
+            circle = self.m.create_entity("IfcCircleProfileDef", ProfileType="AREA", Position=self.m.createIfcAxis2Placement2D(self.point(0.0, 0.0), None), Radius=u(trunk / 2.0))
+            solids.append(self.m.createIfcExtrudedAreaSolid(circle, self.axis3(0, 0, 0), self.direction(0, 0, 1), u((low + height) / 2.0)))
+        half, mid = (height - low) / 2.0, (height + low) / 2.0
+        turns = [math.pi * k / self.TREE_STEPS for k in range(self.TREE_STEPS + 1)]
+        ring = [(u(crown / 2.0 * math.sin(t)) if 0 < k < self.TREE_STEPS else 0.0, u(mid - half * math.cos(t))) for k, t in enumerate(turns)]
+        profile = self.m.createIfcArbitraryClosedProfileDef("AREA", None, self.closed(ring))
+        upright = self.m.createIfcAxis2Placement3D(self.point(0, 0, 0), self.direction(0, -1, 0), self.direction(1, 0, 0))  # the profile's y is up
+        axis = self.m.createIfcAxis1Placement(self.point(0, 0, 0), self.direction(0, 1, 0))
+        solids.append(self.m.createIfcRevolvedAreaSolid(profile, upright, axis, 2.0 * math.pi / float(ifcopenshell.util.unit.calculate_unit_scale(self.m, "PLANEANGLEUNIT") or 1.0)))
+        return at, self.m.createIfcShapeRepresentation(self.body(), "Body", "SweptSolid", solids), "Tree"
+
+
+# ---- end of roads, water, trees and the like --------------------------------------------------------------------------------------------
+
+
+class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape):
     """Applies a change set to an IfcOpenShell model and reports what it created, changed and deleted.
 
     The operations are the form "dataspatium-tools/1", which Dataregium takes in a change proposal as well; new operations and fields
@@ -5872,9 +5999,11 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             many walls, openings, columns, slabs and the like in one step, each item a step of the operation with a ref (_Many).
         create_spaces {rooms: [{..., outline}]}
             a room drawn by its own outline, also where the walls close none.
+        create_geographic_element {name, description, object_type, predefined_type, points, triangles, outline, path, width, tree}
+            a road, water, a tree or another IfcGeographicElement on the site (_Landscape).
     """
 
-    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_context", "create_elements")
+    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_context", "create_elements", "create_geographic_element")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).

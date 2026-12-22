@@ -120,7 +120,7 @@
       "value": 500,
       "unit": "count",
       "applies": "both",
-      "where": "create_element: the corners of shape.outline; create_slab_opening: the corners of outline; cut_terrain, create_existing_building and create_property_line: the corners of outline or points, and of cut_terrain's within and each outline of keep; the corners of a room's outline in create_spaces"
+      "where": "create_element: the corners of shape.outline; create_slab_opening: the corners of outline; cut_terrain, create_existing_building and create_property_line: the corners of outline or points, and of cut_terrain's within and each outline of keep; the corners of a room's outline in create_spaces; the points of outline and path in create_geographic_element"
     },
     "min_wall_length": {
       "value": 0.01,
@@ -288,8 +288,8 @@
     },
     "max_latitude": {"value": 90, "unit": "deg", "applies": "both", "where": "set_site: latitude, from -90 to 90"},
     "max_longitude": {"value": 180, "unit": "deg", "applies": "both", "where": "set_site: longitude, from -180 to 180"},
-    "max_terrain_points": {"value": 100000, "unit": "count", "applies": "both", "where": "create_terrain: the points of the terrain, a grid's heights with its nulls counted"},
-    "max_terrain_triangles": {"value": 200000, "unit": "count", "applies": "both", "where": "create_terrain: the triangles of the terrain"},
+    "max_terrain_points": {"value": 100000, "unit": "count", "applies": "both", "where": "create_terrain and create_geographic_element: the points of the terrain, a grid's heights with its nulls counted"},
+    "max_terrain_triangles": {"value": 200000, "unit": "count", "applies": "both", "where": "create_terrain and create_geographic_element: the triangles of the terrain"},
     "max_terrain_slope": {"value": 10, "unit": "ratio", "applies": "both", "where": "cut_terrain: slope, the gradient of the ground round the level as a ratio of rise to run"},
     "max_keep": {"value": 100, "unit": "count", "applies": "both", "where": "cut_terrain: keep, the outlines whose ground the band leaves as it is"},
     "max_mesh_points": {"value": 20000, "unit": "count", "applies": "both", "where": "create_existing_building: the points of mesh"},
@@ -331,10 +331,15 @@
     }
   },
   "enums": {
+    "geographic_kinds": {
+      "values": ["VEGETATION", "SOIL_BORING_POINT", "USERDEFINED", "NOTDEFINED"],
+      "where": "create_geographic_element: predefined_type; VEGETATION and SOIL_BORING_POINT are IFC 4.3's"
+    },
     "repeated_operations": {
       "values": [
         "create_wall", "create_opening", "create_slab", "create_slab_opening", "create_element",
-        "create_separation_line", "create_property_line", "create_existing_building", "create_dimension"
+        "create_separation_line", "create_geographic_element", "create_property_line",
+        "create_existing_building", "create_dimension"
       ],
       "where": "create_elements: operation, the create operations that make one element with one ref"
     },
@@ -9642,7 +9647,8 @@
             "type": "string",
             "enum": [
               "create_wall", "create_opening", "create_slab", "create_slab_opening", "create_element",
-              "create_separation_line", "create_property_line", "create_existing_building", "create_dimension"
+              "create_separation_line", "create_geographic_element", "create_property_line",
+              "create_existing_building", "create_dimension"
             ],
             "x-enum": "repeated_operations"
           },
@@ -9664,7 +9670,8 @@
             "type": "string",
             "enum": [
               "create_wall", "create_opening", "create_slab", "create_slab_opening", "create_element",
-              "create_separation_line", "create_property_line", "create_existing_building", "create_dimension"
+              "create_separation_line", "create_geographic_element", "create_property_line",
+              "create_existing_building", "create_dimension"
             ],
             "x-enum": "repeated_operations"
           },
@@ -9744,6 +9751,213 @@
               {"at": [22, 2], "name": "C1"},
               {"at": [24, 2], "name": "C2"}
             ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "create_geographic_element",
+      "since": "1.50.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Make a road, water, a tree or another thing of the landscape on the site (IfcGeographicElement).",
+      "description": "Make what lies or stands on the site beside its terrain: a road, a path, water, land cover or a tree of the surroundings, an IfcGeographicElement contained in the IfcSite, in metres in the project's coordinates as create_terrain's, z above the project's zero. Give one form. points [[x, y, z]] with triangles [[i, j, k]] (indices into points from 0) is a surface, such as one laid on the terrain; no triangle may stand on edge seen from above. outline [[x, y, z]] is a surface over its corners, such as a pond. path [[x, y, z]] with width is a band of that width along a centre line, mitred at its bends and level across, such as a road; a bend too sharp for the width is refused. tree {at, height, crown, trunk} is a tree with its foot at [x, y, z]: height to its top, crown its crown's diameter and trunk its trunk's; with trunk null the crown reaches the ground, as a shrub's or a spruce's does. The surfaces have no thickness. object_type says what it is, such as ROAD, WATER or LANDCOVER, and gives PredefinedType USERDEFINED; predefined_type is IFC's own where it has one, VEGETATION or SOIL_BORING_POINT, both of IFC 4.3 alone: in IFC4 give them as object_type. The ground itself is create_terrain's. IFC2X3 has no such element and is refused. Many at once, such as an avenue's trees, go in one create_elements. Answers the ref of the element.",
+      "operation": {
+        "type": "object",
+        "description": "One of points with triangles, outline, path with width, and tree.",
+        "properties": {
+          "tool": {"const": "create_geographic_element"},
+          "name": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 200},
+          "object_type": {"type": ["string", "null"], "maxLength": 200},
+          "predefined_type": {
+            "type": ["string", "null"],
+            "enum": ["VEGETATION", "SOIL_BORING_POINT", "USERDEFINED", "NOTDEFINED", null],
+            "x-enum": "geographic_kinds"
+          },
+          "points": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "array",
+              "items": {"type": "number"},
+              "minItems": 3,
+              "maxItems": 3
+            },
+            "minItems": 3,
+            "maxItems": 100000
+          },
+          "triangles": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "array",
+              "items": {"type": "integer", "minimum": 0},
+              "minItems": 3,
+              "maxItems": 3
+            },
+            "minItems": 1,
+            "maxItems": 200000
+          },
+          "outline": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "array",
+              "items": {"type": "number"},
+              "minItems": 3,
+              "maxItems": 3
+            },
+            "minItems": 3,
+            "maxItems": 500
+          },
+          "path": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "array",
+              "items": {"type": "number"},
+              "minItems": 3,
+              "maxItems": 3
+            },
+            "minItems": 2,
+            "maxItems": 500
+          },
+          "width": {"type": ["number", "null"], "maximum": 500, "exclusiveMinimum": 0},
+          "tree": {
+            "type": ["object", "null"],
+            "properties": {
+              "at": {
+                "type": "array",
+                "items": {"type": "number"},
+                "minItems": 3,
+                "maxItems": 3
+              },
+              "height": {"type": "number", "maximum": 150, "exclusiveMinimum": 0},
+              "crown": {"type": "number", "maximum": 150, "exclusiveMinimum": 0},
+              "trunk": {"type": ["number", "null"], "exclusiveMinimum": 0}
+            },
+            "required": ["at", "height", "crown"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["tool"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "name": {"type": ["string", "null"]},
+          "description": {"type": ["string", "null"]},
+          "object_type": {"type": ["string", "null"]},
+          "predefined_type": {
+            "type": ["string", "null"],
+            "enum": ["VEGETATION", "SOIL_BORING_POINT", "USERDEFINED", "NOTDEFINED", null],
+            "x-enum": "geographic_kinds"
+          },
+          "points": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "array",
+              "items": {"type": "number"}
+            }
+          },
+          "triangles": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "array",
+              "items": {"type": "integer"}
+            }
+          },
+          "outline": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "array",
+              "items": {"type": "number"}
+            }
+          },
+          "path": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "array",
+              "items": {"type": "number"}
+            }
+          },
+          "width": {"type": ["number", "null"]},
+          "tree": {
+            "type": ["object", "null"],
+            "properties": {
+              "at": {
+                "type": "array",
+                "items": {"type": "number"}
+              },
+              "height": {"type": "number"},
+              "crown": {"type": "number"},
+              "trunk": {"type": ["number", "null"]}
+            },
+            "required": ["at", "height", "crown", "trunk"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "limits": ["text_length", "max_terrain_points", "max_terrain_triangles", "max_outline"],
+      "examples": [
+        {
+          "tool": {
+            "name": "Mill Road",
+            "description": null,
+            "object_type": "ROAD",
+            "predefined_type": null,
+            "points": null,
+            "triangles": null,
+            "outline": null,
+            "path": [[-20, -10, 0.1], [0, -10, 0.2], [20, -14, 0.4]],
+            "width": 6,
+            "tree": null
+          },
+          "operation": {
+            "tool": "create_geographic_element",
+            "name": "Mill Road",
+            "object_type": "ROAD",
+            "path": [[-20, -10, 0.1], [0, -10, 0.2], [20, -14, 0.4]],
+            "width": 6
+          }
+        },
+        {
+          "tool": {
+            "name": "Pond",
+            "description": null,
+            "object_type": "WATER",
+            "predefined_type": null,
+            "points": null,
+            "triangles": null,
+            "outline": [[30, 30, -0.2], [40, 30, -0.2], [42, 38, -0.2], [31, 37, -0.2]],
+            "path": null,
+            "width": null,
+            "tree": null
+          },
+          "operation": {
+            "tool": "create_geographic_element",
+            "name": "Pond",
+            "object_type": "WATER",
+            "outline": [[30, 30, -0.2], [40, 30, -0.2], [42, 38, -0.2], [31, 37, -0.2]]
+          }
+        },
+        {
+          "tool": {
+            "name": "Oak",
+            "description": null,
+            "object_type": "VEGETATION",
+            "predefined_type": null,
+            "points": null,
+            "triangles": null,
+            "outline": null,
+            "path": null,
+            "width": null,
+            "tree": {"at": [-8, 12, 0.3], "height": 14, "crown": 9, "trunk": 0.6}
+          },
+          "operation": {
+            "tool": "create_geographic_element",
+            "name": "Oak",
+            "object_type": "VEGETATION",
+            "tree": {"at": [-8, 12, 0.3], "height": 14, "crown": 9, "trunk": 0.6}
           }
         }
       ]
