@@ -63,7 +63,8 @@ class GeographicElementTest(unittest.TestCase):
                 self.assertAlmostEqual(max(p[0] for p in points), 6.0, 1)
                 self.assertEqual(rule_errors(model), [])
                 _, e = element(schema, tree={"at": [0, 0, 0], "height": 4, "crown": 4, "trunk": None})
-                self.assertAlmostEqual(measure(e)[0], math.pi * 32 / 3, delta=2.5)
+                self.assertAlmostEqual(measure(e)[0], math.pi * 32 / 3, delta=4)  # inscribed in the ellipsoid
+                self.assertEqual(len(e.Representation.Representations[0].Items[0].Coordinates.CoordList), 62, "a tree is light, since a site has many")
 
     def test_many_trees_in_one_step(self):
         model = base_model("IFC4")
