@@ -269,7 +269,7 @@ MAKES = {"define_type": "type", "append_type": "type", "lift_type": "type", "def
          "create_terrain": "terrain", "create_property_line": "annotation", "create_drawing": "annotation", "create_phase": "phase",
          "create_site": "site", "create_grid": "grid", "create_dimension": "annotation", "create_spatial": "spatial",
          "create_group": "group", "create_port": "port", "create_work_schedule": "schedule", "create_task": "phase",
-         "create_cost_schedule": "cost_schedule", "create_cost_item": "cost_item"}
+         "create_cost_schedule": "cost_schedule", "create_cost_item": "cost_item", "create_context": "context"}
 # The kinds a ref may name, by field, and by operation and field where the operation takes fewer or more.
 TAKES = {"type": ("type",)}
 TAKES_BY_OPERATION = {("cut_terrain", "id"): ("terrain",), ("copy_building", "id"): ("building",), ("create_existing_building", "building"): ("building",), ("set_reference_designation", "designations.id"): ("type", "element", "terrain", "building"),
@@ -287,6 +287,7 @@ TAKES_BY_OPERATION = {("cut_terrain", "id"): ("terrain",), ("copy_building", "id
                       ("create_task", "schedule"): ("schedule",), ("create_task", "parent"): ("phase",), ("create_task", "after"): ("phase",),
                       ("set_task_time", "task"): ("phase",), ("link_tasks", "from"): ("phase",), ("link_tasks", "to"): ("phase",),
                       ("create_cost_item", "schedule"): ("cost_schedule",), ("create_cost_item", "parent"): ("cost_item",), ("assign_cost", "item"): ("cost_item",),
+                      ("create_context", "parent"): ("context",),
                       ("assign_cost", "ids"): ("element", "terrain", "phase", "spatial")}
 ELEMENTS = ("element", "terrain")
 # The operations whose refs may name anything a ref names: set_entity_attributes changes any instance and refers to any.

@@ -932,6 +932,9 @@ OPERATION_FIELDS = {
     "create_cost_schedule": "name:200 identification:200 description:200 predefined_type status:200 currency",
     "create_cost_item": "schedule parent name:200 identification:200 description:200 values(amount category unit_basis(value unit)) quantities(name:200 value unit)",
     "assign_cost": "item ids quantity_name remove",
+    "set_units": "length area volume angle currency convert",
+    "create_context": "type identifier:200 target_view parent precision",
+    "set_true_north": "angle",
 }
 # ---- the operations' fields: end ----
 
@@ -2913,7 +2916,7 @@ class _SolidForms:
         for i in range(0, len(t), 3):
             a, b, c = (v[3 * k:3 * k + 3] for k in t[i:i + 3])
             total += _cs_dot(a, _cs_cross(b, c))
-        return abs(total) / 6.0
+        return abs(total) / 6.0 * _kernel_scale(e) ** 3
 
     def clipped_quantities(self, e, name, method):
         """base_quantities for a clipped element: the gross ones its unclipped body's, of the net ones only NetVolume, measured on the
@@ -4458,7 +4461,447 @@ class _Costs:
 # ---- end of the costs ------------------------------------------------------------------------------------------------------------------
 
 
-class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs):
+# ---- the project's units, contexts and true north (1.58.0, catalogue 1.49.0; Dataspatium's P-675) ----------------------------------------
+
+
+def _ifc_measures(t, seen=()):
+    """The defined types an attribute's values may be of, through lists and selects: {name: whether by a select, so that the value itself
+    says its type}. Entities and enumerations have none."""
+    if t is None or type(t).__name__ == "simple_type":
+        return {}
+    if type(t).__name__ == "aggregation_type":
+        return _ifc_measures(t.as_aggregation_type().type_of_element(), seen)
+    if type(t).__name__ == "named_type":
+        t = t.as_named_type().declared_type()
+    if type(t).__name__ == "type_declaration":
+        return {t.name(): False, **_ifc_measures(t.as_type_declaration().declared_type(), seen)}
+    if type(t).__name__ == "select_type":
+        out = {}
+        for x in t.as_select_type().select_list():
+            if x.as_entity() is None and x.name() not in seen:
+                out.update({k: True for k in _ifc_measures(x, seen + (t.name(),))})
+                out[x.name()] = True
+        return out
+    return {}
+
+
+class _Units:
+    """The operations of what the project counts in: its units (with every number recalculated, or the units alone), its representation
+    contexts and its true north."""
+    # By field: the unit's kind, the measures counted in it, and the units: an SI unit (prefix, name) or a conversion-based unit
+    # (name, how many of the SI unit one is).
+    UNIT_KINDS = {
+        "length": ("LENGTHUNIT", ("IfcLengthMeasure", "IfcPositiveLengthMeasure", "IfcNonNegativeLengthMeasure"),
+                   {"m": (None, "METRE"), "dm": ("DECI", "METRE"), "cm": ("CENTI", "METRE"), "mm": ("MILLI", "METRE"), "km": ("KILO", "METRE"), "ft": ("foot", 0.3048), "in": ("inch", 0.0254)}),
+        "area": ("AREAUNIT", ("IfcAreaMeasure",), {"m2": (None, "SQUARE_METRE"), "dm2": ("DECI", "SQUARE_METRE"), "cm2": ("CENTI", "SQUARE_METRE"), "mm2": ("MILLI", "SQUARE_METRE"),
+                                                   "ft2": ("square foot", 0.09290304), "in2": ("square inch", 0.00064516)}),
+        "volume": ("VOLUMEUNIT", ("IfcVolumeMeasure",), {"m3": (None, "CUBIC_METRE"), "dm3": ("DECI", "CUBIC_METRE"), "cm3": ("CENTI", "CUBIC_METRE"), "mm3": ("MILLI", "CUBIC_METRE"),
+                                                         "ft3": ("cubic foot", 0.028316846592), "in3": ("cubic inch", 0.000016387064)}),
+        "angle": ("PLANEANGLEUNIT", ("IfcPlaneAngleMeasure", "IfcPositivePlaneAngleMeasure"), {"rad": (None, "RADIAN"), "deg": ("degree", math.pi / 180.0)})}
+    UNIT_DIMENSIONS = {"length": (1, 0, 0, 0, 0, 0, 0), "area": (2, 0, 0, 0, 0, 0, 0), "volume": (3, 0, 0, 0, 0, 0, 0), "angle": (0, 0, 0, 0, 0, 0, 0)}
+    CONTEXT_TYPES = ("Model", "Plan")
+    TARGET_VIEWS = ("GRAPH_VIEW", "SKETCH_VIEW", "MODEL_VIEW", "PLAN_VIEW", "REFLECTED_PLAN_VIEW", "SECTION_VIEW", "ELEVATION_VIEW", "NOTDEFINED")
+
+    # Values whose unit an attribute beside them names; they count in the project's only where it is empty.
+    OWN_UNIT = {"IfcPropertySingleValue": "Unit", "IfcPropertyBoundedValue": "Unit", "IfcPropertyListValue": "Unit", "IfcPropertyEnumeration": "Unit", "IfcPhysicalSimpleQuantity": "Unit"}
+    # The curve a parameter (IfcParameterValue) is a place on, by the class that holds it.
+    CURVE_PARAMETERS = {"IfcTrimmedCurve": "BasisCurve", "IfcSweptDiskSolid": "Directrix", "IfcSurfaceCurveSweptAreaSolid": "Directrix", "IfcFixedReferenceSweptAreaSolid": "Directrix",
+                        "IfcDirectrixCurveSweptAreaSolid": "Directrix", "IfcPointOnCurve": "BasisCurve", "IfcCurveSegment": "ParentCurve", "IfcPointByDistanceExpression": "BasisCurve"}
+    # What holds lengths or angles in a form no attribute type tells, so that no conversion of it is sure.
+    UNSURE = {"IfcRectangularTrimmedSurface": "its limits are parameters of its surface", "IfcPointOnSurface": "its place is parameters of its surface",
+              "IfcPolynomialCurve": "its coefficients carry powers of the length", "IfcLightSourcePositional": "its attenuation counts in the length unit", "IfcRigidOperation": "its coordinates may be lengths or angles",
+              "IfcTableRow": "a table's cells take their units from its columns", "IfcTimeSeriesValue": "a time series names the unit of its values elsewhere",
+              "IfcIrregularTimeSeriesValue": "a time series names the unit of its values elsewhere"}
+    # Measures of several dimensions, which count in a derived unit of their own.
+    DERIVED = ("IfcMomentOfInertiaMeasure", "IfcSectionModulusMeasure", "IfcWarpingConstantMeasure", "IfcMassPerLengthMeasure", "IfcLinearForceMeasure", "IfcPlanarForceMeasure", "IfcTorqueMeasure",
+               "IfcLinearMomentMeasure", "IfcCurvatureMeasure", "IfcAreaDensityMeasure", "IfcMassDensityMeasure", "IfcSectionalAreaIntegralMeasure")
+
+    def unit_code(self, kind, unit):
+        """The name set_units has for a unit of a kind, by its size; None for another."""
+        if unit is None:
+            return None
+        size = self.unit_size(None, unit)
+        return next((k for k, form in self.UNIT_KINDS[kind][2].items() if math.isclose(self.form_size(form), size, rel_tol=1e-6)), None)
+
+    @staticmethod
+    def form_size(form):
+        """How many of the SI unit a unit of UNIT_KINDS is."""
+        if isinstance(form[1], float):
+            return form[1]
+        import ifcopenshell.util.unit
+        return ifcopenshell.util.unit.get_prefix_multiplier(form[0]) ** {"SQUARE_METRE": 2, "CUBIC_METRE": 3}.get(form[1], 1)
+
+    def made_unit(self, kind, code):
+        """An IfcSIUnit or an IfcConversionBasedUnit of a unit of UNIT_KINDS."""
+        what, measures, forms = self.UNIT_KINDS[kind]
+        form = forms[code]
+        if not isinstance(form[1], float):
+            return self.m.create_entity("IfcSIUnit", UnitType=what, Prefix=form[0], Name=form[1])
+        base = self.m.create_entity("IfcSIUnit", UnitType=what, Name=next(iter(forms.values()))[1])
+        factor = self.m.create_entity("IfcMeasureWithUnit", ValueComponent=self.m.create_entity(measures[0], form[1]), UnitComponent=base)
+        return self.m.create_entity("IfcConversionBasedUnit", Dimensions=self.m.create_entity("IfcDimensionalExponents", *self.UNIT_DIMENSIONS[kind]), UnitType=what, Name=form[0], ConversionFactor=factor)
+
+    # -- the walk over every number of a kind
+    def measured_attributes(self, kinds):
+        """{class: [(attribute's index, name, {measure: whether by a select})]} of the attributes that may hold a number of the kinds, a
+        parameter of a curve or a derived measure; the classes without any are left out."""
+        wanted = {m for k in kinds for m in self.UNIT_KINDS[k][1]} | set(self.DERIVED)
+        out = {}
+        for e in self.schema_def().entities():
+            found = []
+            for i, a in enumerate(e.all_attributes()):
+                got = {n: s for n, s in _ifc_measures(a.type_of_attribute()).items() if n in wanted or (n == "IfcParameterValue" and any(self.kind_of(e, c) for c in self.CURVE_PARAMETERS))}
+                if got:
+                    found.append((i, a.name(), got))
+            if found or any(self.kind_of(e, c) for c in (*self.UNSURE, "IfcPcurve", "IfcSurfaceTexture")):
+                out[e.name()] = found
+        return out
+
+    @staticmethod
+    def kind_of(decl, cls):
+        """Whether an entity's declaration is of a class."""
+        while decl is not None:
+            if decl.name() == cls:
+                return True
+            decl = decl.supertype()
+        return False
+
+    def parameter_turns(self, curve, angle, seen=0):
+        """Whether a parameter of a curve is an angle (True) or a number no unit changes (False); refused (None) for a curve whose
+        parameter this cannot tell."""
+        is_a = lambda c: self.of_class(curve, (c,))  # noqa: E731
+        if is_a("IfcConic"):
+            return True
+        if is_a("IfcTrimmedCurve") and seen < 20:
+            return self.parameter_turns(curve.BasisCurve, angle, seen + 1)
+        if is_a("IfcCompositeCurve"):
+            if seen >= 20 or not all(s.is_a("IfcCompositeCurveSegment") for s in curve.Segments):
+                return None  # an alignment's, whose parameter is a length along it
+            parts = {self.parameter_turns(s.ParentCurve, angle, seen + 1) for s in curve.Segments}
+            return None if None in parts or (True in parts and angle) else False
+        if is_a("IfcIndexedPolyCurve"):
+            return None if angle and any(s.is_a("IfcArcIndex") for s in curve.Segments or ()) else False
+        return False if is_a("IfcLine") or is_a("IfcBoundedCurve") else None
+
+    def converted(self, factors):
+        """Every value that changes when the units do: yields (the instance, the attribute's index, its new value), and refuses a file
+        that holds a length or an angle in a form whose conversion is not sure. factors: {kind: what its numbers are multiplied by}."""
+        by_measure = {m: factors[k] for k in factors for m in self.UNIT_KINDS[k][1]}
+        length, angle = factors.get("length"), factors.get("angle")
+        spatial = length is not None or angle is not None
+        attributes = self.measured_attributes(factors)
+        derived = {}
+
+        def unsure(e, why):
+            raise DataspatiumError("the model's numbers cannot be converted with certainty: %s #%d, %s; nothing is changed" % (e.is_a(), e.id(), why))
+
+        def number(v, k):
+            return tuple(number(x, k) for x in v) if isinstance(v, tuple) else None if v is None else float("%.15g" % (v * k))
+
+        def new(v, got):
+            """A value with its numbers multiplied: by its attribute's type, or by its own in a select."""
+            if isinstance(v, tuple):
+                return tuple(new(x, got) for x in v)
+            if hasattr(v, "is_a"):
+                if v.id():
+                    return v
+                if v.is_a() in self.DERIVED:
+                    derived[v.is_a()] = derived.get(v.is_a(), 0) + 1
+                k = by_measure.get(v.is_a())
+                return v if k is None else self.m.create_entity(v.is_a(), number(v.wrappedValue, k))
+            k = next((by_measure[n] for n, select in got.items() if not select and n in by_measure), None)
+            return v if k is None else number(v, k)
+        for cls, found in attributes.items():
+            for e in self.m.by_type(cls, False):
+                if e.is_a("IfcMeasureWithUnit") or e.is_a("IfcNamedUnit"):
+                    continue
+                for c, why in self.UNSURE.items():
+                    values = c in ("IfcTableRow", "IfcTimeSeriesValue", "IfcIrregularTimeSeriesValue")
+                    if (spatial or values) and self.of_class(e, (c,)) and not (values and all(self.same_value(e[i], new(e[i], got)) for i, _, got in found)):
+                        unsure(e, why)
+                if spatial and e.is_a("IfcPcurve") and not e.BasisSurface.is_a("IfcPlane"):
+                    unsure(e, "a curve in the parameters of an %s" % e.BasisSurface.is_a())
+                if length is not None and e.is_a("IfcSurfaceTexture") and e.TextureTransform is not None:
+                    unsure(e, "its transform places a picture, not the model")
+                unit = next((a for c, a in self.OWN_UNIT.items() if e.is_a(c)), None)
+                if unit is not None and getattr(e, unit) is not None:
+                    continue
+                if e.is_a("IfcPropertyEnumeratedValue") and e.EnumerationReference is not None and e.EnumerationReference.Unit is not None:
+                    continue
+                if e.is_a("IfcPhysicalSimpleQuantity") and not any(x.is_a("IfcElementQuantity") or x.is_a("IfcPhysicalComplexQuantity") for x in self.m.get_inverse(e)):
+                    continue  # a cost item's or a resource's own quantity keeps its number and names its unit (keep_costs)
+                away = self.m.schema != "IFC2X3" and e.is_a("IfcMapConversion") and getattr(e.TargetCRS, "MapUnit", None) is not None  # its coordinates are in the map's unit
+                for i, name, got in found:
+                    was = e[i]
+                    if was is None or away:
+                        continue
+                    if e.is_a("IfcPropertyTableValue") and getattr(e, {"DefiningValues": "DefiningUnit", "DefinedValues": "DefinedUnit"}.get(name, "Expression"), None) is not None:
+                        continue
+                    if spatial and "IfcParameterValue" in got:
+                        curve = next(getattr(e, a) for c, a in self.CURVE_PARAMETERS.items() if self.of_class(e, (c,)))
+                        held = was if isinstance(was, tuple) else (was,)
+                        typed = [v for v in held if hasattr(v, "is_a") and v.is_a("IfcParameterValue")] or [v for v in held if isinstance(v, float)]
+                        if typed:
+                            turns = self.parameter_turns(curve, angle is not None)
+                            if turns is None:
+                                unsure(e, "a place given as a parameter of an %s" % curve.is_a())
+                            if turns and angle is not None:
+                                k = lambda v: self.m.create_entity("IfcParameterValue", number(v.wrappedValue, angle)) if hasattr(v, "is_a") and v.is_a("IfcParameterValue") else number(v, angle) if isinstance(v, float) else v  # noqa: E731
+                                yield e, i, tuple(k(v) for v in was) if isinstance(was, tuple) else k(was)
+                                continue
+                    now = new(was, got)
+                    if not self.same_value(was, now):
+                        yield e, i, now
+        if length is not None:
+            for c in self.m.by_type("IfcGeometricRepresentationContext", False):
+                if c.Precision is not None:
+                    yield c, [a.name() for a in self.check_class(c.is_a()).all_attributes()].index("Precision"), number(c.Precision, length)
+            if self.m.schema != "IFC2X3":
+                for c in self.m.by_type("IfcMapConversion"):
+                    unit = getattr(c.TargetCRS, "MapUnit", None)
+                    if unit is not None and (c.Scale is not None or math.isclose(self.unit_size(None, unit), self.scale, rel_tol=1e-9)):
+                        yield c, [a.name() for a in self.check_class(c.is_a()).all_attributes()].index("Scale"), number(1.0 if c.Scale is None else c.Scale, 1.0 / length)
+        self._derived_left = derived
+
+    @staticmethod
+    def same_value(a, b):
+        if isinstance(a, tuple) and isinstance(b, tuple):
+            return len(a) == len(b) and all(_Units.same_value(x, y) for x, y in zip(a, b))
+        if hasattr(a, "is_a") and not a.id():
+            return a is b or (a.is_a() == b.is_a() and a.wrappedValue == b.wrappedValue)
+        return a == b
+
+    def keep_costs(self, kinds, before):
+        """What a price is for kept when the units change: a quantity of a cost item's or a resource's own names the unit it is counted in,
+        and the prices without a unit basis on an item that follows its elements' quantities are for one of the old unit."""
+        for kind in kinds:
+            what, measures, _ = self.UNIT_KINDS[kind]
+            cls = next((c for k, m, c, _ in self.COST_KINDS.values() if k == what), None)
+            if cls is None:
+                continue
+            for q in self.m.by_type(cls):
+                if q.Unit is None and not any(x.is_a("IfcElementQuantity") or x.is_a("IfcPhysicalComplexQuantity") for x in self.m.get_inverse(q)):
+                    q.Unit = before[kind]
+            for item in self.m.by_type("IfcCostItem") if self.m.schema != "IFC2X3" else ():
+                if any(q.is_a(cls) and q.Unit is None for q in item.CostQuantities or ()):
+                    for v in item.CostValues or ():
+                        if v.AppliedValue is not None and v.UnitBasis is None:
+                            v.UnitBasis = self.m.create_entity("IfcMeasureWithUnit", ValueComponent=self.m.create_entity(measures[0], 1.0), UnitComponent=before[kind])
+
+    # -- the operations
+    def op_set_units(self, op):
+        """The project's units (1.58.0): length, area, volume and plane angle by their names in UNIT_KINDS, and the currency (ISO 4217).
+        A unit the project lacks is added. One it has is replaced, and then the numbers the model holds in it are either recalculated
+        (convert true), so that everything keeps its size, or left (convert false), so that the unit alone changes: a file whose
+        numbers never were in the unit it names is put right so. Without a choice the step is refused when the model holds such
+        numbers. A conversion takes every length, area, volume and plane angle of the file by its attribute's or its own type:
+        geometry, placements, profiles, properties and quantities without a unit of their own, the contexts' precision, the scale
+        of a map conversion; what names its own unit stays, as do the units a derived unit, a CRS or a price refers to. A form it
+        cannot convert with certainty is refused before anything is changed. It goes first in a change set. Amounts of money are
+        never recalculated, since IFC knows no exchange rate."""
+        convert = op.get("convert")
+        if convert not in (None, True, False):
+            raise DataspatiumError("convert is true, false or null")
+        if len(self.m.by_type("IfcProject")) != 1:
+            raise DataspatiumError("the model has %d projects, and units are a project's" % len(self.m.by_type("IfcProject")))
+        given = {}
+        for kind, (_, _, forms) in self.UNIT_KINDS.items():
+            code = str(op.get(kind) or "").strip() or None
+            if code is not None and code not in forms:
+                raise DataspatiumError("%s must be one of %s, or null, not %r" % (kind, ", ".join(forms), code))
+            if code is not None:
+                given[kind] = code
+        currency = str(op.get("currency") or "").strip().upper() or None
+        if not given and currency is None:
+            raise DataspatiumError("give length, area, volume, angle or currency")
+        project = self.m.by_type("IfcProject")[0]
+        before = {k: self.project_unit(self.UNIT_KINDS[k][0]) for k in given}
+        change = {k: c for k, c in given.items() if before[k] is None or self.unit_code(k, before[k]) != c}
+        factors = {k: self.unit_size(None, before[k]) / self.form_size(self.UNIT_KINDS[k][2][c]) for k, c in change.items() if before[k] is not None}
+        if factors:
+            self.recalculate(factors, change, before, convert)
+        if currency is not None:
+            self.change_currency(currency, convert)
+        gone = [before[k] for k in factors]
+        if change:
+            self.assign_units([self.made_unit(k, c) for k, c in change.items()], gone)
+        for u in gone:
+            self.drop(u)
+        if "length" in change:
+            import ifcopenshell.util.unit
+            self.scale = float(ifcopenshell.util.unit.calculate_unit_scale(self.m) or 1.0)
+        if not change and currency is None:
+            self.notes.append("the project has these units already")
+        self.touch(project)
+
+    def recalculate(self, factors, change, before, convert):
+        """The numbers of the kinds that change their unit multiplied (convert true), or left with a note (false)."""
+        names = ", ".join("%s from %s to %s" % (k, self.unit_code(k, before[k]) or str(before[k].Name), change[k]) for k in factors)
+        if convert is False:
+            self.notes.append("the unit alone is changed (%s): every number stays, so what it measures is now another size" % names)
+            return
+        others = {c.UnitsInContext.id() for c in self.m.by_type("IfcContext" if self.m.schema != "IFC2X3" else "IfcProject") if c.UnitsInContext is not None}
+        if len(others) > 1 and convert:
+            raise DataspatiumError("the model has %d contexts with units of their own (an IfcProjectLibrary), whose numbers cannot be told apart" % len(others))
+        if "length" in factors and any(k == "epset_mapconversion" for k in _geo_psets(self.m)):
+            raise DataspatiumError("the map conversion is in property sets (ePSet_MapConversion), whose scale counts in the length unit: convert the units in the program that wrote it, or write the place anew "
+                                   "after taking the sets off")
+        plan = list(self.converted(factors))
+        held = any(not e.is_a("IfcGeometricRepresentationContext") for e, _, _ in plan)  # a new model has a precision alone
+        if held and convert is None:
+            raise DataspatiumError("the model holds numbers in the unit it has (%s): convert true recalculates them, so that everything keeps its size, and convert false changes the unit alone" % names)
+        if held and (self.steps_done or self.created):
+            raise DataspatiumError("a conversion of units goes first in a change set of its own, since the steps before it are finished in the old units")
+        for e, i, value in plan:
+            e[i] = value
+        self.keep_costs(factors, before)
+        self.notes.append("units converted (%s): %d values recalculated in %d instances" % (names, len(plan), len({e.id() for e, _, _ in plan})))
+        if self._derived_left and "length" in factors:
+            told = {str(u.UnitType) for p in self.m.by_type("IfcProject") for u in p.UnitsInContext.Units if u.is_a("IfcDerivedUnit")}
+            if not told:
+                self.notes.append("%s have no unit in the project (IfcDerivedUnit), so nothing says what they are counted in, and they are left" % ", ".join("%d %s" % (n, c) for c, n in sorted(self._derived_left.items())))
+
+    def change_currency(self, code, convert):
+        """The project's currency set, or another put in its place when the model has no amounts or convert is false."""
+        if not re.fullmatch("[A-Z]{3}", code):
+            raise DataspatiumError("currency is a code of three letters (ISO 4217), such as SEK or EUR, not %r" % code)
+        now = self.project_currency()
+        if now is None:
+            self.currency_set(code)
+        elif now != code:
+            amounts = 0
+            for cls, found in self.money_attributes().items():
+                for e in self.m.by_type(cls, False):
+                    for i in found:
+                        held = e[i] if isinstance(e[i], tuple) else (e[i],)
+                        amounts += sum(1 for v in held if isinstance(v, float) or (hasattr(v, "is_a") and v.is_a("IfcMonetaryMeasure")))
+            if amounts and convert is not False:
+                raise DataspatiumError("the model has %d amounts in %s, and IFC knows no exchange rate: convert false changes the currency's name alone" % (amounts, now))
+            unit = next(u for p in self.m.by_type("IfcProject") for u in p.UnitsInContext.Units if u.is_a("IfcMonetaryUnit"))
+            items = _ifc_enum_items(self.check_class("IfcMonetaryUnit"), "Currency") if self.m.schema == "IFC2X3" else None
+            if items and code not in items:
+                raise DataspatiumError("IFC2X3 has no currency %r; it knows %s" % (code, ", ".join(items)))
+            unit.Currency = code
+            if amounts:
+                self.notes.append("the currency alone is changed, from %s to %s: %d amounts keep their numbers" % (now, code, amounts))
+
+    def money_attributes(self):
+        """{class: the indexes of its attributes that may hold an amount of money}, properties too."""
+        out = {}
+        for e in self.schema_def().entities():
+            found = [i for i, a in enumerate(e.all_attributes()) if "IfcMonetaryMeasure" in _ifc_measures(a.type_of_attribute())]
+            if found:
+                out[e.name()] = found
+        return out
+
+    def context_label(self, c):
+        return "%s/%s/%s" % (c.ContextType, c.ContextIdentifier, c.TargetView) if c.is_a("IfcGeometricRepresentationSubContext") else str(c.ContextType)
+
+    def op_create_context(self, op):
+        """A representation context (1.58.0) with a ref: of the type alone the project's own, an IfcGeometricRepresentationContext Model
+        (three dimensions) or Plan (two) at the origin with its precision; with an identifier (Body, Axis, FootPrint, Annotation ...)
+        and a target view an IfcGeometricRepresentationSubContext of it, or of `parent`. The context a sub-context needs is made when
+        the model has none; its precision and its true north are its parent's. One the model has already is refused, and so is another
+        precision than the one its contexts have."""
+        kind = op.get("type")
+        if kind not in self.CONTEXT_TYPES:
+            raise DataspatiumError("type must be Model or Plan, not %r" % (kind,))
+        [identifier] = self.own_texts(op, "identifier")
+        view = self.one_of(op, "target_view", self.TARGET_VIEWS, "IFC's IfcGeometricProjectionEnum")
+        precision = op.get("precision")
+        if precision is not None and (not _terrain_number(precision) or not 0 < precision <= 1):
+            raise DataspatiumError("precision is a distance in metres above zero, at most 1, such as 0.00001, not %r" % (precision,))
+        roots = [c for c in self.parent_contexts() if (c.ContextType or "Model") == kind]
+        parent = None
+        if op.get("parent") is not None:
+            parent = self.entity(op["parent"])
+            if not parent.is_a("IfcGeometricRepresentationContext") or parent.is_a("IfcGeometricRepresentationSubContext"):
+                raise DataspatiumError("parent names %s #%d, not a context of the project's own (IfcGeometricRepresentationContext)" % (parent.is_a(), parent.id()))
+            if (parent.ContextType or "Model") != kind:
+                raise DataspatiumError("parent is a %s context, not %s" % (parent.ContextType, kind))
+        if identifier is None and view is None and parent is None:
+            if roots:
+                raise DataspatiumError("the model has a %s context already (#%d); give an identifier and a target_view for a sub-context of it" % (kind, roots[0].id()))
+            made = self.root_context(kind, precision)
+        else:
+            if identifier is None or view is None:
+                raise DataspatiumError("a sub-context needs both an identifier, such as Body, and a target_view, such as MODEL_VIEW")
+            if precision is not None:
+                raise DataspatiumError("a sub-context has its parent's precision; leave precision out")
+            for c in self.m.by_type("IfcGeometricRepresentationSubContext"):
+                if (c.ContextType or "Model") == kind and c.ContextIdentifier == identifier and c.TargetView == view and (parent is None or c.ParentContext == parent):
+                    raise DataspatiumError("the model has the sub-context %s already (#%d)" % (self.context_label(c), c.id()))
+            parent = parent or (roots[0] if roots else self.root_context(kind, None))
+            made = self.m.create_entity("IfcGeometricRepresentationSubContext", ContextIdentifier=identifier, ContextType=kind, ParentContext=parent, TargetView=view)
+        self.touch(self.m.by_type("IfcProject")[0])
+        self.register(made)
+
+    def root_context(self, kind, precision):
+        """A context of the project's own at the origin, with the precision and the true north of those the project has: IFC's rule
+        IfcRepresentationContextSameWCS wants them all in one coordinate system with one precision."""
+        import ifcopenshell.api.context
+        others = self.parent_contexts()
+        same = next((c.Precision for c in others if c.Precision is not None), None)
+        if precision is not None and same is not None and not math.isclose(self.u(precision), same, rel_tol=1e-3):
+            raise DataspatiumError("the model's contexts have the precision %g m, and IFC wants one precision in all of them; leave precision out" % (same * self.scale))
+        made = ifcopenshell.api.context.add_context(self.m, context_type=kind)
+        made.Precision = same if same is not None else None if precision is None else float("%.12g" % self.u(precision))
+        north = next((c.TrueNorth for c in others if c.TrueNorth is not None), None)
+        if north is not None:
+            made.TrueNorth = self.direction(*north.DirectionRatios[:2])
+        return made
+
+    def op_set_true_north(self, op):
+        """The way to true north (1.58.0): how many degrees it lies clockwise from the model's +y seen from above (as set_site's
+        rotation and georeference_report count a turn), in an IfcDirection of its own on every context of the project's own; null
+        takes it off. With a map conversion TrueNorth only informs and must agree with it, so another angle is refused."""
+        angle = op.get("angle")
+        if angle is not None and (not _terrain_number(angle) or not -360 <= angle <= 360):
+            raise DataspatiumError("angle is degrees clockwise from the model's +y to true north, -360 to 360, or null, not %r" % (angle,))
+        contexts = self.parent_contexts()
+        if not contexts:
+            raise DataspatiumError("the model has no representation context to give a true north; make one with create_context")
+        conversion = _geo_conversion(self.m)
+        if conversion is not None and angle is not None:
+            turn = conversion.get("rotation")
+            if turn is None:
+                raise DataspatiumError(conversion["refused"])
+            if abs(_geo_wrap(turn - angle)) > GEOREF_ANGLE:
+                raise DataspatiumError("the model's map conversion turns it %.4f degrees, and TrueNorth must agree with it: turn the conversion with set_site's rotation" % turn)
+        x, y = (_geo_clean(f(math.radians(angle))) for f in (math.sin, math.cos)) if angle is not None else (None, None)
+        for c in contexts:
+            old = c.TrueNorth
+            c.TrueNorth = self.direction(x, y) if angle is not None else None
+            self.touch(c)
+            self.drop(old)
+        self.touch(self.m.by_type("IfcProject")[0])
+
+    def project_facts(self):
+        """What the project counts in and draws in, as set_units, create_context and set_true_north take it (1.58.0): {schema, units:
+        {length, area, volume, angle: set_units' name of each, or null}, assigned: [{id, type, name, size: how many of the SI unit it
+        is}], currency, contexts: [{id, type, identifier, target_view, parent, dimension, precision in metres, true_north in degrees,
+        representations: how many it holds}]}. The ids are STEP ids."""
+        assigned = []
+        for project in self.m.by_type("IfcProject"):
+            for u in (project.UnitsInContext.Units or ()) if project.UnitsInContext is not None else ():
+                named = u.is_a("IfcSIUnit") or u.is_a("IfcConversionBasedUnit")
+                assigned.append({"id": u.id(), "type": getattr(u, "UnitType", None) or u.is_a(), "name": (("%s " % u.Prefix if getattr(u, "Prefix", None) else "") + str(u.Name)) if named
+                                 else _ifc_text(getattr(u, "Currency", None) or getattr(u, "Name", None) or getattr(u, "UserDefinedType", None)), "size": self.unit_size(None, u) if named else None})
+        contexts = []
+        for c in self.m.by_type("IfcGeometricRepresentationContext"):
+            sub = c.is_a("IfcGeometricRepresentationSubContext")
+            root = c.ParentContext if sub else c
+            contexts.append({"id": c.id(), "type": c.ContextType, "identifier": c.ContextIdentifier, "target_view": c.TargetView if sub else None, "parent": root.id() if sub else None,
+                             "dimension": root.CoordinateSpaceDimension, "precision": None if root.Precision is None else float("%.12g" % (root.Precision * self.scale)),
+                             "true_north": _geo_north_rotation(root), "representations": len(c.RepresentationsInContext or ())})
+        return {"schema": getattr(self.m, "schema_identifier", None) or self.m.schema, "units": {k: self.unit_code(k, self.project_unit(what)) for k, (what, _, _) in self.UNIT_KINDS.items()},
+                "assigned": assigned, "currency": self.project_currency(), "contexts": contexts}
+
+
+# ---- end of the project's units, contexts and true north ---------------------------------------------------------------------------------
+
+
+class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units):
     """Applies a change set to an IfcOpenShell model and reports what it created, changed and deleted.
 
     The operations are the form "dataspatium-tools/1", which Dataregium takes in a change proposal as well; new operations and fields
@@ -5207,7 +5650,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs):
         repair_geometry {ids, tolerance}: repeated points, empty faces and representations without items taken away.
     """
 
-    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "create_task", "create_cost_schedule", "create_cost_item")
+    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_context")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
@@ -21779,7 +22222,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs):
             return []
         geometry = getattr(shape, "geometry", shape)
         v, f = geometry.verts, geometry.faces
-        pts = [(float(v[i]), float(v[i + 1]), float(v[i + 2])) for i in range(0, len(v), 3)]
+        k = _kernel_scale(inst)
+        pts = [(float(v[i]) * k, float(v[i + 1]) * k, float(v[i + 2]) * k) for i in range(0, len(v), 3)]
         return [(pts[f[i]], pts[f[i + 1]], pts[f[i + 2]]) for i in range(0, len(f), 3)]
 
     @staticmethod
@@ -23625,6 +24069,15 @@ def _topo_thickness(wall, scale):
     return None
 
 
+def _kernel_scale(e):
+    """What the geometry kernel's lengths are multiplied by to be metres: 1, but in a file with both a project and a project library
+    (IfcProjectLibrary) IfcOpenShell reads no units and gives the lengths in the file's own."""
+    if e.file.schema == "IFC2X3" or len(e.file.by_type("IfcContext")) < 2:
+        return 1.0
+    import ifcopenshell.util.unit
+    return float(ifcopenshell.util.unit.calculate_unit_scale(e.file) or 1.0)
+
+
 def _topo_settings():
     import ifcopenshell.geom
     settings = ifcopenshell.geom.settings()
@@ -23642,7 +24095,7 @@ def _topo_footprint(wall, settings):
     import ifcopenshell.geom
     import ifcopenshell.util.shape as shape_util
     import shapely
-    verts = shape_util.get_vertices(ifcopenshell.geom.create_shape(settings, wall).geometry)
+    verts = shape_util.get_vertices(ifcopenshell.geom.create_shape(settings, wall).geometry) * _kernel_scale(wall)
     if len(verts) < 2:
         return None, None
     rect = shapely.oriented_envelope(shapely.MultiPoint([(float(v[0]), float(v[1])) for v in verts]))
@@ -23834,7 +24287,7 @@ class _Yards:
                         self.settings = ifcopenshell.geom.settings()
                         self.settings.set("use-world-coords", True)  # with the openings: a slab does not cover its own hole
                     g = ifcopenshell.geom.create_shape(self.settings, e).geometry
-                    out = shape_util.get_vertices(g)[shape_util.get_faces(g)]
+                    out = shape_util.get_vertices(g)[shape_util.get_faces(g)] * _kernel_scale(e)
                 except Exception:
                     out = None
             self.meshes[e.id()] = out if out is not None and len(out) else None

@@ -46,7 +46,8 @@ VALUE_LISTS = {"roof_shapes": list(CS.ROOF_TYPES), "material_categories": list(C
                "element_statuses": list(CS.ELEMENT_STATUSES), "task_types": list(CS.TASK_TYPES),
                "spatial_classes": list(CS.SPATIAL_CLASSES), "group_classes": list(CS.GROUP_CLASSES), "flow_directions": list(CS.FLOW_DIRECTIONS),
                "schedule_types": list(CS.SCHEDULE_TYPES), "sequence_types": list(CS.SEQUENCE_TYPES),
-               "cost_schedule_types": list(CS.COST_SCHEDULE_TYPES), "cost_units": list(CS.COST_UNITS)}
+               "cost_schedule_types": list(CS.COST_SCHEDULE_TYPES), "cost_units": list(CS.COST_UNITS),
+               "context_types": list(CS.CONTEXT_TYPES), "target_views": list(CS.TARGET_VIEWS), **{k + "_units": list(v[2]) for k, v in CS.UNIT_KINDS.items()}}
 
 
 class CatalogueTest(unittest.TestCase):
@@ -140,7 +141,7 @@ class CoreTest(unittest.TestCase):
         self.assertEqual(len(cs.refs), len(counted), "the refs check_catalogue counts are the ones the core gives")
         what = {"type": "IfcTypeObject", "building": "IfcBuilding", "terrain": "IfcGeographicElement", "annotation": "IfcAnnotation", "phase": "IfcTask", "element": "IfcElement",
                 "site": "IfcSite", "grid": "IfcGrid", "spatial": "IfcSpatialElement", "group": "IfcGroup", "port": "IfcDistributionPort", "schedule": "IfcWorkSchedule",
-                "cost_schedule": "IfcCostSchedule", "cost_item": "IfcCostItem"}
+                "cost_schedule": "IfcCostSchedule", "cost_item": "IfcCostItem", "context": "IfcRepresentationContext"}
         held = {r["ref"]: r["id"] for r in cs.created if r.get("ref")}
 
         def kept(ref):  # what a later example deleted or merged away is not read again

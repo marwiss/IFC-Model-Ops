@@ -627,6 +627,33 @@
     "cost_units": {
       "values": ["m", "m2", "m3", "kg", "t", "h", "d", "pcs"],
       "where": "create_cost_item: quantities[].unit, and values[].unit_basis.unit, which takes no pcs"
+    },
+    "length_units": {
+      "values": ["m", "dm", "cm", "mm", "km", "ft", "in"],
+      "where": "set_units: length"
+    },
+    "area_units": {
+      "values": ["m2", "dm2", "cm2", "mm2", "ft2", "in2"],
+      "where": "set_units: area"
+    },
+    "volume_units": {
+      "values": ["m3", "dm3", "cm3", "mm3", "ft3", "in3"],
+      "where": "set_units: volume"
+    },
+    "angle_units": {
+      "values": ["rad", "deg"],
+      "where": "set_units: angle"
+    },
+    "context_types": {
+      "values": ["Model", "Plan"],
+      "where": "create_context: type"
+    },
+    "target_views": {
+      "values": [
+        "GRAPH_VIEW", "SKETCH_VIEW", "MODEL_VIEW", "PLAN_VIEW", "REFLECTED_PLAN_VIEW", "SECTION_VIEW",
+        "ELEVATION_VIEW", "NOTDEFINED"
+      ],
+      "where": "create_context: target_view, IFC's IfcGeometricProjectionEnum without USERDEFINED"
     }
   },
   "operations": [
@@ -9299,6 +9326,176 @@
         {
           "tool": {"item": "new-76", "ids": ["new-5"], "quantity_name": null, "remove": true},
           "operation": {"tool": "assign_cost", "item": "new-76", "ids": ["new-5"], "remove": true}
+        }
+      ]
+    },
+    {
+      "name": "set_units",
+      "since": "1.49.0",
+      "effect": "project",
+      "ref": "none",
+      "server": true,
+      "summary": "Set the project's units, with every number recalculated or the units alone, and its currency.",
+      "description": "The units the project counts in: length (m, dm, cm, mm, km, ft, in), area (m2, dm2, cm2, mm2, ft2, in2), volume (m3, dm3, cm3, mm3, ft3, in3), angle (rad, deg: the plane angles) and currency (ISO 4217, such as SEK); null leaves one as it is, and one the project lacks is added. When a unit is changed and the model holds numbers in it, convert says what becomes of them: true recalculates every one, so that everything keeps its size and place: geometry, placements, profiles, heights, the contexts' precision, a map conversion's scale, and the properties and quantities that name no unit of their own; false leaves the numbers and changes the unit alone, which puts right a file whose numbers were never in the unit it names, and changes the size of everything else. Without a choice such a step is refused. A number a program wrote without a measure (a plain real or a text) cannot be known to be a length and stays. Area and volume are units of their own and do not follow length. A form that cannot be converted with certainty (a curve in the parameters of a curved surface, a table's or a time series' values, IFC2X3's ePSet_MapConversion) is refused before anything is changed. convert true goes first in a change set. Amounts of money are never recalculated: another currency than the project's needs convert false when the model holds amounts. The operations themselves always take metres and degrees.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "set_units"},
+          "length": {
+            "type": ["string", "null"],
+            "enum": ["m", "dm", "cm", "mm", "km", "ft", "in", null],
+            "x-enum": "length_units"
+          },
+          "area": {
+            "type": ["string", "null"],
+            "enum": ["m2", "dm2", "cm2", "mm2", "ft2", "in2", null],
+            "x-enum": "area_units"
+          },
+          "volume": {
+            "type": ["string", "null"],
+            "enum": ["m3", "dm3", "cm3", "mm3", "ft3", "in3", null],
+            "x-enum": "volume_units"
+          },
+          "angle": {"type": ["string", "null"], "enum": ["rad", "deg", null], "x-enum": "angle_units"},
+          "currency": {"type": ["string", "null"], "pattern": "^[A-Z]{3}$"},
+          "convert": {"type": ["boolean", "null"]}
+        },
+        "required": ["tool"],
+        "additionalProperties": false,
+        "minProperties": 2
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "length": {
+            "type": ["string", "null"],
+            "enum": ["m", "dm", "cm", "mm", "km", "ft", "in", null],
+            "x-enum": "length_units"
+          },
+          "area": {
+            "type": ["string", "null"],
+            "enum": ["m2", "dm2", "cm2", "mm2", "ft2", "in2", null],
+            "x-enum": "area_units"
+          },
+          "volume": {
+            "type": ["string", "null"],
+            "enum": ["m3", "dm3", "cm3", "mm3", "ft3", "in3", null],
+            "x-enum": "volume_units"
+          },
+          "angle": {"type": ["string", "null"], "enum": ["rad", "deg", null], "x-enum": "angle_units"},
+          "currency": {"type": ["string", "null"]},
+          "convert": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": [],
+      "examples": [
+        {
+          "tool": {"length": null, "area": null, "volume": null, "angle": "deg", "currency": null, "convert": false},
+          "operation": {"tool": "set_units", "angle": "deg", "convert": false}
+        },
+        {
+          "tool": {"length": null, "area": null, "volume": null, "angle": null, "currency": "SEK", "convert": null},
+          "operation": {"tool": "set_units", "currency": "SEK"}
+        }
+      ]
+    },
+    {
+      "name": "create_context",
+      "since": "1.49.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Create a representation context or a sub-context, such as a plan's or a footprint's.",
+      "description": "What representations are drawn in. type is Model (three dimensions) or Plan (two). Alone it makes the project's own context of the type (an IfcGeometricRepresentationContext at the origin), with precision, the distance in metres within which two points are one, such as 0.00001, or null; the model has one of each type at most. With identifier (Body, Axis, Box, FootPrint, Annotation, Profile, Clearance ...) and target_view (MODEL_VIEW, PLAN_VIEW, GRAPH_VIEW, SKETCH_VIEW, REFLECTED_PLAN_VIEW, SECTION_VIEW, ELEVATION_VIEW or NOTDEFINED) it makes a sub-context of it (IfcGeometricRepresentationSubContext), or of the context parent (its id); its precision and its true north are its parent's, and a parent that is lacking is made. One the model has is refused. The ref is the context.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "create_context"},
+          "type": {"type": "string", "enum": ["Model", "Plan"], "x-enum": "context_types"},
+          "identifier": {"type": ["string", "null"], "maxLength": 200},
+          "target_view": {
+            "type": ["string", "null"],
+            "enum": [
+              "GRAPH_VIEW", "SKETCH_VIEW", "MODEL_VIEW", "PLAN_VIEW", "REFLECTED_PLAN_VIEW", "SECTION_VIEW",
+              "ELEVATION_VIEW", "NOTDEFINED", null
+            ],
+            "x-enum": "target_views"
+          },
+          "parent": {"type": ["integer", "string", "null"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "precision": {"type": ["number", "null"], "maximum": 1, "exclusiveMinimum": 0}
+        },
+        "required": ["tool", "type"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "type": {"type": "string", "enum": ["Model", "Plan"], "x-enum": "context_types"},
+          "identifier": {"type": ["string", "null"]},
+          "target_view": {
+            "type": ["string", "null"],
+            "enum": [
+              "GRAPH_VIEW", "SKETCH_VIEW", "MODEL_VIEW", "PLAN_VIEW", "REFLECTED_PLAN_VIEW", "SECTION_VIEW",
+              "ELEVATION_VIEW", "NOTDEFINED", null
+            ],
+            "x-enum": "target_views"
+          },
+          "parent": {"type": ["integer", "string", "null"]},
+          "precision": {"type": ["number", "null"]}
+        }
+      },
+      "limits": ["text_length"],
+      "examples": [
+        {
+          "tool": {
+            "type": "Model",
+            "identifier": "Clearance",
+            "target_view": "MODEL_VIEW",
+            "parent": null,
+            "precision": null
+          },
+          "operation": {"tool": "create_context", "type": "Model", "identifier": "Clearance", "target_view": "MODEL_VIEW"}
+        },
+        {
+          "tool": {
+            "type": "Plan",
+            "identifier": "FootPrint",
+            "target_view": "PLAN_VIEW",
+            "parent": null,
+            "precision": null
+          },
+          "operation": {"tool": "create_context", "type": "Plan", "identifier": "FootPrint", "target_view": "PLAN_VIEW"}
+        }
+      ]
+    },
+    {
+      "name": "set_true_north",
+      "since": "1.49.0",
+      "effect": "project",
+      "ref": "none",
+      "server": true,
+      "summary": "Set the way to true north, or take it off.",
+      "description": "The way to true north (TrueNorth of the project's own representation contexts): angle is how many degrees it lies clockwise from the model's +y, seen from above, as set_site's rotation counts a turn; null takes it off. The direction is written as one of its own, never one that placements share. With a map conversion true north only informs and must agree with it, so another angle is refused: set_site's rotation turns the conversion, and true north with it.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "set_true_north"},
+          "angle": {"type": ["number", "null"], "minimum": -360, "maximum": 360}
+        },
+        "required": ["tool", "angle"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "angle": {"type": ["number", "null"]}
+        }
+      },
+      "limits": [],
+      "examples": [
+        {
+          "tool": {"angle": 2.5},
+          "operation": {"tool": "set_true_north", "angle": 2.5}
         }
       ]
     }
