@@ -64,6 +64,19 @@ class UnitsTest(unittest.TestCase):
             for x, y in zip(a[k][:-1], b[k][:-1]):
                 self.assertAlmostEqual(x, y, places if same else 1, "%s %s" % (where, k))
 
+    def test_kernel_scale_with_a_library(self):
+        """A project library beside the project, without units and with the project's: _kernel_scale gives metres of what the kernel
+        draws in either, whichever version of IfcOpenShell it is (0.9.1 reads past a library without units, 0.9.0 past none)."""
+        import ifcopenshell.guid
+        model = base_model()
+        core.ChangeSet(model).apply(self.HOUSE)
+        core.ChangeSet(model).apply([MM])
+        plain = boxes(model)
+        library = model.create_entity("IfcProjectLibrary", ifcopenshell.guid.new(), Name="L")
+        self.close(plain, boxes(model), "a library without units")
+        library.UnitsInContext = model.by_type("IfcProject")[0].UnitsInContext
+        self.close(plain, boxes(model), "a library with units")
+
     def test_conversion_keeps_every_size(self):
         """The catalogue's examples, all operations, converted to millimetres and degrees and back: the geometry kernel draws every
         element the same, the facts (in metres) are the same, and no schema rule breaks."""

@@ -24260,10 +24260,39 @@ def _topo_thickness(wall, scale):
     return None
 
 
+_KERNEL_READS_PAST = []  # whether this kernel reads the project's units past a library without units of its own, measured once
+
+
+def _kernel_reads_past():
+    """Whether the geometry kernel leaves a project library (IfcProjectLibrary) without units out when it reads the file's units:
+    0.9.1 does, 0.9.0 does not. Measured on a triangle a thousand millimetres long, not taken from the version, which the browser's
+    build gives as 0.0.0."""
+    if not _KERNEL_READS_PAST:
+        import ifcopenshell
+        import ifcopenshell.geom
+        m = ifcopenshell.file(schema="IFC4")
+        point = m.create_entity("IfcCartesianPoint", (0.0, 0.0, 0.0))
+        ctx = m.create_entity("IfcGeometricRepresentationContext", None, "Model", 3, 1e-5, m.create_entity("IfcAxis2Placement3D", point))
+        units = m.create_entity("IfcUnitAssignment", [m.create_entity("IfcSIUnit", None, "LENGTHUNIT", "MILLI", "METRE")])
+        m.create_entity("IfcProject", ifcopenshell.guid.new(), RepresentationContexts=[ctx], UnitsInContext=units)
+        m.create_entity("IfcProjectLibrary", ifcopenshell.guid.new(), Name="L")
+        face = m.create_entity("IfcTriangulatedFaceSet", m.create_entity("IfcCartesianPointList3D", ((0.0, 0.0, 0.0), (1000.0, 0.0, 0.0), (0.0, 1000.0, 0.0))),
+                               CoordIndex=((1, 2, 3),))
+        body = m.create_entity("IfcShapeRepresentation", ctx, "Body", "Tessellation", [face])
+        e = m.create_entity("IfcBuildingElementProxy", ifcopenshell.guid.new(), Representation=m.create_entity("IfcProductDefinitionShape", None, None, [body]))
+        _KERNEL_READS_PAST.append(max(ifcopenshell.geom.create_shape(ifcopenshell.geom.settings(), e).geometry.verts) < 10)
+    return _KERNEL_READS_PAST[0]
+
+
 def _kernel_scale(e):
-    """What the geometry kernel's lengths are multiplied by to be metres: 1, but in a file with both a project and a project library
-    (IfcProjectLibrary) IfcOpenShell reads no units and gives the lengths in the file's own."""
-    if e.file.schema == "IFC2X3" or len(e.file.by_type("IfcContext")) < 2:
+    """What the geometry kernel's lengths are multiplied by to be metres: 1, but in a file with more than one context (a project and a
+    project library, IfcProjectLibrary) IfcOpenShell reads no units and gives the lengths in the file's own. Since 0.9.1 it reads past
+    the libraries that have no units of their own."""
+    contexts = [] if e.file.schema == "IFC2X3" else e.file.by_type("IfcContext")
+    if len(contexts) < 2:
+        return 1.0
+    with_units = [c for c in contexts if not (c.is_a("IfcProjectLibrary") and not (c.UnitsInContext and c.UnitsInContext.Units))]
+    if len(with_units) == 1 and _kernel_reads_past():
         return 1.0
     import ifcopenshell.util.unit
     return float(ifcopenshell.util.unit.calculate_unit_scale(e.file) or 1.0)
