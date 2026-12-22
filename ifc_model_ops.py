@@ -2409,6 +2409,148 @@ class _SolidForms:
         return values
 
 
+    # -- a beam along a polyline (P-297)
+    PATH_CLASSES, MAX_PATH_POINTS, MAX_PATH_TURN = ("IfcBeam", "IfcMember"), 100, 150.0
+
+    def path_points(self, op, cls, shape):
+        """create_element's shape.path, checked: its (x, y, z) points in metres in the storey's plane and above the storey, a last point
+        on the first one kept, which closes the beam round."""
+        given = shape.get("path")
+        if cls not in self.PATH_CLASSES:
+            raise DataspatiumError("shape.path is for a beam or a member (IfcBeam, IfcMember), not %s" % cls)
+        if op.get("at") is not None or op.get("rotation") not in (None, 0, 0.0) or op.get("z") not in (None, 0, 0.0):
+            raise DataspatiumError("shape.path says where the beam runs; leave at, z and rotation null")
+        if shape.get("depth") is not None or shape.get("along") not in (None, "x"):
+            raise DataspatiumError("with shape.path the beam is as long as its path: leave shape.depth and shape.along null")
+        if shape.get("profile") == "polygon":
+            raise DataspatiumError("a polygon is an outline in the plan; give the beam along shape.path another profile")
+        if not isinstance(given, (list, tuple)) or not 2 <= len(given) <= self.MAX_PATH_POINTS:
+            raise DataspatiumError("shape.path must be 2 to %d points, [x, y] or [x, y, z] in metres" % self.MAX_PATH_POINTS)
+        pts = []
+        for p in given:
+            if not isinstance(p, (list, tuple)) or len(p) not in (2, 3):
+                raise DataspatiumError("each point of shape.path must be [x, y] or [x, y, z] in metres")
+            pts.append(_cs_xy(p[:2], "shape.path") + ((_cs_num({"z": p[2]}, "z"),) if len(p) == 3 else (0.0,)))
+        if min(math.dist(a, b) for a, b in zip(pts, pts[1:])) < 0.01:
+            raise DataspatiumError("two points in a row of shape.path are less than 0.01 m apart")
+        return pts
+
+    def path_frames(self, pts):
+        """The stretches of a path: [(direction, the profile's x across it, its y up)], unit vectors. The profile stands upright, its x
+        level and toward the left; at a bend its two images in the plane halfway between the stretches must be one, which they are
+        where both stretches are level or lie in one vertical plane."""
+        dirs = [_cs_unit([b[k] - a[k] for k in range(3)]) for a, b in zip(pts, pts[1:])]
+        level = [(-d[1] / math.hypot(d[0], d[1]), d[0] / math.hypot(d[0], d[1]), 0.0) if math.hypot(d[0], d[1]) > 1e-6 else None for d in dirs]
+        if all(x is None for x in level):
+            level = [(0.0, 1.0, 0.0)] * len(dirs)
+        for i in list(range(len(dirs))) + list(range(len(dirs) - 1, -1, -1)):  # a plumb stretch turns as the one beside it
+            for j in (i - 1, i + 1):
+                if level[i] is None and 0 <= j < len(dirs) and level[j] is not None:
+                    level[i] = level[j]
+        frames = [(d, x, _cs_cross(d, x)) for d, x in zip(dirs, level)]
+        closed = math.dist(pts[0], pts[-1]) < 1e-9 and len(pts) > 3
+        for i in range(0 if closed else 1, len(frames)):
+            (d, x, y), (e, v, w) = frames[i - 1], frames[i]
+            turn = math.degrees(math.acos(max(-1.0, min(1.0, _cs_dot(d, e)))))
+            if turn > self.MAX_PATH_TURN:
+                raise DataspatiumError("the beam turns %.3g degrees at point %d of shape.path; a bend is at most %g degrees" % (turn, i + 1, self.MAX_PATH_TURN))
+            n = [d[k] + e[k] for k in range(3)]
+            for p, q in ((x, v), (y, w)):  # the same point of the profile, along either stretch to the plane between them
+                a, b = -_cs_dot(p, n) / _cs_dot(d, n), -_cs_dot(q, n) / _cs_dot(e, n)
+                if math.dist([p[k] + a * d[k] for k in range(3)], [q[k] + b * e[k] for k in range(3)]) > 1e-6:
+                    raise DataspatiumError("the beam turns both sideways and in height at point %d of shape.path, so its profile would twist there: let each bend lie level, or in one vertical plane" % (i + 1))
+        return frames, closed
+
+    def path_body(self, shape, profile):
+        """The Body and Axis of a beam along shape's path, in its own coordinates from the path's first point: for each stretch the
+        profile extruded along it and cut, where the path bends, by the plane halfway between the stretches (IfcBooleanClippingResult of
+        an IfcHalfSpaceSolid; Clipping), so that they meet in a mitre; and the path as an IfcPolyline (Curve3D)."""
+        (cx, cy), pts = shape["heading"], shape["path"]
+        o = pts[0]
+        pts = [((p[0] - o[0]) * cx + (p[1] - o[1]) * cy, (p[1] - o[1]) * cx - (p[0] - o[0]) * cy, p[2] - o[2]) for p in pts]
+        frames, closed = self.path_frames(pts)
+        n = len(frames)
+        extent = [_cs_at(_cs_axes(getattr(profile, "Position", None)), (x, y, 0.0))[:2] for r in [float(profile.Radius)] for x in (-r, r) for y in (-r, r)] if getattr(profile, "Radius", None) else _cs_profile_points(profile)
+        if not extent:
+            raise DataspatiumError("the app cannot read the size of the type's profile, so it does not know how far the mitres reach")
+        extent = [(p[0] * self.scale, p[1] * self.scale) for p in extent]
+
+        def cut(i, j):
+            """The plane between the stretches i and j, and how far along i the profile reaches past their point."""
+            d, x, y = frames[i]
+            e = frames[j][0]
+            m = _cs_unit([d[k] + e[k] for k in range(3)])
+            return m, max(abs(p[0] * _cs_dot(x, m) + p[1] * _cs_dot(y, m)) for p in extent) / _cs_dot(d, m)
+        items, bent = [], n > 1
+        for i, (d, x, y) in enumerate(frames):
+            a, b = pts[i], pts[i + 1]
+            start = cut(i, i - 1) if i or closed else None
+            end = cut(i, (i + 1) % n) if i < n - 1 or closed else None
+            r0, r1 = (start[1] if start else 0.0), (end[1] if end else 0.0)
+            if r0 + r1 > math.dist(a, b) - 0.001:
+                raise DataspatiumError("the stretch from point %d of shape.path is %.4g m, shorter than the mitres at its ends, %.4g m; make it longer or the bends gentler" % (i + 1, math.dist(a, b), r0 + r1))
+            r0, r1 = (r0 + 0.01 if start else 0.0), (r1 + 0.01 if end else 0.0)
+            first = [self.u(a[k] - d[k] * r0) for k in range(3)]
+            position = self.m.createIfcAxis2Placement3D(self.point(*[round(c, 9) + 0.0 for c in first]), self.direction(*[round(c, 12) + 0.0 for c in d]), self.direction(*[round(c, 12) + 0.0 for c in x]))
+            item = self.m.createIfcExtrudedAreaSolid(profile, position, self.direction(0, 0, 1), round(self.u(math.dist(a, b) + r0 + r1), 9))
+            for at, normal in ((a, [-c for c in start[0]] if start else None), (b, end[0] if end else None)):
+                if normal is not None:
+                    side = _cs_unit(_cs_cross(normal, (0.0, 0.0, 1.0) if abs(normal[2]) < 0.9 else (1.0, 0.0, 0.0)))
+                    plane = self.m.createIfcPlane(self.m.createIfcAxis2Placement3D(self.point(*[round(self.u(c), 9) + 0.0 for c in at]), self.direction(*[round(c, 12) + 0.0 for c in normal]),
+                                                                                 self.direction(*[round(c, 12) + 0.0 for c in side])))
+                    item = self.m.createIfcBooleanClippingResult("DIFFERENCE", item, self.m.createIfcHalfSpaceSolid(plane, False))
+            items.append(item)
+        rep = self.m.createIfcShapeRepresentation(self.body(), "Body", "Clipping" if bent else "SweptSolid", items)
+        line = self.m.createIfcPolyline([self.point(*[round(self.u(c), 9) + 0.0 for c in p]) for p in pts])
+        axis = self.m.createIfcShapeRepresentation(self.axis_context(), "Axis", "Curve3D", [line])
+        return self.m.createIfcProductDefinitionShape(None, None, [rep, axis])
+
+    def path_run(self, e):
+        """The points of a beam along a path (path_body), in its own coordinates (file units), and its profile; None for another form."""
+        reps = {r.RepresentationIdentifier: r for r in (e.Representation.Representations if getattr(e, "Representation", None) else ())}
+        body, axis = reps.get("Body"), reps.get("Axis")
+        if body is None or axis is None or len(axis.Items) != 1 or not axis.Items[0].is_a("IfcPolyline") or len(body.Items) < 2 or len(axis.Items[0].Points) != len(body.Items) + 1:
+            return None
+        profile = None
+        for i in body.Items:
+            while i.is_a("IfcBooleanClippingResult"):
+                i = i.FirstOperand
+            if not i.is_a() == "IfcExtrudedAreaSolid" or profile is not None and i.SweptArea.id() != profile.id():
+                return None
+            profile = i.SweptArea
+        return [([float(c) for c in p.Coordinates] + [0.0])[:3] for p in axis.Items[0].Points], profile
+
+    def qto_path(self, e):
+        """qto_profile for a beam along a path: Length along its axis and CrossSectionArea, and its surface and volume where the profile is
+        its own mirror image across every bend, so that they are the profile's times the length. Without openings the net ones too."""
+        got = self.path_run(e)
+        if got is None:
+            return None
+        pts, profile = got
+        s, length = self.scale, sum(math.dist(a, b) for a, b in zip(pts, pts[1:])) * self.scale
+        values = {"Length": ("length", length)}
+        param = _cs_param_face(profile)
+        if profile.is_a() == "IfcCircleProfileDef":
+            param = math.pi * float(profile.Radius) ** 2, 2.0 * math.pi * float(profile.Radius)
+        elif profile.is_a() == "IfcRectangleProfileDef":
+            param = float(profile.XDim) * float(profile.YDim), 2.0 * (float(profile.XDim) + float(profile.YDim))
+        if param is None:
+            return values
+        area, around = param[0] * s * s, param[1] * s
+        values["CrossSectionArea"] = ("area", area)
+        level = all(abs(p[2] - pts[0][2]) * s < 1e-6 for p in pts)
+        plumb = all(abs(p[1] - pts[0][1]) * s < 1e-6 for p in pts)
+        both = profile.is_a() in ("IfcRectangleProfileDef", "IfcRectangleHollowProfileDef", "IfcCircleProfileDef", "IfcCircleHollowProfileDef", "IfcIShapeProfileDef")
+        if not (both or level and profile.is_a() == "IfcTShapeProfileDef" or plumb and profile.is_a() == "IfcUShapeProfileDef"):
+            return values
+        side = around * length
+        ends = 0.0 if math.dist(pts[0], pts[-1]) * s < 1e-6 else 2.0 * area
+        values.update({"OuterSurfaceArea": ("area", side), "GrossSurfaceArea": ("area", side + ends), "GrossVolume": ("volume", area * length)})
+        if not (getattr(e, "HasOpenings", None) or ()):
+            values.update({"NetSurfaceArea": ("area", side + ends), "NetVolume": ("volume", area * length)})
+        return values
+
+
 # ---- end of roofs, falls, bends, clipping and form changes ----------------------------------------------------------------------------
 
 
@@ -6788,6 +6930,11 @@ class _ChangeSet(_WallForms, _SolidForms):
                 for h in holes:  # its openings where their mirror images lie (1.33.0)
                     h["plan"] = [mirrored(p) for p in reversed(h["plan"])]
                 self.refit_slab_holes(e, holes)
+            elif self.path_run(e) is not None:  # a beam along a path (1.57.0): its exact mirror image, as a sloping slab's
+                plane, pl = self.plane_of(e), e.ObjectPlacement
+                R = _cs_compose(plane, _cs_compose(reflection, _cs_invert(plane)))
+                self.set_local(pl, _cs_compose(_cs_invert(_cs_placement(pl.PlacementRelTo)), _cs_compose(R, _cs_compose(_cs_placement(pl), self.MIRROR_X))))
+                self.mirror_shape(e, 0.0)
             elif e.is_a("IfcSpace") and self.space_body(e) is not None and self.space_storey(e) is not None:
                 self.mirror_space(e, _cs_placement(self.space_storey(e).ObjectPlacement), reflection)
             else:
@@ -16076,7 +16223,11 @@ class _ChangeSet(_WallForms, _SolidForms):
             return self.create_railing(op)
         if op.get("stair") is not None:
             raise DataspatiumError("stair is for IfcStair; %s takes shape" % cls)
-        shape = self.element_shape(op.get("shape"))
+        path = self.path_points(op, cls, op["shape"]) if isinstance(op.get("shape"), dict) and op["shape"].get("path") is not None else None
+        shape = self.element_shape(op.get("shape") if path is None else dict(op["shape"], along="x"))
+        if path is not None:  # catalogue 1.48.0: a beam along a polyline
+            run = next(((b[0] - a[0], b[1] - a[1]) for a, b in zip(path, path[1:]) if math.dist(a[:2], b[:2]) > 1e-6), (1.0, 0.0))
+            shape.update(path=path, heading=(run[0] / math.hypot(*run), run[1] / math.hypot(*run)), depth=sum(math.dist(a, b) for a, b in zip(path, path[1:])))
         whole, storey = self.element_storey(op)
         typ = self.element_type(op, cls)
         depth = shape["depth"]
@@ -16114,7 +16265,8 @@ class _ChangeSet(_WallForms, _SolidForms):
             self.relate_type(e, typ)
         if shape["profile"] == "type":
             self.associate(e, self.m.create_entity("IfcMaterialProfileSetUsage", ForProfileSet=profiles, CardinalPoint=5))
-            self.profile_axis(e, shape["along"], depth)
+            if path is None:
+                self.profile_axis(e, shape["along"], depth)
 
     def profile_axis(self, e, along, depth):
         """The 'Axis' (Curve3D) IFC4.3 asks of an element with an IfcMaterialProfileSetUsage, beside its body: the line its profile's
@@ -16278,6 +16430,8 @@ class _ChangeSet(_WallForms, _SolidForms):
     def element_placement(self, op, shape, storey, whole):
         """create_element's placement: at [x, y] and z metres in the storey's plane, its x axis turned rotation degrees counter-clockwise
         from the storey's; a polygon's at the storey's origin, z up, unturned, since its outline is in the storey's plane."""
+        if shape.get("path"):  # at its first point, x along its first stretch that is not plumb
+            return self.local_placement(storey, whole, *shape["path"][0], *[round(c, 12) + 0.0 for c in shape["heading"]])
         z = _cs_num(op, "z", 0.0)
         if shape["profile"] == "polygon":
             return self.local_placement(storey, whole, 0.0, 0.0, z, 1.0, 0.0)
@@ -16305,6 +16459,8 @@ class _ChangeSet(_WallForms, _SolidForms):
             profile = self.m.createIfcArbitraryClosedProfileDef("AREA", None, self.closed([(u(px), u(py)) for px, py in shape["outline"]]))
         else:
             profile = self.profile_def(shape, self.m.createIfcAxis2Placement2D(self.point(0.0, 0.0), None), shape.get("section"))
+        if shape.get("path"):
+            return self.path_body(shape, profile)
         if shape["along"] == "z":
             position = self.axis3(0, 0, 0)
         else:  # the profile's x across (the element's y), its y up (z), extruded along the element's x
@@ -18025,7 +18181,7 @@ class _ChangeSet(_WallForms, _SolidForms):
         GrossSurfaceArea with its two ends and GrossVolume; Net as Gross when it has no openings. None for another form."""
         face = self.right_prism(e)
         if face is None:
-            return None
+            return self.qto_path(e)
         area, perimeter, length = face[0], face[1], face[5]
         side = perimeter * length
         values = {"Length": ("length", length), "CrossSectionArea": ("area", area), "OuterSurfaceArea": ("area", side),

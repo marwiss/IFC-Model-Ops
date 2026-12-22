@@ -562,5 +562,65 @@ class FallsTest(GeometryTest):
         self.refused([self.deck(box, [[3, 4]], fall=1), {"tool": "create_slab_opening", "slab_id": "new-1", "outline": None, "at": [1, 1], "width": 1, "length": 1, "depth": 0.1, "side": None, "name": None}], "recess")
 
 
+class PathBeamTest(GeometryTest):
+    """create_element's shape.path (P-297)."""
+
+    def beam(self, path, ifc_class="IfcBeam", type=None, **shape):
+        shape = dict({"profile": "rectangle", "x": 0.2, "y": 0.4, "radius": None, "outline": None, "depth": None, "along": None, "path": path}, **shape)
+        return {"tool": "create_element", "storey": "Plan 1", "ifc_class": ifc_class, "predefined_type": None, "object_type": None, "name": "Beam", "at": None, "z": None,
+                "rotation": None, "shape": shape, "stair": None, "part_of": None, "host": None, **({"type": type} if type else {})}
+
+    def test_level_bend(self):
+        """An L of 4 and 3 m at 2.8 m: mitred at the corner, exact corners, volume and quantities."""
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs = made([self.beam([[0, 0, 2.8], [4, 0, 2.8], [4, 3, 2.8]])], schema)
+                e = cs.refs["new-1"]
+                self.assertAlmostEqual(measure(e)[0], 0.08 * 7, 6)
+                plan = {(0.0, -0.1), (0.0, 0.1), (4.1, -0.1), (3.9, 0.1), (4.1, 3.0), (3.9, 3.0)}
+                self.assertEqual(measure(e)[1], {p + (z,) for p in plan for z in (2.6, 3.0)})
+                self.assertEqual((quantities(e)["Length"], quantities(e)["CrossSectionArea"]), (7.0, 0.08))
+                self.assertEqual([(r.RepresentationIdentifier, r.RepresentationType) for r in e.Representation.Representations], [("Body", "Clipping"), ("Axis", "Curve3D")])
+                self.sound(model, e)
+
+    def test_knee_and_ring(self):
+        """A frame's leg and rafter in one vertical plane, and a tube closed round a square."""
+        model, cs = made([self.beam([[1, 1, 0], [1, 1, 3], [5, 1, 4]], profile="i", x=0.15, y=0.3, wall=0.0071, flange=0.0107),
+                          self.beam([[0, 0], [2, 0], [2, 2], [0, 2], [0, 0]], ifc_class="IfcMember", profile="rectangle_hollow", x=0.1, y=0.1, wall=0.01)])
+        frame, ring = cs.refs["new-1"], cs.refs["new-2"]
+        self.assertAlmostEqual(quantities(frame)["Length"], 3 + math.sqrt(17), 6)
+        self.assertAlmostEqual(quantities(ring)["GrossSurfaceArea"], 0.4 * 8, 6)
+        self.sound(model, frame, ring)
+        low = {p for p in measure(frame)[1] if p[2] == 0.0}
+        self.assertEqual({round(p[1], 4) for p in low} & {0.925, 1.075}, {0.925, 1.075}, "the flanges' width across the frame")
+
+    def test_unsymmetric_profile(self):
+        """An angle's volume depends on the side the path bends to, so only its length and section are stated."""
+        _model, cs = made([self.beam([[0, 0], [2, 0], [2, 2]], profile="l", x=0.1, y=0.1, wall=0.01)])
+        q = quantities(cs.refs["new-1"])
+        self.assertEqual((q["Length"], q["CrossSectionArea"]), (4.0, 0.0019))
+        self.assertNotIn("GrossVolume", q)
+
+    def test_typed_mirrored(self):
+        steps = [{"tool": "define_type", "kind": "beam", "name": "VKR", "layers": None, "profile": {"profile": "rectangle", "x": 0.1, "y": 0.2, "radius": None}, "material": "S355"},
+                 self.beam([[0, 0, 3], [3, 0, 3], [4, 2, 3]], type="new-1", profile="type", x=None, y=None)]
+        model, cs = made(steps)
+        e = cs.refs["new-2"]
+        self.assertEqual(el.get_material(e).is_a(), "IfcMaterialProfileSetUsage")
+        volume = measure(e)[0]
+        cs.apply([{"tool": "mirror_elements", "ids": [e.GlobalId], "start": [0, 0], "end": [1, 0]}, {"tool": "copy_elements", "ids": [e.GlobalId], "dx": 0, "dy": 0, "dz": 1}])
+        self.assertAlmostEqual(measure(e)[0], volume, 6)
+        self.assertLess(min(p[1] for p in measure(e)[1]), -1.9)
+        self.sound(model, e)
+
+    def test_refusals(self):
+        self.refused([self.beam([[0, 0, 0], [3, 0, 0], [3, 3, 2]])], "twist")
+        self.refused([self.beam([[0, 0], [3, 0], [0, 0.1]])], "at most 150")
+        self.refused([self.beam([[0, 0], [3, 0], [3, 0.05]])], "shorter than the mitres")
+        self.refused([self.beam([[0, 0], [3, 0]], depth=2)], "leave shape.depth")
+        self.refused([self.beam([[0, 0], [3, 0]], ifc_class="IfcColumn")], "beam or a member")
+        self.refused([dict(self.beam([[0, 0], [3, 0]]), at=[1, 1])], "leave at")
+
+
 if __name__ == "__main__":
     unittest.main()

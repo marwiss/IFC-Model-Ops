@@ -589,6 +589,10 @@ for every program that models through them: buttons and the mouse, code and AI, 
   drains: level at the edges and along the ridges midway between drains, by the least `fall` in percent or a `depth`, with a level underside
   or one parallel to the top. The body is an `IfcFacetedBrep` (all three schemas); area, perimeter and volume are exact, also net of openings
   through it, and it bounds the rooms over and under it.
+- **A beam along a polyline** (1.57.0, catalogue 1.48.0): `shape.path` on `create_element` runs an `IfcBeam` or `IfcMember` along two points
+  or more, level or up and down, open or closed. Each stretch is the profile extruded and clipped by the plane halfway to the next
+  (`IfcBooleanClippingResult`), so that they meet in mitres; the path is its Axis, a type's profile gets its
+  `IfcMaterialProfileSetUsage`, and mirroring gives the exact mirror image. A bend both sideways and in height is refused.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
