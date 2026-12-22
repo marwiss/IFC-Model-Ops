@@ -30,7 +30,7 @@ _spec.loader.exec_module(check_catalogue)
 # The limits the core holds with a constant of its own, by the catalogue's name.
 CONSTANTS = {"max_ids": CS.MAX_IDS, "max_parents": CS.MAX_PARENTS, "max_rooms": CS.MAX_ROOMS, "max_outline": CS.MAX_OUTLINE, "max_depth": CS.MAX_DEPTH,
              "curtain_max_height": CS.MAX_DEPTH, "max_layers_thickness": CS.MAX_LAYERS_THICKNESS, "min_wall_length": CS.MIN_WALL, "wall_max_slant": CS.MAX_WALL_SLANT, "wall_max_arc_radius": CS.MAX_ARC_RADIUS, "roof_max_sides": CS.MAX_ROOF_SIDES, "slab_max_drains": CS.MAX_DRAINS, "terrain_max_heights": CS.MAX_HEIGHTS, "path_max_points": CS.MAX_PATH_POINTS,
-             "max_days": CS.MAX_DAYS, "max_cost_values": CS.MAX_COST_VALUES, "max_layers": CS.MAX_LAYERS, "max_risers": CS.MAX_RISERS, "max_ramp_length": CS.MAX_RAMP_LENGTH, "max_railing_height": CS.MAX_RAILING_HEIGHT, "curtain_max_bays": CS.MAX_BAYS,
+             "max_days": CS.MAX_DAYS, "max_work_times": CS.MAX_WORK_TIMES, "max_day_periods": CS.MAX_PERIODS, "max_cost_values": CS.MAX_COST_VALUES, "max_layers": CS.MAX_LAYERS, "max_risers": CS.MAX_RISERS, "max_ramp_length": CS.MAX_RAMP_LENGTH, "max_railing_height": CS.MAX_RAILING_HEIGHT, "curtain_max_bays": CS.MAX_BAYS,
              "curtain_max_rows": CS.MAX_ROWS, "curtain_max_panels": CS.MAX_PANELS, "attribute_length": CS.IFC_TEXT,
              "template_properties": CS.MAX_TEMPLATE_PROPERTIES, "max_array": CS.MAX_ARRAY,
              "max_terrain_points": CS.MAX_TERRAIN_POINTS, "max_terrain_triangles": CS.MAX_TERRAIN_TRIANGLES, "max_psets": CS.MAX_PSETS, "max_properties": CS.MAX_PROPERTIES, "max_quantities": CS.MAX_QUANTITIES,
@@ -45,7 +45,7 @@ VALUE_LISTS = {"roof_shapes": list(CS.ROOF_TYPES), "material_categories": list(C
                "drawing_views": list(CS.DRAWING_VIEWS), "document_statuses": list(CS.DOCUMENT_STATUSES),
                "element_statuses": list(CS.ELEMENT_STATUSES), "task_types": list(CS.TASK_TYPES),
                "spatial_classes": list(CS.SPATIAL_CLASSES), "group_classes": list(CS.GROUP_CLASSES), "flow_directions": list(CS.FLOW_DIRECTIONS),
-               "schedule_types": list(CS.SCHEDULE_TYPES), "sequence_types": list(CS.SEQUENCE_TYPES),
+               "schedule_types": list(CS.SCHEDULE_TYPES), "calendar_types": list(CS.CALENDAR_TYPES), "sequence_types": list(CS.SEQUENCE_TYPES),
                "cost_schedule_types": list(CS.COST_SCHEDULE_TYPES), "cost_units": list(CS.COST_UNITS),
                "context_types": list(CS.CONTEXT_TYPES), "target_views": list(CS.TARGET_VIEWS), **{k + "_units": list(v[2]) for k, v in CS.UNIT_KINDS.items()}}
 

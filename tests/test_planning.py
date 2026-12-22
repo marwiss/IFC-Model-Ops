@@ -280,5 +280,114 @@ class CostTest(Case):
         self.refused(cs, {"tool": "create_cost_schedule", "name": "V", "currency": "SEK"}, "the model's currency is EUR")
 
 
+@unittest.skipUnless(HAS_IFCOPENSHELL, "IfcOpenShell is not installed")
+class CostEditTest(Case):
+    """edit_cost_item and remove_cost_item (1.59.0, catalogue 1.50.0)."""
+    OPS = [{"tool": "create_cost_schedule", "name": "Estimate", "identification": "K1", "currency": "SEK"},
+           {"tool": "create_cost_item", "name": "Walls", "values": [{"amount": 10, "category": "Material"}]},
+           {"tool": "create_cost_item", "parent": "new-2", "name": "Outer", "description": "Brick", "values": [{"amount": 5, "category": "Material", "unit_basis": {"value": 1, "unit": "m2"}}]},
+           {"tool": "create_cost_item", "parent": "new-3", "name": "Mortar"},
+           {"tool": "create_cost_item", "name": "Roof"}]
+
+    def test_edit(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                later = schema != "IFC2X3"
+                model, cs = self.start(schema, self.OPS)
+                item, count = cs.refs["new-3"], len(list(model))
+                guid = item.GlobalId
+                cs = core.ChangeSet(model)
+                cs.apply([{"tool": "edit_cost_item", "item": "Outer", "name": "Outer walls", "description": "", "values": [{"amount": 7, "category": "Material", "unit_basis": {"value": 1, "unit": "m2"}}]}])
+                self.assertEqual((item.GlobalId, item.Name, item.Description, len(list(model))), (guid, "Outer walls", None, count))
+                row = next(x for x in cs.cost_facts()["items"] if x["id"] == guid)
+                self.assertEqual([v["amount"] for v in row["values"]], [7])
+                self.assertEqual((len(row["items"]), row["parent"] is not None), (1, True))
+                if later:
+                    cs.apply([{"tool": "edit_cost_item", "item": guid, "identification": "1.1", "quantities": [{"name": "Area", "value": 12, "unit": "m2"}]}])
+                    row = next(x for x in cs.cost_facts()["items"] if x["id"] == guid)
+                    self.assertEqual((row["identification"], [q["value"] for q in row["quantities"]]), ("1.1", [12]))
+                    cs.apply([{"tool": "edit_cost_item", "item": guid, "quantities": [], "values": []}])
+                    self.assertEqual((item.CostQuantities, item.CostValues, len(model.by_type("IfcPhysicalSimpleQuantity"))), (None, None, 0))
+                else:
+                    self.refused(cs, {"tool": "edit_cost_item", "item": guid, "identification": "1"}, "no identification")
+                self.refused(cs, {"tool": "edit_cost_item", "item": guid}, "give name")
+                self.assertEqual(rule_errors(model), [])
+
+    def test_the_elements_quantities_stay(self):
+        model, cs = self.start("IFC4", self.OPS + [{"tool": "create_wall", "storey": "Plan 1", "start": [0, 0], "end": [4, 0], "height": 2, "thickness": 0.2},
+                                                   {"tool": "assign_cost", "item": "new-3", "ids": ["new-6"], "quantity_name": "NetSideArea"}])
+        item = cs.refs["new-3"]
+        self.refused(cs, {"tool": "edit_cost_item", "item": "Outer", "quantities": [{"name": "Area", "value": 12, "unit": "m2"}]}, "elements it covers")
+        cs.apply([{"tool": "edit_cost_item", "item": "Outer", "quantities": [], "name": "O"}])
+        self.assertEqual((item.Name, item.CostQuantities[0].Name), ("O", "NetSideArea"))
+
+    def test_remove(self):
+        for schema in SCHEMAS:
+            for nested, left in (("move", ["Outer", "Roof", "Mortar"]), ("delete", ["Roof"])):
+                with self.subTest(schema, nested=nested):
+                    model, cs = self.start(schema, self.OPS)
+                    walls, roof = cs.refs["new-2"], cs.refs["new-5"]
+                    guid = walls.GlobalId
+                    self.refused(cs, {"tool": "remove_cost_item", "item": "Walls", "confirm": True}, "nested delete")
+                    self.refused(cs, {"tool": "remove_cost_item", "item": "Walls", "nested": nested}, "confirm")
+                    cs = core.ChangeSet(model)
+                    cs.apply([{"tool": "remove_cost_item", "item": "Walls", "nested": nested, "confirm": True}])
+                    self.assertIn(guid, [d["guid"] for d in cs.deleted])
+                    facts = cs.cost_facts()
+                    names = {x["id"]: x["name"] for x in facts["items"]}
+                    self.assertEqual(sorted(names.values()), sorted(left))
+                    self.assertEqual([names[g] for g in facts["schedules"][0]["items"]], [x for x in left if x != "Mortar"])
+                    self.assertEqual(sum(1 for v in model.by_type("IfcCostValue")), 1 if nested == "move" else 0)
+                    self.assertEqual(roof.Name, "Roof")
+                    self.assertEqual(rule_errors(model), [])
+
+
+@unittest.skipUnless(HAS_IFCOPENSHELL, "IfcOpenShell is not installed")
+class CalendarTest(Case):
+    """create_work_calendar, edit_work_calendar and assign_work_calendar (1.59.0, catalogue 1.50.0)."""
+    WEEK = {"name": "Week", "weekdays": [1, 2, 3, 4, 5], "hours": [{"start": "12:15", "finish": "16:00"}, {"start": "07:00", "finish": "11:30"}]}
+    CALENDAR = {"tool": "create_work_calendar", "name": "Site hours", "identification": "C1", "predefined_type": "FIRSTSHIFT", "work_times": [WEEK],
+                "days_off": [{"name": "Summer", "start": "2027-07-12", "finish": "2027-08-06"}, {"name": "New Year", "start": "2027-01-01", "yearly": True}]}
+    OPS = [{"tool": "create_work_schedule", "name": "Main", "identification": "MS"}, {"tool": "create_task", "name": "Walls", "identification": "1", "start": "2027-04-01", "duration": 20}]
+
+    def test_calendar(self):
+        for schema in ("IFC4", "IFC4X3_ADD2"):
+            with self.subTest(schema):
+                model, cs = self.start(schema, self.OPS + [self.CALENDAR, {"tool": "assign_work_calendar", "calendar": "new-3", "ids": ["new-1"]}])
+                c, s, t = (cs.refs["new-%d" % i] for i in (3, 1, 2))
+                [got] = cs.schedule_facts()["calendars"]
+                self.assertEqual((got["name"], got["predefined_type"], got["assigned"]), ("Site hours", "FIRSTSHIFT", [s.GlobalId]))
+                self.assertEqual(got["work_times"], [{"name": "Week", "weekdays": [1, 2, 3, 4, 5], "hours": [{"start": "07:00", "finish": "11:30"}, {"start": "12:15", "finish": "16:00"}], "start": None, "finish": None}])
+                self.assertEqual(sorted(got["days_off"], key=str), sorted([{"name": "Summer", "start": "2027-07-12", "finish": "2027-08-06", "yearly": False},
+                                                                             {"name": "New Year", "start": "2027-01-01", "finish": None, "yearly": True}], key=str))
+                self.assertEqual(cs.schedule_facts()["tasks"][0]["schedule"], s.GlobalId, "the calendar is no schedule")
+                self.assertEqual(rule_errors(model), [])
+                cs.apply([{"tool": "edit_work_calendar", "calendar": "Site hours", "identification": "", "days_off": [], "work_times": [{"hours": [{"start": "06:00", "finish": "14:00"}]}]}])
+                [got] = cs.schedule_facts()["calendars"]
+                self.assertEqual((got["identification"], got["days_off"], got["work_times"][0]["weekdays"], got["assigned"]), (None, [], None, [s.GlobalId]))
+                self.assertEqual((len(model.by_type("IfcWorkTime")), len(model.by_type("IfcTimePeriod"))), (1, 1))
+                cs.apply([dict(self.CALENDAR, name="Nights"), {"tool": "assign_work_calendar", "calendar": "Nights", "ids": [s.GlobalId, t.GlobalId]}])
+                self.assertEqual([len(x["assigned"]) for x in cs.schedule_facts()["calendars"]], [0, 2])
+                self.assertTrue(any("left the calendar" in n for n in cs.notes))
+                cs.apply([{"tool": "assign_work_calendar", "calendar": "Nights", "ids": [t.GlobalId], "remove": True}])
+                self.assertEqual([len(x["assigned"]) for x in cs.schedule_facts()["calendars"]], [0, 1])
+                self.assertEqual(rule_errors(model), [])
+                cs.apply([{"tool": "delete_elements", "ids": [x.GlobalId for x in model.by_type("IfcWorkCalendar")], "confirm": True}])
+                self.assertEqual([len(model.by_type(k)) for k in ("IfcWorkCalendar", "IfcWorkTime", "IfcRecurrencePattern", "IfcTimePeriod", "IfcWorkSchedule")], [0, 0, 0, 0, 1])
+                self.assertEqual(rule_errors(model), [])
+
+    def test_refused(self):
+        _, cs = self.start("IFC4", self.OPS)
+        times = lambda **x: dict(self.CALENDAR, work_times=[x])  # noqa: E731
+        for op, words in ((times(weekdays=[0]), "1 for Monday"), (times(hours=[{"start": "22:00", "finish": "06:00"}]), "two periods"), (times(hours=[{"start": "25:00", "finish": "26:00"}]), "HH:MM"),
+                          (times(hours=[{"start": "07:00", "finish": "12:00"}, {"start": "11:00", "finish": "16:00"}]), "overlap"), (times(start="2027-02-02", finish="2027-01-01"), "before"),
+                          (dict(self.CALENDAR, work_times=[]), "1 to 200"), (dict(self.CALENDAR, days_off=[{"start": "2027-01-01", "finish": "2027-01-06", "yearly": True}]), "one day"),
+                          ({"tool": "edit_work_calendar", "calendar": "X", "name": "Y"}, "no work calendar")):
+            with self.subTest(op):
+                self.refused(cs, op, words)
+        _, cs = self.start("IFC2X3", self.OPS)
+        self.refused(cs, self.CALENDAR, "IFC2X3 has no IfcWorkCalendar")
+
+
 if __name__ == "__main__":
     unittest.main()

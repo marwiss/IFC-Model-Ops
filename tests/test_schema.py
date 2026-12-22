@@ -91,6 +91,19 @@ class SchemaTest(unittest.TestCase):
                 core.migrate_schema(base_model(now), asked)
             self.assertIn(words, str(caught.exception))
 
+    def test_header_names_no_version_that_is_not_known(self):
+        """IfcOpenShell's wheel for the browser gives its version as 0.0.0 (1.59.0)."""
+        import ifcopenshell
+        from unittest import mock
+        with mock.patch.object(ifcopenshell, "version", "0.0.0"):
+            said = core.set_header(base_model("IFC4"))["preprocessor"]
+            self.assertRegex(said, r"\(IfcOpenShell [0-9][^ ]*\)$")
+            self.assertNotIn("0.0.0", said)
+            with mock.patch("importlib.metadata.version", return_value="0.0.0"):
+                self.assertNotIn("0.0.0", core.set_header(base_model("IFC4"))["preprocessor"])
+                with mock.patch.object(ifcopenshell, "file", side_effect=RuntimeError):
+                    self.assertEqual(core._kernel_name(), "IfcOpenShell")
+
     def test_header(self):
         model = base_model("IFC4X3_ADD2")
         fn = model.header.file_name

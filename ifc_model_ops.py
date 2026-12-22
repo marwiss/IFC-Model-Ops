@@ -941,6 +941,11 @@ OPERATION_FIELDS = {
     "create_elements": "operation common items",
     "create_geographic_element": "name:200 description:200 object_type:200 predefined_type points triangles outline path width tree(at height crown trunk)",
     "edit_curtain_wall": "id lines(direction line at remove) panels(bay row type ifc_class)",
+    "edit_cost_item": "item name:200 identification:200 description:200 values(amount category unit_basis(value unit)) quantities(name:200 value unit)",
+    "remove_cost_item": "item nested confirm",
+    "create_work_calendar": "name:200 identification:200 description:200 predefined_type work_times(name:200 weekdays hours(start finish) start finish) days_off(name:200 start finish yearly)",
+    "edit_work_calendar": "calendar name:200 identification:200 description:200 predefined_type work_times(name:200 weekdays hours(start finish) start finish) days_off(name:200 start finish yearly)",
+    "assign_work_calendar": "calendar ids remove",
 }
 # ---- the operations' fields: end ----
 
@@ -4085,7 +4090,7 @@ class _Schedules:
         tasks: its root tasks}], tasks: [{id, name, identification, description, predefined_type, milestone, schedule, parent, start,
         finish, duration, worktime, completion, actual_start, actual_finish, critical, after: [{task, type, lag}], elements}]}. The
         ids are GlobalIds, the days YYYY-MM-DD, durations and lags days (null for one that is no number of days), and elements those
-        a task builds or takes down (phase_facts). Read in all three schemas."""
+        a task builds or takes down (phase_facts); calendars (1.59.0) are calendar_facts. Read in all three schemas."""
         old = self.m.schema == "IFC2X3"
         day = lambda v: (self.when(v) or "")[:10] or None  # noqa: E731
         guid = lambda e: e.GlobalId if e is not None else None  # noqa: E731
@@ -4107,7 +4112,7 @@ class _Schedules:
                       "predefined_type": s.WorkControlType if old else s.PredefinedType, "start": day(s.StartTime), "finish": day(s.FinishTime),
                       "plan": guid(plans.get(s.id())), "tasks": [t.GlobalId for t in self.root_tasks(s)]} for s in self.schedules()]
         return {"plans": [{"id": p.GlobalId, "name": _ifc_text(p.Name), "schedules": [s.GlobalId for s in self.schedules() if plans.get(s.id()) == p]} for p in self.m.by_type("IfcWorkPlan")],
-                "schedules": schedules, "tasks": tasks}
+                "schedules": schedules, "tasks": tasks, "calendars": self.calendar_facts()}
 
 
 # ---- end of the work's schedule ------------------------------------------------------------------------------------------------------
@@ -5952,7 +5957,305 @@ class _FormsBack:
         self.touch(wall)
 
 
-class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack):
+class _Calendars:
+    """The working time of the schedules (1.59.0, catalogue 1.50.0): work calendars with their working times and the days off, given to
+    schedules, tasks and resources. IFC2X3 has no IfcWorkCalendar."""
+    CALENDAR_TYPES = ("FIRSTSHIFT", "SECONDSHIFT", "THIRDSHIFT", "NOTDEFINED")  # IfcWorkCalendarTypeEnum without USERDEFINED
+    MAX_WORK_TIMES = 200  # work times, and days off, of one calendar
+    MAX_PERIODS = 24  # periods of a day
+
+    def new_calendars(self):
+        if self.m.schema == "IFC2X3":
+            raise DataspatiumError("IFC2X3 has no IfcWorkCalendar: upgrade the model to IFC4 or IFC 4.3 to give a schedule its working time")
+
+    def time_of_day(self, value, at):
+        """HH:MM or HH:MM:SS as an IfcTime."""
+        import datetime
+        try:
+            return datetime.time.fromisoformat(value).isoformat() if isinstance(value, str) and len(value) in (5, 8) and value[2] == ":" else self.refuse_time(value, at)
+        except ValueError:
+            return self.refuse_time(value, at)
+
+    @staticmethod
+    def refuse_time(value, at):
+        raise DataspatiumError("%s must be a time of day HH:MM, such as 07:00, not %r" % (at, value))
+
+    def day_span(self, x, at):
+        """(start, finish) of a work time or a day off: YYYY-MM-DD or None each."""
+        out = []
+        for key in ("start", "finish"):
+            day = self.phase_date(x.get(key))
+            if day is None and x.get(key) not in (None, ""):
+                raise DataspatiumError("%s.%s must be a date YYYY-MM-DD, such as 2027-03-01, or null" % (at, key))
+            out.append(day)
+        if out[0] and out[1] and out[1] < out[0]:
+            raise DataspatiumError("%s: finish %s is before start %s" % (at, out[1], out[0]))
+        return tuple(out)
+
+    def work_times(self, given):
+        """create_work_calendar's work_times checked: [(name, weekdays, periods, start, finish)]."""
+        if not isinstance(given, (list, tuple)) or not 1 <= len(given) <= self.MAX_WORK_TIMES:
+            raise DataspatiumError("work_times is a list of 1 to %d {name, weekdays, hours, start, finish}" % self.MAX_WORK_TIMES)
+        out = []
+        for i, x in enumerate(given):
+            at = "work_times[%d]" % i
+            if not isinstance(x, dict):
+                raise DataspatiumError("%s is {name, weekdays, hours, start, finish}" % at)
+            days, hours = x.get("weekdays"), x.get("hours") or []
+            if days is not None and (not isinstance(days, (list, tuple)) or not days or any(isinstance(d, bool) or not isinstance(d, (int, float)) or d not in range(1, 8) for d in days)):
+                raise DataspatiumError("%s.weekdays is a list of the days of the week, 1 for Monday to 7 for Sunday, or null for every day" % at)
+            if not isinstance(hours, (list, tuple)) or len(hours) > self.MAX_PERIODS or any(not isinstance(h, dict) for h in hours):
+                raise DataspatiumError("%s.hours is a list of at most %d {start, finish}, times of day HH:MM, or null for the whole day" % (at, self.MAX_PERIODS))
+            periods = sorted((self.time_of_day(h.get("start"), "%s.hours[%d].start" % (at, k)), self.time_of_day(h.get("finish"), "%s.hours[%d].finish" % (at, k))) for k, h in enumerate(hours))
+            if any(b <= a for a, b in periods):
+                raise DataspatiumError("%s.hours: each period finishes after it starts, the same day; give a night's work as two periods, one until 23:59 and one from 00:00" % at)
+            if any(q[0] < p[1] for p, q in zip(periods, periods[1:])):
+                raise DataspatiumError("%s.hours: the periods overlap" % at)
+            out.append((self.own_texts(x, "name")[0], sorted({int(d) for d in days}) if days is not None else None, periods) + self.day_span(x, at))
+        return out
+
+    def days_off(self, given):
+        """create_work_calendar's days_off checked: [(name, start, finish, yearly)]."""
+        if not isinstance(given, (list, tuple)) or len(given) > self.MAX_WORK_TIMES:
+            raise DataspatiumError("days_off is a list of at most %d {name, start, finish, yearly}" % self.MAX_WORK_TIMES)
+        out = []
+        for i, x in enumerate(given):
+            at = "days_off[%d]" % i
+            if not isinstance(x, dict) or x.get("yearly") not in (None, True, False):
+                raise DataspatiumError("%s is {name, start, finish, yearly}" % at)
+            start, finish = self.day_span(x, at)
+            if start is None:
+                raise DataspatiumError("%s needs start, the day off or the first of them" % at)
+            yearly = x.get("yearly") is True
+            if yearly and finish not in (None, start):
+                raise DataspatiumError("%s: a day off that comes back every year is one day; give each day of its own" % at)
+            out.append((self.own_texts(x, "name")[0], start, finish or start, yearly))
+        return out
+
+    def work_time(self, name, start, finish, pattern):
+        """An IfcWorkTime, whose days are Start and Finish in IFC4 and StartDate and FinishDate in IFC 4.3."""
+        t = self.m.create_entity("IfcWorkTime", Name=name, RecurrencePattern=pattern)
+        later = hasattr(t, "StartDate")
+        setattr(t, "StartDate" if later else "Start", start)
+        setattr(t, "FinishDate" if later else "Finish", finish)
+        return t
+
+    def working_times(self, times):
+        made = []
+        for name, days, periods, start, finish in times:
+            pattern = self.m.create_entity("IfcRecurrencePattern", RecurrenceType="DAILY" if days is None else "WEEKLY", WeekdayComponent=days,
+                                           TimePeriods=[self.m.create_entity("IfcTimePeriod", StartTime=a, EndTime=b) for a, b in periods] or None)
+            made.append(self.work_time(name, start, finish, pattern))
+        return made
+
+    def exception_times(self, days):
+        """Days off as IfcWorkCalendar's ExceptionTimes: the days from the first to the last, or one day of every year from the first on."""
+        made = []
+        for name, start, finish, yearly in days:
+            pattern = self.m.create_entity("IfcRecurrencePattern", RecurrenceType="YEARLY_BY_DAY_OF_MONTH", DayComponent=[int(start[8:])], MonthComponent=[int(start[5:7])]) if yearly else None
+            made.append(self.work_time(name, start, None if yearly else finish, pattern))
+        return made
+
+    def op_create_work_calendar(self, op):
+        """A work calendar (1.59.0) with a ref: an IfcWorkCalendar of the name, its Identification, Description and PredefinedType, declared
+        to the project. Its WorkingTimes are IfcWorkTimes that come back every day or on days of the week (IfcRecurrencePattern DAILY or
+        WEEKLY, 1 for Monday) with the periods of the day, from a day to a day; its ExceptionTimes the days off, some days or a day of
+        every year (YEARLY_BY_DAY_OF_MONTH). It works for what assign_work_calendar gives it."""
+        self.new_calendars()
+        name = self.own_name(op, "work calendar")
+        identification, description = self.own_texts(op, "identification", "description")
+        kind = self.one_of(op, "predefined_type", self.CALENDAR_TYPES, "IFC's IfcWorkCalendarTypeEnum")
+        if any((_ifc_text(c.Name) or "").lower() == name.lower() for c in self.m.by_type("IfcWorkCalendar")):
+            raise DataspatiumError("the model has a work calendar named %r already" % name)
+        times, off = self.work_times(op.get("work_times")), self.days_off(op.get("days_off") or [])
+        c = self.root("IfcWorkCalendar", name)
+        c.Identification, c.Description, c.PredefinedType = identification, description, kind or "NOTDEFINED"
+        c.WorkingTimes, c.ExceptionTimes = self.working_times(times), self.exception_times(off) or None
+        self.declare(c)
+        self.register(c)
+
+    def op_edit_work_calendar(self, op):
+        """A work calendar (1.59.0) changed in place, keeping its GlobalId and what it is assigned to: null leaves a field, an empty
+        identification or description takes it off, and work_times and days_off replace all it had (an empty days_off takes them off)."""
+        self.new_calendars()
+        c = self.one_named(op.get("calendar"), "calendar", "IfcWorkCalendar", "work calendar")
+        if all(op.get(k) is None for k in ("name", "identification", "description", "predefined_type", "work_times", "days_off")):
+            raise DataspatiumError("give name, identification, description, predefined_type, work_times or days_off")
+        name = self.own_name(op, "work calendar") if op.get("name") is not None else None
+        if name and any(x != c and (_ifc_text(x.Name) or "").lower() == name.lower() for x in self.m.by_type("IfcWorkCalendar")):
+            raise DataspatiumError("the model has a work calendar named %r already" % name)
+        kind = self.one_of(op, "predefined_type", self.CALENDAR_TYPES, "IFC's IfcWorkCalendarTypeEnum")
+        times = self.work_times(op["work_times"]) if op.get("work_times") is not None else None
+        off = self.days_off(op["days_off"]) if op.get("days_off") is not None else None
+        self.texts_changed(c, op, (("identification", "Identification"), ("description", "Description")))
+        c.Name, c.PredefinedType = name or c.Name, kind or c.PredefinedType
+        for given, make, attribute in ((times, self.working_times, "WorkingTimes"), (off, self.exception_times, "ExceptionTimes")):
+            if given is not None:
+                old = list(getattr(c, attribute) or ())
+                setattr(c, attribute, make(given) or None)
+                for t in old:
+                    self.drop(t)
+        self.touch(c)
+
+    def op_assign_work_calendar(self, op):
+        """What works by a calendar (1.59.0): schedules, tasks and resources, by one IfcRelAssignsToControl of the calendar. Each has one, so
+        what had another leaves it; a task without one of its own works by its schedule's. With remove true they leave this one. Dates and
+        durations stay as they are: IFC counts a duration in elapsed or working time by its DurationType."""
+        self.new_calendars()
+        c = self.one_named(op.get("calendar"), "calendar", "IfcWorkCalendar", "work calendar")
+        things = list(dict.fromkeys(self.elements(op)))
+        wrong = [e for e in things if not any(e.is_a(k) for k in ("IfcWorkControl", "IfcTask", "IfcResource"))]
+        if wrong:
+            raise DataspatiumError("%s: a work calendar is given to work schedules and plans, tasks and resources" % _ifc_list(["#%d %s" % (e.id(), e.is_a()) for e in wrong], 5))
+        ids, had = {e.id() for e in things}, set()
+        for r in [r for r in self.m.by_type("IfcRelAssignsToControl") if r.RelatingControl.is_a("IfcWorkCalendar")]:
+            mine = r.RelatingControl == c
+            if mine and op.get("remove") is not True:
+                continue
+            if not mine and op.get("remove") is True:
+                continue
+            left = [o for o in r.RelatedObjects if o.id() not in ids]
+            if len(left) == len(r.RelatedObjects):
+                continue
+            had |= {o.id() for o in r.RelatedObjects} & ids
+            if not mine:
+                self.notes.append("%s left the calendar %r for %r" % (_ifc_list([self.element_label(o) for o in r.RelatedObjects if o.id() in ids], 5), _ifc_text(r.RelatingControl.Name) or "", _ifc_text(c.Name) or ""))
+                self.touch_old(r.RelatingControl)
+            if left:
+                r.RelatedObjects = left
+            else:
+                self.remove_relation(r)
+        if op.get("remove") is True:
+            if not had:
+                raise DataspatiumError("none of them works by the calendar %r" % (_ifc_text(c.Name) or ""))
+        else:
+            self.relate("IfcRelAssignsToControl", c, "RelatingControl", "RelatedObjects", things)
+        for e in things:
+            self.touch_old(e)
+        self.touch_old(c)
+
+    def texts_changed(self, e, op, pairs):
+        """The texts of an object a step gives: null leaves one, and an empty text takes it off."""
+        for key, attribute in pairs:
+            if op.get(key) is not None:
+                setattr(e, attribute, self.own_texts(op, key)[0])
+
+    def calendar_facts(self):
+        """The model's work calendars as the operations take them: [{id, name, identification, description, predefined_type, work_times:
+        [{name, weekdays, hours: [{start, finish}], start, finish}], days_off: [{name, start, finish, yearly}], assigned: GlobalIds}]; a
+        time that comes back in another way than create_work_calendar writes has recurrence, its RecurrenceType, too."""
+        def span(t):
+            later = hasattr(t, "StartDate")
+            return {"start": t.StartDate if later else t.Start, "finish": t.FinishDate if later else t.Finish}
+        out = []
+        for c in self.m.by_type("IfcWorkCalendar") if self.m.schema != "IFC2X3" else ():
+            times, off = [], []
+            for t in c.WorkingTimes or ():
+                p = t.RecurrencePattern
+                got = {"name": _ifc_text(t.Name), "weekdays": sorted(p.WeekdayComponent) if p is not None and p.WeekdayComponent else None,
+                       "hours": [{"start": str(x.StartTime)[:5], "finish": str(x.EndTime)[:5]} for x in (p.TimePeriods or () if p is not None else ())], **span(t)}
+                times.append(got if p is None or p.RecurrenceType in ("DAILY", "WEEKLY") and p.Interval in (None, 1) else dict(got, recurrence=p.RecurrenceType))
+            for t in c.ExceptionTimes or ():
+                p = t.RecurrencePattern
+                yearly = p is not None and p.RecurrenceType == "YEARLY_BY_DAY_OF_MONTH"
+                got = {"name": _ifc_text(t.Name), **span(t), "yearly": yearly}
+                off.append(got if p is None or yearly else dict(got, recurrence=p.RecurrenceType))
+            out.append({"id": c.GlobalId, "name": _ifc_text(c.Name), "identification": _ifc_text(c.Identification), "description": _ifc_text(c.Description), "predefined_type": c.PredefinedType,
+                        "work_times": times, "days_off": off, "assigned": [o.GlobalId for r in (c.Controls or ()) if r.is_a("IfcRelAssignsToControl") for o in r.RelatedObjects]})
+        return out
+
+
+class _CostEdits:
+    """A cost item changed and removed (1.59.0, catalogue 1.50.0)."""
+    NESTED = ("delete", "move")
+
+    def own_cost_quantities(self, item):
+        """(the quantities that are the item's own, those of the elements it covers)."""
+        own, theirs = [], []
+        for q in item.CostQuantities or ():
+            (theirs if any(x.is_a("IfcElementQuantity") for x in self.m.get_inverse(q)) else own).append(q)
+        return own, theirs
+
+    def op_edit_cost_item(self, op):
+        """A cost item (1.59.0) changed in place, keeping its GlobalId, its place among the items, the items nested in it and the elements it
+        covers: null leaves a field, an empty identification or description takes it off, and values and quantities, as
+        create_cost_item takes them, replace the item's (an empty list takes them off). The quantities of elements it covers are theirs:
+        they are taken off with assign_cost."""
+        import ifcopenshell.guid
+        item = self.one_named(op.get("item"), "item", "IfcCostItem", "cost item")
+        if all(op.get(k) is None for k in ("name", "identification", "description", "values", "quantities")):
+            raise DataspatiumError("give name, identification, description, values or quantities")
+        old = self.m.schema == "IFC2X3"
+        name = self.own_name(op, "cost item") if op.get("name") is not None else None
+        if old and op.get("identification") is not None:
+            raise DataspatiumError("an IFC2X3 cost item has no identification; put it in the name, or upgrade the model")
+        values = self.cost_values(op["values"]) if op.get("values") is not None else None
+        quantities = self.cost_quantities(op["quantities"]) if op.get("quantities") is not None else None
+        if any(a is not None for a, _, _ in values or ()):
+            self.currency_set()
+        if quantities is not None and not old:
+            own, theirs = self.own_cost_quantities(item)
+            if theirs and quantities:
+                raise DataspatiumError("the quantity of the cost item %r is that of the elements it covers: take them off with assign_cost's remove first, or leave quantities null" % (_ifc_text(item.Name) or ""))
+            item.CostQuantities = [self.cost_quantity(*q) for q in quantities] + theirs or None
+            for q in own:
+                self.drop(q)
+        if name:
+            item.Name = name
+        self.texts_changed(item, op, (("description", "Description"),) + (() if old else (("identification", "Identification"),)))
+        if values is not None:
+            made = [self.cost_value(*v) for v in values]
+            if old:
+                for r in [r for r in self.m.by_type("IfcRelAssociatesAppliedValue") if item in r.RelatedObjects]:
+                    was, left = r.RelatingAppliedValue, [o for o in r.RelatedObjects if o != item]
+                    if left:
+                        r.RelatedObjects = left
+                    else:
+                        self.remove_relation(r)
+                        self.drop(was)
+                for v in made:
+                    self.m.create_entity("IfcRelAssociatesAppliedValue", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=[item], RelatingAppliedValue=v)
+            else:
+                was = list(item.CostValues or ())
+                item.CostValues = made or None
+                for v in was:
+                    self.drop(v)
+        self.touch(item)
+
+    def op_remove_cost_item(self, op):
+        """A cost item (1.59.0) removed with its values and quantities; the elements it covered stay. nested says what becomes of the items
+        nested in it: delete, they go too, all the way down, or move, they come where it was, in its parent or its schedule."""
+        self.confirmed(op, "removing a cost item")
+        item = self.one_named(op.get("item"), "item", "IfcCostItem", "cost item")
+        nested, inside = op.get("nested"), self.nested_under(item, "IfcCostItem")
+        if nested not in (None,) + self.NESTED:
+            raise DataspatiumError("nested is delete (the items in it go too) or move (they come where it was), or null")
+        if inside and nested is None:
+            raise DataspatiumError("the cost item %r holds %d others: give nested delete (they go too) or move (they come where it was)" % (_ifc_text(item.Name) or "", len(inside)))
+        parent, schedule = self.nested_in(item), self.cost_schedule_of(item)
+        if inside and nested == "move":
+            home, cls, one, many = (parent, "IfcRelNests", "RelatingObject", "RelatedObjects") if parent is not None else (schedule, "IfcRelAssignsToControl", "RelatingControl", "RelatedObjects")
+            if home is None:
+                raise DataspatiumError("the cost item %r is in no cost schedule, so there is nowhere to move what it holds" % (_ifc_text(item.Name) or ""))
+            for r in [r for r in self.m.get_inverse(item) if r.is_a("IfcRelNests") and r.RelatingObject == item]:
+                left = [o for o in r.RelatedObjects if o not in inside]
+                if left:
+                    r.RelatedObjects = left
+                else:
+                    self.remove_relation(r)
+            rel = next((r for r in self.m.get_inverse(home) if r.is_a() == cls and getattr(r, one) == home and item in getattr(r, many)), None)
+            if rel is None:
+                self.relate(cls, home, one, many, inside)
+            else:
+                setattr(rel, many, [x for o in getattr(rel, many) for x in ([o] + inside if o == item else [o])])
+            for x in inside:
+                self.touch_old(x)
+        home = parent if parent is not None else schedule
+        self.op_delete_elements({"ids": [item.id()], "confirm": True})
+        self.touch_old(home)
+
+
+class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits):
     """Applies a change set to an IfcOpenShell model and reports what it created, changed and deleted.
 
     The operations are the form "dataspatium-tools/1", which Dataregium takes in a change proposal as well; new operations and fields
@@ -6735,11 +7038,15 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             a curtain wall's lines moved, added and removed, and its panels changed, in one step (_CurtainGrid).
         copy_elements
             copies dimensions too.
+        edit_cost_item {item, name, identification, description, values, quantities}, remove_cost_item {item, nested, confirm}
+            a cost item changed in place and removed (_CostEdits).
+        create_work_calendar {name, identification, description, predefined_type, work_times, days_off}, edit_work_calendar, assign_work_calendar
+            the working time of schedules, tasks and resources (_Calendars).
         ChangeSet.guid_changes: [{id, guid_was, ifc_class, guid}]
             the base's rooted objects that are gone (guid null) or have another GlobalId after the whole change set (base_changes).
     """
 
-    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_context", "create_elements", "create_geographic_element")
+    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
@@ -26617,6 +26924,8 @@ def _work_facts(model, num):
         out["schedules"] = order({**keep(x, "name", "identification", "predefined_type", "start", "finish"), "plan": label(x["plan"])} for x in got["schedules"])
         out["tasks"] = order({**keep(x, "name", "identification", "predefined_type", "milestone", "start", "finish", "duration", "completion", "actual_start", "actual_finish"), "schedule": label(x["schedule"]),
                               "parent": label(x["parent"]), "after": order([label(a["task"]), a["type"], num(a["lag"])] for a in x["after"])} for x in got["tasks"])
+    if model.schema != "IFC2X3" and model.by_type("IfcWorkCalendar"):  # 1.59.0
+        out["calendars"] = order({**{k: v for k, v in x.items() if k not in ("id", "assigned")}, "assigned": sorted(label(g) for g in x["assigned"])} for x in cs.calendar_facts())
     if model.by_type("IfcCostItem"):
         got = cs.cost_facts()
         out["costs"] = {"currency": got["currency"], "items": order({
@@ -28651,6 +28960,23 @@ def _header_view(entries, schema, new):
     return tuple(["ViewDefinition [%s]" % (HEADER_VIEWS.get(schema) or "notYetAssigned")] + [e for e in entries if e not in views])
 
 
+def _kernel_name():
+    """'IfcOpenShell' with the version that is known: the package's, which a wheel built without one gives as 0.0.0, else the installed
+    distribution's, else the one its library writes in the header of a new file; the name alone when none of them says (1.59.0)."""
+    import importlib.metadata
+    import ifcopenshell
+    said = [str(getattr(ifcopenshell, "version", "") or "")]
+    try:
+        said.append(str(importlib.metadata.version("ifcopenshell") or ""))
+    except Exception:
+        pass
+    try:
+        said.append(str(ifcopenshell.file(schema="IFC4").header.file_name.preprocessor_version or "").replace("IfcOpenShell", "").strip())
+    except Exception:
+        pass
+    return " ".join(["IfcOpenShell"] + [v for v in said if v[:1].isdigit() and not v.startswith("0.0.0")][:1])
+
+
 def set_header(model, file_name=None, *, application=None, author=None, organization=None, authorization=None, new=False):
     """The STEP header of a model about to be written (1.58.0; buildingSMART's header guide): FILE_DESCRIPTION with the view definition
     (_header_view) and implementation level '2;1', and FILE_NAME with the file's name (a path is cut to it; None keeps the header's), the
@@ -28660,7 +28986,6 @@ def set_header(model, file_name=None, *, application=None, author=None, organiza
     empty), a text or a list of texts is written, and "" empties it. A file changed keeps the originating system of another program.
     Returns header_facts(model)."""
     import datetime
-    import ifcopenshell
     header, name = model.header, model.header.file_name
     schema = "IFC4X3" if str(model.schema).upper().startswith("IFC4X3") else str(model.schema).upper()
     given = {k: str((application or {}).get(k) or "").strip()[:255] for k in ("name", "version", "developer")}
@@ -28671,7 +28996,7 @@ def set_header(model, file_name=None, *, application=None, author=None, organiza
     said = str(name.name or "") if file_name is None else str(file_name)
     name.name = said.replace("\\", "/").rsplit("/", 1)[-1] or "model.ifc"
     name.time_stamp = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat()
-    name.preprocessor_version = "%s (IfcOpenShell %s)" % (("%s %s" % (given["name"], given["version"])).strip() if application else "ifc-model-ops %s" % __version__, ifcopenshell.version)
+    name.preprocessor_version = "%s (%s)" % (("%s %s" % (given["name"], given["version"])).strip() if application else "ifc-model-ops %s" % __version__, _kernel_name())
     origin = str(name.originating_system or "").strip()
     if application and (new or not origin or origin.startswith("IfcOpenShell") or origin.startswith(given["developer"] or given["name"]) or origin.startswith(given["name"])):
         name.originating_system = " - ".join(x for x in (given["developer"] or given["name"], given["name"], given["version"]) if x)

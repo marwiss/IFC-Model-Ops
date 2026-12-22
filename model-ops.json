@@ -15,7 +15,9 @@
     "examples": "The examples of all operations, taken in the catalogue's order, are one change set: a ref new-n in an example names what an earlier example created. An example that names an element of another model by its GlobalId or STEP id, takes a type from a library, or makes rooms (create_spaces) is not of that change set, and its refs are not counted."
   },
   "limits": {
-    "max_cost_values": {"value": 50, "unit": "count", "applies": "both", "where": "create_cost_item: values"},
+    "max_day_periods": {"value": 24, "unit": "count", "applies": "both", "where": "create_work_calendar and edit_work_calendar: the hours of one of work_times"},
+    "max_work_times": {"value": 200, "unit": "count", "applies": "both", "where": "create_work_calendar and edit_work_calendar: work_times, and days_off"},
+    "max_cost_values": {"value": 50, "unit": "count", "applies": "both", "where": "create_cost_item and edit_cost_item: values"},
     "max_days": {"value": 36500, "unit": "count", "applies": "both", "where": "create_task and set_task_time: duration, and link_tasks: lag, either way"},
     "terrain_max_heights": {"value": 100, "unit": "count", "applies": "both", "where": "edit_element: the points of heights"},
     "path_max_points": {"value": 100, "unit": "count", "applies": "both", "where": "create_element: the points of shape.path"},
@@ -331,6 +333,10 @@
     }
   },
   "enums": {
+    "calendar_types": {
+      "values": ["FIRSTSHIFT", "SECONDSHIFT", "THIRDSHIFT", "NOTDEFINED"],
+      "where": "create_work_calendar and edit_work_calendar: predefined_type"
+    },
     "geographic_kinds": {
       "values": ["VEGETATION", "SOIL_BORING_POINT", "USERDEFINED", "NOTDEFINED"],
       "where": "create_geographic_element: predefined_type; VEGETATION and SOIL_BORING_POINT are IFC 4.3's"
@@ -10097,6 +10103,563 @@
               {"bay": 2, "row": 1, "type": "0O2Fr$t4X7Zf8NOew3FLOK"}
             ]
           }
+        }
+      ]
+    },
+    {
+      "name": "edit_cost_item",
+      "since": "1.50.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Change a cost item in place: its name, texts, unit prices and own quantities.",
+      "description": "A cost item (item: its GlobalId, id, ref or name when only one has it) changed in place, keeping its GlobalId, its place among the items, the items nested in it and the elements it covers. null leaves a field. name is its new name; an empty identification or description takes it off. values and quantities are as create_cost_item takes them and replace all the item had of its own; an empty list takes them off. The quantities of the elements it covers (assign_cost's quantity_name) stay and are theirs: take them off with assign_cost's remove before giving the item its own. IFC2X3 has no identification and no quantities of an item.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "edit_cost_item"},
+          "item": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "name": {"type": ["string", "null"], "maxLength": 200, "pattern": "\\S"},
+          "identification": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 200},
+          "values": {
+            "type": ["array", "null"],
+            "maxItems": 50,
+            "items": {
+              "type": "object",
+              "properties": {
+                "amount": {"type": ["number", "null"]},
+                "category": {"type": ["string", "null"], "maxLength": 200},
+                "unit_basis": {
+                  "type": ["object", "null"],
+                  "properties": {
+                    "value": {"type": ["number", "null"], "exclusiveMinimum": 0},
+                    "unit": {"type": "string", "enum": ["m", "m2", "m3", "kg", "t", "h", "d"]}
+                  },
+                  "required": ["unit"],
+                  "additionalProperties": false
+                }
+              },
+              "additionalProperties": false,
+              "minProperties": 1
+            }
+          },
+          "quantities": {
+            "type": ["array", "null"],
+            "maxItems": 50,
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+                "value": {"type": "number", "minimum": 0},
+                "unit": {
+                  "type": "string",
+                  "enum": ["m", "m2", "m3", "kg", "t", "h", "d", "pcs"],
+                  "x-enum": "cost_units"
+                }
+              },
+              "required": ["name", "value", "unit"],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["tool", "item"],
+        "additionalProperties": false,
+        "minProperties": 3
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "item": {"type": ["integer", "string"]},
+          "name": {"type": ["string", "null"]},
+          "identification": {"type": ["string", "null"]},
+          "description": {"type": ["string", "null"]},
+          "values": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "amount": {"type": ["number", "null"]},
+                "category": {"type": ["string", "null"]},
+                "unit_basis": {
+                  "type": ["object", "null"],
+                  "properties": {
+                    "value": {"type": ["number", "null"]},
+                    "unit": {"type": "string", "enum": ["m", "m2", "m3", "kg", "t", "h", "d"]}
+                  }
+                }
+              }
+            }
+          },
+          "quantities": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {"type": "string"},
+                "value": {"type": "number"},
+                "unit": {
+                  "type": "string",
+                  "enum": ["m", "m2", "m3", "kg", "t", "h", "d", "pcs"],
+                  "x-enum": "cost_units"
+                }
+              }
+            }
+          }
+        }
+      },
+      "limits": ["text_length", "max_cost_values", "max_quantities"],
+      "examples": [
+        {
+          "tool": {
+            "item": "new-75",
+            "name": null,
+            "identification": "1.1b",
+            "description": "",
+            "values": [
+              {
+                "amount": 1290,
+                "category": "Material",
+                "unit_basis": {"value": 1, "unit": "m2"}
+              },
+              {
+                "amount": 640,
+                "category": "Labour",
+                "unit_basis": {"value": 1, "unit": "m2"}
+              }
+            ],
+            "quantities": null
+          },
+          "operation": {
+            "tool": "edit_cost_item",
+            "item": "new-75",
+            "identification": "1.1b",
+            "description": "",
+            "values": [
+              {
+                "amount": 1290,
+                "category": "Material",
+                "unit_basis": {"value": 1, "unit": "m2"}
+              },
+              {
+                "amount": 640,
+                "category": "Labour",
+                "unit_basis": {"value": 1, "unit": "m2"}
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "remove_cost_item",
+      "since": "1.50.0",
+      "effect": "delete",
+      "ref": "none",
+      "server": true,
+      "summary": "Remove a cost item, with the items nested in it or not.",
+      "description": "Remove a cost item (item: its GlobalId, id, ref or name when only one has it) with its unit prices and own quantities; the elements it covered stay. confirm must be true, which the person gives. When other items are nested in it, nested says what becomes of them: delete, they go too, all the way down, or move, they come where it was, in its parent item or its cost schedule. Ask the person which.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "remove_cost_item"},
+          "item": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "nested": {"type": ["string", "null"], "enum": ["delete", "move", null]},
+          "confirm": {"const": true}
+        },
+        "required": ["tool", "item", "confirm"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "item": {"type": ["integer", "string"]},
+          "nested": {"type": ["string", "null"]},
+          "confirm": {"type": "boolean"}
+        }
+      },
+      "limits": [],
+      "examples": [
+        {
+          "tool": {"item": "new-74", "nested": "move", "confirm": true},
+          "operation": {"tool": "remove_cost_item", "item": "new-74", "nested": "move", "confirm": true}
+        }
+      ]
+    },
+    {
+      "name": "create_work_calendar",
+      "since": "1.50.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Create a work calendar: when work goes on, and the days off.",
+      "description": "A work calendar (an IfcWorkCalendar, IFC4 and later) named name, with identification, description and predefined_type: FIRSTSHIFT, SECONDSHIFT, THIRDSHIFT or NOTDEFINED, or null. work_times says when work goes on: each is {name, weekdays, hours, start, finish}, weekdays a list of the days of the week, 1 for Monday to 7 for Sunday (null: every day), hours the periods of the day as {start, finish} in HH:MM (null: the whole day; a night's work is two periods), start and finish the days it holds from and to as YYYY-MM-DD (null: always). days_off are the days work does not go on: each is {name, start, finish, yearly}, from start to finish (null: the one day), or with yearly true that day of every year. assign_work_calendar gives it to schedules, tasks and resources. Do not guess working hours or public holidays; ask the person.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "create_work_calendar"},
+          "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "identification": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 200},
+          "predefined_type": {
+            "type": ["string", "null"],
+            "enum": ["FIRSTSHIFT", "SECONDSHIFT", "THIRDSHIFT", "NOTDEFINED", null],
+            "x-enum": "calendar_types"
+          },
+          "work_times": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 200,
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {"type": ["string", "null"], "maxLength": 200},
+                "weekdays": {
+                  "type": ["array", "null"],
+                  "minItems": 1,
+                  "maxItems": 7,
+                  "items": {"type": "integer", "minimum": 1, "maximum": 7}
+                },
+                "hours": {
+                  "type": ["array", "null"],
+                  "maxItems": 24,
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "start": {"type": "string", "pattern": "^[0-2][0-9]:[0-5][0-9]$"},
+                      "finish": {"type": "string", "pattern": "^[0-2][0-9]:[0-5][0-9]$"}
+                    },
+                    "required": ["start", "finish"],
+                    "additionalProperties": false
+                  }
+                },
+                "start": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+                "finish": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
+              },
+              "required": [],
+              "additionalProperties": false
+            }
+          },
+          "days_off": {
+            "type": ["array", "null"],
+            "maxItems": 200,
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {"type": ["string", "null"], "maxLength": 200},
+                "start": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+                "finish": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+                "yearly": {"type": ["boolean", "null"]}
+              },
+              "required": ["start"],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["tool", "name", "work_times"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string"},
+          "identification": {"type": ["string", "null"]},
+          "description": {"type": ["string", "null"]},
+          "predefined_type": {
+            "type": ["string", "null"],
+            "enum": ["FIRSTSHIFT", "SECONDSHIFT", "THIRDSHIFT", "NOTDEFINED", null],
+            "x-enum": "calendar_types"
+          },
+          "work_times": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {"type": ["string", "null"]},
+                "weekdays": {
+                  "type": ["array", "null"],
+                  "items": {"type": "integer"}
+                },
+                "hours": {
+                  "type": ["array", "null"],
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "start": {"type": "string"},
+                      "finish": {"type": "string"}
+                    },
+                    "required": ["start", "finish"],
+                    "additionalProperties": false
+                  }
+                },
+                "start": {"type": ["string", "null"]},
+                "finish": {"type": ["string", "null"]}
+              },
+              "required": ["name", "weekdays", "hours", "start", "finish"],
+              "additionalProperties": false
+            }
+          },
+          "days_off": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {"type": ["string", "null"]},
+                "start": {"type": "string"},
+                "finish": {"type": ["string", "null"]},
+                "yearly": {"type": ["boolean", "null"]}
+              },
+              "required": ["name", "start", "finish", "yearly"],
+              "additionalProperties": false
+            }
+          }
+        }
+      },
+      "limits": ["text_length", "max_work_times", "max_day_periods"],
+      "examples": [
+        {
+          "tool": {
+            "name": "Site hours",
+            "identification": "C1",
+            "description": null,
+            "predefined_type": "FIRSTSHIFT",
+            "work_times": [
+              {
+                "name": "Working week",
+                "weekdays": [1, 2, 3, 4, 5],
+                "hours": [
+                  {"start": "07:00", "finish": "11:30"},
+                  {"start": "12:15", "finish": "16:00"}
+                ],
+                "start": null,
+                "finish": null
+              }
+            ],
+            "days_off": [
+              {"name": "Summer break", "start": "2027-07-12", "finish": "2027-08-06", "yearly": null},
+              {"name": "New Year's Day", "start": "2027-01-01", "finish": null, "yearly": true}
+            ]
+          },
+          "operation": {
+            "tool": "create_work_calendar",
+            "name": "Site hours",
+            "identification": "C1",
+            "predefined_type": "FIRSTSHIFT",
+            "work_times": [
+              {
+                "name": "Working week",
+                "weekdays": [1, 2, 3, 4, 5],
+                "hours": [
+                  {"start": "07:00", "finish": "11:30"},
+                  {"start": "12:15", "finish": "16:00"}
+                ]
+              }
+            ],
+            "days_off": [
+              {"name": "Summer break", "start": "2027-07-12", "finish": "2027-08-06"},
+              {"name": "New Year's Day", "start": "2027-01-01", "yearly": true}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "edit_work_calendar",
+      "since": "1.50.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Change a work calendar in place.",
+      "description": "A work calendar (calendar: its GlobalId, id, ref or name when only one has it) changed in place, keeping its GlobalId and what works by it. null leaves a field; an empty identification or description takes it off. work_times and days_off are as create_work_calendar takes them and replace all it had; an empty days_off takes them off. get the calendar's times first (schedule_facts, calendars) and give them all again with the change. delete_elements removes a calendar.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "edit_work_calendar"},
+          "calendar": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "name": {"type": ["string", "null"], "maxLength": 200, "pattern": "\\S"},
+          "identification": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 200},
+          "predefined_type": {
+            "type": ["string", "null"],
+            "enum": ["FIRSTSHIFT", "SECONDSHIFT", "THIRDSHIFT", "NOTDEFINED", null],
+            "x-enum": "calendar_types"
+          },
+          "work_times": {
+            "type": ["array", "null"],
+            "minItems": 1,
+            "maxItems": 200,
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {"type": ["string", "null"], "maxLength": 200},
+                "weekdays": {
+                  "type": ["array", "null"],
+                  "minItems": 1,
+                  "maxItems": 7,
+                  "items": {"type": "integer", "minimum": 1, "maximum": 7}
+                },
+                "hours": {
+                  "type": ["array", "null"],
+                  "maxItems": 24,
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "start": {"type": "string", "pattern": "^[0-2][0-9]:[0-5][0-9]$"},
+                      "finish": {"type": "string", "pattern": "^[0-2][0-9]:[0-5][0-9]$"}
+                    },
+                    "required": ["start", "finish"],
+                    "additionalProperties": false
+                  }
+                },
+                "start": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+                "finish": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
+              },
+              "required": [],
+              "additionalProperties": false
+            }
+          },
+          "days_off": {
+            "type": ["array", "null"],
+            "maxItems": 200,
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {"type": ["string", "null"], "maxLength": 200},
+                "start": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+                "finish": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+                "yearly": {"type": ["boolean", "null"]}
+              },
+              "required": ["start"],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["tool", "calendar"],
+        "additionalProperties": false,
+        "minProperties": 3
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "calendar": {"type": ["integer", "string"]},
+          "name": {"type": ["string", "null"]},
+          "identification": {"type": ["string", "null"]},
+          "description": {"type": ["string", "null"]},
+          "predefined_type": {
+            "type": ["string", "null"],
+            "enum": ["FIRSTSHIFT", "SECONDSHIFT", "THIRDSHIFT", "NOTDEFINED", null],
+            "x-enum": "calendar_types"
+          },
+          "work_times": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {"type": ["string", "null"]},
+                "weekdays": {
+                  "type": ["array", "null"],
+                  "items": {"type": "integer"}
+                },
+                "hours": {
+                  "type": ["array", "null"],
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "start": {"type": "string"},
+                      "finish": {"type": "string"}
+                    },
+                    "required": ["start", "finish"],
+                    "additionalProperties": false
+                  }
+                },
+                "start": {"type": ["string", "null"]},
+                "finish": {"type": ["string", "null"]}
+              },
+              "required": ["name", "weekdays", "hours", "start", "finish"],
+              "additionalProperties": false
+            }
+          },
+          "days_off": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {"type": ["string", "null"]},
+                "start": {"type": "string"},
+                "finish": {"type": ["string", "null"]},
+                "yearly": {"type": ["boolean", "null"]}
+              },
+              "required": ["name", "start", "finish", "yearly"],
+              "additionalProperties": false
+            }
+          }
+        }
+      },
+      "limits": ["text_length", "max_work_times", "max_day_periods"],
+      "examples": [
+        {
+          "tool": {
+            "calendar": "new-89",
+            "name": null,
+            "identification": null,
+            "description": "Agreed with the neighbours",
+            "predefined_type": null,
+            "work_times": null,
+            "days_off": [
+              {"name": "Summer break", "start": "2027-07-12", "finish": "2027-08-06", "yearly": null}
+            ]
+          },
+          "operation": {
+            "tool": "edit_work_calendar",
+            "calendar": "new-89",
+            "description": "Agreed with the neighbours",
+            "days_off": [
+              {"name": "Summer break", "start": "2027-07-12", "finish": "2027-08-06"}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "assign_work_calendar",
+      "since": "1.50.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Give a work calendar to work schedules, tasks or resources.",
+      "description": "Give a work calendar (calendar: its GlobalId, id, ref or name when only one has it) to the work schedules, work plans, tasks and resources in ids. Each has one calendar, so what had another leaves it, which the notes say; a task without one of its own works by its schedule's. With remove true they leave this calendar instead. The tasks' dates and durations are not moved: give them with set_task_time.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "assign_work_calendar"},
+          "calendar": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "ids": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 500,
+            "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}
+          },
+          "remove": {"type": ["boolean", "null"]}
+        },
+        "required": ["tool", "calendar", "ids"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "calendar": {"type": ["integer", "string"]},
+          "ids": {
+            "type": "array",
+            "items": {"type": ["integer", "string"]}
+          },
+          "remove": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": ["max_ids"],
+      "examples": [
+        {
+          "tool": {"calendar": "new-89", "ids": ["new-69"], "remove": null},
+          "operation": {"tool": "assign_work_calendar", "calendar": "new-89", "ids": ["new-69"]}
         }
       ]
     }

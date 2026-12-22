@@ -693,6 +693,11 @@ for every program that models through them: buttons and the mouse, code and AI, 
   `merge_storeys` after them, name the object the base had, which `deleted` (as before, with the GlobalId an object had when it was
   deleted) does not. The STEP id tells objects apart that shared one GlobalId, and an object whose GlobalId another one took over is
   listed too. A server that asks for approval of what is changed or removed goes by this list. `ifc-model-ops` reports it as `guid_changes`.
+- **Cost items changed and removed** (1.59.0, catalogue 1.50.0): `edit_cost_item` changes a cost item's name, texts, unit prices and own
+  quantities in place; `remove_cost_item` takes it away, with the items nested in it or leaving them where it was.
+- **Work calendars** (1.59.0, catalogue 1.50.0): `create_work_calendar` makes an `IfcWorkCalendar` with its working times and days off,
+  `edit_work_calendar` changes it and `assign_work_calendar` gives it to work schedules, tasks and resources; `schedule_facts()` reads
+  them back as `calendars`. IFC2X3 has none. `set_header` no longer writes an IfcOpenShell version that the installed wheel does not give.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
