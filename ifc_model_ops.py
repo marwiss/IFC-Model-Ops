@@ -821,6 +821,117 @@ def _mesh_oriented(points, triangles):
     return out
 
 
+# ---- the operations' fields, written by tools/operation_fields.py from model-ops.json: begin ----
+OPERATION_FIELDS = {
+    "create_storeys_and_grid": "storeys(name:200 elevation description:200 long_name:200) building grid(x_spacing x_count y_spacing y_count)",
+    "define_type": "kind name:200 layers(material thickness category role) predefined_type material material_category operation partitioning width height lining_depth panel_material member_width member_depth transom_width transom_depth panel_thickness profile(profile x y radius wall flange fillet section)",
+    "create_wall": "storey start end thickness height name:200 type base partition load_bearing status",
+    "create_slab": "storey outline thickness name:200 type load_bearing status part_of slope(direction angle rise at)",
+    "create_roof": "storey shape outline pitch overhang thickness ridge base name:200 type status lower_pitch break direction",
+    "create_opening": "wall_id offset width height sill fill name:200 type side depth",
+    "create_element": "storey ifc_class predefined_type object_type:200 name:200 at z rotation shape(profile x y radius outline wall flange fillet section depth along) stair(risers riser_height tread_length width thickness landing turn first angle rise max_riser end) part_of host type curtain(start end height base bays bay_width rows row_height) part_names(panel:60 mullion:60 transom:60) ramp(length rise width thickness landing) railing(path height rail spacing panel sides inset)",
+    "create_spaces": "storey rooms(at index name:200 long_name:200 number:60 room_type:200 external) height default_name",
+    "set_properties": "ids materials profiles pset properties",
+    "set_classification": "ids materials profiles system code name:200 uri edition:200 source:200 dictionary_uri parents(code name:200 uri)",
+    "remove_classification": "ids materials profiles system code name",
+    "assign": "ids storey material category",
+    "set_material": "material category density resource(library version date library_uri code name:200 uri) rename:200 description:200",
+    "edit_element": "id name:200 start end outline thickness height width offset sill base pitch overhang type",
+    "transform_elements": "ids dx dy dz",
+    "delete_elements": "ids confirm contents container",
+    "set_site": "latitude longitude elevation crs eastings northings rotation site_name:200 vertical_datum:60",
+    "set_responsible_party": "organization role user_role designation contact_role contact_person",
+    "set_document": "ids name identification location description remove",
+    "set_group": "kind name ids predefined_type long_name:200 remove",
+    "set_approval": "name identifier status level description date ids remove",
+    "append_type": "library type",
+    "update_type": "id library",
+    "change_type": "ids type",
+    "purge_unused": "confirm",
+    "rotate_elements": "ids angle about",
+    "mirror_elements": "ids start end",
+    "copy_elements": "ids dx dy dz angle about",
+    "lift_type": "library type",
+    "edit_fill_type": "type operation partitioning lining_depth lining_thickness frame_depth width height",
+    "create_dormer": "roof_id side center shape width height setback pitch overhang thickness wall_thickness window_width window_height sill name:200 status",
+    "set_reference_designation": "designations(id designation:200)",
+    "split_wall": "id at",
+    "merge_walls": "ids",
+    "align_walls": "ids to side",
+    "extend_walls": "ids to",
+    "create_footings": "ids width depth name:200 type",
+    "change_class": "ids ifc_class predefined_type object_type:200 detach",
+    "define_pset_template": "name:200 description:1000 applicable_entity template_type library properties(name description measure values)",
+    "set_attributes": "items(id name description long_name object_type tag)",
+    "create_assembly": "ids name:200 predefined_type object_type:200 type_name:200",
+    "array_elements": "ids count dx dy dz assembly",
+    "remove_assembly": "ids",
+    "create_coverings": "ids predefined_type type thickness height side name:200 base top",
+    "create_slab_opening": "slab_id outline at width length depth side name:200",
+    "define_type_from_element": "id name:200",
+    "create_separation_line": "storey start end name:200",
+    "create_terrain": "grid(origin step rows) points triangles name:200",
+    "cut_terrain": "id outline level slope margin within keep",
+    "create_building": "name:200 long_name:200 description:200 at elevation rotation site",
+    "create_existing_building": "name:200 outline base height top status building roof(shape eaves ridge_along) mesh(points triangles)",
+    "create_property_line": "outline points kind name:200 land_id:200",
+    "copy_building": "id name:200 at elevation rotation mirror",
+    "remove_properties": "ids materials profiles pset properties confirm",
+    "set_quantities": "ids qto method quantities",
+    "remove_psets": "ids materials profiles psets confirm",
+    "compute_quantities": "ids",
+    "tidy_owner_history": "anonymise confirm",
+    "tidy_relations": "confirm",
+    "create_drawing": "name:200 identification:200 target_view target_scale camera(location axis ref_direction) volume(width height near far) storey members labels(element text:200 position extent) sheet(identification name revision status)",
+    "update_drawing": "id name:200 identification:200 target_view target_scale camera(location axis ref_direction) volume(width height near far) storey members labels(element text:200 position extent) sheet(identification name revision status)",
+    "remove_drawing": "id confirm",
+    "set_material_style": "material target_view target_scale curve(colour width) hatching(angle spacing colour width) fill remove",
+    "set_status": "ids status",
+    "create_phase": "name:200 identification:200 description:200 schedule predefined_type start finish sequence_after",
+    "assign_phase": "ids phase remove",
+    "remove_phase": "id confirm",
+    "edit_type": "id name:200 predefined_type layers(material thickness category role)",
+    "create_site": "name:200 long_name:200 description:200 at elevation rotation",
+    "create_grid": "name:200 container storeys rectangular(x_spacing x_count y_spacing y_count) radial(center radii angles start_angle end_angle inner outer) u_axes(tag start end arc(center radius start_angle end_angle)) v_axes(tag start end arc(center radius start_angle end_angle)) origin rotation",
+    "edit_grid": "grid changes(tag move rename:200 add start end arc(center radius start_angle end_angle) remove)",
+    "create_dimension": "container points name:200 description:200",
+    "create_spatial": "ifc_class parent name:200 long_name:200 description:200 predefined_type object_type:200 usage_type at elevation rotation",
+    "set_entity_attributes": "id attributes",
+    "add_to_assembly": "whole ids",
+    "create_group": "ifc_class name:200 description:200 object_type:200 long_name:200 predefined_type ids parent spatial origin_port",
+    "create_port": "element name:200 flow_direction predefined_type system_type object_type:200 at",
+    "connect_ports": "port other realizing_element remove",
+    "normalize_georeference": "crs eastings northings height rotation",
+    "attach_fill": "ids host",
+    "rebase_coordinates": "point conversion crs confirm",
+    "merge_storeys": "ids into confirm",
+    "edit_storey": "storey name:200 description:200 long_name:200 elevation contents",
+    "adopt_guids": "pairs(id global_id) library by distance ids confirm",
+    "renew_guids": "ids confirm",
+    "remove_representation": "ids identifier empty confirm",
+    "rebuild_as_extrusion": "ids tolerance openings first_layer",
+    "merge_stacked": "ids confirm",
+    "repair_geometry": "ids tolerance",
+}
+# ---- the operations' fields: end ----
+
+
+def _operation_fields(text):
+    """A row of OPERATION_FIELDS read: {field: (the longest text or None, the fields of its objects or None)}."""
+    out, stack, at = {}, [], 0
+    here = out
+    for word in re.findall(r"[()]|[^\s()]+", text):
+        if word == "(":
+            stack.append(here)
+            here = here[at][1]
+        elif word == ")":
+            here = stack.pop()
+        else:
+            at, _, most = word.partition(":")
+            here[at] = (int(most) if most else None, {})
+    return out
+
+
 class _ChangeSet:
     """Applies a change set to an IfcOpenShell model and reports what it created, changed and deleted.
 
@@ -18661,6 +18772,37 @@ class _ChangeSet:
             if h != self.owner and h not in modified.values() and not self.m.get_total_inverses(h):
                 self.m.remove(h)
 
+    # ---- the catalogue's fields and lengths (P-403): begin ---------------------------------------------------------------------
+    def checked_fields(self, op, name):
+        """A step held to the catalogue's fields (OPERATION_FIELDS): a field it does not know is refused, also in an object of the
+        step, since a misspelled or newer field that is passed over does something else than was asked for; a text that gives
+        something its name or its description and is longer than the catalogue lets it be is shortened, with a note. The step as
+        given is not changed."""
+        row = OPERATION_FIELDS.get(name)
+        if row is None:
+            return op
+        if isinstance(row, str):
+            row = OPERATION_FIELDS[name] = _operation_fields(row)
+
+        def held(value, known, where):
+            unknown = [str(k) for k in value if k not in known and not (k == "tool" and not where)]
+            if unknown:
+                raise DataspatiumError("%s takes no field %s; its fields are %s" % (name + (": " + where if where else ""), ", ".join(unknown), ", ".join(known)))
+            out = dict(value)
+            for key, v in value.items():
+                most, inner = known.get(key, (None, None))
+                at = (where + "." if where else "") + str(key)
+                if inner and isinstance(v, dict):
+                    out[key] = held(v, inner, at)
+                elif inner and isinstance(v, (list, tuple)):
+                    out[key] = [held(x, inner, at) if isinstance(x, dict) else x for x in v]
+                elif most and isinstance(v, str) and len(v.strip()) > most:
+                    out[key] = v.strip()[:most].rstrip()
+                    self.note_once("%s: %s was longer than %d characters and is shortened to them: %s..." % (name, at, most, v.strip()[:40]))
+            return out
+        return held(op, row, "")
+    # ---- the catalogue's fields and lengths (P-403): end -----------------------------------------------------------------------
+
     def apply_all(self, ops):
         for i, op in enumerate(ops):
             name = op.get("tool") if isinstance(op, dict) else None
@@ -18671,7 +18813,7 @@ class _ChangeSet:
             self._squared = []
             try:
                 with self.deriving(self.steps_done + 1):
-                    fn(op)
+                    fn(self.checked_fields(op, name))
                     self.owner_copies(mark["top"])
             except DataspatiumError as exc:
                 self.unsquare()

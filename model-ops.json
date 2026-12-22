@@ -42,8 +42,8 @@
     "text_length": {
       "value": 200,
       "unit": "characters",
-      "applies": "validator",
-      "where": "the texts the validator cuts to this length: names, descriptions, long names, set_approval's texts, set_reference_designation's designations, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name; define_pset_template's names, ifc_class and predefined_type of change_class, create_assembly's name, predefined_type, object_type and type_name, create_coverings' name, create_slab_opening's name, define_type_from_element's name, create_separation_line's storey and name, create_terrain's name, create_building's name, long_name and description, create_storeys_and_grid's building, create_existing_building's name and building, create_property_line's name and land_id, copy_building's id and name, create_phase's name, identification, description, schedule and sequence_after, assign_phase's phase and remove_phase's id, edit_type's name, create_site's name, long_name and description, create_building's site, create_grid's name, container, storeys and tags, edit_grid's grid and tags, create_dimension's container, name and description, set_properties' materials and profiles, create_spatial's parent, name, long_name, description and object_type, remove_psets' and remove_properties' materials and profiles, delete_elements' container, create_group's name, description, object_type, long_name and spatial, create_port's name and object_type (set_attributes has attribute_length)"
+      "applies": "both",
+      "where": "the texts the validator cuts to this length: names, descriptions, long names, set_approval's texts, set_reference_designation's designations, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name; define_pset_template's names, ifc_class and predefined_type of change_class, create_assembly's name, predefined_type, object_type and type_name, create_coverings' name, create_slab_opening's name, define_type_from_element's name, create_separation_line's storey and name, create_terrain's name, create_building's name, long_name and description, create_storeys_and_grid's building, create_existing_building's name and building, create_property_line's name and land_id, copy_building's id and name, create_phase's name, identification, description, schedule and sequence_after, assign_phase's phase and remove_phase's id, edit_type's name, create_site's name, long_name and description, create_building's site, create_grid's name, container, storeys and tags, edit_grid's grid and tags, create_dimension's container, name and description, set_properties' materials and profiles, create_spatial's parent, name, long_name, description and object_type, remove_psets' and remove_properties' materials and profiles, delete_elements' container, create_group's name, description, object_type, long_name and spatial, create_port's name and object_type (set_attributes has attribute_length); the core shortens to it, with a note, the texts that name or describe what a step makes or changes, and takes a text that names what is there already as it is (since 1.48.0)"
     },
     "attribute_length": {
       "value": 255,
@@ -72,13 +72,13 @@
     "room_number_length": {
       "value": 60,
       "unit": "characters",
-      "applies": "validator",
+      "applies": "both",
       "where": "create_spaces: rooms[].number"
     },
     "vertical_datum_length": {
       "value": 60,
       "unit": "characters",
-      "applies": "validator",
+      "applies": "both",
       "where": "set_site: vertical_datum"
     },
     "part_name_length": {

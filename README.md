@@ -575,12 +575,17 @@ for every program that models through them: buttons and the mouse, code and AI, 
   `courtyards` with why, `create_spaces` makes no room of it, and the walls, doors and windows along it are external (IsExternal and the
   space boundaries). `create_spaces` makes an outdoor space of a listed room with `external` true. Without slabs or a roof the model
   does not tell, and the area stays a room as before; an IsExternal that the model had already stays, with a note.
+- **The catalogue's fields and lengths in the core** (catalogue 1.48.0): the core refuses a step with a field its operation does not have,
+  also inside an object of the step, and names the fields it has; before, such a field was passed over. A name or a description longer
+  than the catalogue's 200 characters, and a room number or a vertical datum longer than 60, is shortened to them with a note, where
+  the core used 255. The table the core reads is written from the catalogue by `tools/operation_fields.py --write`.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
 IfcOpenShell and are skipped without it):
 
     python -I tools/check_catalogue.py
+    python -I tools/operation_fields.py
     python -I tools/conformance.py
     python -I -m unittest discover -s tests
 
