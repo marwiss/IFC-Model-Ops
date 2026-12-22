@@ -392,5 +392,86 @@ class ClassDescriptionTest(unittest.TestCase):
                 self.assertTrue(any("is replaced" in n for n in cs.notes))
 
 
+class PlanSymbolTest(unittest.TestCase):
+    def curves(self, e):
+        """The symbol's curves in metres in the door's coordinates, through its map."""
+        cs = core.ChangeSet(e.file if hasattr(e.file, "by_type") else e.wrapped_data.file)
+        rep, = cs.plan_reps(e)
+        item, = rep.Items
+        if item.is_a("IfcMappedItem"):
+            rep = item.MappingSource.MappedRepresentation
+        self.assertEqual((rep.RepresentationType, rep.ContextOfItems.ContextType, rep.ContextOfItems.TargetView), ("GeometricCurveSet", "Plan", "PLAN_VIEW"))
+        return [[(round(x * cs.scale, 4), round(y * cs.scale, 4)) for x, y in pts] for pts in cs.symbol_points(rep)]
+
+    def test_symbols_follow(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model = house(schema)
+                cs = run(model, *BOX, {"tool": "define_type", "kind": "door", "name": "D1", "operation": "SINGLE_SWING_LEFT", "width": 0.9, "height": 2.1},
+                         {"tool": "create_opening", "wall_id": "new-1", "offset": 1, "type": "new-5"}, {"tool": "create_opening", "wall_id": "new-3", "offset": 1, "type": "new-5"},
+                         {"tool": "create_opening", "wall_id": "new-2", "offset": 1, "width": 1.2, "height": 1.2, "sill": 0.9, "fill": "window"},
+                         {"tool": "create_plan_symbols"})
+                kind, door, other, window = (cs.refs["new-%d" % n] for n in (5, 6, 7, 8))
+                got = self.curves(door)
+                d, r = got[2][0][1], 0.9 - 2 * got[0][1][0]
+                hinge = got[0][1][0]
+                self.assertEqual(got[2], [(hinge, d), (hinge, round(d + r, 4))])
+                self.assertEqual((got[3][0], got[3][-1]), ((hinge, round(d + r, 4)), (round(hinge + r, 4), d)))
+                self.assertEqual(len(kind.RepresentationMaps), 2)
+                self.assertEqual(len(self.curves(window)), 5)
+                self.assertEqual(rule_errors(model), [])
+                # flipped by hand: the other hand's type has the symbol with the hinges on the right
+                run(model, {"tool": "flip_fill", "ids": [door.GlobalId], "flip": "hand"})
+                self.assertNotEqual(el.get_type(door), kind)
+                self.assertEqual(self.curves(door)[2][0][0], round(0.9 - hinge, 4))
+                self.assertEqual(self.curves(other)[2][0][0], hinge)
+                run(model, {"tool": "flip_fill", "ids": [door.GlobalId, window.GlobalId], "flip": "side"})
+                self.assertEqual(self.curves(door)[2][0][0], hinge)
+                # the type made wider, a window made wider, a copy, and a door more
+                run(model, {"tool": "edit_fill_type", "type": kind.GlobalId, "lining_depth": 0.12, "operation": "DOUBLE_DOOR_SINGLE_SWING"}, {"tool": "edit_element", "id": window.GlobalId, "width": 1.5})
+                self.assertEqual(len(self.curves(other)), 6)
+                self.assertEqual(max(p[0] for c in self.curves(other) for p in c), 0.9)
+                self.assertAlmostEqual(self.curves(window)[1][1][0] - self.curves(window)[0][0][0], 1.5, 3)
+                cs = run(model, {"tool": "copy_elements", "ids": [other.GlobalId], "dx": -2, "dy": 0, "dz": 0}, {"tool": "create_opening", "wall_id": BOXES(model)[3], "offset": 1, "type": kind.GlobalId})
+                for e in (cs.refs["new-1"], cs.refs["new-2"]):
+                    self.assertEqual(len(self.curves(e)), 6)
+                self.assertEqual(rule_errors(model), [])
+                self.assertGreater(measure(other)[0], 0)
+                run(model, {"tool": "create_plan_symbols", "remove": True})
+                for cls in ("IfcGeometricCurveSet",):
+                    self.assertEqual(len(model.by_type(cls)), 0)
+                self.assertEqual(rule_errors(model), [])
+
+    def test_operations(self):
+        """Every operation of the catalogue draws, each within reach of the opening."""
+        model = house("IFC4")
+        ops = core.ChangeSet.DOOR_OPERATIONS
+        cs = run(model, *[{"tool": "define_type", "kind": "door", "name": o, "operation": o, "width": 1.0, "height": 2.1} for o in ops], wall([0, 0], [30, 0]),
+                 *[{"tool": "create_opening", "wall_id": "new-%d" % (len(ops) + 1), "offset": 1 + 2 * i, "type": "new-%d" % (i + 1)} for i in range(len(ops))], {"tool": "create_plan_symbols"})
+        counts = {o: len(self.curves(cs.refs["new-%d" % (len(ops) + 2 + i)])) for i, o in enumerate(ops)}
+        self.assertEqual(counts, {"SINGLE_SWING_LEFT": 4, "SINGLE_SWING_RIGHT": 4, "DOUBLE_SWING_LEFT": 6, "DOUBLE_SWING_RIGHT": 6, "DOUBLE_DOOR_SINGLE_SWING": 6,
+                                  "DOUBLE_DOOR_DOUBLE_SWING": 10, "SLIDING_TO_LEFT": 5, "SLIDING_TO_RIGHT": 5, "DOUBLE_DOOR_SLIDING": 8})
+
+    def test_another_program_s_symbol_stays(self):
+        model = house("IFC4")
+        window = run(model, *BOX, {"tool": "create_opening", "wall_id": "new-2", "offset": 1, "width": 1.2, "height": 1.2, "sill": 0.9, "fill": "window"}).refs["new-5"]
+        cs = core.ChangeSet(model)
+        theirs = model.createIfcShapeRepresentation(cs.plan_annotation_context(), "Annotation", "Annotation2D", [cs.annotation_curve([(0.0, 0.0), (1.0, 0.0)])])
+        window.Representation.Representations = list(window.Representation.Representations) + [theirs]
+        cs = run(model, {"tool": "create_plan_symbols"}, {"tool": "edit_element", "id": window.GlobalId, "width": 1.0})
+        self.assertTrue(any("another form" in n for n in cs.notes), cs.notes)
+        self.assertIn(theirs, window.Representation.Representations)
+        run(model, {"tool": "create_plan_symbols", "ids": [window.GlobalId], "replace": True})
+        self.assertEqual(len(self.curves(window)), 5)
+        plain = run(model, {"tool": "create_opening", "wall_id": BOXES(model)[0], "offset": 1, "width": 0.9, "height": 2.1, "fill": "door"}, {"tool": "create_plan_symbols"})
+        self.assertTrue(any("no operation that says" in n for n in plain.notes), plain.notes)
+        refused(self, model, "is no door", {"tool": "create_plan_symbols", "ids": [model.by_type("IfcWall")[0].GlobalId]})
+        refused(self, house("IFC4"), "no doors or windows", {"tool": "create_plan_symbols"})
+
+
+def BOXES(model):
+    return [w.GlobalId for w in sorted(model.by_type("IfcWall"), key=lambda w: w.id())]
+
+
 if __name__ == "__main__":
     unittest.main()

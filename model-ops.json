@@ -44,7 +44,7 @@
       "value": 500,
       "unit": "count",
       "applies": "both",
-      "where": "ids of set_properties, set_classification, assign, transform_elements, rotate_elements, mirror_elements, copy_elements, delete_elements, set_document, set_group, set_approval, change_type, set_reference_designation (its designations), align_walls, extend_walls, create_footings, change_class, set_attributes (its items), create_assembly, remove_assembly, array_elements (its ids, and the copies of one step), create_coverings, set_constituents, flip_fill, update_coverings, set_status, assign_phase, add_to_assembly and create_group (its ids); the items of create_elements; materials and profiles of set_properties, materials of set_classification and remove_classification, remove_psets, remove_properties and set_quantities; storeys of create_grid"
+      "where": "ids of set_properties, set_classification, assign, transform_elements, rotate_elements, mirror_elements, copy_elements, delete_elements, set_document, set_group, set_approval, change_type, set_reference_designation (its designations), align_walls, extend_walls, create_footings, change_class, set_attributes (its items), create_assembly, remove_assembly, array_elements (its ids, and the copies of one step), create_coverings, create_plan_symbols, set_constituents, flip_fill, update_coverings, set_status, assign_phase, add_to_assembly and create_group (its ids); the items of create_elements; materials and profiles of set_properties, materials of set_classification and remove_classification, remove_psets, remove_properties and set_quantities; storeys of create_grid"
     },
     "max_parents": {
       "value": 16,
@@ -11143,6 +11143,69 @@
             "id": "2Vh0sPq9r7Lx3mNaKd8TfW",
             "image": "textures/ortho.jpg",
             "extent": {"origin": [-20, -20], "width": 60, "height": 40}
+          }
+        }
+      ]
+    },
+    {
+      "name": "create_plan_symbols",
+      "since": "1.51.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Give doors and windows the symbols other programs draw them with in a plan, such as a door's leaf and swing.",
+      "description": "Give doors and windows their plan symbols in the file, so that other programs draw them in a plan: a 2D representation ('Annotation', GeometricCurveSet) in the Plan context's Annotation sub-context for plan views. A door's symbol is its two jambs and its leaf open at right angles with the arc it swings in, drawn from its OperationType on the side it opens to: one leaf or two, swinging both ways, one fixed beside one that swings, or a sliding or folding leaf with an arrow toward where it goes; a door of another operation (such as a roller shutter), or that states none, gets no symbol and is named in a note. A window's is its jambs, the faces of its frame and its glass. ids are doors, windows or their types (null: every door and window of the model, and every type of them with a shape). A type with a shape gets the symbol in an IfcRepresentationMap of its own that all its doors and windows map, so naming one of them gives it to them all; one without a type gets its own. The symbols follow in later steps: a door flipped, moved, copied, mirrored or changed, and a type changed, is drawn anew. A door or a window made with a type that has a symbol gets it too, and one of a new type gets one when this is called again. A symbol another program drew stays, which a note says, unless replace is true; remove true takes the symbols off. The app's own drawings read the 3D shape and need none.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "create_plan_symbols"
+          },
+          "ids": {
+            "type": ["array", "null"],
+            "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+            "minItems": 1,
+            "maxItems": 500
+          },
+          "replace": {"type": ["boolean", "null"]},
+          "remove": {"type": ["boolean", "null"]}
+        },
+        "required": ["tool"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {
+            "type": ["array", "null"],
+            "items": {"type": ["integer", "string"]}
+          },
+          "replace": {"type": ["boolean", "null"]},
+          "remove": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": ["max_ids"],
+      "examples": [
+        {
+          "tool": {
+            "ids": ["new-11"],
+            "replace": null,
+            "remove": null
+          },
+          "operation": {
+            "tool": "create_plan_symbols",
+            "ids": ["new-11"]
+          }
+        },
+        {
+          "tool": {
+            "ids": null,
+            "replace": true,
+            "remove": null
+          },
+          "operation": {
+            "tool": "create_plan_symbols",
+            "replace": true
           }
         }
       ]

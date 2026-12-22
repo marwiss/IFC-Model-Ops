@@ -952,6 +952,7 @@ OPERATION_FIELDS = {
     "set_constituents": "set name:200 description:200 constituents(name:200 material fraction category description:200) ids",
     "set_shape_aspect": "id name:200 description:200 items remove",
     "set_surface_texture": "id image extent(origin width height rotation) coordinates repeat remove",
+    "create_plan_symbols": "ids replace remove",
 }
 # ---- the operations' fields: end ----
 
@@ -7766,7 +7767,285 @@ class _Pictures:
                 self.m.create_entity("IfcShapeAspect", ShapeRepresentations=reps, Name=a.Name, Description=a.Description, ProductDefinitional=a.ProductDefinitional, PartOfProductDefinitionShape=new)
 
 
-class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _CoveringFits, _Constituents, _StairParts, _RoomFinishes, _Earthworks, _Leaders, _Pictures):
+class _PlanSymbols:
+    """The plan symbols of doors and windows (1.60.0, catalogue 1.51.0)."""
+
+    def op_create_plan_symbols(self, op):
+        """The symbols other programs draw doors and windows with in a plan: a 2D representation ('Annotation', GeometricCurveSet) in the Plan
+        context's Annotation sub-context, a leaf and its swing from the door's OperationType, or a window's frame and glass; on the type,
+        whose doors and windows map it, or on one without a type itself. They follow when a step changes the door, the window or the
+        type (fit_symbols). One another program drew stays unless replace; remove takes them off."""
+        replace, remove = op.get("replace") is True, op.get("remove") is True
+        if replace and remove:
+            raise DataspatiumError("give replace or remove, not both")
+        if op.get("ids") is None:
+            given = [e for cls in ("IfcDoor", "IfcWindow") for e in self.m.by_type(cls)]
+            given += [t for cls in self.FILL_TYPES if _ifc_declaration(self.schema_def(), cls) is not None for t in self.m.by_type(cls, include_subtypes=False)
+                      if any(self.is_body(m.MappedRepresentation) for m in t.RepresentationMaps or ())]  # those without a door yet too
+            if not given:
+                raise DataspatiumError("the model has no doors or windows")
+        else:
+            given = self.elements(op)
+        import ifcopenshell.util.element as el
+        holders = {}
+        for e in given:
+            if e.is_a("IfcDoor") or e.is_a("IfcWindow"):
+                t = el.get_type(e)
+                e = t if t is not None and t.is_a() in self.FILL_TYPES and any(self.is_body(m.MappedRepresentation) for m in t.RepresentationMaps or ()) else e
+            elif e.is_a() not in self.FILL_TYPES:
+                raise DataspatiumError("%s %s is no door, window or type of them" % (e.is_a(), self.element_label(e)))
+            holders[e.id()] = e
+        done, kept, bare, odd = 0, [], [], []
+        for e in holders.values():
+            have = self.plan_reps(e)
+            if remove:
+                if have:
+                    self.take_symbols(e)
+                    done += 1
+                continue
+            if have and not replace and not all(self.is_symbol(r) for r in have):
+                kept.append(self.element_label(e))
+            elif self.put_symbol(e):
+                done += 1
+            elif self.door_way(e) is None:
+                odd.append(self.element_label(e))
+            else:
+                bare.append(self.element_label(e))
+        if kept:
+            self.notes.append("%d %s a plan symbol of another form already, which is left; replace true draws it anew: %s" % (len(kept), "has" if len(kept) == 1 else "have", ", ".join(kept[:10])))
+        if bare:
+            self.notes.append("%d %s no body whose width and depth can be read, so no symbol: %s" % (len(bare), "has" if len(bare) == 1 else "have", ", ".join(bare[:10])))
+        if odd:
+            self.notes.append("%d door%s no operation that says how the leaf moves (a swinging, sliding or folding one), so no symbol: %s" % (len(odd), " has" if len(odd) == 1 else "s or door types have", ", ".join(odd[:10])))
+        if not done and not kept and not bare and not odd:
+            raise DataspatiumError("none of them has a plan symbol to take off")
+
+    @staticmethod
+    def is_body(rep):
+        return (rep.RepresentationIdentifier or "") == "Body"
+
+    @staticmethod
+    def is_plan(rep):
+        """Whether a representation is an annotation in a plan view."""
+        c = rep.ContextOfItems
+        return (rep.RepresentationIdentifier or "") == "Annotation" and c is not None and (c.ContextType or "") == "Plan" and (getattr(c, "TargetView", None) or "PLAN_VIEW") == "PLAN_VIEW"
+
+    @staticmethod
+    def is_symbol(rep):
+        """Whether a plan representation is of plan_symbol's form: one curve set that begins with the two jambs, four-sided and closed."""
+        items = list(rep.Items or ())
+        if len(items) == 1 and items[0].is_a("IfcMappedItem"):
+            items = list(items[0].MappingSource.MappedRepresentation.Items or ())
+        curves = list(items[0].Elements) if len(items) == 1 and items[0].is_a("IfcGeometricCurveSet") else []
+
+        def ring(c):
+            pts = [tuple(p) for p in c.Points.CoordList] if c.is_a("IfcIndexedPolyCurve") else [tuple(p.Coordinates) for p in c.Points] if c.is_a("IfcPolyline") else []
+            return len(pts) == 5 and math.dist(pts[0], pts[-1]) < 1e-6
+        return len(curves) > 2 and all(ring(c) for c in curves[:2])
+
+    def plan_reps(self, e):
+        """The plan representations of a door or a window, or of a type's maps."""
+        if e.is_a("IfcTypeObject"):
+            return [m.MappedRepresentation for m in (e.RepresentationMaps or ()) if self.is_plan(m.MappedRepresentation)]
+        shape = getattr(e, "Representation", None)
+        return [r for r in (shape.Representations if shape is not None else ()) if self.is_plan(r)]
+
+    def door_way(self, e):
+        """The OperationType, a door's own or its type's, of a door that swings, slides or folds; "" for a window; None for another one."""
+        import ifcopenshell.util.element as el
+        if e.is_a("IfcWindow") or self.FILL_TYPES.get(e.is_a()) == "window":
+            return ""
+        for x in [e] + ([] if e.is_a("IfcTypeObject") else [el.get_type(e)]):
+            way = str(getattr(x, "OperationType", None) or "").upper()
+            if any(k in way for k in ("SWING", "SLIDING", "FOLDING")):
+                return way
+        return None
+
+    def plan_symbol(self, e):
+        """The curves of the symbol of a door, a window or a type, [([(x, y)], whether it is an arc through its three points)] in file units in
+        its own coordinates, or None when its body cannot be read or a door does not say how it opens: the jambs, and a door's leaves open 90 degrees with the arcs they
+        swing in toward +y (both ways for a swing door), its sliding or folding leaf in the opening with an arrow toward where it goes,
+        or a window's frame and glass. As IFC has a door it opens toward +y, and a *_LEFT one has its hinges at the least x."""
+        kind = self.FILL_TYPES.get(e.is_a()) or ("door" if e.is_a("IfcDoor") else "window")
+        bodies = [m.MappedRepresentation for m in (e.RepresentationMaps or ()) if self.is_body(m.MappedRepresentation)] if e.is_a("IfcTypeObject") \
+            else [r for r in (e.Representation.Representations if e.Representation is not None else ()) if self.is_body(r)]
+        pts = [p for r in bodies for i in (r.Items or ()) for p in _cs_item_points(i)]
+        if not pts:
+            return None
+        x0, x1 = min(p[0] for p in pts), max(p[0] for p in pts)
+        lining = self.fill_lining(e, kind) if e.is_a("IfcTypeObject") else {"depth": None, "thickness": None, "frame_depth": None}
+        y0, y1 = (0.0, self.u(lining["depth"])) if lining["depth"] else (min(p[1] for p in pts), max(p[1] for p in pts))
+        w = x1 - x0
+        if w < self.u(0.05) or y1 - y0 < self.u(0.001):
+            return None
+        j = min(self.u(lining["thickness"] or 0.05), w / 5.0)
+        a, b = x0 + j, x1 - j
+
+        def box(p, q, r, s):
+            return [(p, r), (q, r), (q, s), (p, s), (p, r)], False
+        out = [box(x0, a, y0, y1), box(b, x1, y0, y1)]
+        if kind == "window":
+            y = y1 - self.u(lining["frame_depth"] or 0.0) / 2.0 if lining["frame_depth"] else (y0 + y1) / 2.0
+            return out + [([(a, y0), (b, y0)], False), ([(a, y1), (b, y1)], False), ([(a, y), (b, y)], False)]
+        way = self.door_way(e)
+        if way is None:
+            return None
+        middle, k = (a + b) / 2.0, math.sqrt(0.5)
+
+        def leaf(hinge, end, y, up):
+            """A leaf open at right angles from its hinge, and the arc its edge swings in to where it closes."""
+            r, s = abs(end - hinge), 1.0 if end > hinge else -1.0
+            return [([(hinge, y), (hinge, y + up * r)], False), ([(hinge, y + up * r), (hinge + s * r * k, y + up * r * k), (end, y)], True)]
+
+        def arrow(p, q, y):
+            """A leaf from p to q in the opening, and an arrow from its middle toward q."""
+            m, h = (p + q) / 2.0, (q - p) / 10.0
+            return [([(p, y), (q, y)], False), ([(m, y - abs(h)), (q, y - abs(h))], False), ([(q - h, y - abs(h) * 1.5), (q, y - abs(h)), (q - h, y - abs(h) * 0.5)], False)]
+        two = "DOUBLE_DOOR" in way or "DOUBLE_PANEL" in way
+        if "SLIDING" in way or "FOLDING" in way:
+            return out + (arrow(middle, a, (y0 + y1) / 2.0) + arrow(middle, b, (y0 + y1) / 2.0) if two else arrow(b, a, (y0 + y1) / 2.0) if way.endswith("LEFT") else arrow(a, b, (y0 + y1) / 2.0))
+        if "SWING_FIXED" in way:  # one leaf that swings beside one that is fixed
+            return out + ([([(middle, y1), (b, y1)], False)] + leaf(a, middle, y1, 1.0) if way.endswith("LEFT") else [([(a, y1), (middle, y1)], False)] + leaf(b, middle, y1, 1.0))
+        both = "DOUBLE_SWING" in way
+        ways = [((y0 + y1) / 2.0, 1.0), ((y0 + y1) / 2.0, -1.0)] if both else [(y1, 1.0)]
+        for y, up in ways:
+            if two:
+                left = (y0, -1.0) if way.endswith("OPPOSITE_LEFT") else (y, up)  # the leaf that opens the other way
+                right = (y0, -1.0) if way.endswith("OPPOSITE_RIGHT") else (y, up)
+                out += leaf(a, middle, *left) + leaf(b, middle, *right)
+            else:
+                out += leaf(b, a, y, up) if way.endswith("RIGHT") else leaf(a, b, y, up)
+        return out
+
+    def symbol_rep(self, curves):
+        """The representation of plan_symbol's curves."""
+        items = []
+        for pts, arc in curves:
+            pts = [(round(x, 9) + 0.0, round(y, 9) + 0.0) for x, y in pts]
+            if not arc:
+                items.append(self.annotation_curve(pts))
+            elif self.m.schema == "IFC2X3":  # no indexed curves: the quarter circle in chords
+                (hx, hy), mid, (ex, ey) = pts
+                cx, cy = hx, ey
+                items.append(self.annotation_curve([(cx + (ex - cx) * math.sin(math.radians(7.5 * i)), cy + (hy - cy) * math.cos(math.radians(7.5 * i))) for i in range(13)]))
+            else:
+                line = self.m.create_entity("IfcCartesianPointList2D", [list(p) for p in pts])
+                items.append(self.m.createIfcIndexedPolyCurve(line, [self.m.create_entity("IfcArcIndex", (1, 2, 3))]))
+        return self.m.createIfcShapeRepresentation(self.plan_annotation_context(), "Annotation", "GeometricCurveSet", [self.m.createIfcGeometricCurveSet(items)])
+
+    def put_symbol(self, e):
+        """The plan symbol of a type and its doors or windows, or of one without a type, drawn anew in place of what it has; whether it could
+        be. A symbol that is as it should be is left as it is."""
+        curves = self.plan_symbol(e)
+        if curves is None:
+            return False
+        if not e.is_a("IfcTypeObject"):
+            new = self.symbol_rep(curves)
+            had = self.plan_reps(e)
+            if len(had) == 1 and self.symbol_points(had[0]) == self.symbol_points(new):
+                self.drop(new, keep=[new.ContextOfItems])
+                return True
+            e.Representation.Representations = [r for r in e.Representation.Representations if r not in had] + [new]
+            for r in had:
+                self.drop(r, keep=[r.ContextOfItems])
+            self.touch(e)
+            return True
+        maps = [m for m in (e.RepresentationMaps or ()) if self.is_plan(m.MappedRepresentation)]
+        new = self.symbol_rep(curves)
+        if maps and self.symbol_points(maps[0].MappedRepresentation) == self.symbol_points(new):
+            self.drop(new, keep=[new.ContextOfItems])
+        elif maps:
+            old, maps[0].MappedRepresentation = maps[0].MappedRepresentation, new
+            self.drop(old, keep=[old.ContextOfItems])
+            self.touch(e)
+        else:
+            origin = self.m.createIfcAxis2Placement2D(self.point(0.0, 0.0), None)
+            maps = [self.m.createIfcRepresentationMap(origin, new)]
+            e.RepresentationMaps = list(e.RepresentationMaps or ()) + maps
+            self.touch(e)
+        for rel in getattr(e, "Types", None) or getattr(e, "ObjectTypeOf", None) or ():
+            for o in rel.RelatedObjects:
+                self.map_symbol(o, maps[0])
+        return True
+
+    @staticmethod
+    def symbol_points(rep):
+        """A plan representation's curves as numbers, to compare two."""
+        out = []
+        for i in rep.Items or ():
+            for c in (i.Elements if i.is_a("IfcGeometricSet") else ()):
+                pts = c.Points.CoordList if c.is_a("IfcIndexedPolyCurve") else [p.Coordinates for p in c.Points] if c.is_a("IfcPolyline") else ()
+                out.append(tuple((round(p[0], 6), round(p[1], 6)) for p in pts))
+        return out
+
+    def map_symbol(self, o, rmap):
+        """A door or a window whose plan symbol is its type's, mapped."""
+        if getattr(o, "Representation", None) is None:
+            return
+        had = self.plan_reps(o)
+        if len(had) == 1 and len(had[0].Items) == 1 and had[0].Items[0].is_a("IfcMappedItem") and had[0].Items[0].MappingSource == rmap:
+            return
+        target = self.m.createIfcCartesianTransformationOperator2D(self.direction(1, 0), self.direction(0, 1), self.point(0.0, 0.0), 1.0)
+        new = self.m.createIfcShapeRepresentation(rmap.MappedRepresentation.ContextOfItems, "Annotation", "MappedRepresentation", [self.m.createIfcMappedItem(rmap, target)])
+        o.Representation.Representations = [r for r in o.Representation.Representations if r not in had] + [new]
+        for r in had:
+            self.drop(r, keep=[r.ContextOfItems])
+        self.touch(o)
+
+    def take_symbols(self, e):
+        """The plan representations of a type and its doors or windows, or of one without a type, taken off."""
+        if e.is_a("IfcTypeObject"):
+            for rel in getattr(e, "Types", None) or getattr(e, "ObjectTypeOf", None) or ():
+                for o in rel.RelatedObjects:
+                    self.take_symbols(o)
+            maps = [m for m in (e.RepresentationMaps or ()) if self.is_plan(m.MappedRepresentation)]
+            e.RepresentationMaps = [m for m in e.RepresentationMaps or () if m not in maps] or None
+            for m in maps:
+                context = m.MappedRepresentation.ContextOfItems
+                self.drop(m, keep=[context])
+        else:
+            had = self.plan_reps(e)
+            if had:
+                e.Representation.Representations = [r for r in e.Representation.Representations if r not in had]
+            for r in had:
+                self.drop(r, keep=[r.ContextOfItems])
+        self.touch(e)
+
+    def fit_symbols(self):
+        """After the operations: the symbols of the doors, windows and their types that the change set made or changed drawn as they are now,
+        where there was one of plan_symbol's form, on the door itself or on its type."""
+        import ifcopenshell.util.element as el
+        types = {}
+        for i in dict.fromkeys([r["id"] for r in self.created] + list(self.changed)):
+            try:
+                e = self.m.by_id(i)
+            except Exception:
+                continue  # deleted later in the change set
+            if e.is_a() in self.FILL_TYPES:
+                types.setdefault(e.id(), e)
+            if not (e.is_a("IfcDoor") or e.is_a("IfcWindow")):
+                continue
+            t = el.get_type(e)
+            t = t if t is not None and t.is_a() in self.FILL_TYPES and any(self.is_body(m.MappedRepresentation) for m in t.RepresentationMaps or ()) else None
+            mine = self.plan_reps(e)
+            if t is not None and (self.plan_reps(t) or mine):
+                types[t.id()] = t
+            elif t is None and mine and all(self.is_symbol(r) for r in mine):
+                self.keep_symbol(e)
+        for t in types.values():
+            have = self.plan_reps(t)
+            if all(self.is_symbol(r) for r in have) and (have or any(self.is_symbol(r) for rel in (getattr(t, "Types", None) or getattr(t, "ObjectTypeOf", None) or ())
+                                                                      for o in rel.RelatedObjects for r in self.plan_reps(o))):
+                self.keep_symbol(t)
+
+    def keep_symbol(self, e):
+        """put_symbol, and the symbol taken off when it can no longer be drawn."""
+        if not self.put_symbol(e):
+            self.take_symbols(e)
+            self.note_once("%s opens in another way or has another body now, so its plan symbol is taken off" % self.element_label(e))
+
+
+class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _CoveringFits, _Constituents, _StairParts, _RoomFinishes, _Earthworks, _Leaders, _Pictures, _PlanSymbols):
     """Applies a change set to an IfcOpenShell model and reports what it created, changed and deleted.
 
     The operations are the form "dataspatium-tools/1", which Dataregium takes in a change proposal as well; new operations and fields
@@ -17770,7 +18049,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 self._hands[typ.id()] = t
                 return t
         import ifcopenshell.util.element as el
-        maps = list(typ.RepresentationMaps or ())
+        maps = [rm for rm in typ.RepresentationMaps or () if not self.is_plan(rm.MappedRepresentation)]  # fit_symbols draws the plan's
         xs = [p[0] for rm in maps for i in (rm.MappedRepresentation.Items or ()) for p in _cs_item_points(i)]
         c = (min(xs) + max(xs)) / 2.0 if xs else 0.0
         top, memo, made = int(self.m.get_max_id() or 0), {}, []
@@ -17826,9 +18105,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         typ = el.get_type(e)
         if self.handed(typ)[0] is None:
             return False
-        maps = list(typ.RepresentationMaps or ())
+        maps = [rm for rm in typ.RepresentationMaps or () if not self.is_plan(rm.MappedRepresentation)]  # fit_symbols draws the plan's
         rep = getattr(e, "Representation", None)
-        reps = list(rep.Representations or ()) if rep is not None else []
+        reps = [r for r in rep.Representations or () if not self.is_plan(r)] if rep is not None else []
         items = [i for r in reps for i in (r.Items or ())]
         if not items or any(not i.is_a("IfcMappedItem") or i.MappingSource not in maps or i.MappingTarget is None
                             or i.MappingTarget.is_a() != "IfcCartesianTransformationOperator3D" for i in items):
@@ -17870,6 +18149,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         if rep is None:
             return
         for r in list(rep.Representations or ()):
+            if self.is_plan(r) and (e.is_a("IfcDoor") or e.is_a("IfcWindow")):
+                continue  # fit_symbols draws it anew
             top, memo = int(self.m.get_max_id() or 0), {}
             axis = (r.RepresentationIdentifier or "") == "Axis" and c != 0.0
             try:
@@ -23710,12 +23991,12 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
 
     def finish(self):
         """After the operations: the joins of the walls the change set created (join_walls), the openings of the walls joined anew
-        (check_openings) and the spaces along the walls it moved (fit_spaces), the coverings of update_coverings (fit_coverings), then the base quantities of what it created or changed
+        (check_openings) and the spaces along the walls it moved (fit_spaces), the coverings of update_coverings (fit_coverings), the plan symbols (fit_symbols), then the base quantities of what it created or changed
         (base_quantities) and last the space boundaries near it (space_boundaries), after the spaces have been fitted. A fault in any
         becomes a note in the report, and the operations stand."""
         for step, what in ((self.join_walls, "the wall joins"), (self.check_openings, "the check of the openings in the joined walls"),
                            (self.fit_spaces, "the spaces along the moved walls"),
-                           (self.fit_coverings, "the coverings of the rooms"), (self.base_quantities, "the base quantities"),
+                           (self.fit_coverings, "the coverings of the rooms"), (self.fit_symbols, "the plan symbols of the doors and windows"), (self.base_quantities, "the base quantities"),
                            (self.space_boundaries, "the space boundaries")):
             try:
                 step()
