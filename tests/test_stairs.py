@@ -373,5 +373,24 @@ class PictureTest(unittest.TestCase):
                 self.assertEqual(len(model.by_type("IfcShapeAspect")), 1)
 
 
+class ClassDescriptionTest(unittest.TestCase):
+    def test_descriptions(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model = house(schema)
+                put = {"tool": "set_classification", "ids": ["new-1"], "system": "House classes", "code": "W1", "name": "Outer wall",
+                       "system_description": "Used under the office's licence", "description": "A wall toward the open air"}
+                cs = run(model, BOX[0], put)
+                self.assertEqual(rule_errors(model), [])
+                if schema == "IFC2X3":
+                    self.assertTrue(any("no description of a classification" in n for n in cs.notes), cs.notes)
+                    continue
+                system, ref = model.by_type("IfcClassification")[0], model.by_type("IfcClassificationReference")[0]
+                self.assertEqual((system.Description, ref.Description), (put["system_description"], put["description"]))
+                cs = run(model, dict(put, ids=[model.by_type("IfcWall")[0].GlobalId], description="Another", system_description=None))
+                self.assertEqual((system.Description, ref.Description, len(model.by_type("IfcClassificationReference"))), (put["system_description"], "Another", 1))
+                self.assertTrue(any("is replaced" in n for n in cs.notes))
+
+
 if __name__ == "__main__":
     unittest.main()

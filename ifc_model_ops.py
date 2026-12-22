@@ -841,7 +841,7 @@ OPERATION_FIELDS = {
     "create_element": "storey ifc_class predefined_type object_type:200 name:200 at z rotation shape(profile x y radius path outline wall flange fillet section depth along) stair(risers riser_height tread_length width thickness landing turn first angle rise max_riser end tread_thickness riser_thickness stringers(thickness depth sides)) part_of host type curtain(start end height base bays bay_width rows row_height) part_names(panel:60 mullion:60 transom:60) ramp(length rise width thickness landing) railing(path height rail spacing panel sides inset) nested_in",
     "create_spaces": "storey rooms(at index name:200 long_name:200 number:60 room_type:200 external outline) height default_name",
     "set_properties": "ids materials profiles pset properties",
-    "set_classification": "ids materials profiles system code name:200 uri edition:200 source:200 dictionary_uri parents(code name:200 uri)",
+    "set_classification": "ids materials profiles system code name:200 uri edition:200 source:200 dictionary_uri parents(code name:200 uri) system_description:2000 description:2000",
     "remove_classification": "ids materials profiles system code name",
     "assign": "ids storey material category container",
     "set_material": "material category density resource(library version date library_uri code name:200 uri) rename:200 description:200",
@@ -2931,10 +2931,10 @@ class _SolidForms:
         import ifcopenshell.geom
         settings = ifcopenshell.geom.settings()
         try:
-            shape = ifcopenshell.geom.create_shape(settings, e).geometry
+            made = ifcopenshell.geom.create_shape(settings, e)  # held while its geometry is read
+            v, t = made.geometry.verts, made.geometry.faces
         except Exception:
             return None
-        v, t = shape.verts, shape.faces
         total = 0.0
         for i in range(0, len(t), 3):
             a, b, c = (v[3 * k:3 * k + 3] for k in t[i:i + 3])
@@ -11698,6 +11698,13 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             raise DataspatiumError("%s: #%d is an %s; it takes %s" % (where, target.id(), target.is_a(), _ifc_list(classes)))
         return target
 
+    def describe(self, e, text, what):
+        """The Description of a classification or a class, with a note when it had another one."""
+        had = _ifc_text(e.Description)
+        if had and had != text:
+            self.note_once("the description of %s was another one and is replaced" % what)
+        e.Description = text
+
     def op_set_classification(self, op):
         """A reference to a class of the system the person names, on the elements. A reference is reused only when its system, its
         code (Identification; ItemReference in IFC2X3) and its Location all match, and without a code its name too; otherwise it is
@@ -11712,7 +11719,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         elsewhere in the system is hung where the call says. IFC2X3 hangs references only under the system, which a note says.
         With materials (1.8.0: the names of the model's materials) the class goes on every material of each name too, through an
         IfcExternalReferenceRelationship; ids may then be left out. IFC2X3 has no place for a material's class, which a note says.
-        With profiles (1.22.0: the ProfileNames of the model's profiles) the class goes on every profile of each name the same way."""
+        With profiles (1.22.0: the ProfileNames of the model's profiles) the class goes on every profile of each name the same way.
+        system_description and description (1.60.0) are the Descriptions of the system and of the class; IFC2X3 has none."""
         import ifcopenshell.api.classification
         import ifcopenshell.guid
         system = str(op.get("system") or "").strip()
@@ -11752,6 +11760,11 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             setattr(classification, address_attribute, address)
         code = str(op.get("code") or "").strip() or None
         uri = str(op.get("uri") or "").strip() or None
+        about, meaning = (str(op.get(k) or "").strip() or None for k in ("system_description", "description"))  # catalogue 1.51.0
+        if self.m.schema == "IFC2X3" and (about or meaning):
+            self.note_once("IFC2X3 has no description of a classification system or a class, so the one given for %s was left out" % " and ".join(x for x, t in ((system, about), (code or name, meaning)) if t))
+        elif about:
+            self.describe(classification, about, "the system %s" % system)
         code_attribute = "ItemReference" if self.m.schema == "IFC2X3" else "Identification"
         parents = self.class_parents(op.get("parents"))
         marks = [("code", c) if c else ("name", n) for c, n, _ in parents]
@@ -11771,6 +11784,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                     and (code is not None or str(r.Name or "") == name)), None)
         if ref is None:
             ref = self.m.create_entity("IfcClassificationReference", Location=uri, Name=name, ReferencedSource=classification, **{code_attribute: code})
+        if meaning and self.m.schema != "IFC2X3":
+            self.describe(ref, meaning, "the class %s" % (code or name))
         if parents and self.m.schema == "IFC2X3":
             self.note_once("IFC2X3 hangs a class only under its system, so the classes above %s were left out" % (code or name))
         elif parents:
@@ -27138,7 +27153,9 @@ def _kernel_reads_past():
                                CoordIndex=((1, 2, 3),))
         body = m.create_entity("IfcShapeRepresentation", ctx, "Body", "Tessellation", [face])
         e = m.create_entity("IfcBuildingElementProxy", ifcopenshell.guid.new(), Representation=m.create_entity("IfcProductDefinitionShape", None, None, [body]))
-        _KERNEL_READS_PAST.append(max(ifcopenshell.geom.create_shape(ifcopenshell.geom.settings(), e).geometry.verts) < 10)
+        settings = ifcopenshell.geom.settings()
+        made = ifcopenshell.geom.create_shape(settings, e)  # held, with the file and the settings, while its geometry is read
+        _KERNEL_READS_PAST.append(max(made.geometry.verts) < 10)
     return _KERNEL_READS_PAST[0]
 
 
@@ -27173,7 +27190,8 @@ def _topo_footprint(wall, settings):
     import ifcopenshell.geom
     import ifcopenshell.util.shape as shape_util
     import shapely
-    verts = shape_util.get_vertices(ifcopenshell.geom.create_shape(settings, wall).geometry) * _kernel_scale(wall)
+    made = ifcopenshell.geom.create_shape(settings, wall)  # held while its geometry is read
+    verts = shape_util.get_vertices(made.geometry) * _kernel_scale(wall)
     if len(verts) < 2:
         return None, None
     rect = shapely.oriented_envelope(shapely.MultiPoint([(float(v[0]), float(v[1])) for v in verts]))
@@ -27364,7 +27382,8 @@ class _Yards:
                     if self.settings is None:
                         self.settings = ifcopenshell.geom.settings()
                         self.settings.set("use-world-coords", True)  # with the openings: a slab does not cover its own hole
-                    g = ifcopenshell.geom.create_shape(self.settings, e).geometry
+                    made = ifcopenshell.geom.create_shape(self.settings, e)  # held while its geometry is read
+                    g = made.geometry
                     out = shape_util.get_vertices(g)[shape_util.get_faces(g)] * _kernel_scale(e)
                 except Exception:
                     out = None
