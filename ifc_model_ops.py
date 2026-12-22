@@ -4229,6 +4229,8 @@ class _ChangeSet(_WallForms, _SolidForms):
         edit_element {..., outline, pitches, slope, top, depth, stair, heights}
             a roof over any outline and its pitches (reshape_roof), a sloping slab (edit_sloped_slab), an opening or a recess in a
             slab (edit_slab_opening), a recess in a wall (edit_recess), a stair (edit_stair) and a terrain's heights (edit_terrain).
+        edit_type {..., profile, material, material_category}
+            a column, beam or footing type and its elements (apply_profile_change); a layer's role as a text, and layers 0 m thick.
 
     Since catalogue 1.48.0, repairs of files that other programs wrote. None guesses: `repairs` has a record per step of what it
     found, changed and left with why, and the notes say it in words; what stays keeps its GlobalId and its place in the world:
