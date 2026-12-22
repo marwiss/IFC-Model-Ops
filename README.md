@@ -497,7 +497,18 @@ for every program that models through them: buttons and the mouse, code and AI, 
   EXPRESS WHERE, global and UNIQUE rules on what the merge made or changed) and refused when it has anything the inputs do not. The
   report gives per model how it was laid (`placement`: by map or origin, why, its turn and its offset in metres), the products and objects added, the objects merged by GlobalId, the GlobalIds renewed, the base's kept or
   replaced and the relationships re-pointed, joined and dropped, and lists the GlobalId conflicts with how each was decided. The
-  approach follows IFC-DB's merge. Materials, classification systems and the like are not merged by name: a model brings its own.
+  approach follows IFC-DB's merge. Materials, types and classification systems with GlobalIds of their own, or none, are not merged
+  unless `named` asks for it: a model brings its own.
+  Since 1.56.0 `named=True`, or some of `materials`, `material_sets` (IfcMaterialLayerSet, IfcMaterialProfileSet and
+  IfcMaterialConstituentSet), `types` and `classifications` (IfcClassification and IfcClassificationReference, the latter by its
+  identification in its system), also merges what is the same by name and content: the base's stands for both, the other's
+  occurrences are of the base's type, and nothing is said twice. The content is everything the file says of the thing: a material's
+  category, properties, appearance and references, a set's layers with their materials, a type's property sets, material, classes,
+  documents and shapes with their styles, measures with their units; a type with aggregated or nested types of its own is always kept.
+  What has the same name and other content is never merged but kept twice and listed in the report's `named_conflicts`: `{input,
+  kind, ifc_class, name, system, global_id, differs, resolution}`, where `differs` names the attributes and what is said about it that
+  differ, such as MaterialLayers or IfcMaterialProperties. The report counts what was merged per model and kind (`materials_merged`,
+  `material_sets_merged`, `types_merged`, `classifications_merged`).
 - **Georeferencing the native way** (1.54.0, catalogue 1.46.0): georeferencing and federation go wrong in many exports, and
   apps read them differently, so the core helps write them as IFC has them. buildingSMART advises modelling the building square to
   the project's axes and putting its true turn and its place on the map in the map conversion (IfcMapConversion to an
@@ -563,6 +574,7 @@ The command line, `ifc-model-ops` (or `python -m ifc_model_ops_cli`):
     ifc-model-ops check steps.json                   the steps against the catalogue's schemas and limits, without a model
     ifc-model-ops apply in.ifc steps.json -o out.ifc [--changeset-id ID] [--dry-run]
     ifc-model-ops merge base.ifc other.ifc... -o out.ifc [--guid-conflict new|base|other] [--placement map|origin]
+                       [--merge-named all|materials,material_sets,types,classifications]
 
 A steps file is a JSON list of steps, each `{"tool": <operation>, ...its arguments}` as in a change set, or an object with that
 list as `steps` and optionally a `changeset_id`. `apply` checks the steps against the catalogue, applies them with the core and

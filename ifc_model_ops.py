@@ -19126,6 +19126,145 @@ class _MergeContent:
         return h
 
 
+# -- the same by name and content (1.56.0, P-13): materials, sets of materials, types and classifications
+MERGE_NAMED = ("materials", "material_sets", "types", "classifications")
+_MERGE_NAMED_CLASSES = {  # by kind: the classes looked for, each with the attribute that is its name
+    "materials": (("IfcMaterial", "Name"),),
+    "material_sets": (("IfcMaterialLayerSet", "LayerSetName"), ("IfcMaterialProfileSet", "Name"), ("IfcMaterialConstituentSet", "Name")),
+    "types": (("IfcTypeObject", "Name"),),
+    "classifications": (("IfcClassification", "Name"), ("IfcClassificationReference", None))}
+# What says something about a resource by referring to it, with the attribute that does: a part of the resource's content.
+_MERGE_ABOUT = (("IfcMaterialProperties", "Material"), ("IfcMaterialDefinitionRepresentation", "RepresentedMaterial"),
+                ("IfcMaterialClassificationRelationship", "ClassifiedMaterial"), ("IfcMaterialRelationship", "RelatingMaterial"),
+                ("IfcExternalReferenceRelationship", "RelatedResourceObjects"), ("IfcResourceApprovalRelationship", "RelatedResourceObjects"),
+                ("IfcProfileProperties", "ProfileDefinition"), ("IfcShapeAspect", "PartOfProductDefinitionShape"))
+_MERGE_SETS = ("HasPropertySets", "HasProperties", "HasPropertyTemplates", "MaterialConstituents", "Properties")  # attributes without an order
+_MERGE_PLAIN = ("IfcCartesianPoint", "IfcDirection", "IfcVector", "IfcPlacement")  # geometry that carries no style of its own
+
+
+def _merge_kinds(given):
+    """merge_models' ``named`` as a tuple of MERGE_NAMED: none for None and False, all for True and "all"."""
+    if given is None or given is False:
+        return ()
+    if given is True or given == "all":
+        return MERGE_NAMED
+    kinds = (given,) if isinstance(given, str) else tuple(given)
+    wrong = [k for k in kinds if k not in MERGE_NAMED]
+    if wrong:
+        raise ModelOpsError("named is True, False or some of %s, not %r" % (", ".join(MERGE_NAMED), wrong[0]))
+    return tuple(k for k in MERGE_NAMED if k in kinds)
+
+
+def _merge_about(e):
+    """The attribute by which e says something about the resource it refers to (_MERGE_ABOUT), or None."""
+    return next((attribute for cls, attribute in _MERGE_ABOUT if e.is_a(cls)), None)
+
+
+class _MergeWhole(_MergeContent):
+    """The whole content of the things merge_models can merge by name, for one file: an instance's attributes with what they refer
+    to, down to the numbers, never a GlobalId or an owner history; and with it what refers to it and says something about it: a
+    material's or a profile's properties, appearance and references (_MERGE_ABOUT), the styles and layers of a type's shapes, and a
+    type's property sets, material, classes and documents. A measure in a unit of the project's counts with that unit, since the
+    merge only holds the units of length, area, volume and angle to be the same. A type with parts of its own (aggregated or
+    nested types) counts as no other."""
+
+    def __init__(self, model):
+        super().__init__()
+        self.model, self.plain, self.units = model, _MergeContent(), {}
+
+    def unit_of(self, measure):
+        """What the project's unit of a measure's kind is, for a measure whose unit the merge does not check itself."""
+        import ifcopenshell.util.unit
+        if measure not in self.units:
+            found = None
+            try:
+                kind = ifcopenshell.util.unit.get_measure_unit_type(measure)
+                unit = ifcopenshell.util.unit.get_project_unit(self.model, kind) if kind and kind not in MERGE_UNITS else None
+                found = self.plain.of(unit) if unit is not None else None
+            except Exception:
+                pass  # a measure without a kind of unit, such as a ratio or a label
+            self.units[measure] = found
+        return self.units[measure]
+
+    def value(self, v):
+        if isinstance(v, self.instance) and not v.id():
+            return (v.is_a(), self.unit_of(v.is_a()) if v.is_a().endswith("Measure") else None, self.value(v.wrappedValue))
+        return super().value(v)
+
+    def ref(self, e):
+        if e.is_a("IfcRoot") and not e.is_a("IfcPropertyDefinition") and not e.is_a("IfcTypeObject"):
+            return "G" + str(e.GlobalId)
+        key = _merge_context_key(e)
+        return ("C",) + key if key is not None else self.of(e)
+
+    def of(self, e, skip=()):
+        import hashlib
+        i = e.id()
+        if i not in self.memo:
+            self.memo[i] = "cycle"
+            self.memo[i] = hashlib.sha256(repr((e.is_a(), sorted(self.parts(e).items()))).encode("utf-8", "surrogatepass")).hexdigest()
+        return self.memo[i]
+
+    def said(self, e, without):
+        """The content of what refers to a thing, without that reference."""
+        return (e.is_a(),) + tuple(repr(self.attribute(e, k, n)) for k, n in _merge_names(e) if n not in _MERGE_SKIP and n not in without)
+
+    def attribute(self, e, k, n):
+        v = self.value(e[k])
+        return tuple(sorted(v, key=repr)) if n in _MERGE_SETS and isinstance(v, tuple) else v
+
+    def parts(self, e):
+        """{what: content} of an instance: each attribute, and by class what refers to it."""
+        out = {n: repr(self.attribute(e, k, n)) for k, n in _merge_names(e) if n not in _MERGE_SKIP}
+        about = {}
+        if any(e.is_a(c) for c in ("IfcMaterial", "IfcMaterialDefinition", "IfcMaterialLayerSet", "IfcProfileDef", "IfcRepresentationMap")):
+            for r in self.model.get_inverse(e):
+                attribute = _merge_about(r)
+                held = getattr(r, attribute, None) if attribute else None
+                if held is not None and (e in held if isinstance(held, tuple) else held == e):
+                    about.setdefault(r.is_a(), []).append(self.said(r, (attribute,)))
+        if e.is_a("IfcRepresentation") or (e.is_a("IfcRepresentationItem") and not any(e.is_a(c) for c in _MERGE_PLAIN)):
+            for r in getattr(e, "StyledByItem", None) or ():
+                about.setdefault("styles", []).append(self.said(r, ("Item",)))
+            for r in getattr(e, "LayerAssignments", None) or getattr(e, "LayerAssignment", None) or ():
+                about.setdefault("layers", []).append(repr(r.Name))
+        if e.is_a("IfcTypeObject"):
+            for r in getattr(e, "HasAssociations", None) or ():
+                about.setdefault(r.is_a(), []).append(self.said(r, ("RelatedObjects", "Name", "Description")))
+            for name in ("IsDecomposedBy", "IsNestedBy", "Decomposes", "Nests"):
+                if getattr(e, name, None):
+                    about[name] = [str(e.GlobalId)]  # never as another's
+        out.update((k, repr(sorted(v, key=repr))) for k, v in about.items())
+        return out
+
+    @staticmethod
+    def name(e, attribute):
+        """What names a thing among those of its class, or None: its name, a reference's identification (else its name) in its system."""
+        if attribute is not None:
+            text = str(getattr(e, attribute, None) or "").strip()
+            return (e.is_a(), text) if text else None
+        own = getattr(e, "Identification", None) or getattr(e, "ItemReference", None) or e.Name
+        up, system = e, None
+        for _ in range(64):
+            up = getattr(up, "ReferencedSource", None)
+            if up is None or up.is_a("IfcClassification"):
+                system = str(up.Name or "").strip() if up is not None else None
+                break
+        return (e.is_a(), str(own).strip(), system) if own and str(own).strip() else None
+
+    def named(self, kinds):
+        """[(kind, name, instance)] of the model's named things of the kinds."""
+        out = []
+        for kind in kinds:
+            for cls, attribute in _MERGE_NAMED_CLASSES[kind]:
+                try:
+                    found = self.model.by_type(cls)
+                except Exception:
+                    continue  # not a class of this schema
+                out += [(kind, key, e) for e in found for key in [self.name(e, attribute)] if key is not None]
+        return out
+
+
 def _merge_pairs(u, v):
     """The instances that lie in the same place of two values of the same form."""
     import ifcopenshell
@@ -19153,8 +19292,9 @@ def _merge_refs(model, e):
 class _Merger:
     """The merged model as it grows: merge_models copies the base and adds the other models one after the other."""
 
-    def __init__(self, result, base, choice):
-        self.r, self.base, self.choice = result, base, choice
+    def __init__(self, result, base, choice, named=()):
+        self.r, self.base, self.choice, self.named = result, base, choice, named
+        self.differ = []  # what has a name both models use, and other content (named)
         self.schema = str(result.schema_identifier).upper()
         self.created = set()  # the result's STEP ids that the merge made
         self.sources = {}  # the result's STEP id -> (the input file, its STEP id there), for what the merge made or changed
@@ -19221,6 +19361,30 @@ class _Merger:
                "relationships_joined": 0, "relationships_dropped": 0, "links_dropped": 0, "base_links_removed": 0, "contexts_added": 0}
         mapped = {}  # the other's STEP id -> the result's instance that stands for it
         mine, theirs = _MergeContent(), _MergeContent()  # the other's content, and the result's
+        for kind in self.named:
+            rep[kind + "_merged"] = 0
+        whole = (_MergeWhole(o), _MergeWhole(r)) if self.named else None  # the same of what is merged by name (1.56.0)
+        same = set()  # the other's STEP ids of what is merged by its whole content
+
+        def match(x, y):
+            """Let y of the result stand for x of the other model, whose whole content is the same, with what x holds: a type's
+            property sets, material and shapes, a set's layers. Never a placement or an object of its own."""
+            stack = [(x, y)]
+            while stack:
+                a, b = stack.pop()
+                if a.id() in mapped:
+                    continue
+                mapped[a.id()] = b
+                same.add(a.id())
+                pairs = [(p, q) for k, n in _merge_names(a) if n not in _MERGE_SKIP and n not in _MERGE_SETS for p, q in _merge_pairs(a[k], b[k])]
+                for k, n in _merge_names(a):
+                    if n in _MERGE_SETS and a[k] and b[k]:
+                        pairs += zip(sorted(a[k], key=whole[0].of), sorted(b[k], key=whole[1].of))
+                if a.is_a("IfcTypeObject"):
+                    held = [sorted((r.RelatingMaterial for r in t.HasAssociations or () if r.is_a("IfcRelAssociatesMaterial")), key=w.of) for t, w in ((a, whole[0]), (b, whole[1]))]
+                    pairs += zip(*held)
+                stack.extend((p, q) for p, q in pairs if p.id() not in mapped and p.is_a() == q.is_a() and not p.is_a("IfcObjectPlacement") and _merge_context_key(p) is None
+                             and (not p.is_a("IfcRoot") or p.is_a("IfcPropertyDefinition")) and whole[0].of(p) == whole[1].of(q))
 
         def walk(x, y):
             """Map what two instances hold alike, attribute by attribute: the placement of a storey both have, the shape of a
@@ -19293,6 +19457,10 @@ class _Merger:
                 rep["objects_merged"] += 1
                 walks.append((x, b))
                 continue
+            if alike and "types" in self.named and x.is_a("IfcTypeObject") and whole[0].of(x) == whole[1].of(b):
+                match(x, b)  # one type, whose property sets have other GlobalIds in the two files
+                rep["types_merged"] += 1
+                continue
             if alike and any(x.is_a(s) for s in spatial) and not b.is_a("IfcProject"):
                 mapped[x.id()] = b  # one site, building or storey, both models' contents under it
                 rep["objects_merged"] += 1
@@ -19321,6 +19489,36 @@ class _Merger:
         own = {x.id() for x, _b in replaced}
         for x, b in walks:
             walk(x, b)
+
+        # Identity by name and content, of the kinds asked for; what has the name but other content comes over and is reported.
+        differ = []
+        if self.named:
+            pool = {}
+            for _kind, key, b in whole[1].named(self.named):
+                pool.setdefault(key, []).append(b)
+            for kind, key, x in whole[0].named(self.named):
+                found = pool.get(key)
+                if not found or x.id() in renewed or x.id() in own:
+                    continue
+                if x.id() in mapped:  # with an object both models have, or a type matched before it
+                    if x.is_a("IfcRoot") or x.id() in same:
+                        continue
+                    if whole[0].of(x) == whole[1].of(mapped[x.id()]):
+                        same.add(x.id())
+                        continue
+                    found = [mapped[x.id()]]
+                else:
+                    b = next((b for b in found if whole[0].of(x) == whole[1].of(b)), None)
+                    if b is not None:
+                        match(x, b)
+                        rep[kind + "_merged"] += 1
+                        continue
+                a = whole[0].parts(x)
+                parts = [whole[1].parts(b) for b in found]
+                fewest = min(([k for k in sorted(set(a) | set(p)) if a.get(k) != p.get(k)] for p in parts), key=len)
+                differ.append((x, {"input": index, "kind": kind, "ifc_class": x.is_a(), "name": key[1], "system": key[2] if len(key) > 2 else None,
+                                   "global_id": x.GlobalId if x.is_a("IfcRoot") else None, "differs": fewest,
+                                   "resolution": "base" if x.id() in mapped else "both"}))
 
         # What comes over: every rooted instance that stands for none of the result's, what it refers to, and the loose instances
         # that belong to what comes (styles, layers), never the other's STEP id guard.
@@ -19351,6 +19549,8 @@ class _Merger:
                     looseness.add(e.id())
                     close([e])
                     grew = True
+
+        self.differ += [record for x, record in differ if x.id() in taken or x.id() in mapped]  # not of what nothing uses, which stays out
 
         # The instances made, empty, in the other's order; a replaced instance keeps its STEP id where its class stays.
         copies, old = {}, []
@@ -19414,8 +19614,13 @@ class _Merger:
             IFC relates once, and joins the result's where IFC allows one (the occurrences of a type both have)."""
             rel, droppable = x.is_a("IfcRelationship"), x.id() in looseness or x.is_a("IfcRelationship")
             values, join, repointed = {}, joins.get(x.id()), False
+            about = _merge_about(x) if same and x.id() in looseness else None  # what it says of a thing merged by name, that has
             for k, n in _merge_names(x):
                 v = x[k]
+                if n == about and v is not None:
+                    v = tuple(m for m in v if m.id() not in same) if isinstance(v, tuple) else None if v.id() in same else v
+                    if not v:
+                        return "dropped"
                 if n == "GlobalId":
                     values[k] = renewed.get(x.id(), v)
                     continue
@@ -19610,7 +19815,7 @@ def _merge_issues(result, inputs, sources):
     return issues
 
 
-def merge_models(base, others, *, guid_conflict="new", placement="map", check=True):
+def merge_models(base, others, *, guid_conflict="new", placement="map", named=False, check=True):
     """Merge IFC models into one: a model and its linked models (architecture, structure, building services, each its own file)
     become one file. Returns ``(merged, report)``; ``base`` and ``others`` are not changed. Not an operation of the catalogue.
 
@@ -19643,6 +19848,15 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", check=Tr
     and in the base's whole (under ``"other"`` the other's), and a relationship that IFC allows once, such as a type's, takes the
     other's occurrences in.
 
+    ``named`` also merges what is the same by name and content though its GlobalId is another or it has none (1.56.0): False
+    (nothing, as before), True, or some of ``"materials"`` (IfcMaterial), ``"material_sets"`` (named IfcMaterialLayerSet,
+    IfcMaterialProfileSet and IfcMaterialConstituentSet), ``"types"`` (IfcTypeObject of the same class) and ``"classifications"``
+    (IfcClassification, and IfcClassificationReference by its identification in its system). The content is everything the file
+    says of it, not only its own attributes: a material's category, properties, appearance and references, a set's layers with
+    their materials, a type's property sets, material, classes, documents and shapes with their styles; measures count with their
+    units. The base's then stands for both, the other's occurrences are of the base's type, and nothing is said twice. What has the
+    same name and other content is never merged: both are kept, and the report's ``named_conflicts`` says what differs.
+
     The schemas must be the same (``schema_identifier``), and the units of length, area, volume and plane angle; a model that
     differs is refused with a ModelOpsError. With ``check`` the merged model is checked with IfcOpenShell (the schema, and the EXPRESS
     WHERE, global and UNIQUE rules on what the merge made or changed) and refused when it has anything its inputs do not.
@@ -19650,18 +19864,23 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", check=Tr
     The report: ``inputs``, one record per other model (``input`` counted from 1): ``instances_added``, ``products_added``,
     ``objects_added``, ``relationships_added``, ``objects_merged`` (by GlobalId), ``global_ids_renewed``, ``kept_base``,
     ``replaced_base``, ``relationships_repointed`` (that relate the base's objects), ``relationships_joined``,
-    ``relationships_dropped`` (that relate nothing new), ``links_dropped``, ``base_links_removed`` and ``contexts_added``;
+    ``relationships_dropped`` (that relate nothing new), ``links_dropped``, ``base_links_removed`` and ``contexts_added``, and for
+    each kind of ``named`` its number merged (``materials_merged`` ...);
     and ``placement``: ``{by, why, rotation, offset, crs, crs_unknown, placements}``, how it was laid (``map`` or ``origin``), why
     (``moved``, ``same`` already, ``none`` georeferenced or ``chosen``), its turn in degrees and its origin's offset in metres in the
     base's coordinates, the CRS (``crs_unknown`` when one of the two does not name it, which is trusted to be the same) and the
     number of placements recomputed; ``conflicts``, each GlobalId both had with other content: ``{input, global_id, ifc_class, base_class, resolution}``
-    (``merged``, ``new`` with ``new_global_id``, ``base`` or ``other``); and ``issues``, what the check found new (empty), or None
+    (``merged``, ``new`` with ``new_global_id``, ``base`` or ``other``); ``named``, the kinds merged by name, and ``named_conflicts``,
+    each name both use for other content: ``{input, kind, ifc_class, name, system (a reference's classification), global_id (a
+    type's), differs (the attributes and what is said about it that differ), resolution}`` (``both`` kept, or ``base`` when it
+    belongs to an object both models have, which keeps the base's); and ``issues``, what the check found new (empty), or None
     without the check."""
     import ifcopenshell
     if guid_conflict not in MERGE_CHOICES:
         raise ModelOpsError("guid_conflict is one of %s, not %r" % (", ".join(MERGE_CHOICES), guid_conflict))
     if placement not in MERGE_PLACEMENTS:
         raise ModelOpsError("placement is one of %s, not %r" % (", ".join(MERGE_PLACEMENTS), placement))
+    kinds = _merge_kinds(named)
     others = list(others)
     if not others:
         raise ModelOpsError("give at least one model to merge into the base")
@@ -19689,7 +19908,7 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", check=Tr
     try:
         result = ifcopenshell.file.from_string(base.to_string())
         _ifc_hold_ids(result, known=(_ifc_ids.get(id(base)) or {}).get("high", 0))
-        merger = _Merger(result, base, guid_conflict)
+        merger = _Merger(result, base, guid_conflict, kinds)
         inputs = []
         for n, (o, (matrix, record)) in enumerate(zip(others, places), 1):
             if matrix is not None or _merge_georeferenced(o):
@@ -19698,8 +19917,8 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", check=Tr
                 if matrix is not None:
                     record["placements"] = _merge_lay(o, base, matrix, unit, "model %d" % n)
             inputs.append({**merger.add(o, n, unit if matrix is not None else None), "placement": record})
-        report = {"schema": result.schema_identifier, "guid_conflict": guid_conflict, "placement": placement, "inputs": inputs, "conflicts": merger.conflicts,
-                  "issues": None}
+        report = {"schema": result.schema_identifier, "guid_conflict": guid_conflict, "placement": placement, "named": list(kinds), "inputs": inputs,
+                  "conflicts": merger.conflicts, "named_conflicts": merger.differ, "issues": None}
         if check:
             report["issues"] = _merge_issues(result, [base] + others, merger.sources)
             if report["issues"]:
@@ -19717,4 +19936,4 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", check=Tr
 ChangeSet = _ChangeSet
 topology = _ifc_topology
 __all__ = ["FORM", "__version__", "ModelOpsError", "DataspatiumError", "ChangeSet", "topology", "new_model", "facts", "read_properties", "FACT_CLASSES",
-           "derived_global_id", "catalogue", "entity_attributes", "merge_models", "MERGE_CHOICES", "MERGE_PLACEMENTS", "georeference_report"]
+           "derived_global_id", "catalogue", "entity_attributes", "merge_models", "MERGE_CHOICES", "MERGE_PLACEMENTS", "MERGE_NAMED", "georeference_report"]
