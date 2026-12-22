@@ -37,7 +37,7 @@ class FieldsTest(unittest.TestCase):
 
     def test_unknown_field(self):
         for op, why in (({**WALL, "colour": "red"}, "create_wall takes no field colour; its fields are storey, start"),
-                        ({**STOREY, "storeys": [{"name": "A", "elevation": 0, "height": 3}]}, "create_storeys_and_grid: storeys takes no field height"),
+                        ({**STOREY, "storeys": [{"name": "A", "elevation": 0, "height": 3}]}, "create_storeys_and_grid: storeys\\[0\\] takes no field height"),
                         ({**STOREY, "grid": {"x": 1}}, "grid takes no field x")):
             with self.assertRaisesRegex(core.ModelOpsError, why):
                 self.checked(op)

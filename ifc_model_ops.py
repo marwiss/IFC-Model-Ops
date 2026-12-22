@@ -22243,7 +22243,7 @@ class _ChangeSet(_WallForms, _SolidForms):
                 if inner and isinstance(v, dict):
                     out[key] = held(v, inner, at)
                 elif inner and isinstance(v, (list, tuple)):
-                    out[key] = [held(x, inner, at) if isinstance(x, dict) else x for x in v]
+                    out[key] = [held(x, inner, "%s[%d]" % (at, i)) if isinstance(x, dict) else x for i, x in enumerate(v)]
                 elif most and isinstance(v, str) and len(v.strip()) > most:
                     out[key] = v.strip()[:most].rstrip()
                     self.note_once("%s: %s was longer than %d characters and is shortened to them: %s..." % (name, at, most, v.strip()[:40]))

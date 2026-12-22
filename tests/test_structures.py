@@ -109,8 +109,8 @@ class Fixture:
 class GroupTest(Fixture, unittest.TestCase):
     """create_group: each class in each schema, members, parents, spatial elements and origin ports as IFC allows them."""
     MADE = {"IFC2X3": {"IfcGroup", "IfcSystem", "IfcZone", "IfcStructuralAnalysisModel"},
-            "IFC4": {"IfcGroup", "IfcSystem", "IfcZone", "IfcDistributionSystem", "IfcDistributionCircuit", "IfcBuildingSystem", "IfcStructuralAnalysisModel"},
-            "IFC4X3_ADD2": {"IfcGroup", "IfcSystem", "IfcZone", "IfcDistributionSystem", "IfcDistributionCircuit", "IfcBuiltSystem", "IfcStructuralAnalysisModel"}}
+            "IFC4": {"IfcGroup", "IfcSystem", "IfcZone", "IfcDistributionSystem", "IfcDistributionCircuit", "IfcBuildingSystem", "IfcStructuralAnalysisModel", "IfcAsset", "IfcInventory"},
+            "IFC4X3_ADD2": {"IfcGroup", "IfcSystem", "IfcZone", "IfcDistributionSystem", "IfcDistributionCircuit", "IfcBuiltSystem", "IfcStructuralAnalysisModel", "IfcAsset", "IfcInventory"}}
 
     def test_every_class_in_every_schema(self):
         for schema in SCHEMAS:
@@ -131,7 +131,7 @@ class GroupTest(Fixture, unittest.TestCase):
                         if cls == "IfcStructuralAnalysisModel":
                             self.assertEqual(g.PredefinedType, "NOTDEFINED", "required")
                     else:
-                        words = {"IFC2X3": "IFC2X3 has no %s" % cls, "IFC4": "IFC4 has no IfcBuiltSystem; make an IfcBuildingSystem",
+                        words = {"IFC2X3": "IFC2X3 requires a value, an owner, a user, a responsible person and a date of every %s" % cls if cls in ("IfcAsset", "IfcInventory") else "IFC2X3 has no %s" % cls, "IFC4": "IFC4 has no IfcBuiltSystem; make an IfcBuildingSystem",
                                  "IFC4X3_ADD2": "deprecates IfcBuildingSystem; make an IfcBuiltSystem"}[schema]
                         self.refused(cs, op, words)
             self.assertEqual(rule_errors(model), [], schema)

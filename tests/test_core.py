@@ -765,7 +765,7 @@ class RemoveClassificationTest(unittest.TestCase):
         for bad, words in ((dict(step, parents=[top, top]), "none may repeat"), (dict(step, parents=[{"code": "21.11", "name": None, "uri": None}]), "none may repeat"),
                            (dict(step, parents=[{"code": None, "name": None, "uri": None}]), "parent 1 needs a code or a name"),
                            (dict(step, parents="2"), "parents is a list"), (dict(step, parents=[top] * 17), "at most 16 parents"),
-                           (dict(step, parents=[{"code": "2", "label": "x"}]), "parent 1 is an object")):
+                           (dict(step, parents=[{"code": "2", "label": "x"}]), "parents[0] takes no field label; its fields are code, name, uri")):
             with self.subTest(words):
                 with self.assertRaises(core.ModelOpsError) as caught:
                     cs.apply([bad])
@@ -2372,7 +2372,7 @@ class AttributesTest(unittest.TestCase):
         cs.apply([{"tool": "change_class", "ids": [sink.GlobalId], "ifc_class": "IfcSanitaryTerminal", "object_type": "TROUGH"}])
         for item, words in (({"id": wall.GlobalId, "long_name": "x"}, "has no LongName"),
                             ({"id": kitchen.GlobalId, "tag": "x"}, "has no Tag; give it a property"),
-                            ({"id": wall.GlobalId, "global_id": "x"}, "other attributes are not set here"),
+                            ({"id": wall.GlobalId, "global_id": "x"}, "items[0] takes no field global_id; its fields are id, name"),
                             ({"id": wall.GlobalId, "name": "x" * 256}, "at most 255 characters"),
                             ({"id": wall.GlobalId}, "gives no attribute"),
                             ({"id": sink.GlobalId, "object_type": ""}, "cannot be cleared")):
@@ -3897,7 +3897,7 @@ class SiteGridTest(unittest.TestCase):
         for op, words in (({"rectangular": rect, "radial": radial}, "not both rectangular and radial"),
                           ({"radial": radial, "u_axes": [line], "v_axes": [dict(line, tag="2")]}, "not both radial and u_axes and v_axes"),
                           ({"radial": [4, 8]}, "radial must be an object {center, radii, angles"),
-                          ({"radial": dict(radial, spokes=3)}, "radial must be an object {center, radii, angles"),
+                          ({"radial": dict(radial, spokes=3)}, "radial takes no field spokes; its fields are center, radii, angles"),
                           ({"radial": dict(radial, radii=[])}, "radial radii must be a list of 1 to 101 radii"),
                           ({"radial": dict(radial, angles=list(range(102)))}, "radial angles must be a list of 1 to 101 angles"),
                           ({"radial": dict(radial, radii=["4"])}, "radial: radii must be a number"),
@@ -3916,7 +3916,7 @@ class SiteGridTest(unittest.TestCase):
                           ({"u_axes": [{"tag": "R", "arc": {"radius": 0}}], "v_axes": [line]}, "u_axes[0]: radius must be at least 0.01 m"),
                           ({"u_axes": [{"tag": "R", "arc": {"radius": 2, "start_angle": 0}}], "v_axes": [line]}, "u_axes[0]: give start_angle and end_angle both"),
                           ({"u_axes": [{"tag": "R", "arc": {"radius": 2}, "start": [0, 0]}], "v_axes": [line]}, "u_axes[0] must be an object {tag, start, end}, or {tag, arc}"),
-                          ({"u_axes": [{"tag": "R", "arc": {"radius": 2, "spin": 1}}], "v_axes": [line]}, "u_axes[0] arc must be an object {center, radius, start_angle, end_angle}"),
+                          ({"u_axes": [{"tag": "R", "arc": {"radius": 2, "spin": 1}}], "v_axes": [line]}, "u_axes[0].arc takes no field spin; its fields are center, radius, start_angle, end_angle"),
                           ({"u_axes": [{"tag": "R", "arc": {"radius": 0.01, "start_angle": 0, "end_angle": 1}}], "v_axes": [line]}, "the arc must be at least 0.01 m long")):
             with self.subTest(words):
                 with self.assertRaises(core.ModelOpsError) as caught:
@@ -4809,7 +4809,7 @@ class ExistingRoofMeshTest(unittest.TestCase):
                  ({"roof": {"shape": "gable", "eaves": 6.95}}, "below the top"), ({"roof": {"shape": "gable"}}, "needs eaves"),
                  ({"roof": {"shape": "hip", "eaves": 4, "ridge_along": "short"}}, "runs along the longer side"),
                  ({"roof": {"shape": "flat", "eaves": 4}}, "no eaves"), ({"roof": {"shape": "dome", "eaves": 4}}, "flat, gable or hip"),
-                 ({"roof": {"eaves": 4, "pitch": 30}}, "not pitch"),
+                 ({"roof": {"eaves": 4, "pitch": 30}}, "roof takes no field pitch; its fields are shape, eaves, ridge_along"),
                  ({"outline": None, "base": None, "top": None, "mesh": open_box}, "does not close a volume"),
                  ({"outline": None, "base": None, "top": None, "mesh": flat}, "has no area"),
                  ({"mesh": self.cube(0, 50)}, "a mesh is the whole volume"),
