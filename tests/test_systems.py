@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Tests of building services and groups (catalogue 1.48.0): elements copied with their ports and connections (P-289), in IFC2X3,
-IFC4 and IFC 4.3.
+"""Tests of building services and groups (catalogue 1.48.0): elements copied with their ports and connections (P-289), groups by
+id and groups in groups (P-290), in IFC2X3, IFC4 and IFC 4.3.
 
     uv run --no-project --with ifcopenshell --with ifc5d --with pytest python -I -m unittest discover -s tests
 """
@@ -83,6 +83,92 @@ class CopyPortsTest(ServicesTest):
                 self.apply(model, {"tool": "array_elements", "ids": [self.named(model, "C").id()], "count": 3, "dx": 0, "dy": 2, "dz": 0})
                 self.assertTrue(all(core.ChangeSet.port_owner(p) is not None for p in model.by_type("IfcPort")))
                 self.assertEqual(sum(p.Name == "C in" for p in model.by_type("IfcPort")), 3)
+                self.assertEqual(rule_errors(model), [])
+
+
+class GroupsTest(ServicesTest):
+    def group(self, model, cls, name, *ids, **fields):
+        self.apply(model, {"tool": "create_group", "ifc_class": cls, "name": name, **({"ids": list(ids)} if ids else {}), **fields})
+        return self.named(model, name)
+
+    def members(self, g):
+        return sorted(o.Name for r in g.IsGroupedBy or () for o in r.RelatedObjects)
+
+    def parts(self, g):
+        return sorted(o.Name for r in g.IsDecomposedBy or () for o in r.RelatedObjects)
+
+    def test_a_group_in_a_group(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema=schema):
+                model = self.ducts(schema)
+                a, b, c = (self.named(model, n).id() for n in "ABC")
+                one = self.group(model, "IfcGroup", "One", a, b)
+                two = self.group(model, "IfcGroup", "Two", c)
+                inner = self.group(model, "IfcGroup", "Inner", a, parent=one.id())
+                self.assertEqual(self.members(one), ["A", "B", "Inner"])
+                step = {"tool": "set_group_parent", "id": inner.id()}
+                cs = self.apply(model, {**step, "parent": two.GlobalId})
+                self.assertEqual([self.members(one), self.members(two)], [["A", "B"], ["C", "Inner"]])
+                self.assertIn("left the IfcGroup 'One'", cs.notes[0])
+                self.apply(model, {**step, "parent": one.id(), "keep": True})
+                self.assertEqual([self.members(one), self.members(two)], [["A", "B", "Inner"], ["C", "Inner"]])
+                for parent, why in ((inner.id(), "which is itself"), (one.id(), "already"), (a, "must name a group")):
+                    self.refused(model, {**step, "parent": parent, "keep": True}, why)
+                self.refused(model, {"tool": "set_group_parent", "id": one.id(), "parent": inner.id()}, "which is in it")
+                self.apply(model, {**step, "parent": None})
+                self.assertEqual([self.members(one), self.members(two)], [["A", "B"], ["C"]])
+                self.refused(model, {**step, "parent": None}, "is in no group")
+                self.assertEqual(rule_errors(model), [])
+
+    def test_a_system_in_a_system(self):
+        for schema in SCHEMAS[1:]:
+            with self.subTest(schema=schema):
+                model = self.ducts(schema)
+                built = "IfcBuildingSystem" if schema == "IFC4" else "IfcBuiltSystem"
+                for cls, kind in ((built, "OUTERSHELL"), ("IfcDistributionSystem", "VENTILATION")):
+                    whole = self.group(model, cls, "Whole " + kind, predefined_type=kind)
+                    other = self.group(model, cls, "Other " + kind, predefined_type=kind)
+                    part = self.group(model, cls, "Part " + kind, predefined_type=kind, parent=whole.id())
+                    self.assertEqual(self.parts(whole), [part.Name])
+                    self.apply(model, {"tool": "set_group_parent", "id": part.id(), "parent": other.id(), "keep": True})  # a part is in one whole
+                    self.assertEqual([self.parts(whole), self.parts(other)], [[], [part.Name]])
+                system = self.named(model, "Whole VENTILATION")
+                self.refused(model, {"tool": "set_group_parent", "id": self.named(model, "Whole OUTERSHELL").id(), "parent": system.id()}, "IFC does not put an")
+                self.assertEqual(rule_errors(model), [])
+        model = self.ducts("IFC2X3")
+        zone = lambda n, *ids, **f: {"tool": "create_group", "ifc_class": "IfcSystem", "name": n, "ids": list(ids), **f}  # noqa: E731
+        self.apply(model, zone("S1", self.named(model, "A").id()), zone("S2", self.named(model, "B").id()))
+        self.refused(model, {"tool": "set_group_parent", "id": self.named(model, "S1").id(), "parent": self.named(model, "S2").id()}, "IFC does not put an")
+
+    def test_members_by_id(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema=schema):
+                model = self.ducts(schema)
+                a, b = (self.named(model, n).id() for n in "AB")
+                step = {"tool": "set_group", "kind": None, "name": None, "ids": [a], "predefined_type": None, "long_name": None}
+                if schema == "IFC2X3":
+                    empty = self.group(model, "IfcGroup", "Empty", b)
+                else:
+                    empty = self.group(model, "IfcGroup", "Empty")
+                    self.apply(model, {**step, "kind": "group", "name": "Empty", "ids": [b]})  # the first member of an empty group
+                self.apply(model, {**step, "id": empty.GlobalId, "ids": [a, b]})
+                self.assertEqual([self.members(empty), len(empty.IsGroupedBy)], [["A", "B"], 1])
+                self.apply(model, {**step, "id": empty.id(), "remove": True})
+                self.assertEqual(self.members(empty), ["B"])
+                if schema == "IFC2X3":
+                    self.refused(model, {**step, "id": empty.id(), "ids": [b], "remove": True}, "requires every group to have members")
+                else:
+                    self.apply(model, {**step, "id": empty.id(), "ids": [b], "remove": True})
+                    self.assertEqual([self.members(empty), len(empty.IsGroupedBy)], [[], 0])
+                    system = self.group(model, "IfcDistributionSystem", "FT1", predefined_type="VENTILATION")
+                    self.apply(model, {**step, "id": system.id(), "long_name": "Supply air"})
+                    self.assertEqual([self.members(system), system.LongName], [["A"], "Supply air"])
+                    self.refused(model, {**step, "id": system.id(), "ids": [self.named(model, "Plan 1").id()]}, "cannot be a member")
+                self.apply(model, {**step, "kind": "group", "name": "New"})
+                self.assertEqual(self.named(model, "New").is_a(), "IfcGroup")
+                for fields, why in (({"id": a}, "id must name a group"), ({"id": empty.id(), "name": "X"}, "is named"), ({"id": empty.id(), "kind": "zone"}, "is no zone"),
+                                    ({"id": empty.id(), "ids": [empty.id()]}, "cannot be its member"), ({}, "kind must be"), ({"kind": "group"}, "give id")):
+                    self.refused(model, {**step, **fields}, why)
                 self.assertEqual(rule_errors(model), [])
 
 

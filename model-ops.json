@@ -4202,24 +4202,16 @@
       "ref": "none",
       "server": true,
       "summary": "Group spaces into a zone, such as a flat or a fire compartment, or elements into a system, such as a heating system.",
-      "description": "Group elements (ids or refs) under a name: kind zone makes an IfcZone of spaces (IfcSpace, also spatial zones and other zones), such as a flat, a fire compartment or a tenancy; kind system makes a system of elements. predefined_type is the system's type in IFC's words when the brief gives it: a value of IfcDistributionSystemEnum (such as HEATING, VENTILATION, DOMESTICCOLDWATER, DRAINAGE, ELECTRICAL, LIGHTING, FIREPROTECTION) makes an IfcDistributionSystem of distribution elements (ducts, pipes, cables, terminals and the like), a value of IfcBuildingSystemEnum (such as LOADBEARING, OUTERSHELL, FENESTRATION, SHADING) an IfcBuildingSystem of elements; null makes an IfcSystem, and a zone takes null. long_name is the group's long name (LongName; IfcSystem and IFC2X3's zones have none, which a note says), or null. Written in IFC as an IfcRelAssignsToGroup, and for a system an IfcRelServicesBuildings to the buildings its members stand in. The model's zone or system of the same name is changed in place, so a second call adds members and changes the long name or type given. With remove true the members given leave the group, and a group without members is removed with its relations. Since catalogue 1.45.0 a distribution system also takes ports (create_port) as members, each directly in one distribution system at most; in IFC 4.3 a system of LOADBEARING, OUTERSHELL and the like is an IfcBuiltSystem, as IFC 4.3 deprecates IfcBuildingSystem, and the buildings are served by IfcRelReferencedInSpatialStructure, as it deprecates IfcRelServicesBuildings (spatial elements other than buildings that create_group gave the system stay). To make a group of another class, an empty group, a group in a group or one that serves a spatial element, use create_group.",
+      "description": "Group elements (ids or refs) under a name: kind zone makes an IfcZone of spaces (IfcSpace, also spatial zones and other zones), such as a flat, a fire compartment or a tenancy; kind system makes a system of elements. predefined_type is the system's type in IFC's words when the brief gives it: a value of IfcDistributionSystemEnum (such as HEATING, VENTILATION, DOMESTICCOLDWATER, DRAINAGE, ELECTRICAL, LIGHTING, FIREPROTECTION) makes an IfcDistributionSystem of distribution elements (ducts, pipes, cables, terminals and the like), a value of IfcBuildingSystemEnum (such as LOADBEARING, OUTERSHELL, FENESTRATION, SHADING) an IfcBuildingSystem of elements; null makes an IfcSystem, and a zone takes null. long_name is the group's long name (LongName; IfcSystem and IFC2X3's zones have none, which a note says), or null. Written in IFC as an IfcRelAssignsToGroup, and for a system an IfcRelServicesBuildings to the buildings its members stand in. The model's zone or system of the same name is changed in place, so a second call adds members and changes the long name or type given. With remove true the members given leave the group, and a group without members is removed with its relations. Since catalogue 1.45.0 a distribution system also takes ports (create_port) as members, each directly in one distribution system at most; in IFC 4.3 a system of LOADBEARING, OUTERSHELL and the like is an IfcBuiltSystem, as IFC 4.3 deprecates IfcBuildingSystem, and the buildings are served by IfcRelReferencedInSpatialStructure, as it deprecates IfcRelServicesBuildings (spatial elements other than buildings that create_group gave the system stay). To make a group of another class, an empty group, a group in a group or one that serves a spatial element, use create_group. Since catalogue 1.48.0 id names the group instead (kind and name null then): a group of any class, also an empty one or one that shares its name, and kind group is a group of the class IfcGroup by its name, made when the model has none. Each member is checked against what the group's class groups, as create_group does, and such a group stays when its last member leaves, except in IFC2X3, which has no empty group and refuses it. set_group_parent puts a group in a group.",
       "operation": {
         "type": "object",
-        "description": "predefined_type is null for a zone, and never USERDEFINED or NOTDEFINED.",
+        "description": "predefined_type is null for a zone, and never USERDEFINED or NOTDEFINED. kind and name are given, or id is and they are null.",
         "properties": {
           "tool": {
             "const": "set_group"
           },
-          "kind": {
-            "type": "string",
-            "enum": ["zone", "system"],
-            "x-enum": "group_kinds"
-          },
-          "name": {
-            "type": "string",
-            "maxLength": 200,
-            "pattern": "\\S"
-          },
+          "kind": {"type": ["string", "null"], "enum": ["zone", "system", "group", null], "x-enum": "group_kinds"},
+          "name": {"type": ["string", "null"], "maxLength": 200, "pattern": "\\S"},
           "ids": {
             "type": "array",
             "items": {
@@ -4240,7 +4232,8 @@
           },
           "remove": {
             "type": "boolean"
-          }
+          },
+          "id": {"type": ["integer", "string", "null"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}
         },
         "required": ["tool", "kind", "name", "ids", "predefined_type", "long_name"],
         "additionalProperties": false
@@ -4248,12 +4241,8 @@
       "tool": {
         "type": "object",
         "properties": {
-          "kind": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
+          "kind": {"type": ["string", "null"]},
+          "name": {"type": ["string", "null"]},
           "ids": {
             "type": "array",
             "items": {
@@ -4268,7 +4257,8 @@
           },
           "remove": {
             "type": ["boolean", "null"]
-          }
+          },
+          "id": {"type": ["integer", "string", "null"]}
         }
       },
       "limits": ["max_ids", "text_length"],
@@ -4280,6 +4270,10 @@
         {
           "tool": {"kind": "system", "name": "VS1", "ids": [530, 531], "predefined_type": "HEATING", "long_name": "Radiator circuit", "remove": null},
           "operation": {"tool": "set_group", "kind": "system", "name": "VS1", "ids": [530, 531], "predefined_type": "HEATING", "long_name": "Radiator circuit"}
+        },
+        {
+          "tool": {"kind": null, "name": null, "ids": [530], "predefined_type": null, "long_name": null, "remove": null, "id": "2Hf9sLq0D3xRkT7uVbNcWe"},
+          "operation": {"tool": "set_group", "kind": null, "name": null, "ids": [530], "predefined_type": null, "long_name": null, "id": "2Hf9sLq0D3xRkT7uVbNcWe"}
         }
       ]
     },
@@ -8246,6 +8240,45 @@
         {
           "tool": {"ids": ["2Hf9sLq0D3xRkT7uVbNcWe"], "tolerance": 0.0001},
           "operation": {"tool": "repair_geometry", "ids": ["2Hf9sLq0D3xRkT7uVbNcWe"], "tolerance": 0.0001}
+        }
+      ]
+    },
+    {
+      "name": "set_group_parent",
+      "since": "1.48.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Put a group, zone or system that exists into another, or take it out.",
+      "description": "Put an existing group (id) into another (parent) where IFC allows it: a zone into a zone and any group into a group of the class IfcGroup as a member (IfcRelAssignsToGroup), a distribution system or circuit into a distribution system or circuit and a built system into one of its class as a part (IfcRelAggregates, IFC's partial systems); anything else is refused with what goes where. It leaves the groups it was in, which a note names, unless keep is true: a member may be in several groups, a part in one whole only. parent null takes it out of every group it is in. A group never goes into itself or into a group that is in it. In IFC2X3, where a group cannot be empty, the last member of a group does not leave it. create_group's parent does the same for a new group.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "set_group_parent"},
+          "id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "parent": {"type": ["integer", "string", "null"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "keep": {"type": "boolean"}
+        },
+        "required": ["tool", "id", "parent"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {"type": ["integer", "string"]},
+          "parent": {"type": ["integer", "string", "null"]},
+          "keep": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": [],
+      "examples": [
+        {
+          "tool": {"id": "2Hf9sLq0D3xRkT7uVbNcWe", "parent": "1Kb0aVn4X7yOeWq2PzLmRt", "keep": null},
+          "operation": {"tool": "set_group_parent", "id": "2Hf9sLq0D3xRkT7uVbNcWe", "parent": "1Kb0aVn4X7yOeWq2PzLmRt"}
+        },
+        {
+          "tool": {"id": "2Hf9sLq0D3xRkT7uVbNcWe", "parent": null, "keep": null},
+          "operation": {"tool": "set_group_parent", "id": "2Hf9sLq0D3xRkT7uVbNcWe", "parent": null}
         }
       ]
     }

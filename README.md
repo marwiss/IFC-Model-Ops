@@ -582,6 +582,10 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Copies with their ports** (catalogue 1.48.0): `copy_elements`, `array_elements` and `copy_building` copy an element's ports where they
   are on the original, in IFC2X3 too (where the copies' ports came loose before), and connect two elements copied together as the
   originals are (IfcRelConnectsPorts); a port whose other end was not copied stands open, which a note counts.
+- **Groups in groups, and groups by id** (catalogue 1.48.0): `set_group_parent` puts an existing group in another as IFC has it, a zone in a
+  zone and any group in an IfcGroup as a member, a distribution system or a built system in one of its class as a part, or takes it out;
+  never in itself or in one that is in it. `set_group` takes `id`, the group of any class, also an empty one, and the kind `group`, an
+  IfcGroup by its name; its members are checked by the class's rule as `create_group` checks them.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

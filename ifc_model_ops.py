@@ -842,7 +842,7 @@ OPERATION_FIELDS = {
     "set_site": "latitude longitude elevation crs eastings northings rotation site_name:200 vertical_datum:60",
     "set_responsible_party": "organization role user_role designation contact_role contact_person",
     "set_document": "ids name identification location description remove",
-    "set_group": "kind name ids predefined_type long_name:200 remove",
+    "set_group": "kind name ids predefined_type long_name:200 remove id",
     "set_approval": "name identifier status level description date ids remove",
     "append_type": "library type",
     "update_type": "id library",
@@ -912,6 +912,7 @@ OPERATION_FIELDS = {
     "rebuild_as_extrusion": "ids tolerance openings first_layer",
     "merge_stacked": "ids confirm",
     "repair_geometry": "ids tolerance",
+    "set_group_parent": "id parent keep",
 }
 # ---- the operations' fields: end ----
 
@@ -11352,11 +11353,14 @@ class _ChangeSet:
         a heating system (IfcDistributionSystem) or the load-bearing structure (IfcBuildingSystem), its members assigned by an
         IfcRelAssignsToGroup and a system serving the buildings they stand in by an IfcRelServicesBuildings. The model's group of
         the kind and name is changed in place, so a second call adds members (and a long_name or predefined_type given changes it);
-        with remove true the members given leave it, and a group without members goes with its relations."""
+        with remove true the members given leave it, and a group without members goes with its relations. Since catalogue 1.48.0 id
+        names the group instead, of any class, and kind group a group of the class IfcGroup (change_group)."""
         import ifcopenshell.guid
         kind = str(op.get("kind") or "").strip().lower()
+        if kind == "group" or op.get("id") not in (None, ""):
+            return self.change_group(op, kind)
         if kind not in ("zone", "system"):
-            raise DataspatiumError("kind must be zone or system")
+            raise DataspatiumError("kind must be zone, system or group, or id must name the group")
         name = str(op.get("name") or "").strip()[:200]
         if not name:
             raise DataspatiumError("name is required: the zone's or system's name, such as Lgh 1101 or VS1")
@@ -11416,6 +11420,145 @@ class _ChangeSet:
             self.serve(group, list(rel.RelatedObjects))
         for e in elements:
             self.touch(e)
+
+    # ---- groups by id, and groups in groups (P-290): begin ---------------------------------------------------------------------
+    def drawing_group(self, g):
+        """Whether a group is that of a drawing (create_drawing), which update_drawing keeps."""
+        return str(getattr(g, "ObjectType", None) or "").upper() == self.DRAWING
+
+    def change_group(self, op, kind):
+        """set_group on a group named by id (an IfcGroup or any class under it: also one that is empty, or two of the same name), or
+        by kind group and its name (the class IfcGroup itself; made when the model has none): members added, each checked against
+        what the group's class groups (group_members_new), or with remove true taken out, and its long_name or predefined_type
+        changed. Such a group stays when its last member leaves, except in IFC2X3, which has no empty group: there it is refused."""
+        import ifcopenshell.guid
+        name = str(op.get("name") or "").strip()
+        if op.get("id") not in (None, ""):
+            group = self.entity(op.get("id"))
+            if not group.is_a("IfcGroup"):
+                raise DataspatiumError("id must name a group (a zone, a system, a group ...), not the %s #%d %r" % (group.is_a(), group.id(), _ifc_text(getattr(group, "Name", None)) or ""))
+            if self.drawing_group(group):
+                raise DataspatiumError("#%d %r is a drawing: change it with update_drawing" % (group.id(), _ifc_text(group.Name) or ""))
+            if kind and kind != ("zone" if group.is_a("IfcZone") else "group" if group.is_a() == "IfcGroup" else "system" if group.is_a("IfcSystem") else ""):
+                raise DataspatiumError("the %s #%d %r is no %s; leave kind null with id" % (group.is_a(), group.id(), _ifc_text(group.Name) or "", kind))
+            if name and name != _ifc_text(group.Name):
+                raise DataspatiumError("the group #%d is named %r, not %r; leave name null with id (set_attributes renames it)" % (group.id(), _ifc_text(group.Name) or "", name))
+        else:
+            if not name:
+                raise DataspatiumError("give id, or the group's name")
+            found = [g for g in self.m.by_type("IfcGroup") if g.is_a() == "IfcGroup" and _ifc_text(g.Name) == name and not self.drawing_group(g)]
+            if len(found) > 1:
+                raise DataspatiumError("the model has %d groups named %r (%s): name the one by id" % (len(found), name, ", ".join("#%d" % g.id() for g in found)))
+            group = found[0] if found else None
+        remove, elements = bool(op.get("remove")), self.elements(op)
+        if group is None and remove:
+            raise DataspatiumError("the model has no group named %r" % name)
+        cls = group.is_a() if group is not None else "IfcGroup"
+        rels = list(group.IsGroupedBy or ()) if group is not None else []
+        rels = rels if isinstance(rels, list) else [rels]
+        inside = {o.id() for r in rels for o in r.RelatedObjects or ()}
+        if remove:
+            strangers = [e for e in elements if e.id() not in inside]
+            if strangers:
+                raise DataspatiumError("%s is no member of the %s %r" % (self.element_label(strangers[0]), cls, _ifc_text(group.Name) or ""))
+            gone = {e.id() for e in elements}
+            if self.m.schema == "IFC2X3" and inside <= gone:
+                raise DataspatiumError("IFC2X3 requires every group to have members (IfcGroup's IsGroupedBy is [1:1]), so the last ones cannot leave %r; delete the group instead" % (_ifc_text(group.Name) or ""))
+            for r in rels:
+                rest = [o for o in r.RelatedObjects if o.id() not in gone]
+                if rest:
+                    r.RelatedObjects = rest
+                else:
+                    self.remove_relation(r)
+        else:
+            predefined = str(op.get("predefined_type") or "").strip().upper() or None
+            attributes = {a.name() for a in self.check_class(cls).all_attributes()}
+            if predefined and "PredefinedType" not in attributes:
+                raise DataspatiumError("%s has no PredefinedType in %s; leave predefined_type null" % (cls, self.schema_def().name()))
+            long_name = str(op.get("long_name") or "").strip()[:200] or None
+            if long_name and "LongName" not in attributes:
+                raise DataspatiumError("%s has no LongName in %s; leave long_name null" % (cls, self.schema_def().name()))
+            new = list({e.id(): e for e in elements if e.id() not in inside}.values())
+            if new:
+                new = self.group_members_new(cls, predefined or getattr(group, "PredefinedType", None), {"ids": [e.id() for e in new]}, group)
+            if group is None:
+                group = self.root(cls, name)
+                self.register(group, ref=False)
+            if predefined:
+                self.predefined(group, predefined)
+            if long_name:
+                group.LongName = long_name
+            if new and rels:
+                rels[0].RelatedObjects = list(rels[0].RelatedObjects) + new
+            elif new:
+                rel = self.m.create_entity("IfcRelAssignsToGroup", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=new, RelatingGroup=group)
+                self.register(rel, ref=False)
+        if group.is_a("IfcSystem") and not group.is_a("IfcStructuralAnalysisModel"):
+            self.serve(group, [o for r in group.IsGroupedBy or () for o in r.RelatedObjects or ()])
+        self.touch(group)
+        for e in elements:
+            self.touch(e)
+
+    def group_places(self, g):
+        """The groups a group is in directly: [(group, "member" or "part", the relationship)]."""
+        out = [(r.RelatingGroup, "member", r) for r in (getattr(g, "HasAssignments", None) or ()) if r.is_a("IfcRelAssignsToGroup") and not self.drawing_group(r.RelatingGroup)]
+        return out + [(r.RelatingObject, "part", r) for r in (getattr(g, "Decomposes", None) or ()) if r.is_a("IfcRelAggregates")]
+
+    def put_in_group(self, e, parent, how):
+        """A group put in the group parent, as a member or a part (group_parent)."""
+        import ifcopenshell.guid
+        if how == "member":
+            rel = next(iter(parent.IsGroupedBy or ()), None)
+            made = ("IfcRelAssignsToGroup", {"RelatingGroup": parent})
+        else:
+            rel = next((r for r in (parent.IsDecomposedBy or ()) if r.is_a("IfcRelAggregates")), None)
+            made = ("IfcRelAggregates", {"RelatingObject": parent})
+        if rel is not None:
+            rel.RelatedObjects = list(rel.RelatedObjects) + [e]
+        else:
+            self.register(self.m.create_entity(made[0], GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=[e], **made[1]), ref=False)
+        self.touch(parent)
+
+    def op_set_group_parent(self, op):
+        """An existing group put in another as IFC has it (group_parent): a zone in a zone and any group in an IfcGroup as a member,
+        a distribution system or circuit in one and a built system in one of its class as a part. It leaves the groups it was in,
+        unless keep is true: a member may be in several, a part in one whole only. parent null takes it out of all of them. A group
+        never goes into itself or into one that is in it."""
+        g = self.entity(op.get("id"))
+        label = "the %s #%d %r" % (g.is_a(), g.id(), _ifc_text(getattr(g, "Name", None)) or "")
+        if not g.is_a("IfcGroup") or self.drawing_group(g):
+            raise DataspatiumError("id must name a group (a zone, a system, a group ...), not %s" % label)
+        places, keep = self.group_places(g), op.get("keep") is True
+        parent, how = None, None
+        if op.get("parent") in (None, ""):
+            if keep:
+                raise DataspatiumError("keep goes with a parent")
+            if not places:
+                raise DataspatiumError("%s is in no group" % label)
+        else:
+            parent = self.entity(op.get("parent"))
+            how = self.group_parent(g.is_a(), parent)
+            if any(x.id() == g.id() for x in self.group_ancestors(parent)):
+                raise DataspatiumError("%s cannot go into #%d %r, which is %s" % (label, parent.id(), _ifc_text(parent.Name) or "", "itself" if parent.id() == g.id() else "in it"))
+            if any(p.id() == parent.id() for p, _, _ in places) and (keep or len(places) == 1):
+                raise DataspatiumError("%s is in #%d %r already" % (label, parent.id(), _ifc_text(parent.Name) or ""))
+        leaving = [(p, was, r) for p, was, r in places if (parent is None or p.id() != parent.id()) and not (keep and not (was == "part" and how == "part"))]
+        for p, was, r in leaving:
+            if was == "member" and self.m.schema == "IFC2X3" and len(r.RelatedObjects) == 1:
+                raise DataspatiumError("IFC2X3 requires every group to have members, and %s is the only one of #%d %r; delete that group instead, or give keep true" % (label, p.id(), _ifc_text(p.Name) or ""))
+        for p, _, r in leaving:
+            rest = [o for o in r.RelatedObjects if o.id() != g.id()]
+            if rest:
+                r.RelatedObjects = rest
+            else:
+                self.remove_relation(r)
+            self.touch(p)
+        if parent is not None and all(p.id() != parent.id() for p, _, _ in places):
+            self.put_in_group(g, parent, how)
+        if leaving and parent is not None:
+            self.notes.append("%s left %s" % (label, ", ".join("the %s %r" % (p.is_a(), _ifc_text(p.Name) or "") for p, _, _ in leaving)))
+        self.touch(g)
+    # ---- groups by id, and groups in groups (P-290): end -----------------------------------------------------------------------
 
     def serve(self, group, members):
         """A system made to serve the buildings its members stand in (none: no building), the other spatial elements it serves kept
@@ -11688,20 +11831,8 @@ class _ChangeSet:
             self.register(rel, ref=False)
             for x in members:
                 self.touch(x)
-        if how == "member":
-            rel = next(iter(parent.IsGroupedBy or ()), None)
-            if rel is not None:
-                rel.RelatedObjects = list(rel.RelatedObjects) + [e]
-            else:
-                self.register(self.m.create_entity("IfcRelAssignsToGroup", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=[e], RelatingGroup=parent), ref=False)
-            self.touch(parent)
-        elif how == "part":
-            rel = next((r for r in (parent.IsDecomposedBy or ()) if r.is_a("IfcRelAggregates")), None)
-            if rel is not None:
-                rel.RelatedObjects = list(rel.RelatedObjects) + [e]
-            else:
-                self.register(self.m.create_entity("IfcRelAggregates", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingObject=parent, RelatedObjects=[e]), ref=False)
-            self.touch(parent)
+        if how is not None:
+            self.put_in_group(e, parent, how)
         if spatial is not None:
             self.set_served(e, [spatial])
         if port is not None:
