@@ -841,7 +841,7 @@ class ReshapeTest(GeometryTest):
                 self.assertEqual(len(model.by_type("IfcPropertySet")), count, "no property set left behind")
                 self.assertEqual(str(getattr(stair, "ShapeType" if schema == "IFC2X3" else "PredefinedType")), "STRAIGHT_RUN_STAIR")
         model, cs = made([self.stair(turn="left", landing=1)])
-        for step, text in (({"end": [5, 5]}, "straight stair"), ({"stair": {"riser_height": 0.16}}, "does not divide"), ({"stair": {"width": 2}}, "fields of their own"), ({"height": 3}, "takes start, end")):
+        for step, text in (({"end": [5, 5]}, "straight stair"), ({"stair": {"riser_height": 0.16}}, "does not divide"), ({"stair": {"width": 2}}, "takes no field width"), ({"height": 3}, "takes start, end")):
             with self.assertRaises(core.ModelOpsError) as caught:
                 cs.apply([dict({"tool": "edit_element", "id": "new-1"}, **step)])
             self.assertIn(text, str(caught.exception))

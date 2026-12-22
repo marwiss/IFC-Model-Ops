@@ -560,6 +560,50 @@ for every program that models through them: buttons and the mouse, code and AI, 
   Without `contents` a spatial element that holds something is refused, where its contents were left without a container before; a
   wall's or a stair's parts and a space's coverings go along as before, and so do components nested in an element, and a call that
   names the contents too needs no choice. A relationship left without what IFC requires it to relate goes with what was deleted.
+- **Repair of imported files** (catalogue 1.48.0): ten operations for what other programs' exports get wrong. None of them guesses:
+  each says in the notes, and as a record in the change set's `repairs`, what it found, changed and left and why, and what stays keeps
+  its GlobalId and its place in the world. `attach_fill` puts loose doors, windows and openings in the wall, slab or roof they stand in,
+  with an IfcOpeningElement, IfcRelVoidsElement and IfcRelFillsElement; `rebase_coordinates` moves a building far from the project's
+  origin to it, the offset kept in the IfcMapConversion; `merge_storeys` merges storeys that are one, and `edit_storey` changes a
+  storey's name and elevation, its contents going along or staying; `adopt_guids` gives elements the GlobalIds of an earlier version
+  back, by Tag or Name and place, or by given pairs, and `renew_guids` new ones where several objects share one;
+  `remove_representation` takes the shape off a whole whose parts have theirs; `rebuild_as_extrusion` makes BREPs and triangle meshes
+  that are prisms IfcExtrudedAreaSolids, on request with the holes of a wall as openings; `merge_stacked` makes walls and columns
+  split by storey one; `repair_geometry` takes away repeated points, faces without area and representations without items.
+- **Courtyards** (catalogue 1.48.0): the topology no longer takes a courtyard for a room. A closed area inside the building is one when
+  nothing lies above it while every other room of the storey is covered, or when an external space stands in it; it is listed under
+  `courtyards` with why, `create_spaces` makes no room of it, and the walls, doors and windows along it are external (IsExternal and the
+  space boundaries). `create_spaces` makes an outdoor space of a listed room with `external` true. Without slabs or a roof the model
+  does not tell, and the area stays a room as before; an IsExternal that the model had already stays, with a note.
+- **The catalogue's fields and lengths in the core** (catalogue 1.48.0): the core refuses a step with a field its operation does not have,
+  also inside an object of the step, and names the fields it has; before, such a field was passed over. A name or a description longer
+  than the catalogue's 200 characters, and a room number or a vertical datum longer than 60, is shortened to them with a note, where
+  the core used 255. The table the core reads is written from the catalogue by `tools/operation_fields.py --write`.
+- **Copies with their ports** (catalogue 1.48.0): `copy_elements`, `array_elements` and `copy_building` copy an element's ports where they
+  are on the original, in IFC2X3 too (where the copies' ports came loose before), and connect two elements copied together as the
+  originals are (IfcRelConnectsPorts); a port whose other end was not copied stands open, which a note counts.
+- **Groups in groups, and groups by id** (catalogue 1.48.0): `set_group_parent` puts an existing group in another as IFC has it, a zone in a
+  zone and any group in an IfcGroup as a member, a distribution system or a built system in one of its class as a part, or takes it out;
+  never in itself or in one that is in it. `set_group` takes `id`, the group of any class, also an empty one, and the kind `group`, an
+  IfcGroup by its name; its members are checked by the class's rule as `create_group` checks them.
+- **Contained in a building or any other spatial element** (catalogue 1.48.0): `assign` takes `container`, an IfcBuilding, IfcSite, IfcSpace
+  or other spatial element, beside `storey`, for what belongs to no one storey; the elements stay where they stand.
+- **Colour and surface of materials** (catalogue 1.48.0): `set_material_style` takes `surface`, the material's colour, transparency,
+  reflectance and roughness in 3D, an IfcSurfaceStyle in the material's IfcStyledRepresentation, in IFC2X3 too. It stands beside the
+  hatching of drawings, each kept when only the other is given, and `remove_surface` takes it off alone.
+- **Assets and inventories** (catalogue 1.48.0): `create_group` makes an IfcAsset of elements and an IfcInventory of assets, spaces or
+  furniture, and `set_asset` gives them identification, owner and user (organisations, never persons), date and values in the project's
+  currency. IFC2X3, which requires values and persons of them, is refused.
+- **Deleting more than elements** (catalogue 1.48.0): `delete_elements` takes materials, documents, classes, classifications and library
+  references too, with the references under them and the relationships that gave them to something, where it stopped with an error
+  before; a material still used in a layer, a profile or a constituent set is refused. A cost item goes with those nested in it, and the
+  values and organisations that only a deleted cost item, group or actor had go too.
+- **Coordinate systems by what their names stand for**: the merge's placement by the map reads EPSG codes in every form (also URN, URL and
+  the compound codes with RH 2000, NN2000 and DVR90), WKT and the Nordic systems' names, as Dataspatium does; the Finnish N2000 is no
+  longer taken for the Norwegian NN2000, and two names it cannot tell to be the same are refused with that reason.
+- **Nested components and moves in the spatial tree** (catalogue 1.48.0): `nest_elements` attaches elements to a host (IfcRelNests, IFC4
+  and later) or takes them out, and `copy_elements` copies them with the host; `move_spatial` puts a site, building, storey, space or
+  other spatial element under another parent that IFC allows, where it stands or (`keep_place` false) where it lay relative to its parent.
 - **Walls joined as the person says** (1.57.0, catalogue 1.48.0): `join_walls` joins walls with a `mitre` (both ends cut along the
   corner's diagonal, at any angle), a `butt` (the first runs through, the second stops at its inner face) or a `tee` (the first stops at
   the second's face), or takes their joint apart (`none`). Two walls are first extended or trimmed along their lines to where they
@@ -614,6 +658,7 @@ Check the catalogue and the core from the repository's root (Python 3.11 or late
 IfcOpenShell and are skipped without it):
 
     python -I tools/check_catalogue.py
+    python -I tools/operation_fields.py
     python -I tools/conformance.py
     python -I -m unittest discover -s tests
 

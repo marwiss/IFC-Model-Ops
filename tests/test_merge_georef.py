@@ -318,6 +318,43 @@ class MapPlacementTest(unittest.TestCase):
         _, report = self.check(model_of("IFC2X3", "S", SITE), [unnamed])
         self.assertTrue(report["inputs"][0]["placement"]["crs_unknown"])
 
+    WKT = ('PROJCS["SWEREF99 TM",GEOGCS["SWEREF99",DATUM["SWEREF99",SPHEROID["GRS 1980",6378137,298.257222101]],AUTHORITY["EPSG","4619"]],'
+           'PROJECTION["Transverse_Mercator"],AUTHORITY["EPSG","3006"]]')
+    URL = "http://www.opengis.net/def/crs/EPSG/0/"
+
+    def test_what_a_name_stands_for(self):
+        """A CRS and a height system are known by what the name stands for, whole, as Dataspatium's data/geo reads them (tests/crs.test.js)."""
+        for name in ("EPSG:3006", "EPSG 3006", "epsg3006", "3006", "urn:ogc:def:crs:EPSG::3006", "urn:ogc:def:crs:EPSG:9.8.2:3006", self.URL + "3006", "SWEREF 99 TM", "SWEREF99_TM",
+                     "SWEREF99 TM (EPSG:3006)", self.WKT, 'PROJCRS["Own name",BASEGEOGCRS["SWEREF99",ID["EPSG",4619]],ID["EPSG",3006]]'):
+            self.assertEqual(core._crs_identity(name), (3006, None), name)
+        for name, want in {"EPSG 3879": (3879, None), "ETRS89 / GK25FIN": (3879, None), "SWEREF 99 18 00": (3011, None), "ETRS89 / UTM 33N": (25833, None), "RT90 2.5 gon V": (3021, None),
+                           "EUREF89 UTM sone 32": (25832, None), "EPSG:5845": (3006, 5613), "EPSG:5857": (3018, 5613), "EPSG:5973": (25833, 5941), "EPSG:7416": (25832, 5799),
+                           "SWEREF 99 TM + RH 2000": (3006, 5613), "EPSG:3006 + RH2000": (3006, 5613), "EPSG:3006+EPSG:5613": (3006, 5613), "ETRS89 / UTM 33N + NN2000 height": (25833, 5941),
+                           "https://www.opengis.net/def/crs-compound?1=http%3A%2F%2Fwww.opengis.net%2Fdef%2Fcrs%2FEPSG%2F0%2F3006&2=http%3A%2F%2Fwww.opengis.net%2Fdef%2Fcrs%2FEPSG%2F0%2F5613": (3006, 5613),
+                           'COMPD_CS["SWEREF99 TM + RH2000 height",%s,VERT_CS["RH2000 height",AUTHORITY["EPSG","5613"]]]' % self.WKT: (3006, 5613),
+                           "SWEREF 99": (None, None), "UTM 33N": (None, None), "SWEREF 99 18 00 (EPSG:3006)": (None, None), "EPSG:3006 / EPSG:3011": (None, None), "Local": (None, None),
+                           "EPSG:5613": (None, None), "": (None, None), None: (None, None), "Undefined Cartesian SRS": (None, None)}.items():
+            self.assertEqual(core._crs_identity(name), want, name)
+        for name, want in {"RH 2000": 5613, "RH2000 height": 5613, "5613": 5613, "urn:ogc:def:crs:EPSG::5613": 5613, "Rikets h\u00f6jdsystem 2000": 5613, "EPSG:5845": 5613,
+                           'VERT_CS["RH2000 height",AUTHORITY["EPSG","5613"]]': 5613, "RH 70": 5718, "NN2000": 5941, "N2000": 3900, "DVR90": 5799, "ISH2004": 8089, "": None, "MSL": None,
+                           "RH 70 (EPSG:5613)": None, "EPSG:3006": None}.items():
+            self.assertEqual(core._crs_height_code(name), want, name)
+
+    def test_merged_by_what_the_names_stand_for(self):
+        def named(prefix, place, crs, vertical):
+            model = model_of("IFC4", prefix, place)
+            target = model.by_type("IfcProjectedCRS")[0]
+            target.Name, target.VerticalDatum = crs, vertical
+            return model
+        site = named("S", SITE, "SWEREF 99 TM", "Rikets h\u00f6jdsystem 2000")
+        for crs, vertical in (("urn:ogc:def:crs:EPSG::3006", "EPSG:5613"), (self.URL + "3006", "RH2000 height"), (self.WKT, None), ("EPSG:5845", None)):
+            _, report = self.check(site, [named("H", HOUSE, crs, vertical)])
+            self.assertFalse(report["inputs"][0]["placement"]["crs_unknown"])
+        self.check(named("S", SITE, "Local grid", "Own zero"), [named("H", HOUSE, "local-grid", "own zero")])
+        self.refused("georef_vertical", named("S", SITE, "EPSG:25835", "N2000"), [named("H", HOUSE, "EPSG:25835", "NN2000")])
+        self.refused("georef_vertical", named("S", SITE, "EPSG:25833", "N2000"), [named("H", HOUSE, "EPSG:5973", None)])
+        self.refused("georef_crs", site, [named("H", HOUSE, "SWEREF 99", None)])
+
 
 if __name__ == "__main__":
     unittest.main()
