@@ -332,7 +332,7 @@
       "where": "delete_elements: contents"
     },
     "group_kinds": {
-      "values": ["zone", "system"],
+      "values": ["zone", "system", "group"],
       "where": "set_group: kind"
     },
     "type_kinds": {
@@ -3313,10 +3313,10 @@
       "ref": "none",
       "server": true,
       "summary": "Move elements to a storey, give them a material, or both.",
-      "description": "Move elements (ids or refs) to a storey (by name) and/or give them a material (by name, created when missing). Either may be null. category is the material's IFC category (concrete, steel, aluminium, block, brick, stone, wood, glass, gypsum, plastic or earth), given with the material when known, else null.",
+      "description": "Move elements (ids or refs) to a storey (by name) and/or give them a material (by name, created when missing). Either may be null. category is the material's IFC category (concrete, steel, aluminium, block, brick, stone, wood, glass, gypsum, plastic or earth), given with the material when known, else null. Since catalogue 1.48.0 container names any spatial element instead of a storey (storey null then): the building for what belongs to no one storey, such as a lift, the site, a space or a part of a facility, by its name (a storey also as building/storey), GlobalId, id or ref. The elements stay where they stand; a part of a whole and an opening are refused, as they are where their whole or wall is.",
       "operation": {
         "type": "object",
-        "description": "storey or material is not null; category comes with material.",
+        "description": "storey, container or material is not null, and storey and container are not both given; category comes with material.",
         "properties": {
           "tool": {"const": "assign"},
           "ids": {
@@ -3353,7 +3353,8 @@
               "earth"
             ],
             "x-enum": "material_categories"
-          }
+          },
+          "container": {"type": ["string", "integer", "null"], "minimum": 1, "maxLength": 200, "pattern": "\\S"}
         },
         "required": ["tool", "ids", "storey", "material"],
         "additionalProperties": false
@@ -3375,7 +3376,8 @@
           },
           "category": {
             "type": ["string", "null"]
-          }
+          },
+          "container": {"type": ["string", "integer", "null"]}
         }
       },
       "limits": ["max_ids", "text_length"],
@@ -3394,6 +3396,10 @@
             "material": "Steel S355",
             "category": "steel"
           }
+        },
+        {
+          "tool": {"ids": ["new-12"], "storey": null, "material": null, "category": null, "container": "2Hf9sLq0D3xRkT7uVbNcWe"},
+          "operation": {"tool": "assign", "ids": ["new-12"], "storey": null, "material": null, "container": "2Hf9sLq0D3xRkT7uVbNcWe"}
         }
       ]
     },

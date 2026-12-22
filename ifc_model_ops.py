@@ -834,7 +834,7 @@ OPERATION_FIELDS = {
     "set_properties": "ids materials profiles pset properties",
     "set_classification": "ids materials profiles system code name:200 uri edition:200 source:200 dictionary_uri parents(code name:200 uri)",
     "remove_classification": "ids materials profiles system code name",
-    "assign": "ids storey material category",
+    "assign": "ids storey material category container",
     "set_material": "material category density resource(library version date library_uri code name:200 uri) rename:200 description:200",
     "edit_element": "id name:200 start end outline thickness height width offset sill base pitch overhang type",
     "transform_elements": "ids dx dy dz",
@@ -4881,12 +4881,16 @@ class _ChangeSet:
         """A storey, a material or both for elements. The spatial structure (site, building, storey, space, zone) and the project take
         neither, and a type takes a material alone, since IFC contains only occurrences in a storey. A stair's material also goes to its flights and landings (decision F84 a), the
         parts create_stair makes without refs, unless the change set gives a part a material of its own, before or after; so the app's
-        IDS Avfallshantering (AH-01) takes the stair in the same change set, and other materials on the parts come by their GlobalIds."""
+        IDS Avfallshantering (AH-01) takes the stair in the same change set, and other materials on the parts come by their GlobalIds.
+        Since catalogue 1.48.0 container names any spatial element instead of a storey (assign_holder), such as the IfcBuilding for a
+        lift or a facade that belongs to no one storey, or the site for a fence; the element stays where it stands."""
         import ifcopenshell.api.material
-        storey = self.storey(op["storey"]) if op.get("storey") else None
+        if op.get("storey") and op.get("container") not in (None, ""):
+            raise DataspatiumError("give storey or container, not both")
+        storey = self.assign_holder(op) if op.get("container") not in (None, "") else self.storey(op["storey"]) if op.get("storey") else None
         material = op.get("material")
         if storey is None and not material:
-            raise DataspatiumError("give a storey, a material or both")
+            raise DataspatiumError("give a storey or another container, a material or both")
         category = self.material_category(op, material)
         own = self._own_material
         elements = self.elements(op)
@@ -4912,6 +4916,21 @@ class _ChangeSet:
                     if target is not e:
                         self.touch(target)
             self.touch(e)
+
+    def assign_holder(self, op):
+        """assign's container (P-111): a spatial element that IFC lets contain elements, by its name (a storey also as
+        building/storey), GlobalId, id or ref, with the elements checked: not a part of a whole, which is where its whole is, nor an
+        opening or what fills one, which is where its wall is."""
+        to = self.spatial_parent(op.get("container"))
+        if to.is_a("IfcProject") or to.is_a("IfcSpatialZone"):
+            raise DataspatiumError("IFC contains no elements in the %s %r; name a site, a building, a storey, a space or the like" % (to.is_a(), _ifc_text(to.Name) or ""))
+        for e in self.elements(op):
+            whole = self.whole_of(e)
+            if whole is not None and e.is_a("IfcElement"):
+                raise DataspatiumError("%s is a part of %s %s and is contained where that is; move the whole" % (self.element_label(e), whole.is_a(), self.element_label(whole)))
+            if e.is_a("IfcFeatureElement"):
+                raise DataspatiumError("%s is an opening or another feature: it belongs to its element, and IFC does not contain it" % self.element_label(e))
+        return to
 
     MAX_DENSITY = 30000.0  # kg/m³, above the densest metal
     RESOURCE_FIELDS = ("library", "version", "date", "library_uri", "code", "name", "uri")

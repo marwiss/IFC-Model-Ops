@@ -586,6 +586,8 @@ for every program that models through them: buttons and the mouse, code and AI, 
   zone and any group in an IfcGroup as a member, a distribution system or a built system in one of its class as a part, or takes it out;
   never in itself or in one that is in it. `set_group` takes `id`, the group of any class, also an empty one, and the kind `group`, an
   IfcGroup by its name; its members are checked by the class's rule as `create_group` checks them.
+- **Contained in a building or any other spatial element** (catalogue 1.48.0): `assign` takes `container`, an IfcBuilding, IfcSite, IfcSpace
+  or other spatial element, beside `storey`, for what belongs to no one storey; the elements stay where they stand.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
