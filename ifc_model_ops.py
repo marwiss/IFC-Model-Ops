@@ -946,6 +946,11 @@ OPERATION_FIELDS = {
     "create_work_calendar": "name:200 identification:200 description:200 predefined_type work_times(name:200 weekdays hours(start finish) start finish) days_off(name:200 start finish yearly)",
     "edit_work_calendar": "calendar name:200 identification:200 description:200 predefined_type work_times(name:200 weekdays hours(start finish) start finish) days_off(name:200 start finish yearly)",
     "assign_work_calendar": "calendar ids remove",
+    "move_opening": "id wall_id offset sill",
+    "flip_fill": "ids flip",
+    "update_coverings": "ids height under_slab",
+    "set_constituents": "set name:200 description:200 constituents(name:200 material fraction category description:200) ids",
+    "set_shape_aspect": "id name:200 description:200 items remove",
 }
 # ---- the operations' fields: end ----
 
@@ -6255,7 +6260,610 @@ class _CostEdits:
         self.touch_old(home)
 
 
-class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits):
+class _FillMoves:
+    """An opening moved to another wall with its door or window, and doors and windows flipped (1.60.0, catalogue 1.51.0)."""
+
+    FLIPS = {"side": (1.0, -1.0), "hand": (-1.0, 1.0), "both": (-1.0, -1.0)}  # what a flip turns along the wall and across it
+
+    def op_move_opening(self, op):
+        """An opening of create_opening's form (id: the opening, or the door or window in it) moved to the wall wall_id, at offset metres
+        from its start and sill above its base (null: as in the old wall), with its doors and windows; each keeps its GlobalId, size, type
+        and shape. The opening is laid through the new wall as create_opening lays it, a recess as deep from the face on the same side,
+        and a door or a window that stood flush with a face of the old wall stands flush with the new wall's on the same side."""
+        e = self.entity(op.get("id"))
+        to = self.entity(op.get("wall_id"))
+        if not to.is_a("IfcWall") or self.edit_kind(to) != "wall":
+            raise DataspatiumError("wall_id must name a wall, not %s %s" % (to.is_a(), self.element_label(to)))
+        f = self.opening_frame(e)
+        opening, wall, item, fillings = f["opening"], f["wall"], f["item"], f["fillings"]
+        if to.id() == wall.id():
+            given = {k: op[k] for k in ("offset", "sill") if op.get(k) is not None}
+            if not given:
+                raise DataspatiumError("%s is in wall %s already; give offset or sill to move it along that wall" % (self.element_label(e), self.element_label(to)))
+            self.edit_opening(e, given)
+            return
+        form = self.wall_form(to)
+        if form is None or not self.movable(to):
+            raise self.cannot(to, "it is not drawn as create_wall draws a wall, so an opening cannot be laid in it", "create_wall")
+        arc, s = form["arc"], self.scale
+        offset = _cs_num(op, "offset") if op.get("offset") is not None else f["offset"]
+        sill = _cs_num(op, "sill") if op.get("sill") is not None else f["sill"]
+        x0, x1 = (min(arc["from"]) * arc["r"], max(arc["to"]) * arc["r"]) if arc is not None else (min(form["lo"]), max(form["hi"]))
+        z0, z1 = form["base"] * s, (form["base"] + form["height"]) * s
+        if offset < x0 * s - 0.001 or offset + f["width"] > x1 * s + 0.001 or sill < z0 - 0.001 or sill + f["height"] * math.cos(form["slant"]) > z1 + 0.001:
+            raise DataspatiumError("%s, %.4g m wide and %.4g m high, does not fit %.4g m from the start and %.4g m up in wall %s, whose body runs from %.3g to %.3g m from its start and from %.3g to %.3g m up; give an offset and a sill within it"
+                                   % (self.element_label(e), f["width"], f["height"], offset, sill, self.element_label(to), x0 * s, x1 * s, z0, z1))
+        special = arc is not None or form["slant"] != 0.0
+        recess, margin = self.is_recess(opening), self.u(0.02)
+        if recess and (special or f["form"]["arc"] is not None or f["form"]["slant"] != 0.0):
+            raise DataspatiumError("%s is a recess, which is cut in a straight wall that stands upright" % self.element_label(opening))
+        thick = form["y1"] - form["y0"] if arc is None else None
+        frame, half = self.fill_frame_in(opening, wall)
+        flush = [self.flush_side(x, frame, half) for x in fillings]
+        body = item.SweptArea
+        cx, cy = [float(c) for c in body.Position.Location.Coordinates][:2]
+        lift = _cs_axes(item.Position)[3][2]
+        if recess:
+            rel = _cs_compose(_cs_invert(_cs_placement(wall.ObjectPlacement)), _cs_placement(opening.ObjectPlacement))
+            lo, hi = rel[3][1] + cy - float(body.YDim) / 2.0, rel[3][1] + cy + float(body.YDim) / 2.0
+            left = hi > f["form"]["y1"] - self.u(0.001)
+            depth = f["form"]["y1"] - lo if left else hi - f["form"]["y0"]
+            if depth >= thick - self.u(0.001):
+                raise DataspatiumError("the recess %s, %.4g m deep, does not stop inside wall %s, %.4g m thick; change its depth first with edit_element" % (self.element_label(opening), depth * s, self.element_label(to), thick * s))
+        loose = [(x, _cs_compose(_cs_invert(_cs_placement(opening.ObjectPlacement)), m)) for x, m in self.loose_fillings(opening)]
+        # The opening, laid in the new wall as create_opening lays it.
+        pl = opening.ObjectPlacement
+        stood = _cs_placement(pl)
+        for r in opening.VoidsElements:
+            r.RelatingBuildingElement = to
+        pl.PlacementRelTo = to.ObjectPlacement
+        if arc is not None:
+            self.set_arc_opening(opening, arc, offset, f["width"], sill - lift * s)
+        else:
+            middle = (form["y0"] + form["y1"]) / 2.0
+            at = (self.u(offset) - (cx - float(body.XDim) / 2.0), self.u(sill) - lift * math.cos(form["slant"]))
+            self.set_local(pl, self.lean_opening(form, at[0], 0.0, at[1]) if special else [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [at[0], middle, at[1]]])
+            p = self.own(item, "SweptArea")
+            if recess:
+                y0, y1 = (thick / 2.0 - depth, thick / 2.0 + margin) if left else (-thick / 2.0 - margin, depth - thick / 2.0)
+            else:
+                across = thick * math.cos(form["slant"]) / 2.0 + margin
+                y0, y1 = -across, across
+            p.YDim = round(y1 - y0, 9)
+            self.set_point(self.own(p, "Position"), "Location", (cx, round((y0 + y1) / 2.0, 9)))
+        # What fills it goes along, flush with the face it was flush with.
+        for x, m in loose:
+            self.set_local(x.ObjectPlacement, _cs_compose(_cs_invert(_cs_placement(x.ObjectPlacement.PlacementRelTo)), _cs_compose(_cs_placement(pl), m)))
+        now, deep = self.fill_frame_in(opening, to)
+        inside, was = _cs_invert(_cs_placement(pl)), _cs_invert(frame)
+        old = _cs_compose(was, stood)
+        for x, side in zip(fillings, flush):
+            place = _cs_compose(_cs_compose(old, inside), _cs_placement(x.ObjectPlacement))  # in the frame of the old wall's middle
+            place[3] = [place[3][0], place[3][1] + side * (deep - half), place[3][2]]
+            self.set_local(x.ObjectPlacement, _cs_compose(_cs_invert(_cs_placement(x.ObjectPlacement.PlacementRelTo)), _cs_compose(now, place)))
+        storey = self.container(to)
+        external = self.common_value(wall, "IsExternal"), self.common_value(to, "IsExternal")
+        for x in fillings:
+            for b in list(getattr(x, "ProvidesBoundaries", None) or ()):
+                if b.RelatingSpace is not None:
+                    self.touch(b.RelatingSpace)
+                self.unbound(b)
+            if storey is not None and self.container(x) != storey:
+                self.contain(x, storey)
+            if None not in external and external[0] != external[1] and self.common_value(x, "IsExternal") == external[0]:
+                self.put_common(x, "IsExternal", external[1])  # it went by its wall and goes by its new one
+                self.written.add((x.id(), self.common_set(x), "IsExternal"))
+            self.slid.add(x.id())  # the spaces it bounds now (fit_spaces)
+        for x in [opening] + fillings + [wall, to]:
+            self.touch(x)
+
+    def common_value(self, e, prop):
+        """A property of e's common set, or None."""
+        name = self.common_set(e)
+        return self.own_value(e, name, prop) if name is not None else None
+
+    def fill_frame_in(self, opening, wall):
+        """(the absolute matrix of the middle of an opening in its wall, half the wall's thickness there), file units: its x along the wall
+        and its y from the wall's right face to its left. A wall of another form than create_wall's is read by the opening's own body, which
+        goes through it."""
+        W, O = _cs_placement(getattr(wall, "ObjectPlacement", None)), _cs_placement(getattr(opening, "ObjectPlacement", None))
+        form = self.wall_form(wall) if wall.is_a("IfcWall") else None
+        item = self.wall_box(opening)
+        box = self.opening_box(opening, wall) if form is not None and item is not None else None
+        if box is not None and form["arc"] is not None:
+            arc = form["arc"]
+            y = arc["sign"] * (arc["r"] - (arc["left"] + arc["right"]) / 2.0)
+            return _cs_compose(O, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [float(item.SweptArea.Position.Location.Coordinates[0]), y, _cs_axes(item.Position)[3][2]]]), abs(arc["left"] - arc["right"]) / 2.0
+        if box is not None:
+            x, half = (box[0] + box[1]) / 2.0, (form["y1"] - form["y0"]) / 2.0
+            if form["slant"]:
+                return _cs_compose(W, self.lean_opening(form, x, 0.0, box[2])), half * math.cos(form["slant"])
+            return _cs_compose(W, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [x, (form["y0"] + form["y1"]) / 2.0, box[2]]]), half
+        box = self.opening_extent(opening, wall) if W is not None and O is not None and wall.is_a("IfcWall") else None
+        if box is None:
+            raise self.cannot(opening, "its body cannot be read against a wall, so the wall's middle is not known", "create_opening")
+        return _cs_compose(W, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [(box[0] + box[1]) / 2.0, (box[4] + box[5]) / 2.0, box[2]]]), (box[5] - box[4]) / 2.0
+
+    def corners_in(self, e, frame):
+        """The corners of e's Body (_cs_item_points) in the absolute matrix frame's coordinates, file units; [] when they cannot be read."""
+        m, rep = _cs_placement(getattr(e, "ObjectPlacement", None)), getattr(e, "Representation", None)
+        if m is None or rep is None:
+            return []
+        rel = _cs_compose(_cs_invert(frame), m)
+        return [_cs_at(rel, (list(p) + [0.0])[:3]) for r in (rep.Representations or ()) if (r.RepresentationIdentifier or "") == "Body"
+                for i in (r.Items or ()) for p in _cs_item_points(i)]
+
+    def flush_side(self, e, frame, half):
+        """1 when a door or a window stands flush with its wall's left face, -1 with its right face, 0 with neither: at least four of its
+        corners lie in the face, since a handle may reach past it. One flush with both goes by the face it opens toward."""
+        ys = [p[1] for p in self.corners_in(e, frame)]
+        sides = [k for k in (1.0, -1.0) if sum(abs(y - k * half) <= self.u(0.002) for y in ys) >= 4]
+        toward = 1.0 if _cs_dot(_cs_placement(e.ObjectPlacement)[1], frame[1]) > 0 else -1.0
+        return toward if toward in sides else sides[0] if sides else 0.0
+
+    def op_flip_fill(self, op):
+        """Doors and windows (ids: them, or the openings they fill) flipped where they stand, keeping their GlobalIds and their openings:
+        flip side, so that they open toward the wall's other face with the hinges at the same jamb, hand, so that the hinges move to the
+        other jamb and they open toward the same face, or both, a half turn. side and hand are mirror images: one of a type that states a
+        hand gets the type of the other hand (hand_type) and any other its own shape mirrored, unless the shape is its own mirror image."""
+        flip = str(op.get("flip") or "").strip().lower()
+        if flip not in self.FLIPS:
+            raise DataspatiumError("flip must be side (it opens toward the other face), hand (its hinges at the other jamb) or both")
+        fills = {}
+        for e in self.elements(op):
+            for x in ([r.RelatedBuildingElement for r in (e.HasFillings or ())] if e.is_a("IfcOpeningElement") else [e]):
+                fills[x.id()] = x
+            if e.is_a("IfcOpeningElement") and not e.HasFillings:
+                raise DataspatiumError("opening %s holds no door or window to flip" % self.element_label(e))
+        plans = []
+        for e in fills.values():
+            if not (e.is_a("IfcDoor") or e.is_a("IfcWindow")):
+                raise DataspatiumError("%s %s is not a door or a window" % (e.is_a(), self.element_label(e)))
+            opening = next((r.RelatingOpeningElement for r in (getattr(e, "FillsVoids", None) or ())), None)
+            wall = self.host_of(e)
+            if opening is None or wall is None or not wall.is_a("IfcWall") or not self.movable(e):
+                raise self.cannot(e, "it stands in no opening of a wall", "create_opening")
+            if flip != "side" and len(opening.HasFillings) > 1:
+                raise DataspatiumError("opening %s holds %d doors and windows: only side flips one of them where it stands" % (self.element_label(opening), len(opening.HasFillings)))
+            frame = self.fill_frame_in(opening, wall)[0]
+            own = _cs_compose(_cs_invert(frame), _cs_placement(e.ObjectPlacement))
+            if abs(abs(own[0][0]) - 1.0) > 1e-4 or abs(own[2][2] - 1.0) > 1e-4:
+                raise self.cannot(e, "it does not stand along its wall", "create_opening")
+            plans.append((e, frame))
+        a, b = self.FLIPS[flip]
+        for e, frame in plans:
+            R = _cs_compose(frame, _cs_compose([[a, 0.0, 0.0], [0.0, b, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0]], _cs_invert(frame)))
+            before, pl = _cs_placement(e.ObjectPlacement), e.ObjectPlacement
+            if flip == "both":
+                self.set_local(pl, _cs_compose(_cs_invert(_cs_placement(pl.PlacementRelTo)), _cs_compose(R, before)))
+            elif not self.give_hand(e, R, before):
+                self.mirror_fill(e, R, before)
+            self.touch(e)
+
+    def mirror_fill(self, e, R, before):
+        """A door or a window that give_hand does not take made its mirror image by R (a reflection of the world) from the matrix `before`:
+        its shape mirrored in its own coordinates, unless it is its own mirror image there, and the hand it states swapped."""
+        import ifcopenshell.util.element as el
+        typ = el.get_type(e)
+        new = self.hand_type(typ) if self.handed(typ)[0] is not None else None
+        if new is None and self.handed(typ)[0] is not None:
+            raise self.cannot(e, "its type %r states a hand and has a shape the app cannot mirror, so give flip both, or another type" % (_ifc_text(typ.Name) or ""), "create_opening")
+        pts = self.corners_in(e, before)
+        xs = [p[0] for p in pts]
+        c = (min(xs) + max(xs)) / 2.0 if xs else 0.0
+        tol = self.u(0.0005)
+
+        def key(p, x):
+            return round(x / tol), round(p[1] / tol), round(p[2] / tol)
+        have = {key(p, p[0]) for p in pts}
+
+        def near(k):
+            return any((k[0] + i, k[1] + j, k[2] + n) in have for i in (0, -1, 1) for j in (0, -1, 1) for n in (0, -1, 1))
+        if not all(near(key(p, 2.0 * c - p[0])) for p in pts):
+            self.mirror_shape(e, c)
+        pl = e.ObjectPlacement
+        M = [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [2.0 * c, 0.0, 0.0]]
+        self.set_local(pl, _cs_compose(_cs_invert(_cs_placement(pl.PlacementRelTo)), _cs_compose(R, _cs_compose(before, M))))
+        if new is not None:
+            self.retype_fill(e, typ, new)
+        for attribute in ("OperationType", "PartitioningType"):
+            swapped = self.hand_swapped(getattr(e, attribute, None))
+            if swapped is not None:
+                setattr(e, attribute, swapped)
+
+    def retype_fill(self, e, typ, new):
+        """e taken off the type typ and typed by new (give_hand, mirror_fill)."""
+        import ifcopenshell.guid
+        for rel in list(getattr(e, "IsTypedBy", None) or getattr(e, "IsDefinedBy", None) or ()):
+            if rel.is_a("IfcRelDefinesByType") and rel.RelatingType == typ:
+                rest = [x for x in rel.RelatedObjects if x != e]
+                if rest:
+                    rel.RelatedObjects = rest
+                else:
+                    self.remove_relation(rel)
+        held = next((r for r in (getattr(new, "Types", None) or getattr(new, "ObjectTypeOf", None) or ()) if r.is_a("IfcRelDefinesByType")), None)
+        if held is not None:
+            held.RelatedObjects = list(held.RelatedObjects) + [e]
+        else:
+            self.m.create_entity("IfcRelDefinesByType", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=[e], RelatingType=new)
+
+
+class _CoveringFits:
+    """Floorings and ceilings fitted to their rooms again (1.60.0, catalogue 1.51.0)."""
+
+    ROOM_COVERINGS = ("FLOORING", "CEILING")
+
+    def op_update_coverings(self, op):
+        """Floorings and ceilings (ids: them, or rooms, whose floorings and ceilings are taken) fitted to their rooms as the rooms are now,
+        keeping their GlobalIds, types and properties: the outline as create_coverings draws it, a flooring on the room's floor, a ceiling's
+        underside `height` metres above the floor, under the lowest slab with under_slab, or else where it is, lowered when it would reach
+        past the slab or the room's top; with the thickness of their layers, and their base quantities. They are fitted once more after the
+        change set's rooms have followed their walls (fit_coverings)."""
+        height = None if op.get("height") is None else _cs_num(op, "height", positive=True)
+        under = op.get("under_slab")
+        if under not in (None, True, False):
+            raise DataspatiumError("under_slab must be true, false or null")
+        if under and height is not None:
+            raise DataspatiumError("give height or under_slab, not both")
+        if height is not None and height > self.MAX_DEPTH:
+            raise DataspatiumError("height is at most %g m" % self.MAX_DEPTH)
+        found = {}
+        for e in self.elements(op):
+            mine = [c for c in self.coverings_of(e) if c.is_a("IfcCovering") and self.covering_kind(c) in self.ROOM_COVERINGS] if e.is_a("IfcSpace") else [e]
+            if not mine:
+                raise DataspatiumError("space %s has no flooring or ceiling to update; create_coverings makes one" % self.element_label(e))
+            found.update((c.id(), c) for c in mine)
+        if (height is not None or under) and not any(self.covering_kind(c) == "CEILING" for c in found.values()):
+            raise DataspatiumError("height and under_slab are for ceilings, and none is given; a flooring lies on the room's floor")
+        self.join_now()
+        ctx = self.bound_context()
+        plans = [self.covering_plan(c, height, under, ctx) for c in found.values()]
+        same = [plan["e"] for plan in plans if not self.lay_covering(plan)]
+        if same:
+            self.notes.append("%d covering%s fitted the room already: %s" % (len(same), "" if len(same) == 1 else "s", ", ".join(self.element_label(c) for c in same[:10])))
+        for i in found:
+            self.fitted[i] = (height, under)
+
+    def fit_coverings(self):
+        """After the rooms have followed their walls: the coverings update_coverings named fitted to them as they are then."""
+        if not self.fitted:
+            return
+        ctx = self.bound_context()
+        for i, (height, under) in self.fitted.items():
+            try:
+                c = self.m.by_id(i)
+            except Exception:
+                continue  # deleted later in the change set
+            try:
+                self.lay_covering(self.covering_plan(c, height, under, ctx))
+            except DataspatiumError as why:
+                self.note_once("covering %s was not fitted to its room: %s" % (self.element_label(c), why))
+
+    @staticmethod
+    def covering_kind(c):
+        """A covering's PredefinedType, its own or its type's."""
+        import ifcopenshell.util.element as el
+        return str(el.get_predefined_type(c) or "")
+
+    def covered_space(self, c):
+        """The space a covering covers: the one that contains it, or that IfcRelCoversSpaces relates it to; None without one."""
+        for r in self.m.get_inverse(c):
+            if r.is_a("IfcRelContainedInSpatialStructure") and r.RelatingStructure.is_a("IfcSpace"):
+                return r.RelatingStructure
+            if r.is_a("IfcRelCoversSpaces"):
+                return getattr(r, "RelatingSpace", None) or getattr(r, "RelatedSpace", None)
+        return None
+
+    def covering_plan(self, c, height, under, ctx):
+        """What lay_covering draws of a flooring or a ceiling, read before anything changes: covering_space's plan of its room, the covering
+        (e), its body (rep), its items and their prisms, and its thickness (metres)."""
+        label = "%s %s" % (c.is_a(), self.element_label(c))
+        kind = self.covering_kind(c) if c.is_a("IfcCovering") else None
+        if kind not in self.ROOM_COVERINGS:
+            raise DataspatiumError("%s is not a flooring or a ceiling: update_coverings fits those to their rooms" % label)
+        space = self.covered_space(c)
+        if space is None:
+            raise DataspatiumError("%s covers no room (IfcSpace), so there is nothing to fit it to; make it anew with create_coverings on the room" % label)
+        m, rep = _cs_placement(getattr(c, "ObjectPlacement", None)), getattr(c, "Representation", None)
+        bodies = [r for r in (rep.Representations if rep is not None else ()) if (r.RepresentationIdentifier or "") == "Body"]
+        items = list(bodies[0].Items or ()) if len(bodies) == 1 else []
+        prisms = [self.swept_prism(i, m) if m is not None and i.is_a() == "IfcExtrudedAreaSolid" else None for i in items]
+        if not items or None in prisms or not self.movable(c) or abs(m[2][2] - 1.0) > 1e-6 or len(getattr(rep, "ShapeOfProduct", None) or ()) > 1:
+            raise DataspatiumError("%s is not drawn as create_coverings draws it (outlines extruded straight up, not shared with another), so it cannot be fitted in place; delete it and make it anew when the person asks" % label)
+        layers = self.layers_of(c)
+        bottom, top = min(p[1] for p in prisms), max(p[2] for p in prisms)
+        thickness = layers[0] if layers is not None and layers[0] > 0 else top - bottom
+        plan = self.covering_space(space, kind, thickness, height if kind == "CEILING" else None, ctx)
+        if kind == "CEILING" and height is None and not under:
+            floor = self.prism_of(space)[1]
+            if bottom <= floor + 1e-6:
+                plan["note"] = "the ceiling %s lay at or under the floor of its room and hangs at %.4g m above it now" % (self.element_label(c), plan["z0"] - floor)
+            elif bottom > plan["z0"] + 0.0005:
+                plan["note"] = "the ceiling %s would reach past what is above the room and is lowered to %.4g m above the floor" % (self.element_label(c), plan["z0"] - floor)
+            else:
+                plan["z0"] = bottom
+        plan.update(e=c, rep=bodies[0], items=items, prisms=prisms, thickness=thickness)
+        return plan
+
+    def lay_covering(self, plan):
+        """A flooring's or a ceiling's body, place and quantities made as its plan (covering_plan) has them, its solids changed in place so
+        that their styles stay; whether anything changed."""
+        from shapely.geometry import Polygon
+        from shapely.ops import unary_union
+        c, pieces, t, s = plan["e"], plan["pieces"], plan["thickness"], self.scale
+        was, now = unary_union([p[0] for p in plan["prisms"]]), unary_union(pieces)
+        same = (len(pieces) == len(plan["items"]) and was.symmetric_difference(now).area < 1e-5
+                and all(abs(p[1] - plan["z0"]) < 1e-6 and abs(p[2] - p[1] - t) < 1e-6 for p in plan["prisms"]))
+        if not same:
+            pl = c.ObjectPlacement
+            m = _cs_placement(pl)
+            m[3] = [m[3][0], m[3][1], plan["z0"] / s]
+            self.set_local(pl, _cs_compose(_cs_invert(_cs_placement(pl.PlacementRelTo)), m))
+            back, items = _cs_invert(m), list(plan["items"])
+
+            def at(x, y):
+                return _cs_at(back, (x / s, y / s, m[3][2]))[:2]
+            for i, p in enumerate(pieces):
+                profile = self.covering_profile(p, at)
+                if i >= len(items):  # one more piece, with the first one's styles
+                    items.append(self.m.createIfcExtrudedAreaSolid(profile, self.axis3(0, 0, 0), self.direction(0, 0, 1), self.u(t)))
+                    for r in self.m.get_inverse(items[0]):
+                        if r.is_a("IfcStyledItem"):
+                            self.m.create_entity("IfcStyledItem", Item=items[i], Styles=r.Styles, Name=r.Name)
+                    continue
+                item = items[i]
+                old = item.SweptArea, item.Position, item.ExtrudedDirection
+                item.SweptArea, item.Depth = profile, round(self.u(t), 9)
+                item.Position, item.ExtrudedDirection = self.axis3(0, 0, 0), self.direction(0, 0, 1)
+                for x in old:
+                    self.drop(x)
+            plan["rep"].Items = items[:len(pieces)]
+            for item in items[len(pieces):]:
+                for r in list(self.m.get_inverse(item)):
+                    if r.is_a("IfcStyledItem"):
+                        self.m.remove(r)
+                self.drop(item)
+            for r in getattr(c, "HasAssociations", None) or ():
+                usage = r.RelatingMaterial if r.is_a("IfcRelAssociatesMaterial") else None
+                if usage is not None and usage.is_a("IfcMaterialLayerSetUsage") and usage.LayerSetDirection == "AXIS3" and self.m.get_total_inverses(usage) == 1:
+                    usage.OffsetFromReferenceLine = round(self.u(t), 9) if usage.DirectionSense == "NEGATIVE" else 0.0
+        self.write_qto(c, "Qto_CoveringBaseQuantities", {"Width": ("length", t), "GrossArea": ("area", sum(Polygon(p.exterior).area for p in pieces)),
+                                                         "NetArea": ("area", sum(p.area for p in pieces))})
+        if plan["note"]:
+            self.note_once(plan["note"])
+        if not same:
+            self.touch(c)
+        return not same
+
+
+class _Constituents:
+    """The materials of an element's parts: IfcMaterialConstituentSet and IfcShapeAspect (1.60.0, catalogue 1.51.0)."""
+
+    MAX_CONSTITUENTS = 50
+
+    def constituent_set(self, given):
+        """The IfcMaterialConstituentSet a step names by its STEP id or its name."""
+        if not isinstance(given, bool) and (isinstance(given, int) or str(given).strip().isdigit()):
+            try:
+                e = self.m.by_id(int(given))
+            except Exception:
+                e = None
+            if e is not None and e.is_a("IfcMaterialConstituentSet"):
+                return e
+        found = [x for x in self.m.by_type("IfcMaterialConstituentSet") if _ifc_text(x.Name) == str(given).strip()]
+        if len(found) != 1:
+            raise DataspatiumError("%s constituent set %r in the model%s" % ("more than one" if found else "no", str(given), "; name it by its id: %s" % ", ".join(str(x.id()) for x in found) if found else ""))
+        return found[0]
+
+    def constituents_given(self, given):
+        """A step's constituents checked, before anything is made: a list of {name, material, category, fraction, description}."""
+        if not isinstance(given, list) or not given or len(given) > self.MAX_CONSTITUENTS:
+            raise DataspatiumError("constituents must be a list of 1 to %d {name, material, fraction, category, description}" % self.MAX_CONSTITUENTS)
+        out, names, total = [], set(), 0.0
+        for i, c in enumerate(given):
+            where = "constituents[%d]" % i
+            if not isinstance(c, dict) or not str(c.get("material") or "").strip():
+                raise DataspatiumError("%s needs material, the name of a material" % where)
+            material = str(c["material"]).strip()[:255]
+            name = str(c.get("name") or "").strip()[:255] or material
+            if name in names:
+                raise DataspatiumError("%s: two constituents are named %r; a constituent's name tells which part of the element it is" % (where, name))
+            names.add(name)
+            fraction = c.get("fraction")
+            if fraction is not None:
+                fraction = _cs_num(c, "fraction", positive=True, unit="a share of the whole")
+                if fraction > 1.0:
+                    raise DataspatiumError("%s: fraction is a share of the whole, more than 0 and at most 1" % where)
+                total += fraction
+            texts = {k: (str(c[k]).strip()[:255] or None) if c.get(k) is not None else None for k in ("category", "description")}
+            out.append(dict(texts, name=name, material=material, fraction=fraction))
+        if total > 1.0 + 1e-6:
+            raise DataspatiumError("the fractions add up to %g; together they are at most 1" % round(total, 6))
+        return out
+
+    def op_set_constituents(self, op):
+        """An IfcMaterialConstituentSet made (set null) or changed in place (set: its id or name): its name, description and constituents,
+        a list that replaces the old one, where a constituent of a name the set has keeps its entity and what is said of it. ids: the elements
+        and types that get the set as their material, instead of the one they had. IFC2X3 has no constituents."""
+        if self.m.schema == "IFC2X3":
+            raise DataspatiumError("IFC2X3 has no material constituents (IfcMaterialConstituentSet came with IFC4)")
+        s = self.constituent_set(op["set"]) if op.get("set") not in (None, "") else None
+        name = str(op.get("name") or "").strip()[:255] or None
+        parts = self.constituents_given(op["constituents"]) if op.get("constituents") is not None else None
+        if s is None and (name is None or parts is None):
+            raise DataspatiumError("a new constituent set needs name and constituents; name an existing one in set to change it")
+        if name is not None and any(x != s and _ifc_text(x.Name) == name for x in self.m.by_type("IfcMaterialConstituentSet")):
+            raise DataspatiumError("the model has a constituent set %r already; name it in set to change it, or give another name" % name)
+        elements = self.elements(op) if op.get("ids") else []
+        for e in elements:
+            if self.spatial(e) or not (e.is_a("IfcElement") or e.is_a("IfcElementType") or e.is_a("IfcTypeProduct")) or e.is_a("IfcFeatureElement"):
+                raise DataspatiumError("%s %s takes no material" % (e.is_a(), self.element_label(e)))
+        if s is not None and name is None and parts is None and op.get("description") is None and not elements:
+            raise DataspatiumError("nothing to change: give name, description, constituents or ids")
+        if s is None:
+            s = self.m.create_entity("IfcMaterialConstituentSet", Name=name)
+        elif name is not None:
+            s.Name = name
+        if op.get("description") is not None:
+            s.Description = str(op["description"]).strip()[:255] or None
+        if parts is not None:
+            old = {_ifc_text(c.Name): c for c in (s.MaterialConstituents or ())}
+            now = []
+            for p in parts:
+                c = old.pop(p["name"], None)
+                if c is not None and self.m.get_total_inverses(c) > 1 and any(r.is_a("IfcMaterialConstituentSet") and r != s for r in self.m.get_inverse(c)):
+                    c = None  # another set's too, which stays as it is
+                material = self.named_material(p["material"])
+                if c is None:
+                    c = self.m.create_entity("IfcMaterialConstituent", Name=p["name"], Material=material)
+                c.Material, c.Fraction, c.Category, c.Description = material, p["fraction"], p["category"], p["description"]
+                now.append(c)
+            s.MaterialConstituents = now
+            for c in old.values():
+                for r in list(self.m.get_inverse(c)):
+                    if r.is_a("IfcMaterialProperties"):
+                        self.drop(r, keep=(c,))
+                self.drop(c, keep=[c.Material])
+        self.give_constituents(s, elements)
+        for r in self.m.get_inverse(s):
+            if r.is_a("IfcRelAssociatesMaterial"):
+                for e in r.RelatedObjects or ():
+                    self.touch(e)
+
+    def give_constituents(self, s, elements):
+        """The set as the material of elements and types, instead of what they had."""
+        import ifcopenshell.api.material
+        rel = next((r for r in self.m.get_inverse(s) if r.is_a("IfcRelAssociatesMaterial")), None)
+        for e in elements:
+            if rel is not None and e in rel.RelatedObjects:
+                continue
+            if self.layers_of(e) is not None if not e.is_a("IfcTypeObject") else self.type_layers(e) is not None:
+                self.note_once("%s had material layers, which the constituents of %r replace" % (self.element_label(e), _ifc_text(s.Name) or ""))
+            if any(r.is_a("IfcRelAssociatesMaterial") for r in (getattr(e, "HasAssociations", None) or ())):
+                ifcopenshell.api.material.unassign_material(self.m, products=[e])
+            self._own_material.add(e.id())
+            if rel is None:
+                rel = self.associate(e, s)
+            else:
+                rel.RelatedObjects = list(rel.RelatedObjects) + [e]
+
+    def aspect_home(self, e):
+        """(what an IfcShapeAspect of e is part of, its Body representation): e's product definition shape, or a type's representation map."""
+        label = "%s %s" % (e.is_a(), self.element_label(e))
+        if e.is_a("IfcTypeProduct"):
+            if self.m.schema == "IFC2X3":
+                raise DataspatiumError("%s is a type, and IFC2X3 has shape aspects of elements alone" % label)
+            found = [(r, r.MappedRepresentation) for r in (e.RepresentationMaps or ())]
+        elif e.is_a("IfcElement"):
+            found = [(e.Representation, r) for r in (e.Representation.Representations if e.Representation is not None else ())]
+        else:
+            raise DataspatiumError("%s is neither an element nor a type" % label)
+        home, body = next((x for x in found if (x[1].RepresentationIdentifier or "") == "Body"), (None, None))
+        if body is None:
+            raise DataspatiumError("%s has no Body shape whose parts could be named" % label)
+        return home, body
+
+    def op_set_shape_aspect(self, op):
+        """An IfcShapeAspect of an element or a type, found by its name or made: the parts of its Body (items, their places in it from 1, null
+        for all) that a name such as a constituent's stands for; a part is in one aspect. remove takes the aspect away; the shape stays."""
+        e = self.entity(op.get("id"))
+        name = str(op.get("name") or "").strip()[:255]
+        if not name:
+            raise DataspatiumError("name is required: the aspect's, the same as the constituent's when it says what the part is made of")
+        home, body = self.aspect_home(e)
+        aspects = list(home.HasShapeAspects or ())
+        aspect = next((a for a in aspects if _ifc_text(a.Name) == name), None)
+        if op.get("remove"):
+            if aspect is None:
+                raise DataspatiumError("%s has no shape aspect %r" % (self.element_label(e), name))
+            self.drop_aspect(aspect)
+            self.touch(e)
+            return
+        have = list(body.Items or ())
+        if any(i.is_a("IfcMappedItem") for i in have):
+            import ifcopenshell.util.element as el
+            typ = None if e.is_a("IfcTypeObject") else el.get_type(e)
+            raise DataspatiumError("the shape of %s is %s; name its parts there" % (self.element_label(e), "that of its type %s #%d %r" % (typ.is_a(), typ.id(), _ifc_text(typ.Name) or "") if typ is not None else "a mapped one"))
+        given = op.get("items")
+        if given is None:
+            given = list(range(1, len(have) + 1)) if aspect is None else None
+        elif not isinstance(given, list) or not given or any(isinstance(i, bool) or not isinstance(i, int) or not 1 <= i <= len(have) for i in given) or len(set(given)) != len(given):
+            raise DataspatiumError("items must be places in the Body of %s, each once, from 1 to %d" % (self.element_label(e), len(have)))
+        if op.get("description") is not None and aspect is not None:
+            aspect.Description = str(op["description"]).strip()[:255] or None
+        if given is not None:
+            chosen = [have[i - 1] for i in given]
+            for a in aspects:
+                if a != aspect:
+                    self.thin_aspect(a, chosen, name)
+            if aspect is None:
+                aspect = self.m.create_entity("IfcShapeAspect", Name=name, Description=str(op.get("description") or "").strip()[:255] or None, ProductDefinitional=True, PartOfProductDefinitionShape=home,
+                                              ShapeRepresentations=[self.m.createIfcShapeRepresentation(body.ContextOfItems, "Body", body.RepresentationType, chosen)])
+            else:
+                rep = next((r for r in aspect.ShapeRepresentations if (r.RepresentationIdentifier or "") == "Body"), None)
+                if rep is None:
+                    aspect.ShapeRepresentations = list(aspect.ShapeRepresentations) + [self.m.createIfcShapeRepresentation(body.ContextOfItems, "Body", body.RepresentationType, chosen)]
+                else:
+                    rep.Items = chosen
+        names = self.constituent_names(e)
+        if names and name not in names:
+            self.note_once("%s has no constituent named %r (it has %s), so the part has no material of its own" % (self.element_label(e), name, ", ".join(names)))
+        self.touch(e)
+
+    def thin_aspect(self, aspect, chosen, name):
+        """Take the items chosen out of another aspect, which goes when nothing is left in it."""
+        ids = {i.id() for i in chosen}
+        for r in aspect.ShapeRepresentations:
+            rest = [i for i in r.Items if i.id() not in ids]
+            if len(rest) == len(r.Items):
+                continue
+            self.note_once("a part goes from the shape aspect %r to %r%s" % (_ifc_text(aspect.Name) or "", name, "" if rest else ", which leaves the first empty: it is taken away"))
+            if rest:
+                r.Items = rest
+            elif len(aspect.ShapeRepresentations) == 1:
+                return self.drop_aspect(aspect)
+            else:
+                aspect.ShapeRepresentations = [x for x in aspect.ShapeRepresentations if x != r]
+                self.m.remove(r)
+
+    def drop_aspect(self, aspect):
+        """Remove an IfcShapeAspect and its representations; their items that are the element's too stay."""
+        reps = list(aspect.ShapeRepresentations or ())
+        self.m.remove(aspect)
+        for r in reps:
+            self.drop(r, keep=[r.ContextOfItems])
+
+    def constituent_names(self, e):
+        """The names of the constituents of the material an element has, its own or its type's; [] without a constituent set."""
+        import ifcopenshell.util.element as el
+        s = el.get_material(e)
+        return [_ifc_text(c.Name) for c in (s.MaterialConstituents or ())] if s is not None and s.is_a("IfcMaterialConstituentSet") else []
+
+    def shape_parts(self, e):
+        """What set_shape_aspect's form shows of an element or a type: {items: [{item, ifc_class, size: [x, y, z] metres or None, aspect}],
+        aspects: [{name, description, items}], constituents: [{name, material, fraction, category, description}], mapped: its shape is its
+        type's}."""
+        import ifcopenshell.util.element as el
+        home, body = self.aspect_home(e)
+        have, where, aspects = list(body.Items or ()), {}, []
+        for a in home.HasShapeAspects or ():
+            ids = {i.id() for r in a.ShapeRepresentations for i in r.Items}
+            places = [n for n, i in enumerate(have, 1) if i.id() in ids]
+            where.update((n, _ifc_text(a.Name)) for n in places)
+            aspects.append({"name": _ifc_text(a.Name), "description": _ifc_text(a.Description), "items": places})
+        items = []
+        for n, i in enumerate(have, 1):
+            pts = [(list(p) + [0.0])[:3] for p in _cs_item_points(i)]
+            size = [round((max(p[k] for p in pts) - min(p[k] for p in pts)) * self.scale, 6) for k in range(3)] if pts else None
+            items.append({"item": n, "ifc_class": i.is_a(), "size": size, "aspect": where.get(n)})
+        s = el.get_material(e)
+        parts = list(s.MaterialConstituents or ()) if s is not None and s.is_a("IfcMaterialConstituentSet") else []
+        return {"items": items, "aspects": aspects, "mapped": any(i.is_a("IfcMappedItem") for i in have),
+                "constituents": [{"name": _ifc_text(c.Name), "material": _ifc_text(c.Material.Name), "fraction": c.Fraction, "category": _ifc_text(c.Category),
+                                  "description": _ifc_text(c.Description)} for c in parts]}
+
+
+class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _CoveringFits, _Constituents):
     """Applies a change set to an IfcOpenShell model and reports what it created, changed and deleted.
 
     The operations are the form "dataspatium-tools/1", which Dataregium takes in a change proposal as well; new operations and fields
@@ -7044,6 +7652,18 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             the working time of schedules, tasks and resources (_Calendars).
         ChangeSet.guid_changes: [{id, guid_was, ifc_class, guid}]
             the base's rooted objects that are gone (guid null) or have another GlobalId after the whole change set (base_changes).
+
+    Since 1.60.0 (catalogue 1.51.0):
+
+        move_opening {id, wall_id, offset, sill}
+            an opening with its door or window moved to another wall, GlobalIds kept (_FillMoves).
+        flip_fill {ids, flip: side | hand | both}
+            doors and windows opening toward the other face, or with their hinges at the other jamb.
+        update_coverings {ids, height, under_slab}
+            floorings and ceilings fitted to their rooms as they are now (_CoveringFits).
+        set_constituents {set, name, description, constituents: [{name, material, fraction, category, description}], ids}
+        set_shape_aspect {id, name, description, items, remove}
+            the materials of an element's parts, and which parts of its shape they are (_Constituents); shape_parts reads them back.
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element")
@@ -7110,6 +7730,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         self.bevels = {}  # (wall id, end) -> whether a mitred end of the wall was moved, and so cut square, for note_bevels
         self._outdoors = set()  # the walls round the outdoor spaces that create_spaces makes (external, P-411)
         self.port_copies = {}  # {(the copy's id, a port's id): the port's copy on it} (place_ports, P-289)
+        self.fitted = {}  # covering id -> (height, under_slab) of update_coverings, fitted again after the rooms (fit_coverings, 1.60.0)
         self.repairs = []  # what each repair of an imported file found, changed and left (repaired, catalogue 1.48.0)
 
     # -- units, lookups and bookkeeping
@@ -8936,24 +9557,29 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             return Polygon([(q[0] * s, q[1] * s) for q in at]), (at[0][2] - f["thickness"]) * s, at[0][2] * s
         if len(items) != 1 or not items[0].is_a("IfcExtrudedAreaSolid"):
             return None
-        item = items[0]
+        profile = items[0].SweptArea
+        form = self.wall_form(product) if product.is_a("IfcWall") and not profile.is_a("IfcRectangleProfileDef") else None
+        # A curved wall with its faces parallel to the chords its Axis is read as.
+        return self.swept_prism(items[0], m, [self.arc_outline(form["arc"])] if form is not None and form["arc"] is not None else None)
+
+    def swept_prism(self, item, m, rings=None):
+        """prism_of for one IfcExtrudedAreaSolid of a product placed by the absolute matrix m; rings: its outline and holes in the profile's
+        plane, else read from the profile."""
+        from shapely.geometry import Polygon
         p = _cs_compose(m, _cs_axes(item.Position))
         d = _cs_unit(_cs_turn(p, [float(c) for c in item.ExtrudedDirection.DirectionRatios]))
         if d is None or abs(d[2]) < 0.9999 or abs(p[2][2]) < 0.9999:
             return None
-        profile = item.SweptArea
-        rings = [_cs_profile_points(profile)]
-        for c in (getattr(profile, "InnerCurves", None) or ()):
-            pts = ([[float(v) for v in q.Coordinates][:2] for q in c.Points] if c.is_a("IfcPolyline")
-                   else [[float(v) for v in q][:2] for q in c.Points.CoordList] if c.is_a("IfcIndexedPolyCurve") else [])
-            if len(pts) >= 3:
-                rings.append(pts)
+        if rings is None:
+            rings = [_cs_profile_points(item.SweptArea)]
+            for c in (getattr(item.SweptArea, "InnerCurves", None) or ()):
+                pts = ([[float(v) for v in q.Coordinates][:2] for q in c.Points] if c.is_a("IfcPolyline")
+                       else [[float(v) for v in q][:2] for q in c.Points.CoordList] if c.is_a("IfcIndexedPolyCurve") else [])
+                if len(pts) >= 3:
+                    rings.append(pts)
         if len(rings[0]) < 3:
             return None
         s = self.scale
-        form = self.wall_form(product) if product.is_a("IfcWall") and not profile.is_a("IfcRectangleProfileDef") else None
-        if form is not None and form["arc"] is not None:  # with its faces parallel to the chords its Axis is read as
-            rings = [self.arc_outline(form["arc"])]
         world = [[(q[0] * s, q[1] * s) for q in (_cs_at(p, (x, y, 0.0)) for x, y in ring)] for ring in rings]
         poly = Polygon(world[0], world[1:])
         if not poly.is_valid:
@@ -11161,6 +11787,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 r.Item = new
             elif r.is_a("IfcPresentationLayerAssignment"):
                 r.AssignedItems = [new if i.id() == old.id() else i for i in (r.AssignedItems or ())]
+            elif r.is_a("IfcShapeRepresentation") and r.id() != rep.id() and r.OfShapeAspect:  # the part a shape aspect names (1.60.0)
+                r.Items = [new if i.id() == old.id() else i for i in (r.Items or ())]
         self.drop(old)
 
     # -- joins undone, for walls that change or move
@@ -16176,9 +16804,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         return text + " (mirrored)"
 
     def handed(self, typ):
-        """The attribute and the value a door or window type states its hand in (OperationType, PartitioningType; IFC4 and later), or
+        """The attribute and the value a door or window type (a style in IFC2X3) states its hand in (OperationType, PartitioningType), or
         (None, None)."""
-        if typ is None or self.m.schema == "IFC2X3" or not (typ.is_a("IfcDoorType") or typ.is_a("IfcWindowType")):
+        if typ is None or typ.is_a() not in self.FILL_TYPES:
             return None, None
         for attribute in ("OperationType", "PartitioningType"):
             if self.hand_swapped(getattr(typ, attribute, None)) is not None:
@@ -16255,7 +16883,6 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         own OperationType or PartitioningType states the other hand, and it is typed by the new type. Only when every representation
         maps one of the type's maps through one operator of scale 1; returns whether it did, else e is left as it was."""
         import ifcopenshell.util.element as el
-        import ifcopenshell.guid
         if not (e.is_a("IfcDoor") or e.is_a("IfcWindow")) or not self.movable(e):
             return False
         typ = el.get_type(e)
@@ -16293,18 +16920,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             swapped = self.hand_swapped(getattr(e, attribute, None))
             if swapped is not None:
                 setattr(e, attribute, swapped)
-        for rel in list(getattr(e, "IsTypedBy", None) or getattr(e, "IsDefinedBy", None) or ()):
-            if rel.is_a("IfcRelDefinesByType") and rel.RelatingType == typ:
-                rest = [x for x in rel.RelatedObjects if x != e]
-                if rest:
-                    rel.RelatedObjects = rest
-                else:
-                    self.remove_relation(rel)
-        held = next((r for r in (getattr(new, "Types", None) or ()) if r.is_a("IfcRelDefinesByType")), None)
-        if held is not None:
-            held.RelatedObjects = list(held.RelatedObjects) + [e]
-        else:
-            self.m.create_entity("IfcRelDefinesByType", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=[e], RelatingType=new)
+        self.retype_fill(e, typ, new)
         return True
 
     def mirror_shape(self, e, c):
@@ -19061,6 +19677,11 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         else:
             import ifcopenshell.util.element
             was = old.MappedRepresentation
+            if getattr(old, "HasShapeAspects", None):  # its parts are other ones now (1.60.0)
+                self.note_once("the shape of type %s was made anew, so its shape aspects %s are taken away; name its parts again with set_shape_aspect"
+                               % (self.element_label(t), ", ".join(repr(_ifc_text(a.Name) or "") for a in old.HasShapeAspects)))
+                for a in list(old.HasShapeAspects):
+                    self.drop_aspect(a)
             old.MappedRepresentation = rep
             ifcopenshell.util.element.remove_deep2(self.m, was)
         self.fill_sizes[t.id()] = (width, height)
@@ -22160,11 +22781,12 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
 
     def finish(self):
         """After the operations: the joins of the walls the change set created (join_walls), the openings of the walls joined anew
-        (check_openings) and the spaces along the walls it moved (fit_spaces), then the base quantities of what it created or changed
+        (check_openings) and the spaces along the walls it moved (fit_spaces), the coverings of update_coverings (fit_coverings), then the base quantities of what it created or changed
         (base_quantities) and last the space boundaries near it (space_boundaries), after the spaces have been fitted. A fault in any
         becomes a note in the report, and the operations stand."""
         for step, what in ((self.join_walls, "the wall joins"), (self.check_openings, "the check of the openings in the joined walls"),
-                           (self.fit_spaces, "the spaces along the moved walls"), (self.base_quantities, "the base quantities"),
+                           (self.fit_spaces, "the spaces along the moved walls"),
+                           (self.fit_coverings, "the coverings of the rooms"), (self.base_quantities, "the base quantities"),
                            (self.space_boundaries, "the space boundaries")):
             try:
                 step()

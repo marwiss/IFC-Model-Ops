@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.50.0",
+  "catalogue": "1.51.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -15,6 +15,7 @@
     "examples": "The examples of all operations, taken in the catalogue's order, are one change set: a ref new-n in an example names what an earlier example created. An example that names an element of another model by its GlobalId or STEP id, takes a type from a library, or makes rooms (create_spaces) is not of that change set, and its refs are not counted."
   },
   "limits": {
+    "max_constituents": {"value": 50, "unit": "count", "applies": "both", "where": "set_constituents: constituents"},
     "max_day_periods": {"value": 24, "unit": "count", "applies": "both", "where": "create_work_calendar and edit_work_calendar: the hours of one of work_times"},
     "max_work_times": {"value": 200, "unit": "count", "applies": "both", "where": "create_work_calendar and edit_work_calendar: work_times, and days_off"},
     "max_cost_values": {"value": 50, "unit": "count", "applies": "both", "where": "create_cost_item and edit_cost_item: values"},
@@ -41,7 +42,7 @@
       "value": 500,
       "unit": "count",
       "applies": "both",
-      "where": "ids of set_properties, set_classification, assign, transform_elements, rotate_elements, mirror_elements, copy_elements, delete_elements, set_document, set_group, set_approval, change_type, set_reference_designation (its designations), align_walls, extend_walls, create_footings, change_class, set_attributes (its items), create_assembly, remove_assembly, array_elements (its ids, and the copies of one step), create_coverings, set_status, assign_phase, add_to_assembly and create_group (its ids); the items of create_elements; materials and profiles of set_properties, materials of set_classification and remove_classification, remove_psets, remove_properties and set_quantities; storeys of create_grid"
+      "where": "ids of set_properties, set_classification, assign, transform_elements, rotate_elements, mirror_elements, copy_elements, delete_elements, set_document, set_group, set_approval, change_type, set_reference_designation (its designations), align_walls, extend_walls, create_footings, change_class, set_attributes (its items), create_assembly, remove_assembly, array_elements (its ids, and the copies of one step), create_coverings, set_constituents, flip_fill, update_coverings, set_status, assign_phase, add_to_assembly and create_group (its ids); the items of create_elements; materials and profiles of set_properties, materials of set_classification and remove_classification, remove_psets, remove_properties and set_quantities; storeys of create_grid"
     },
     "max_parents": {
       "value": 16,
@@ -333,6 +334,7 @@
     }
   },
   "enums": {
+    "fill_flips": {"values": ["side", "hand", "both"], "where": "flip_fill: flip"},
     "calendar_types": {
       "values": ["FIRSTSHIFT", "SECONDSHIFT", "THIRDSHIFT", "NOTDEFINED"],
       "where": "create_work_calendar and edit_work_calendar: predefined_type"
@@ -4698,7 +4700,7 @@
       "ref": "none",
       "server": true,
       "summary": "Mirror elements in place across a line in their storey's plane.",
-      "description": "Mirror elements (ids or refs) in place, keeping their GlobalIds, in the vertical plane through the line from start to end ([x, y] metres in their storey's plane). A wall made as create_wall makes it then runs from the mirror image of its end to that of its start, so that its layers lie on the mirrored side, and its openings, doors and windows lie where their mirror images lie along it; a slab and a space made as create_slab and create_spaces make them get their outlines mirrored. A door or window keeps its type, whose shape is not mirrored, so it opens as its type does; a door, window or opening is mirrored only with its wall. Any other element, such as a column or a stair, is turned to lie as its mirror image would, its shape not mirrored, which a note says. Mirrored walls are joined anew, and the spaces along them follow the rooms. To keep the original as well, copy_elements first with dx, dy and dz 0 and mirror the copies. The site, the building and the storeys are never mirrored. Since catalogue 1.32.0 a door or window whose type states its hand (OperationType or PartitioningType with LEFT or RIGHT, such as SINGLE_SWING_LEFT, DOUBLE_SWING_LEFT or SLIDING_TO_LEFT; IFC4 and later) becomes its exact mirror image: it takes a type of the other hand, made once and found again by its name, a copy of its type named with Left and Right swapped where the name says one and with (mirrored) after it otherwise, stating the other hand, with its panels' positions swapped and its shape mirrored; the door then maps that shape as it mapped its type's, and states the other hand itself where it states one. A type whose shape the app cannot mirror item by item stays, with a note.",
+      "description": "Mirror elements (ids or refs) in place, keeping their GlobalIds, in the vertical plane through the line from start to end ([x, y] metres in their storey's plane). A wall made as create_wall makes it then runs from the mirror image of its end to that of its start, so that its layers lie on the mirrored side, and its openings, doors and windows lie where their mirror images lie along it; a slab and a space made as create_slab and create_spaces make them get their outlines mirrored. A door or window keeps its type, whose shape is not mirrored, so it opens as its type does; a door, window or opening is mirrored only with its wall. Any other element, such as a column or a stair, is turned to lie as its mirror image would, its shape not mirrored, which a note says. Mirrored walls are joined anew, and the spaces along them follow the rooms. To keep the original as well, copy_elements first with dx, dy and dz 0 and mirror the copies. The site, the building and the storeys are never mirrored. Since catalogue 1.32.0 a door or window whose type states its hand (OperationType or PartitioningType with LEFT or RIGHT, such as SINGLE_SWING_LEFT, DOUBLE_SWING_LEFT or SLIDING_TO_LEFT; IFC4 and later) becomes its exact mirror image: it takes a type of the other hand, made once and found again by its name, a copy of its type named with Left and Right swapped where the name says one and with (mirrored) after it otherwise, stating the other hand, with its panels' positions swapped and its shape mirrored; the door then maps that shape as it mapped its type's, and states the other hand itself where it states one. A type whose shape the app cannot mirror item by item stays, with a note. Since catalogue 1.51.0 this holds in IFC2X3 too, for the styles that state a hand there.",
       "operation": {
         "type": "object",
         "description": "start and end are not the same point.",
@@ -5649,7 +5651,7 @@
       "ref": "per_item",
       "server": true,
       "summary": "Cover rooms with a flooring or a ceiling, walls' outer faces with cladding, or slabs with insulation or a membrane (IfcCovering).",
-      "description": "Make a covering (IfcCovering) for each space or wall given (ids: ids, GlobalIds or refs), such as a room's floor finish and ceiling, or a facade's cladding. predefined_type FLOORING or CEILING covers spaces (IfcSpace), CLADDING covers walls that create_wall made; null takes the type's when it is one of the three. type (null: none) is a covering type (IfcCoveringType, such as define_type's covering): the coverings take it, their thickness is its layers' (thickness null, or the same) and they get its layers as an IfcMaterialLayerSetUsage with the first layer at the exposed face (a flooring's top, a ceiling's underside, a cladding's outside); a type of FLOORING, CEILING or CLADDING carries the kind and must be the one asked for. Without a type thickness (metres) is required. A flooring or ceiling takes the space's own outline less the footprints of its storey's walls, so it reaches the walls' faces: a flooring lies on the space's floor, thickness up; a ceiling's underside is height metres above the floor, or with height null it hangs under the lowest slab above that covers at least half of it (the space's top without one). A cladding lies on the wall's outer face, the side away from the rooms its storey's walls enclose, or on side (left or right seen from the wall's start toward its end; needed for a wall that bounds no room or bounds rooms on both sides), from the wall's base up its height (or height metres), with holes where its openings go through (recesses stay covered) and under the roof a wall reaches by extend_walls; it runs along the face over the end faces of walls joined to it, and past the corner at the wall's end by its thickness where the face turns away, so that walls drawn one after another clad each outer corner once. The covering covers its host as IFC prescribes: in IFC4 and later it is contained in the space (IfcRelContainedInSpatialStructure) or is a part of the wall (IfcRelAggregates), since IfcRelCoversSpaces and IfcRelCoversBldgElements are deprecated there (buildingSMART's rule IFC102); in IFC2X3 it is contained in the storey and related by IfcRelCoversSpaces or IfcRelCoversBldgElements. Each gets Qto_CoveringBaseQuantities (Width, GrossArea, NetArea), and a cladding on the outer face Pset_CoveringCommon.IsExternal true. Deleting the space or the wall deletes its coverings. The covering is made once and does not follow later changes of the room or the wall; delete it and make it anew. Each space or wall given gets a ref to its covering, in the order given. Since catalogue 1.29.0 the walls drawn or moved earlier in the same change set are joined before the step reads them, so a cladding goes round their outer corners as it does on walls joined in an earlier change set, and a cladding stops where another wall stands in front of the face, such as the walls beside a wall set back in a recess, or an outer wall that turns away where the face runs on in line with an inner wall. Since catalogue 1.29.0 a cladding can also lie between two levels: base and top, metres above the wall's storey (null: the wall's base and its top, or base plus height), which must lie on the wall's body, such as a sheet metal band along the top of a basement wall; it is a covering with its quantities, IsExternal and its type's layers like any other, with holes only where openings go through it. top and height are not given together, and base and top are for CLADDING only. Since catalogue 1.29.0 predefined_type INSULATION or MEMBRANE covers slabs (IfcSlab, a roof's slabs too, as create_slab and create_roof draw them): the covering lies on the slab's top, or with side bottom under its underside, thickness metres at right angles to the slab, as large as that face less the openings through the slab (create_slab_opening's; recesses stay covered), such as insulation on a floor slab or under a roof's slab, or an underlay on a roof's slab. It is a part of the slab (IfcRelAggregates) in IFC4 and later, and in IFC2X3 contained in the storey and related by IfcRelCoversBldgElements; it gets Qto_CoveringBaseQuantities and its type's layers with the first layer at the exposed face, and no IsExternal, which the person sets. height, base and top are not for these.",
+      "description": "Make a covering (IfcCovering) for each space or wall given (ids: ids, GlobalIds or refs), such as a room's floor finish and ceiling, or a facade's cladding. predefined_type FLOORING or CEILING covers spaces (IfcSpace), CLADDING covers walls that create_wall made; null takes the type's when it is one of the three. type (null: none) is a covering type (IfcCoveringType, such as define_type's covering): the coverings take it, their thickness is its layers' (thickness null, or the same) and they get its layers as an IfcMaterialLayerSetUsage with the first layer at the exposed face (a flooring's top, a ceiling's underside, a cladding's outside); a type of FLOORING, CEILING or CLADDING carries the kind and must be the one asked for. Without a type thickness (metres) is required. A flooring or ceiling takes the space's own outline less the footprints of its storey's walls, so it reaches the walls' faces: a flooring lies on the space's floor, thickness up; a ceiling's underside is height metres above the floor, or with height null it hangs under the lowest slab above that covers at least half of it (the space's top without one). A cladding lies on the wall's outer face, the side away from the rooms its storey's walls enclose, or on side (left or right seen from the wall's start toward its end; needed for a wall that bounds no room or bounds rooms on both sides), from the wall's base up its height (or height metres), with holes where its openings go through (recesses stay covered) and under the roof a wall reaches by extend_walls; it runs along the face over the end faces of walls joined to it, and past the corner at the wall's end by its thickness where the face turns away, so that walls drawn one after another clad each outer corner once. The covering covers its host as IFC prescribes: in IFC4 and later it is contained in the space (IfcRelContainedInSpatialStructure) or is a part of the wall (IfcRelAggregates), since IfcRelCoversSpaces and IfcRelCoversBldgElements are deprecated there (buildingSMART's rule IFC102); in IFC2X3 it is contained in the storey and related by IfcRelCoversSpaces or IfcRelCoversBldgElements. Each gets Qto_CoveringBaseQuantities (Width, GrossArea, NetArea), and a cladding on the outer face Pset_CoveringCommon.IsExternal true. Deleting the space or the wall deletes its coverings. The covering is made once and does not follow later changes of the room or the wall; delete it and make it anew. Each space or wall given gets a ref to its covering, in the order given. Since catalogue 1.29.0 the walls drawn or moved earlier in the same change set are joined before the step reads them, so a cladding goes round their outer corners as it does on walls joined in an earlier change set, and a cladding stops where another wall stands in front of the face, such as the walls beside a wall set back in a recess, or an outer wall that turns away where the face runs on in line with an inner wall. Since catalogue 1.29.0 a cladding can also lie between two levels: base and top, metres above the wall's storey (null: the wall's base and its top, or base plus height), which must lie on the wall's body, such as a sheet metal band along the top of a basement wall; it is a covering with its quantities, IsExternal and its type's layers like any other, with holes only where openings go through it. top and height are not given together, and base and top are for CLADDING only. Since catalogue 1.29.0 predefined_type INSULATION or MEMBRANE covers slabs (IfcSlab, a roof's slabs too, as create_slab and create_roof draw them): the covering lies on the slab's top, or with side bottom under its underside, thickness metres at right angles to the slab, as large as that face less the openings through the slab (create_slab_opening's; recesses stay covered), such as insulation on a floor slab or under a roof's slab, or an underlay on a roof's slab. It is a part of the slab (IfcRelAggregates) in IFC4 and later, and in IFC2X3 contained in the storey and related by IfcRelCoversBldgElements; it gets Qto_CoveringBaseQuantities and its type's layers with the first layer at the exposed face, and no IsExternal, which the person sets. height, base and top are not for these. Since catalogue 1.51.0 update_coverings fits a flooring or a ceiling to its room again, keeping its GlobalId.",
       "operation": {
         "type": "object",
         "properties": {
@@ -10660,6 +10662,363 @@
         {
           "tool": {"calendar": "new-89", "ids": ["new-69"], "remove": null},
           "operation": {"tool": "assign_work_calendar", "calendar": "new-89", "ids": ["new-69"]}
+        }
+      ]
+    },
+    {
+      "name": "move_opening",
+      "since": "1.51.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Move an opening with its door or window to another wall.",
+      "description": "Move an opening (id: its id or GlobalId, or that of the door or window in it) with its doors and windows to another wall (wall_id: a wall drawn as create_wall draws one, also a leaning or curved one, on any storey). offset is metres from that wall's start and sill metres above its base, as in create_opening; null keeps the value it had in the old wall. The opening, the door and the window keep their GlobalIds, sizes, types and shapes; the opening goes through the new wall whatever its thickness, a recess stays as deep from the face on the same side, and a door or window that stood flush with a face of the old wall stands flush with the new wall's face on the same side, seen from each wall's start toward its end; flip_fill turns it round. The quantities of both walls, the rooms the door or window bounds and its storey follow, and IsExternal where it was the old wall's. With the wall it is in already it moves along that wall as edit_element moves it. An opening that does not fit is refused with the extent of the wall, and so is one that was not drawn as create_opening draws it.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "move_opening"
+          },
+          "id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "wall_id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "offset": {"type": ["number", "null"]},
+          "sill": {"type": ["number", "null"]}
+        },
+        "required": ["tool", "id", "wall_id"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {"type": ["integer", "string"]},
+          "wall_id": {"type": ["integer", "string"]},
+          "offset": {"type": ["number", "null"]},
+          "sill": {"type": ["number", "null"]}
+        }
+      },
+      "limits": [],
+      "examples": [
+        {
+          "tool": {
+            "id": "new-10",
+            "wall_id": "new-5",
+            "offset": 3.5,
+            "sill": 1
+          },
+          "operation": {
+            "tool": "move_opening",
+            "id": "new-10",
+            "wall_id": "new-5",
+            "offset": 3.5,
+            "sill": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "flip_fill",
+      "since": "1.51.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Flip doors and windows: which face they open toward, or at which jamb their hinges are.",
+      "description": "Flip doors and windows (ids: theirs, or those of the openings they fill) where they stand in their walls, keeping their GlobalIds, openings and sizes. flip side: they open toward the wall's other face, the hinges at the same jamb; hand: the hinges move to the other jamb and they open toward the same face; both: a half turn, which changes no shape. side and hand give the door's mirror image: one whose type states a hand (OperationType or PartitioningType with LEFT or RIGHT, such as SINGLE_SWING_LEFT) takes the type of the other hand, made once and found again by its name, as mirror_elements gives it; any other has its own shape mirrored unless it is its own mirror image, and what it states itself is swapped. A type whose shape cannot be mirrored is refused for side and hand. Of several doors or windows in one opening only side flips one of them.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "flip_fill"
+          },
+          "ids": {
+            "type": "array",
+            "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+            "minItems": 1,
+            "maxItems": 500
+          },
+          "flip": {"type": "string", "enum": ["side", "hand", "both"], "x-enum": "fill_flips"}
+        },
+        "required": ["tool", "ids", "flip"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {"type": ["integer", "string"]}
+          },
+          "flip": {"type": "string"}
+        }
+      },
+      "limits": ["max_ids"],
+      "examples": [
+        {
+          "tool": {
+            "ids": ["new-11"],
+            "flip": "hand"
+          },
+          "operation": {
+            "tool": "flip_fill",
+            "ids": ["new-11"],
+            "flip": "hand"
+          }
+        }
+      ]
+    },
+    {
+      "name": "update_coverings",
+      "since": "1.51.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Fit floorings and ceilings to their rooms again: outline, height and quantities.",
+      "description": "Fit floorings and ceilings (IfcCovering FLOORING and CEILING, as create_coverings makes them) to their rooms as the rooms are now, in place: ids names the coverings, or rooms (IfcSpace), whose floorings and ceilings are then all taken. Each keeps its GlobalId, type, properties and colours; its outline becomes the room's less the walls in it, its thickness its layers' (without layers what it was), and Qto_CoveringBaseQuantities is measured anew. A flooring lies on the room's floor. A ceiling keeps the level it hangs at, lowered with a note when it would reach past the slab above or the room's top; height gives its underside in metres above the floor instead, and under_slab true hangs it under the lowest slab above, or at the room's top without one, as create_coverings does with height null. In a change set that also moves walls the coverings follow the rooms once those have followed the walls. Coverings that fit already are left alone, which a note says. Those on walls and slabs, and ones not drawn as outlines extruded straight up, are refused.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "update_coverings"
+          },
+          "ids": {
+            "type": "array",
+            "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+            "minItems": 1,
+            "maxItems": 500
+          },
+          "height": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 200},
+          "under_slab": {"type": ["boolean", "null"]}
+        },
+        "required": ["tool", "ids"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {"type": ["integer", "string"]}
+          },
+          "height": {"type": ["number", "null"]},
+          "under_slab": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": ["max_ids", "max_depth"],
+      "examples": [
+        {
+          "tool": {
+            "ids": ["2kXq7Tn0b4Bv9sWcR1dYpL"],
+            "height": null,
+            "under_slab": null
+          },
+          "operation": {
+            "tool": "update_coverings",
+            "ids": ["2kXq7Tn0b4Bv9sWcR1dYpL"]
+          }
+        },
+        {
+          "tool": {
+            "ids": ["0Mf3uJx8Q2HwZr6NeA5tKc"],
+            "height": 2.4,
+            "under_slab": null
+          },
+          "operation": {
+            "tool": "update_coverings",
+            "ids": ["0Mf3uJx8Q2HwZr6NeA5tKc"],
+            "height": 2.4
+          }
+        }
+      ]
+    },
+    {
+      "name": "set_constituents",
+      "since": "1.51.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Make or change a set of material constituents: what each part of an element is made of.",
+      "description": "Make an IfcMaterialConstituentSet, or change one in place, and give it to elements or types: the materials of the parts of something that is not layered or one profile, such as a window's framing and glazing or a concrete with its reinforcement. set null makes a new one, which needs name and constituents; set is otherwise its name, or its id when several have the name. constituents are {name, material, fraction, category, description}: name the part (null: the material's name), each once, and the same name as a shape aspect's (set_shape_aspect) says which part of the shape it is; material the name of a material, the model's or a new one; fraction its share of the whole, more than 0 and at most 1, together at most 1; category such as concrete or Load-bearing. The list replaces the old one, and a constituent of a name the set has keeps its place in the file and its properties. ids are elements or types that take the set as their material instead of the one they had; a type's holds for its elements, so give it to the type when there is one. null leaves a field, and an empty description takes it off. IFC2X3 has no constituents and is refused.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "set_constituents"
+          },
+          "set": {"type": ["integer", "string", "null"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "name": {"type": ["string", "null"], "maxLength": 200, "pattern": "\\S"},
+          "description": {"type": ["string", "null"], "maxLength": 200},
+          "constituents": {
+            "type": ["array", "null"],
+            "minItems": 1,
+            "maxItems": 50,
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {"type": ["string", "null"], "maxLength": 200},
+                "material": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+                "fraction": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 1},
+                "category": {"type": ["string", "null"], "maxLength": 200},
+                "description": {"type": ["string", "null"], "maxLength": 200}
+              },
+              "required": ["material"],
+              "additionalProperties": false
+            }
+          },
+          "ids": {
+            "type": ["array", "null"],
+            "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+            "minItems": 1,
+            "maxItems": 500
+          }
+        },
+        "required": ["tool"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "set": {"type": ["integer", "string", "null"]},
+          "name": {"type": ["string", "null"]},
+          "description": {"type": ["string", "null"]},
+          "constituents": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {"type": ["string", "null"]},
+                "material": {"type": "string"},
+                "fraction": {"type": ["number", "null"]},
+                "category": {"type": ["string", "null"]},
+                "description": {"type": ["string", "null"]}
+              }
+            }
+          },
+          "ids": {
+            "type": ["array", "null"],
+            "items": {"type": ["integer", "string"]}
+          }
+        }
+      },
+      "limits": ["max_constituents", "max_ids", "text_length"],
+      "examples": [
+        {
+          "tool": {
+            "set": null,
+            "name": "Entrance door",
+            "description": null,
+            "constituents": [
+              {"name": "Framing", "material": "Oak", "fraction": 0.4, "category": "wood"},
+              {"name": "Panel", "material": "Triple glazing", "fraction": 0.6, "category": "glass"}
+            ],
+            "ids": ["new-2"]
+          },
+          "operation": {
+            "tool": "set_constituents",
+            "name": "Entrance door",
+            "constituents": [
+              {"name": "Framing", "material": "Oak", "fraction": 0.4, "category": "wood"},
+              {"name": "Panel", "material": "Triple glazing", "fraction": 0.6, "category": "glass"}
+            ],
+            "ids": ["new-2"]
+          }
+        },
+        {
+          "tool": {
+            "set": "Entrance door",
+            "name": null,
+            "description": "Oiled oak",
+            "constituents": [
+              {"name": "Lining", "material": "Oak"},
+              {"name": "Framing", "material": "Oak"},
+              {"name": "Panel", "material": "Triple glazing"}
+            ],
+            "ids": null
+          },
+          "operation": {
+            "tool": "set_constituents",
+            "set": "Entrance door",
+            "description": "Oiled oak",
+            "constituents": [
+              {"name": "Lining", "material": "Oak"},
+              {"name": "Framing", "material": "Oak"},
+              {"name": "Panel", "material": "Triple glazing"}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "set_shape_aspect",
+      "since": "1.51.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Name the parts of an element's or a type's shape, such as the framing and the glazing.",
+      "description": "Name some parts of the shape of an element or a type (id) with an IfcShapeAspect: name is the part's, the same as a constituent's (set_constituents) when it says what the part is made of, and items are the places of its solids in the Body representation, from 1 (null: all of them). A second call with the name changes its items or description; a part belongs to one aspect, so it leaves the one it was in, which goes when it is empty. remove true takes the aspect away, and the shape stays. An element whose shape is its type's is refused: name the parts on the type (IFC4 and later; IFC2X3 has aspects of elements alone). A note says when the material has constituents but none of the name.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "set_shape_aspect"
+          },
+          "id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "description": {"type": ["string", "null"], "maxLength": 200},
+          "items": {
+            "type": ["array", "null"],
+            "items": {"type": "integer", "minimum": 1},
+            "minItems": 1,
+            "maxItems": 500
+          },
+          "remove": {"type": ["boolean", "null"]}
+        },
+        "required": ["tool", "id", "name"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {"type": ["integer", "string"]},
+          "name": {"type": "string"},
+          "description": {"type": ["string", "null"]},
+          "items": {
+            "type": ["array", "null"],
+            "items": {"type": "integer"}
+          },
+          "remove": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": ["text_length"],
+      "examples": [
+        {
+          "tool": {
+            "id": "new-2",
+            "name": "Lining",
+            "description": null,
+            "items": [1],
+            "remove": null
+          },
+          "operation": {
+            "tool": "set_shape_aspect",
+            "id": "new-2",
+            "name": "Lining",
+            "items": [1]
+          }
+        },
+        {
+          "tool": {
+            "id": "new-2",
+            "name": "Panel",
+            "description": "The leaf",
+            "items": [2],
+            "remove": null
+          },
+          "operation": {
+            "tool": "set_shape_aspect",
+            "id": "new-2",
+            "name": "Panel",
+            "description": "The leaf",
+            "items": [2]
+          }
         }
       ]
     }
