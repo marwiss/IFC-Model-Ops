@@ -1,9 +1,9 @@
 {
  "form": "dataspatium-tools/1",
- "catalogue": "1.49.0",
+ "catalogue": "1.50.0",
  "name": "planering",
  "title": "Planering, the time, cost and basis of a small work",
- "description": "Two walls and a boiler without a shape in a model in millimetres, a plan context with a footprint sub-context and true north, the work schedule with a task in two parts, their order and a milestone, a budget whose items follow the walls' net side area or have a quantity of their own, and the organisations that answer for the model, the walls and the boiler.",
+ "description": "Two walls and a boiler without a shape in a model in millimetres, a plan context with a footprint sub-context and true north, the work schedule with a task in two parts, their order and a milestone, a budget whose items follow the walls' net side area or have a quantity of their own, and the organisations that answer for the model, the walls and the boiler. Since 1.59.0 also two columns made in one step and one of them changed, a glass wall whose grid is changed, the calendar the schedule works by, and a cost item changed.",
  "base": {
   "schema": "IFC4X3_ADD2"
  },
@@ -342,6 +342,220 @@
     "user_role": "Installer",
     "remove": null
    }
+  ],
+  [
+   "create_elements",
+   {
+    "operation": "create_element",
+    "common": {
+     "storey": "Plan 1",
+     "ifc_class": "IfcColumn",
+     "predefined_type": "COLUMN",
+     "shape": {
+      "profile": "rectangle",
+      "x": 0.3,
+      "y": 0.3,
+      "radius": null,
+      "outline": null,
+      "depth": 2.7,
+      "along": "z"
+     }
+    },
+    "items": [
+     {
+      "name": "Column 1",
+      "at": [
+       1,
+       3
+      ]
+     },
+     {
+      "name": "Column 2",
+      "at": [
+       5,
+       3
+      ]
+     }
+    ]
+   }
+  ],
+  [
+   "edit_element",
+   {
+    "id": "new-15",
+    "name": null,
+    "start": null,
+    "end": null,
+    "thickness": null,
+    "height": null,
+    "type": null,
+    "outline": null,
+    "offset": null,
+    "width": null,
+    "sill": null,
+    "pitch": null,
+    "overhang": null,
+    "base": 0.2,
+    "slant": null,
+    "through": null,
+    "pitches": null,
+    "slope": null,
+    "depth": null,
+    "stair": null,
+    "heights": null,
+    "top": null,
+    "shape": {
+     "profile": null,
+     "x": 0.4,
+     "y": null,
+     "radius": null,
+     "wall": null,
+     "flange": null,
+     "fillet": null,
+     "section": null,
+     "depth": 2.5
+    },
+    "falls": null,
+    "level": null,
+    "straight": null
+   }
+  ],
+  [
+   "create_element",
+   {
+    "storey": "Plan 1",
+    "ifc_class": "IfcCurtainWall",
+    "predefined_type": null,
+    "object_type": null,
+    "type": null,
+    "name": "Facade",
+    "at": null,
+    "z": null,
+    "rotation": null,
+    "shape": null,
+    "stair": null,
+    "curtain": {
+     "start": [
+      0,
+      4
+     ],
+     "end": [
+      6,
+      4
+     ],
+     "height": 2.7,
+     "base": 0,
+     "bays": 4,
+     "bay_width": null,
+     "rows": 2,
+     "row_height": null
+    },
+    "ramp": null,
+    "railing": null,
+    "part_of": null,
+    "host": null
+   }
+  ],
+  [
+   "edit_curtain_wall",
+   {
+    "id": "new-16",
+    "lines": [
+     {
+      "direction": "vertical",
+      "line": 2,
+      "at": 1.2,
+      "remove": null
+     },
+     {
+      "direction": "vertical",
+      "line": 4,
+      "at": null,
+      "remove": true
+     },
+     {
+      "direction": "horizontal",
+      "line": null,
+      "at": 2.1,
+      "remove": null
+     }
+    ],
+    "panels": [
+     {
+      "bay": 1,
+      "row": 1,
+      "type": null,
+      "ifc_class": "IfcWindow"
+     }
+    ]
+   }
+  ],
+  [
+   "create_work_calendar",
+   {
+    "name": "Site hours",
+    "identification": "C1",
+    "description": null,
+    "predefined_type": "FIRSTSHIFT",
+    "work_times": [
+     {
+      "name": "Working week",
+      "weekdays": [
+       1,
+       2,
+       3,
+       4,
+       5
+      ],
+      "hours": [
+       {
+        "start": "07:00",
+        "finish": "16:00"
+       }
+      ],
+      "start": null,
+      "finish": null
+     }
+    ],
+    "days_off": [
+     {
+      "name": "New Year's Day",
+      "start": "2027-01-01",
+      "finish": null,
+      "yearly": true
+     }
+    ]
+   }
+  ],
+  [
+   "assign_work_calendar",
+   {
+    "calendar": "new-17",
+    "ids": [
+     "new-6"
+    ],
+    "remove": null
+   }
+  ],
+  [
+   "edit_cost_item",
+   {
+    "item": "new-13",
+    "name": "Painting",
+    "identification": null,
+    "description": null,
+    "values": [
+     {
+      "amount": 95,
+      "category": null,
+      "unit_basis": {
+       "value": 1,
+       "unit": "m2"
+      }
+     }
+    ],
+    "quantities": null
+   }
   ]
  ],
  "steps": [
@@ -554,10 +768,163 @@
    "organization": "Example Heating",
    "role": "USERDEFINED",
    "user_role": "Installer"
+  },
+  {
+   "tool": "create_elements",
+   "operation": "create_element",
+   "common": {
+    "storey": "Plan 1",
+    "ifc_class": "IfcColumn",
+    "predefined_type": "COLUMN",
+    "shape": {
+     "profile": "rectangle",
+     "x": 0.3,
+     "y": 0.3,
+     "radius": null,
+     "outline": null,
+     "depth": 2.7,
+     "along": "z"
+    }
+   },
+   "items": [
+    {
+     "name": "Column 1",
+     "at": [
+      1,
+      3
+     ]
+    },
+    {
+     "name": "Column 2",
+     "at": [
+      5,
+      3
+     ]
+    }
+   ]
+  },
+  {
+   "tool": "edit_element",
+   "id": "new-15",
+   "shape": {
+    "x": 0.4,
+    "depth": 2.5
+   },
+   "base": 0.2
+  },
+  {
+   "tool": "create_element",
+   "storey": "Plan 1",
+   "ifc_class": "IfcCurtainWall",
+   "predefined_type": null,
+   "object_type": null,
+   "name": "Facade",
+   "at": null,
+   "z": null,
+   "rotation": null,
+   "shape": null,
+   "stair": null,
+   "part_of": null,
+   "host": null,
+   "curtain": {
+    "start": [
+     0,
+     4
+    ],
+    "end": [
+     6,
+     4
+    ],
+    "height": 2.7,
+    "base": 0,
+    "bays": 4,
+    "bay_width": null,
+    "rows": 2,
+    "row_height": null
+   }
+  },
+  {
+   "tool": "edit_curtain_wall",
+   "id": "new-16",
+   "lines": [
+    {
+     "direction": "vertical",
+     "line": 2,
+     "at": 1.2
+    },
+    {
+     "direction": "vertical",
+     "line": 4,
+     "remove": true
+    },
+    {
+     "direction": "horizontal",
+     "at": 2.1
+    }
+   ],
+   "panels": [
+    {
+     "bay": 1,
+     "row": 1,
+     "ifc_class": "IfcWindow"
+    }
+   ]
+  },
+  {
+   "tool": "create_work_calendar",
+   "name": "Site hours",
+   "identification": "C1",
+   "predefined_type": "FIRSTSHIFT",
+   "work_times": [
+    {
+     "name": "Working week",
+     "weekdays": [
+      1,
+      2,
+      3,
+      4,
+      5
+     ],
+     "hours": [
+      {
+       "start": "07:00",
+       "finish": "16:00"
+      }
+     ]
+    }
+   ],
+   "days_off": [
+    {
+     "name": "New Year's Day",
+     "start": "2027-01-01",
+     "yearly": true
+    }
+   ]
+  },
+  {
+   "tool": "assign_work_calendar",
+   "calendar": "new-17",
+   "ids": [
+    "new-6"
+   ]
+  },
+  {
+   "tool": "edit_cost_item",
+   "item": "new-13",
+   "name": "Painting",
+   "values": [
+    {
+     "amount": 95,
+     "unit_basis": {
+      "value": 1,
+      "unit": "m2"
+     }
+    }
+   ]
   }
  ],
  "made_with": {
-  "core": "1.58.0",
+  "core": "1.59.0",
   "ifcopenshell": "0.9.0.post1",
   "python": "3.13"
  },
@@ -567,18 +934,25 @@
    "IfcBoiler": 1,
    "IfcBuilding": 1,
    "IfcBuildingStorey": 1,
-   "IfcElementQuantity": 2,
-   "IfcRelAggregates": 3,
+   "IfcColumn": 2,
+   "IfcCurtainWall": 1,
+   "IfcElementQuantity": 30,
+   "IfcMaterial": 2,
+   "IfcMember": 16,
+   "IfcPlate": 8,
+   "IfcRelAggregates": 4,
    "IfcRelAssignsToActor": 3,
-   "IfcRelAssignsToControl": 3,
+   "IfcRelAssignsToControl": 4,
+   "IfcRelAssociatesMaterial": 2,
    "IfcRelConnectsPathElements": 1,
    "IfcRelContainedInSpatialStructure": 1,
    "IfcRelDeclares": 1,
-   "IfcRelDefinesByProperties": 2,
+   "IfcRelDefinesByProperties": 30,
    "IfcRelNests": 1,
    "IfcRelSequence": 2,
    "IfcSite": 1,
-   "IfcWall": 2
+   "IfcWall": 2,
+   "IfcWindow": 1
   },
   "storeys": [
    [
@@ -595,6 +969,455 @@
     "type": null,
     "material": null,
     "quantities": {},
+    "properties": {}
+   },
+   {
+    "element": "IfcColumn Column 1",
+    "predefined_type": "COLUMN",
+    "storey": "Plan 1",
+    "type": null,
+    "material": null,
+    "quantities": {
+     "Qto_ColumnBaseQuantities.CrossSectionArea": 0.09,
+     "Qto_ColumnBaseQuantities.GrossSurfaceArea": 3.42,
+     "Qto_ColumnBaseQuantities.GrossVolume": 0.243,
+     "Qto_ColumnBaseQuantities.Length": 2.7,
+     "Qto_ColumnBaseQuantities.NetSurfaceArea": 3.42,
+     "Qto_ColumnBaseQuantities.NetVolume": 0.243,
+     "Qto_ColumnBaseQuantities.OuterSurfaceArea": 3.24
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcColumn Column 2",
+    "predefined_type": "COLUMN",
+    "storey": "Plan 1",
+    "type": null,
+    "material": null,
+    "quantities": {
+     "Qto_ColumnBaseQuantities.CrossSectionArea": 0.12,
+     "Qto_ColumnBaseQuantities.GrossSurfaceArea": 3.74,
+     "Qto_ColumnBaseQuantities.GrossVolume": 0.3,
+     "Qto_ColumnBaseQuantities.Length": 2.5,
+     "Qto_ColumnBaseQuantities.NetSurfaceArea": 3.74,
+     "Qto_ColumnBaseQuantities.NetVolume": 0.3,
+     "Qto_ColumnBaseQuantities.OuterSurfaceArea": 3.5
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcCurtainWall Facade",
+    "predefined_type": "NOTDEFINED",
+    "storey": "Plan 1",
+    "type": null,
+    "material": null,
+    "quantities": {
+     "Qto_CurtainWallQuantities.GrossSideArea": 16.2,
+     "Qto_CurtainWallQuantities.Height": 2.7,
+     "Qto_CurtainWallQuantities.Length": 6.0,
+     "Qto_CurtainWallQuantities.NetSideArea": 16.2,
+     "Qto_CurtainWallQuantities.Width": 0.15
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcMember Facade Mullion 1",
+    "predefined_type": "MULLION",
+    "storey": "Plan 1",
+    "type": null,
+    "material": "Aluminium",
+    "quantities": {
+     "Qto_MemberBaseQuantities.CrossSectionArea": 0.007,
+     "Qto_MemberBaseQuantities.GrossSurfaceArea": 1.095,
+     "Qto_MemberBaseQuantities.GrossVolume": 0.02,
+     "Qto_MemberBaseQuantities.Length": 2.7,
+     "Qto_MemberBaseQuantities.NetSurfaceArea": 1.095,
+     "Qto_MemberBaseQuantities.NetVolume": 0.02,
+     "Qto_MemberBaseQuantities.OuterSurfaceArea": 1.08
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcMember Facade Mullion 2",
+    "predefined_type": "MULLION",
+    "storey": "Plan 1",
+    "type": null,
+    "material": "Aluminium",
+    "quantities": {
+     "Qto_MemberBaseQuantities.CrossSectionArea": 0.007,
+     "Qto_MemberBaseQuantities.GrossSurfaceArea": 1.095,
+     "Qto_MemberBaseQuantities.GrossVolume": 0.02,
+     "Qto_MemberBaseQuantities.Length": 2.7,
+     "Qto_MemberBaseQuantities.NetSurfaceArea": 1.095,
+     "Qto_MemberBaseQuantities.NetVolume": 0.02,
+     "Qto_MemberBaseQuantities.OuterSurfaceArea": 1.08
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcMember Facade Mullion 3",
+    "predefined_type": "MULLION",
+    "storey": "Plan 1",
+    "type": null,
+    "material": "Aluminium",
+    "quantities": {
+     "Qto_MemberBaseQuantities.CrossSectionArea": 0.007,
+     "Qto_MemberBaseQuantities.GrossSurfaceArea": 1.095,
+     "Qto_MemberBaseQuantities.GrossVolume": 0.02,
+     "Qto_MemberBaseQuantities.Length": 2.7,
+     "Qto_MemberBaseQuantities.NetSurfaceArea": 1.095,
+     "Qto_MemberBaseQuantities.NetVolume": 0.02,
+     "Qto_MemberBaseQuantities.OuterSurfaceArea": 1.08
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcMember Facade Mullion 4",
+    "predefined_type": "MULLION",
+    "storey": "Plan 1",
+    "type": null,
+    "material": "Aluminium",
+    "quantities": {
+     "Qto_MemberBaseQuantities.CrossSectionArea": 0.007,
+     "Qto_MemberBaseQuantities.GrossSurfaceArea": 1.095,
+     "Qto_MemberBaseQuantities.GrossVolume": 0.02,
+     "Qto_MemberBaseQuantities.Length": 2.7,
+     "Qto_MemberBaseQuantities.NetSurfaceArea": 1.095,
+     "Qto_MemberBaseQuantities.NetVolume": 0.02,
+     "Qto_MemberBaseQuantities.OuterSurfaceArea": 1.08
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcMember Facade Transom 1.1",
+    "predefined_type": "MULLION",
+    "storey": "Plan 1",
+    "type": null,
+    "material": "Aluminium",
+    "quantities": {
+     "Qto_MemberBaseQuantities.CrossSectionArea": 0.007,
+     "Qto_MemberBaseQuantities.GrossSurfaceArea": 0.465,
+     "Qto_MemberBaseQuantities.GrossVolume": 0.008,
+     "Qto_MemberBaseQuantities.Length": 1.125,
+     "Qto_MemberBaseQuantities.NetSurfaceArea": 0.465,
+     "Qto_MemberBaseQuantities.NetVolume": 0.008,
+     "Qto_MemberBaseQuantities.OuterSurfaceArea": 0.45
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcMember Facade Transom 1.2",
+    "predefined_type": "MULLION",
+    "storey": "Plan 1",
+    "type": null,
+    "material": "Aluminium",
+    "quantities": {
+     "Qto_MemberBaseQuantities.CrossSectionArea": 0.007,
+     "Qto_MemberBaseQuantities.GrossSurfaceArea": 0.465,
+     "Qto_MemberBaseQuantities.GrossVolume": 0.008,
+     "Qto_MemberBaseQuantities.Length": 1.125,
+     "Qto_MemberBaseQuantities.NetSurfaceArea": 0.465,
+     "Qto_MemberBaseQuantities.NetVolume": 0.008,
+     "Qto_MemberBaseQuantities.OuterSurfaceArea": 0.45
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcMember Facade Transom 1.3",
+    "predefined_type": "MULLION",
+    "storey": "Plan 1",
+    "type": null,
+    "material": "Aluminium",
+    "quantities": {
+     "Qto_MemberBaseQuantities.CrossSectionArea": 0.007,
+     "Qto_MemberBaseQuantities.GrossSurfaceArea": 0.465,
+     "Qto_MemberBaseQuantities.GrossVolume": 0.008,
+     "Qto_MemberBaseQuantities.Length": 1.125,
+     "Qto_MemberBaseQuantities.NetSurfaceArea": 0.465,
+     "Qto_MemberBaseQuantities.NetVolume": 0.008,
+     "Qto_MemberBaseQuantities.OuterSurfaceArea": 0.45
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcMember Facade Transom 1.4",
+    "predefined_type": "MULLION",
+    "storey": "Plan 1",
+    "type": null,
+    "material": "Aluminium",
+    "quantities": {
+     "Qto_MemberBaseQuantities.CrossSectionArea": 0.007,
+     "Qto_MemberBaseQuantities.GrossSurfaceArea": 0.465,
+     "Qto_MemberBaseQuantities.GrossVolume": 0.008,
+     "Qto_MemberBaseQuantities.Length": 1.125,
+     "Qto_MemberBaseQuantities.NetSurfaceArea": 0.465,
+     "Qto_MemberBaseQuantities.NetVolume": 0.008,
+     "Qto_MemberBaseQuantities.OuterSurfaceArea": 0.45
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcMember Facade Transom 2.1",
+    "predefined_type": "MULLION",
+    "storey": "Plan 1",
+    "type": null,
+    "material": "Aluminium",
+    "quantities": {
+     "Qto_MemberBaseQuantities.CrossSectionArea": 0.007,
+     "Qto_MemberBaseQuantities.GrossSurfaceArea": 0.715,
+     "Qto_MemberBaseQuantities.GrossVolume": 0.013,
+     "Qto_MemberBaseQuantities.Length": 1.75,
+     "Qto_MemberBaseQuantities.NetSurfaceArea": 0.715,
+     "Qto_MemberBaseQuantities.NetVolume": 0.013,
+     "Qto_MemberBaseQuantities.OuterSurfaceArea": 0.7
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcMember Facade Transom 2.2",
+    "predefined_type": "MULLION",
+    "storey": "Plan 1",
+    "type": null,
+    "material": "Aluminium",
+    "quantities": {
+     "Qto_MemberBaseQuantities.CrossSectionArea": 0.007,
+     "Qto_MemberBaseQuantities.GrossSurfaceArea": 0.715,
+     "Qto_MemberBaseQuantities.GrossVolume": 0.013,
+     "Qto_MemberBaseQuantities.Length": 1.75,
+     "Qto_MemberBaseQuantities.NetSurfaceArea": 0.715,
+     "Qto_MemberBaseQuantities.NetVolume": 0.013,
+     "Qto_MemberBaseQuantities.OuterSurfaceArea": 0.7
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcMember Facade Transom 2.3",
+    "predefined_type": "MULLION",
+    "storey": "Plan 1",
+    "type": null,
+    "material": "Aluminium",
+    "quantities": {
+     "Qto_MemberBaseQuantities.CrossSectionArea": 0.007,
+     "Qto_MemberBaseQuantities.GrossSurfaceArea": 0.715,
+     "Qto_MemberBaseQuantities.GrossVolume": 0.013,
+     "Qto_MemberBaseQuantities.Length": 1.75,
+     "Qto_MemberBaseQuantities.NetSurfaceArea": 0.715,
+     "Qto_MemberBaseQuantities.NetVolume": 0.013,
+     "Qto_MemberBaseQuantities.OuterSurfaceArea": 0.7
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcMember Facade Transom 2.4",
+    "predefined_type": "MULLION",
+    "storey": "Plan 1",
+    "type": null,
+    "material": "Aluminium",
+    "quantities": {
+     "Qto_MemberBaseQuantities.CrossSectionArea": 0.007,
+     "Qto_MemberBaseQuantities.GrossSurfaceArea": 0.715,
+     "Qto_MemberBaseQuantities.GrossVolume": 0.013,
+     "Qto_MemberBaseQuantities.Length": 1.75,
+     "Qto_MemberBaseQuantities.NetSurfaceArea": 0.715,
+     "Qto_MemberBaseQuantities.NetVolume": 0.013,
+     "Qto_MemberBaseQuantities.OuterSurfaceArea": 0.7
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcMember Facade Transom 3.1",
+    "predefined_type": "MULLION",
+    "storey": "Plan 1",
+    "type": null,
+    "material": "Aluminium",
+    "quantities": {
+     "Qto_MemberBaseQuantities.CrossSectionArea": 0.007,
+     "Qto_MemberBaseQuantities.GrossSurfaceArea": 1.185,
+     "Qto_MemberBaseQuantities.GrossVolume": 0.022,
+     "Qto_MemberBaseQuantities.Length": 2.925,
+     "Qto_MemberBaseQuantities.NetSurfaceArea": 1.185,
+     "Qto_MemberBaseQuantities.NetVolume": 0.022,
+     "Qto_MemberBaseQuantities.OuterSurfaceArea": 1.17
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcMember Facade Transom 3.2",
+    "predefined_type": "MULLION",
+    "storey": "Plan 1",
+    "type": null,
+    "material": "Aluminium",
+    "quantities": {
+     "Qto_MemberBaseQuantities.CrossSectionArea": 0.007,
+     "Qto_MemberBaseQuantities.GrossSurfaceArea": 1.185,
+     "Qto_MemberBaseQuantities.GrossVolume": 0.022,
+     "Qto_MemberBaseQuantities.Length": 2.925,
+     "Qto_MemberBaseQuantities.NetSurfaceArea": 1.185,
+     "Qto_MemberBaseQuantities.NetVolume": 0.022,
+     "Qto_MemberBaseQuantities.OuterSurfaceArea": 1.17
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcMember Facade Transom 3.3",
+    "predefined_type": "MULLION",
+    "storey": "Plan 1",
+    "type": null,
+    "material": "Aluminium",
+    "quantities": {
+     "Qto_MemberBaseQuantities.CrossSectionArea": 0.007,
+     "Qto_MemberBaseQuantities.GrossSurfaceArea": 1.185,
+     "Qto_MemberBaseQuantities.GrossVolume": 0.022,
+     "Qto_MemberBaseQuantities.Length": 2.925,
+     "Qto_MemberBaseQuantities.NetSurfaceArea": 1.185,
+     "Qto_MemberBaseQuantities.NetVolume": 0.022,
+     "Qto_MemberBaseQuantities.OuterSurfaceArea": 1.17
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcMember Facade Transom 3.4",
+    "predefined_type": "MULLION",
+    "storey": "Plan 1",
+    "type": null,
+    "material": "Aluminium",
+    "quantities": {
+     "Qto_MemberBaseQuantities.CrossSectionArea": 0.007,
+     "Qto_MemberBaseQuantities.GrossSurfaceArea": 1.185,
+     "Qto_MemberBaseQuantities.GrossVolume": 0.022,
+     "Qto_MemberBaseQuantities.Length": 2.925,
+     "Qto_MemberBaseQuantities.NetSurfaceArea": 1.185,
+     "Qto_MemberBaseQuantities.NetVolume": 0.022,
+     "Qto_MemberBaseQuantities.OuterSurfaceArea": 1.17
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcPlate Facade Panel 1.2",
+    "predefined_type": "CURTAIN_PANEL",
+    "storey": "Plan 1",
+    "type": null,
+    "material": "Glass",
+    "quantities": {
+     "Qto_PlateBaseQuantities.GrossArea": 0.787,
+     "Qto_PlateBaseQuantities.GrossVolume": 0.024,
+     "Qto_PlateBaseQuantities.NetArea": 0.787,
+     "Qto_PlateBaseQuantities.NetVolume": 0.024,
+     "Qto_PlateBaseQuantities.Perimeter": 3.65,
+     "Qto_PlateBaseQuantities.Width": 0.03
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcPlate Facade Panel 1.3",
+    "predefined_type": "CURTAIN_PANEL",
+    "storey": "Plan 1",
+    "type": null,
+    "material": "Glass",
+    "quantities": {
+     "Qto_PlateBaseQuantities.GrossArea": 0.591,
+     "Qto_PlateBaseQuantities.GrossVolume": 0.018,
+     "Qto_PlateBaseQuantities.NetArea": 0.591,
+     "Qto_PlateBaseQuantities.NetVolume": 0.018,
+     "Qto_PlateBaseQuantities.Perimeter": 3.3,
+     "Qto_PlateBaseQuantities.Width": 0.03
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcPlate Facade Panel 2.1",
+    "predefined_type": "CURTAIN_PANEL",
+    "storey": "Plan 1",
+    "type": null,
+    "material": "Glass",
+    "quantities": {
+     "Qto_PlateBaseQuantities.GrossArea": 2.231,
+     "Qto_PlateBaseQuantities.GrossVolume": 0.067,
+     "Qto_PlateBaseQuantities.NetArea": 2.231,
+     "Qto_PlateBaseQuantities.NetVolume": 0.067,
+     "Qto_PlateBaseQuantities.Perimeter": 6.05,
+     "Qto_PlateBaseQuantities.Width": 0.03
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcPlate Facade Panel 2.2",
+    "predefined_type": "CURTAIN_PANEL",
+    "storey": "Plan 1",
+    "type": null,
+    "material": "Glass",
+    "quantities": {
+     "Qto_PlateBaseQuantities.GrossArea": 1.225,
+     "Qto_PlateBaseQuantities.GrossVolume": 0.037,
+     "Qto_PlateBaseQuantities.NetArea": 1.225,
+     "Qto_PlateBaseQuantities.NetVolume": 0.037,
+     "Qto_PlateBaseQuantities.Perimeter": 4.9,
+     "Qto_PlateBaseQuantities.Width": 0.03
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcPlate Facade Panel 2.3",
+    "predefined_type": "CURTAIN_PANEL",
+    "storey": "Plan 1",
+    "type": null,
+    "material": "Glass",
+    "quantities": {
+     "Qto_PlateBaseQuantities.GrossArea": 0.919,
+     "Qto_PlateBaseQuantities.GrossVolume": 0.028,
+     "Qto_PlateBaseQuantities.NetArea": 0.919,
+     "Qto_PlateBaseQuantities.NetVolume": 0.028,
+     "Qto_PlateBaseQuantities.Perimeter": 4.55,
+     "Qto_PlateBaseQuantities.Width": 0.03
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcPlate Facade Panel 3.1",
+    "predefined_type": "CURTAIN_PANEL",
+    "storey": "Plan 1",
+    "type": null,
+    "material": "Glass",
+    "quantities": {
+     "Qto_PlateBaseQuantities.GrossArea": 3.729,
+     "Qto_PlateBaseQuantities.GrossVolume": 0.112,
+     "Qto_PlateBaseQuantities.NetArea": 3.729,
+     "Qto_PlateBaseQuantities.NetVolume": 0.112,
+     "Qto_PlateBaseQuantities.Perimeter": 8.4,
+     "Qto_PlateBaseQuantities.Width": 0.03
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcPlate Facade Panel 3.2",
+    "predefined_type": "CURTAIN_PANEL",
+    "storey": "Plan 1",
+    "type": null,
+    "material": "Glass",
+    "quantities": {
+     "Qto_PlateBaseQuantities.GrossArea": 2.047,
+     "Qto_PlateBaseQuantities.GrossVolume": 0.061,
+     "Qto_PlateBaseQuantities.NetArea": 2.047,
+     "Qto_PlateBaseQuantities.NetVolume": 0.061,
+     "Qto_PlateBaseQuantities.Perimeter": 7.25,
+     "Qto_PlateBaseQuantities.Width": 0.03
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcPlate Facade Panel 3.3",
+    "predefined_type": "CURTAIN_PANEL",
+    "storey": "Plan 1",
+    "type": null,
+    "material": "Glass",
+    "quantities": {
+     "Qto_PlateBaseQuantities.GrossArea": 1.536,
+     "Qto_PlateBaseQuantities.GrossVolume": 0.046,
+     "Qto_PlateBaseQuantities.NetArea": 1.536,
+     "Qto_PlateBaseQuantities.NetVolume": 0.046,
+     "Qto_PlateBaseQuantities.Perimeter": 6.9,
+     "Qto_PlateBaseQuantities.Width": 0.03
+    },
     "properties": {}
    },
    {
@@ -634,10 +1457,37 @@
      "Qto_WallBaseQuantities.Width": 0.2
     },
     "properties": {}
+   },
+   {
+    "element": "IfcWindow Facade Panel 1.1",
+    "predefined_type": null,
+    "storey": "Plan 1",
+    "type": null,
+    "material": "Glass",
+    "quantities": {
+     "Qto_WindowBaseQuantities.Area": 1.434,
+     "Qto_WindowBaseQuantities.Height": 1.275,
+     "Qto_WindowBaseQuantities.Perimeter": 4.8,
+     "Qto_WindowBaseQuantities.Width": 1.125
+    },
+    "properties": {}
    }
   ],
   "types": [],
-  "materials": [],
+  "materials": [
+   {
+    "material": "Aluminium",
+    "category": "aluminium",
+    "properties": {},
+    "references": []
+   },
+   {
+    "material": "Glass",
+    "category": "glass",
+    "properties": {},
+    "references": []
+   }
+  ],
   "spaces": [],
   "openings": [],
   "classification": {},
@@ -734,6 +1584,45 @@
     "after": []
    }
   ],
+  "calendars": [
+   {
+    "name": "Site hours",
+    "identification": "C1",
+    "description": null,
+    "predefined_type": "FIRSTSHIFT",
+    "work_times": [
+     {
+      "name": "Working week",
+      "weekdays": [
+       1,
+       2,
+       3,
+       4,
+       5
+      ],
+      "hours": [
+       {
+        "start": "07:00",
+        "finish": "16:00"
+       }
+      ],
+      "start": null,
+      "finish": null
+     }
+    ],
+    "days_off": [
+     {
+      "name": "New Year's Day",
+      "start": "2027-01-01",
+      "finish": null,
+      "yearly": true
+     }
+    ],
+    "assigned": [
+     "IfcWorkSchedule Main schedule"
+    ]
+   }
+  ],
   "costs": {
    "currency": "SEK",
    "items": [
@@ -774,14 +1663,14 @@
      ]
     },
     {
-     "name": "Paint",
+     "name": "Painting",
      "identification": "2",
      "schedule": "IfcCostSchedule Budget",
      "parent": null,
      "elements": [],
      "values": [
       {
-       "amount": 80.0,
+       "amount": 95.0,
        "category": null,
        "unit_basis": {
         "value": 1.0,
@@ -1023,6 +1912,576 @@
     2,
     "IfcRelAssignsToActor",
     "0W9b1GfdgEdOcY5sB8four"
+   ],
+   [
+    23,
+    1,
+    "IfcColumn",
+    "0B9vfmoZY8N9sjIcnV_QyB"
+   ],
+   [
+    23,
+    2,
+    "IfcColumn",
+    "2UDIAWX564nAMFMeaCPVPR"
+   ],
+   [
+    25,
+    1,
+    "IfcCurtainWall",
+    "3CxFDMz8gEMgOnvd7_D0S9"
+   ],
+   [
+    25,
+    2,
+    "IfcMember",
+    "1__oTiqgA90f2Fr5OfJUli"
+   ],
+   [
+    25,
+    3,
+    "IfcMember",
+    "0KMx6QKGw3CwIW0MJV7Nsm"
+   ],
+   [
+    25,
+    4,
+    "IfcMember",
+    "3Ec9yKh8s7Vh4KC5bSTL3E"
+   ],
+   [
+    25,
+    5,
+    null,
+    "0xSUQxHxc01gaLUhbLR$Fc"
+   ],
+   [
+    25,
+    6,
+    "IfcMember",
+    "1nGlmkiuU1CP56SxpGJP$C"
+   ],
+   [
+    25,
+    7,
+    "IfcMember",
+    "2dumYz7Z_5WhabMJrIDbUk"
+   ],
+   [
+    25,
+    8,
+    "IfcMember",
+    "36nihXTGk3T9U1kfWaX7nI"
+   ],
+   [
+    25,
+    9,
+    "IfcMember",
+    "3XMf9ACPY9QenwQgpg1JZ8"
+   ],
+   [
+    25,
+    10,
+    null,
+    "1L4qMJJh6Aj9CCymRy4WDt"
+   ],
+   [
+    25,
+    11,
+    "IfcMember",
+    "1$j772S4o3FOmrG7QStJy_"
+   ],
+   [
+    25,
+    12,
+    "IfcMember",
+    "24nAyWh1Q6SfsejmrWENup"
+   ],
+   [
+    25,
+    13,
+    "IfcMember",
+    "07AG6ZfjY52h0Gk_V3hM9H"
+   ],
+   [
+    25,
+    14,
+    null,
+    "1OO$uCYEE0bAuuKDBReSUB"
+   ],
+   [
+    25,
+    15,
+    "IfcMember",
+    "2tGuVONYYBdQeGaMWJDaXY"
+   ],
+   [
+    25,
+    16,
+    "IfcMember",
+    "3hdspu8h_9ZwZOKmRWSZ9p"
+   ],
+   [
+    25,
+    17,
+    "IfcMember",
+    "2ibZju_8Y7weG1ZdyD2Evj"
+   ],
+   [
+    25,
+    18,
+    null,
+    "2FCElIGp287gq8Ai$QhB$Q"
+   ],
+   [
+    25,
+    19,
+    "IfcWindow",
+    "22y1DEVi6Aj9Rd6KOGX5n8"
+   ],
+   [
+    25,
+    20,
+    "IfcPlate",
+    "0DtsxaWuE3CA8p6cGGZ3Ki"
+   ],
+   [
+    25,
+    21,
+    "IfcPlate",
+    "21y_Tbw0U8EQwaZbPk3bvB"
+   ],
+   [
+    25,
+    22,
+    null,
+    "23AZw5Qog5b8ZNuFcijVFm"
+   ],
+   [
+    25,
+    23,
+    "IfcPlate",
+    "38sY04_FoBzvIOZeOWcvCU"
+   ],
+   [
+    25,
+    24,
+    "IfcPlate",
+    "1ESl$vb$M7CvxSmU1ZLbMI"
+   ],
+   [
+    25,
+    25,
+    "IfcPlate",
+    "1Ov0XQilsF3eXBJIw5v2vx"
+   ],
+   [
+    25,
+    26,
+    null,
+    "2pufDAuz6A_R4NyKhzTTP4"
+   ],
+   [
+    25,
+    27,
+    "IfcRelAggregates",
+    "1faLmSG$23yR6uLk4Ub1BI"
+   ],
+   [
+    25,
+    28,
+    "IfcRelAssociatesMaterial",
+    "28LyOL0Rs6OeXMygwAFS7$"
+   ],
+   [
+    25,
+    29,
+    "IfcRelAssociatesMaterial",
+    "1as_t7bbYE9xQcu$tPRaky"
+   ],
+   [
+    26,
+    1,
+    "IfcMember",
+    "2IlVdJtsA2F9GbCVIMneMq"
+   ],
+   [
+    26,
+    2,
+    "IfcMember",
+    "3XRpkky_o9ufaBxfDLtAia"
+   ],
+   [
+    26,
+    3,
+    "IfcMember",
+    "2ENZP$M221PeECMtOdaRQ1"
+   ],
+   [
+    26,
+    4,
+    "IfcPlate",
+    "3$U4Pzuhw5yx3Y6dJkhvu8"
+   ],
+   [
+    26,
+    5,
+    "IfcPlate",
+    "1MCoV8C1k9LRJLSX6gNScZ"
+   ],
+   [
+    26,
+    6,
+    "IfcPlate",
+    "10FjpiC9ACneVdPmjh01UA"
+   ],
+   [
+    27,
+    1,
+    "IfcWorkCalendar",
+    "0Qancibhc3COPr2cl38bhX"
+   ],
+   [
+    28,
+    1,
+    "IfcRelAssignsToControl",
+    "36Oj9JXOc92OmnspfHzjcf"
+   ],
+   [
+    0,
+    1,
+    "IfcElementQuantity",
+    "26russqJ63lPkBZWKDs7cb"
+   ],
+   [
+    0,
+    2,
+    "IfcRelDefinesByProperties",
+    "2RvrHNEnEBafB4JfvAl430"
+   ],
+   [
+    0,
+    3,
+    "IfcElementQuantity",
+    "2_YcRlAC_1FRLTiwIxTMrA"
+   ],
+   [
+    0,
+    4,
+    "IfcRelDefinesByProperties",
+    "1rqxFWYDE48hHGHmv65Sln"
+   ],
+   [
+    0,
+    5,
+    "IfcElementQuantity",
+    "3UavA72EwDJ9gDop73QU5A"
+   ],
+   [
+    0,
+    6,
+    "IfcRelDefinesByProperties",
+    "0KNhTvoSg9fQ2AUiN8ksom"
+   ],
+   [
+    0,
+    7,
+    "IfcElementQuantity",
+    "0nZUsCFP6C4OSpmJkssMcA"
+   ],
+   [
+    0,
+    8,
+    "IfcRelDefinesByProperties",
+    "3t4v5s6aA1XRC9sjbaBUei"
+   ],
+   [
+    0,
+    9,
+    "IfcElementQuantity",
+    "1PvxtlVRUAwxN8N5PWQAPo"
+   ],
+   [
+    0,
+    10,
+    "IfcRelDefinesByProperties",
+    "13J40AD7QCsfomhM7ys5sb"
+   ],
+   [
+    0,
+    11,
+    "IfcElementQuantity",
+    "3xHGd47IoEy8CXBoWri6xe"
+   ],
+   [
+    0,
+    12,
+    "IfcRelDefinesByProperties",
+    "0o0sAWG9IBwxmEWA6s49Dz"
+   ],
+   [
+    0,
+    13,
+    "IfcElementQuantity",
+    "3K0fxbhIIE5QgJSzbnjNCZ"
+   ],
+   [
+    0,
+    14,
+    "IfcRelDefinesByProperties",
+    "20rJ4FRN6D1hurMUhgXIC8"
+   ],
+   [
+    0,
+    15,
+    "IfcElementQuantity",
+    "16s2mu28U3KBzuyXAZTcq2"
+   ],
+   [
+    0,
+    16,
+    "IfcRelDefinesByProperties",
+    "0k5Z4buEMAUg5OZwcc8Px2"
+   ],
+   [
+    0,
+    17,
+    "IfcElementQuantity",
+    "2BdyfZcqsDOg8MbfFLCuSp"
+   ],
+   [
+    0,
+    18,
+    "IfcRelDefinesByProperties",
+    "2aQCYLQaE2VfFsmueimBRA"
+   ],
+   [
+    0,
+    19,
+    "IfcElementQuantity",
+    "3pv5szwK2FLRfbvI7Rvr0u"
+   ],
+   [
+    0,
+    20,
+    "IfcRelDefinesByProperties",
+    "2Xzjg8o6_7mgyytjSWcXyf"
+   ],
+   [
+    0,
+    21,
+    "IfcElementQuantity",
+    "2bQb$gq7cB$RPFKTCxAs_p"
+   ],
+   [
+    0,
+    22,
+    "IfcRelDefinesByProperties",
+    "3IiE544kM6bPjy4m8VZ96S"
+   ],
+   [
+    0,
+    23,
+    "IfcElementQuantity",
+    "0$kQBwsgg8OAfFbhe_7CtE"
+   ],
+   [
+    0,
+    24,
+    "IfcRelDefinesByProperties",
+    "2op9kjUgYAIfYdntpr1msf"
+   ],
+   [
+    0,
+    25,
+    "IfcElementQuantity",
+    "1yv3ddbcEBaxAl_gyC6d9M"
+   ],
+   [
+    0,
+    26,
+    "IfcRelDefinesByProperties",
+    "1wl7UJHTICM9ufAcONQeJ6"
+   ],
+   [
+    0,
+    27,
+    "IfcElementQuantity",
+    "1hliaEHtI4m8fvlhMTr5F_"
+   ],
+   [
+    0,
+    28,
+    "IfcRelDefinesByProperties",
+    "3uDZphgAIA5AQO18jS5TFN"
+   ],
+   [
+    0,
+    29,
+    "IfcElementQuantity",
+    "0TvYCWFUACLvUziqJmNckN"
+   ],
+   [
+    0,
+    30,
+    "IfcRelDefinesByProperties",
+    "30M13daDc9d9$fuyl28G4b"
+   ],
+   [
+    0,
+    31,
+    "IfcElementQuantity",
+    "2s6vL0jYk1qAtZNYQ$I8jS"
+   ],
+   [
+    0,
+    32,
+    "IfcRelDefinesByProperties",
+    "3KRrE3Xsk3agZ_nmi$b8KK"
+   ],
+   [
+    0,
+    33,
+    "IfcElementQuantity",
+    "2umDW_xPw1HOB4xycT7SrW"
+   ],
+   [
+    0,
+    34,
+    "IfcRelDefinesByProperties",
+    "0kEmm7bWY1O90hkjUrbPDX"
+   ],
+   [
+    0,
+    35,
+    "IfcElementQuantity",
+    "0Q1vy6OnsBa87o4DioBmal"
+   ],
+   [
+    0,
+    36,
+    "IfcRelDefinesByProperties",
+    "2SzGlpFWYA6AbWrBFJ1loH"
+   ],
+   [
+    0,
+    37,
+    "IfcElementQuantity",
+    "2DUip8oOMEohM0i0cY$g1n"
+   ],
+   [
+    0,
+    38,
+    "IfcRelDefinesByProperties",
+    "27XI1cdk24GP8txCrQ4I5f"
+   ],
+   [
+    0,
+    39,
+    "IfcElementQuantity",
+    "1TRUyJ_AA2gAIQ2hrWZS7M"
+   ],
+   [
+    0,
+    40,
+    "IfcRelDefinesByProperties",
+    "23hioshz6EaRv06FtmFTBG"
+   ],
+   [
+    0,
+    41,
+    "IfcElementQuantity",
+    "1RHVFiN3_DThipr8Q$zJkN"
+   ],
+   [
+    0,
+    42,
+    "IfcRelDefinesByProperties",
+    "0kPAAJ88M5AvjGTEwIWjOb"
+   ],
+   [
+    0,
+    43,
+    "IfcElementQuantity",
+    "3F3ANPTeQ3OOxSEsoC4WUu"
+   ],
+   [
+    0,
+    44,
+    "IfcRelDefinesByProperties",
+    "1rwqV1EPU6zf68Oj41mZIb"
+   ],
+   [
+    0,
+    45,
+    "IfcElementQuantity",
+    "3zcymtBFE1xRCZufCih_om"
+   ],
+   [
+    0,
+    46,
+    "IfcRelDefinesByProperties",
+    "0HZW16hzg1xRlkGEgfVSnd"
+   ],
+   [
+    0,
+    47,
+    "IfcElementQuantity",
+    "0zyQfY$VgBDfAfLXmt_Z55"
+   ],
+   [
+    0,
+    48,
+    "IfcRelDefinesByProperties",
+    "2D1CDJWbwAfBDYn2xRm7bM"
+   ],
+   [
+    0,
+    49,
+    "IfcElementQuantity",
+    "0WIAzEFCY3$wxsp4peSOq3"
+   ],
+   [
+    0,
+    50,
+    "IfcRelDefinesByProperties",
+    "24p2ewGhkDKvSEpJ4Iuw8v"
+   ],
+   [
+    0,
+    51,
+    "IfcElementQuantity",
+    "1lsKIF092EjeHn76ahl7HK"
+   ],
+   [
+    0,
+    52,
+    "IfcRelDefinesByProperties",
+    "2FIxMmIMoEe9ZPkJ0uFcsI"
+   ],
+   [
+    0,
+    53,
+    "IfcElementQuantity",
+    "2OiLZgxHUEGwLJ3lCV$tD9"
+   ],
+   [
+    0,
+    54,
+    "IfcRelDefinesByProperties",
+    "2Lo3afYS299xpSddLTaRnr"
+   ],
+   [
+    0,
+    55,
+    "IfcElementQuantity",
+    "3j4o_arDsDYe9c8IN_sxDF"
+   ],
+   [
+    0,
+    56,
+    "IfcRelDefinesByProperties",
+    "2OkjR4X6kDM8_7WrlgCnu0"
    ]
   ]
  }

@@ -8,7 +8,8 @@ The first case is **Provhuset**, the reference house (`provhuset.json`). It is a
 near Lund, and it grows with the phases of the modelling: each phase is done when its part of the house can be built.
 
 The second is **Planering** (`planering.json`): a small wall and floor with the time they are built in, what they cost, who answers for
-them, a boiler without a shape, and the project's units, contexts and true north.
+them, a boiler without a shape, and the project's units, contexts and true north. Since 1.59.0 it also has two columns made in one step, a
+glass wall whose grid is changed in place, and the calendar the schedule works by.
 
 ## The form of a case
 
