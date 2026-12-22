@@ -109,7 +109,7 @@ class MergeTest(unittest.TestCase):
                 # The containment of Plan 1 differs between the two (each added its own), so it is renewed; the rest is the same.
                 self.assertEqual([(c["ifc_class"], c["resolution"]) for c in report["conflicts"]], [("IfcRelContainedInSpatialStructure", "new")])
                 s1 = next(w for w in m.by_type("IfcWall") if w.Name == "S1")
-                self.assertEqual([round(float(v), 6) for v in placement.get_local_placement(s1.ObjectPlacement)[:3, 3]], [0.0, 5.0, 3.0])
+                self.assertEqual([round(float(v), 6) for v in (getattr(placement, "get_local_placement", None) or placement.get_placement)(s1.ObjectPlacement)[:3, 3]], [0.0, 5.0, 3.0])
                 self.assertEqual(s1.ObjectPlacement.PlacementRelTo.PlacesObject[0].Name, "Plan 2", "placed in the base's storey")
                 self.assertTrue(arch.by_id(s1.ObjectPlacement.PlacementRelTo.id()), "the base's own placement")
 
@@ -209,7 +209,8 @@ class MergeTest(unittest.TestCase):
             report = json.loads(out.getvalue())
             self.assertTrue(report["ok"])
             self.assertEqual((report["output"], report["guid_conflict"], report["issues"]), (paths[2], "base", []))
-            self.assertEqual(sorted(w.Name for w in ifcopenshell.open(paths[2]).by_type("IfcWall")), ["A1", "S2"])
+            written = ifcopenshell.open(paths[2])  # held: IfcOpenShell 0.9.1 lets the file go while its instances are gone through
+            self.assertEqual(sorted(w.Name for w in written.by_type("IfcWall")), ["A1", "S2"])
             old = federation("IFC4")[0]
             old.write(paths[1])
             out = io.StringIO()

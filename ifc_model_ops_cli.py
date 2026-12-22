@@ -9,6 +9,7 @@
     ifc-model-ops apply <in.ifc> <steps.json> -o <out.ifc> [--changeset-id ID] [--dry-run]
                                                        a change set applied, with what each step created, changed and deleted
     ifc-model-ops merge <base.ifc> <other.ifc>... -o <out.ifc> [--guid-conflict new|base|other] [--placement map|origin]
+                       [--merge-named all|<kind>,...]
                                                        models merged into one file (merge_models), with its report
 
 A steps file is a JSON list of steps (each {"tool": <operation>, ...its arguments}), or an object with that list as "steps" and
@@ -432,7 +433,7 @@ def run_changeset(model, steps, changeset_id=None, findings_limit=50, cat=None):
             "global_ids": cs.global_ids() if changeset_id is not None else None}
 
 
-def merge_files(base, others, output, guid_conflict="new", placement="map"):
+def merge_files(base, others, output, guid_conflict="new", placement="map", named=False):
     """Merge IFC files into one with the core's merge_models and write it: ({ok, output, base, others, ...the report}, exit code),
     or ({ok: false, errors}, 1) when the core refuses the models and ({ok: false, errors}, 2) for a file error."""
     _, err = ifc_path(output, False)
@@ -447,7 +448,7 @@ def merge_files(base, others, output, guid_conflict="new", placement="map"):
             return {"ok": False, "errors": [err]}, 2
         models.append(model)
     try:
-        merged, report = core.merge_models(models[0], models[1:], guid_conflict=guid_conflict, placement=placement)
+        merged, report = core.merge_models(models[0], models[1:], guid_conflict=guid_conflict, placement=placement, named=named)
     except core.ModelOpsError as exc:
         found = getattr(exc, "report", None) or {}
         code = getattr(exc, "code", None)
@@ -510,7 +511,21 @@ def parser():
     m.add_argument("--placement", choices=core.MERGE_PLACEMENTS, default="map",
                    help="map lays each model where its map conversion puts it in the base (the default; origin to origin when none has "
                         "one), origin lays them origin to origin whatever they say")
+    m.add_argument("--merge-named", type=merge_kinds, default=False, metavar="KINDS",
+                   help="also merge what is the same by name and whole content: all, or some of %s with commas between (nothing "
+                        "unless given); the same name with other content is kept twice and reported" % ", ".join(core.MERGE_NAMED))
     return p
+
+
+def merge_kinds(text):
+    """--merge-named: all, or kinds of core.MERGE_NAMED with commas between."""
+    kinds = [k.strip() for k in text.split(",") if k.strip()]
+    if kinds == ["all"]:
+        return "all"
+    wrong = [k for k in kinds if k not in core.MERGE_NAMED]
+    if wrong or not kinds:
+        raise argparse.ArgumentTypeError("%r is not all or some of %s" % (text, ", ".join(core.MERGE_NAMED)))
+    return kinds
 
 
 def main(argv=None):
@@ -537,7 +552,7 @@ def main(argv=None):
         _print(found)
         return 0
     if args.command == "merge":
-        result, code = merge_files(args.base, args.others, args.output, args.guid_conflict, args.placement)
+        result, code = merge_files(args.base, args.others, args.output, args.guid_conflict, args.placement, args.merge_named)
         _print(result)
         return code
     data, err = _read_json(args.steps)

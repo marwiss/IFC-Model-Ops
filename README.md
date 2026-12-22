@@ -497,7 +497,27 @@ for every program that models through them: buttons and the mouse, code and AI, 
   EXPRESS WHERE, global and UNIQUE rules on what the merge made or changed) and refused when it has anything the inputs do not. The
   report gives per model how it was laid (`placement`: by map or origin, why, its turn and its offset in metres), the products and objects added, the objects merged by GlobalId, the GlobalIds renewed, the base's kept or
   replaced and the relationships re-pointed, joined and dropped, and lists the GlobalId conflicts with how each was decided. The
-  approach follows IFC-DB's merge. Materials, classification systems and the like are not merged by name: a model brings its own.
+  approach follows IFC-DB's merge. Materials, types and classification systems with GlobalIds of their own, or none, are not merged
+  unless `named` asks for it: a model brings its own.
+  Since 1.56.0 `named=True`, or some of `materials`, `material_sets` (IfcMaterialLayerSet, IfcMaterialProfileSet and
+  IfcMaterialConstituentSet), `types` and `classifications` (IfcClassification and IfcClassificationReference, the latter by its
+  identification in its system), also merges what is the same by name and content: the base's stands for both, the other's
+  occurrences are of the base's type, and nothing is said twice. The content is everything the file says of the thing: a material's
+  category, properties, appearance and references, a set's layers with their materials, a type's property sets, material, classes,
+  documents and shapes with their styles, measures with their units; a type with aggregated or nested types of its own is always kept.
+  What has the same name and other content is never merged but kept twice and listed in the report's `named_conflicts`: `{input,
+  kind, ifc_class, name, system, global_id, differs, resolution}`, where `differs` names the attributes and what is said about it that
+  differ, such as MaterialLayers or IfcMaterialProperties. The report counts what was merged per model and kind (`materials_merged`,
+  `material_sets_merged`, `types_merged`, `classifications_merged`).
+  Since 1.56.0 structural loads and reactions in global axes (GLOBAL_COORDS) turn with a model laid anew by the map. In IFC4 and
+  later those axes are the analysis model's `SharedPlacement`, which is turned, so the values stay; an analysis model without one is
+  given its members' common placement, or the turned place of its file's origin. In IFC2X3 they are the project's axes, so the
+  forces, moments and displacements themselves are turned, and so is `OrientationOf2DPlane`; a load that activities in local axes
+  share is copied first. A load that cannot be turned rightly keeps its values and is listed in the report's `loads` per model:
+  `{global, turned, with_placement, not_turned: [{global_id, ifc_class, name, load_class, why, message}]}`, with `why` one of
+  `projected` (a horizontal load per projected length, turned by anything but a multiple of 90 degrees), `partial_displacement` (a
+  displacement prescribed along one axis only), `unknown_load` and `no_shared_placement` (an IFC4 analysis model whose members have
+  different placements); it must be given anew in the merged model.
 - **Georeferencing the native way** (1.54.0, catalogue 1.46.0): georeferencing and federation go wrong in many exports, and
   apps read them differently, so the core helps write them as IFC has them. buildingSMART advises modelling the building square to
   the project's axes and putting its true turn and its place on the map in the map conversion (IfcMapConversion to an
@@ -525,6 +545,21 @@ for every program that models through them: buttons and the mouse, code and AI, 
   double rotation (TrueNorth and the conversion turning the model apart), TrueNorth repeating the site's turn, a turned or moved
   site beside a conversion, a Scale that does not fit the units (GRF005), contexts with different conversions, a building far
   from the origin, a WorldCoordinateSystem that is not the identity, a CRS not named EPSG:n, no conversion at all.
+- **The map conversion in IFC2X3** (1.56.0, catalogue 1.47.0): `set_site` with a `crs` writes ePSet_MapConversion (Eastings, Northings,
+  OrthogonalHeight, XAxisAbscissa, XAxisOrdinate, Scale) and ePSet_ProjectedCRS (Name, Description, GeodeticDatum, VerticalDatum,
+  MapProjection, MapZone, MapUnit METRE) in IFC2X3, where it left the conversion out with a note before. They are the sets of bSI's guide
+  for georeferencing in IFC2X3, which `normalize_georeference` writes and `georeference_report`, `merge_models` and IfcOpenShell read,
+  on the IfcProject or where the model has them; a second call replaces them. `facts` gives them as `georeferencing`.
+- **The contents of what is deleted** (1.56.0, catalogue 1.47.0): `delete_elements` takes `contents`, what becomes of what a site, a
+  building, a storey, a space or another spatial element holds, and of the parts of a whole. `delete`: everything goes with it, all the
+  way down, a drawing as `remove_drawing` takes it. `move`: it is put in `container` (a spatial element by its name, a storey also as
+  building/storey, GlobalId, id or ref) and stays where it stands in the world; without `container` in the nearest that may hold it:
+  for a space its storey, for a storey the storey of its building nearest in height (the lower of two as near), then the building, for
+  a whole the whole or the container it is in. Elements are contained there and spatial elements aggregated, where IFC allows it (as
+  `create_spatial` has it); a target it does not allow, or a storey name the building has already, is refused before anything moves.
+  Without `contents` a spatial element that holds something is refused, where its contents were left without a container before; a
+  wall's or a stair's parts and a space's coverings go along as before, and so do components nested in an element, and a call that
+  names the contents too needs no choice. A relationship left without what IFC requires it to relate goes with what was deleted.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
@@ -548,6 +583,7 @@ The command line, `ifc-model-ops` (or `python -m ifc_model_ops_cli`):
     ifc-model-ops check steps.json                   the steps against the catalogue's schemas and limits, without a model
     ifc-model-ops apply in.ifc steps.json -o out.ifc [--changeset-id ID] [--dry-run]
     ifc-model-ops merge base.ifc other.ifc... -o out.ifc [--guid-conflict new|base|other] [--placement map|origin]
+                       [--merge-named all|materials,material_sets,types,classifications]
 
 A steps file is a JSON list of steps, each `{"tool": <operation>, ...its arguments}` as in a change set, or an object with that
 list as `steps` and optionally a `changeset_id`. `apply` checks the steps against the catalogue, applies them with the core and

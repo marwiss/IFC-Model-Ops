@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.46.0",
+  "catalogue": "1.47.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -43,7 +43,7 @@
       "value": 200,
       "unit": "characters",
       "applies": "validator",
-      "where": "the texts the validator cuts to this length: names, descriptions, long names, set_approval's texts, set_reference_designation's designations, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name; define_pset_template's names, ifc_class and predefined_type of change_class, create_assembly's name, predefined_type, object_type and type_name, create_coverings' name, create_slab_opening's name, define_type_from_element's name, create_separation_line's storey and name, create_terrain's name, create_building's name, long_name and description, create_storeys_and_grid's building, create_existing_building's name and building, create_property_line's name and land_id, copy_building's id and name, create_phase's name, identification, description, schedule and sequence_after, assign_phase's phase and remove_phase's id, edit_type's name, create_site's name, long_name and description, create_building's site, create_grid's name, container, storeys and tags, edit_grid's grid and tags, create_dimension's container, name and description, set_properties' materials and profiles, create_spatial's parent, name, long_name, description and object_type, remove_psets' and remove_properties' materials and profiles, create_group's name, description, object_type, long_name and spatial, create_port's name and object_type (set_attributes has attribute_length)"
+      "where": "the texts the validator cuts to this length: names, descriptions, long names, set_approval's texts, set_reference_designation's designations, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name; define_pset_template's names, ifc_class and predefined_type of change_class, create_assembly's name, predefined_type, object_type and type_name, create_coverings' name, create_slab_opening's name, define_type_from_element's name, create_separation_line's storey and name, create_terrain's name, create_building's name, long_name and description, create_storeys_and_grid's building, create_existing_building's name and building, create_property_line's name and land_id, copy_building's id and name, create_phase's name, identification, description, schedule and sequence_after, assign_phase's phase and remove_phase's id, edit_type's name, create_site's name, long_name and description, create_building's site, create_grid's name, container, storeys and tags, edit_grid's grid and tags, create_dimension's container, name and description, set_properties' materials and profiles, create_spatial's parent, name, long_name, description and object_type, remove_psets' and remove_properties' materials and profiles, delete_elements' container, create_group's name, description, object_type, long_name and spatial, create_port's name and object_type (set_attributes has attribute_length)"
     },
     "attribute_length": {
       "value": 255,
@@ -302,6 +302,10 @@
     "roof_shapes": {
       "values": ["gable", "hip", "shed", "flat", "gambrel", "mansard"],
       "where": "create_roof: shape"
+    },
+    "deleted_contents": {
+      "values": ["delete", "move"],
+      "where": "delete_elements: contents"
     },
     "group_kinds": {
       "values": ["zone", "system"],
@@ -3791,7 +3795,7 @@
       "ref": "none",
       "server": true,
       "summary": "Delete elements with what depends on them.",
-      "description": "Delete elements (ids or refs) with what depends on them. Since catalogue 1.28.0 that includes the coverings of a space or an element (those a space contains, and those an IfcRelCoversSpaces or IfcRelCoversBldgElements relates to it), as it includes the parts of a whole. Only when the person asked for it in this conversation; confirm must be true to say so, and the person confirms again before approval. Since catalogue 1.33.0 a drawing (create_drawing) is refused: remove_drawing removes it with its group, labels and documents; a deleted element leaves the drawings that showed or labelled it. Since catalogue 1.35.0 a phase (create_phase) or its work schedule is refused: remove_phase removes a phase with its dates, sequences and assignments; a deleted element leaves the phases it was in.",
+      "description": "Delete elements (ids or refs) with what depends on them. Since catalogue 1.28.0 that includes the coverings of a space or an element (those a space contains, and those an IfcRelCoversSpaces or IfcRelCoversBldgElements relates to it), as it includes the parts of a whole. Only when the person asked for it in this conversation; confirm must be true to say so, and the person confirms again before approval. Since catalogue 1.33.0 a drawing (create_drawing) is refused: remove_drawing removes it with its group, labels and documents; a deleted element leaves the drawings that showed or labelled it. Since catalogue 1.35.0 a phase (create_phase) or its work schedule is refused: remove_phase removes a phase with its dates, sequences and assignments; a deleted element leaves the phases it was in. Since catalogue 1.47.0 contents says what becomes of what a site, a building, a storey, a space or another spatial element holds, and of the parts of a whole: delete, everything goes with it, all the way down, or move, it is put in container and stays where it stands in the world. container (with move only) names a spatial element by its name (a storey also as building/storey), GlobalId, id or ref; null is the nearest that may hold it: for a space its storey, for a storey the storey of the same building nearest in height, for a whole the whole or the container it is in. Where IFC does not allow it (such as a storey under a site) the step is refused. A spatial element that holds something is refused without contents (null), since its contents would be left without a container; the parts of a whole and the coverings of a space then go with it, as before. Ask the person which they want before giving contents.",
       "operation": {
         "type": "object",
         "properties": {
@@ -3806,7 +3810,9 @@
             "minItems": 1,
             "maxItems": 500
           },
-          "confirm": {"const": true}
+          "confirm": {"const": true},
+          "contents": {"type": "string", "enum": ["delete", "move"], "x-enum": "deleted_contents"},
+          "container": {"type": ["string", "integer"], "minimum": 1, "maxLength": 200, "pattern": "\\S"}
         },
         "required": ["tool", "ids", "confirm"],
         "additionalProperties": false
@@ -3822,10 +3828,16 @@
           },
           "confirm": {
             "type": ["boolean", "null"]
+          },
+          "contents": {
+            "type": ["string", "null"]
+          },
+          "container": {
+            "type": ["string", "integer", "null"]
           }
         }
       },
-      "limits": ["max_ids"],
+      "limits": ["max_ids", "text_length"],
       "examples": [
         {
           "tool": {
@@ -3837,6 +3849,10 @@
             "ids": ["new-14"],
             "confirm": true
           }
+        },
+        {
+          "tool": {"ids": ["2Hf9sLq0D3xRkT7uVbNcWe"], "confirm": true, "contents": "move", "container": "House/Plan 1"},
+          "operation": {"tool": "delete_elements", "ids": ["2Hf9sLq0D3xRkT7uVbNcWe"], "confirm": true, "contents": "move", "container": "House/Plan 1"}
         }
       ]
     },
@@ -3847,7 +3863,7 @@
       "ref": "none",
       "server": true,
       "summary": "Place the model on earth: the site's position and the map conversion.",
-      "description": "Set the model's place on earth: the site's latitude and longitude in WGS 84 degrees (south and west negative), its elevation in metres above sea level, and, when the model is drawn in a projected coordinate system, the map conversion: crs is the EPSG code (such as EPSG:3006 for SWEREF 99 TM), eastings and northings the coordinates of the model's origin in metres, and rotation the angle in degrees from grid east (the map's x axis, along the eastings) to the model's X axis, counter-clockwise positive, as IfcMapConversion measures it (0 when null: the model's X axis points east and its Y axis north). crs, eastings and northings go together; site_name renames the site. For a building in Sweden prefer the local SWEREF 99 zone with RH 2000 heights as one compound code, EPSG:5846 to EPSG:5857 for the zones 12 00 to 23 15 in the order of EPSG:3007 to EPSG:3018 (such as EPSG:5850 for SWEREF 99 18 00 + RH 2000), when the eastings and northings are in that zone; coordinates in SWEREF 99 TM take EPSG:5845 (TM + RH 2000). Never convert coordinates between zones yourself: use the code of the coordinates you were given. vertical_datum is the height system of the elevation when the code does not give one (null: RH 2000 for EPSG:3006 to EPSG:3018). One call per model is enough: a second call replaces the first.",
+      "description": "Set the model's place on earth: the site's latitude and longitude in WGS 84 degrees (south and west negative), its elevation in metres above sea level, and, when the model is drawn in a projected coordinate system, the map conversion: crs is the EPSG code (such as EPSG:3006 for SWEREF 99 TM), eastings and northings the coordinates of the model's origin in metres, and rotation the angle in degrees from grid east (the map's x axis, along the eastings) to the model's X axis, counter-clockwise positive, as IfcMapConversion measures it (0 when null: the model's X axis points east and its Y axis north). crs, eastings and northings go together; site_name renames the site. For a building in Sweden prefer the local SWEREF 99 zone with RH 2000 heights as one compound code, EPSG:5846 to EPSG:5857 for the zones 12 00 to 23 15 in the order of EPSG:3007 to EPSG:3018 (such as EPSG:5850 for SWEREF 99 18 00 + RH 2000), when the eastings and northings are in that zone; coordinates in SWEREF 99 TM take EPSG:5845 (TM + RH 2000). Never convert coordinates between zones yourself: use the code of the coordinates you were given. vertical_datum is the height system of the elevation when the code does not give one (null: RH 2000 for EPSG:3006 to EPSG:3018). One call per model is enough: a second call replaces the first. IFC2X3 has no IfcMapConversion: since catalogue 1.47.0 the conversion and its CRS are written there as the property sets ePSet_MapConversion and ePSet_ProjectedCRS on the IfcProject, as buildingSMART's guide for georeferencing in IFC2X3 has them (before, they were left out with a note).",
       "operation": {
         "type": "object",
         "description": "eastings and northings are numbers with a crs and null without; vertical_datum comes with a crs that is not one of rh2000_codes.",

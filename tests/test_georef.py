@@ -19,7 +19,7 @@ import ifc_model_ops as core  # noqa: E402
 if importlib.util.find_spec("ifcopenshell") is None:
     raise unittest.SkipTest("needs IfcOpenShell")
 import ifcopenshell  # noqa: E402
-from test_core import base_model  # noqa: E402
+from test_core import base_model, rule_errors  # noqa: E402
 
 WALLS = [{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}], "grid": None},
          {"tool": "create_wall", "storey": "Plan 1", "start": [0, 0], "end": [12, 0], "thickness": 0.3, "height": 3, "name": "W1"},
@@ -192,6 +192,85 @@ class NormalizeTest(unittest.TestCase):
         model = self.model("IFC4")
         with self.assertRaisesRegex(core.DataspatiumError, "has a map conversion already"):
             core.ChangeSet(model).apply([{"tool": "normalize_georeference", "crs": "EPSG:3006", "eastings": 1, "northings": 2, "height": None}])
+
+
+class SetSiteSetsTest(unittest.TestCase):
+    """set_site in IFC2X3 (1.56.0): ePSet_MapConversion and ePSet_ProjectedCRS, as bSI's guide has them."""
+    STEP = {"tool": "set_site", "latitude": 59.3, "longitude": 18.0, "elevation": 10, "crs": "EPSG:3006", "eastings": 674000,
+            "northings": 6580000, "rotation": 20.0, "site_name": None}
+
+    def apply(self, model, **fields):
+        cs = core.ChangeSet(model)
+        cs.apply([dict(self.STEP, **fields)])
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        self.assertEqual(rule_errors(model), [])
+        return cs
+
+    def test_written_and_read_back(self):
+        import ifcopenshell.util.element as el
+        import ifcopenshell.util.geolocation as geolocation
+        model = placed_model("IFC2X3")
+        cs = self.apply(model)
+        self.assertEqual([n for n in cs.notes if "skipped" in n], [])
+        project = model.by_type("IfcProject")[0]
+        crs, conv = el.get_pset(project, "ePSet_ProjectedCRS"), el.get_pset(project, "ePSet_MapConversion")
+        self.assertEqual({k: v for k, v in crs.items() if k != "id"},
+                         {"Name": "EPSG:3006", "Description": "SWEREF 99 TM + RH 2000", "GeodeticDatum": "SWEREF99", "VerticalDatum": "RH 2000",
+                          "MapProjection": "Transverse Mercator", "MapZone": "TM", "MapUnit": "METRE"})
+        self.assertEqual({p.Name: p.NominalValue.is_a() for p in model.by_id(conv["id"]).HasProperties},
+                         {"Eastings": "IfcLengthMeasure", "Northings": "IfcLengthMeasure", "OrthogonalHeight": "IfcLengthMeasure",
+                          "XAxisAbscissa": "IfcReal", "XAxisOrdinate": "IfcReal", "Scale": "IfcReal"})
+        report = core.georeference_report(ifcopenshell.file.from_string(model.to_string()))
+        got = report["conversion"]
+        self.assertEqual((got["source"], got["on"], got["eastings"], got["northings"], got["height"], got["scale"], got["expected_scale"]),
+                         ("ePSet_MapConversion", "IfcProject", 674000, 6580000, 10, 1, 1))
+        self.assertAlmostEqual(got["rotation"], 20.0, places=9)
+        self.assertEqual((report["level"], report["crs"]["name"], report["true_north"]["agrees"]), (50, "EPSG:3006", True))
+        self.assertEqual([i for i in report["issues"] if i["severity"] != "info"], [])
+        east, north, height = geolocation.auto_xyz2enh(model, 10, 0, 0)  # IfcOpenShell reads the same
+        self.assertAlmostEqual(east, 674000 + 10 * math.cos(math.radians(20)), places=6)
+        self.assertAlmostEqual(north, 6580000 + 10 * math.sin(math.radians(20)), places=6)
+        self.assertEqual(core.facts(model)["georeferencing"], [{"crs": "EPSG:3006", "vertical_datum": "RH 2000", "eastings": 674000, "northings": 6580000,
+                                                                "height": 10, "rotation": 20.0, "scale": 1}])
+
+    def test_a_second_call_replaces_the_first(self):
+        """No set twice, and a fact the new CRS does not have (a compound code names its heights itself) is taken away."""
+        import ifcopenshell.util.element as el
+        model = placed_model("IFC2X3")
+        self.apply(model)
+        self.apply(model, crs="EPSG:5850", eastings=153900, rotation=0)
+        sets = [p.Name for p in model.by_type("IfcPropertySet")]
+        self.assertEqual(sorted(sets), ["ePSet_MapConversion", "ePSet_ProjectedCRS"])
+        crs = el.get_pset(model.by_type("IfcProject")[0], "ePSet_ProjectedCRS")
+        self.assertEqual((crs["Name"], crs["MapZone"], "VerticalDatum" in crs), ("EPSG:5850", "18 00", False))
+        self.assertEqual(core.georeference_report(model)["conversion"]["eastings"], 153900)
+        self.assertEqual(model.by_type("IfcPropertySingleValue").__len__(), len({p.id() for s in model.by_type("IfcPropertySet") for p in s.HasProperties}))
+
+    def test_where_the_model_has_them(self):
+        """Sets an exporter wrote on the IfcSite are updated there, not doubled on the project."""
+        import ifcopenshell.api.pset
+        import ifcopenshell.util.element as el
+        model = placed_model("IFC2X3")
+        site = model.by_type("IfcSite")[0]
+        pset = ifcopenshell.api.pset.add_pset(model, product=site, name="ePset_MapConversion")
+        ifcopenshell.api.pset.edit_pset(model, pset=pset, properties={"Eastings": 1.0, "Northings": 2.0})
+        self.apply(model)
+        self.assertEqual(el.get_pset(site, "ePset_MapConversion")["Eastings"], 674000)
+        self.assertEqual(sorted(el.get_psets(model.by_type("IfcProject")[0])), ["ePSet_ProjectedCRS"])
+
+    def test_millimetres(self):
+        """A file in millimetres: Scale 0.001 fits MapUnit METRE, so the report has nothing against it; normalize_georeference too."""
+        import ifcopenshell.util.unit
+        for tool in ("set_site", "normalize_georeference"):
+            with self.subTest(tool=tool):
+                model = ifcopenshell.util.unit.convert_file_length_units(placed_model("IFC2X3"), "MILLIMETRE")
+                if tool == "set_site":
+                    self.apply(model)
+                else:
+                    core.ChangeSet(model).apply([{"tool": tool, "crs": "EPSG:3006", "eastings": 674000, "northings": 6580000}])
+                report = core.georeference_report(model)
+                self.assertAlmostEqual(report["conversion"]["scale"], 0.001)
+                self.assertEqual([i["code"] for i in report["issues"] if i["severity"] != "info"], [])
 
 
 class SetSiteNorthTest(unittest.TestCase):

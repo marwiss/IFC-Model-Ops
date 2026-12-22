@@ -1495,7 +1495,7 @@ class CopyTurnMirrorTest(unittest.TestCase):
             self.assertEqual(self.axis(cs, wall), [(0.0, 0.0), (6.0, 0.0)], "the original stays")
             self.assertEqual(self.door_box(cs, copy), (1.0, 2.0), "the door with its wall")
             door = copy.HasOpenings[0].RelatedOpeningElement.HasFillings[0].RelatedBuildingElement
-            x_axis = [round(float(v), 6) + 0.0 for v in up.get_local_placement(door.ObjectPlacement)[:3, 0]]
+            x_axis = [round(float(v), 6) + 0.0 for v in (getattr(up, "get_local_placement", None) or up.get_placement)(door.ObjectPlacement)[:3, 0]]
             self.assertEqual(x_axis, [0.0, 1.0, 0.0], "the door turned with it")
             corners = sorted(tuple(round(v, 6) + 0.0 for v in p) for p in cs.slab_frame(slab)["outline"])
             self.assertEqual(corners, [(3.0, -6.0), (3.0, 0.0), (7.0, -6.0), (7.0, 0.0)])

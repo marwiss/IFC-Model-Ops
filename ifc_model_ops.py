@@ -37,7 +37,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.55.0"
+__version__ = "1.56.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1520,6 +1520,18 @@ class _ChangeSet:
         set_site writes TrueNorth to agree with the turn of the conversion it writes (true_north).
     and georeference_report(model): the model's georeferencing read (LoGeoRef level, CRS, conversion, the site's turn and offset,
     TrueNorth against the conversion, scale against the unit) with its issues.
+
+    Since 1.56.0 (catalogue 1.47.0), new behaviour of set_site:
+
+        set_site {..., crs, ...} in IFC2X3
+            writes the map conversion as bSI's property sets ePSet_MapConversion and ePSet_ProjectedCRS on the IfcProject (or where
+            the model has them), with TrueNorth in agreement, where it left it out before (conversion_sets).
+    and new fields:
+        delete_elements {ids, confirm, contents, container}
+            contents: delete, what a site, a building, a storey, a space or the like holds goes with it, or move, it is put in
+            container (a spatial element) or the nearest container that may hold it, where it stands, and so are the parts of a
+            whole (move_contents). Without it a spatial element with contents is refused (check_contents), where its contents were
+            left without a container before; the parts of a whole and a space's coverings go along as before.
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port")
@@ -7553,18 +7565,36 @@ class _ChangeSet:
         """Delete elements; the doors and windows in an element's openings go with it, and so do the parts of a whole (parts_of),
         since 1.32.0 the coverings of a space or an element (coverings_of) and since 1.52.0 the ports on it (ports_of), so nothing is
         left hanging in the air. What goes is all read first and removed after, so that nothing removed is read again (IfcOpenShell
-        0.9.1 refuses that; 1.34.0)."""
+        0.9.1 refuses that; 1.34.0). Since 1.56.0 `contents` says what becomes of what a site, a building, a storey, a space or
+        another spatial element holds (held_by), and of the parts of a whole: "delete", they go with it, all the way down, or "move",
+        they are put in `container` or, without one, in the nearest container that may hold them (move_contents), and keep their
+        place in the world. Without a choice a spatial element that holds something else than what goes anyway (a space its
+        coverings) is refused, where it left its contents without a container before; the parts of a whole go with it as before."""
         import ifcopenshell.api.root
         if op.get("confirm") is not True:
             raise DataspatiumError("deleting needs confirm: true, which the person gives")
-        targets = self.elements(op)
+        targets = list({e.id(): e for e in self.elements(op)}.values())
+        contents = op.get("contents")
+        if contents not in (None,) + self.CONTENTS:
+            raise DataspatiumError("contents is delete (what the deleted holds goes too) or move (it is put in container, or the nearest container that may hold it), or null, not %r" % (contents,))
+        given = None if op.get("container") is None or str(op["container"]).strip() == "" else op["container"]
+        if given is not None and contents != "move":
+            raise DataspatiumError("container goes with contents: move; it names where the contents of what is deleted are put")
         for e in targets:
+            if e.is_a("IfcContext") or e.is_a("IfcProject"):
+                raise DataspatiumError("#%d %r is the project, which every model needs: delete what it holds instead" % (e.id(), _ifc_text(e.Name) or ""))
             if self.is_drawing(e):  # since 1.37.0: its group, labels and documents go with it there
                 raise DataspatiumError("#%d %r is a drawing: remove it with remove_drawing" % (e.id(), _ifc_text(e.Name) or ""))
             if e.is_a("IfcTask") or e.is_a("IfcWorkControl"):  # since 1.39.0: its time, sequences and assignments go with it there
                 raise DataspatiumError("#%d %r is a phase or its schedule: remove a phase with remove_phase" % (e.id(), _ifc_text(e.Name) or ""))
+        self.check_contents(targets, contents)
+        held = {}  # the id of what goes as the contents of a spatial element deleted: the id of that element
+        if contents == "delete":
+            targets, held = self.with_contents(targets)
+        elif contents == "move":
+            self.move_contents(targets, given)
         ids = {e.id() for e in targets}
-        left, holders, going = [], {}, []  # ids of placements and IFC2X3 covering relationships the deleted products used, for afterwards
+        left, holders, going = [], {}, []  # ids of the placements and relationships the deleted products used, for afterwards
         for e in targets:
             eid = e.id()
             fillings = []
@@ -7574,13 +7604,14 @@ class _ChangeSet:
                     if f.RelatedBuildingElement.id() not in ids:
                         fillings.append(f.RelatedBuildingElement)
             ids |= {f.id() for f in fillings}
-            parts = list({p.id(): p for p in self.parts_of(e) + self.coverings_of(e) + self.ports_of(e) if p.id() not in ids}.values())
+            parts = list({p.id(): p for p in self.parts_of(e) + self.nested_of(e) + ([] if contents == "move" else self.coverings_of(e)) + self.ports_of(e)
+                          if p.id() not in ids}.values())
             ids |= {p.id() for p in parts}
             for f in fillings + parts + [e]:
                 fid = f.id()
                 rec = self.record(f, self.container(f))
-                if fid != eid:
-                    rec["with"] = eid
+                if fid != eid or fid in held:
+                    rec["with"] = eid if fid != eid else held[fid]
                 self.deleted.append(rec)
                 self.changed.pop(fid, None)
                 self.unbounded.update(b.RelatingSpace.id() for b in (getattr(f, "ProvidesBoundaries", None) or ()) if b.RelatingSpace is not None)
@@ -7588,7 +7619,7 @@ class _ChangeSet:
                     if v.RelatingBuildingElement.id() not in ids:
                         self.touch(v.RelatingBuildingElement)  # the host's net quantities without the opening (1.33.0)
                 left += [x.id() for x in [getattr(f, "ObjectPlacement", None)] + list(self.m.get_inverse(f))
-                         if x is not None and (x.is_a("IfcObjectPlacement") or x.is_a("IfcRelCoversBldgElements") or x.is_a("IfcRelCoversSpaces"))]
+                         if x is not None and (x.is_a("IfcObjectPlacement") or x.is_a("IfcRelationship"))]
                 holder = self.container(f)
                 if holder is not None and holder.is_a("IfcBuilding"):
                     holders[holder.id()] = (holder, eid)
@@ -7614,8 +7645,9 @@ class _ChangeSet:
 
     def sweep_left(self, ids):
         """After delete_elements (1.33.0): a placement a deleted product had that nothing uses any more (one that a deleted opening
-        or covering was placed relative to when IfcOpenShell removed the product), and an IFC2X3 IfcRelCoversBldgElements or
-        IfcRelCoversSpaces left without its element, space or coverings, go, so that the file holds no orphan."""
+        or covering was placed relative to when IfcOpenShell removed the product), and a relationship left without something IFC
+        requires it to relate (an IFC2X3 IfcRelCoversBldgElements or IfcRelCoversSpaces without its element, space or coverings;
+        since 1.56.0 any, such as the IfcRelReferencedInSpatialStructure of a storey), go, so that the file holds no orphan."""
         for i in dict.fromkeys(ids):
             try:
                 x = self.m.by_id(i)
@@ -7623,14 +7655,226 @@ class _ChangeSet:
                 continue  # removed with its product
             if x.is_a("IfcObjectPlacement"):
                 self.drop(x)
-            elif not x.RelatedCoverings or getattr(x, "RelatingBuildingElement" if x.is_a("IfcRelCoversBldgElements") else
-                                                   ("RelatedSpace" if self.m.schema == "IFC2X3" else "RelatingSpace"), None) is None:
-                self.m.remove(x)
+            elif any(not a.optional() and getattr(x, a.name()) in (None, ()) for a in self.check_class(x.is_a()).all_attributes() if a.name() != "OwnerHistory"):
+                self.remove_relation(x)
+
+    # -- the contents of what is deleted (1.56.0)
+    CONTENTS = ("delete", "move")
+
+    @staticmethod
+    def held_by(e):
+        """What a spatial element holds itself: (the elements contained in it by IfcRelContainedInSpatialStructure, the spatial
+        elements aggregated in it by IfcRelAggregates); what they hold in turn is theirs. Two empty lists for anything else. What it
+        only references (IfcRelReferencedInSpatialStructure) is contained elsewhere."""
+        return ([x for r in (getattr(e, "ContainsElements", None) or ()) for x in (r.RelatedElements or ())],
+                [x for r in (getattr(e, "IsDecomposedBy", None) or ()) if r.is_a("IfcRelAggregates") and not e.is_a("IfcElement") for x in (r.RelatedObjects or ())])
+
+    @staticmethod
+    def nested_of(e):
+        """The components nested in an element (IfcRelNests, such as the fasteners of a connection) and theirs in turn, without
+        ports (ports_of)."""
+        out = []
+        for r in (getattr(e, "IsNestedBy", None) or ()) if e.is_a("IfcElement") else ():
+            for p in r.RelatedObjects or ():
+                if p.is_a("IfcElement"):
+                    out += [p] + _ChangeSet.parts_of(p) + _ChangeSet.nested_of(p)
+        return out
+
+    def goes_with(self, e):
+        """The ids of what goes with an element or a space deleted without a choice for its contents."""
+        out = {r.RelatedOpeningElement.id() for r in (getattr(e, "HasOpenings", None) or ())}
+        out |= {f.RelatedBuildingElement.id() for r in (getattr(e, "HasOpenings", None) or ()) for f in (getattr(r.RelatedOpeningElement, "HasFillings", None) or ())}
+        return out | {x.id() for x in self.parts_of(e) + self.nested_of(e) + self.coverings_of(e) + self.ports_of(e)}
+
+    @staticmethod
+    def counted(items):
+        """What a list of elements is, for a person: '12 IfcWall, 3 IfcSpace', the most first."""
+        n = {}
+        for x in items:
+            n[x.is_a()] = n.get(x.is_a(), 0) + 1
+        found = sorted(n.items(), key=lambda kv: (-kv[1], kv[0]))
+        return ", ".join("%d %s" % (k, c) for c, k in found[:8]) + (" and %d more classes" % (len(found) - 8) if len(found) > 8 else "")
+
+    def check_contents(self, targets, contents):
+        """The refusal of a spatial element deleted without a choice for contents that would be left without a container."""
+        if contents is not None:
+            return
+        going = {e.id() for e in targets}
+        for e in targets:
+            going |= self.goes_with(e)
+        for e in targets:
+            inside, below = self.held_by(e)
+            rest = [x for x in inside + below if x.id() not in going]
+            if rest:
+                raise DataspatiumError("%s #%d %r holds %s, which would be left without a container; give contents: delete, and they go with it, or contents: move, "
+                                       "and they are put in container, or in the nearest container that may hold them" % (e.is_a(), e.id(), _ifc_text(e.Name) or "", self.counted(rest)))
+
+    def with_contents(self, targets):
+        """contents: delete: the targets with everything the spatial elements among them hold, all the way down, each before what
+        holds it, and {the id of what is held: the id of its holder}. A drawing among it goes as remove_drawing takes it."""
+        out, held = {}, {}
+
+        def take(e, holder=None):
+            if e.id() in out:
+                return
+            inside, below = self.held_by(e)
+            for x in inside + below:
+                take(x, e)
+            out[e.id()] = e
+            if holder is not None:
+                held[e.id()] = holder.id()
+        for e in targets:
+            take(e)
+        drawings = [e.id() for e in out.values() if self.is_drawing(e)]
+        for i in drawings:
+            before = len(self.deleted)
+            self.op_remove_drawing({"id": i, "confirm": True})
+            for rec in self.deleted[before:]:
+                rec["with"] = held.get(i)
+                out.pop(rec["id"], None)
+        named = {e.id() for e in targets}
+        for e in targets:
+            below = [x for i, x in out.items() if i not in named and self.held_under(i, e.id(), held)]
+            if below:
+                self.notes.append("%s %r was deleted with its contents: %s" % (e.is_a(), _ifc_text(e.Name) or "", self.counted(below)))
+        return list(out.values()), held
+
+    @staticmethod
+    def held_under(i, top, held):
+        while i in held:
+            i = held[i]
+            if i == top:
+                return True
+        return False
+
+    def nearest_container(self, e, gone):
+        """Where the contents of e, or the parts of a whole e, go when no container is named: for an element the whole it is a part
+        of, else its container; for a storey the storey of its building nearest in height (the lower of two as near), or the storey
+        it is a part of, else what it is aggregated in; for any other spatial element what it is aggregated in. One that is deleted
+        too (`gone`) hands over to its own. None when only the project is left."""
+        up = self.whole_of(e)
+        if e.is_a("IfcElement"):
+            up = up if up is not None else self.container(e)
+        elif e.is_a("IfcBuildingStorey") and not (up is not None and up.is_a("IfcBuildingStorey")):
+            here = _topo_elevation(e, self.scale)
+            beside = [s for s in self.storeys_beside(e) if s.id() not in gone and s.id() != e.id()]
+            if beside:
+                return min(beside, key=lambda s: (round(abs(_topo_elevation(s, self.scale) - here), 6), _topo_elevation(s, self.scale)))
+        if up is None or up.is_a("IfcProject"):
+            return None
+        return self.nearest_container(up, gone) if up.id() in gone else up
+
+    def move_contents(self, targets, given):
+        """contents: move: what each target holds, or the parts it aggregates or nests, put in the container `given` (a spatial
+        element by its name, a storey also as building/storey, GlobalId, id or ref) or in nearest_container, each keeping its place in
+        the world: elements are contained in it, spatial elements aggregated in it where IFC allows that (spatial_children), and the
+        parts of a part of a whole become that whole's. Everything is checked before anything moves."""
+        gone = {e.id() for e in targets}
+        for e in targets:
+            gone |= {i for i in self.goes_with(e) if self.m.by_id(i).is_a("IfcFeatureElement") or self.m.by_id(i).is_a("IfcPort") or getattr(self.m.by_id(i), "FillsVoids", None)}
+        named = None
+        if given is not None:
+            named = self.spatial_parent(given)
+            up = named
+            while up is not None:
+                if up.id() in gone:
+                    raise DataspatiumError("container %s #%d %r is deleted in the same step%s; name one that stays" % (named.is_a(), named.id(), _ifc_text(named.Name) or "",
+                                           "" if up.id() == named.id() else ", or lies in what is"))
+                up = self.whole_of(up)
+        plan = []
+        for e in targets:
+            label = "%s #%d %r" % (e.is_a(), e.id(), _ifc_text(getattr(e, "Name", None)) or "")
+            inside, below = self.held_by(e)
+            if e.is_a("IfcElement"):
+                inside = [p for a in ("IsDecomposedBy", "IsNestedBy") for r in (getattr(e, a, None) or ()) for p in (r.RelatedObjects or ()) if p.is_a("IfcElement")]
+            inside, below = [x for x in inside if x.id() not in gone], [x for x in below if x.id() not in gone]
+            if not inside and not below:
+                continue
+            to = named if named is not None else self.nearest_container(e, gone)
+            if to is None:
+                raise DataspatiumError("%s lies in no container that could take its contents (%s); name one in container, or give contents: delete" % (label, self.counted(inside + below)))
+            where = "%s #%d %r" % (to.is_a(), to.id(), _ifc_text(to.Name) or "")
+            if inside and (to.is_a("IfcProject") or to.is_a("IfcSpatialZone")):
+                raise DataspatiumError("IFC contains no elements in %s, so it cannot take the contents of %s (%s); name a site, a building, a storey or a space" % (where, label, self.counted(inside)))
+            allowed = self.spatial_children(to.is_a())
+            wrong = [x for x in below if x.is_a() not in allowed]
+            if wrong:
+                raise DataspatiumError("IFC does not put %s under %s in %s, so it cannot take the contents of %s; name another container, or give contents: delete"
+                                       % (wrong[0].is_a(), where, self.schema_def().name(), label))
+            storeys = [x for x in below if x.is_a("IfcBuildingStorey")]
+            if storeys:
+                building = to if to.is_a("IfcBuilding") else self.building_of(to)
+                taken = {str(s.Name or "").strip().lower() for s in (self.storeys_of(building) if building is not None else ()) if s.id() not in gone and s not in storeys}
+                twice = next((s for s in storeys if str(s.Name or "").strip().lower() in taken), None)
+                if twice is not None:
+                    raise DataspatiumError("%s has a storey named %r already, so storey #%d of %s cannot move there; rename it first" % (where, _ifc_text(twice.Name) or "", twice.id(), label))
+            follow = self.placed_on(e, gone)
+            if follow and (_cs_placement(to.ObjectPlacement) is None or any(_cs_placement(p) is None or not p.RelativePlacement.is_a("IfcAxis2Placement3D") for p in follow)):
+                raise DataspatiumError("the contents of %s cannot be placed in %s without moving: a placement there is not a local placement the core can follow" % (label, where))
+            plan.append((e, to, inside, below, follow))
+        for e, to, inside, below, follow in plan:
+            for p in follow:
+                world = _cs_placement(p)
+                p.PlacementRelTo = to.ObjectPlacement
+                self.set_local(p, _cs_compose(_cs_invert(_cs_placement(to.ObjectPlacement)), world))
+            self.take_in(to, inside, to.is_a("IfcElement"))
+            self.take_in(to, below, True)
+            for x in below:
+                self.fit_spatial(x, to)
+            for x in inside + below:
+                self.touch(x)
+            self.notes.append("what %s %r held went to %s %r, where it stands: %s" % (e.is_a(), _ifc_text(getattr(e, "Name", None)) or "", to.is_a(), _ifc_text(to.Name) or "", self.counted(inside + below)))
+
+    def placed_on(self, e, gone):
+        """The placements relative to e's own that something that stays has, which must follow when e goes."""
+        own = getattr(e, "ObjectPlacement", None)
+        if own is None or any(x.id() not in gone for x in (own.PlacesObject or ())):
+            return []
+        return [p for p in self.m.get_inverse(own) if p.is_a("IfcLocalPlacement") and p.PlacementRelTo is not None and p.PlacementRelTo.id() == own.id()
+                and (not p.PlacesObject or any(x.id() not in gone for x in p.PlacesObject))]
+
+    def take_in(self, holder, items, aggregate):
+        """Items taken out of the relationship that holds them and put in the holder's: aggregated in it (IfcRelAggregates) or
+        contained in it (IfcRelContainedInSpatialStructure), one relationship a holder."""
+        import ifcopenshell.guid
+        if not items:
+            return
+        moved, old = {x.id() for x in items}, {}
+        for x in items:
+            for r in list(getattr(x, "ContainedInStructure", None) or ()) + list(getattr(x, "Decomposes", None) or ()) + list(getattr(x, "Nests", None) or ()):
+                old[r.id()] = r
+        for r in old.values():
+            attribute = "RelatedElements" if r.is_a("IfcRelContainedInSpatialStructure") else "RelatedObjects"
+            rest = [x for x in getattr(r, attribute) if x.id() not in moved]
+            if rest:
+                setattr(r, attribute, rest)
+            else:
+                self.remove_relation(r)
+        cls, inverse, relating, related = (("IfcRelAggregates", "IsDecomposedBy", "RelatingObject", "RelatedObjects") if aggregate else
+                                           ("IfcRelContainedInSpatialStructure", "ContainsElements", "RelatingStructure", "RelatedElements"))
+        rel = next((r for r in (getattr(holder, inverse, None) or ()) if r.is_a(cls)), None)
+        if rel is None:
+            self.m.create_entity(cls, GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, **{relating: holder, related: items})
+        else:
+            setattr(rel, related, list(getattr(rel, related)) + items)
+
+    def fit_spatial(self, x, holder):
+        """A spatial element moved under another holder: CompositionType as create_spatial gives it (PARTIAL in one of its own
+        class), and a storey's Elevation above its new building's origin (not in IFC 4.3)."""
+        if getattr(x, "CompositionType", None) in ("PARTIAL", "ELEMENT"):
+            x.CompositionType = "PARTIAL" if x.is_a() == holder.is_a() else "ELEMENT"
+        if x.is_a("IfcBuildingStorey") and self.m.schema != "IFC4X3" and x.Elevation is not None:
+            building = self.building_of(x)
+            base, own = (_cs_placement(building.ObjectPlacement) if building is not None else None), _cs_placement(x.ObjectPlacement)
+            if own is not None and x.ObjectPlacement is not None:
+                x.Elevation = round(own[3][2] - (base[3][2] if base is not None else 0.0), 9) + 0.0
 
     def op_set_site(self, op):
         """The model's place on earth: the site's WGS 84 position (compound plane angles, every part signed), its height above the sea
-        and its name, and with a crs the map conversion of the model context to that projected CRS (IFC4 and IFC4X3; IFC2X3 has none,
-        which the report notes). The site goes into the changed list; a CRS or conversion that had to be made into the created list."""
+        and its name, and with a crs the map conversion of the model context to that projected CRS: an IfcMapConversion in IFC4 and
+        IFC4X3 (map_conversion), and in IFC2X3, which has none, bSI's property sets ePSet_MapConversion and ePSet_ProjectedCRS
+        (conversion_sets, 1.56.0). The site goes into the changed list, and so does the holder of IFC2X3's sets; a CRS or conversion
+        that had to be made into the created list."""
         latitude = _cs_num(op, "latitude", unit="degrees")
         longitude = _cs_num(op, "longitude", unit="degrees")
         if not -90.0 <= latitude <= 90.0:
@@ -7661,7 +7905,9 @@ class _ChangeSet:
         if crs is None:
             return
         if self.m.schema == "IFC2X3":
-            self.notes.append("the map conversion to %s was skipped: IFC2X3 has no IfcMapConversion; the site's latitude, longitude and elevation were set" % crs)
+            self.conversion_sets({"eastings": eastings, "northings": northings, "height": 0.0 if elevation is None else elevation,
+                                  "rotation": rotation, "scale": self.scale}, crs, op.get("vertical_datum"))
+            self.true_north(rotation)
             return
         self.map_conversion(crs, eastings, northings, 0.0 if elevation is None else elevation, rotation, op.get("vertical_datum"))
 
@@ -7856,7 +8102,7 @@ class _ChangeSet:
     def write_conversion(self, before, after, sites):
         """normalize_georeference's conversion written: IFC4 and later the IfcMapConversion of every parent context with the new
         values (one made, with the same target and scale, for a context without), or a new one to the CRS given (map_conversion);
-        IFC2X3 the ePSet_MapConversion where it is, else a new one, with an ePSet_ProjectedCRS, on the IfcProject."""
+        IFC2X3 the ePSet_MapConversion where it is, else a new one, with an ePSet_ProjectedCRS, on the IfcProject (conversion_sets)."""
         if self.m.schema != "IFC2X3":
             if before.get("new"):
                 self.map_conversion(before["crs"], after["eastings"], after["northings"], after["height"], after["rotation"])
@@ -7875,27 +8121,44 @@ class _ChangeSet:
                     setattr(conversion, key, value)
                 self.touch(conversion)
             return
+        self.conversion_sets(after, before["crs"] if before.get("new") else None)
+
+    def conversion_sets(self, values, crs=None, vertical=None):
+        """IFC2X3's map conversion, which has no entity for it: ePSet_MapConversion with the values {eastings, northings, height,
+        rotation (degrees), scale}, and with a crs ePSet_ProjectedCRS for that EPSG code, as bSI's guide for georeferencing in IFC2X3
+        has them and IfcOpenShell and georeference_report read them. Each is updated where the model has it, on the IfcProject or
+        the top site, else made on the IfcProject. The CRS's facts are IfcProjectedCRS's of map_conversion, its MapUnit the metre
+        by name, so that the Scale, the file's length unit in metres, can be judged; a fact the code does not give is taken away."""
         import ifcopenshell.api.pset
-        holder, pset = before.get("holder"), before.get("pset")
-        if pset is None:
-            holder = self.m.by_type("IfcProject")[0]
-            pset = ifcopenshell.api.pset.add_pset(self.m, product=holder, name="ePSet_MapConversion")
-            code = int(before["crs"][5:])
-            datum, projection, zone = _cs_crs_facts(before["crs"])
-            vertical = _cs_crs_vertical(code, None)
-            crs = ifcopenshell.api.pset.add_pset(self.m, product=holder, name="ePSet_ProjectedCRS")
-            texts = {"Name": self.m.createIfcLabel(before["crs"])}
-            for key, value, kind in (("Description", _cs_crs_description(code, vertical), "IfcText"), ("GeodeticDatum", datum, "IfcIdentifier"),
-                                     ("VerticalDatum", vertical, "IfcIdentifier"), ("MapProjection", projection, "IfcIdentifier"), ("MapZone", zone, "IfcIdentifier")):
-                if value:
-                    texts[key] = self.m.create_entity(kind, value)
-            ifcopenshell.api.pset.edit_pset(self.m, pset=crs, properties=texts)
-        a = math.radians(after["rotation"])
-        values = {"Eastings": self.m.createIfcLengthMeasure(float(after["eastings"])), "Northings": self.m.createIfcLengthMeasure(float(after["northings"])),
-                  "OrthogonalHeight": self.m.createIfcLengthMeasure(float(after["height"])), "XAxisAbscissa": self.m.createIfcReal(_geo_clean(math.cos(a))),
-                  "XAxisOrdinate": self.m.createIfcReal(_geo_clean(math.sin(a))), "Scale": self.m.createIfcReal(float(after["scale"]))}
-        ifcopenshell.api.pset.edit_pset(self.m, pset=pset, properties=values)
-        self.touch(holder)
+        found = _geo_psets(self.m)
+
+        def write(name, properties):
+            holder, held = found.get(name.lower(), (None, None))
+            if holder is None:
+                if not any(v is not None for v in properties.values()):
+                    return
+                holder = self.m.by_type("IfcProject")[0]
+                pset = ifcopenshell.api.pset.add_pset(self.m, product=holder, name=name)
+            else:
+                pset = self.m.by_id(held["id"])
+            ifcopenshell.api.pset.edit_pset(self.m, pset=pset, properties=properties)
+            self.touch(holder)
+        a = math.radians(values["rotation"])
+        make = self.m.create_entity
+        write("ePSet_MapConversion", {
+            "Eastings": make("IfcLengthMeasure", float(values["eastings"])), "Northings": make("IfcLengthMeasure", float(values["northings"])),
+            "OrthogonalHeight": make("IfcLengthMeasure", float(values["height"])), "XAxisAbscissa": make("IfcReal", _geo_clean(math.cos(a))),
+            "XAxisOrdinate": make("IfcReal", _geo_clean(math.sin(a))), "Scale": make("IfcReal", float(values["scale"]))})
+        if crs is None:
+            return
+        code = int(crs[5:])
+        datum, projection, zone = _cs_crs_facts(crs)
+        vertical = _cs_crs_vertical(code, vertical)
+        facts = {"Name": ("IfcLabel", crs), "Description": ("IfcText", _cs_crs_description(code, vertical)), "GeodeticDatum": ("IfcIdentifier", datum),
+                 "VerticalDatum": ("IfcIdentifier", vertical), "MapProjection": ("IfcIdentifier", projection), "MapZone": ("IfcIdentifier", zone),
+                 "MapUnit": ("IfcIdentifier", "METRE")}
+        held = found.get("epset_projectedcrs", (None, {}))[1]
+        write("ePSet_ProjectedCRS", {key: make(kind, value) if value else None for key, (kind, value) in facts.items() if value or key in held})
 
     # -- the terrain (1.34.0, phase K5 of the course rebuild: the course's sections 126, 127 and 135)
     MAX_TERRAIN_POINTS = 100000
@@ -18551,6 +18814,11 @@ def facts(model, digits=3):
                                "eastings": num(c.Eastings), "northings": num(c.Northings), "height": num(c.OrthogonalHeight),
                                "rotation": num(math.degrees(math.atan2(o, a))) if a is not None and o is not None else 0.0,
                                "scale": num(c.Scale)})
+    if model.schema == "IFC2X3" and _geo_conversion(model) is not None:  # its property sets (1.56.0)
+        c = _geo_conversion(model)
+        georeferencing.append({"crs": c["crs"], "vertical_datum": _geo_psets(model).get("epset_projectedcrs", (None, {}))[1].get("VerticalDatum"),
+                               "eastings": num(c["eastings"]), "northings": num(c["northings"]), "height": num(c["height"]),
+                               "rotation": num(c["rotation"]), "scale": num(c["scale"])})
     return {"schema": getattr(model, "schema_identifier", None) or model.schema, "counts": dict(sorted(counts.items())), "storeys": storeys, "grid": grid, "elements": elements,
             "types": types, "materials": materials, "spaces": spaces, "openings": openings, "classification": classification, "site": site,
             "georeferencing": georeferencing, **({"class_parents": dict(sorted(class_parents.items()))} if class_parents else {}),
@@ -18764,7 +19032,7 @@ def _merge_lay(model, base, matrix, unit, name):
     """Lay a copy of another model in the base's coordinates: every placement relative to nothing (IfcSite's, normally) is carried by
     ``matrix``, what is placed relative to it follows, and a shape without a placement is given one; no geometry changes. A placement
     that thereby becomes that of the base's object of the same GlobalId takes its very numbers, so that the two still are one. The
-    number of placements written."""
+    number of placements written, and the one given to the shapes without (IFC4 and later; None when there were none)."""
     for p in model.by_type("IfcObjectPlacement"):
         if not p.is_a("IfcLocalPlacement") and not p.is_a("IfcGridPlacement"):
             raise _merge_refuse("georef_placement", "%s has a %s (#%d): a placement along an alignment does not follow a change of the coordinates" % (name, p.is_a(), p.id()))
@@ -18791,7 +19059,147 @@ def _merge_lay(model, base, matrix, unit, name):
                 placement = model.create_entity("IfcLocalPlacement", None, _merge_axis(model, matrix))
                 n += 1
             e.ObjectPlacement = placement
-    return n
+    return n, placement if model.schema != "IFC2X3" else None
+
+
+# The horizontal components of the structural loads that have a direction, as (x, y) pairs, each a vector that a turn about the
+# vertical turns; the vertical ones, warping and distortion stay. A temperature's differences are across the member's own section.
+_MERGE_LOADS = (("IfcStructuralLoadSingleForce", (("ForceX", "ForceY"), ("MomentX", "MomentY"))),
+                ("IfcStructuralLoadLinearForce", (("LinearForceX", "LinearForceY"), ("LinearMomentX", "LinearMomentY"))),
+                ("IfcStructuralLoadPlanarForce", (("PlanarForceX", "PlanarForceY"),)),
+                ("IfcStructuralLoadSingleDisplacement", (("DisplacementX", "DisplacementY"), ("RotationalDisplacementRX", "RotationalDisplacementRY"))),
+                ("IfcStructuralLoadTemperature", ()))
+
+
+def _merge_loads(model, base, matrix, placement):
+    """After _merge_lay: the structural loads and reactions given in global axes (GlobalOrLocal GLOBAL_COORDS) made to turn with the
+    model, as each schema means those axes (1.56.0, P-574). In IFC2X3 they are the project's, so the values themselves are turned
+    (_merge_turn_load) and so is an analysis model's OrientationOf2DPlane. In IFC4 and later they are the analysis model's,
+    IfcStructuralAnalysisModel.SharedPlacement, which has been laid anew with everything else: the values stay, and an analysis
+    model without a SharedPlacement, whose axes were the project's so far, gets that of its members, or the one given to the shapes
+    without a placement. The record: {global (how many there are), turned (whose values were turned), with_placement (that turn with
+    their placement), not_turned: [{global_id, ifc_class, name, load_class, why, message}], placements (written)}."""
+    record = {"global": 0, "turned": 0, "with_placement": 0, "not_turned": [], "placements": 0}
+    activities = [a for a in model.by_type("IfcStructuralActivity") if a.GlobalOrLocal == "GLOBAL_COORDS"]
+    record["global"] = len(activities)
+
+    def left(a, why, message):
+        record["not_turned"].append({"global_id": a.GlobalId, "ifc_class": a.is_a(), "name": _ifc_text(a.Name), "load_class": a.AppliedLoad.is_a(),
+                                     "why": why, "message": message})
+    if model.schema != "IFC2X3":
+        def laid():
+            nonlocal placement
+            if placement is None:
+                placement = model.create_entity("IfcLocalPlacement", None, _merge_axis(model, matrix))
+                record["placements"] += 1
+            return placement
+
+        def members(group, seen):
+            """The products of an analysis model or a group of loads or results, through the groups in it."""
+            if group is None or group.id() in seen:
+                return []
+            seen.add(group.id())
+            inside = [x for r in (group.IsGroupedBy or ()) for x in r.RelatedObjects]
+            inside += [g for name in ("LoadedBy", "HasResults") for g in (getattr(group, name, None) or ())]
+            return [x for x in inside if x.is_a("IfcProduct")] + [y for x in inside if x.is_a("IfcGroup") for y in members(x, seen)]
+        for a in activities:
+            items = [r.RelatingElement for r in (a.AssignedToStructuralItem or ())]
+            if a.ObjectPlacement is None and all(getattr(x, "ObjectPlacement", None) is None for x in items):
+                a.ObjectPlacement = laid()
+        unknown = set()
+        for m in model.by_type("IfcStructuralAnalysisModel"):
+            if m.SharedPlacement is None:
+                inside = members(m, set())
+                own = {x.ObjectPlacement.id(): x.ObjectPlacement for x in inside if x.ObjectPlacement is not None}
+                if len(own) <= 1:
+                    m.SharedPlacement = next(iter(own.values())) if own else laid()
+                elif abs(matrix[0][1]) > 1e-12 or matrix[0][0] < 0:  # turned, and nothing says which of the placements the axes are
+                    unknown.update(x.id() for x in inside)
+        for a in activities:
+            if a.id() in unknown:
+                left(a, "no_shared_placement", "its analysis model has no SharedPlacement and members with different placements, so nothing says which axes the load is given in: give the analysis model a SharedPlacement")
+            else:
+                record["with_placement"] += 1
+        return record
+    for m in model.by_type("IfcStructuralAnalysisModel"):
+        if m.OrientationOf2DPlane is not None:
+            m.OrientationOf2DPlane = _merge_axis(model, _cs_compose(matrix, _cs_axes(m.OrientationOf2DPlane)))
+    c, s = [round(v) if abs(v - round(v)) < 1e-9 else v for v in matrix[0][:2]]
+    if (c, s) == (1, 0):
+        return record  # moved, not turned
+    done, old = {}, []
+    for a in activities:
+        loads = [a.AppliedLoad] + list(getattr(a, "SubsequentAppliedLoads", None) or ())
+        try:
+            twin = base.by_guid(a.GlobalId)
+        except Exception:
+            twin = None
+        theirs = [getattr(twin, "AppliedLoad", None)] + list(getattr(twin, "SubsequentAppliedLoads", None) or ()) if twin is not None else []
+        why = next((w for w in (_merge_load_kept(a, load, c, s) for load in loads if load is not None) if w), None)
+        if why:
+            left(a, *why)
+            continue
+        new = []
+        for k, load in enumerate(loads):
+            if load is not None and load.id() not in done:
+                done[load.id()] = _merge_turn_load(model, load, c, s, theirs[k] if k < len(theirs) else None)
+            new.append(done[load.id()] if load is not None else None)
+        if any(x is not None and x.id() != y.id() for x, y in zip(new, loads)):
+            old += [x.id() for x in loads if x is not None]
+            a.AppliedLoad = new[0]
+            if len(new) > 1:
+                a.SubsequentAppliedLoads = new[1:]
+            record["turned"] += 1
+    for i in dict.fromkeys(old):  # a load that only turned activities had; ids first, as IfcOpenShell 0.9.1 refuses a removed instance
+        if not model.get_total_inverses(model.by_id(i)):
+            model.remove(model.by_id(i))
+    return record
+
+
+def _merge_load_pairs(load):
+    """The (x, y) pairs of attributes of a load that has a direction; None for a load the merge does not know."""
+    return next((pairs for cls, pairs in _MERGE_LOADS if load.is_a(cls)), None)
+
+
+def _merge_load_kept(activity, load, c, s):
+    """Why a load of an activity in the project's axes cannot be turned, as (code, message), or None. c and s: the turn."""
+    pairs = _merge_load_pairs(load)
+    if pairs is None:
+        return "unknown_load", "%s is a kind of load the merge does not turn: give its values in the merged model's axes" % load.is_a()
+    if c in (0, 1, -1):
+        return None  # by a multiple of 90 degrees the axes change places, and what holds along them with them
+    for p, q in pairs:
+        x, y = getattr(load, p), getattr(load, q)
+        if (x or y) and getattr(activity, "ProjectedOrTrue", None) == "PROJECTED_LENGTH":
+            return "projected", "its horizontal load is given per projected length along the project's x and y axes, which another direction does not have: give it per true length, or anew in the merged model's axes"
+        if load.is_a("IfcStructuralLoadSingleDisplacement") and (x is None) != (y is None):
+            return "partial_displacement", "it prescribes %s and leaves %s open, which has no counterpart in turned axes: give it anew in the merged model's axes" % ((q, p) if x is None else (p, q))
+    return None
+
+
+def _merge_turn_load(model, load, c, s, twin):
+    """A load turned about the vertical by the angle of cosine c and sine s: a new instance with the turned values, or the load itself
+    when it has no horizontal ones. Values that thereby become those of ``twin``, the load of the base's activity of the same
+    GlobalId, take its very numbers."""
+    turned = {}
+    for p, q in _merge_load_pairs(load) or ():
+        x, y = getattr(load, p), getattr(load, q)
+        if not x and not y and (x is None) == (y is None):
+            continue
+        size = math.hypot(x or 0.0, y or 0.0)
+        for name, v, open_ in ((p, c * (x or 0.0) - s * (y or 0.0), x is None if c else y is None), (q, s * (x or 0.0) + c * (y or 0.0), y is None if c else x is None)):
+            if c in (0, 1, -1) and open_:
+                turned[name] = None  # a value left out stays so along its axis
+                continue
+            v = 0.0 if abs(v) < 1e-12 * size else v
+            there = getattr(twin, name, None) if twin is not None and twin.is_a() == load.is_a() else None
+            turned[name] = there if there is not None and abs(there - v) <= 1e-9 * size else v
+    if not turned:
+        return load
+    new = model.create_entity(load.is_a())
+    for k, n in _merge_names(load):
+        new[k] = turned.get(n, load[k])
+    return new
 
 
 _MERGE_GEOREF_SETS = ("epset_mapconversion", "epset_projectedcrs")
@@ -18858,6 +19266,145 @@ class _MergeContent:
         return h
 
 
+# -- the same by name and content (1.56.0, P-13): materials, sets of materials, types and classifications
+MERGE_NAMED = ("materials", "material_sets", "types", "classifications")
+_MERGE_NAMED_CLASSES = {  # by kind: the classes looked for, each with the attribute that is its name
+    "materials": (("IfcMaterial", "Name"),),
+    "material_sets": (("IfcMaterialLayerSet", "LayerSetName"), ("IfcMaterialProfileSet", "Name"), ("IfcMaterialConstituentSet", "Name")),
+    "types": (("IfcTypeObject", "Name"),),
+    "classifications": (("IfcClassification", "Name"), ("IfcClassificationReference", None))}
+# What says something about a resource by referring to it, with the attribute that does: a part of the resource's content.
+_MERGE_ABOUT = (("IfcMaterialProperties", "Material"), ("IfcMaterialDefinitionRepresentation", "RepresentedMaterial"),
+                ("IfcMaterialClassificationRelationship", "ClassifiedMaterial"), ("IfcMaterialRelationship", "RelatingMaterial"),
+                ("IfcExternalReferenceRelationship", "RelatedResourceObjects"), ("IfcResourceApprovalRelationship", "RelatedResourceObjects"),
+                ("IfcProfileProperties", "ProfileDefinition"), ("IfcShapeAspect", "PartOfProductDefinitionShape"))
+_MERGE_SETS = ("HasPropertySets", "HasProperties", "HasPropertyTemplates", "MaterialConstituents", "Properties")  # attributes without an order
+_MERGE_PLAIN = ("IfcCartesianPoint", "IfcDirection", "IfcVector", "IfcPlacement")  # geometry that carries no style of its own
+
+
+def _merge_kinds(given):
+    """merge_models' ``named`` as a tuple of MERGE_NAMED: none for None and False, all for True and "all"."""
+    if given is None or given is False:
+        return ()
+    if given is True or given == "all":
+        return MERGE_NAMED
+    kinds = (given,) if isinstance(given, str) else tuple(given)
+    wrong = [k for k in kinds if k not in MERGE_NAMED]
+    if wrong:
+        raise ModelOpsError("named is True, False or some of %s, not %r" % (", ".join(MERGE_NAMED), wrong[0]))
+    return tuple(k for k in MERGE_NAMED if k in kinds)
+
+
+def _merge_about(e):
+    """The attribute by which e says something about the resource it refers to (_MERGE_ABOUT), or None."""
+    return next((attribute for cls, attribute in _MERGE_ABOUT if e.is_a(cls)), None)
+
+
+class _MergeWhole(_MergeContent):
+    """The whole content of the things merge_models can merge by name, for one file: an instance's attributes with what they refer
+    to, down to the numbers, never a GlobalId or an owner history; and with it what refers to it and says something about it: a
+    material's or a profile's properties, appearance and references (_MERGE_ABOUT), the styles and layers of a type's shapes, and a
+    type's property sets, material, classes and documents. A measure in a unit of the project's counts with that unit, since the
+    merge only holds the units of length, area, volume and angle to be the same. A type with parts of its own (aggregated or
+    nested types) counts as no other."""
+
+    def __init__(self, model):
+        super().__init__()
+        self.model, self.plain, self.units = model, _MergeContent(), {}
+
+    def unit_of(self, measure):
+        """What the project's unit of a measure's kind is, for a measure whose unit the merge does not check itself."""
+        import ifcopenshell.util.unit
+        if measure not in self.units:
+            found = None
+            try:
+                kind = ifcopenshell.util.unit.get_measure_unit_type(measure)
+                unit = ifcopenshell.util.unit.get_project_unit(self.model, kind) if kind and kind not in MERGE_UNITS else None
+                found = self.plain.of(unit) if unit is not None else None
+            except Exception:
+                pass  # a measure without a kind of unit, such as a ratio or a label
+            self.units[measure] = found
+        return self.units[measure]
+
+    def value(self, v):
+        if isinstance(v, self.instance) and not v.id():
+            return (v.is_a(), self.unit_of(v.is_a()) if v.is_a().endswith("Measure") else None, self.value(v.wrappedValue))
+        return super().value(v)
+
+    def ref(self, e):
+        if e.is_a("IfcRoot") and not e.is_a("IfcPropertyDefinition") and not e.is_a("IfcTypeObject"):
+            return "G" + str(e.GlobalId)
+        key = _merge_context_key(e)
+        return ("C",) + key if key is not None else self.of(e)
+
+    def of(self, e, skip=()):
+        import hashlib
+        i = e.id()
+        if i not in self.memo:
+            self.memo[i] = "cycle"
+            self.memo[i] = hashlib.sha256(repr((e.is_a(), sorted(self.parts(e).items()))).encode("utf-8", "surrogatepass")).hexdigest()
+        return self.memo[i]
+
+    def said(self, e, without):
+        """The content of what refers to a thing, without that reference."""
+        return (e.is_a(),) + tuple(repr(self.attribute(e, k, n)) for k, n in _merge_names(e) if n not in _MERGE_SKIP and n not in without)
+
+    def attribute(self, e, k, n):
+        v = self.value(e[k])
+        return tuple(sorted(v, key=repr)) if n in _MERGE_SETS and isinstance(v, tuple) else v
+
+    def parts(self, e):
+        """{what: content} of an instance: each attribute, and by class what refers to it."""
+        out = {n: repr(self.attribute(e, k, n)) for k, n in _merge_names(e) if n not in _MERGE_SKIP}
+        about = {}
+        if any(e.is_a(c) for c in ("IfcMaterial", "IfcMaterialDefinition", "IfcMaterialLayerSet", "IfcProfileDef", "IfcRepresentationMap")):
+            for r in self.model.get_inverse(e):
+                attribute = _merge_about(r)
+                held = getattr(r, attribute, None) if attribute else None
+                if held is not None and (e in held if isinstance(held, tuple) else held == e):
+                    about.setdefault(r.is_a(), []).append(self.said(r, (attribute,)))
+        if e.is_a("IfcRepresentation") or (e.is_a("IfcRepresentationItem") and not any(e.is_a(c) for c in _MERGE_PLAIN)):
+            for r in getattr(e, "StyledByItem", None) or ():
+                about.setdefault("styles", []).append(self.said(r, ("Item",)))
+            for r in getattr(e, "LayerAssignments", None) or getattr(e, "LayerAssignment", None) or ():
+                about.setdefault("layers", []).append(repr(r.Name))
+        if e.is_a("IfcTypeObject"):
+            for r in getattr(e, "HasAssociations", None) or ():
+                about.setdefault(r.is_a(), []).append(self.said(r, ("RelatedObjects", "Name", "Description")))
+            for name in ("IsDecomposedBy", "IsNestedBy", "Decomposes", "Nests"):
+                if getattr(e, name, None):
+                    about[name] = [str(e.GlobalId)]  # never as another's
+        out.update((k, repr(sorted(v, key=repr))) for k, v in about.items())
+        return out
+
+    @staticmethod
+    def name(e, attribute):
+        """What names a thing among those of its class, or None: its name, a reference's identification (else its name) in its system."""
+        if attribute is not None:
+            text = str(getattr(e, attribute, None) or "").strip()
+            return (e.is_a(), text) if text else None
+        own = getattr(e, "Identification", None) or getattr(e, "ItemReference", None) or e.Name
+        up, system = e, None
+        for _ in range(64):
+            up = getattr(up, "ReferencedSource", None)
+            if up is None or up.is_a("IfcClassification"):
+                system = str(up.Name or "").strip() if up is not None else None
+                break
+        return (e.is_a(), str(own).strip(), system) if own and str(own).strip() else None
+
+    def named(self, kinds):
+        """[(kind, name, instance)] of the model's named things of the kinds."""
+        out = []
+        for kind in kinds:
+            for cls, attribute in _MERGE_NAMED_CLASSES[kind]:
+                try:
+                    found = self.model.by_type(cls)
+                except Exception:
+                    continue  # not a class of this schema
+                out += [(kind, key, e) for e in found for key in [self.name(e, attribute)] if key is not None]
+        return out
+
+
 def _merge_pairs(u, v):
     """The instances that lie in the same place of two values of the same form."""
     import ifcopenshell
@@ -18885,8 +19432,9 @@ def _merge_refs(model, e):
 class _Merger:
     """The merged model as it grows: merge_models copies the base and adds the other models one after the other."""
 
-    def __init__(self, result, base, choice):
-        self.r, self.base, self.choice = result, base, choice
+    def __init__(self, result, base, choice, named=()):
+        self.r, self.base, self.choice, self.named = result, base, choice, named
+        self.differ = []  # what has a name both models use, and other content (named)
         self.schema = str(result.schema_identifier).upper()
         self.created = set()  # the result's STEP ids that the merge made
         self.sources = {}  # the result's STEP id -> (the input file, its STEP id there), for what the merge made or changed
@@ -18953,6 +19501,30 @@ class _Merger:
                "relationships_joined": 0, "relationships_dropped": 0, "links_dropped": 0, "base_links_removed": 0, "contexts_added": 0}
         mapped = {}  # the other's STEP id -> the result's instance that stands for it
         mine, theirs = _MergeContent(), _MergeContent()  # the other's content, and the result's
+        for kind in self.named:
+            rep[kind + "_merged"] = 0
+        whole = (_MergeWhole(o), _MergeWhole(r)) if self.named else None  # the same of what is merged by name (1.56.0)
+        same = set()  # the other's STEP ids of what is merged by its whole content
+
+        def match(x, y):
+            """Let y of the result stand for x of the other model, whose whole content is the same, with what x holds: a type's
+            property sets, material and shapes, a set's layers. Never a placement or an object of its own."""
+            stack = [(x, y)]
+            while stack:
+                a, b = stack.pop()
+                if a.id() in mapped:
+                    continue
+                mapped[a.id()] = b
+                same.add(a.id())
+                pairs = [(p, q) for k, n in _merge_names(a) if n not in _MERGE_SKIP and n not in _MERGE_SETS for p, q in _merge_pairs(a[k], b[k])]
+                for k, n in _merge_names(a):
+                    if n in _MERGE_SETS and a[k] and b[k]:
+                        pairs += zip(sorted(a[k], key=whole[0].of), sorted(b[k], key=whole[1].of))
+                if a.is_a("IfcTypeObject"):
+                    held = [sorted((r.RelatingMaterial for r in t.HasAssociations or () if r.is_a("IfcRelAssociatesMaterial")), key=w.of) for t, w in ((a, whole[0]), (b, whole[1]))]
+                    pairs += zip(*held)
+                stack.extend((p, q) for p, q in pairs if p.id() not in mapped and p.is_a() == q.is_a() and not p.is_a("IfcObjectPlacement") and _merge_context_key(p) is None
+                             and (not p.is_a("IfcRoot") or p.is_a("IfcPropertyDefinition")) and whole[0].of(p) == whole[1].of(q))
 
         def walk(x, y):
             """Map what two instances hold alike, attribute by attribute: the placement of a storey both have, the shape of a
@@ -19025,6 +19597,10 @@ class _Merger:
                 rep["objects_merged"] += 1
                 walks.append((x, b))
                 continue
+            if alike and "types" in self.named and x.is_a("IfcTypeObject") and whole[0].of(x) == whole[1].of(b):
+                match(x, b)  # one type, whose property sets have other GlobalIds in the two files
+                rep["types_merged"] += 1
+                continue
             if alike and any(x.is_a(s) for s in spatial) and not b.is_a("IfcProject"):
                 mapped[x.id()] = b  # one site, building or storey, both models' contents under it
                 rep["objects_merged"] += 1
@@ -19053,6 +19629,36 @@ class _Merger:
         own = {x.id() for x, _b in replaced}
         for x, b in walks:
             walk(x, b)
+
+        # Identity by name and content, of the kinds asked for; what has the name but other content comes over and is reported.
+        differ = []
+        if self.named:
+            pool = {}
+            for _kind, key, b in whole[1].named(self.named):
+                pool.setdefault(key, []).append(b)
+            for kind, key, x in whole[0].named(self.named):
+                found = pool.get(key)
+                if not found or x.id() in renewed or x.id() in own:
+                    continue
+                if x.id() in mapped:  # with an object both models have, or a type matched before it
+                    if x.is_a("IfcRoot") or x.id() in same:
+                        continue
+                    if whole[0].of(x) == whole[1].of(mapped[x.id()]):
+                        same.add(x.id())
+                        continue
+                    found = [mapped[x.id()]]
+                else:
+                    b = next((b for b in found if whole[0].of(x) == whole[1].of(b)), None)
+                    if b is not None:
+                        match(x, b)
+                        rep[kind + "_merged"] += 1
+                        continue
+                a = whole[0].parts(x)
+                parts = [whole[1].parts(b) for b in found]
+                fewest = min(([k for k in sorted(set(a) | set(p)) if a.get(k) != p.get(k)] for p in parts), key=len)
+                differ.append((x, {"input": index, "kind": kind, "ifc_class": x.is_a(), "name": key[1], "system": key[2] if len(key) > 2 else None,
+                                   "global_id": x.GlobalId if x.is_a("IfcRoot") else None, "differs": fewest,
+                                   "resolution": "base" if x.id() in mapped else "both"}))
 
         # What comes over: every rooted instance that stands for none of the result's, what it refers to, and the loose instances
         # that belong to what comes (styles, layers), never the other's STEP id guard.
@@ -19083,6 +19689,8 @@ class _Merger:
                     looseness.add(e.id())
                     close([e])
                     grew = True
+
+        self.differ += [record for x, record in differ if x.id() in taken or x.id() in mapped]  # not of what nothing uses, which stays out
 
         # The instances made, empty, in the other's order; a replaced instance keeps its STEP id where its class stays.
         copies, old = {}, []
@@ -19146,8 +19754,13 @@ class _Merger:
             IFC relates once, and joins the result's where IFC allows one (the occurrences of a type both have)."""
             rel, droppable = x.is_a("IfcRelationship"), x.id() in looseness or x.is_a("IfcRelationship")
             values, join, repointed = {}, joins.get(x.id()), False
+            about = _merge_about(x) if same and x.id() in looseness else None  # what it says of a thing merged by name, that has
             for k, n in _merge_names(x):
                 v = x[k]
+                if n == about and v is not None:
+                    v = tuple(m for m in v if m.id() not in same) if isinstance(v, tuple) else None if v.id() in same else v
+                    if not v:
+                        return "dropped"
                 if n == "GlobalId":
                     values[k] = renewed.get(x.id(), v)
                     continue
@@ -19342,7 +19955,7 @@ def _merge_issues(result, inputs, sources):
     return issues
 
 
-def merge_models(base, others, *, guid_conflict="new", placement="map", check=True):
+def merge_models(base, others, *, guid_conflict="new", placement="map", named=False, check=True):
     """Merge IFC models into one: a model and its linked models (architecture, structure, building services, each its own file)
     become one file. Returns ``(merged, report)``; ``base`` and ``others`` are not changed. Not an operation of the catalogue.
 
@@ -19362,7 +19975,9 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", check=Tr
     differ or do not fit the units (``georef_scale``), another coordinate operation (``georef_operation``), different
     WorldCoordinateSystems (``georef_wcs``) or a placement along an alignment (``georef_placement``). ``"origin"`` lays them origin to
     origin whatever they say, for a person who knows better. The merged model keeps the base's georeferencing alone, whatever the
-    others have. A site, building or storey both have stays at the base's place, and what the other placed relative to it keeps its
+    others have. Structural loads and reactions in global axes turn with their model (1.56.0): in IFC4 and later those axes are the
+    analysis model's SharedPlacement, which is laid anew, and in IFC2X3 the project's, so there the values are turned; one that
+    cannot be turned rightly keeps its values and is named in the report. A site, building or storey both have stays at the base's place, and what the other placed relative to it keeps its
     own place on the map.
 
     Identity is by GlobalId. An object of another model with a GlobalId the merged model has is the same object when its content is
@@ -19375,6 +19990,15 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", check=Tr
     and in the base's whole (under ``"other"`` the other's), and a relationship that IFC allows once, such as a type's, takes the
     other's occurrences in.
 
+    ``named`` also merges what is the same by name and content though its GlobalId is another or it has none (1.56.0): False
+    (nothing, as before), True, or some of ``"materials"`` (IfcMaterial), ``"material_sets"`` (named IfcMaterialLayerSet,
+    IfcMaterialProfileSet and IfcMaterialConstituentSet), ``"types"`` (IfcTypeObject of the same class) and ``"classifications"``
+    (IfcClassification, and IfcClassificationReference by its identification in its system). The content is everything the file
+    says of it, not only its own attributes: a material's category, properties, appearance and references, a set's layers with
+    their materials, a type's property sets, material, classes, documents and shapes with their styles; measures count with their
+    units. The base's then stands for both, the other's occurrences are of the base's type, and nothing is said twice. What has the
+    same name and other content is never merged: both are kept, and the report's ``named_conflicts`` says what differs.
+
     The schemas must be the same (``schema_identifier``), and the units of length, area, volume and plane angle; a model that
     differs is refused with a ModelOpsError. With ``check`` the merged model is checked with IfcOpenShell (the schema, and the EXPRESS
     WHERE, global and UNIQUE rules on what the merge made or changed) and refused when it has anything its inputs do not.
@@ -19382,18 +20006,26 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", check=Tr
     The report: ``inputs``, one record per other model (``input`` counted from 1): ``instances_added``, ``products_added``,
     ``objects_added``, ``relationships_added``, ``objects_merged`` (by GlobalId), ``global_ids_renewed``, ``kept_base``,
     ``replaced_base``, ``relationships_repointed`` (that relate the base's objects), ``relationships_joined``,
-    ``relationships_dropped`` (that relate nothing new), ``links_dropped``, ``base_links_removed`` and ``contexts_added``;
+    ``relationships_dropped`` (that relate nothing new), ``links_dropped``, ``base_links_removed`` and ``contexts_added``, and for
+    each kind of ``named`` its number merged (``materials_merged`` ...);
     and ``placement``: ``{by, why, rotation, offset, crs, crs_unknown, placements}``, how it was laid (``map`` or ``origin``), why
     (``moved``, ``same`` already, ``none`` georeferenced or ``chosen``), its turn in degrees and its origin's offset in metres in the
     base's coordinates, the CRS (``crs_unknown`` when one of the two does not name it, which is trusted to be the same) and the
-    number of placements recomputed; ``conflicts``, each GlobalId both had with other content: ``{input, global_id, ifc_class, base_class, resolution}``
-    (``merged``, ``new`` with ``new_global_id``, ``base`` or ``other``); and ``issues``, what the check found new (empty), or None
+    number of placements recomputed; and ``loads``, None for a model that was not laid anew, else its structural activities in global
+    axes: ``{global, turned, with_placement, not_turned}``, how many there are, whose values were turned (IFC2X3), that turn with
+    their placement (IFC4 and later), and those that must be given anew, ``[{global_id, ifc_class, name, load_class, why,
+    message}]`` (``why``: ``projected``, ``partial_displacement``, ``unknown_load`` or ``no_shared_placement``); ``conflicts``, each GlobalId both had with other content: ``{input, global_id, ifc_class, base_class, resolution}``
+    (``merged``, ``new`` with ``new_global_id``, ``base`` or ``other``); ``named``, the kinds merged by name, and ``named_conflicts``,
+    each name both use for other content: ``{input, kind, ifc_class, name, system (a reference's classification), global_id (a
+    type's), differs (the attributes and what is said about it that differ), resolution}`` (``both`` kept, or ``base`` when it
+    belongs to an object both models have, which keeps the base's); and ``issues``, what the check found new (empty), or None
     without the check."""
     import ifcopenshell
     if guid_conflict not in MERGE_CHOICES:
         raise ModelOpsError("guid_conflict is one of %s, not %r" % (", ".join(MERGE_CHOICES), guid_conflict))
     if placement not in MERGE_PLACEMENTS:
         raise ModelOpsError("placement is one of %s, not %r" % (", ".join(MERGE_PLACEMENTS), placement))
+    kinds = _merge_kinds(named)
     others = list(others)
     if not others:
         raise ModelOpsError("give at least one model to merge into the base")
@@ -19421,17 +20053,20 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", check=Tr
     try:
         result = ifcopenshell.file.from_string(base.to_string())
         _ifc_hold_ids(result, known=(_ifc_ids.get(id(base)) or {}).get("high", 0))
-        merger = _Merger(result, base, guid_conflict)
+        merger = _Merger(result, base, guid_conflict, kinds)
         inputs = []
         for n, (o, (matrix, record)) in enumerate(zip(others, places), 1):
+            loads = None
             if matrix is not None or _merge_georeferenced(o):
                 o = ifcopenshell.file.from_string(o.to_string())  # the input is not changed
                 _merge_strip(o)
                 if matrix is not None:
-                    record["placements"] = _merge_lay(o, base, matrix, unit, "model %d" % n)
-            inputs.append({**merger.add(o, n, unit if matrix is not None else None), "placement": record})
-        report = {"schema": result.schema_identifier, "guid_conflict": guid_conflict, "placement": placement, "inputs": inputs, "conflicts": merger.conflicts,
-                  "issues": None}
+                    record["placements"], shared = _merge_lay(o, base, matrix, unit, "model %d" % n)
+                    loads = _merge_loads(o, base, matrix, shared)
+                    record["placements"] += loads.pop("placements")
+            inputs.append({**merger.add(o, n, unit if matrix is not None else None), "placement": record, "loads": loads})
+        report = {"schema": result.schema_identifier, "guid_conflict": guid_conflict, "placement": placement, "named": list(kinds), "inputs": inputs,
+                  "conflicts": merger.conflicts, "named_conflicts": merger.differ, "issues": None}
         if check:
             report["issues"] = _merge_issues(result, [base] + others, merger.sources)
             if report["issues"]:
@@ -19449,4 +20084,4 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", check=Tr
 ChangeSet = _ChangeSet
 topology = _ifc_topology
 __all__ = ["FORM", "__version__", "ModelOpsError", "DataspatiumError", "ChangeSet", "topology", "new_model", "facts", "read_properties", "FACT_CLASSES",
-           "derived_global_id", "catalogue", "entity_attributes", "merge_models", "MERGE_CHOICES", "MERGE_PLACEMENTS", "georeference_report"]
+           "derived_global_id", "catalogue", "entity_attributes", "merge_models", "MERGE_CHOICES", "MERGE_PLACEMENTS", "MERGE_NAMED", "georeference_report"]
