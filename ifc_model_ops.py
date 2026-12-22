@@ -1605,6 +1605,7 @@ class _ChangeSet:
         self.measured = set()  # ids of elements whose only change is their base quantities (compute_quantities); see reshaped
         self._hands = {}  # door and window type id -> its type of the other hand, made once (hand_type, 1.36.0)
         self._squared = []  # (extrusion, its old profile, the note) of the walls square_wall squared in this step
+        self._outdoors = set()  # the walls round the outdoor spaces that create_spaces makes (external, P-411)
         self.repairs = []  # what each repair of an imported file found, changed and left (repaired, catalogue 1.48.0)
 
     # -- units, lookups and bookkeeping
@@ -3761,7 +3762,10 @@ class _ChangeSet:
             if entry.get("at") is not None:
                 x, y = _cs_xy(entry.get("at"), "at")
                 w = _cs_at(frame, (x / self.scale, y / self.scale, 0.0))
-                hit = [r for r in topo["rooms"] if r["polygon"].contains(_topo_point((w[0] * self.scale, w[1] * self.scale)))]
+                hit = [r for r in topo["rooms"] + topo["courtyards"] if r["polygon"].contains(_topo_point((w[0] * self.scale, w[1] * self.scale)))]
+                if hit and "reason" in hit[0] and entry.get("external") is not True:
+                    raise DataspatiumError("room %d: (%g, %g) lies in a courtyard of storey %r (%s), which is no room: give external true to make it an outdoor space" % (
+                        i + 1, x, y, storey, "an external space stands in it" if hit[0]["reason"] == "external space" else "nothing covers it"))
                 if not hit:
                     raise DataspatiumError("room %d: no closed room on storey %r has (%g, %g) inside; its rooms are %s" % (i + 1, storey, x, y, "; ".join(where(r) for r in topo["rooms"])))
                 room = hit[0]
@@ -3770,9 +3774,10 @@ class _ChangeSet:
                 if isinstance(index, bool) or not isinstance(index, (int, float)) or int(index) != index or not 1 <= int(index) <= len(topo["rooms"]):
                     raise DataspatiumError("room %d: storey %r has rooms 1 to %d, not %r" % (i + 1, storey, len(topo["rooms"]), index))
                 room = topo["rooms"][int(index) - 1]
-            if room["index"] in seen:
-                raise DataspatiumError("rooms %d and %d are the same room (%s)" % (seen[room["index"]], i + 1, where(room)))
-            seen[room["index"]] = i + 1
+            key = ("reason" in room, room["index"])
+            if key in seen:
+                raise DataspatiumError("rooms %d and %d are the same room (%s)" % (seen[key], i + 1, where(room)))
+            seen[key] = i + 1
             out.append(self.room_names(room, entry, i, out))
         return out
 
@@ -3785,7 +3790,7 @@ class _ChangeSet:
         name = str(entry["name"]).strip()[:255]
         long_name = str(entry.get("long_name") or "").strip()[:255] or None
         number = str(entry.get("number") if entry.get("number") is not None else "").strip()[:255]
-        room["ifc"] = {"room_type": str(entry.get("room_type") or "").strip()[:255] or None}
+        room["ifc"] = {"room_type": str(entry.get("room_type") or "").strip()[:255] or None, "external": entry.get("external") is True}
         if not number:
             return room, name, long_name
         if number in {n for _, n, _ in before}:
@@ -3817,15 +3822,16 @@ class _ChangeSet:
             space.Description = extra["description"]
         if extra.get("room_type"):
             space.ObjectType = extra["room_type"]  # the room's type (Praxi: ObjectType with USERDEFINED); IFC2X3 has no PredefinedType
+        side = "EXTERNAL" if extra.get("external") else "INTERNAL"
         if self.m.schema == "IFC2X3":
-            if self.check_enum(space, "INTERNAL", "InteriorOrExteriorSpace"):
-                space.InteriorOrExteriorSpace = "INTERNAL"
+            if self.check_enum(space, side, "InteriorOrExteriorSpace"):
+                space.InteriorOrExteriorSpace = side
         elif extra.get("room_type"):
             self.predefined(space, "USERDEFINED")
         elif self.m.schema == "IFC4X3":
             self.predefined(space, "SPACE")  # INTERNAL is deprecated in IFC4.3 (IFC102); that the room is inside is IsExternal false
         else:
-            self.predefined(space, "INTERNAL")
+            self.predefined(space, side)
         space.ObjectPlacement = self.placement(storey.ObjectPlacement, 0, 0, 0)
         space.Representation = self.shape(self.m.createIfcExtrudedAreaSolid(profile, self.axis3(0, 0, 0), self.direction(0, 0, 1), self.u(height)))
         return space
@@ -3869,7 +3875,7 @@ class _ChangeSet:
         storey = self.storey(named) if named else None
         height = None if op.get("height") is None else _cs_num(op, "height", positive=True)
         found = [x for x in _ifc_topology(self.m, storeys={_ifc_text(storey.Name)} if storey is not None else None, shapes=True)
-                 if x["rooms"] and (storey is None or x["_storey"].id() == storey.id())]
+                 if (x["rooms"] or (listed and x["courtyards"])) and (storey is None or x["_storey"].id() == storey.id())]
         if not found:
             raise DataspatiumError("the walls enclose no room on %s; close the walls first (the preview's topology shows the open ends)"
                                    % ("storey %r" % _ifc_text(storey.Name) if storey is not None else "any storey"))
@@ -3882,7 +3888,12 @@ class _ChangeSet:
                 raise DataspatiumError("the placement of storey %r cannot be followed" % _ifc_text(s.Name))
             chosen = self.pick_rooms(topo, rooms, frame) if listed else [(r, template.replace("{n}", str(r["index"])), None) for r in topo["rooms"]]
             h = height or self.storey_height(s)
-            external = {e["wall"] for e in topo["external"]}
+            if not listed and topo["courtyards"]:
+                self.notes.append("storey %s has %d courtyard%s (%s m²) that got no space: list it with external true to make it an outdoor space" % (
+                    _ifc_text(s.Name), len(topo["courtyards"]), "" if len(topo["courtyards"]) == 1 else "s", ", ".join("%g" % r["area"] for r in topo["courtyards"])))
+            if not chosen:
+                continue
+            external = {e["wall"] for e in topo["external"]} | {w for r, _, _ in chosen if (r.get("ifc") or {}).get("external") for w in r["walls"]}
             ctx = self.bound_context({s.id(): (external, {w for r in topo["rooms"] for w in r["walls"]})})
             z = frame[3][2] * self.scale
             for room, _, _ in chosen:
@@ -3909,7 +3920,7 @@ class _ChangeSet:
                 if self.m.schema == "IFC4X3" or (self.m.schema == "IFC4" and space.PredefinedType == "USERDEFINED"):  # no INTERNAL to say it
                     import ifcopenshell.api.pset
                     pset = ifcopenshell.api.pset.add_pset(self.m, product=space, name="Pset_SpaceCommon")
-                    ifcopenshell.api.pset.edit_pset(self.m, pset=pset, properties={"IsExternal": False})
+                    ifcopenshell.api.pset.edit_pset(self.m, pset=pset, properties={"IsExternal": bool((room.get("ifc") or {}).get("external"))})
                 # The first-level boundaries with their faces (bound_space; walls, doors and windows now, slabs made later at the end
                 # of apply); a wall of the room's that the faces miss is bound without one, as before faces came.
                 self.bound_space(space, ctx)
@@ -3919,6 +3930,8 @@ class _ChangeSet:
                         x = self.m.by_id(i)
                         self.bound(space, x, i in external, virtual=x.is_a("IfcVirtualElement"))
                 self.register(space, s, ref=listed)
+                if (room.get("ifc") or {}).get("external"):
+                    self._outdoors.update(i for i in room["walls"])
         if not made:
             raise DataspatiumError("every room the walls enclose has a space already")
 
@@ -5633,7 +5646,7 @@ class _ChangeSet:
             edge = outline.boundary.buffer(tol) if outline is not None else None
             if bounded & set(walls) or (edge is not None and any(self.runs_along(x, edge, meets) for pair in lines.values() for x in pair)):
                 affected.append((p, outline))
-        rooms = topo["rooms"]
+        rooms = topo["rooms"] + topo["courtyards"]  # an outdoor space follows its courtyard's walls too
         ctx = self.bound_context()
         best = {}
         for p, outline in affected:
@@ -17028,7 +17041,7 @@ class _ChangeSet:
         wall counts as a wall (Pset_CurtainWallCommon; its parts are parts of it). The roof slabs and roofs the change set created or
         changed are external. A value that was in the model already stays (set_external)."""
         walls, storeys = [], {}
-        for i in self.reshaped():
+        for i in dict.fromkeys(self.reshaped() + sorted(self._outdoors)):
             try:
                 e = self.m.by_id(i)
             except Exception:
@@ -19092,12 +19105,123 @@ def _topo_outward(union, part, tol, north):
     return None
 
 
-def _topo_plan(walls, tol, north=(1.0, 0.0, "model"), shapes=False):
+# ---- courtyards (P-411): begin --------------------------------------------------------------------------------------------------
+_YARD_COVERS = ("IfcSlab", "IfcRoof", "IfcCovering", "IfcPlate")  # what covers a room from above
+
+
+def _space_external(space):
+    """Whether a spatial element lies outdoors: an IfcExternalSpatialElement, or a space that says so (IsExternal of its
+    Pset_SpaceCommon, else its PredefinedType or, in IFC2X3, InteriorOrExteriorSpace EXTERNAL)."""
+    import ifcopenshell.util.element as el
+    if not space.is_a("IfcSpace"):
+        return space.is_a("IfcExternalSpatialElement")
+    value = el.get_pset(space, "Pset_SpaceCommon", "IsExternal")
+    if isinstance(value, bool):
+        return value
+    return "EXTERNAL" in (getattr(space, "PredefinedType", None), getattr(space, "InteriorOrExteriorSpace", None))
+
+
+class _Yards:
+    """Which of a storey's closed areas are courtyards and no rooms. An area is one when an external space stands in it, and when
+    it lies inside the building with nothing above it (no slab, roof, covering or plate) though something covers every other room
+    of the storey; a space that is not external makes an area a room whatever covers it. A model without its slabs or roof yet
+    has no courtyard but those its spaces tell. The bodies are read once for all storeys, and only as far as needed."""
+
+    def __init__(self, model):
+        self.m, self.meshes, self.settings, self.covers, self.spaces = model, {}, None, None, None
+
+    def mesh(self, e):
+        """An element's triangles in the world in metres, as an array of (n, 3, 3); None without a body that can be read."""
+        if e.id() not in self.meshes:
+            import ifcopenshell.geom
+            import ifcopenshell.util.shape as shape_util
+            out = None
+            if e.Representation is not None:
+                try:
+                    if self.settings is None:
+                        self.settings = ifcopenshell.geom.settings()
+                        self.settings.set("use-world-coords", True)  # with the openings: a slab does not cover its own hole
+                    g = ifcopenshell.geom.create_shape(self.settings, e).geometry
+                    out = shape_util.get_vertices(g)[shape_util.get_faces(g)]
+                except Exception:
+                    out = None
+            self.meshes[e.id()] = out if out is not None and len(out) else None
+        return self.meshes[e.id()]
+
+    def covered(self, x, y, z):
+        """Whether anything lies over a point, higher than z."""
+        if self.covers is None:
+            self.covers = [e for c in _YARD_COVERS for e in self.m.by_type(c)]
+        for e in self.covers:
+            t = self.mesh(e)
+            if t is None:
+                continue
+            a, b, c = t[:, 0], t[:, 1], t[:, 2]
+            d = (b[:, 1] - c[:, 1]) * (a[:, 0] - c[:, 0]) + (c[:, 0] - b[:, 0]) * (a[:, 1] - c[:, 1])
+            flat = abs(d) > 1e-9
+            if not flat.any():
+                continue
+            a, b, c, d = a[flat], b[flat], c[flat], d[flat]
+            u = ((b[:, 1] - c[:, 1]) * (x - c[:, 0]) + (c[:, 0] - b[:, 0]) * (y - c[:, 1])) / d
+            v = ((c[:, 1] - a[:, 1]) * (x - c[:, 0]) + (a[:, 0] - c[:, 0]) * (y - c[:, 1])) / d
+            w = 1.0 - u - v
+            if ((u >= -1e-9) & (v >= -1e-9) & (w >= -1e-9) & (u * a[:, 2] + v * b[:, 2] + w * c[:, 2] > z)).any():
+                return True
+        return False
+
+    def outlines(self):
+        """[(external, outline (shapely), bottom, top)] of the model's spaces with a body, metres."""
+        if self.spaces is None:
+            from shapely.geometry import Polygon
+            from shapely.ops import unary_union
+            self.spaces = []
+            for s in [x for c in (("IfcSpace",) if self.m.schema == "IFC2X3" else ("IfcSpace", "IfcExternalSpatialElement")) for x in self.m.by_type(c)]:
+                t = self.mesh(s)
+                if t is not None:
+                    parts = [p for p in (Polygon([(float(q[0]), float(q[1])) for q in tri]) for tri in t) if p.area > 1e-9]
+                    if parts:
+                        self.spaces.append((_space_external(s), unary_union(parts), float(t[:, :, 2].min()), float(t[:, :, 2].max())))
+        return self.spaces
+
+    def __call__(self, rooms, union, elevation, meets):
+        """{index of the area: why} for the courtyards among a storey's closed areas (shapely polygons)."""
+        out, told = {}, set()
+        try:
+            here = [(outside, o) for outside, o, low, high in self.outlines() if low < elevation + 1.5 and high > elevation + 0.1]
+            for i, r in enumerate(rooms):
+                for outside, o in here:
+                    if o.intersection(r).area >= 0.5 * r.area or (not outside and r.contains(o.representative_point())):
+                        told.add(i)
+                        if outside:
+                            out[i] = "external space"
+                        else:
+                            out.pop(i, None)
+                            break
+            faces = [g.exterior for g in getattr(union, "geoms", [union])]
+            inner = [i for i, r in enumerate(rooms) if i not in told and not any(r.boundary.intersection(f).length > meets for f in faces)]
+            above, open_ = elevation + 1.0, []
+            for i in inner:
+                p = rooms[i].representative_point()
+                around = [((p.x + q.x) / 2.0, (p.y + q.y) / 2.0) for q in (rooms[i].exterior.interpolate(k / 4.0, normalized=True) for k in range(4))]
+                if not self.covered(p.x, p.y, above) and sum(not self.covered(x, y, above) for x, y in around) >= 3:
+                    open_.append(i)
+            rest = [r.representative_point() for i, r in enumerate(rooms) if i not in open_ and i not in out]
+            if open_ and rest and all(self.covered(p.x, p.y, above) for p in rest):
+                out.update((i, "open above") for i in open_)
+        except ImportError:
+            pass
+        return out
+# ---- courtyards (P-411): end ----------------------------------------------------------------------------------------------------
+
+
+def _topo_plan(walls, tol, north=(1.0, 0.0, "model"), shapes=False, yards=None):
     """One storey's plan from its walls' centrelines, with shapely alone: `walls` are dicts {"id", "guid", "name", "line": [(x, y),
     ...], "width"} in metres (width may be None). Rooms are the polygons over TOPOLOGY_MIN_ROOM and TOPOLOGY_MIN_WIDTH. A wall
     belongs to a room, and is external, when it runs along the room's boundary (or the union's) for longer than one that only meets
     it there; two rooms are neighbours when their boundaries share such a stretch. With shapes, every room also has its "polygon"
-    (shapely, counter-clockwise) and its "net_area" inside the walls' faces, for create_spaces; neither goes into JSON."""
+    (shapely, counter-clockwise) and its "net_area" inside the walls' faces, for create_spaces; neither goes into JSON. yards
+    (called with the closed areas, their union and the length of a mere meeting) says which of them are courtyards: they are no
+    rooms, a wall along one is external, and they are listed in "courtyards" with why."""
     from shapely.geometry import LineString
     from shapely.geometry.polygon import orient
     from shapely.ops import polygonize_full, unary_union
@@ -19105,7 +19229,7 @@ def _topo_plan(walls, tol, north=(1.0, 0.0, "model"), shapes=False):
     snapped = _topo_snap([w["line"] for w in walls], tol, [w.get("width") for w in walls])
     keep = [i for i, c in enumerate(snapped) if LineString(c).length > 1e-6]
     if not keep:
-        return {"rooms": [], "external": [], "dangles": [], "closed": False, "dangling": []}
+        return {"rooms": [], "external": [], "dangles": [], "closed": False, "dangling": [], "courtyards": []}
     walls = [walls[i] for i in keep]
     geoms = [LineString(snapped[i]) for i in keep]
     noded = unary_union(geoms)
@@ -19124,6 +19248,9 @@ def _topo_plan(walls, tol, north=(1.0, 0.0, "model"), shapes=False):
                    key=lambda p: (round(p.centroid.y), round(p.centroid.x, 6), -round(p.area, 6)))  # a room around another comes first
     tree = STRtree(geoms)
     meets = 2.0 * tol + 0.01  # a wall that only meets a boundary runs at most 2 * tol inside its buffer
+    out_of_doors = yards(rooms, unary_union(polygons), meets) if yards is not None and rooms else {}
+    courts = [(rooms[i], why) for i, why in sorted(out_of_doors.items())]
+    rooms = [r for i, r in enumerate(rooms) if i not in out_of_doors]
 
     def along(zone):
         out = []
@@ -19140,25 +19267,27 @@ def _topo_plan(walls, tol, north=(1.0, 0.0, "model"), shapes=False):
             if k > i and r.boundary.intersection(rooms[k].boundary).length > meets:
                 neighbours[i].add(k)
                 neighbours[k].add(i)
-    out_rooms = []
-    for i, r in enumerate(rooms):
+
+    def described(i, r, **more):
         members = along(r.boundary.buffer(tol))
-        rec = {"index": i + 1, "area": round(r.area, 2), "perimeter": round(r.length, 2), "walls": sorted({walls[j]["id"] for j, _ in members}),
-               "neighbours": sorted(k + 1 for k in neighbours[i])}
+        rec = {"index": i + 1, "area": round(r.area, 2), "perimeter": round(r.length, 2), "walls": sorted({walls[j]["id"] for j, _ in members}), **more}
         if shapes:
             # inside the faces: the outline less a band of half each wall's thickness along it
             bands = unary_union([geoms[j].buffer(float(0.2 if walls[j].get("width") is None else walls[j]["width"]) / 2.0, cap_style="flat") for j, _ in members])
             rec["polygon"], rec["net_area"] = orient(r, sign=1.0), r.difference(bands).area
-        out_rooms.append(rec)
+        return rec
+    out_rooms = [described(i, r, neighbours=sorted(k + 1 for k in neighbours[i])) for i, r in enumerate(rooms)]
+    courtyards = [described(i, r, reason=why) for i, (r, why) in enumerate(courts)]
     external = []
     if rooms:
-        union = unary_union(polygons)  # with the slivers between the layers of a wall, which are inside too
+        outdoors = {r.wkb for r, _ in courts}
+        union = unary_union([p for p in polygons if p.wkb not in outdoors])  # with the slivers between the layers of a wall, which are inside too
         for j, part in along(union.boundary.buffer(tol)):
             facing = _topo_outward(union, part, tol, north)
             if facing:
                 external.append({"wall": walls[j]["id"], "guid": walls[j].get("guid"), "name": walls[j].get("name"), "facing": facing, "length": round(part.length, 2)})
         external.sort(key=lambda e: (_FACINGS.index(e["facing"]), e["wall"]))
-    return {"rooms": out_rooms, "external": external, "dangles": dangles, "closed": bool(rooms) and not dangles, "dangling": dangling}
+    return {"rooms": out_rooms, "external": external, "dangles": dangles, "closed": bool(rooms) and not dangles, "dangling": dangling, "courtyards": courtyards}
 
 
 def _storey_elements(storey):
@@ -19221,7 +19350,9 @@ def _ifc_topology(model, tolerance=None, storeys=None, shapes=False):
          [[x, y], ...] (open wall ends, metres), "dangling" ([GlobalIds] of the walls with an open end), "closed" (at least one room
          and nothing dangles), "walls" (on the storey), "unread" (walls whose centreline could not be read), "unread_walls" ([their
          GlobalIds]), "lines" (room separation lines, IfcVirtualElement, on the storey), "tolerance" (m), "north" (map, true_north
-         or model)}
+         or model), "courtyards": [{"index", "area", "perimeter", "walls", "reason" (external space or open above)}]}
+
+    A courtyard is no room and the walls along it are external (_Yards, catalogue 1.48.0): before, it was a room of the storey.
 
     A wall's centreline is its 'Axis' representation through its placement, else the long axis of its body's footprint
     (ifcopenshell.geom); a curtain wall with an 'Axis' (create_element's) counts as a wall, one without is left out (_topo_curtain).
@@ -19245,6 +19376,7 @@ def _ifc_topology(model, tolerance=None, storeys=None, shapes=False):
         raise DataspatiumError("the topology reads at most %d walls; there are %d" % (TOPOLOGY_MAX_WALLS, total))
     settings = None
     out = []
+    yards = _Yards(model)
     for s, walls in sorted(chosen, key=lambda x: _topo_elevation(x[0], scale)):
         read, widths, unread, missed = [], [], 0, []
         for w in walls:
@@ -19269,7 +19401,8 @@ def _ifc_topology(model, tolerance=None, storeys=None, shapes=False):
                 widths.append(width)
         tol = float(tolerance) if tolerance else max([x for x in widths if x <= 1.0] or [0.2]) / 2.0 + 0.05
         rec = {"storey": _ifc_text(s.Name), "elevation": round(_topo_elevation(s, scale), 3)}
-        rec.update(_topo_plan(read, tol, north, shapes))
+        level = _topo_elevation(s, scale) if s.ObjectPlacement is None else (_cs_placement(s.ObjectPlacement) or _cs_axes(None))[3][2] * scale
+        rec.update(_topo_plan(read, tol, north, shapes, lambda rooms, union, meets: yards(rooms, union, level, meets)))
         rec.update({"walls": len([w for w in walls if not w.is_a("IfcVirtualElement")]), "lines": len([w for w in walls if w.is_a("IfcVirtualElement")]), "unread": unread, "unread_walls": missed, "tolerance": round(tol, 3), "north": north[2]})
         if shapes:
             rec["_storey"] = s

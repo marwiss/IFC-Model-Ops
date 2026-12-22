@@ -570,6 +570,11 @@ for every program that models through them: buttons and the mouse, code and AI, 
   `remove_representation` takes the shape off a whole whose parts have theirs; `rebuild_as_extrusion` makes BREPs and triangle meshes
   that are prisms IfcExtrudedAreaSolids, on request with the holes of a wall as openings; `merge_stacked` makes walls and columns
   split by storey one; `repair_geometry` takes away repeated points, faces without area and representations without items.
+- **Courtyards** (catalogue 1.48.0): the topology no longer takes a courtyard for a room. A closed area inside the building is one when
+  nothing lies above it while every other room of the storey is covered, or when an external space stands in it; it is listed under
+  `courtyards` with why, `create_spaces` makes no room of it, and the walls, doors and windows along it are external (IsExternal and the
+  space boundaries). `create_spaces` makes an outdoor space of a listed room with `external` true. Without slabs or a roof the model
+  does not tell, and the area stays a room as before; an IsExternal that the model had already stays, with a note.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
