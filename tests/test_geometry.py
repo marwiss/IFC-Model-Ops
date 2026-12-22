@@ -909,5 +909,68 @@ class ReshapeTest(GeometryTest):
         self.assertEqual(rule_errors(model), [])
 
 
+class TypeEditTest(GeometryTest):
+    """edit_type for profiled types, layers' roles and membranes, and a strip footing's sizes."""
+
+    @staticmethod
+    def profile(x, y):
+        return {"profile": "rectangle", "x": x, "y": y, "radius": None, "wall": None, "flange": None, "fillet": None, "section": None}
+
+    def test_profile_and_material(self):
+        """A column, a beam and a footing under a wall follow their types' new profiles, the footing with its top where it was."""
+        for schema in SCHEMAS[1:]:
+            with self.subTest(schema):
+                types = [{"tool": "define_type", "kind": k, "name": k, "layers": None, "predefined_type": None, "material": "Pine", "material_category": "wood", "profile": self.profile(0.2, 0.3)} for k in ("column", "beam", "footing")]
+                shape = {"profile": "type", "x": None, "y": None, "radius": None, "outline": None, "depth": 3, "along": "z"}
+                element = {"tool": "create_element", "storey": "Plan 1", "name": None, "predefined_type": None, "object_type": None, "at": [9, 0], "z": None, "rotation": None, "stair": None, "part_of": None, "host": None}
+                model, cs = made(types + [dict(element, ifc_class="IfcColumn", type="new-1", shape=shape), dict(element, ifc_class="IfcBeam", type="new-2", shape=dict(shape, along="x")),
+                                          wall([0, 0], [5, 0]), {"tool": "create_footings", "ids": ["new-6"], "width": None, "depth": None, "name": None, "type": "new-3"}], schema)
+                t, footing = cs.refs["new-3"], cs.refs["new-7"]
+                self.assertEqual({k: round(quantities(footing)[k], 6) for k in ("Length", "Width", "Height")}, {"Length": 5.0, "Width": 0.2, "Height": 0.3})
+                n = len(model.by_type("IfcProfileDef"))
+                cs.apply([{"tool": "edit_type", "id": "new-%d" % i, "profile": self.profile(0.4, 0.5), "material": "Concrete", "material_category": "concrete"} for i in (1, 2, 3)] +
+                         [{"tool": "edit_type", "id": t.GlobalId, "name": "Grund", "predefined_type": "STRIP_FOOTING"}])
+                self.assertEqual([round(measure(cs.refs["new-%d" % i])[0], 6) for i in (4, 5, 7)], [0.6, 0.6, 1.0])
+                self.assertEqual({round(p[2], 6) for p in measure(footing)[1]}, {0.0, -0.5})
+                self.assertEqual({k: round(quantities(footing)[k], 6) for k in ("Length", "Width", "Height")}, {"Length": 5.0, "Width": 0.4, "Height": 0.5})
+                profiles = cs.type_material(t, "IfcMaterialProfileSet")
+                self.assertEqual((t.Name, profiles.Name, profiles.MaterialProfiles[0].Material.Name, len(model.by_type("IfcProfileDef"))), ("Grund", "Grund", "Concrete", n))
+                self.sound(model, *[cs.refs["new-%d" % i] for i in (4, 5, 7)])
+                for step, text in (({"id": "new-1", "layers": []}, "has no layers"), ({"id": "new-1", "material_category": "wood"}, "comes with material"), ({"id": "new-3", "profile": dict(self.profile(None, None), profile="circle", radius=1)}, "is a rectangle")):
+                    with self.assertRaises(core.ModelOpsError) as caught:
+                        cs.apply([dict({"tool": "edit_type"}, **step)])
+                    self.assertIn(text, str(caught.exception))
+
+    def test_material_alone(self):
+        """A type with a material alone gets another in every schema, and in IFC4 and later a profile."""
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs = made([{"tool": "define_type", "kind": "column", "name": "C", "layers": None, "predefined_type": None, "material": "Pine"}, {"tool": "edit_type", "id": "new-1", "material": "Oak"}], schema)
+                self.assertEqual(el.get_material(cs.refs["new-1"]).Name, "Oak")
+                step = {"tool": "edit_type", "id": "new-1", "profile": self.profile(0.1, 0.1)}
+                if schema == "IFC2X3":
+                    with self.assertRaises(core.ModelOpsError):
+                        cs.apply([step])
+                else:
+                    cs.apply([step])
+                    self.assertEqual(cs.type_material(cs.refs["new-1"], "IfcMaterialProfileSet").MaterialProfiles[0].Material.Name, "Oak")
+                self.assertEqual(rule_errors(model), [])
+
+    def test_roles_and_membranes(self):
+        layers = [{"material": "Brick", "thickness": 0.1, "category": None, "role": "Weather screen"}, {"material": "Foil", "thickness": 0, "category": None, "role": None}, {"material": "Wool", "thickness": 0.1, "category": None, "role": "insulation"}]
+        for schema in SCHEMAS[1:]:
+            with self.subTest(schema):
+                model, cs = made([{"tool": "define_type", "kind": "wall", "name": "W", "predefined_type": None, "layers": layers}, dict(wall([0, 0], [4, 0]), type="new-1", thickness=None)], schema)
+                s = cs.type_layers(cs.refs["new-1"])
+                self.assertEqual([(x.Category, x.LayerThickness) for x in s.MaterialLayers], [("Weather screen", 0.1), (None, 0.0), ("Insulation", 0.1)])
+                new = [{k: v for k, v in x.items() if k != "role"} for x in layers]
+                cs.apply([{"tool": "edit_type", "id": "new-1", "layers": [dict(new[2], thickness=0.2), new[1], dict(layers[0], role=None), new[0]]}])
+                self.assertEqual([(x.Material.Name, x.Category) for x in s.MaterialLayers], [("Wool", "Insulation"), ("Foil", None), ("Brick", None), ("Brick", "Weather screen")])
+                self.assertAlmostEqual(measure(cs.refs["new-2"])[0], 0.4 * 12, 6)
+                self.sound(model, cs.refs["new-2"])
+        self.refused([{"tool": "define_type", "kind": "wall", "name": "W", "predefined_type": None, "layers": layers}], "layer 2: thickness must be greater", "IFC2X3")
+        self.refused([{"tool": "define_type", "kind": "wall", "name": "W", "predefined_type": None, "layers": layers[1:2]}], "needs a layer with a thickness")
+
+
 if __name__ == "__main__":
     unittest.main()

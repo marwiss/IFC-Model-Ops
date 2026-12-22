@@ -652,6 +652,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   that take a new height or are put into the surface. `parameters` reads a stair's measures back.
 - **A slab at a height of its own** (1.57.0, catalogue 1.48.0): `create_slab` and `edit_element` take `top`, the metres its top lies above
   the storey, for a landing inside a stair, a split level or a roof deck; with `slope` or `falls` the height they start from.
+- **Types edited further** (1.57.0, catalogue 1.48.0): `edit_type` takes `profile`, `material` and `material_category` for a column, beam or
+  footing type, whose elements follow; a layer's `role` may be a text of its own, is kept when left out of `edit_type`, and a membrane may
+  be 0 m thick (IFC4 and later). A footing swept along a wall gets its Length, Width and Height the right way round.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

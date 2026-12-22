@@ -65,6 +65,19 @@ class ComputeQuantities(unittest.TestCase):
         core.ChangeSet(m).apply(HOUSE)
         return m
 
+    def test_strip_footing(self):
+        """A footing swept along its wall is measured as long as the wall, its profile's width and height the right way round (1.57.0)."""
+        rectangle = {"profile": "rectangle", "x": 0.8, "y": 0.3, "radius": None, "wall": None, "flange": None, "fillet": None, "section": None}
+        for schema in ("IFC4", "IFC4X3_ADD2"):
+            m = self.house(schema)
+            core.ChangeSet(m).apply([{"tool": "define_type", "kind": "footing", "name": "G", "layers": None, "predefined_type": None, "profile": rectangle},
+                                     {"tool": "create_footings", "ids": [m.by_type("IfcWall")[0].GlobalId], "width": None, "depth": None, "name": None, "type": "new-1"}])
+            strip_quantities(m)
+            footing = m.by_type("IfcFooting")[0]
+            core.ChangeSet(m).apply([{"tool": "compute_quantities", "ids": [footing.GlobalId]}])
+            q = own(footing, "Qto_FootingBaseQuantities")[0]
+            self.assertEqual({k: round(q[k], 6) for k in ("Length", "Width", "Height", "GrossVolume")}, {"Length": 6.0, "Width": 0.8, "Height": 0.3, "GrossVolume": 1.44}, schema)
+
     def test_whole_model_after_the_sets_are_gone(self):
         for schema in ("IFC4", "IFC4X3_ADD2"):
             m = self.house(schema)

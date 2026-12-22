@@ -897,7 +897,7 @@ OPERATION_FIELDS = {
     "create_phase": "name:200 identification:200 description:200 schedule predefined_type start finish sequence_after",
     "assign_phase": "ids phase remove",
     "remove_phase": "id confirm",
-    "edit_type": "id name:200 predefined_type layers(material thickness category role)",
+    "edit_type": "id name:200 predefined_type layers(material thickness category role) profile(profile x y radius wall flange fillet section) material material_category",
     "create_site": "name:200 long_name:200 description:200 at elevation rotation",
     "create_grid": "name:200 container storeys rectangular(x_spacing x_count y_spacing y_count) radial(center radii angles start_angle end_angle inner outer) u_axes(tag start end arc(center radius start_angle end_angle)) v_axes(tag start end arc(center radius start_angle end_angle)) origin rotation",
     "edit_grid": "grid changes(tag move rename:200 add start end arc(center radius start_angle end_angle) remove)",
@@ -15915,15 +15915,17 @@ class _ChangeSet(_WallForms, _SolidForms):
         for material, thick, category, role in parsed:
             layer = self.m.create_entity("IfcMaterialLayer", Material=self.named_material(material, None if old else category), LayerThickness=round(self.u(thick), 9))
             if role is not None and not old:
-                layer.Category = self.LAYER_ROLES[role][0 if self.m.schema == "IFC4" else 1]
+                layer.Category = self.layer_role(role)
             made.append(layer)
         t = self.root(ifc_class, name)
         t.PredefinedType = value
         self.associate(t, self.m.create_entity("IfcMaterialLayerSet", MaterialLayers=made[::-1] if kind == "roof" else made, LayerSetName=name))
         self.register(t)
 
-    def parse_layers(self, layers):
-        """define_type's and edit_type's layers checked: [(material, thickness in metres, category or None, role or None)]."""
+    def parse_layers(self, layers, keep=False):
+        """define_type's and edit_type's layers checked: [(material, thickness in metres, category or None, role or None)]. Since catalogue
+        1.48.0 a role is one of LAYER_ROLES or a text of the person's, with keep (edit_type) False when it is left out, and a layer
+        may be 0 m thick, as IFC4 has a membrane; IFC2X3 requires a thickness of every layer."""
         if not isinstance(layers, (list, tuple)) or not layers or len(layers) > self.MAX_LAYERS:
             raise DataspatiumError("layers must be a list of 1 to %d {material, thickness}, the thickness in metres" % self.MAX_LAYERS)
         parsed = []
@@ -15932,18 +15934,25 @@ class _ChangeSet(_WallForms, _SolidForms):
             if not material:
                 raise DataspatiumError("layer %d needs a material" % (i + 1))
             category = str(layer.get("category") or "").strip().lower() or None
-            role = str(layer.get("role") or "").strip().lower().replace(" ", "_").replace("-", "_") or None
+            role = str(layer.get("role") or "").strip()[:255] or None
+            known = (role or "").lower().replace(" ", "_").replace("-", "_")
+            role = known if known in self.LAYER_ROLES else False if keep and "role" not in layer else role
             if category is not None and category not in self.MATERIAL_CATEGORIES:
                 raise DataspatiumError("layer %d: category must be one of %s, or null" % (i + 1, ", ".join(self.MATERIAL_CATEGORIES)))
-            if role is not None and role not in self.LAYER_ROLES:
-                raise DataspatiumError("layer %d: role must be one of %s, or null" % (i + 1, ", ".join(self.LAYER_ROLES)))
             try:
-                parsed.append((material, _cs_num(layer, "thickness", positive=True), category, role))
+                membrane = self.m.schema != "IFC2X3" and layer.get("thickness") in (0, 0.0)
+                parsed.append((material, 0.0 if membrane else _cs_num(layer, "thickness", positive=True), category, role))
             except DataspatiumError as exc:
                 raise DataspatiumError("layer %d: %s" % (i + 1, exc))
+        if not any(p[1] for p in parsed):
+            raise DataspatiumError("layer 1: a type needs a layer with a thickness; only its membranes may be 0 m thick")
         if sum(p[1] for p in parsed) > self.MAX_LAYERS_THICKNESS:
             raise DataspatiumError("the layers add up to more than %g m" % self.MAX_LAYERS_THICKNESS)
         return parsed
+
+    def layer_role(self, role):
+        """IfcMaterialLayer.Category for a role of LAYER_ROLES, or the text given."""
+        return self.LAYER_ROLES[role][0 if self.m.schema == "IFC4" else 1] if role in self.LAYER_ROLES else role
 
     def material_clash(self, name, category):
         """Why the file's IfcMaterial of that name cannot take the category (named_material), or None."""
@@ -16730,10 +16739,16 @@ class _ChangeSet(_WallForms, _SolidForms):
             raise DataspatiumError("id must name a type, not the %s #%d" % (t.is_a(), t.id()))
         label = "%s #%d %r" % (t.is_a(), t.id(), _ifc_text(t.Name) or "")
         s = self.type_layers(t)
-        if s is None:
+        profiled = s is None and any(t.is_a(x) for x in self.PROFILED_TYPES)  # catalogue 1.48.0
+        if s is None and not profiled:
             raise DataspatiumError("%s has no material layers (IfcMaterialLayerSet): edit_type changes the layers of a wall, slab, roof or covering type; a door's or window's lining is edit_fill_type's" % label)
-        if not any(op.get(k) is not None for k in ("name", "predefined_type", "layers")):
-            raise DataspatiumError("nothing to change: give name, predefined_type or layers, and null for the rest")
+        if not any(op.get(k) is not None for k in ("name", "predefined_type", "layers", "profile", "material", "material_category")):
+            raise DataspatiumError("nothing to change: give name, predefined_type or %s, and null for the rest" % ("profile or material" if profiled else "layers"))
+        if profiled and op.get("layers") is not None:
+            raise DataspatiumError("%s has no layers; it takes profile, material and material_category" % label)
+        if not profiled and any(op.get(k) is not None for k in ("profile", "material", "material_category")):
+            raise DataspatiumError("%s has its materials in its layers; profile and material are for a column, beam or footing type" % label)
+        change = self.profile_change(t, op, label) if profiled else None
         roof = t.is_a("IfcSlabType") and str(getattr(t, "PredefinedType", None) or "") == "ROOF"
         name = None
         if op.get("name") is not None:
@@ -16755,7 +16770,7 @@ class _ChangeSet(_WallForms, _SolidForms):
                 raise DataspatiumError("%s is not a PredefinedType of %s in %s; it takes %s" % (value, label, self.m.schema, ", ".join(allowed)))
         parsed, users, plans, old = None, [], [], self.m.schema == "IFC2X3"
         if op.get("layers") is not None:
-            parsed = self.parse_layers(op["layers"])
+            parsed = self.parse_layers(op["layers"], keep=True)
             for material, _thick, category, _role in parsed:
                 clash = None if old else self.material_clash(material, category)
                 if clash:
@@ -16789,8 +16804,10 @@ class _ChangeSet(_WallForms, _SolidForms):
                 self.notes.append("type %s: %s %s no layer set usage of its layers, so %s kept %s body as it was"
                                   % (_ifc_text(t.Name), ", ".join(self.element_label(o) for o in loose[:10]) + (" and %d more" % (len(loose) - 10) if len(loose) > 10 else ""),
                                      "has" if len(loose) == 1 else "have", "it" if len(loose) == 1 else "they", "its" if len(loose) == 1 else "their"))
+        if change is not None:
+            self.apply_profile_change(t, change, name)
         if name is not None:
-            if s.LayerSetName is not None and str(s.LayerSetName).strip().lower() == str(t.Name or "").strip().lower():
+            if s is not None and s.LayerSetName is not None and str(s.LayerSetName).strip().lower() == str(t.Name or "").strip().lower():
                 s.LayerSetName = name
             t.Name = name
         if value is not None:
@@ -16809,6 +16826,106 @@ class _ChangeSet(_WallForms, _SolidForms):
                                 out[e.id()] = (e, usage)
         return [out[i] for i in sorted(out)]
 
+    PROFILED_TYPES = {"IfcColumnType": "column", "IfcBeamType": "beam", "IfcFootingType": "footing"}
+
+    def profile_change(self, t, op, label):
+        """edit_type's profile, material and material_category for a column, beam or footing type (catalogue 1.48.0), checked before anything
+        changes: {"set": its IfcMaterialProfileSet or None, "item": the set's profile, "op": the step}."""
+        category = str(op.get("material_category") or "").strip().lower() or None
+        material = str(op.get("material") or "").strip()[:255] or None
+        if category is not None and category not in self.MATERIAL_CATEGORIES:
+            raise DataspatiumError("material_category must be one of %s, or null" % ", ".join(self.MATERIAL_CATEGORIES))
+        if category is not None and material is None:
+            raise DataspatiumError("material_category comes with material, the name of the material it is the category of")
+        clash = self.material_clash(material, category) if material is not None and self.m.schema != "IFC2X3" else None
+        if clash:
+            raise DataspatiumError(clash)
+        profiles = self.type_material(t, "IfcMaterialProfileSet") if self.m.schema != "IFC2X3" else None
+        items = list(profiles.MaterialProfiles or ()) if profiles is not None else []
+        if profiles is not None and (material is not None or op.get("profile") is not None):
+            if len(items) != 1:
+                raise DataspatiumError("%s has %d profiles in its set; edit_type changes a type with one" % (label, len(items)))
+            others = [x for r in self.m.get_inverse(profiles) if r.is_a("IfcRelAssociatesMaterial") for x in (r.RelatedObjects or ()) if x.is_a("IfcTypeObject") and x.id() != t.id()]
+            if others:
+                raise DataspatiumError("the profile of %s is also that of %s, which would change with it" % (label, ", ".join(self.element_label(x) for x in others[:5])))
+        if op.get("profile") is not None:
+            if self.m.schema == "IFC2X3":
+                raise DataspatiumError("IFC2X3 has no material profile sets, so a type cannot carry a profile there; give each element its shape")
+            if t.is_a("IfcFootingType") and str((op["profile"] or {}).get("profile") if isinstance(op["profile"], dict) else "") != "rectangle":
+                raise DataspatiumError("a footing type's profile is a rectangle, its width (x) and depth (y)")
+        return {"set": profiles, "item": items[0] if items else None, "op": op, "category": category, "material": material}
+
+    def apply_profile_change(self, t, change, name):
+        """Write profile_change's: the material, and the profile, which every element drawn with the type's then has; a footing swept along
+        its wall keeps its top."""
+        op, profiles, item, old = change["op"], change["set"], change["item"], self.m.schema == "IFC2X3"
+        material, category = change["material"], change["category"]
+        if name is not None:
+            for x in (profiles, item):
+                if x is not None and _ifc_text(x.Name) == _ifc_text(t.Name):
+                    x.Name = name
+        if material is None and op.get("profile") is None:
+            return
+        if old and category:
+            self.notes.append("type %s: IFC2X3 has no material categories, so it was left out" % _ifc_text(t.Name))
+        if profiles is None:  # a type with a material alone, or none
+            rels = [r for r in (t.HasAssociations or ()) if r.is_a("IfcRelAssociatesMaterial")]
+            was = next((r.RelatingMaterial for r in rels if r.RelatingMaterial.is_a("IfcMaterial")), None)
+            for r in rels:
+                rest = [x for x in r.RelatedObjects if x.id() != t.id()]
+                if rest:
+                    r.RelatedObjects = rest
+                else:
+                    self.remove_relation(r)
+            if op.get("profile") is None:
+                self.associate(t, self.named_material(material, None if old else category))
+                return
+            self.type_profile(t, op, self.PROFILED_TYPES[t.is_a()], name or _ifc_text(t.Name) or "Profile", material or (_ifc_text(was.Name) if was is not None else None), category)
+            loose = self.type_occurrences(t)
+            if loose:
+                self.notes.append("type %s has a profile now; its %d elements keep the shapes of their own" % (_ifc_text(t.Name), len(loose)))
+            return
+        if material is not None:
+            item.Material = self.named_material(material, category)
+        if op.get("profile") is None:
+            return
+        shape = self.element_shape(dict(op["profile"], depth=None, along="z", outline=None))
+        if shape["profile"] in ("polygon", "type"):
+            raise DataspatiumError("a type's profile is a rectangle, a circle or a section")
+        was = item.Profile
+        label = shape.get("section") or str(op["profile"].get("section") or "").strip()[:60] or name or _ifc_text(t.Name)
+        new = self.profile_def(shape, self.m.createIfcAxis2Placement2D(self.point(0.0, 0.0), None), label)
+        swept = [x for x in self.m.get_inverse(was) if x.is_a("IfcSweptAreaSolid")] if was is not None else []
+        item.Profile = new
+        for x in swept:
+            x.SweptArea = new
+        users, loose, cut = {x.id() for x in swept}, [], []
+        for e in self.type_occurrences(t):
+            rep = getattr(e, "Representation", None)
+            mine = [x for r in (rep.Representations if rep is not None else ()) for x in self.m.traverse(r) if x.id() in users]
+            if not mine:
+                loose.append(e)
+                continue
+            P = _cs_placement(e.ObjectPlacement)
+            if e.is_a("IfcFooting") and was.is_a("IfcRectangleProfileDef") and P is not None and abs(_cs_compose(P, _cs_axes(mine[0].Position))[1][2]) > 1.0 - 1e-6:
+                deeper = self.u(shape["y"]) - float(was.YDim)
+                self.shift(e, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0]], (0.0, 0.0, -deeper / 2.0))
+                if abs(self.u(shape["x"]) - float(was.XDim)) > 1e-9 and (getattr(e, "ConnectedTo", None) or getattr(e, "ConnectedFrom", None)):
+                    cut.append(e)
+            self.touch(e)
+        self.drop(was)
+        if loose:
+            self.notes.append("type %s: %s drawn with a shape of %s own, not the type's profile, and kept it"
+                              % (_ifc_text(t.Name), ", ".join(self.element_label(x) for x in loose[:10]) + (" and %d more were" % (len(loose) - 10) if len(loose) > 10 else " was" if len(loose) == 1 else " were"),
+                                 "its" if len(loose) == 1 else "their"))
+        if cut:
+            self.notes.append("type %s: the footings %s keep their lengths, cut where they met at the old width: make them anew for corners that close" % (_ifc_text(t.Name), ", ".join(self.element_label(x) for x in cut[:10])))
+
+    @staticmethod
+    def type_occurrences(t):
+        """The elements of a type."""
+        return [o for rel in (getattr(t, "Types", None) or getattr(t, "ObjectTypeOf", None) or ()) for o in (rel.RelatedObjects or ())]
+
     def relayer(self, s, parsed):
         """Write parsed layers (parse_layers, in the set's order) into the IfcMaterialLayerSet s in place: its first layers keep their
         entities with a new material, thickness and role (the name and description of one whose material changes go), new ones are
@@ -16816,6 +16933,12 @@ class _ChangeSet(_WallForms, _SolidForms):
         old = self.m.schema == "IFC2X3"
         was = list(s.MaterialLayers or ())
         made = []
+        kept, left = [], [(_ifc_text(x.Material.Name) if x.Material is not None else None, getattr(x, "Category", None)) for x in was]
+        for i, (material, _t, _c, role) in enumerate(parsed):  # a role left out: that of the set's layer of the material, first the one at its place
+            at = next((k for k in [i] + list(range(len(left))) if role is False and k < len(left) and left[k] is not None and left[k][0] == material), None)
+            kept.append(left[at][1] if at is not None else None)
+            if at is not None:
+                left[at] = None
         for i, (material, thick, category, role) in enumerate(parsed):
             mat = self.named_material(material, None if old else category)
             layer = was[i] if i < len(was) else self.m.create_entity("IfcMaterialLayer", Material=mat, LayerThickness=0.0)
@@ -16826,7 +16949,7 @@ class _ChangeSet(_WallForms, _SolidForms):
                         setattr(layer, attribute, None)
             layer.LayerThickness = round(self.u(thick), 9)
             if not old:
-                layer.Category = self.LAYER_ROLES[role][0 if self.m.schema == "IFC4" else 1] if role is not None else None
+                layer.Category = kept[i] if role is False else self.layer_role(role)
             made.append(layer)
         s.MaterialLayers = made
         for layer in was[len(made):]:
@@ -19947,7 +20070,8 @@ class _ChangeSet(_WallForms, _SolidForms):
     def qto_footing(self, footing):
         """A footing of one profile extruded at right angles to it (right_prism): its volumes as a flight's (qto_flight) and, when it
         stands as create_element draws footings (its profile in the plan, extruded up), Height the extrusion's and for a rectangle
-        Length and Width its longer and shorter side; qto_profile's Length would be a standing footing's height. None for another
+        Length and Width its longer and shorter side; one swept along a wall has its Length along it, and its rectangle's
+        Width across and Height up; qto_profile's Length would be a standing footing's height. None for another
         form."""
         face = self.right_prism(footing)
         values = self.qto_flight(footing, face) if face is not None else None
@@ -19955,6 +20079,10 @@ class _ChangeSet(_WallForms, _SolidForms):
             values["Height"] = ("length", face[5])
             if face[3] is not None:
                 values.update({"Length": ("length", max(face[3])), "Width": ("length", min(face[3]))})
+        elif values and face[4] < 1e-6 and face[3] is not None:  # swept along its wall, as create_footings draws one of a type (1.57.0)
+            M = _cs_compose(_cs_placement(footing.ObjectPlacement), _cs_axes(self.body_item(footing)[1].Position))
+            across, up = face[3] if abs(M[1][2]) > abs(M[0][2]) else face[3][::-1]
+            values.update({"Length": ("length", face[5]), "Width": ("length", across), "Height": ("length", up)})
         return values
 
     def qto_roof(self, roof):
