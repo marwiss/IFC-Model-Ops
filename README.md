@@ -594,6 +594,10 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Assets and inventories** (catalogue 1.48.0): `create_group` makes an IfcAsset of elements and an IfcInventory of assets, spaces or
   furniture, and `set_asset` gives them identification, owner and user (organisations, never persons), date and values in the project's
   currency. IFC2X3, which requires values and persons of them, is refused.
+- **Deleting more than elements** (catalogue 1.48.0): `delete_elements` takes materials, documents, classes, classifications and library
+  references too, with the references under them and the relationships that gave them to something, where it stopped with an error
+  before; a material still used in a layer, a profile or a constituent set is refused. A cost item goes with those nested in it, and the
+  values and organisations that only a deleted cost item, group or actor had go too.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

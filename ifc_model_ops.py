@@ -7785,6 +7785,10 @@ class _ChangeSet:
         if op.get("confirm") is not True:
             raise DataspatiumError("deleting needs confirm: true, which the person gives")
         targets = list({e.id(): e for e in self.elements(op)}.values())
+        resources = [e for e in targets if not e.is_a("IfcRoot")]
+        targets = [e for e in targets if e.is_a("IfcRoot")]
+        if resources:
+            self.check_resources(resources)
         contents = op.get("contents")
         if contents not in (None,) + self.CONTENTS:
             raise DataspatiumError("contents is delete (what the deleted holds goes too) or move (it is put in container, or the nearest container that may hold it), or null, not %r" % (contents,))
@@ -7799,12 +7803,16 @@ class _ChangeSet:
             if e.is_a("IfcTask") or e.is_a("IfcWorkControl"):  # since 1.39.0: its time, sequences and assignments go with it there
                 raise DataspatiumError("#%d %r is a phase or its schedule: remove a phase with remove_phase" % (e.id(), _ifc_text(e.Name) or ""))
         self.check_contents(targets, contents)
+        if resources:
+            self.delete_resources(resources)
+        costs = self.costs_below(targets)
         held = {}  # the id of what goes as the contents of a spatial element deleted: the id of that element
         if contents == "delete":
             targets, held = self.with_contents(targets)
         elif contents == "move":
             self.move_contents(targets, given)
         ids = {e.id() for e in targets}
+        loose = []  # ids of the values and actors that only what is deleted had
         left, holders, going = [], {}, []  # ids of the placements and relationships the deleted products used, for afterwards
         for e in targets:
             eid = e.id()
@@ -7818,8 +7826,11 @@ class _ChangeSet:
             parts = list({p.id(): p for p in self.parts_of(e) + self.nested_of(e) + ([] if contents == "move" else self.coverings_of(e)) + self.ports_of(e)
                           if p.id() not in ids}.values())
             ids |= {p.id() for p in parts}
+            parts += [p for p in costs.get(eid, ()) if p.id() not in ids]
+            ids |= {p.id() for p in parts}
             for f in fillings + parts + [e]:
                 fid = f.id()
+                loose += self.own_facts(f)
                 rec = self.record(f, self.container(f))
                 if fid != eid or fid in held:
                     rec["with"] = eid if fid != eid else held[fid]
@@ -7853,6 +7864,114 @@ class _ChangeSet:
                 left.append(holder.ObjectPlacement.id() if holder.ObjectPlacement is not None else 0)
                 ifcopenshell.api.root.remove_product(self.m, product=holder)
         self.sweep_left([i for i in left if i])
+        for i in dict.fromkeys(loose):
+            try:
+                self.drop(self.m.by_id(i))
+            except Exception:
+                continue  # removed with what it belonged to
+
+    # ---- deleting what is no element: resources, cost items and actors: begin --------------------------------------------------
+    DELETED_RESOURCES = ("IfcMaterial", "IfcDocumentReference", "IfcDocumentInformation", "IfcClassificationReference", "IfcClassification", "IfcLibraryReference", "IfcLibraryInformation")
+
+    @staticmethod
+    def own_facts(e):
+        """The ids of the resources an actor, a cost item or a cost schedule names (its organisation, its values), dropped after it
+        when nothing else has them. Another object's go with IfcOpenShell's remove_product."""
+        if not any(e.is_a(c) for c in ("IfcActor", "IfcControl", "IfcGroup")):
+            return []
+        out = []
+        for v in e.get_info(recursive=False).values():
+            for x in v if isinstance(v, (list, tuple)) else (v,):
+                if hasattr(x, "is_a") and x.id() and not x.is_a("IfcRoot") and not x.is_a("IfcOwnerHistory"):
+                    out.append(x.id())
+        return out
+
+    def costs_below(self, targets):
+        """{a cost item's id: the cost items nested in it, all the way down}, which go with it; a note says which cost items a
+        deleted cost schedule leaves without one."""
+        out, given = {}, {e.id() for e in targets}
+
+        def below(e):
+            found = [p for r in (getattr(e, "IsNestedBy", None) or getattr(e, "IsDecomposedBy", None) or ()) if r.is_a("IfcRelNests") for p in r.RelatedObjects or () if p.is_a("IfcCostItem")]
+            return [x for p in found for x in [p] + below(p)]
+        for e in targets:
+            if e.is_a("IfcCostItem"):
+                out[e.id()] = below(e)
+        gone = given | {x.id() for v in out.values() for x in v}
+        for e in targets:
+            if e.is_a("IfcCostSchedule"):
+                items = [x for r in (e.Controls or ()) for x in r.RelatedObjects or () if x.is_a("IfcCostItem") and x.id() not in gone]
+                if items:
+                    self.notes.append("the cost schedule %r was deleted; its %d cost items stay without one: %s" % (_ifc_text(e.Name) or "", len(items), _ifc_list([self.element_label(x) for x in items])))
+        return out
+
+    def resources_below(self, e):
+        """A classification, a document or a reference with the references under it, the deepest first."""
+        out = []
+        for x in sorted(self.m.get_inverse(e), key=lambda x: x.id()):
+            if (x.is_a("IfcClassificationReference") and x.ReferencedSource == e) or (x.is_a("IfcDocumentReference") and getattr(x, "ReferencedDocument", None) == e) \
+                    or (x.is_a("IfcLibraryReference") and getattr(x, "ReferencedLibrary", None) == e):
+                out += self.resources_below(x)
+        if e.is_a("IfcDocumentInformation") and self.m.schema == "IFC2X3":
+            out += list(e.DocumentReferences or ())
+        return out + [e]
+
+    def check_resources(self, resources):
+        """The resources delete_elements takes (DELETED_RESOURCES), each used by nothing that would be left broken: a material in a
+        layer, a profile or a constituent set, or in a list, is the type's or the element's to change first."""
+        for e in resources:
+            if not any(e.is_a(c) for c in self.DELETED_RESOURCES):
+                raise DataspatiumError("#%d is an %s: delete_elements deletes objects, materials, documents, classes and library references, not other resources" % (e.id(), e.is_a()))
+            for x in self.resources_below(e):
+                for user in self.m.get_inverse(x):
+                    if user.is_a("IfcRelAssociatesDocument") and any(self.is_drawing(o) for o in user.RelatedObjects or ()):
+                        raise DataspatiumError("the document #%d %r is a drawing's: change it with update_drawing, or remove the drawing" % (x.id(), _ifc_text(x.Name) or ""))
+                    if user.is_a("IfcMaterialLayer") or user.is_a("IfcMaterialList") or user.is_a("IfcMaterialProfile") or user.is_a("IfcMaterialConstituent"):
+                        raise DataspatiumError("the material #%d %r is in an %s (#%d) of a type or an element: change the layers (edit_type) or give another material (assign) first" % (
+                            x.id(), _ifc_text(x.Name) or "", user.is_a(), user.id()))
+
+    def delete_resources(self, resources):
+        """Materials, documents, classes and library references deleted (check_resources before): with the references under them, the
+        relationships that gave them to objects and to other resources, and a material's properties and style. A note counts what
+        lost them. What a reference refers to stays: the classification is the project's, the document its own."""
+        going = list({x.id(): x for e in resources for x in self.resources_below(e)}.values())
+        for x in going:
+            label, users = "%s #%d %r" % (x.is_a(), x.id(), _ifc_text(getattr(x, "Name", None)) or ""), []
+            for user in sorted(self.m.get_inverse(x), key=lambda u: u.id()):
+                if user.is_a("IfcRelAssociates"):
+                    users += list(user.RelatedObjects or ())
+                    self.remove_relation(user)
+                elif user.is_a("IfcExternalReferenceRelationship"):
+                    rest = [y for y in user.RelatedResourceObjects or () if y != x]
+                    if user.RelatingReference == x or not rest:
+                        users += [y for y in rest if user.RelatingReference == x]
+                        self.m.remove(user)
+                    else:
+                        user.RelatedResourceObjects = rest
+                elif user.is_a("IfcDocumentInformation"):  # IFC2X3 lists its references
+                    user.DocumentReferences = [y for y in user.DocumentReferences if y != x] or None
+                elif any(user.is_a(c) for c in ("IfcMaterialProperties", "IfcMaterialDefinitionRepresentation", "IfcMaterialRelationship", "IfcMaterialClassificationRelationship", "IfcDocumentInformationRelationship")
+                         if _ifc_declaration(self.schema_def(), c) is not None):
+                    held = [v.id() for a in user.get_info(recursive=False).values() for v in (a if isinstance(a, (list, tuple)) else (a,)) if hasattr(v, "is_a") and v.id() and v.id() != x.id()]
+                    self.m.remove(user)
+                    for i in held:
+                        try:
+                            v = self.m.by_id(i)
+                        except Exception:
+                            continue
+                        if not any(v.is_a(c) for c in self.DELETED_RESOURCES):
+                            self.drop(v)
+            for o in {o.id(): o for o in users}.values():
+                self.touch(o) if o.is_a("IfcRoot") else self._step_touched.add(o.id())
+            self.deleted.append(self.record(x))
+            if users:
+                self.notes.append("%s was taken off %s" % (label, self.counted({o.id(): o for o in users}.values())))
+            above = getattr(x, "ReferencedSource", None) or getattr(x, "ReferencedDocument", None) or getattr(x, "ReferencedLibrary", None)
+            if above is not None:
+                self.m.remove(x)
+            else:
+                self.drop(x)
+    # ---- deleting what is no element: end --------------------------------------------------------------------------------------
 
     def sweep_left(self, ids):
         """After delete_elements (1.33.0): a placement a deleted product had that nothing uses any more (one that a deleted opening

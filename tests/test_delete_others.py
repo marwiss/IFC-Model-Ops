@@ -1,0 +1,91 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Tests of delete_elements on what is no element (catalogue 1.48.0): groups, actors, cost items and schedules, materials, documents,
+classes and classifications, in IFC2X3, IFC4 and IFC 4.3; no relationship is left without what IFC requires it to relate.
+
+    uv run --no-project --with ifcopenshell --with ifc5d --with pytest python -I -m unittest discover -s tests
+"""
+import importlib.util
+import os
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+import ifc_model_ops as core  # noqa: E402
+if importlib.util.find_spec("ifcopenshell") is None:
+    raise unittest.SkipTest("needs IfcOpenShell")
+import ifcopenshell  # noqa: E402
+import ifcopenshell.guid  # noqa: E402
+from test_core import base_model, rule_errors  # noqa: E402
+
+WALL = {"tool": "create_wall", "storey": "Plan 1", "start": [0, 0], "end": [6, 0], "thickness": 0.2, "height": 3, "name": "A"}
+
+
+class DeleteOthersTest(unittest.TestCase):
+    def apply(self, model, *steps):
+        cs = core.ChangeSet(model)
+        cs.apply([dict(s) for s in steps])
+        return cs
+
+    def house(self, schema):
+        model = base_model(schema)
+        self.apply(model, {"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}], "grid": None}, WALL, {**WALL, "start": [0, 5], "end": [6, 5], "name": "B"},
+                   {"tool": "create_group", "ifc_class": "IfcGroup", "name": "G", "ids": ["new-1", "new-2"]},
+                   {"tool": "assign", "ids": ["new-1", "new-2"], "storey": None, "material": "Brick"},
+                   {"tool": "set_document", "ids": ["new-1"], "name": "Doc", "identification": "D1", "location": "https://example.org/d.pdf", "description": None},
+                   {"tool": "set_classification", "ids": ["new-1"], "system": "System", "code": "1.1", "name": "Wall", "uri": None, "parents": [{"code": "1", "name": "Walls", "uri": None}]})
+        own = next(iter(model.by_type("IfcOwnerHistory")), None)
+        make = lambda cls, **a: model.create_entity(cls, GlobalId=ifcopenshell.guid.new(), OwnerHistory=own, **a)  # noqa: E731
+        walls = model.by_type("IfcWall")
+        actor = make("IfcActor", Name="Actor", TheActor=model.create_entity("IfcOrganization", Name="Only the actor's"))
+        make("IfcRelAssignsToActor", RelatedObjects=walls, RelatingActor=actor)
+        schedule = make("IfcCostSchedule", Name="Schedule", **({"ID": "1", "PredefinedType": "NOTDEFINED"} if schema == "IFC2X3" else {}))
+        item, below = make("IfcCostItem", Name="Item"), make("IfcCostItem", Name="Below")
+        if schema != "IFC2X3":
+            below.CostValues = [model.create_entity("IfcCostValue", AppliedValue=model.create_entity("IfcMonetaryMeasure", 10.0))]
+        make("IfcRelNests", RelatingObject=item, RelatedObjects=[below])
+        make("IfcRelAssignsToControl", RelatedObjects=[item], RelatingControl=schedule)
+        make("IfcRelAssignsToControl", RelatedObjects=walls, RelatingControl=item)
+        return model
+
+    def test_each(self):
+        gone = {"IfcGroup": ("IfcRelAssignsToGroup",), "IfcActor": ("IfcRelAssignsToActor",), "IfcCostItem": ("IfcRelAssignsToControl", "IfcRelNests"), "IfcCostSchedule": (),
+                "IfcMaterial": ("IfcRelAssociatesMaterial",), "IfcDocumentReference": ("IfcRelAssociatesDocument",), "IfcClassificationReference": (),
+                "IfcClassification": ("IfcRelAssociatesClassification", "IfcClassificationReference")}
+        for schema in ("IFC2X3", "IFC4", "IFC4X3_ADD2"):
+            text = self.house(schema).to_string()
+            for cls, others in gone.items():
+                with self.subTest(schema=schema, cls=cls):
+                    model = ifcopenshell.file.from_string(text)
+                    target = next(e for e in model.by_type(cls) if cls != "IfcCostItem" or e.Name == "Item")
+                    if cls == "IfcClassificationReference":
+                        target = next(e for e in model.by_type(cls) if e.Name == "Wall")
+                    i = target.id()
+                    cs = self.apply(model, {"tool": "delete_elements", "ids": [i], "confirm": True})
+                    self.assertIn(i, [r["id"] for r in cs.deleted])
+                    self.assertEqual([len(model.by_type(c)) for c in others], [0] * len(others))
+                    self.assertEqual(len(model.by_type("IfcWall")), 2)
+                    if cls == "IfcActor":
+                        self.assertFalse([o for o in model.by_type("IfcOrganization") if o.Name == "Only the actor's"])
+                    if cls == "IfcCostItem":
+                        self.assertEqual([len(model.by_type("IfcCostItem")), len(model.by_type("IfcCostValue"))], [0, 0])
+                    if cls == "IfcCostSchedule":
+                        self.assertTrue(any("stay without one" in n for n in cs.notes))
+                    if cls == "IfcClassificationReference":
+                        self.assertEqual([len(model.by_type("IfcClassification")), [r.Name for r in model.by_type(cls)]], [1, [] if schema == "IFC2X3" else ["Walls"]])
+                        self.assertFalse([r for r in model.by_type("IfcRelAssociatesClassification") if any(o.is_a("IfcWall") for o in r.RelatedObjects)])
+                    if cls == "IfcMaterial":
+                        self.assertIn("was taken off 2 IfcWall", cs.notes[0])
+                    self.assertEqual(rule_errors(model), [])
+
+    def test_refusals(self):
+        model = self.house("IFC4")
+        self.apply(model, {"tool": "define_type", "kind": "wall", "name": "T", "layers": [{"material": "Brick", "thickness": 0.1}], "predefined_type": None})
+        for cls, why in (("IfcMaterial", "is in an IfcMaterialLayer"), ("IfcCartesianPoint", "not other resources")):
+            with self.assertRaisesRegex(core.ModelOpsError, why):
+                self.apply(model, {"tool": "delete_elements", "ids": [model.by_type(cls)[0].id()], "confirm": True})
+
+
+if __name__ == "__main__":
+    unittest.main()
