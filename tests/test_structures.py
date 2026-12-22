@@ -72,7 +72,7 @@ def reopened(model):
 
 
 def world(e):
-    return [round(float(v), 6) for v in placement.get_local_placement(e.ObjectPlacement)[:3, 3]]
+    return [round(float(v), 6) for v in (getattr(placement, "get_local_placement", None) or placement.get_placement)(e.ObjectPlacement)[:3, 3]]
 
 
 def members(g):
