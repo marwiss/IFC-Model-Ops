@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests of the geometry operations of 1.57.0 (catalogue 1.48.0): walls joined with a mitre, a butt or a tee, mitred ends that stay,
-in IFC2X3, IFC4 and IFC 4.3. Bodies are measured with IfcOpenShell's kernel, against exact volumes and corners and against the base
+leaning walls, in IFC2X3, IFC4 and IFC 4.3. Bodies are measured with IfcOpenShell's kernel, against exact volumes and corners and against the base
 quantities the core writes, and the models checked with the schemas' rules.
 
 Skipped without IfcOpenShell:
@@ -207,6 +207,106 @@ class MitreStaysTest(GeometryTest):
         cs.apply([{"tool": "edit_element", "id": a.GlobalId, "end": [4, 0]}])
         self.assertEqual(self.plan(a), {(0.0, -0.1), (4.0, -0.1), (4.0, 0.1), (0.0, 0.1)})
         self.assertEqual(sum("square now" in n for n in cs.notes), 1, cs.notes)
+
+
+class LeaningWallTest(GeometryTest):
+    """create_wall's and edit_element's slant (P-292)."""
+    TAN, COS = math.tan(math.radians(20)), math.cos(math.radians(20))
+    LAYERS = {"tool": "define_type", "kind": "wall", "name": "Leaning", "layers": [{"material": "Wood", "thickness": 0.05}, {"material": "Stud", "thickness": 0.15}]}
+
+    def test_body_and_window(self):
+        """The body leans toward the wall's left, its thickness at right angles to its faces, with a window that leans with it."""
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs = made([self.LAYERS, wall([0, 0], [4, 0], type="new-1", slant=20), opening("new-2", fill="window")], schema)
+                e, window = cs.refs["new-2"], cs.refs["new-3"]
+                half, far = 0.1 / self.COS, 3 * self.TAN
+                outer = {(x, round(y, 4), z) for x in (0.0, 4.0) for y, z in ((-half, 0.0), (half, 0.0), (far - half, 3.0), (far + half, 3.0))}
+                self.assertTrue(outer <= measure(e)[1], measure(e)[1])
+                self.assertAlmostEqual(measure(e)[0], (4 * 3 / self.COS - 1 * 2) * 0.2, 5)
+                self.assertEqual((quantities(e)["Width"], quantities(e)["Height"], quantities(e)["Length"]), (0.2, 3.0, 4.0))
+                usage = el.get_material(e)
+                self.assertEqual((usage.is_a(), usage.OffsetFromReferenceLine, usage.LayerSetDirection), ("IfcMaterialLayerSetUsage", -0.1, "AXIS2"))
+                leaf = measure(window)[1]
+                low, high = min(p[2] for p in leaf), max(p[2] for p in leaf)
+                self.assertAlmostEqual(high - low, 2 * self.COS + 0.05 * math.sin(math.radians(20)), 3)
+                self.assertAlmostEqual(sum(p[1] - p[2] * self.TAN for p in leaf), 0.0, 3, "in the middle between the faces")
+                self.assertEqual(cs.parameters(e)["slant"], 20.0)
+                self.assertEqual({k: cs.parameters(window)[k] for k in ("offset", "width", "sill", "height")}, {"offset": 1.0, "width": 1.0, "sill": 0.5, "height": 2.0})
+                self.sound(model, e)
+
+    def test_joints(self):
+        """Leaning walls meet at the corner all the way up: a mitre's two bodies share its whole face, a butt and a tee stop at the
+        other's leaning face."""
+        steps = [wall([0, 0], [4, 0], name="A", slant=20), wall([4, 0], [4, 5], name="B", slant=-10)]
+        for join in ("mitre", "butt", "tee"):
+            with self.subTest(join):
+                if join == "tee":
+                    steps = [wall([4, 1], [0, 1], name="A", slant=-20), wall([4, -3], [4, 5], name="B", slant=-10)]
+                model, cs = made(steps + [{"tool": "join_walls", "ids": ["new-1", "new-2"], "join": join}])
+                a, b = cs.refs["new-1"], cs.refs["new-2"]
+                shared = measure(a)[1] & measure(b)[1]
+                if join == "mitre":
+                    self.assertEqual(len(shared), 4, shared)
+                elif join == "butt":
+                    self.assertEqual(len(shared), 2, "the inner edge, from the floor to the top")
+                gap = [(4 + (p[2] * math.tan(math.radians(10))) - p[0]) * math.cos(math.radians(10)) for p in measure(a)[1] if p[0] > 2]
+                if join == "tee":
+                    for g in gap:
+                        self.assertAlmostEqual(g, 0.1, 3)
+                self.assertEqual(b.Representation.Representations[0].RepresentationType, "Clipping" if join != "tee" else "SweptSolid")
+                self.sound(model, a, b)
+
+    def test_joined_by_the_app(self):
+        """Without join_walls a corner of leaning walls is closed as one of upright walls, and an edit joins it anew."""
+        model, cs = made([wall([0, 0], [4, 0], slant=15), wall([4, 0], [4, 3])])
+        a, b = cs.refs["new-1"], cs.refs["new-2"]
+        self.assertEqual(len(model.by_type("IfcRelConnectsPathElements")), 1)
+        self.sound(model, a, b)
+        cs.apply([{"tool": "edit_element", "id": a.GlobalId, "height": 4, "start": [-1, 0]}, {"tool": "edit_element", "id": b.GlobalId, "slant": 5}])
+        self.assertEqual(len(model.by_type("IfcRelConnectsPathElements")), 1)
+        self.assertEqual(max(p[2] for p in measure(a)[1]), 4.0)
+        self.sound(model, a, b)
+
+    def test_leaned_and_raised(self):
+        """edit_element leans a wall and raises it again, its door with it, and mirrored it leans the other way."""
+        model, cs = made([wall([0, 0], [4, 0]), opening("new-1", fill="door", sill=0)])
+        e, door = cs.refs["new-1"], cs.refs["new-2"]
+        before = measure(e), measure(door)
+        cs.apply([{"tool": "edit_element", "id": e.GlobalId, "slant": -20}])
+        self.assertAlmostEqual(measure(e)[0], (4 * 3 / self.COS - 2 * 1) * 0.2 + self.sill(0.2, 1.0), 4)
+        cs.apply([{"tool": "edit_element", "id": "new-2", "offset": 2, "height": 1.8}])
+        self.assertEqual({k: cs.parameters(door)[k] for k in ("offset", "sill", "height")}, {"offset": 2.0, "sill": 0.0, "height": 1.8})
+        cs.apply([{"tool": "edit_element", "id": "new-2", "offset": 1, "height": 2}, {"tool": "mirror_elements", "ids": [e.GlobalId], "start": [0, 0], "end": [1, 0]}])
+        self.assertAlmostEqual(max(p[1] for p in measure(e)[1]), 3 * self.TAN + 0.1 / self.COS, 3)
+        self.assertEqual(rule_errors(model), [])
+        cs.apply([{"tool": "edit_element", "id": e.GlobalId, "slant": 0}])
+        self.assertEqual((round(measure(e)[0], 6), e.Representation.Representations[0].Items[0].SweptArea.is_a()), (round(before[0][0], 6), "IfcRectangleProfileDef"))
+        self.assertAlmostEqual(measure(door)[0], before[1][0], 6)
+
+    def sill(self, t, width):
+        """The part of a door's opening that lies under the floor in a leaning wall, whose foot is level while the opening is square to it."""
+        return width * (t / 2) ** 2 * self.TAN / 2
+
+    def test_under_a_slab_and_a_roof(self):
+        """extend_walls takes a leaning wall up to a slab's underside, and clips it under a roof's faces."""
+        model, cs = made([wall([1, 1], [5, 1], slant=10, height=2), {"tool": "create_slab", "storey": "Plan 2", "outline": [[0, 0], [6, 0], [6, 4], [0, 4]], "thickness": 0.2},
+                          {"tool": "extend_walls", "ids": ["new-1"], "to": "new-2"}])
+        self.assertAlmostEqual(max(p[2] for p in measure(cs.refs["new-1"])[1]), 2.8, 6)
+        self.sound(model, cs.refs["new-1"])
+        model, cs = made([wall([3, 0.5], [3, 5.5], slant=10, height=2), {"tool": "create_roof", "storey": "Plan 1", "shape": "gable", "outline": [[0, 0], [6, 0], [6, 6], [0, 6]], "pitch": 30, "base": 3, "ridge": "x"},
+                          {"tool": "extend_walls", "ids": ["new-1"], "to": "new-2"}])
+        e = cs.refs["new-1"]
+        under = 3 - 0.0
+        self.assertGreater(max(p[2] for p in measure(e)[1]), under)
+        self.assertEqual(e.Representation.Representations[0].RepresentationType, "Clipping")
+        self.sound(model, e)
+
+    def test_refusals(self):
+        self.refused([wall([0, 0], [4, 0], slant=50)], "at most 45 degrees")
+        self.refused([wall([0, 0], [4, 0], slant=20), opening("new-1", depth=0.05)], "leans")
+        self.refused([wall([0, 0], [4, 0]), opening("new-1", depth=0.05), {"tool": "edit_element", "id": "new-1", "slant": 10}], "recess")
+        self.refused([wall([0, 0], [4, 0], slant=20), {"tool": "create_coverings", "predefined_type": "CLADDING", "ids": ["new-1"], "thickness": 0.02, "side": "left"}], "leans")
 
 
 if __name__ == "__main__":

@@ -570,6 +570,11 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **A mitred end that does not move stays mitred** (1.57.0): `edit_element`, `split_wall`, `merge_walls`, `extend_walls`, `edit_type` and
   `mirror_elements` keep how a wall's end is cut, Bonsai's too, where the end's point and the wall's direction stay, along the new faces
   when the thickness changes; an end that moves is cut square, with a note. The base quantities take such a wall by its middle plane.
+- **Leaning walls** (1.57.0, catalogue 1.48.0): `slant` on `create_wall` and `edit_element` leans a straight wall up to 45 degrees toward
+  its left (negative toward its right). The body is an `IfcExtrudedAreaSolid` whose direction leans, the axis stays at the foot, the
+  thickness is measured at right angles to the faces and the height straight up; the layer set's usage and the quantities follow.
+  Openings, doors and windows lean with the wall, joints are cut in the plane where the faces meet, and the wall is taken up to slabs and
+  roofs as an upright one. Refused: a recess, a cladding and a footing on a leaning wall.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

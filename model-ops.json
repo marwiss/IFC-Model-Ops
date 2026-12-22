@@ -15,6 +15,7 @@
     "examples": "The examples of all operations, taken in the catalogue's order, are one change set: a ref new-n in an example names what an earlier example created. An example that names an element of another model by its GlobalId or STEP id, takes a type from a library, or makes rooms (create_spaces) is not of that change set, and its refs are not counted."
   },
   "limits": {
+    "wall_max_slant": {"value": 45, "unit": "deg", "applies": "both", "where": "slant of create_wall and edit_element, either way from the vertical"},
     "max_steps": {
       "value": 200,
       "unit": "count",
@@ -1021,12 +1022,13 @@
       "ref": "one",
       "server": true,
       "summary": "Add a straight wall along an axis on a storey.",
-      "description": "Add a wall on a storey (null: the lowest) from start [x, y] to end [x, y] in metres in the storey's plane, with its thickness centred on that line and its height from its base, base metres above the storey (catalogue 1.25.0; negative below it, as a basement wall that stands on the underside of the slab whose top is the storey; null: 0, at most 20 m either way). Defaults: thickness 0.2, height 3. partition true makes a non-load-bearing interior wall (PredefinedType PARTITIONING) when the wall has no type; otherwise the wall is SOLIDWALL or takes its PredefinedType from the type. With type (the ref of a define_type wall type, or a wall type's GlobalId or id) the wall takes its thickness from the type's layers, so leave thickness null. Walls whose lines meet at a corner, or that end on another wall's line, are joined by the app when the change set is applied: let them meet on their lines, and never lengthen or overlap them to close a corner. load_bearing is true for a wall that bears load and false for one that does not, as the brief or the person says; null when they do not say, never assumed. status is NEW, EXISTING, DEMOLISH or TEMPORARY as the brief says (EXISTING for a wall of an existing building), else null. The app sets IsExternal itself from the storey's topology. Answers the ref of the wall.",
+      "description": "Add a wall on a storey (null: the lowest) from start [x, y] to end [x, y] in metres in the storey's plane, with its thickness centred on that line and its height from its base, base metres above the storey (catalogue 1.25.0; negative below it, as a basement wall that stands on the underside of the slab whose top is the storey; null: 0, at most 20 m either way). Defaults: thickness 0.2, height 3. partition true makes a non-load-bearing interior wall (PredefinedType PARTITIONING) when the wall has no type; otherwise the wall is SOLIDWALL or takes its PredefinedType from the type. With type (the ref of a define_type wall type, or a wall type's GlobalId or id) the wall takes its thickness from the type's layers, so leave thickness null. Walls whose lines meet at a corner, or that end on another wall's line, are joined by the app when the change set is applied: let them meet on their lines, and never lengthen or overlap them to close a corner. load_bearing is true for a wall that bears load and false for one that does not, as the brief or the person says; null when they do not say, never assumed. status is NEW, EXISTING, DEMOLISH or TEMPORARY as the brief says (EXISTING for a wall of an existing building), else null. The app sets IsExternal itself from the storey's topology. Answers the ref of the wall. slant leans the wall (catalogue 1.48.0): degrees from the vertical, at most 45, positive toward its left seen from start to end, negative toward its right, null for an upright wall; start and end are its line at its base, thickness is measured at right angles to its faces and height straight up. Its openings, doors and windows lean with it, sill measured straight up and their height along the lean; a recess is refused.",
       "operation": {
         "type": "object",
         "description": "start and end are at least min_wall_length apart. thickness is null only with a type of the model; partition and load_bearing true do not go together.",
         "properties": {
           "tool": {"const": "create_wall"},
+          "slant": {"type": "number", "minimum": -45, "maximum": 45},
           "storey": {
             "type": ["string", "null"],
             "maxLength": 200
@@ -1072,6 +1074,7 @@
       "tool": {
         "type": "object",
         "properties": {
+          "slant": {"type": ["number", "null"]},
           "storey": {
             "type": ["string", "null"]
           },
@@ -1109,7 +1112,7 @@
           }
         }
       },
-      "limits": ["text_length", "min_wall_length", "type_tolerance"],
+      "limits": ["text_length", "min_wall_length", "type_tolerance", "wall_max_slant"],
       "examples": [
         {
           "tool": {
@@ -3534,12 +3537,13 @@
       "ref": "none",
       "server": true,
       "summary": "Change a wall, slab, opening or roof in place, keeping its GlobalId.",
-      "description": "Change an existing element in place, keeping its GlobalId: id is its id, GlobalId or ref, and every other field is null to keep it. A wall takes start and end ([x, y] metres in its storey's plane), thickness, height and type; its openings keep their place along it while its direction stays the same (else their offset from its start), the app joins it anew with the walls it meets, and the spaces along it follow the rooms the walls then enclose (the report names one they no longer enclose). A slab takes outline (its [x, y] corners in metres), thickness and type, its top staying where it is. An opening, or the door or window in it, takes offset (metres from the wall's start), width, height and sill; the opening and its door or window change together and must stay within the wall. A roof takes pitch, overhang and base (the eaves' height above the storey), and its roof slabs follow. Any element takes name. A typed wall or slab takes its thickness from its type, so give another wall or slab type (define_type) to change it. get_parameters reads an element's current measures. Change elements with this instead of deleting and recreating them. A mitred end of a wall stays mitred where that end and the wall's direction stay, and is cut square where it moves (catalogue 1.48.0; join_walls mitres it again).",
+      "description": "Change an existing element in place, keeping its GlobalId: id is its id, GlobalId or ref, and every other field is null to keep it. A wall takes start and end ([x, y] metres in its storey's plane), thickness, height and type; its openings keep their place along it while its direction stays the same (else their offset from its start), the app joins it anew with the walls it meets, and the spaces along it follow the rooms the walls then enclose (the report names one they no longer enclose). A slab takes outline (its [x, y] corners in metres), thickness and type, its top staying where it is. An opening, or the door or window in it, takes offset (metres from the wall's start), width, height and sill; the opening and its door or window change together and must stay within the wall. A roof takes pitch, overhang and base (the eaves' height above the storey), and its roof slabs follow. Any element takes name. A typed wall or slab takes its thickness from its type, so give another wall or slab type (define_type) to change it. get_parameters reads an element's current measures. Change elements with this instead of deleting and recreating them. A mitred end of a wall stays mitred where that end and the wall's direction stay, and is cut square where it moves (catalogue 1.48.0; join_walls mitres it again). A straight wall also takes slant, the degrees it leans toward its left (negative toward its right, 0 upright; catalogue 1.48.0), and its openings, doors and windows lean with it.",
       "operation": {
         "type": "object",
-        "description": "At least one field besides id; besides name, the fields of one kind of element: a wall start, end, thickness, height and type; a slab outline, thickness and type; an opening, door or window offset, width, height and sill; a roof pitch, overhang and base.",
+        "description": "At least one field besides id; besides name, the fields of one kind of element: a wall start, end, thickness, height, slant and type; a slab outline, thickness and type; an opening, door or window offset, width, height and sill; a roof pitch, overhang and base.",
         "properties": {
           "tool": {"const": "edit_element"},
+          "slant": {"type": "number", "minimum": -45, "maximum": 45},
           "id": {
             "type": ["integer", "string"],
             "minimum": 1,
@@ -3588,6 +3592,7 @@
       "tool": {
         "type": "object",
         "properties": {
+          "slant": {"type": ["number", "null"]},
           "id": {
             "type": ["integer", "string"]
           },
@@ -3638,7 +3643,7 @@
           }
         }
       },
-      "limits": ["text_length", "min_outline_corners", "min_wall_length", "roof_max_pitch", "type_tolerance"],
+      "limits": ["text_length", "min_outline_corners", "min_wall_length", "roof_max_pitch", "type_tolerance", "wall_max_slant"],
       "examples": [
         {
           "tool": {
