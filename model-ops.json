@@ -15,6 +15,7 @@
     "examples": "The examples of all operations, taken in the catalogue's order, are one change set: a ref new-n in an example names what an earlier example created. An example that names an element of another model by its GlobalId or STEP id, takes a type from a library, or makes rooms (create_spaces) is not of that change set, and its refs are not counted."
   },
   "limits": {
+    "max_leader": {"value": 20, "unit": "count", "applies": "both", "where": "create_drawing and update_drawing: the points of a label's leader"},
     "max_flights": {"value": 50, "unit": "count", "applies": "both", "where": "create_element for an IfcStairFlight or IfcRampFlight: the flights of its stair or ramp"},
     "max_constituents": {"value": 50, "unit": "count", "applies": "both", "where": "set_constituents: constituents"},
     "max_day_periods": {"value": 24, "unit": "count", "applies": "both", "where": "create_work_calendar and edit_work_calendar: the hours of one of work_times"},
@@ -4747,7 +4748,7 @@
       "ref": "per_item",
       "server": true,
       "summary": "Copy elements, moved by a displacement in their storey's plane.",
-      "description": "Copy elements (ids or refs) by dx, dy, dz metres in their storey's plane (null: 0), each copy with new GlobalIds, its own placement, shape and property sets and the same type, material, storey, classes and groups. A wall is copied with its openings, doors and windows, a whole (a roof, a stair, a curtain wall) with its parts, and a door or window with its opening in the same wall, where the copy must stay within the wall. Spaces can be copied too. Connections are made anew: copied walls are joined where they meet other walls, and spaces get their boundaries. Each element given gets a ref to its copy, in the order given, for later steps. With dx, dy and dz all 0 the copies lie on the originals, to be mirrored or turned next. The site, the building, the storeys, grids and types are never copied; of annotations only dimensions are (catalogue 1.50.0). Since catalogue 1.29.0 the copies can also be turned: angle degrees, counter-clockwise seen from above, about the vertical line through about ([x, y] metres in the storey's plane), as rotate_elements turns, before they are moved by dx, dy and dz, so that a wing, a stair or a bay can be copied to a turned place in one step. Without angle (null or 0, or a whole turn) nothing turns and about may be left out; with a turn about is required. Since catalogue 1.33.0 a copy joins none of the drawings (create_drawing) its original is a member of, and no label names it. Since catalogue 1.35.0 a copy is in the phases (assign_phase) its original is in, as it has its status. Since catalogue 1.48.0 an element's ports (create_port) are copied with it, and elements copied together are connected as their originals are (connect_ports); a port connected to an element that is not copied stands open, which a note says.",
+      "description": "Copy elements (ids or refs) by dx, dy, dz metres in their storey's plane (null: 0), each copy with new GlobalIds, its own placement, shape and property sets and the same type, material, storey, classes and groups. A wall is copied with its openings, doors and windows, a whole (a roof, a stair, a curtain wall) with its parts, and a door or window with its opening in the same wall, where the copy must stay within the wall. Spaces can be copied too. Connections are made anew: copied walls are joined where they meet other walls, and spaces get their boundaries. Each element given gets a ref to its copy, in the order given, for later steps. With dx, dy and dz all 0 the copies lie on the originals, to be mirrored or turned next. The site, the building, the storeys, grids and types are never copied; of annotations only dimensions are (catalogue 1.50.0). Since catalogue 1.29.0 the copies can also be turned: angle degrees, counter-clockwise seen from above, about the vertical line through about ([x, y] metres in the storey's plane), as rotate_elements turns, before they are moved by dx, dy and dz, so that a wing, a stair or a bay can be copied to a turned place in one step. Without angle (null or 0, or a whole turn) nothing turns and about may be left out; with a turn about is required. Since catalogue 1.33.0 a copy joins none of the drawings (create_drawing) its original is a member of, and no label names it. Since catalogue 1.35.0 a copy is in the phases (assign_phase) its original is in, as it has its status. Since catalogue 1.48.0 an element's ports (create_port) are copied with it, and elements copied together are connected as their originals are (connect_ports); a port connected to an element that is not copied stands open, which a note says. Since catalogue 1.51.0 the copy keeps the shape aspects of its original, naming the copy's own solids, and the colours and the picture its solids have of their own.",
       "operation": {
         "type": "object",
         "properties": {
@@ -6477,7 +6478,7 @@
       "ref": "one",
       "server": true,
       "summary": "Store a plan, section or elevation in the model as IFC holds a drawing: its camera, view volume, scale, labels and sheet.",
-      "description": "A drawing as IFC provides for one, as Bonsai stores it but without a property set of its own: an IfcAnnotation named name (unique among the model's drawings, without a slash) with ObjectType DRAWING (and PredefinedType USERDEFINED in IFC 4.3), placed at the camera: camera.location [x, y, z] in metres, camera.axis the direction it looks in and camera.ref_direction the drawing's right (made square to the axis), so that the annotation's local x is the drawing's right, its y the drawing's up and its z points back toward the viewer, as a camera of OpenGL or Blender looks along its -z. Its 'Box' representation is the view volume, an IfcBoundingBox volume.width by volume.height across the view, centred on the camera, from volume.near to volume.far metres in front of it: the face at near is the cut plane, the face at far the depth seen. It lies in the Annotation sub-context of the model context whose TargetView is target_view (PLAN_VIEW, SECTION_VIEW, ELEVATION_VIEW or REFLECTED_PLAN_VIEW) and whose TargetScale is 1/target_scale (target_scale 100 for 1:100), one sub-context for each view and scale, shared by every drawing of them. storey (a name, building/storey or a GlobalId) puts the drawing in that storey, its camera and labels in the storey's coordinates (x and y in its plane, z up from it); null puts it in the IfcSite, in the project's coordinates. An IfcGroup of ObjectType DRAWING and the drawing's name groups the drawing with its labels by an IfcRelAssignsToGroup, and with members, the elements (ids or refs) the drawing shows, only when that selection differs from what lies in its volume; null when it shows what lies there. Each label is an IfcAnnotation of ObjectType TEXT with an IfcTextLiteralWithExtent (its text, extent [width, height] in metres, centred at position [x, y, z] in the drawing's plane) in the same sub-context, assigned to the element it names (element, optional) by an IfcRelAssignsToProduct. The drawing as a document is an IfcDocumentInformation (Scope DRAWING, Identification identification, null: the name) that an IfcDocumentReference refers to, associated with the drawing by an IfcRelAssociatesDocument. sheet puts it on a sheet, an IfcDocumentInformation of Scope SHEET found by its identification or made, with its name, revision and status (IfcDocumentStatusEnum; null keeps what it has), which relates the documents of the drawings on it by an IfcDocumentInformationRelationship. IFC2X3 is refused: upgrade the model first. Answers the ref of the drawing; the group, the labels and the relationships are listed as created with their GlobalIds.",
+      "description": "A drawing as IFC provides for one, as Bonsai stores it but without a property set of its own: an IfcAnnotation named name (unique among the model's drawings, without a slash) with ObjectType DRAWING (and PredefinedType USERDEFINED in IFC 4.3), placed at the camera: camera.location [x, y, z] in metres, camera.axis the direction it looks in and camera.ref_direction the drawing's right (made square to the axis), so that the annotation's local x is the drawing's right, its y the drawing's up and its z points back toward the viewer, as a camera of OpenGL or Blender looks along its -z. Its 'Box' representation is the view volume, an IfcBoundingBox volume.width by volume.height across the view, centred on the camera, from volume.near to volume.far metres in front of it: the face at near is the cut plane, the face at far the depth seen. It lies in the Annotation sub-context of the model context whose TargetView is target_view (PLAN_VIEW, SECTION_VIEW, ELEVATION_VIEW or REFLECTED_PLAN_VIEW) and whose TargetScale is 1/target_scale (target_scale 100 for 1:100), one sub-context for each view and scale, shared by every drawing of them. storey (a name, building/storey or a GlobalId) puts the drawing in that storey, its camera and labels in the storey's coordinates (x and y in its plane, z up from it); null puts it in the IfcSite, in the project's coordinates. An IfcGroup of ObjectType DRAWING and the drawing's name groups the drawing with its labels by an IfcRelAssignsToGroup, and with members, the elements (ids or refs) the drawing shows, only when that selection differs from what lies in its volume; null when it shows what lies there. Each label is an IfcAnnotation of ObjectType TEXT with an IfcTextLiteralWithExtent (its text, extent [width, height] in metres, centred at position [x, y, z] in the drawing's plane) in the same sub-context, assigned to the element it names (element, optional) by an IfcRelAssignsToProduct. The drawing as a document is an IfcDocumentInformation (Scope DRAWING, Identification identification, null: the name) that an IfcDocumentReference refers to, associated with the drawing by an IfcRelAssociatesDocument. sheet puts it on a sheet, an IfcDocumentInformation of Scope SHEET found by its identification or made, with its name, revision and status (IfcDocumentStatusEnum; null keeps what it has), which relates the documents of the drawings on it by an IfcDocumentInformationRelationship. IFC2X3 is refused: upgrade the model first. Answers the ref of the drawing; the group, the labels and the relationships are listed as created with their GlobalIds. Since catalogue 1.51.0 a label can have a leader: leader is 2 to 20 points [x, y, z] in the drawing's coordinates, as position is, from the label to what it points at, written as a curve (IfcIndexedPolyCurve in an IfcGeometricCurveSet, representation 'Annotation', GeometricSet) in the same IfcAnnotation as the text; null for none.",
       "operation": {
         "type": "object",
         "properties": {
@@ -6534,7 +6535,8 @@
                   "items": {"type": "number", "exclusiveMinimum": 0, "maximum": 10000},
                   "minItems": 2,
                   "maxItems": 2
-                }
+                },
+                "leader": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, "minItems": 2, "maxItems": 20}
               },
               "required": ["text", "position", "extent"],
               "additionalProperties": false
@@ -6598,7 +6600,8 @@
                 "element": {"type": ["integer", "string", "null"]},
                 "text": {"type": ["string", "null"]},
                 "position": {"type": ["array", "null"], "items": {"type": ["number"]}},
-                "extent": {"type": ["array", "null"], "items": {"type": ["number"]}}
+                "extent": {"type": ["array", "null"], "items": {"type": ["number"]}},
+                "leader": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}}}
               }
             }
           },
@@ -6636,7 +6639,7 @@
       "ref": "none",
       "server": true,
       "summary": "Change a drawing in place, keeping its GlobalIds: its name, view, scale, camera, volume, storey, members, labels or sheet.",
-      "description": "Change a drawing that create_drawing made (id: the GlobalId, id or ref of its IfcAnnotation or its IfcGroup, or its name) in place, keeping the GlobalIds of its annotation, group, labels and relationships. Each field is as create_drawing takes it; a field left out or null keeps its value, where the drawing is in the model too: a storey alone moves the drawing and its labels into that storey where they stand. A new target_view or target_scale moves its volume and labels into that sub-context, and the one it leaves goes when nothing else uses it. name renames the annotation, the group and the document; identification the document. labels replace its labels in order, the first given changing its first label (a label beyond them is removed, one more is made); [] removes them all. members replace the elements grouped with it; [] leaves none, so that it shows what lies in its volume. sheet moves its document onto that sheet and off the one it was on, which goes when it holds no drawing and nothing else refers to it. Give at least one field besides id.",
+      "description": "Change a drawing that create_drawing made (id: the GlobalId, id or ref of its IfcAnnotation or its IfcGroup, or its name) in place, keeping the GlobalIds of its annotation, group, labels and relationships. Each field is as create_drawing takes it; a field left out or null keeps its value, where the drawing is in the model too: a storey alone moves the drawing and its labels into that storey where they stand. A new target_view or target_scale moves its volume and labels into that sub-context, and the one it leaves goes when nothing else uses it. name renames the annotation, the group and the document; identification the document. labels replace its labels in order, the first given changing its first label (a label beyond them is removed, one more is made); [] removes them all. members replace the elements grouped with it; [] leaves none, so that it shows what lies in its volume. sheet moves its document onto that sheet and off the one it was on, which goes when it holds no drawing and nothing else refers to it. Give at least one field besides id. Since catalogue 1.51.0 a label's leader is given as in create_drawing: labels replaces each label whole, so one given without leader loses its line, and a new camera or storey leaves the lines where they are.",
       "operation": {
         "type": "object",
         "description": "a field besides id is not null.",
@@ -6695,7 +6698,8 @@
                   "items": {"type": "number", "exclusiveMinimum": 0, "maximum": 10000},
                   "minItems": 2,
                   "maxItems": 2
-                }
+                },
+                "leader": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, "minItems": 2, "maxItems": 20}
               },
               "required": ["text", "position", "extent"],
               "additionalProperties": false
@@ -6760,7 +6764,8 @@
                 "element": {"type": ["integer", "string", "null"]},
                 "text": {"type": ["string", "null"]},
                 "position": {"type": ["array", "null"], "items": {"type": ["number"]}},
-                "extent": {"type": ["array", "null"], "items": {"type": ["number"]}}
+                "extent": {"type": ["array", "null"], "items": {"type": ["number"]}},
+                "leader": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}}}
               }
             }
           },
@@ -11037,6 +11042,103 @@
             "name": "Panel",
             "description": "The leaf",
             "items": [2]
+          }
+        }
+      ]
+    },
+    {
+      "name": "set_surface_texture",
+      "since": "1.51.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Lay a picture on a terrain or another triangulated surface, such as an orthophoto, by its file name.",
+      "description": "Lay a picture on the surface of a terrain or another element (id) whose Body is one triangulated surface (IfcTriangulatedFaceSet, or the IfcTriangulatedIrregularNetwork of an IFC 4.3 terrain), IFC's own way: an IfcImageTexture in the IfcSurfaceStyle of the surface, beside the colour it has, and an IfcIndexedTriangleTextureMap with a texture coordinate for each point. image is the picture's file name relative to the IFC file, such as ortho.jpg or textures/ortho.png (png, jpg, jpeg, gif or bmp; written percent-encoded, so a space is %20): an address, a path from the root or upwards and a backslash are refused, and the picture is neither read, fetched nor embedded, so it must be kept with the IFC file. Give where it lies: extent {origin, width, height, rotation}, its lower left corner [x, y] and its size in metres in the project's coordinates (as create_terrain's; a map's easting and northing less the map conversion), its lower edge turned rotation degrees counter-clockwise from x (null: 0), the picture then seen from straight above; or coordinates, one [u, v] for each point of the surface in the order it has them, u from 0 to 1 from the picture's left to its right and v from its bottom to its top. repeat true tiles the picture outside 0 to 1; null or false draws its edge out. A picture the surface has is replaced, and remove true takes it off, the colour staying. cut_terrain keeps a picture that lies straight in the plan, and a copied element takes it along. IFC2X3 has no such map and is refused.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "set_surface_texture"
+          },
+          "id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "image": {"type": ["string", "null"], "maxLength": 255},
+          "extent": {
+            "type": ["object", "null"],
+            "properties": {
+              "origin": {
+                "type": "array",
+                "items": {"type": "number"},
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "width": {"type": "number", "exclusiveMinimum": 0},
+              "height": {"type": "number", "exclusiveMinimum": 0},
+              "rotation": {"type": ["number", "null"]}
+            },
+            "required": ["origin", "width", "height"],
+            "additionalProperties": false
+          },
+          "coordinates": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "array",
+              "items": {"type": "number"},
+              "minItems": 2,
+              "maxItems": 2
+            },
+            "minItems": 3,
+            "maxItems": 100000
+          },
+          "repeat": {"type": ["boolean", "null"]},
+          "remove": {"type": ["boolean", "null"]}
+        },
+        "required": ["tool", "id"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {"type": ["integer", "string"]},
+          "image": {"type": ["string", "null"]},
+          "extent": {
+            "type": ["object", "null"],
+            "properties": {
+              "origin": {
+                "type": "array",
+                "items": {"type": "number"}
+              },
+              "width": {"type": "number"},
+              "height": {"type": "number"},
+              "rotation": {"type": ["number", "null"]}
+            }
+          },
+          "coordinates": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "array",
+              "items": {"type": "number"}
+            }
+          },
+          "repeat": {"type": ["boolean", "null"]},
+          "remove": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": ["max_terrain_points"],
+      "examples": [
+        {
+          "tool": {
+            "id": "2Vh0sPq9r7Lx3mNaKd8TfW",
+            "image": "textures/ortho.jpg",
+            "extent": {"origin": [-20, -20], "width": 60, "height": 40},
+            "coordinates": null,
+            "repeat": null,
+            "remove": null
+          },
+          "operation": {
+            "tool": "set_surface_texture",
+            "id": "2Vh0sPq9r7Lx3mNaKd8TfW",
+            "image": "textures/ortho.jpg",
+            "extent": {"origin": [-20, -20], "width": 60, "height": 40}
           }
         }
       ]

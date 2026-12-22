@@ -2849,7 +2849,7 @@ class CoveringTest(unittest.TestCase):
         ifcopenshell.api.aggregate.assign_object(model, products=[bare], relating_object=cs.storey("Plan 0"))
         before = len(model.by_type("IfcCovering"))
         for op, words in (({"ids": ["new-1"], "predefined_type": "FLOORING"}, "is not a space"),
-                          ({"ids": ["new-8"], "predefined_type": "CLADDING"}, "is not a wall"),
+                          ({"ids": ["new-8"], "predefined_type": "CLADDING", "side": "left"}, "leave side null"),
                           ({"ids": ["new-8"], "predefined_type": "ROOFING"}, "FLOORING, CEILING or CLADDING"),
                           ({"ids": ["new-8"], "thickness": None, "predefined_type": "FLOORING"}, "thickness is required"),
                           ({"ids": ["new-8"], "type": "new-11", "predefined_type": "CEILING"}, "not CEILING"),

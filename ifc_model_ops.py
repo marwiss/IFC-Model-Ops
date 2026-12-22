@@ -891,8 +891,8 @@ OPERATION_FIELDS = {
     "compute_quantities": "ids",
     "tidy_owner_history": "anonymise confirm",
     "tidy_relations": "confirm",
-    "create_drawing": "name:200 identification:200 target_view target_scale camera(location axis ref_direction) volume(width height near far) storey members labels(element text:200 position extent) sheet(identification name revision status)",
-    "update_drawing": "id name:200 identification:200 target_view target_scale camera(location axis ref_direction) volume(width height near far) storey members labels(element text:200 position extent) sheet(identification name revision status)",
+    "create_drawing": "name:200 identification:200 target_view target_scale camera(location axis ref_direction) volume(width height near far) storey members labels(element text:200 position extent leader) sheet(identification name revision status)",
+    "update_drawing": "id name:200 identification:200 target_view target_scale camera(location axis ref_direction) volume(width height near far) storey members labels(element text:200 position extent leader) sheet(identification name revision status)",
     "remove_drawing": "id confirm",
     "set_material_style": "material target_view target_scale curve(colour width) hatching(angle spacing colour width) fill remove surface(colour transparency reflectance roughness) remove_surface",
     "set_status": "ids status",
@@ -951,6 +951,7 @@ OPERATION_FIELDS = {
     "update_coverings": "ids height under_slab",
     "set_constituents": "set name:200 description:200 constituents(name:200 material fraction category description:200) ids",
     "set_shape_aspect": "id name:200 description:200 items remove",
+    "set_surface_texture": "id image extent(origin width height rotation) coordinates repeat remove",
 }
 # ---- the operations' fields: end ----
 
@@ -3515,7 +3516,10 @@ class _SolidForms:
                 triangles[k] = new[0]
                 triangles += new[1:]
                 flags += [flag] * (len(new) - 1)
-        self.replace_item(rep, item, self.terrain_item(points, triangles, flags))
+        new = self.terrain_item(points, triangles, flags)
+        self.retexture(item, new)
+        self.replace_item(rep, item, new)
+        self.lay_picture(new)
         self.touch(e)
 
 
@@ -7526,7 +7530,243 @@ class _Earthworks:
             self.write_qto(e, qto, {quantity: ("volume", value)})
 
 
-class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _CoveringFits, _Constituents, _StairParts, _RoomFinishes, _Earthworks):
+class _Leaders:
+    """The leader lines of a drawing's labels (1.60.0, catalogue 1.51.0)."""
+
+    MAX_LEADER = 20  # points
+
+    def leader_given(self, given, key):
+        """A label's leader, checked: [[x, y, z]] in metres in the drawing's coordinates, from the label to what it points at, or None."""
+        if given is None:
+            return None
+        if not isinstance(given, (list, tuple)) or not 2 <= len(given) <= self.MAX_LEADER:
+            raise DataspatiumError("%s must be 2 to %d points [x, y, z], from the label to what it points at, or null" % (key, self.MAX_LEADER))
+        pts = [self.drawing_vector(p, "%s[%d]" % (key, i)) for i, p in enumerate(given)]
+        if any(math.dist(a, b) < 1e-6 for a, b in zip(pts, pts[1:])):
+            raise DataspatiumError("%s has the same point twice in a row" % key)
+        return pts
+
+    def leader_shape(self, context, place, world):
+        """A leader through the points world (file units) in the coordinates of a label placed at the matrix place: a curve in the label's
+        'Annotation' beside its text, a GeometricSet as the core's other annotations in the model have."""
+        back = _cs_invert(place)
+        coords = [[round(c, 9) + 0.0 for c in _cs_at(back, p)] for p in world]
+        return self.m.createIfcShapeRepresentation(context, "Annotation", "GeometricSet", [self.m.createIfcGeometricCurveSet([self.annotation_curve(coords)])])
+
+    @staticmethod
+    def leader_of(label):
+        """(representation, its curve's points in the label's coordinates, file units) of a label's leader, or (None, None)."""
+        for rep in label.Representation.Representations:
+            for item in rep.Items:
+                for c in (item.Elements if item.is_a("IfcGeometricSet") else [item]):
+                    if c.is_a("IfcIndexedPolyCurve"):
+                        return rep, [([float(v) for v in p] + [0.0])[:3] for p in c.Points.CoordList]
+                    if c.is_a("IfcPolyline"):
+                        return rep, [([float(v) for v in p.Coordinates] + [0.0])[:3] for p in c.Points]
+        return None, None
+
+    def turn_leader(self, label, was):
+        """The leader of a label that stood at the matrix was, drawn anew in the coordinates it has now, so that its line stays where it is."""
+        rep, pts = self.leader_of(label)
+        now = _cs_placement(label.ObjectPlacement)
+        if rep is None or all(math.dist(a, b) < 1e-9 for a, b in zip(was, now)):
+            return
+        new = self.leader_shape(rep.ContextOfItems, now, [_cs_at(was, p) for p in pts])
+        old, rep.Items = list(rep.Items), new.Items
+        self.m.remove(new)
+        for i in old:
+            self.drop(i)
+
+
+class _Pictures:
+    """A picture on an element's surface, and what a copied shape takes along of its original's look (1.60.0, catalogue 1.51.0)."""
+
+    IMAGES = (".png", ".jpg", ".jpeg", ".gif", ".bmp")
+
+    def image_reference(self, given):
+        """An image's relative file name as a URI reference (RFC 3986), checked: no scheme, no host, no path from the root or upwards."""
+        from urllib.parse import quote, unquote
+        text = str(given or "").strip()
+        plain = unquote(text)
+        if not text or len(text) > self.IFC_TEXT or any(ord(c) < 32 for c in plain):
+            raise DataspatiumError("image is the picture's file name relative to the IFC file, such as ortho.jpg or textures/ortho.png, 1 to %d characters" % self.IFC_TEXT)
+        if any(c in plain for c in ":\\?#%<>\"|*") or plain.startswith("/") or any(p in ("", ".", "..") or p != p.strip() for p in plain.split("/")):
+            raise DataspatiumError("image %r must be a relative file name: no address (http:, data:, file:), no path from the root, none upwards (..) and no backslash; the picture is never fetched or embedded" % text)
+        if not plain.lower().endswith(self.IMAGES):
+            raise DataspatiumError("image must be a picture: %s" % ", ".join(self.IMAGES))
+        return quote(plain, safe="/")
+
+    def textured_item(self, e):
+        """(representation, face set) of an element whose own Body is one IfcTriangulatedFaceSet."""
+        rep = getattr(e, "Representation", None)
+        bodies = [r for r in (rep.Representations if rep is not None else ()) if (r.RepresentationIdentifier or "") == "Body"]
+        items = list(bodies[0].Items or ()) if len(bodies) == 1 else []
+        if len(items) != 1 or not items[0].is_a("IfcTriangulatedFaceSet"):
+            raise DataspatiumError("%s has no Body of its own of one triangulated surface (IfcTriangulatedFaceSet), such as create_terrain makes, so a picture cannot be laid on it" % self.full_label(e))
+        return bodies[0], items[0]
+
+    def op_set_surface_texture(self, op):
+        """A picture on an element's triangulated surface: an IfcImageTexture by its file name, never embedded, in the IfcSurfaceStyle of the
+        surface beside the colour it has, and an IfcIndexedTriangleTextureMap with a texture coordinate for each of its points, from the
+        picture's extent in the project's plan or as given. A picture set before is replaced; remove takes it off."""
+        if self.m.schema == "IFC2X3":
+            raise DataspatiumError("IFC2X3 has no texture map on a triangulated surface; convert the model to IFC4 or later")
+        e = self.entity(op.get("id"))
+        if not e.is_a("IfcProduct"):
+            raise DataspatiumError("id must name an element or a terrain, not %s #%d" % (e.is_a(), e.id()))
+        rep, item = self.textured_item(e)
+        extent, coordinates = op.get("extent"), op.get("coordinates")
+        if op.get("remove") is True:
+            if any(op.get(k) is not None for k in ("image", "extent", "coordinates", "repeat")):
+                raise DataspatiumError("remove takes the picture off; leave image, extent, coordinates and repeat null with it")
+            if not getattr(item, "HasTextures", None):
+                raise DataspatiumError("%s has no picture on it" % self.full_label(e))
+            self.untexture(item)
+            self.touch(e)
+            return
+        image = self.image_reference(op.get("image"))
+        if (extent is None) == (coordinates is None):
+            raise DataspatiumError("give extent, where the picture lies in the project's plan, or coordinates, one [u, v] for each point of the surface")
+        points = [[float(c) for c in p] for p in item.Coordinates.CoordList]
+        if extent is not None:
+            m = _cs_placement(getattr(e, "ObjectPlacement", None))
+            if m is None:
+                raise DataspatiumError("the placement of %s cannot be read, so the picture cannot be laid in the project's plan" % self.full_label(e))
+            uv = self.plan_texture(extent, [_cs_at(m, p) for p in points])
+        else:
+            if not isinstance(coordinates, (list, tuple)) or len(coordinates) != len(points):
+                raise DataspatiumError("coordinates must be %d [u, v], one for each point of the surface in its order" % len(points))
+            uv = []
+            for c in coordinates:
+                if not isinstance(c, (list, tuple)) or len(c) != 2 or not all(_terrain_number(v) and abs(v) <= 1e6 for v in c):
+                    raise DataspatiumError("each of coordinates must be [u, v], two numbers, 0 to 1 across the picture")
+                uv.append([float(v) for v in c])
+        self.untexture(item)
+        repeat = op.get("repeat") is True
+        self.texture(item, [self.m.create_entity("IfcImageTexture", RepeatS=repeat, RepeatT=repeat, URLReference=image)], uv)
+        self.touch(e)
+
+    def plan_texture(self, extent, world):
+        """The [u, v] of points in the world (file units) on a picture lying in the project's plan: its lower left corner at origin, width and
+        height metres, its lower edge turned rotation degrees counter-clockwise from x; v goes up, as in IFC."""
+        if not isinstance(extent, dict) or not {"origin", "width", "height"} <= set(extent) <= {"origin", "width", "height", "rotation"}:
+            raise DataspatiumError("extent must be {origin: [x, y], width, height, rotation}: the picture's lower left corner and size in metres in the project's plan")
+        x, y = _cs_xy(extent["origin"], "extent.origin")
+        w, h = _cs_num(extent, "width", positive=True), _cs_num(extent, "height", positive=True)
+        a = math.radians(_cs_num(extent, "rotation", 0.0, unit="degrees"))
+        c, d, s, out = math.cos(a), math.sin(a), self.scale, []
+        for p in world:
+            dx, dy = p[0] * s - x, p[1] * s - y
+            out.append([(dx * c + dy * d) / w, (dy * c - dx * d) / h])
+        low, high = [min(p[k] for p in out) for k in (0, 1)], [max(p[k] for p in out) for k in (0, 1)]
+        if low[0] >= 1.0 or low[1] >= 1.0 or high[0] <= 0.0 or high[1] <= 0.0:
+            raise DataspatiumError("the picture lies beside the surface seen from above; check extent (metres in the project's coordinates, not the map's)")
+        if min(low) < -1e-6 or max(high) > 1.0 + 1e-6:
+            self.note_once("the surface reaches outside the picture, whose edge is drawn out there")
+        return out
+
+    def texture(self, item, textures, uv):
+        """Textures on a face set: the map of its points' coordinates and the surface style that shows them, with the colour it had."""
+        self.m.create_entity("IfcIndexedTriangleTextureMap", Maps=textures, MappedTo=item, TexCoords=self.m.create_entity("IfcTextureVertexList", [[round(v, 9) + 0.0 for v in p] for p in uv]),
+                             TexCoordIndex=item.CoordIndex)
+        self.dress(item, [self.m.create_entity("IfcSurfaceStyleWithTextures", Textures=textures)])
+
+    def dress(self, item, more):
+        """The surface style of an item made its own: the elements it has but textures, and more; no styled item when nothing is left."""
+        styled = next(iter(sorted(item.StyledByItem or (), key=lambda r: r.id())), None)
+        flat = [x for s in (styled.Styles if styled is not None else ()) for x in (s.Styles if s.is_a("IfcPresentationStyleAssignment") else [s])]
+        surfaces, rest = [s for s in flat if s.is_a("IfcSurfaceStyle")], [s for s in flat if not s.is_a("IfcSurfaceStyle")]
+        elements = [x for s in surfaces[:1] for x in s.Styles if not x.is_a("IfcSurfaceStyleWithTextures")] + more
+        styles = rest + ([self.m.createIfcSurfaceStyle(surfaces[0].Name if surfaces else None, surfaces[0].Side if surfaces else "BOTH", elements)] if elements else [])
+        if styled is None:
+            if styles:
+                self.m.createIfcStyledItem(item, styles, None)
+            return
+        old = list(styled.Styles)
+        if styles:
+            styled.Styles = styles
+        else:
+            self.m.remove(styled)
+        for s in old:
+            self.drop(s)
+
+    def untexture(self, item):
+        """The textures and their maps taken off a face set."""
+        maps = sorted(getattr(item, "HasTextures", None) or (), key=lambda r: r.id())
+        if not maps:
+            return
+        self.dress(item, [])
+        for r in maps:
+            textures, coords = list(r.Maps), r.TexCoords
+            self.m.remove(r)
+            for x in textures + [coords]:
+                self.drop(x)
+
+    def retexture(self, old, new):
+        """The picture of a face set laid on the one that takes its place, when it lay straight down in the plan (u and v linear in x and y);
+        another one is taken off, with a note. Called before replace_item."""
+        maps = sorted(getattr(old, "HasTextures", None) or (), key=lambda r: r.id())
+        if not maps:
+            return
+        r = maps[0]
+        points, uv = [p[:2] for p in old.Coordinates.CoordList], [[0.0, 0.0]] * len(old.Coordinates.CoordList)
+        coords = r.TexCoords.TexCoordsList
+        for t, k in zip(old.CoordIndex, r.TexCoordIndex or old.CoordIndex):
+            for i, j in zip(t, k):
+                uv[i - 1] = coords[j - 1]
+        used = sorted({i - 1 for t in old.CoordIndex for i in t})
+        o = points[used[0]]
+        a = max(used, key=lambda i: math.dist(points[i], o))
+        ax, ay = points[a][0] - o[0], points[a][1] - o[1]
+        b = max(used, key=lambda i: abs(ax * (points[i][1] - o[1]) - ay * (points[i][0] - o[0])))
+        bx, by = points[b][0] - o[0], points[b][1] - o[1]
+        det, linear = ax * by - ay * bx, None
+        if abs(det) > 1e-12:
+            u0 = uv[used[0]]
+
+            def linear(p):
+                x, y = p[0] - o[0], p[1] - o[1]
+                f, g = (x * by - y * bx) / det, (ax * y - ay * x) / det
+                return [u0[k] + f * (uv[a][k] - u0[k]) + g * (uv[b][k] - u0[k]) for k in (0, 1)]
+            if any(math.dist(linear(points[i]), uv[i]) > 1e-5 for i in used):
+                linear = None
+        if linear is None or len(maps) > 1 or any(not t.is_a("IfcImageTexture") or t.TextureTransform is not None for t in r.Maps):
+            self.note_once("the picture on the surface does not lie straight down in the plan, so it could not follow the change and is taken off: lay it anew with set_surface_texture")
+            self.untexture(old)
+            return
+        textures = [self.m.create_entity("IfcImageTexture", RepeatS=t.RepeatS, RepeatT=t.RepeatT, Mode=t.Mode, URLReference=t.URLReference) for t in r.Maps]
+        self.untexture(old)  # its colour stays, and replace_item gives it to the new one
+        new_uv = [linear(p) for p in new.Coordinates.CoordList]
+        self._pictures = (textures, new_uv)
+
+    def lay_picture(self, new):
+        """What retexture kept, on the item that took the old one's place."""
+        kept, self._pictures = getattr(self, "_pictures", None), None
+        if kept is not None:
+            self.texture(new, *kept)
+
+    def carry_looks(self, old, new):
+        """What hangs on a shape's items and is not reached from the shape, for its copy: the items' own styles and pictures, and its shape
+        aspects, which name the copy's items."""
+        pairs = {}
+        for ro, rn in zip(old.Representations, new.Representations):
+            for a, b in zip(ro.Items, rn.Items):
+                if a.id() == b.id():
+                    continue
+                pairs[a.id()] = b
+                for r in sorted(getattr(a, "StyledByItem", None) or (), key=lambda r: r.id()):
+                    self.m.create_entity("IfcStyledItem", Item=b, Styles=r.Styles, Name=r.Name)
+                for r in sorted(getattr(a, "HasTextures", None) or (), key=lambda r: r.id()):
+                    if r.is_a("IfcIndexedTriangleTextureMap"):
+                        self.m.create_entity("IfcIndexedTriangleTextureMap", Maps=r.Maps, MappedTo=b, TexCoords=r.TexCoords, TexCoordIndex=r.TexCoordIndex)
+        for a in sorted(getattr(old, "HasShapeAspects", None) or (), key=lambda r: r.id()):
+            reps = [self.m.createIfcShapeRepresentation(r.ContextOfItems, r.RepresentationIdentifier, r.RepresentationType, items)
+                    for r in a.ShapeRepresentations for items in [[pairs[i.id()] for i in r.Items if i.id() in pairs]] if items]
+            if reps:
+                self.m.create_entity("IfcShapeAspect", ShapeRepresentations=reps, Name=a.Name, Description=a.Description, ProductDefinitional=a.ProductDefinitional, PartOfProductDefinitionShape=new)
+
+
+class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _CoveringFits, _Constituents, _StairParts, _RoomFinishes, _Earthworks, _Leaders, _Pictures):
     """Applies a change set to an IfcOpenShell model and reports what it created, changed and deleted.
 
     The operations are the form "dataspatium-tools/1", which Dataregium takes in a change proposal as well; new operations and fields
@@ -12212,6 +12452,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         if getattr(e, "Representation", None) is not None:
             new.Representation = el.copy_deep(self.m, e.Representation, exclude=["IfcGeometricRepresentationContext", "IfcRepresentationMap"])
             self.share_profiles(e.Representation, new.Representation)
+            self.carry_looks(e.Representation, new.Representation)
         for rel in list(self.m.get_inverse(new)):
             if rel.id() > top and rel.is_a("IfcRelConnects") and not any(rel.is_a(c) for c in ("IfcRelContainedInSpatialStructure", "IfcRelReferencedInSpatialStructure", "IfcRelFillsElement", "IfcRelVoidsElement", "IfcRelConnectsPortToElement")):
                 self.m.remove(rel)
@@ -15692,7 +15933,10 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             self.note_earth(e, self.earth_volumes(before, points, triangles, flags), works)  # 1.60.0
         triangles, flags = self.terrain_tidy(points, triangles, flags)
         points, triangles = self.terrain_compact(points, triangles)
-        self.replace_item(rep, item, self.terrain_item(points, triangles, flags))
+        new = self.terrain_item(points, triangles, flags)
+        self.retexture(item, new)
+        self.replace_item(rep, item, new)
+        self.lay_picture(new)
         self.touch(e)
 
     @staticmethod
@@ -18074,8 +18318,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             d["labels"] = []
             for i, label in enumerate(labels):
                 key = "labels[%d]" % i
-                if not isinstance(label, dict) or not {"text", "position", "extent"} <= set(label) or not set(label) <= {"element", "text", "position", "extent"}:
-                    raise DataspatiumError("%s must be {element, text, position: [x, y, z], extent: [width, height]}" % key)
+                if not isinstance(label, dict) or not {"text", "position", "extent"} <= set(label) or not set(label) <= {"element", "text", "position", "extent", "leader"}:
+                    raise DataspatiumError("%s must be {element, text, position: [x, y, z], extent: [width, height], leader: [[x, y, z]] or null}" % key)
                 element = None
                 if label.get("element") is not None:
                     element = self.entity(label["element"])
@@ -18085,7 +18329,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 if min(extent) <= 0 or max(extent) > self.MAX_DRAWING_EXTENT:
                     raise DataspatiumError("%s.extent: width and height are more than 0 and at most %g m" % (key, self.MAX_DRAWING_EXTENT))
                 d["labels"].append({"element": element, "text": self.drawing_text(label["text"], key + ".text", required=True),
-                                    "position": self.drawing_vector(label["position"], key + ".position"), "extent": extent})
+                                    "position": self.drawing_vector(label["position"], key + ".position"), "extent": extent,
+                                    "leader": self.leader_given(label.get("leader"), key + ".leader")})
         sheet = op.get("sheet")
         d["sheet"] = None
         if sheet is not None:
@@ -18215,7 +18460,11 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         literal = self.m.createIfcTextLiteralWithExtent(text, self.m.createIfcAxis2Placement3D(self.point(0.0, 0.0, 0.0), None, None), "RIGHT",
                                                         self.m.createIfcPlanarExtent(w, h), "center")
         old = a.Representation
-        a.Representation = self.m.createIfcProductDefinitionShape(None, None, [self.m.createIfcShapeRepresentation(context, "Annotation", "Text", [literal])])
+        shapes = [self.m.createIfcShapeRepresentation(context, "Annotation", "Text", [literal])]
+        if given["leader"] is not None:
+            frame = self.frame_of(storey or None)
+            shapes.append(self.leader_shape(context, [axes[0], axes[1], axes[2], at], [_cs_at(frame, [self.u(c) for c in p]) for p in given["leader"]]))
+        a.Representation = self.m.createIfcProductDefinitionShape(None, None, shapes)
         self.drop(old, keep=[r.ContextOfItems for r in (old.Representations if old is not None else ())])
         if self.container(a) != parent:
             self.contain(a, parent)
@@ -18376,6 +18625,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 if d["camera"] is not None or parent != was:
                     at = _cs_placement(a.ObjectPlacement)
                     self.place_at(a, parent, [m[0], m[1], m[2], at[3]])
+                    self.turn_leader(a, at)
                     if self.container(a) != parent:
                         self.contain(a, parent)
                     self.touch(a)
@@ -18639,6 +18889,10 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             labels.append({"element": getattr(target, "GlobalId", None), "text": literal.Literal if literal is not None else None,
                            "position": [r(c) for c in _cs_at(back, _cs_placement(a.ObjectPlacement)[3])],
                            "extent": [r(extent.SizeInX), r(extent.SizeInY)] if extent is not None else None})
+            line = self.leader_of(a)[1]
+            if line is not None:
+                place = _cs_placement(a.ObjectPlacement)
+                labels[-1]["leader"] = [[r(c) for c in _cs_at(back, _cs_at(place, q))] for q in line]
         sheet = next((x.RelatingDocument for x in p["sheets"]), None)
         return {"name": e.Name, "identification": p["information"].Identification if p["information"] is not None else None,
                 "target_view": ctx.TargetView if ctx is not None else None,

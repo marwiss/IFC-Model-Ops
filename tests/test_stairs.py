@@ -282,5 +282,96 @@ class EarthTest(unittest.TestCase):
             refused(self, model, words, self.GROUND, dict({"tool": "cut_terrain", "id": "new-1", "outline": self.PAD, "earthworks": True}, **more))
 
 
+class LeaderTest(unittest.TestCase):
+    def test_a_leader_line(self):
+        for schema in SCHEMAS[1:]:
+            with self.subTest(schema):
+                model = house(schema)
+                line = [[2, 2, 1.2], [2.5, 2.5, 1.2], [3, 2.5, 1.2]]
+                label = {"text": "Oak", "position": [2, 2, 1.2], "extent": [0.6, 0.2]}
+                plan = {"tool": "create_drawing", "name": "Plan", "target_view": "PLAN_VIEW", "target_scale": 50, "storey": "Plan 1",
+                        "camera": {"location": [3, 2, 1.2], "axis": [0, 0, -1], "ref_direction": [1, 0, 0]}, "volume": {"width": 8, "height": 6, "near": 0, "far": 1.2},
+                        "labels": [dict(label, leader=line), label]}
+                e = run(model, plan).refs["new-1"]
+
+                def labels():
+                    return core.ChangeSet(model).drawing_facts(e)["labels"]
+                self.assertEqual(labels()[0]["leader"], line)
+                self.assertNotIn("leader", labels()[1])
+                self.assertEqual(rule_errors(model), [])
+                # the drawing turned: the line stays where it is
+                run(model, {"tool": "update_drawing", "id": e.GlobalId, "camera": {"location": [3, 2, 1.2], "axis": [0, 0, -1], "ref_direction": [0, 1, 0]}})
+                near(self, labels()[0]["leader"], line)
+                run(model, {"tool": "update_drawing", "id": e.GlobalId, "labels": [label, dict(label, leader=line[:2])]})
+                self.assertEqual([x.get("leader") for x in labels()], [None, line[:2]])
+                self.assertEqual(len(model.by_type("IfcGeometricCurveSet")), 1)
+                for bad in ([[0, 0, 0]], [[0, 0, 0], [0, 0, 0]], [[0, 0], [1, 1]], [[k, 0, 0] for k in range(21)]):
+                    refused(self, model, "leader", dict(plan, name="B", labels=[dict(label, leader=bad)]))
+
+
+class PictureTest(unittest.TestCase):
+    LAY = {"tool": "set_surface_texture", "id": "new-1", "image": "bilder/orto foto.jpg", "extent": {"origin": [0, 0], "width": 40, "height": 20}}
+
+    def uv(self, e):
+        """{point in the plan: [u, v]} of the surface."""
+        item = e.Representation.Representations[0].Items[0]
+        got = item.HasTextures[0]
+        return {tuple(round(c * 1.0, 6) for c in item.Coordinates.CoordList[i - 1]): got.TexCoords.TexCoordsList[j - 1]
+                for t, k in zip(item.CoordIndex, got.TexCoordIndex) for i, j in zip(t, k)}
+
+    def test_on_a_terrain(self):
+        for schema in SCHEMAS[1:]:
+            with self.subTest(schema):
+                model = house(schema)
+                cs = run(model, EarthTest.GROUND, self.LAY)
+                e, s = cs.refs["new-1"], cs.scale
+                image = model.by_type("IfcImageTexture")[0]
+                self.assertEqual(image.URLReference, "bilder/orto%20foto.jpg")
+                self.assertEqual(rule_errors(model), [])
+                for cut in (None, {"tool": "cut_terrain", "id": e.GlobalId, "outline": EarthTest.PAD, "level": 1.0, "margin": 0.5}):
+                    if cut:
+                        run(model, cut)
+                    for p, (u, v) in self.uv(e).items():
+                        self.assertAlmostEqual(u, p[0] * s / 40, 5)
+                        self.assertAlmostEqual(v, p[1] * s / 20, 5)
+                    self.assertEqual(len(model.by_type("IfcIndexedTriangleTextureMap")), 1)
+                    self.assertEqual(len(model.by_type("IfcImageTexture")), 1)
+                    self.assertEqual(rule_errors(model), [])
+                run(model, dict(self.LAY, id=e.GlobalId, extent=None, coordinates=[[0.5, 0.5]] * len(e.Representation.Representations[0].Items[0].Coordinates.CoordList), repeat=True))
+                self.assertTrue(model.by_type("IfcImageTexture")[0].RepeatS)
+                run(model, {"tool": "set_surface_texture", "id": e.GlobalId, "remove": True})
+                for cls in ("IfcImageTexture", "IfcTextureVertexList", "IfcStyledItem", "IfcSurfaceStyle", "IfcIndexedTriangleTextureMap"):
+                    self.assertEqual(len(model.by_type(cls)), 0, cls)
+
+    def test_refused(self):
+        model = house("IFC4")
+        for bad in ("http://x.se/a.jpg", "data:image/png;base64,AA", "../a.jpg", "a/../../b.png", "/a.png", "C:\\a.png", "%2e%2e/a.png", "file:a.png", "a.svg", "", "a//b.png"):
+            with self.subTest(bad):
+                refused(self, model, "image", EarthTest.GROUND, dict(self.LAY, image=bad))
+        refused(self, model, "beside the surface", EarthTest.GROUND, dict(self.LAY, extent={"origin": [100, 0], "width": 5, "height": 5}))
+        refused(self, model, "give extent", EarthTest.GROUND, dict(self.LAY, extent=None))
+        refused(self, model, "one for each point", EarthTest.GROUND, dict(self.LAY, extent=None, coordinates=[[0, 0]] * 3))
+        refused(self, model, "one triangulated surface", BOX[0], self.LAY)
+        refused(self, house("IFC2X3"), "IFC2X3 has no texture map", BOX[0], self.LAY)
+
+    def test_a_copy_keeps_its_parts_and_looks(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model = house(schema)
+                e = run(model, element("IfcStairFlight", at=[0, 0], stair=dict(STEPS, tread_thickness=0.04, riser_thickness=0.02))).refs["new-1"]
+                items = e.Representation.Representations[0].Items
+                style = model.createIfcSurfaceStyle("Oak", "BOTH", [model.create_entity("IfcSurfaceStyleShading", SurfaceColour=model.createIfcColourRgb(None, 0.5, 0.4, 0.3))])
+                model.createIfcStyledItem(items[0], [model.createIfcPresentationStyleAssignment([style])] if schema == "IFC2X3" else [style], None)
+                cs = run(model, {"tool": "set_shape_aspect", "id": e.GlobalId, "name": "Treads", "items": list(range(1, 8))}, {"tool": "copy_elements", "ids": [e.GlobalId], "dx": 3, "dy": 0, "dz": 0})
+                new = cs.refs["new-1"]
+                aspect, = new.Representation.HasShapeAspects
+                self.assertEqual((aspect.Name, [i.id() for i in aspect.ShapeRepresentations[0].Items]), ("Treads", [i.id() for i in new.Representation.Representations[0].Items[:7]]))
+                self.assertEqual(len(new.Representation.Representations[0].Items[0].StyledByItem), 1) if schema != "IFC2X3" else None
+                self.assertEqual(len(e.Representation.HasShapeAspects), 1)
+                self.assertEqual(rule_errors(model), [])
+                run(model, {"tool": "delete_elements", "ids": [e.GlobalId], "confirm": True})
+                self.assertEqual(len(model.by_type("IfcShapeAspect")), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
