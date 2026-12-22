@@ -5832,7 +5832,7 @@ class ShapesTest(unittest.TestCase):
 
     def test_roof_over_an_outline(self):
         """create_roof follows an outline that is not a rectangle along x and y: flat and shed over an L, hip over a hexagon and a
-        triangle, a gable turned by direction; a hip over an L still covers its bounding box. edit_element only lifts such a roof, and
+        triangle, a gable turned by direction; a hip over an L still covers its bounding box. edit_element changes such a roof too, and
         walls reach up under it."""
         import ifcopenshell.util.element as el
         L = [[0, 0], [10, 0], [10, 4], [4, 4], [4, 9], [0, 9]]
@@ -5865,7 +5865,7 @@ class ShapesTest(unittest.TestCase):
                     self.assertAlmostEqual(abs(falls[0] * math.cos(a) + falls[1] * math.sin(a)), 0.0, 9, "the ridge along the given direction")
                 self.assertIn("the roof's outline is not a rectangle along x and y (6 corners) nor convex, so the hip roof covers its bounding box; "
                               "give a convex outline, or make one roof for each rectangle of it", cs.notes)
-                self.assertIn("follows an outline", cs.parameters(cs.refs["new-3"])["note"])
+                self.assertEqual((cs.parameters(cs.refs["new-3"])["shape"], len(cs.parameters(cs.refs["new-3"])["outline"])), ("hip", 6))
                 self.assertEqual(rule_errors(model), [])
                 hexa = cs.refs["new-3"]
                 cs.apply([{"tool": "edit_element", "id": hexa.id(), "base": 3.5},
@@ -5875,9 +5875,8 @@ class ShapesTest(unittest.TestCase):
                 wall = _shape(cs.refs["new-7"])[0]
                 self.assertAlmostEqual(max(p[2] for p in wall), 3.5 + 3 * math.cos(a) * math.tan(a), 3, "the wall up to the underside over the middle")
                 self.assertAlmostEqual(max(p[2] for p in wall if p[0] < 1.001), 3.5 + math.sin(math.radians(60)) * math.tan(a), 3, "and clipped by the faces toward its ends")
-                with self.assertRaises(core.ModelOpsError) as caught:
-                    cs.apply([{"tool": "edit_element", "id": hexa.id(), "pitch": 40}])
-                self.assertIn("edit_element only lifts", str(caught.exception))
+                cs.apply([{"tool": "edit_element", "id": hexa.id(), "pitch": 40}])  # since 1.57.0
+                self.assertEqual((cs.parameters(hexa)["pitch"], cs.parameters(hexa)["base"]), (40.0, 3.5))
         for op, words in ((roof("hip", L, "Roof", direction=0), "leave it null for a hip roof"), (roof("gable", L, "Roof", direction=0, ridge="x"), "not both"),
                           (roof("shed", [[0, 0], [6, 0], [0, 4], [3, -1], [6, 4]], "Roof"), "does not cross itself")):
             with self.subTest(words):

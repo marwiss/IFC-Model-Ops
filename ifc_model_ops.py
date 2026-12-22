@@ -2810,6 +2810,225 @@ class _SolidForms:
                 self.drop(q)
 
 
+    # -- form changes: a roof's outline and pitches (P-74)
+    def roof_plan(self, roof):
+        """A roof of create_roof's form over any outline as edit_element reads it, from its slabs' faces: {"S", "rel": its placement in
+        the storey, "slabs", "faces": per slab (fall, pitch in degrees, its face in the plan (shapely), its plane's k in fall . p + z /
+        tan = k), "shape": gable, hip (also one with a pitch per side), shed or flat, "outline", "pitches" for a hip roof, "pitch",
+        "overhang", "thickness", "direction"}, in metres in the roof's own coordinates; else the refusal of cannot."""
+        from shapely.geometry import Polygon
+        from shapely.ops import unary_union
+        s, why = self.scale, None
+        storey = self.container(roof)
+        S = _cs_placement(storey.ObjectPlacement) if storey is not None else None
+        R = _cs_placement(roof.ObjectPlacement) if self.movable(roof) else None
+        rel = _cs_compose(_cs_invert(S), R) if S is not None and R is not None else None
+        slabs = [o for r in (getattr(roof, "IsDecomposedBy", None) or ()) for o in (r.RelatedObjects or ()) if o.is_a("IfcSlab")]
+        shape = self.roof_shape(roof)
+        if rel is None or abs(rel[2][2] - 1.0) > 1e-6:
+            why = "it is in no storey, or its placement cannot be read"
+        elif shape in ("gambrel", "mansard"):
+            why = "it has two pitches, so edit_element only lifts it (base)"
+        elif not slabs:
+            why = "it has no roof slabs"
+        faces, thick = [], []
+        for slab in slabs if why is None else ():
+            _, item = self.body_item(slab)
+            P = _cs_placement(getattr(slab, "ObjectPlacement", None))
+            inner = _cs_compose(_cs_invert(R), P) if P is not None else None
+            pts = _cs_profile_points(item.SweptArea) if item is not None and item.is_a() == "IfcExtrudedAreaSolid" and item.SweptArea.is_a() == "IfcArbitraryClosedProfileDef" else []
+            if len(pts) < 3 or inner is None or any(abs(inner[i][j] - (1.0 if i == j else 0.0)) > 1e-6 for i in range(4) for j in range(3)):
+                why = "its slab #%d is not one of create_roof's faces" % slab.id()
+                break
+            M = _cs_compose(inner, _cs_axes(item.Position))
+            n, h = M[2], math.hypot(M[2][0], M[2][1])
+            d = _cs_unit([float(c) for c in item.ExtrudedDirection.DirectionRatios])
+            corners = [[c * s for c in _cs_at(M, (q[0], q[1], 0.0))] for q in pts]
+            fall, pitch = ((n[0] / h, n[1] / h) if h > 1e-9 else None), math.degrees(math.atan2(h, n[2]))
+            k = max(fall[0] * c[0] + fall[1] * c[1] + c[2] / math.tan(math.radians(pitch)) for c in corners) if fall else None
+            faces.append((fall, pitch, Polygon([c[:2] for c in corners]).buffer(0), k))
+            thick.append(float(item.Depth) * abs(d[2]) * s)
+        if why is None and max(thick) - min(thick) > 0.0005:
+            why = "its slabs are not of one thickness"
+        if why is None:
+            if shape is None or shape in ("gable", "hip") and len(faces) < 2:
+                shape = "hip"
+            whole = unary_union([f[2].buffer(1e-6, join_style=2) for f in faces]).buffer(-1e-6, join_style=2).simplify(3e-6)
+            if whole.geom_type != "Polygon" or whole.interiors:
+                why = "its slabs do not cover one outline"
+            elif shape == "gable" and (len(faces) != 2 or abs(faces[0][1] - faces[1][1]) > 0.01 or faces[0][0][0] * faces[1][0][0] + faces[0][0][1] * faces[1][0][1] > -0.9999):
+                shape = "hip"
+        if why is None:  # the overhang is what the outline is narrower by when its box starts at the roof's placement, as create_roof lays it
+            lo, hi = 0.0, max(0.0, -whole.bounds[0]) + 1e-9
+            for _ in range(60):
+                mid = (lo + hi) / 2.0
+                inner = whole.buffer(-mid, join_style=2, mitre_limit=100.0)
+                lo, hi = (mid, hi) if not inner.is_empty and inner.bounds[0] < -1e-9 else (lo, mid)
+            overhang = round(hi, 6) if hi > 1e-6 else 0.0
+            outline = whole.buffer(-overhang, join_style=2, mitre_limit=100.0) if overhang else whole
+            if outline.geom_type != "Polygon" or abs(outline.bounds[0]) > 0.001 or abs(outline.bounds[1]) > 0.001:
+                why = "its outline does not start at its placement, as create_roof lays it"
+        if why:
+            raise self.cannot(roof, why, "create_roof")
+        ring = [(round(x, 6) + 0.0, round(y, 6) + 0.0) for x, y in list(outline.simplify(1e-5).exterior.coords)[:-1]]
+        if not Polygon(ring).exterior.is_ccw:
+            ring.reverse()
+        i = min(range(len(ring)), key=lambda i: (round(ring[i][1], 4), round(ring[i][0], 4)))
+        ring = ring[i:] + ring[:i]
+        pitches = None
+        if shape == "hip":
+            pitches = []
+            for a, b in zip(ring, ring[1:] + ring[:1]):
+                d = math.dist(a, b)
+                out = ((b[1] - a[1]) / d, -(b[0] - a[0]) / d)
+                pitches.append(next((round(p, 6) for f, p, _, k in faces if f and f[0] * out[0] + f[1] * out[1] > 0.99999 and abs(out[0] * a[0] + out[1] * a[1] - k) < 0.002), None))
+            if len({p for p in pitches if p is not None}) == 0:
+                raise self.cannot(roof, "its faces do not rise from the sides of its outline", "create_roof")
+        fall = faces[0][0]
+        direction = None if shape in ("hip", "flat") or not fall else math.degrees(math.atan2(fall[1], fall[0])) % 360.0 if shape == "shed" else (math.degrees(math.atan2(fall[1], fall[0])) + 90.0) % 180.0
+        return {"S": S, "rel": rel, "slabs": slabs, "faces": faces, "shape": shape, "outline": ring, "pitches": pitches, "pitch": 0.0 if shape == "flat" else round(faces[0][1], 6),
+                "overhang": overhang, "thickness": thick[0], "direction": direction, "base": rel[3][2] * s}
+
+    def reshape_roof(self, roof, op):
+        """edit_element on a roof when its outline or its pitches change, or its pitch or overhang over an outline that is no rectangle
+        along x and y: its faces are made anew over the outline as create_roof makes them, the IfcRoof keeps its GlobalId and each
+        slab that has a new face its own (the one in the same plane, else that falls the same way), further faces become new slabs with
+        the type of the others, and slabs without a face go. Openings stay where they lie in the plan, in the slab that is there now;
+        dormers stay where they stand, and are refused when the face under them changes."""
+        import ifcopenshell.util.element as el
+        from shapely.geometry import MultiPoint, Point, Polygon
+        p, s = self.roof_plan(roof), self.scale
+        back = _cs_invert(p["rel"])
+        local = lambda q: tuple(c * s for c in _cs_at(back, (self.u(q[0]), self.u(q[1]), p["rel"][3][2]))[:2])
+        shape, pitches = p["shape"], op.get("pitches")
+        ring = p["outline"]
+        if op.get("outline") is not None:
+            if not isinstance(op["outline"], (list, tuple)) or len(op["outline"]) < 3:
+                raise DataspatiumError("outline must be at least three [x, y] points")
+            ring = [local(_cs_xy(q, "outline")) for q in op["outline"]]
+            while len(ring) > 1 and math.dist(ring[0], ring[-1]) < 1e-9:
+                ring.pop()
+        if pitches is not None:
+            if op.get("pitch") is not None:
+                raise DataspatiumError("give pitch for all sides or pitches, one per side, not both")
+            shape = "hip"
+        elif shape == "hip":
+            slopes = {q for q in p["pitches"] if q is not None}
+            if op.get("outline") is not None and (len(slopes) > 1 or None in p["pitches"]) and not (op.get("pitch") is not None and None not in p["pitches"]):
+                raise DataspatiumError("the sides of roof %s have different pitches or gables (get_parameters gives them in the outline's order): give pitches, one per side, with the new outline" % self.element_label(roof))
+            pitches = [None if q is None else (op["pitch"] if op.get("pitch") is not None else q) for q in p["pitches"]] if op.get("outline") is None else [op["pitch"] if op.get("pitch") is not None else slopes.pop()] * len(ring)
+        pitch = _cs_num(op, "pitch", unit="degrees") if op.get("pitch") is not None else p["pitch"]
+        if shape == "flat" and op.get("pitch") is not None:
+            raise DataspatiumError("roof %s is flat and has no pitch; pitches make slopes on its sides" % self.element_label(roof))
+        if shape != "flat" and not 0.0 < pitch <= self.MAX_ROOF_PITCH:
+            raise DataspatiumError("pitch must be more than 0 and at most %g degrees" % self.MAX_ROOF_PITCH)
+        overhang = _cs_num(op, "overhang") if op.get("overhang") is not None else p["overhang"]
+        if overhang < 0:
+            raise DataspatiumError("overhang must be zero or more (metres)")
+        x0, y0 = min(q[0] for q in ring), min(q[1] for q in ring)
+        ring = [(x - x0, y - y0) for x, y in ring]
+        if shape == "hip":
+            made = self.pitched_faces({"pitches": pitches}, ring, overhang)
+        else:
+            poly = self.roof_outline(ring, shape, (0.0, 0.0))
+            if poly is None:
+                raise DataspatiumError("a gable roof goes over a convex outline; give pitches, one per side with null for a gable, for one with inner corners")
+            made = [(f, c, pitch) for f, c, _ in self.roof_outline_faces(poly, shape, math.radians(pitch), overhang, p["direction"])]
+        # The new faces in the roof's old coordinates, and the slab each one keeps.
+        new = []
+        for fall, corners, deg in made:
+            tan = math.tan(math.radians(deg))
+            k = max(fall[0] * (c[0] + x0) + fall[1] * (c[1] + y0) + c[2] / tan for c in corners) if tan > 1e-9 else None
+            new.append((fall if tan > 1e-9 else None, deg, Polygon([(c[0] + x0, c[1] + y0) for c in corners]).buffer(0), k))
+
+        def same(a, b):
+            """Whether two faces lie in one plane."""
+            if a[0] is None or b[0] is None:
+                return a[0] is b[0]
+            return a[0][0] * b[0][0] + a[0][1] * b[0][1] > 1.0 - 1e-8 and abs(a[1] - b[1]) < 0.001 and abs(a[3] - b[3]) < 0.001
+        dot = lambda a, b: 1.0 if a[0] is None or b[0] is None else a[0][0] * b[0][0] + a[0][1] * b[0][1]
+        pairs = sorted(((same(a, b), round(dot(a, b), 3), a[2].intersection(b[2]).area, -i, -j) for i, a in enumerate(p["faces"]) for j, b in enumerate(new)), reverse=True)
+        keeps, taken = {}, set()
+        for _, _, _, i, j in pairs:
+            if -i not in taken and -j not in keeps:
+                keeps[-j] = -i
+                taken.add(-i)
+        # What stands in the old faces: openings by their plan, and dormers with theirs, whose face must be the same.
+        holes = [(h, x) for x in p["slabs"] for h in self.slab_holes(x)]
+        read = {h["opening"].id() for h, _ in holes}
+        fixed = [(r.RelatedOpeningElement, i, r) for i, x in enumerate(p["slabs"]) for r in (getattr(x, "HasOpenings", None) or ()) if r.RelatedOpeningElement.id() not in read]
+        flat = lambda e: MultiPoint([_cs_at(_cs_invert(_cs_compose(p["S"], p["rel"])), [c / s for c in q])[:2] for q in self.world_points(e)]).convex_hull
+        moves = []
+        for h, x in holes:
+            at = Polygon([local(q) for q in h["plan"]]).representative_point()
+            j = next((j for j, f in enumerate(new) if f[2].contains(at)), None)
+            if j is None:
+                raise DataspatiumError("opening %s would lie outside roof %s; move or delete it first" % (self.element_label(h["opening"]), self.element_label(roof)))
+            moves.append((h["opening"], j))
+        dormers = [x for d in self.dormers(roof) for x in self.parts_of(d)]
+        shapes = [Polygon([(c[0] * s, c[1] * s) for c in flat(e).exterior.coords]) for e in [o for o, _, _ in fixed] + dormers if flat(e).geom_type == "Polygon"]
+        for shadow in shapes:
+            i = max(range(len(p["faces"])), key=lambda i: p["faces"][i][2].intersection(shadow).area)
+            j = next((j for j, f in enumerate(new) if same(p["faces"][i], f) and f[2].intersection(shadow).area >= p["faces"][i][2].intersection(shadow).area - 1e-6), None)
+            if j is None:
+                raise DataspatiumError("roof %s carries dormers, or openings cut otherwise than create_slab_opening cuts them, in a face that would change under them: delete them first, or keep that face's side, pitch and place"
+                                       % self.element_label(roof))
+        for o, i, _ in fixed:
+            moves.append((o, next(j for j, f in enumerate(new) if same(p["faces"][i], f))))
+        # The change itself: the placement at the new outline's corner, the dormers held in place, the faces drawn.
+        d = (self.u(x0), self.u(y0), 0.0)
+        for o in self.dormers(roof):
+            here = _cs_axes(o.ObjectPlacement.RelativePlacement)
+            self.set_local(o.ObjectPlacement, here[:3] + [[here[3][0] - d[0], here[3][1] - d[1], here[3][2]]])
+        self.shift(roof, _cs_placement(roof.ObjectPlacement), d)
+        now, storey, old = {}, self.container(roof), p["slabs"][0]
+        for j, (fall, corners, deg) in enumerate(made):
+            solid = self.face_solid(corners, fall, math.radians(deg), p["thickness"])
+            if j in keeps:
+                slab = p["slabs"][keeps[j]]
+                rep, item = self.body_item(slab)
+                self.replace_item(rep, item, solid)
+            else:
+                slab = self.root("IfcSlab", "%s %d" % (_ifc_text(roof.Name) or "Roof", j + 1))
+                slab.ObjectPlacement = self.placement(roof.ObjectPlacement, 0, 0, 0)
+                slab.Representation = self.shape(solid)
+                self.predefined(slab, "ROOF")
+                r = next(r for r in roof.IsDecomposedBy if old in r.RelatedObjects)
+                r.RelatedObjects = list(r.RelatedObjects) + [slab]
+                self.register(slab, storey, ref=False)
+                t, material = el.get_type(old), el.get_material(old, should_inherit=False)
+                if t is not None and self.type_layers(t) is not None:
+                    self.give_type(slab, t, "AXIS3", "POSITIVE", 0.0)
+                elif material is not None:
+                    self.associate(slab, material)
+                for r in getattr(old, "IsDefinedBy", None) or ():
+                    if r.is_a("IfcRelDefinesByProperties") and r.RelatingPropertyDefinition.is_a("IfcPropertySet"):
+                        r.RelatedObjects = list(r.RelatedObjects) + [slab]
+            now[j] = slab
+            self.touch(slab)
+        for o, j in moves:
+            v = o.VoidsElements[0]
+            if v.RelatingBuildingElement.id() != now[j].id():
+                v.RelatingBuildingElement = now[j]
+            local_ = _cs_axes(o.ObjectPlacement.RelativePlacement)
+            fixed_ = any(o.id() == x.id() for x, _, _ in fixed)
+            o.ObjectPlacement.PlacementRelTo = now[j].ObjectPlacement
+            if fixed_:
+                self.set_local(o.ObjectPlacement, local_[:3] + [[local_[3][0] - d[0], local_[3][1] - d[1], local_[3][2]]])
+        gone = [x for i, x in enumerate(p["slabs"]) if i not in keeps.values()]
+        if gone:
+            self.op_delete_elements({"ids": [x.id() for x in gone], "confirm": True})
+        kind = self.ROOF_TYPES[shape] if shape != "hip" or None not in pitches else "FREEFORM"
+        if self.m.schema == "IFC2X3":
+            if self.check_enum(roof, kind, "ShapeType"):
+                roof.ShapeType = kind
+        elif getattr(roof, "PredefinedType", None) is not None:
+            self.predefined(roof, kind)
+        if any(r.is_a() == "IfcRelConnectsElements" and r.Name != self.CLIPPING for r in (getattr(roof, "ConnectedFrom", None) or ())):
+            self.note_once("walls fitted under roof %s keep the shape they had; extend_walls fits them again" % self.element_label(roof))
+        self.touch(roof)
+
+
 # ---- end of roofs, falls, bends, clipping and form changes ----------------------------------------------------------------------------
 
 
@@ -7869,8 +8088,8 @@ class _ChangeSet(_WallForms, _SolidForms):
 
     # -- edit_element (recommendation 7 of the Praxi study, 17 of the native IFC study)
     EDITS = {"wall": ("start", "end", "through", "thickness", "height", "slant", "type"), "slab": ("outline", "thickness", "type"),
-             "opening": ("offset", "width", "height", "sill"), "roof": ("pitch", "overhang", "base")}
-    EDIT_FIELDS = ("name", "start", "end", "through", "thickness", "height", "slant", "type", "outline", "offset", "width", "sill", "pitch", "overhang", "base")
+             "opening": ("offset", "width", "height", "sill"), "roof": ("outline", "pitch", "pitches", "overhang", "base")}
+    EDIT_FIELDS = ("name", "start", "end", "through", "thickness", "height", "slant", "type", "outline", "offset", "width", "sill", "pitch", "pitches", "overhang", "base")
 
     def op_edit_element(self, op):
         """Change an existing element in place and keep its GlobalId. The fields given (not null) must be name or those of the element's
@@ -7895,8 +8114,9 @@ class _ChangeSet(_WallForms, _SolidForms):
             hosts = [e] if kind == "slab" else [p for p in self.parts_of(e) if p.is_a("IfcSlab")] if kind == "roof" else []
             holes = [(x, self.slab_holes(x)) for x in hosts if getattr(x, "HasOpenings", None)]
             getattr(self, "edit_" + kind)(e, op)
-            for x, held in holes:  # openings in a slab or a roof's slabs stay where they lie in the plan (1.33.0)
-                self.refit_slab_holes(x, held)
+            for _, held in holes:  # openings in a slab or a roof's slabs stay where they lie in the plan (1.33.0), whichever slab is there now
+                for h in held:
+                    self.refit_slab_holes(h["opening"].VoidsElements[0].RelatingBuildingElement, [h])
         if "name" in fields:
             e.Name = str(op["name"]).strip()[:255]
             for rec in self.created:
@@ -8461,8 +8681,15 @@ class _ChangeSet(_WallForms, _SolidForms):
         """edit_element on a roof (roof_frame): base (the eaves' height above the storey) lifts it, and pitch and overhang make its faces
         anew over the same rectangle as create_roof does (roof_solid), each slab keeping its GlobalId, its type and its layers with a
         new body; a flat roof has no pitch."""
-        if self.roof_shape(roof) in ("gambrel", "mansard") or self.roof_follows_outline(roof):
+        reshaped = any(op.get(k) is not None for k in ("outline", "pitches"))  # catalogue 1.48.0
+        if self.roof_shape(roof) in ("gambrel", "mansard"):
             return self.lift_roof(roof, op)
+        if reshaped or self.roof_follows_outline(roof):
+            if op.get("base") is not None:
+                self.lift_roof(roof, {"base": op["base"]})
+            if reshaped or op.get("pitch") is not None or op.get("overhang") is not None:
+                self.reshape_roof(roof, op)
+            return
         if self.dormers(roof) and (op.get("pitch") is not None or op.get("overhang") is not None):
             raise DataspatiumError("roof #%d carries %d dormers, which would not follow new faces: edit_element only lifts it (base), dormers and all; for another pitch or overhang delete the dormers first"
                                    % (roof.id(), len(self.dormers(roof))))
@@ -8513,8 +8740,8 @@ class _ChangeSet(_WallForms, _SolidForms):
     def lift_roof(self, roof, op):
         """edit_element on a gambrel or mansard roof: base lifts it, with its storey's matrix and the eaves' height read from its
         placement; its pitches and overhang are not changed, since they are a new roof."""
-        if op.get("pitch") is not None or op.get("overhang") is not None:
-            raise DataspatiumError("edit_element only lifts a gambrel or mansard roof, and one over an outline that is not a rectangle along x and y (base); for other pitches or overhang, delete it and make it anew with create_roof")
+        if any(op.get(k) is not None for k in ("pitch", "overhang", "outline", "pitches")):
+            raise DataspatiumError("edit_element only lifts a gambrel or mansard roof (base); for another outline, other pitches or overhang, delete it and make it anew with create_roof")
         if op.get("base") is None:
             return
         storey = self.container(roof)
@@ -8585,8 +8812,11 @@ class _ChangeSet(_WallForms, _SolidForms):
                 f = self.opening_frame(e)
                 out.update(wall=f["wall"].id(), offset=r6(f["offset"]), width=r6(f["width"]), height=r6(f["height"]), sill=r6(f["sill"]))
             elif kind == "roof":
-                f = self.roof_frame(e)
-                out.update(shape=f["shape"], pitch=r6(f["pitch"]), overhang=r6(f["overhang"]), base=r6(f["base"]))
+                f = self.roof_plan(e)
+                at = [_cs_at(f["rel"], (x / self.scale, y / self.scale, 0.0)) for x, y in f["outline"]]
+                out.update(shape=f["shape"], pitch=r6(f["pitch"]), overhang=r6(f["overhang"]), base=r6(f["base"]), outline=[[r6(q[0] * self.scale), r6(q[1] * self.scale)] for q in at])
+                if f["pitches"] is not None and len(set(f["pitches"])) > 1:
+                    out.update(pitch=None, pitches=f["pitches"])
             elif kind == "roof slab":
                 out["note"] = self.edit_refusal(e, kind, ["pitch"])
             else:

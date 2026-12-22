@@ -313,8 +313,8 @@ for every program that models through them: buttons and the mouse, code and AI, 
   replaced by its bounding box before: flat and shed roofs over any outline that does not cross itself, gable and hip roofs over a
   convex one (a hip roof's faces where each side is the nearest, the straight skeleton of a convex outline), the overhang widening
   the whole outline; `direction` turns a gable's ridge or a shed's fall any way. A gable or hip roof over an outline that is not
-  convex, and gambrel and mansard roofs, still cover the bounding box, with a note; `edit_element` only lifts a roof over an
-  outline, and `extend_walls` takes walls up under it. IFC4X3, IFC4 and IFC2X3 all take the four, and the examples' handrail of
+  convex, and gambrel and mansard roofs, still cover the bounding box, with a note; `edit_element` only lifted a roof over an
+  outline until 1.57.0, and `extend_walls` takes walls up under it. IFC4X3, IFC4 and IFC2X3 all take the four, and the examples' handrail of
   Stair 1 is now its part, as meant (it named the beam). Curtain walls were there already (`create_element`'s IfcCurtainWall);
   curved walls are left for later, since every tool that reads a wall reads a straight axis.
 - **Renovation: status and phases** (1.39.0, catalogue 1.35.0), what stands, what is built and what is taken down, and when.
@@ -597,6 +597,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   (`IfcBooleanResult`), or keeps what lies `below` a slab's or a roof's underside or `above` a slab's top (`IfcBooleanClippingResult` with an
   `IfcHalfSpaceSolid`), with an `IfcRelConnectsElements` named `Clipping`; `remove` gives the bodies back. The gross quantities stay the
   unclipped body's and `NetVolume` is the clipped one's.
+- **A roof's outline and pitches edited** (1.57.0, catalogue 1.48.0): `edit_element` takes `outline` and `pitches` for a roof, and `pitch`
+  and `overhang` for one over any outline too. The `IfcRoof` keeps its GlobalId and so does every slab that still has a face, the openings
+  move to the slab that is there now, and dormers stay where they stand or stop the change. `parameters` gives the outline and pitches.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

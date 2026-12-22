@@ -696,5 +696,84 @@ class ClipTest(GeometryTest):
         self.refused([wall([0, 0], [4, 0]), self.COLUMN, dict(clip, by=None, remove=True)], "not clipped")
 
 
+class ReshapeTest(GeometryTest):
+    """edit_element's form changes (P-74)."""
+    BOX = [[0, 0], [10, 0], [10, 6], [0, 6]]
+
+    def roof(self, shape="gable", outline=None, **more):
+        return dict({"tool": "create_roof", "storey": "Plan 1", "shape": shape, "outline": outline or self.BOX, "pitch": 30, "overhang": 0.5, "thickness": 0.2, "ridge": None, "base": 3,
+                     "name": "Roof"}, **more)
+
+    @staticmethod
+    def slabs(roof):
+        return [o for r in roof.IsDecomposedBy for o in r.RelatedObjects if o.is_a("IfcSlab")]
+
+    def plan_area(self, roof):
+        from shapely.geometry import MultiPoint
+        return sum(measure(s)[0] / 0.2 * math.cos(PitchedRoofTest.pitch(s)) for s in self.slabs(roof))
+
+    def test_roof_longer_with_its_hole_and_dormer(self):
+        """A gable roof made longer: its GlobalIds stay, and so do a roof light's place and the dormer's."""
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs = made([self.roof()], schema)
+                roof = cs.refs["new-1"]
+                south = min(self.slabs(roof), key=lambda s: min(p[1] for p in measure(s)[1]))
+                cs.apply([{"tool": "create_slab_opening", "slab_id": south.GlobalId, "outline": None, "at": [1, 1], "width": 1, "length": 1, "depth": None, "side": None, "name": None},
+                          {"tool": "create_dormer", "roof_id": roof.GlobalId, "side": "-y", "shape": "shed", "center": 6, "width": 1.6, "height": 0.8, "setback": 0.8, "pitch": None}])
+                hole = cs.refs["new-2"]
+                parts = [p for d in cs.dormers(roof) for p in cs.parts_of(d)]
+                before = [measure(p)[1] for p in parts]
+                guids = {s.GlobalId for s in self.slabs(roof)}
+                cs.apply([{"tool": "edit_element", "id": roof.GlobalId, "outline": [[-2, 0], [14, 0], [14, 6], [-2, 6]]}])
+                self.assertEqual({s.GlobalId for s in self.slabs(roof)}, guids)
+                self.assertEqual([measure(p)[1] for p in parts], before)
+                self.assertEqual((min(p[0] for p in measure(south)[1]), max(p[0] for p in measure(south)[1])), (-2.5, 14.5))
+                self.assertIn((1.0, 1.0), {p[:2] for p in measure(south)[1]}, "the roof light stays")
+                self.assertEqual(hole.VoidsElements[0].RelatingBuildingElement, south)
+                read = cs.parameters(roof)
+                self.assertEqual((read["outline"], read["pitch"], read["overhang"], read["base"]), ([[-2.0, 0.0], [14.0, 0.0], [14.0, 6.0], [-2.0, 6.0]], 30.0, 0.5, 3.0))
+                self.assertEqual(rule_errors(model), [])
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([{"tool": "edit_element", "id": roof.GlobalId, "outline": [[-2, 0], [14, 0], [14, 8], [-2, 8]], "pitch": 35}])
+                self.assertIn("dormers", str(caught.exception))
+
+    def test_hip_to_an_l(self):
+        """A hip roof gets an L for its outline: two more faces of the same type, the four it had still there, and back again."""
+        layers = {"tool": "define_type", "kind": "roof", "name": "Tak", "layers": [{"material": "Wood", "thickness": 0.2}]}
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs = made([layers, self.roof("hip", overhang=0, thickness=None, type="new-1")], schema)
+                roof = cs.refs["new-2"]
+                guids = {s.GlobalId for s in self.slabs(roof)}
+                cs.apply([{"tool": "edit_element", "id": roof.GlobalId, "outline": PitchedRoofTest.L}])
+                self.assertEqual((len(self.slabs(roof)), guids <= {s.GlobalId for s in self.slabs(roof)}), (6, True))
+                self.assertAlmostEqual(self.plan_area(roof), 60, 4)
+                self.assertEqual({el.get_type(s).Name for s in self.slabs(roof)}, {"Tak"})
+                self.assertEqual(rule_errors(model), [])
+                cs.apply([{"tool": "edit_element", "id": roof.GlobalId, "outline": self.BOX, "pitches": [30, None, 45, None]}])
+                self.assertEqual((len(self.slabs(roof)), cs.parameters(roof)["pitches"]), (2, [30.0, None, 45.0, None]))
+                self.assertAlmostEqual(self.plan_area(roof), 60, 4)
+                self.assertEqual(rule_errors(model), [])
+
+    def test_roof_over_a_turned_outline(self):
+        """Pitch and overhang of a roof over an outline that is no rectangle along the axes, read back as given; a turned roof too."""
+        kite = [[0, 0], [6, -1], [8, 4], [3, 7], [-1, 4]]
+        model, cs = made([self.roof("hip", kite), {"tool": "edit_element", "id": "new-1", "pitch": 40, "overhang": 0.2}])
+        roof = cs.refs["new-1"]
+        read = cs.parameters(roof)
+        self.assertEqual((read["pitch"], read["overhang"]), (40.0, 0.2))
+        for p in kite:
+            self.assertLess(min(math.dist(p, q) for q in read["outline"]), 1e-4)
+        model, cs = made([self.roof("shed", pitch=10), {"tool": "rotate_elements", "ids": ["new-1"], "about": [0, 0], "angle": 30}])
+        roof = cs.refs["new-1"]
+        outline = cs.parameters(roof)["outline"]
+        cs.apply([{"tool": "edit_element", "id": roof.GlobalId, "outline": outline, "overhang": 0.3}])
+        self.assertAlmostEqual(self.plan_area(roof), 10.6 * 6.6, 3)
+        for p, q in zip(outline, cs.parameters(roof)["outline"]):
+            self.assertLess(math.dist(p, q), 1e-4)
+        self.assertEqual(rule_errors(model), [])
+
+
 if __name__ == "__main__":
     unittest.main()
