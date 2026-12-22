@@ -574,7 +574,7 @@
       "where": "create_spatial: ifc_class, the spatial classes it makes, each in the schemas that have it (IfcSpatialZone and IfcExternalSpatialElement IFC4 and later, the facilities and their parts IFC 4.3) (catalogue 1.42.0)"
     },
     "group_classes": {
-      "values": ["IfcGroup", "IfcSystem", "IfcZone", "IfcDistributionSystem", "IfcDistributionCircuit", "IfcBuildingSystem", "IfcBuiltSystem", "IfcStructuralAnalysisModel"],
+      "values": ["IfcGroup", "IfcSystem", "IfcZone", "IfcDistributionSystem", "IfcDistributionCircuit", "IfcBuildingSystem", "IfcBuiltSystem", "IfcStructuralAnalysisModel", "IfcAsset", "IfcInventory"],
       "where": "create_group: ifc_class, each in the schemas that have it (IfcDistributionSystem, IfcDistributionCircuit and IfcBuildingSystem IFC4 and later, IfcBuildingSystem deprecated in IFC 4.3 for IfcBuiltSystem) (catalogue 1.45.0)"
     },
     "flow_directions": {
@@ -7664,7 +7664,7 @@
       "ref": "one",
       "server": true,
       "summary": "Make a group, system, zone, distribution system or circuit, or built system, with or without members, where IFC allows it.",
-      "description": "Make a group of the class ifc_class (one of group_classes that the model's schema has; null: IfcGroup) named name, with or without members, as the IFC standards allow it in the model's schema, and answer its ref, which set_group, create_group's parent and set_entity_attributes then take. IfcGroup is any collection; IfcSystem a system of elements; IfcZone a zone of spaces, such as a flat or a fire compartment; IfcDistributionSystem a distribution system (heating, ventilation, drainage, electrical ...) and IfcDistributionCircuit a switched part of one, such as an electrical circuit (IFC4 and IFC 4.3); IfcBuiltSystem a system of built elements (load-bearing, outer shell, fenestration ...) in IFC 4.3, which deprecates IfcBuildingSystem, the class of IFC4; IfcStructuralAnalysisModel a structural analysis model. IFC2X3 has IfcGroup, IfcSystem, IfcZone and IfcStructuralAnalysisModel, and a class the schema lacks or deprecates is refused with the one to make instead. name is unique among the model's zones, systems, structural analysis models or IfcGroups, as the class is one; description, object_type and long_name (optional) are its Description, ObjectType and LongName, refused where the class has no LongName (IfcGroup, IfcSystem, IFC2X3's zone). predefined_type (optional) is a value of the class's PredefinedType enumeration in the model's schema (such as HEATING, VENTILATION or ELECTRICAL for a distribution system, LOADBEARING or OUTERSHELL for a built system, LOADING_3D for an analysis model), USERDEFINED with object_type; a class without one refuses it, and an analysis model gets NOTDEFINED, which IFC requires. ids (optional, null for none) are its members, by id, GlobalId or ref, assigned by one IfcRelAssignsToGroup and checked against what the class groups: a zone spaces, spatial zones and zones (IfcZone's rule WR1); a distribution system or circuit distribution elements and ports (create_port), a port in no other distribution system and an element in no other one of the same type; a built system built elements, furnishing, element assemblies and transport elements; an analysis model structural members and connections; a system elements, never openings; a group any object or type, never the project. IFC2X3 requires a group to have members. parent (optional) is a group the new one goes into: a zone into a zone and any group into a group of the class IfcGroup as a member (IfcRelAssignsToGroup; zones are not hierarchical), a distribution system or circuit into a distribution system or circuit and a built system into one of its class as a part (IfcRelAggregates, IFC's partial systems); anything else is refused with what goes where. spatial (optional) is a spatial element the group serves or belongs to, named as create_spatial's parent is (a name, building/storey, GlobalId, id or ref; never the project): in IFC 4.3 any group by an IfcRelReferencedInSpatialStructure, as IFC 4.3 deprecates IfcRelServicesBuildings; in IFC4 and IFC2X3 a system (in IFC4 a zone too, which is one there) by an IfcRelServicesBuildings, and a group that is no system is refused. origin_port (optional) is the port a distribution system or circuit comes from or is hosted by, such as a boiler's outlet or a distribution board's, assigned to it by an IfcRelAssignsToProduct. No IfcRelDeclares is made: it declares the project's types and libraries, not its groups. Everything is checked before anything is made.",
+      "description": "Make a group of the class ifc_class (one of group_classes that the model's schema has; null: IfcGroup) named name, with or without members, as the IFC standards allow it in the model's schema, and answer its ref, which set_group, create_group's parent and set_entity_attributes then take. IfcGroup is any collection; IfcSystem a system of elements; IfcZone a zone of spaces, such as a flat or a fire compartment; IfcDistributionSystem a distribution system (heating, ventilation, drainage, electrical ...) and IfcDistributionCircuit a switched part of one, such as an electrical circuit (IFC4 and IFC 4.3); IfcBuiltSystem a system of built elements (load-bearing, outer shell, fenestration ...) in IFC 4.3, which deprecates IfcBuildingSystem, the class of IFC4; IfcStructuralAnalysisModel a structural analysis model. IFC2X3 has IfcGroup, IfcSystem, IfcZone and IfcStructuralAnalysisModel, and a class the schema lacks or deprecates is refused with the one to make instead. name is unique among the model's zones, systems, structural analysis models or IfcGroups, as the class is one; description, object_type and long_name (optional) are its Description, ObjectType and LongName, refused where the class has no LongName (IfcGroup, IfcSystem, IFC2X3's zone). predefined_type (optional) is a value of the class's PredefinedType enumeration in the model's schema (such as HEATING, VENTILATION or ELECTRICAL for a distribution system, LOADBEARING or OUTERSHELL for a built system, LOADING_3D for an analysis model), USERDEFINED with object_type; a class without one refuses it, and an analysis model gets NOTDEFINED, which IFC requires. ids (optional, null for none) are its members, by id, GlobalId or ref, assigned by one IfcRelAssignsToGroup and checked against what the class groups: a zone spaces, spatial zones and zones (IfcZone's rule WR1); a distribution system or circuit distribution elements and ports (create_port), a port in no other distribution system and an element in no other one of the same type; a built system built elements, furnishing, element assemblies and transport elements; an analysis model structural members and connections; a system elements, never openings; a group any object or type, never the project. IFC2X3 requires a group to have members. parent (optional) is a group the new one goes into: a zone into a zone and any group into a group of the class IfcGroup as a member (IfcRelAssignsToGroup; zones are not hierarchical), a distribution system or circuit into a distribution system or circuit and a built system into one of its class as a part (IfcRelAggregates, IFC's partial systems); anything else is refused with what goes where. spatial (optional) is a spatial element the group serves or belongs to, named as create_spatial's parent is (a name, building/storey, GlobalId, id or ref; never the project): in IFC 4.3 any group by an IfcRelReferencedInSpatialStructure, as IFC 4.3 deprecates IfcRelServicesBuildings; in IFC4 and IFC2X3 a system (in IFC4 a zone too, which is one there) by an IfcRelServicesBuildings, and a group that is no system is refused. origin_port (optional) is the port a distribution system or circuit comes from or is hosted by, such as a boiler's outlet or a distribution board's, assigned to it by an IfcRelAssignsToProduct. No IfcRelDeclares is made: it declares the project's types and libraries, not its groups. Everything is checked before anything is made. Since catalogue 1.48.0 also IfcAsset, the elements managed as one with a value, and IfcInventory, a list of assets, spaces or furniture (predefined_type ASSETINVENTORY, SPACEINVENTORY or FURNITUREINVENTORY, which says what its members are), in IFC4 and IFC 4.3; an asset goes into an inventory of assets as a member (parent). set_asset gives them their facts. IFC2X3 requires values and persons of them and is refused.",
       "operation": {
         "type": "object",
         "description": "ifc_class is one the model's schema has; predefined_type USERDEFINED needs object_type; parent names a group, spatial a spatial element, origin_port a port.",
@@ -7672,7 +7672,7 @@
           "tool": {"const": "create_group"},
           "ifc_class": {
             "type": ["string", "null"],
-            "enum": ["IfcGroup", "IfcSystem", "IfcZone", "IfcDistributionSystem", "IfcDistributionCircuit", "IfcBuildingSystem", "IfcBuiltSystem", "IfcStructuralAnalysisModel", null],
+            "enum": ["IfcGroup", "IfcSystem", "IfcZone", "IfcDistributionSystem", "IfcDistributionCircuit", "IfcBuildingSystem", "IfcBuiltSystem", "IfcStructuralAnalysisModel", "IfcAsset", "IfcInventory", null],
             "x-enum": "group_classes"
           },
           "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
@@ -7737,6 +7737,10 @@
         {
           "tool": {"ifc_class": "IfcDistributionCircuit", "name": "Circuit 3", "description": null, "object_type": null, "long_name": "Lighting, hall", "predefined_type": "LIGHTING", "ids": ["3vB2YO$MX4xv5uCqZZG05x", "1hqIFTRjfV6AWq_bMtnZwI"], "parent": null, "spatial": null, "origin_port": "0BTBFw6f90Nfh9rP1dlXr2"},
           "operation": {"tool": "create_group", "ifc_class": "IfcDistributionCircuit", "name": "Circuit 3", "long_name": "Lighting, hall", "predefined_type": "LIGHTING", "ids": ["3vB2YO$MX4xv5uCqZZG05x", "1hqIFTRjfV6AWq_bMtnZwI"], "origin_port": "0BTBFw6f90Nfh9rP1dlXr2"}
+        },
+        {
+          "tool": {"ifc_class": "IfcInventory", "name": "Assets of the building", "description": null, "object_type": null, "long_name": null, "predefined_type": "ASSETINVENTORY", "ids": null, "parent": null, "spatial": null, "origin_port": null},
+          "operation": {"tool": "create_group", "ifc_class": "IfcInventory", "name": "Assets of the building", "predefined_type": "ASSETINVENTORY"}
         }
       ]
     },
@@ -8301,6 +8305,56 @@
         {
           "tool": {"id": "2Hf9sLq0D3xRkT7uVbNcWe", "parent": null, "keep": null},
           "operation": {"tool": "set_group_parent", "id": "2Hf9sLq0D3xRkT7uVbNcWe", "parent": null}
+        }
+      ]
+    },
+    {
+      "name": "set_asset",
+      "since": "1.48.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Give an asset or an inventory its identification, owner, user, values and date.",
+      "description": "The facts of an asset (IfcAsset) or an inventory (IfcInventory) that create_group made and set_group gave members, in IFC4 and IFC 4.3. For an asset: identification (its number in the asset register), owner and user (organisations by name, the model's or new ones, never persons), date (the day it was taken into use, YYYY-MM-DD) and the values original_value, current_value, replacement_value and depreciated_value. For an inventory: owner (the organisation responsible for it, its Jurisdiction), date (the day it was last updated), original_value and current_value. The values are in the project's currency; a model without one needs currency (ISO 4217, such as SEK), and another than the model's is refused, since a project has one. null leaves a fact as it is, and an empty text takes it off. A responsible person is never written.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "set_asset"},
+          "id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "identification": {"type": ["string", "null"], "maxLength": 200},
+          "owner": {"type": ["string", "null"], "maxLength": 200},
+          "user": {"type": ["string", "null"], "maxLength": 200},
+          "date": {"type": ["string", "null"], "pattern": "^([0-9]{4}-[0-9]{2}-[0-9]{2})?$"},
+          "original_value": {"type": ["number", "null"], "minimum": 0},
+          "current_value": {"type": ["number", "null"], "minimum": 0},
+          "replacement_value": {"type": ["number", "null"], "minimum": 0},
+          "depreciated_value": {"type": ["number", "null"], "minimum": 0},
+          "currency": {"type": ["string", "null"], "pattern": "^[A-Z]{3}$"}
+        },
+        "required": ["tool", "id"],
+        "additionalProperties": false,
+        "minProperties": 3
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {"type": ["integer", "string"]},
+          "identification": {"type": ["string", "null"]},
+          "owner": {"type": ["string", "null"]},
+          "user": {"type": ["string", "null"]},
+          "date": {"type": ["string", "null"]},
+          "original_value": {"type": ["number", "null"]},
+          "current_value": {"type": ["number", "null"]},
+          "replacement_value": {"type": ["number", "null"]},
+          "depreciated_value": {"type": ["number", "null"]},
+          "currency": {"type": ["string", "null"]}
+        }
+      },
+      "limits": ["text_length"],
+      "examples": [
+        {
+          "tool": {"id": "2Hf9sLq0D3xRkT7uVbNcWe", "identification": "A-1042", "owner": "Example Properties", "user": null, "date": "2026-05-01", "original_value": 125000, "current_value": null, "replacement_value": null, "depreciated_value": null, "currency": "SEK"},
+          "operation": {"tool": "set_asset", "id": "2Hf9sLq0D3xRkT7uVbNcWe", "identification": "A-1042", "owner": "Example Properties", "date": "2026-05-01", "original_value": 125000, "currency": "SEK"}
         }
       ]
     }

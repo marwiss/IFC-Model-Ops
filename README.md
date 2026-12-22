@@ -591,6 +591,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Colour and surface of materials** (catalogue 1.48.0): `set_material_style` takes `surface`, the material's colour, transparency,
   reflectance and roughness in 3D, an IfcSurfaceStyle in the material's IfcStyledRepresentation, in IFC2X3 too. It stands beside the
   hatching of drawings, each kept when only the other is given, and `remove_surface` takes it off alone.
+- **Assets and inventories** (catalogue 1.48.0): `create_group` makes an IfcAsset of elements and an IfcInventory of assets, spaces or
+  furniture, and `set_asset` gives them identification, owner and user (organisations, never persons), date and values in the project's
+  currency. IFC2X3, which requires values and persons of them, is refused.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

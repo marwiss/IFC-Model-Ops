@@ -172,5 +172,37 @@ class GroupsTest(ServicesTest):
                 self.assertEqual(rule_errors(model), [])
 
 
+class AssetTest(ServicesTest):
+    def test_asset_and_inventory(self):
+        for schema in SCHEMAS[1:]:
+            with self.subTest(schema=schema):
+                model = self.ducts(schema)
+                a, b = (self.named(model, n).id() for n in "AB")
+                make = {"tool": "create_group", "ifc_class": "IfcInventory", "name": "Register", "predefined_type": "ASSETINVENTORY"}
+                cs = self.apply(model, make, {"tool": "create_group", "ifc_class": "IfcAsset", "name": "Duct run", "ids": [a], "parent": "new-1"},
+                                {"tool": "set_group", "id": "new-2", "kind": None, "name": None, "ids": [b], "predefined_type": None, "long_name": None},
+                                {"tool": "set_asset", "id": "new-2", "identification": "A-1", "owner": "Owner AB", "user": "User AB", "date": "2026-05-01", "original_value": 1000, "current_value": 800, "replacement_value": 1200, "depreciated_value": 200, "currency": "SEK"},
+                                {"tool": "set_asset", "id": "new-1", "owner": "Owner AB", "date": "2026-06-01", "current_value": 800})
+                asset, register = model.by_type("IfcAsset")[0], model.by_type("IfcInventory")[0]
+                self.assertEqual([o.Name for r in register.IsGroupedBy for o in r.RelatedObjects], ["Duct run"])
+                self.assertEqual(sorted(o.Name for r in asset.IsGroupedBy for o in r.RelatedObjects), ["A", "B"])
+                self.assertEqual([asset.Identification, asset.Owner.Name, asset.User.Name, asset.IncorporationDate, asset.ResponsiblePerson], ["A-1", "Owner AB", "User AB", "2026-05-01", None])
+                self.assertEqual([getattr(asset, n).AppliedValue.wrappedValue for n in cs.ASSET_VALUES.values()], [1000.0, 800.0, 1200.0, 200.0])
+                self.assertEqual([register.Jurisdiction, register.LastUpdateDate, [u.Currency for u in model.by_type("IfcMonetaryUnit")]], [asset.Owner, "2026-06-01", ["SEK"]])
+                self.assertEqual(rule_errors(model), [])
+                step = {"tool": "set_asset", "id": asset.id()}
+                self.apply(model, {**step, "user": "", "current_value": 700})
+                self.assertEqual([asset.User, asset.CurrentValue.AppliedValue.wrappedValue, len(model.by_type("IfcCostValue")), any(o.Name == "User AB" for o in model.by_type("IfcOrganization"))], [None, 700.0, 5, False])
+                for fields, why in (({}, "give identification"), ({"current_value": 1, "currency": "EUR"}, "has one"), ({"date": "2026-13-01"}, "YYYY-MM-DD"), ({"id": a, "user": "X"}, "must name an asset"),
+                                    ({"id": register.id(), "user": "X"}, "an inventory has no user")):
+                    self.refused(model, {**step, **fields}, why)
+                self.refused(model, {**make, "name": "Spaces", "predefined_type": "SPACEINVENTORY", "ids": [a]}, "lists spaces")
+                self.refused(model, {**make, "ifc_class": "IfcAsset", "predefined_type": None, "ids": [self.named(model, "Plan 1").id()]}, "groups the elements")
+
+    def test_ifc2x3(self):
+        model = self.ducts("IFC2X3")
+        self.refused(model, {"tool": "create_group", "ifc_class": "IfcAsset", "name": "X", "ids": [self.named(model, "A").id()]}, "IFC2X3 requires a value")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -913,6 +913,7 @@ OPERATION_FIELDS = {
     "merge_stacked": "ids confirm",
     "repair_geometry": "ids tolerance",
     "set_group_parent": "id parent keep",
+    "set_asset": "id identification:200 owner user date original_value current_value replacement_value depreciated_value currency",
 }
 # ---- the operations' fields: end ----
 
@@ -11678,6 +11679,87 @@ class _ChangeSet:
         if leaving and parent is not None:
             self.notes.append("%s left %s" % (label, ", ".join("the %s %r" % (p.is_a(), _ifc_text(p.Name) or "") for p, _, _ in leaving)))
         self.touch(g)
+    # ---- assets and inventories (P-414): begin ---------------------------------------------------------------------------------
+    ASSET_VALUES = {"original_value": "OriginalValue", "current_value": "CurrentValue", "replacement_value": "TotalReplacementCost", "depreciated_value": "DepreciatedValue"}
+
+    def asset_schema(self, cls):
+        if self.m.schema == "IFC2X3":
+            raise DataspatiumError("IFC2X3 requires a value, an owner, a user, a responsible person and a date of every %s, which a model seldom has and which name persons; "
+                                   "make it in IFC4 or IFC 4.3, or make an IfcGroup" % cls)
+
+    def organisation(self, name):
+        """The model's IfcOrganization of a name, or a new one."""
+        found = next((o for o in self.m.by_type("IfcOrganization") if _ifc_text(o.Name) == name), None)
+        return found if found is not None else self.m.create_entity("IfcOrganization", Name=name)
+
+    def money(self, given):
+        """The project's currency as an IfcMonetaryUnit: the one it has, or a new one of the code given (ISO 4217, such as SEK) in its
+        units; a refusal when it has none and none is given, or when another is given, since IFC has one currency a project."""
+        code = str(given or "").strip().upper() or None
+        if code is not None and not re.fullmatch("[A-Z]{3}", code):
+            raise DataspatiumError("currency is a code of three letters (ISO 4217), such as SEK or EUR, not %r" % given)
+        project = self.m.by_type("IfcProject")[0]
+        units = project.UnitsInContext
+        unit = next((x for x in (units.Units if units is not None else ()) if x.is_a("IfcMonetaryUnit")), None)
+        if unit is not None:
+            if code is not None and str(unit.Currency) != code:
+                raise DataspatiumError("the model's currency is %s, and a project has one: give the values in it" % unit.Currency)
+            return
+        if code is None:
+            raise DataspatiumError("the model has no currency: give currency with the values, such as SEK")
+        made = self.m.create_entity("IfcMonetaryUnit", Currency=code)
+        if units is None:
+            project.UnitsInContext = self.m.createIfcUnitAssignment([made])
+        else:
+            units.Units = list(units.Units) + [made]
+        self.notes.append("the model's currency is set to %s" % code)
+
+    def op_set_asset(self, op):
+        """The facts of an asset or an inventory (create_group makes them, set_group gives them members): for an IfcAsset its
+        Identification, Owner, User, IncorporationDate and the values, each an IfcCostValue of an IfcMonetaryMeasure in the project's
+        currency; for an IfcInventory its Jurisdiction (owner), LastUpdateDate, CurrentValue and OriginalValue. Owner and user are
+        organisations by name. ResponsiblePerson and ResponsiblePersons name persons and are left alone. What is null stays; an
+        empty text takes the fact off."""
+        import datetime
+        e = self.entity(op.get("id"))
+        if not (e.is_a("IfcAsset") or e.is_a("IfcInventory")):
+            raise DataspatiumError("id must name an asset or an inventory (create_group makes one), not the %s #%d %r" % (e.is_a(), e.id(), _ifc_text(getattr(e, "Name", None)) or ""))
+        self.asset_schema(e.is_a())
+        asset = e.is_a("IfcAsset")
+        names = {"identification": "Identification", "owner": "Owner", "user": "User", "date": "IncorporationDate", **self.ASSET_VALUES} if asset else {
+            "owner": "Jurisdiction", "date": "LastUpdateDate", "original_value": "OriginalValue", "current_value": "CurrentValue"}
+        given = {k: op.get(k) for k in ("identification", "owner", "user", "date", *self.ASSET_VALUES) if op.get(k) is not None}
+        if not given:
+            raise DataspatiumError("give identification, owner, user, date or one of %s" % ", ".join(self.ASSET_VALUES))
+        wrong = [k for k in given if k not in names]
+        if wrong:
+            raise DataspatiumError("an inventory has no %s; it takes %s" % (", ".join(wrong), ", ".join(names)))
+        if "date" in given and str(given["date"]).strip():
+            try:
+                given["date"] = datetime.date.fromisoformat(str(given["date"]).strip()).isoformat()
+            except ValueError:
+                raise DataspatiumError("date is a day as YYYY-MM-DD, not %r" % given["date"])
+        values = {k: _cs_num(op, k, unit="the project's currency") for k in given if k in self.ASSET_VALUES}
+        if any(not math.isfinite(v) or v < 0 for v in values.values()):
+            raise DataspatiumError("a value is an amount of money, 0 or more")
+        if values:
+            self.money(op.get("currency"))
+        elif op.get("currency") is not None:
+            raise DataspatiumError("currency goes with a value")
+        for key, attribute in names.items():
+            if key not in given:
+                continue
+            old = getattr(e, attribute)
+            if key in values:
+                new = self.m.create_entity("IfcCostValue", AppliedValue=self.m.create_entity("IfcMonetaryMeasure", values[key]))
+            else:
+                text = str(given[key]).strip()[:self.IFC_TEXT] or None
+                new = self.organisation(text) if text and key in ("owner", "user") else text
+            setattr(e, attribute, new)
+            if hasattr(old, "is_a") and old != new and not old.is_a("IfcPerson"):
+                self.drop(old)
+        self.touch(e)
+    # ---- assets and inventories (P-414): end -----------------------------------------------------------------------------------
     # ---- groups by id, and groups in groups (P-290): end -----------------------------------------------------------------------
 
     def serve(self, group, members):
@@ -11759,7 +11841,7 @@ class _ChangeSet:
     # The classes create_group makes, as the schemas have them: IfcBuiltSystem is IFC 4.3's, which deprecates IfcBuildingSystem;
     # IFC2X3 has IfcGroup, IfcSystem, IfcZone and IfcStructuralAnalysisModel.
     GROUP_CLASSES = ("IfcGroup", "IfcSystem", "IfcZone", "IfcDistributionSystem", "IfcDistributionCircuit", "IfcBuildingSystem", "IfcBuiltSystem",
-                     "IfcStructuralAnalysisModel")
+                     "IfcStructuralAnalysisModel", "IfcAsset", "IfcInventory")
     FLOW_DIRECTIONS = ("SOURCE", "SINK", "SOURCEANDSINK", "NOTDEFINED")
 
     def class_names(self, cls):
@@ -11790,12 +11872,21 @@ class _ChangeSet:
                 return family
         return "IfcGroup" if cls == "IfcGroup" else None
 
-    def group_member_rule(self, cls):
+    INVENTORIES = {"ASSETINVENTORY": ("IfcAsset",), "SPACEINVENTORY": ("IfcSpace",), "FURNITUREINVENTORY": ("IfcFurnishingElement",)}
+
+    def group_member_rule(self, cls, predefined=None):
         """(the classes the members of a group of class `cls` are of, the classes they are not, what to say of it): a zone groups spaces,
         spatial zones and zones (IfcZone's WR1); a distribution system or circuit distribution elements and ports (IFC4's Group
         Assignment); a built or building system built elements, furnishing, element assemblies and transport elements; a structural
-        analysis model structural members and connections; any other system elements, never openings; a group objects and types,
-        never the project."""
+        analysis model structural members and connections; an asset elements; an inventory what its predefined type names (INVENTORIES:
+        assets, spaces or furniture), else assets, spaces and elements; any other system elements, never openings; a group objects
+        and types, never the project."""
+        if cls == "IfcAsset":
+            return ("IfcElement",), ("IfcFeatureElement",), "an asset groups the elements that are managed as one, not openings"
+        if cls == "IfcInventory":
+            kinds = self.INVENTORIES.get(predefined)
+            return kinds or ("IfcAsset", "IfcSpace", "IfcElement"), ("IfcFeatureElement",), "an inventory%s lists %s" % (
+                " of the type " + predefined if kinds else "", {"ASSETINVENTORY": "assets", "SPACEINVENTORY": "spaces", "FURNITUREINVENTORY": "furniture"}.get(predefined, "assets, spaces and elements"))
         if cls == "IfcZone":
             return ("IfcSpace", "IfcZone", "IfcSpatialZone"), (), "a zone groups spaces, spatial zones and zones (IfcZone's rule WR1)"
         if cls in ("IfcDistributionSystem", "IfcDistributionCircuit"):
@@ -11832,12 +11923,14 @@ class _ChangeSet:
             raise DataspatiumError("parent must name a group (a zone, a system, a group ...), not the %s #%d %r" % (parent.is_a(), parent.id(), _ifc_text(getattr(parent, "Name", None)) or ""))
         if parent.is_a() == "IfcGroup" or (cls == "IfcZone" and parent.is_a("IfcZone")):
             return "member"
+        if cls == "IfcAsset" and parent.is_a("IfcInventory") and "IfcAsset" in self.group_member_rule("IfcInventory", parent.PredefinedType)[0]:
+            return "member"
         if cls in ("IfcDistributionSystem", "IfcDistributionCircuit") and parent.is_a("IfcDistributionSystem"):
             return "part"
         if cls in ("IfcBuiltSystem", "IfcBuildingSystem") and parent.is_a(cls):
             return "part"
         raise DataspatiumError("IFC does not put an %s in the %s #%d %r: a zone goes into a zone (as a member), a distribution system or circuit into "
-                               "a distribution system or circuit and a built system into a built system (as parts), and any group into a group of the class IfcGroup"
+                               "a distribution system or circuit and a built system into a built system (as parts), an asset into an inventory of assets, and any group into a group of the class IfcGroup"
                                % (cls, parent.is_a(), parent.id(), _ifc_text(parent.Name) or ""))
 
     def group_members_new(self, cls, predefined, op, parent):
@@ -11849,7 +11942,7 @@ class _ChangeSet:
             return []
         members = self.elements(op)
         inside = {g.id() for g in self.group_ancestors(parent)} if parent is not None else set()
-        classes, never, words = self.group_member_rule(cls)
+        classes, never, words = self.group_member_rule(cls, predefined)
         out = []
         for e in members:
             label = "%s #%d %r" % (e.is_a(), e.id(), _ifc_text(getattr(e, "Name", None)) or "")
@@ -11887,6 +11980,8 @@ class _ChangeSet:
         cls = next((c for c in self.GROUP_CLASSES if c.lower() == given.lower()), None)
         if cls is None:
             raise DataspatiumError("ifc_class must be one of %s, not %r" % (", ".join(self.GROUP_CLASSES), given))
+        if cls in ("IfcAsset", "IfcInventory"):
+            self.asset_schema(cls)
         if cls == "IfcBuildingSystem" and self.built_system() == "IfcBuiltSystem":
             raise DataspatiumError("%s deprecates IfcBuildingSystem; make an IfcBuiltSystem" % schema.name())
         if _ifc_declaration(schema, cls) is None:
