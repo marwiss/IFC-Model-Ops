@@ -37,7 +37,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.55.0"
+__version__ = "1.56.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1520,6 +1520,12 @@ class _ChangeSet:
         set_site writes TrueNorth to agree with the turn of the conversion it writes (true_north).
     and georeference_report(model): the model's georeferencing read (LoGeoRef level, CRS, conversion, the site's turn and offset,
     TrueNorth against the conversion, scale against the unit) with its issues.
+
+    Since 1.56.0 (catalogue 1.47.0), new behaviour of set_site:
+
+        set_site {..., crs, ...} in IFC2X3
+            writes the map conversion as bSI's property sets ePSet_MapConversion and ePSet_ProjectedCRS on the IfcProject (or where
+            the model has them), with TrueNorth in agreement, where it left it out before (conversion_sets).
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port")
@@ -7629,8 +7635,10 @@ class _ChangeSet:
 
     def op_set_site(self, op):
         """The model's place on earth: the site's WGS 84 position (compound plane angles, every part signed), its height above the sea
-        and its name, and with a crs the map conversion of the model context to that projected CRS (IFC4 and IFC4X3; IFC2X3 has none,
-        which the report notes). The site goes into the changed list; a CRS or conversion that had to be made into the created list."""
+        and its name, and with a crs the map conversion of the model context to that projected CRS: an IfcMapConversion in IFC4 and
+        IFC4X3 (map_conversion), and in IFC2X3, which has none, bSI's property sets ePSet_MapConversion and ePSet_ProjectedCRS
+        (conversion_sets, 1.56.0). The site goes into the changed list, and so does the holder of IFC2X3's sets; a CRS or conversion
+        that had to be made into the created list."""
         latitude = _cs_num(op, "latitude", unit="degrees")
         longitude = _cs_num(op, "longitude", unit="degrees")
         if not -90.0 <= latitude <= 90.0:
@@ -7661,7 +7669,9 @@ class _ChangeSet:
         if crs is None:
             return
         if self.m.schema == "IFC2X3":
-            self.notes.append("the map conversion to %s was skipped: IFC2X3 has no IfcMapConversion; the site's latitude, longitude and elevation were set" % crs)
+            self.conversion_sets({"eastings": eastings, "northings": northings, "height": 0.0 if elevation is None else elevation,
+                                  "rotation": rotation, "scale": self.scale}, crs, op.get("vertical_datum"))
+            self.true_north(rotation)
             return
         self.map_conversion(crs, eastings, northings, 0.0 if elevation is None else elevation, rotation, op.get("vertical_datum"))
 
@@ -7856,7 +7866,7 @@ class _ChangeSet:
     def write_conversion(self, before, after, sites):
         """normalize_georeference's conversion written: IFC4 and later the IfcMapConversion of every parent context with the new
         values (one made, with the same target and scale, for a context without), or a new one to the CRS given (map_conversion);
-        IFC2X3 the ePSet_MapConversion where it is, else a new one, with an ePSet_ProjectedCRS, on the IfcProject."""
+        IFC2X3 the ePSet_MapConversion where it is, else a new one, with an ePSet_ProjectedCRS, on the IfcProject (conversion_sets)."""
         if self.m.schema != "IFC2X3":
             if before.get("new"):
                 self.map_conversion(before["crs"], after["eastings"], after["northings"], after["height"], after["rotation"])
@@ -7875,27 +7885,44 @@ class _ChangeSet:
                     setattr(conversion, key, value)
                 self.touch(conversion)
             return
+        self.conversion_sets(after, before["crs"] if before.get("new") else None)
+
+    def conversion_sets(self, values, crs=None, vertical=None):
+        """IFC2X3's map conversion, which has no entity for it: ePSet_MapConversion with the values {eastings, northings, height,
+        rotation (degrees), scale}, and with a crs ePSet_ProjectedCRS for that EPSG code, as bSI's guide for georeferencing in IFC2X3
+        has them and IfcOpenShell and georeference_report read them. Each is updated where the model has it, on the IfcProject or
+        the top site, else made on the IfcProject. The CRS's facts are IfcProjectedCRS's of map_conversion, its MapUnit the metre
+        by name, so that the Scale, the file's length unit in metres, can be judged; a fact the code does not give is taken away."""
         import ifcopenshell.api.pset
-        holder, pset = before.get("holder"), before.get("pset")
-        if pset is None:
-            holder = self.m.by_type("IfcProject")[0]
-            pset = ifcopenshell.api.pset.add_pset(self.m, product=holder, name="ePSet_MapConversion")
-            code = int(before["crs"][5:])
-            datum, projection, zone = _cs_crs_facts(before["crs"])
-            vertical = _cs_crs_vertical(code, None)
-            crs = ifcopenshell.api.pset.add_pset(self.m, product=holder, name="ePSet_ProjectedCRS")
-            texts = {"Name": self.m.createIfcLabel(before["crs"])}
-            for key, value, kind in (("Description", _cs_crs_description(code, vertical), "IfcText"), ("GeodeticDatum", datum, "IfcIdentifier"),
-                                     ("VerticalDatum", vertical, "IfcIdentifier"), ("MapProjection", projection, "IfcIdentifier"), ("MapZone", zone, "IfcIdentifier")):
-                if value:
-                    texts[key] = self.m.create_entity(kind, value)
-            ifcopenshell.api.pset.edit_pset(self.m, pset=crs, properties=texts)
-        a = math.radians(after["rotation"])
-        values = {"Eastings": self.m.createIfcLengthMeasure(float(after["eastings"])), "Northings": self.m.createIfcLengthMeasure(float(after["northings"])),
-                  "OrthogonalHeight": self.m.createIfcLengthMeasure(float(after["height"])), "XAxisAbscissa": self.m.createIfcReal(_geo_clean(math.cos(a))),
-                  "XAxisOrdinate": self.m.createIfcReal(_geo_clean(math.sin(a))), "Scale": self.m.createIfcReal(float(after["scale"]))}
-        ifcopenshell.api.pset.edit_pset(self.m, pset=pset, properties=values)
-        self.touch(holder)
+        found = _geo_psets(self.m)
+
+        def write(name, properties):
+            holder, held = found.get(name.lower(), (None, None))
+            if holder is None:
+                if not any(v is not None for v in properties.values()):
+                    return
+                holder = self.m.by_type("IfcProject")[0]
+                pset = ifcopenshell.api.pset.add_pset(self.m, product=holder, name=name)
+            else:
+                pset = self.m.by_id(held["id"])
+            ifcopenshell.api.pset.edit_pset(self.m, pset=pset, properties=properties)
+            self.touch(holder)
+        a = math.radians(values["rotation"])
+        make = self.m.create_entity
+        write("ePSet_MapConversion", {
+            "Eastings": make("IfcLengthMeasure", float(values["eastings"])), "Northings": make("IfcLengthMeasure", float(values["northings"])),
+            "OrthogonalHeight": make("IfcLengthMeasure", float(values["height"])), "XAxisAbscissa": make("IfcReal", _geo_clean(math.cos(a))),
+            "XAxisOrdinate": make("IfcReal", _geo_clean(math.sin(a))), "Scale": make("IfcReal", float(values["scale"]))})
+        if crs is None:
+            return
+        code = int(crs[5:])
+        datum, projection, zone = _cs_crs_facts(crs)
+        vertical = _cs_crs_vertical(code, vertical)
+        facts = {"Name": ("IfcLabel", crs), "Description": ("IfcText", _cs_crs_description(code, vertical)), "GeodeticDatum": ("IfcIdentifier", datum),
+                 "VerticalDatum": ("IfcIdentifier", vertical), "MapProjection": ("IfcIdentifier", projection), "MapZone": ("IfcIdentifier", zone),
+                 "MapUnit": ("IfcIdentifier", "METRE")}
+        held = found.get("epset_projectedcrs", (None, {}))[1]
+        write("ePSet_ProjectedCRS", {key: make(kind, value) if value else None for key, (kind, value) in facts.items() if value or key in held})
 
     # -- the terrain (1.34.0, phase K5 of the course rebuild: the course's sections 126, 127 and 135)
     MAX_TERRAIN_POINTS = 100000
@@ -18551,6 +18578,11 @@ def facts(model, digits=3):
                                "eastings": num(c.Eastings), "northings": num(c.Northings), "height": num(c.OrthogonalHeight),
                                "rotation": num(math.degrees(math.atan2(o, a))) if a is not None and o is not None else 0.0,
                                "scale": num(c.Scale)})
+    if model.schema == "IFC2X3" and _geo_conversion(model) is not None:  # its property sets (1.56.0)
+        c = _geo_conversion(model)
+        georeferencing.append({"crs": c["crs"], "vertical_datum": _geo_psets(model).get("epset_projectedcrs", (None, {}))[1].get("VerticalDatum"),
+                               "eastings": num(c["eastings"]), "northings": num(c["northings"]), "height": num(c["height"]),
+                               "rotation": num(c["rotation"]), "scale": num(c["scale"])})
     return {"schema": getattr(model, "schema_identifier", None) or model.schema, "counts": dict(sorted(counts.items())), "storeys": storeys, "grid": grid, "elements": elements,
             "types": types, "materials": materials, "spaces": spaces, "openings": openings, "classification": classification, "site": site,
             "georeferencing": georeferencing, **({"class_parents": dict(sorted(class_parents.items()))} if class_parents else {}),

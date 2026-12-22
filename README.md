@@ -525,6 +525,11 @@ for every program that models through them: buttons and the mouse, code and AI, 
   double rotation (TrueNorth and the conversion turning the model apart), TrueNorth repeating the site's turn, a turned or moved
   site beside a conversion, a Scale that does not fit the units (GRF005), contexts with different conversions, a building far
   from the origin, a WorldCoordinateSystem that is not the identity, a CRS not named EPSG:n, no conversion at all.
+- **The map conversion in IFC2X3** (1.56.0, catalogue 1.47.0): `set_site` with a `crs` writes ePSet_MapConversion (Eastings, Northings,
+  OrthogonalHeight, XAxisAbscissa, XAxisOrdinate, Scale) and ePSet_ProjectedCRS (Name, Description, GeodeticDatum, VerticalDatum,
+  MapProjection, MapZone, MapUnit METRE) in IFC2X3, where it left the conversion out with a note before. They are the sets of bSI's guide
+  for georeferencing in IFC2X3, which `normalize_georeference` writes and `georeference_report`, `merge_models` and IfcOpenShell read,
+  on the IfcProject or where the model has them; a second call replaces them. `facts` gives them as `georeferencing`.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
