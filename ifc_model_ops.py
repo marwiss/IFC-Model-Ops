@@ -3919,7 +3919,7 @@ class _ChangeSet(_WallForms, _SolidForms):
         create_roof {..., direction}
             a roof follows an outline that is not a rectangle along x and y: flat and shed over any outline, gable and hip over a
             convex one (roof_outline, roof_outline_faces), and direction turns a gable's ridge or a shed's fall any way;
-            edit_element only lifts such a roof (roof_follows_outline).
+            edit_element only lifted such a roof until 1.57.0 (reshape_roof).
 
     Since 1.39.0 (catalogue 1.35.0; renovation, B3: what stands, what is built and what is taken down, and when), four new
     operations:
@@ -4084,6 +4084,27 @@ class _ChangeSet(_WallForms, _SolidForms):
             container (a spatial element) or the nearest container that may hold it, where it stands, and so are the parts of a
             whole (move_contents). Without it a spatial element with contents is refused (check_contents), where its contents were
             left without a container before; the parts of a whole and a space's coverings go along as before.
+
+    Since 1.57.0 (catalogue 1.48.0), form and geometry (_WallForms, _SolidForms):
+
+        join_walls {ids, join, ends}
+            joins walls with a mitre, a butt or a tee, trimming or extending them, or takes their joints apart (none). A mitred
+            end stays where it does not move.
+        clip_elements {ids, by, keep, remove}
+            cuts elements by another one, or by the underside or top of a slab or a roof, with IfcBooleanClippingResult and an
+            IfcRelConnectsElement that says by what; remove takes the clipping off.
+    and new fields:
+        create_wall {..., slant, through}, edit_element's too
+            a straight wall leaning toward its left, or one along the arc through a point.
+        create_roof {..., pitches}
+            a pitch for each side of the outline, null for a gable.
+        create_slab {..., falls, top}
+            falls toward drains, and the top's own height above the storey.
+        create_element {shape: {..., path}}
+            a beam or a member along a polyline, mitred at its bends.
+        edit_element {..., outline, pitches, slope, top, depth, stair, heights}
+            a roof over any outline and its pitches (reshape_roof), a sloping slab (edit_sloped_slab), an opening or a recess in a
+            slab (edit_slab_opening), a recess in a wall (edit_recess), a stair (edit_stair) and a terrain's heights (edit_terrain).
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port")
