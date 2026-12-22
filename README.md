@@ -579,6 +579,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   also inside an object of the step, and names the fields it has; before, such a field was passed over. A name or a description longer
   than the catalogue's 200 characters, and a room number or a vertical datum longer than 60, is shortened to them with a note, where
   the core used 255. The table the core reads is written from the catalogue by `tools/operation_fields.py --write`.
+- **Copies with their ports** (catalogue 1.48.0): `copy_elements`, `array_elements` and `copy_building` copy an element's ports where they
+  are on the original, in IFC2X3 too (where the copies' ports came loose before), and connect two elements copied together as the
+  originals are (IfcRelConnectsPorts); a port whose other end was not copied stands open, which a note counts.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

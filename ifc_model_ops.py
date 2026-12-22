@@ -1717,6 +1717,7 @@ class _ChangeSet:
         self._hands = {}  # door and window type id -> its type of the other hand, made once (hand_type, 1.36.0)
         self._squared = []  # (extrusion, its old profile, the note) of the walls square_wall squared in this step
         self._outdoors = set()  # the walls round the outdoor spaces that create_spaces makes (external, P-411)
+        self.port_copies = {}  # {(the copy's id, a port's id): the port's copy on it} (place_ports, P-289)
         self.repairs = []  # what each repair of an imported file found, changed and left (repaired, catalogue 1.48.0)
 
     # -- units, lookups and bookkeeping
@@ -5319,7 +5320,8 @@ class _ChangeSet:
     def op_copy_elements(self, op):
         """Copy elements (ids or refs) by dx, dy, dz metres in their storey's plane, as transform_elements would move them: each copy
         with new GlobalIds, its own placement, shape, property sets and material usage, the same type, storey, groups and classes
-        (IfcOpenShell's copy_class, copy_product). A wall is copied with its openings, doors and windows, a whole (a roof, a stair,
+        (IfcOpenShell's copy_class, copy_product). Its ports are copied with it, on the copy where they are on the original, and two
+        elements copied together are connected as the originals are (connect_copies). A wall is copied with its openings, doors and windows, a whole (a roof, a stair,
         a curtain wall) with its parts, a door or window with its opening in the same wall, where it must stay within the wall; a
         space is copied too. Connections are not copied: walls are joined anew where they meet (join_walls) and spaces get their
         boundaries anew. The spatial structure, types and anything but a product are refused. Each element given gets a ref to its
@@ -5358,6 +5360,7 @@ class _ChangeSet:
         top, copies = int(self.m.get_max_id() or 0), {}
         for e in tops:
             self.copy_product(e, copies)
+        self.connect_copies(copies)
         self.owner_copies(top)
         if dx or dy or dz or turns:
             made = list(copies.values())
@@ -5417,7 +5420,7 @@ class _ChangeSet:
         the copy (space boundaries, coverings, path connections) are removed, so that the app makes them anew where they hold."""
         import ifcopenshell.guid
         import ifcopenshell.util.element as el
-        top = int(self.m.get_max_id() or 0)
+        top, ports = int(self.m.get_max_id() or 0), self.own_ports(e)
         new = self.copy_class(e)
         copies[e.id()] = new
         whole = next((r for r in (getattr(e, "Decomposes", None) or ()) if r.is_a("IfcRelAggregates")), None)
@@ -5427,8 +5430,9 @@ class _ChangeSet:
             new.Representation = el.copy_deep(self.m, e.Representation, exclude=["IfcGeometricRepresentationContext", "IfcRepresentationMap"])
             self.share_profiles(e.Representation, new.Representation)
         for rel in list(self.m.get_inverse(new)):
-            if rel.id() > top and rel.is_a("IfcRelConnects") and not any(rel.is_a(c) for c in ("IfcRelContainedInSpatialStructure", "IfcRelReferencedInSpatialStructure", "IfcRelFillsElement", "IfcRelVoidsElement")):
+            if rel.id() > top and rel.is_a("IfcRelConnects") and not any(rel.is_a(c) for c in ("IfcRelContainedInSpatialStructure", "IfcRelReferencedInSpatialStructure", "IfcRelFillsElement", "IfcRelVoidsElement", "IfcRelConnectsPortToElement")):
                 self.m.remove(rel)
+        self.place_ports(e, new, ports)
         here = getattr(e, "ObjectPlacement", None)
 
         def follow(x, nx):  # a copy placed in what x was placed in: the copy of e
@@ -5462,6 +5466,54 @@ class _ChangeSet:
             if parts:
                 self.m.create_entity("IfcRelAggregates", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingObject=new, RelatedObjects=parts)
         return new
+
+    # ---- ports of copies (P-289): begin ----------------------------------------------------------------------------------------
+    @staticmethod
+    def own_ports(e):
+        """An element's own ports in the order copy_class copies them: as they are nested, or in IFC2X3 by their relationships' ids."""
+        return [p for r in sorted(getattr(e, "IsNestedBy", None) or (), key=lambda r: r.id()) for p in (r.RelatedObjects or ()) if p.is_a("IfcPort")] + [
+            r.RelatingPort for r in sorted(getattr(e, "HasPorts", None) or (), key=lambda r: r.id()) if r.RelatingPort is not None]
+
+    def place_ports(self, e, new, ports):
+        """The ports copy_class copied with an element (ports, the original's before) placed on the copy where they are on the
+        original, whatever the original's are placed relative to (another program may place a port in the storey), and nested in
+        the original's order, which copy_class leaves to chance. Which is whose copy is kept in port_copies for connect_copies."""
+        made = sorted(self.own_ports(new), key=lambda p: p.id())  # copied one by one in the order of ports
+        if len(made) != len(ports):
+            raise DataspatiumError("the ports of %s could not all be copied" % self.element_label(e))
+        for rel in getattr(new, "IsNestedBy", None) or ():
+            rel.RelatedObjects = sorted(rel.RelatedObjects, key=lambda p: p.id())
+        for p, q in zip(ports, made):
+            self.port_copies[(new.id(), p.id())] = q
+            pl = getattr(q, "ObjectPlacement", None)
+            if pl is None or not pl.is_a("IfcLocalPlacement") or getattr(new, "ObjectPlacement", None) is None or p.ObjectPlacement.PlacementRelTo == e.ObjectPlacement:
+                continue  # copy_class placed it relative to the copy
+            there, port = _cs_placement(e.ObjectPlacement), _cs_placement(p.ObjectPlacement)
+            if there is not None and port is not None:
+                pl.PlacementRelTo = new.ObjectPlacement
+                self.set_local(pl, _cs_compose(_cs_invert(there), port))
+
+    def connect_copies(self, copies):
+        """The connections between ports of two elements copied together made between their copies' ports too (IfcRelConnectsPorts),
+        through the copy of the element that realizes the connection when it was copied. A connection to an element that was not
+        copied is not made: a port connects to one other at most. How many were left is noted."""
+        import ifcopenshell.guid
+        mine = {new.id() for new in copies.values()}
+        twin = {p: q for (new, p), q in self.port_copies.items() if new in mine}
+        left = 0
+        for rel in (list(self.m.by_type("IfcRelConnectsPorts")) if twin else ()):
+            a, b = twin.get(rel.RelatingPort.id()), twin.get(rel.RelatedPort.id())
+            if a is None or b is None:
+                left += (a is not None) + (b is not None)
+                continue
+            through = rel.RealizingElement
+            made = self.m.create_entity("IfcRelConnectsPorts", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, Name=rel.Name, Description=rel.Description,
+                                        RelatingPort=a, RelatedPort=b, RealizingElement=copies.get(through.id()) if through is not None else None)
+            self.register(made, ref=False)
+        if left:
+            self.note_once("%d port%s of the copies stand%s open: the original%s connected to an element that was not copied (connect_ports connects %s)" % (
+                left, "" if left == 1 else "s", "s" if left == 1 else "", " is" if left == 1 else "s are", "it" if left == 1 else "them"))
+    # ---- ports of copies (P-289): end ------------------------------------------------------------------------------------------
 
     def copy_class(self, e):
         """IfcOpenShell's copy_class of e, with the model's get_inverse giving its relationships in the order of their ids while it
@@ -10042,6 +10094,7 @@ class _ChangeSet:
         IfcRelConnectsPathElements between two copied elements that are not both walls, such as two joined footings, are made between
         their copies; join_walls joins the walls anew."""
         import ifcopenshell.guid
+        self.connect_copies(copies)
         for rel in list(self.m.by_type("IfcRelConnectsElements")):
             a, b = rel.RelatingElement, rel.RelatedElement
             if a is None or b is None or a.id() not in copies or b.id() not in copies:
