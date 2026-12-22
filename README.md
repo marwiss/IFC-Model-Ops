@@ -686,6 +686,13 @@ for every program that models through them: buttons and the mouse, code and AI, 
   removes lines and gives panels another plate type or makes them doors and windows, in one step. The parts that stay keep their GlobalIds.
 - **Falls, level slabs and straight walls in place** (1.59.0, catalogue 1.50.0): `edit_element` gives a slab that stands already `falls`,
   keeps them when its outline or thickness changes, and makes it `level` again; `straight` makes a curved wall straight with its openings.
+- **What the change set took from the base** (1.59.0): `ChangeSet.guid_changes` names every rooted object of the model as it was before the
+  first step (elements, spatial structure, types, property sets, relationships) that is gone or has another GlobalId now: `[{id, guid_was,
+  ifc_class, guid}]`, its STEP id, its GlobalId and class then, and its GlobalId now, or null when it is gone. It is read over the whole
+  change set, not step by step, so `renew_guids` or `adopt_guids` followed by `delete_elements`, or `merge_walls`, `merge_stacked` and
+  `merge_storeys` after them, name the object the base had, which `deleted` (as before, with the GlobalId an object had when it was
+  deleted) does not. The STEP id tells objects apart that shared one GlobalId, and an object whose GlobalId another one took over is
+  listed too. A server that asks for approval of what is changed or removed goes by this list. `ifc-model-ops` reports it as `guid_changes`.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

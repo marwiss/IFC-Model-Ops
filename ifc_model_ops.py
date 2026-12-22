@@ -6735,6 +6735,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             a curtain wall's lines moved, added and removed, and its panels changed, in one step (_CurtainGrid).
         copy_elements
             copies dimensions too.
+        ChangeSet.guid_changes: [{id, guid_was, ifc_class, guid}]
+            the base's rooted objects that are gone (guid null) or have another GlobalId after the whole change set (base_changes).
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_context", "create_elements", "create_geographic_element")
@@ -6778,6 +6780,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         self.created = []
         self.changed = {}
         self.deleted = []
+        self._base = None  # {STEP id: (GlobalId, class)} of every rooted object before the first apply, for guid_changes
+        self.guid_changes = []  # the base's objects that are gone or have another GlobalId after the whole change set (base_changes, 1.59.0)
         self.notes = []  # what an operation could not do in the file's schema, for the report
         self.n_created = 0
         owners = model.by_type("IfcOwnerHistory")
@@ -24832,6 +24836,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             raise DataspatiumError("the IFC2X3 file has no owner history to give new entities")
         if self._top_before is None:
             self._top_before = int(self.m.get_max_id() or 0)
+        if self._base is None:
+            self._base = {e.id(): (e.GlobalId, e.is_a()) for e in self.m.by_type("IfcRoot")}
         previous = self.owner_settings()
         try:
             self.apply_all(ops)
@@ -24847,7 +24853,16 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 if e.OwnerHistory is None:
                     e.OwnerHistory = self.owner
         self.stamp_history()
+        self.guid_changes = self.base_changes()
         self.step_log.append(self.step_record(mark, 0, None))
+
+    def base_changes(self):
+        """guid_changes (1.59.0): every rooted object the model had before the change set, a relationship and a property set too, that is gone
+        or has another GlobalId now, whatever steps led there: [{id: its STEP id, guid_was: its GlobalId then, ifc_class: its class then,
+        guid: its GlobalId now, or null when it is gone}], by STEP id, which tells objects apart that shared one GlobalId. An object is
+        followed by its STEP id, so one whose GlobalId another object has taken over is gone all the same."""
+        now = {e.id(): e.GlobalId for e in self.m.by_type("IfcRoot")}
+        return [{"id": i, "guid_was": guid, "ifc_class": cls, "guid": now.get(i)} for i, (guid, cls) in sorted(self._base.items()) if now.get(i) != guid]
 
     HISTORY_TEXT = 255
 
