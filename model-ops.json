@@ -2886,40 +2886,6 @@
             "storey": "Plan 1",
             "rooms": [
               {
-                "at": null,
-                "index": null,
-                "outline": [[20.1, 0.1], [25.9, 0.1], [25.9, 4.9], [20.1, 4.9]],
-                "name": "Open office",
-                "long_name": null,
-                "number": "103",
-                "room_type": null,
-                "external": null
-              }
-            ],
-            "height": 2.7
-          },
-          "operation": {
-            "tool": "create_spaces",
-            "storey": "Plan 1",
-            "rooms": [
-              {
-                "at": null,
-                "index": null,
-                "outline": [[20.1, 0.1], [25.9, 0.1], [25.9, 4.9], [20.1, 4.9]],
-                "name": "Open office",
-                "long_name": null,
-                "number": "103"
-              }
-            ],
-            "height": 2.7,
-            "default_name": null
-          }
-        },
-        {
-          "tool": {
-            "storey": "Plan 1",
-            "rooms": [
-              {
                 "at": [3, 5],
                 "index": null,
                 "name": "Living room",
@@ -2966,6 +2932,40 @@
             "rooms": null,
             "height": 2.5,
             "default_name": "Room {n}"
+          }
+        },
+        {
+          "tool": {
+            "storey": "Plan 1",
+            "rooms": [
+              {
+                "at": null,
+                "index": null,
+                "outline": [[20.1, 0.1], [25.9, 0.1], [25.9, 4.9], [20.1, 4.9]],
+                "name": "Open office",
+                "long_name": null,
+                "number": "103",
+                "room_type": null,
+                "external": null
+              }
+            ],
+            "height": 2.7
+          },
+          "operation": {
+            "tool": "create_spaces",
+            "storey": "Plan 1",
+            "rooms": [
+              {
+                "at": null,
+                "index": null,
+                "outline": [[20.1, 0.1], [25.9, 0.1], [25.9, 4.9], [20.1, 4.9]],
+                "name": "Open office",
+                "long_name": null,
+                "number": "103"
+              }
+            ],
+            "height": 2.7,
+            "default_name": null
           }
         }
       ]
@@ -9701,7 +9701,7 @@
         {
           "tool": {
             "operation": "create_wall",
-            "common": {"storey": "Plan 1", "thickness": 0.12, "height": 3},
+            "common": {"storey": "Building/Plan 1", "thickness": 0.12, "height": 3},
             "items": [
               {"start": [20, 0], "end": [26, 0], "name": "North wall"},
               {"start": [26, 0], "end": [26, 5], "name": null},
@@ -9711,7 +9711,7 @@
           "operation": {
             "tool": "create_elements",
             "operation": "create_wall",
-            "common": {"storey": "Plan 1", "thickness": 0.12, "height": 3},
+            "common": {"storey": "Building/Plan 1", "thickness": 0.12, "height": 3},
             "items": [
               {"start": [20, 0], "end": [26, 0], "name": "North wall"},
               {"start": [26, 0], "end": [26, 5], "name": null},
@@ -9742,7 +9742,7 @@
           "tool": {
             "operation": "create_element",
             "common": {
-              "storey": "Plan 1",
+              "storey": "Building/Plan 1",
               "ifc_class": "IfcColumn",
               "predefined_type": "COLUMN",
               "shape": {"profile": "rectangle", "x": 0.3, "y": 0.3, "radius": null, "outline": null, "depth": 3, "along": "z"}
@@ -9756,7 +9756,7 @@
             "tool": "create_elements",
             "operation": "create_element",
             "common": {
-              "storey": "Plan 1",
+              "storey": "Building/Plan 1",
               "ifc_class": "IfcColumn",
               "predefined_type": "COLUMN",
               "shape": {"profile": "rectangle", "x": 0.3, "y": 0.3, "radius": null, "outline": null, "depth": 3, "along": "z"}

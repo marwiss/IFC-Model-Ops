@@ -5118,12 +5118,13 @@ class _Landscape:
     MAX_WIDTH = 500.0
     MAX_TREE = 150.0
     TREE_CLEAR = 0.25  # how much of a tree's height its trunk shows under the crown
-    TREE_STEPS = 12  # the crown's half ellipse in as many straight pieces
+    TREE_STEPS = 6  # the crown's half ellipse in as many straight pieces
+    TREE_SIDES = 12  # and its circle
 
     def op_create_geographic_element(self, op):
         """An IfcGeographicElement with a ref (1.59.0), contained in the IfcSite and placed so that its coordinates are the project's,
         as create_terrain places the ground: a surface through points and triangles, over an outline or along a path of a width, an
-        IfcTriangulatedFaceSet that is not closed, or a tree, a trunk extruded and a crown revolved. Its PredefinedType is the
+        IfcTriangulatedFaceSet that is not closed, or a tree, a trunk and a crown as closed ones. Its PredefinedType is the
         schema's, else USERDEFINED with the object_type given, else NOTDEFINED."""
         if self.m.schema == "IFC2X3":
             raise DataspatiumError("IFC2X3 has no IfcGeographicElement; use IFC4 or IFC 4.3")
@@ -5210,7 +5211,6 @@ class _Landscape:
 
     def tree_body(self, tree):
         """(its foot, the representation, a name) of a tree: a crown, an ellipsoid as high as the tree or on a trunk."""
-        import ifcopenshell.util.unit
         if not isinstance(tree, dict):
             raise DataspatiumError("tree is {at, height, crown, trunk}")
         at = self.ground_points([tree.get("at")], "tree.at", 1)[0]
@@ -5220,19 +5220,26 @@ class _Landscape:
             raise DataspatiumError("a tree's height and crown are at most %g m" % self.MAX_TREE)
         if trunk is not None and trunk >= crown:
             raise DataspatiumError("trunk is the trunk's diameter, less than the crown's %g m" % crown)
-        u, solids = self.u, []
+        items = []
         low = height * self.TREE_CLEAR if trunk is not None else 0.0
         if trunk is not None:  # up into the crown's middle, so that they meet
-            circle = self.m.create_entity("IfcCircleProfileDef", ProfileType="AREA", Position=self.m.createIfcAxis2Placement2D(self.point(0.0, 0.0), None), Radius=u(trunk / 2.0))
-            solids.append(self.m.createIfcExtrudedAreaSolid(circle, self.axis3(0, 0, 0), self.direction(0, 0, 1), u((low + height) / 2.0)))
+            items.append(self.turned([(trunk / 2.0, 0.0), (trunk / 2.0, (low + height) / 2.0)], 0.0, (low + height) / 2.0))
         half, mid = (height - low) / 2.0, (height + low) / 2.0
-        turns = [math.pi * k / self.TREE_STEPS for k in range(self.TREE_STEPS + 1)]
-        ring = [(u(crown / 2.0 * math.sin(t)) if 0 < k < self.TREE_STEPS else 0.0, u(mid - half * math.cos(t))) for k, t in enumerate(turns)]
-        profile = self.m.createIfcArbitraryClosedProfileDef("AREA", None, self.closed(ring))
-        upright = self.m.createIfcAxis2Placement3D(self.point(0, 0, 0), self.direction(0, -1, 0), self.direction(1, 0, 0))  # the profile's y is up
-        axis = self.m.createIfcAxis1Placement(self.point(0, 0, 0), self.direction(0, 1, 0))
-        solids.append(self.m.createIfcRevolvedAreaSolid(profile, upright, axis, 2.0 * math.pi / float(ifcopenshell.util.unit.calculate_unit_scale(self.m, "PLANEANGLEUNIT") or 1.0)))
-        return at, self.m.createIfcShapeRepresentation(self.body(), "Body", "SweptSolid", solids), "Tree"
+        turns = [math.pi * k / self.TREE_STEPS for k in range(1, self.TREE_STEPS)]
+        items.append(self.turned([(crown / 2.0 * math.sin(t), mid - half * math.cos(t)) for t in turns], low, height))
+        return at, self.m.createIfcShapeRepresentation(self.body(), "Body", "Tessellation", items), "Tree"
+
+    def turned(self, rings, low, high):
+        """A closed IfcTriangulatedFaceSet around the z axis: rings (radius, z) from below, shut by a point at low and one at high. Laid
+        out here and not as a solid the kernel turns, which gave a tree 20000 points in metres and half its crown in millimetres."""
+        u, n = self.u, self.TREE_SIDES
+        points = [(0.0, 0.0, u(low))] + [(u(r * math.cos(2.0 * math.pi * k / n)), u(r * math.sin(2.0 * math.pi * k / n)), u(z)) for r, z in rings for k in range(n)] + [(0.0, 0.0, u(high))]
+        at = lambda i, k: 2 + i * n + k % n  # counted from 1
+        index = [(1, at(0, k + 1), at(0, k)) for k in range(n)]
+        for i in range(len(rings) - 1):
+            index += [t for k in range(n) for t in ((at(i, k), at(i, k + 1), at(i + 1, k + 1)), (at(i, k), at(i + 1, k + 1), at(i + 1, k)))]
+        index += [(at(len(rings) - 1, k), at(len(rings) - 1, k + 1), len(points)) for k in range(n)]
+        return self.m.create_entity("IfcTriangulatedFaceSet", Coordinates=self.m.createIfcCartesianPointList3D([[round(c, 9) + 0.0 for c in p] for p in points]), Closed=True, CoordIndex=index)
 
 
 # ---- end of roads, water, trees and the like --------------------------------------------------------------------------------------------
