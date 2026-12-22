@@ -7,6 +7,9 @@ the file's bytes, so they hold across versions of IfcOpenShell and across the or
 The first case is **Provhuset**, the reference house (`provhuset.json`). It is a two-storey house of 10 by 8 metres on a made-up lot
 near Lund, and it grows with the phases of the modelling: each phase is done when its part of the house can be built.
 
+The second is **Planering** (`planering.json`): a small wall and floor with the time they are built in, what they cost, who answers for
+them, a boiler without a shape, and the project's units, contexts and true north.
+
 ## The form of a case
 
 A case is a JSON file in this folder with these keys:
@@ -25,7 +28,8 @@ A case is a JSON file in this folder with these keys:
 
 The facts are the classes and how many of each, the storeys and the grid, the elements with their storey, type, material, quantities
 and properties, the types, the materials with their category, properties and library references, the rooms with what bounds them,
-the openings and what fills them, the classification, the documents referred to (when there are any) and the place on earth. Lengths are metres, areas square metres, volumes cubic
+the openings and what fills them, the classification, the documents referred to, the schedule with its tasks, the
+costs and the parties (when there are any) and the place on earth. Lengths are metres, areas square metres, volumes cubic
 metres and angles degrees, rounded to thousandths, and every list is sorted. Two numbers are the same when they lie within 0.0015 of
 each other.
 

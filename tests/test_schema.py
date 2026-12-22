@@ -1,0 +1,118 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Another schema for a model (migrate_schema) and the file's header (set_header, header_facts), 1.58.0."""
+
+import importlib.util
+import os
+import sys
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+import ifc_model_ops as core  # noqa: E402
+from test_core import base_model, rule_errors  # noqa: E402
+
+HAS_IFCOPENSHELL = importlib.util.find_spec("ifcopenshell") is not None
+OPS = [{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}], "grid": None},
+       {"tool": "create_wall", "storey": "Plan 1", "start": [0, 0], "end": [6, 0], "thickness": 0.2, "height": 3},
+       {"tool": "create_opening", "wall_id": "new-1", "offset": 2, "width": 0.9, "height": 2.1, "sill": 0, "fill": "door"},
+       {"tool": "create_work_schedule", "name": "Main", "identification": "S1"}, {"tool": "create_task", "schedule": "Main", "name": "Walls", "identification": "1", "start": "2027-02-01", "duration": 5},
+       {"tool": "create_task", "schedule": "Main", "name": "Done", "identification": "2", "milestone": True, "start": "2027-02-08", "after": "Walls"}, {"tool": "link_tasks", "from": "Walls", "to": "Done", "type": "FINISH_START", "lag": 2},
+       {"tool": "create_cost_schedule", "name": "Budget", "identification": "B1", "currency": "SEK"}, {"tool": "create_cost_item", "schedule": "Budget", "name": "Walls", "values": [{"amount": 1200, "category": "Labor"}]}]
+
+
+@unittest.skipUnless(HAS_IFCOPENSHELL, "IfcOpenShell is not installed")
+class SchemaTest(unittest.TestCase):
+    def test_old_file(self):
+        """IFC2X3 to both later schemas: ids kept, the task's times and the item's values in IFC4's places, old classes under new names."""
+        old = base_model("IFC2X3")
+        core.ChangeSet(old).apply(OPS)
+        owner = old.by_type("IfcOwnerHistory")[0]
+        guid = importlib.import_module("ifcopenshell.guid").new
+        steel = old.create_entity("IfcMaterial", "Steel")
+        old.create_entity("IfcMechanicalMaterialProperties", Material=steel, YoungModulus=2.1e11)
+        style = old.create_entity("IfcDoorStyle", guid(), owner, "D1", OperationType="SINGLE_SWING_LEFT", ConstructionType="WOOD", ParameterTakesPrecedence=False, Sizeable=False)
+        machine = old.create_entity("IfcEquipmentElement", guid(), owner, "Machine")
+        node = old.create_entity("IfcBoundaryNodeCondition", "Spring", LinearStiffnessX=1000.0)
+        support = old.create_entity("IfcStructuralPointConnection", guid(), owner, "Support", AppliedCondition=node)
+        program = old.create_entity("IfcSpaceProgram", guid(), owner, "Needs", SpaceProgramIdentifier="1", StandardRequiredArea=12.0)
+        before = old.to_string()
+        for schema in ("IFC4", "IFC4X3_ADD2"):
+            with self.subTest(schema):
+                new, report = core.migrate_schema(old, schema)
+                self.assertEqual(old.to_string(), before, "the model given is not changed")
+                self.assertEqual((new.schema_identifier, report["from"], report["schema"], report["steps"][-1]), (schema, "IFC2X3", schema, schema))
+                self.assertEqual((new.by_id(style.id()).is_a(), new.by_id(style.id()).PredefinedType, new.by_id(style.id()).OperationType, new.by_id(style.id()).GlobalId), ("IfcDoorType", "DOOR", "SINGLE_SWING_LEFT", style.GlobalId))
+                self.assertEqual(new.by_id(machine.id()).is_a(), "IfcBuildingElementProxy")
+                self.assertEqual((report["mapped"]["IfcDoorStyle > IfcDoorType"], report["mapped"]["IfcScheduleTimeControl > IfcTaskTime"], report["mapped"]["IfcRelAssociatesAppliedValue > IfcCostItem.CostValues"]), (1, 2, 1))
+                self.assertEqual((report["dropped"], report["lost"].get("IfcDoorStyle.ConstructionType")), ({"IfcSpaceProgram": 1}, 1))
+                self.assertIn(program.GlobalId, report["guids"]["missing"])
+                self.assertEqual(len(report["guids"]["missing"]), report["guids"]["before"] - report["guids"]["after"])
+                spring = new.by_id(support.id()).AppliedCondition.TranslationalStiffnessX
+                self.assertEqual((spring.is_a(), spring.wrappedValue, new.by_type("IfcCostSchedule")[0].Identification), ("IfcLinearStiffnessMeasure", 1000, "B1"))
+                cs = core.ChangeSet(new)
+                tasks = {t["name"]: t for t in cs.schedule_facts()["tasks"]}
+                self.assertEqual((tasks["Walls"]["start"][:10], tasks["Walls"]["duration"], tasks["Done"]["milestone"]), ("2027-02-01", 5, True))
+                self.assertEqual(new.by_type("IfcRelSequence")[0].TimeLag.LagValue.wrappedValue, "P2D")
+                self.assertEqual(cs.cost_facts()["items"][0]["values"][0]["amount"], 1200)
+                props = next(x for x in new.by_type("IfcMaterialProperties"))
+                self.assertEqual((props.Name, props.Properties[0].Name, props.Properties[0].NominalValue.wrappedValue), ("Pset_MaterialMechanical", "YoungModulus", 2.1e11))
+                self.assertEqual([x for x in rule_errors(new) if "ConnectsStructuralMembers" not in str(x["attribute"])], [], "the lone support of the test apart")
+
+    def test_ifc4_file(self):
+        """An IFC4 model as IFC4.3: every GlobalId and STEP id, no broken rule."""
+        old = base_model("IFC4")
+        core.ChangeSet(old).apply(OPS)
+        wall = old.by_type("IfcWall")[0]
+        colour = old.create_entity("IfcSurfaceStyle", "Red", "BOTH", [old.create_entity("IfcSurfaceStyleShading", old.create_entity("IfcColourRgb", None, 1.0, 0.0, 0.0))])
+        item = old.create_entity("IfcStyledItem", wall.Representation.Representations[0].Items[0], [old.create_entity("IfcPresentationStyleAssignment", [colour])])
+        plain = old.create_entity("IfcPropertySingleValue", "P", "Said of it", old.create_entity("IfcLabel", "x"))
+        guid = importlib.import_module("ifcopenshell.guid").new
+        pset = old.create_entity("IfcPropertySet", guid(), None, "Example", None, [plain])
+        old.create_entity("IfcRelDefinesByProperties", guid(), None, None, None, [wall], pset)
+        proxy = old.create_entity("IfcProxy", guid(), None, "Thing", ProxyType="PRODUCT")
+        count = old.create_entity("IfcQuantityCount", "Count", None, None, 3.0)
+        half = old.create_entity("IfcQuantityCount", "Half", None, None, 2.5)
+        old.create_entity("IfcElementQuantity", guid(), None, "Q", None, None, [count, half])
+        new, report = core.migrate_schema(old)
+        self.assertEqual((report["guids"]["before"], report["guids"]["missing"], report["dropped"], report["unset"]), (report["guids"]["after"], [], {}, {}))
+        self.assertEqual([s.is_a() for s in new.by_id(item.id()).Styles], ["IfcSurfaceStyle"])
+        self.assertEqual((new.by_id(plain.id()).Specification, new.by_id(proxy.id()).is_a()), ("Said of it", "IfcBuildingElementProxy"))
+        self.assertEqual((new.by_id(count.id()).CountValue, new.by_id(half.id()).is_a(), new.by_id(half.id()).NumberValue), (3, "IfcQuantityNumber", 2.5))
+        self.assertEqual({e.id(): e.GlobalId for e in new.by_type("IfcRoot")}, {e.id(): e.GlobalId for e in old.by_type("IfcRoot")})
+        self.assertEqual(rule_errors(new), [])
+        was, now = ([e for e in core.facts(m)["elements"] if "Proxy" not in e["element"]] for m in (old, new))
+        self.assertEqual(sorted(map(str, now)), sorted(map(str, was)))
+
+    def test_refusals(self):
+        for now, asked, words in (("IFC4", "IFC2X3", "not taken back from IFC4 to IFC2X3"), ("IFC4X3_ADD2", "IFC4", "not taken back"), ("IFC4", "IFC4", "is IFC4 already"), ("IFC4", "IFC5", "schema must be"),
+                                  ("IFC4X3_ADD2", "IFC4X3", "already")):
+            with self.assertRaises(core.ModelOpsError) as caught:
+                core.migrate_schema(base_model(now), asked)
+            self.assertIn(words, str(caught.exception))
+
+    def test_header(self):
+        model = base_model("IFC4X3_ADD2")
+        fn = model.header.file_name
+        fn.name, fn.author, fn.organization, fn.originating_system = "C:\\Users\\example\\house.ifc", ("Example Person",), ("unknown",), "Other CAD"
+        self.assertEqual(core.header_facts(model)["people"], ["Example Person", "C:\\Users\\example\\house.ifc"])
+        app = {"name": "Viewer", "version": "2.0", "developer": "Example"}
+        got = core.set_header(model, application=app)
+        self.assertEqual((got["file_name"], got["author"], got["originating_system"], got["description"]), ("house.ifc", ["Example Person"], "Other CAD", ["ViewDefinition [notYetAssigned]"]))
+        self.assertTrue(got["preprocessor"].startswith("Viewer 2.0 (IfcOpenShell "))
+        got = core.set_header(model, "new.ifc", application=app, author="", organization=["A", "B"], authorization="Me", new=True)
+        self.assertEqual((got["file_name"], got["author"], got["organization"], got["authorization"], got["originating_system"]), ("new.ifc", [], ["A", "B"], "Me", "Example - Viewer - 2.0"))
+        import ifcopenshell
+        self.assertEqual(core.header_facts(ifcopenshell.file.from_string(model.to_string()))["organization"], ["A", "B"])
+        cs = core.ChangeSet(model)
+        cs.apply([{"tool": "tidy_owner_history", "confirm": True, "anonymise": True}])
+        self.assertEqual((core.header_facts(model)["people"], any("file header" in n for n in cs.notes)), ([], True))
+        with self.assertRaises(core.ModelOpsError):
+            core.set_header(model, application={"version": "1"})
+        old = base_model("IFC4")
+        old.header.file_description.description = ("ViewDefinition [ReferenceView_V1.2]", "Comment [x]")
+        self.assertEqual(core.set_header(old)["description"], ["ViewDefinition [ReferenceView_V1.2]", "Comment [x]"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.48.0",
+  "catalogue": "1.49.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -15,6 +15,8 @@
     "examples": "The examples of all operations, taken in the catalogue's order, are one change set: a ref new-n in an example names what an earlier example created. An example that names an element of another model by its GlobalId or STEP id, takes a type from a library, or makes rooms (create_spaces) is not of that change set, and its refs are not counted."
   },
   "limits": {
+    "max_cost_values": {"value": 50, "unit": "count", "applies": "both", "where": "create_cost_item: values"},
+    "max_days": {"value": 36500, "unit": "count", "applies": "both", "where": "create_task and set_task_time: duration, and link_tasks: lag, either way"},
     "terrain_max_heights": {"value": 100, "unit": "count", "applies": "both", "where": "edit_element: the points of heights"},
     "path_max_points": {"value": 100, "unit": "count", "applies": "both", "where": "create_element: the points of shape.path"},
     "slab_max_drains": {"value": 50, "unit": "count", "applies": "both", "where": "create_slab: falls.drains, each at least 0.05 m inside the outline and 0.1 m from the next"},
@@ -430,7 +432,7 @@
         "IfcBuildingElementPart",
         "IfcMechanicalFastener"
       ],
-      "where": "create_element: ifc_class; IfcFurniture is IfcFurnishingElement in IFC2X3"
+      "where": "create_element: the classes ifc_class names most; since catalogue 1.49.0 it takes every concrete IfcElement class. IfcFurniture is IfcFurnishingElement in IFC2X3"
     },
     "roles": {
       "values": [
@@ -606,6 +608,52 @@
     "reflectance_methods": {
       "values": ["BLINN", "FLAT", "GLASS", "MATT", "METAL", "MIRROR", "PHONG", "PLASTIC", "STRAUSS"],
       "where": "set_material_style: surface.reflectance, IfcReflectanceMethodEnum"
+    },
+    "schedule_types": {
+      "values": ["ACTUAL", "BASELINE", "PLANNED", "NOTDEFINED"],
+      "where": "create_work_schedule: predefined_type, IFC's IfcWorkScheduleTypeEnum without USERDEFINED"
+    },
+    "sequence_types": {
+      "values": ["FINISH_START", "START_START", "FINISH_FINISH", "START_FINISH"],
+      "where": "link_tasks: type, IFC's IfcSequenceEnum; the first is the default"
+    },
+    "cost_schedule_types": {
+      "values": [
+        "BUDGET", "COSTPLAN", "ESTIMATE", "TENDER", "PRICEDBILLOFQUANTITIES", "UNPRICEDBILLOFQUANTITIES",
+        "SCHEDULEOFRATES", "NOTDEFINED"
+      ],
+      "where": "create_cost_schedule: predefined_type, IFC's IfcCostScheduleTypeEnum without USERDEFINED"
+    },
+    "cost_units": {
+      "values": ["m", "m2", "m3", "kg", "t", "h", "d", "pcs"],
+      "where": "create_cost_item: quantities[].unit, and values[].unit_basis.unit, which takes no pcs"
+    },
+    "length_units": {
+      "values": ["m", "dm", "cm", "mm", "km", "ft", "in"],
+      "where": "set_units: length"
+    },
+    "area_units": {
+      "values": ["m2", "dm2", "cm2", "mm2", "ft2", "in2"],
+      "where": "set_units: area"
+    },
+    "volume_units": {
+      "values": ["m3", "dm3", "cm3", "mm3", "ft3", "in3"],
+      "where": "set_units: volume"
+    },
+    "angle_units": {
+      "values": ["rad", "deg"],
+      "where": "set_units: angle"
+    },
+    "context_types": {
+      "values": ["Model", "Plan"],
+      "where": "create_context: type"
+    },
+    "target_views": {
+      "values": [
+        "GRAPH_VIEW", "SKETCH_VIEW", "MODEL_VIEW", "PLAN_VIEW", "REFLECTED_PLAN_VIEW", "SECTION_VIEW",
+        "ELEVATION_VIEW", "NOTDEFINED"
+      ],
+      "where": "create_context: target_view, IFC's IfcGeometricProjectionEnum without USERDEFINED"
     }
   },
   "operations": [
@@ -1774,7 +1822,7 @@
       "ref": "one",
       "server": true,
       "summary": "Add a building element without a tool of its own, a stair, a straight ramp, a railing or a curtain wall.",
-      "description": "Add a building element that has no tool of its own, of the most specific IFC class: IfcColumn, IfcBeam, IfcMember, IfcFooting, IfcPile, IfcCovering, IfcRailing, IfcChimney, IfcShadingDevice, IfcSanitaryTerminal, IfcFurniture (IfcFurnishingElement in IFC2X3), IfcStair for a straight stair, IfcRamp for a straight ramp or IfcCurtainWall for a glass façade; never IfcBuildingElementProxy. predefined_type is a value of the class's list (search_ifc_class gives them), such as COLUMN; BEAM or LINTEL; STUD or RAFTER; PAD_FOOTING or STRIP_FOOTING; BORED or DRIVEN; FLOORING, CEILING, CLADDING, ROOFING or INSULATION; HANDRAIL, GUARDRAIL or BALUSTRADE; JALOUSIE or AWNING; WASHHANDBASIN or TOILETPAN; TABLE or BED; null for NOTDEFINED or the type's, and USERDEFINED only with object_type. type is the ref of a define_type step of the class's kind (column, beam, footing, covering, railing or curtain_wall) or a type's GlobalId or id. at is [x, y] metres in the storey's plane, z metres above the storey and rotation degrees counter-clockwise from x. shape is the body: profile rectangle (x by y metres), circle (radius) or polygon (outline, [x, y] corners in the storey's plane; at and rotation are then ignored), extruded depth metres. A steel or timber section is IFC's own profile: i (an I or H section: x the flanges' width, y the depth, wall the web's thickness, flange the flanges'), u (a channel, as i), t (a tee, as i with one flange), l (an angle: x and y the legs, wall their thickness), rectangle_hollow (a rectangular tube, x by y, wall its thickness) or circle_hollow (a round tube, radius outside, wall); fillet is the root radius or null, and section the designation, such as HEA 200, IPE 300 or VKR 100x100x5, with its sizes as the standard tables give them in metres (the core looks up no tables); leave wall, flange, fillet and section out or null for the other profiles. With a column or beam type that carries a profile (define_type profile), give shape {profile: type, depth, along} and the element takes the type's profile, IFC's own way. along z (the default) stands the profile in the plan centred on at and extrudes it up from z: a column, footing, pile, covering, chimney, sanitary terminal or furniture (give a footing or a pile a negative z to reach down). along x lays the profile across, centred on a line at height z, and extrudes it from at in the direction of rotation, x its width and y its height: a beam, member or railing. A covering with a type takes its depth from the type's layers, so leave depth null. part_of (a ref, GlobalId or id) makes the element a part of a whole, such as a railing of a stair: aggregated in it and on its storey, not in the storey itself, so leave storey null. host (only for IfcCovering) is the element or space it covers. For IfcStair shape is null and stair is the flight: risers (the number of risers, from 2), riser_height and tread_length in metres, width (default 1), thickness (the waist at right angles to the slope, at least riser_height; default 0.2) and landing (the length in metres of a landing at the top, or null); at is the foot of the first riser's middle and rotation the direction it rises, and the last riser is the front edge of the landing or of the floor above. With turn left or right it is a quarter-turn stair (predefined_type QUARTER_TURN_STAIR or null): its first `first` risers (null: half of them; at least two in each flight) rise to a square landing as wide as the flights, and the rest rise from that landing's left or right side, turned a quarter that way; landing then follows the second flight. With angle 180 as well it is a half-turn stair (predefined_type HALF_TURN_STAIR or null): the landing is as long as the flights are wide and twice as wide, and the rest rise from its near edge back beside the first flight, on its left or right; angle 90 or null is the quarter turn. Since catalogue 1.34.0 risers and riser_height may be null: the stair then rises rise metres (null: to the storey above, from z), with the fewest risers no higher than max_riser (null: 0.18), or with risers or riser_height as given (a riser_height must divide the rise); tread_length null takes 2R + G = 0.63 m (Blondel's step), and end, an [x, y] point for a straight stair, puts its top (the last riser) there: the stair rises from at toward end (rotation null) and, with tread_length null, its treads share the run. A rise given with both risers and riser_height must be their product. The stair gets Pset_StairCommon (risers, treads, riser height, tread length and, in IFC4 and later, waist thickness), its flights Pset_StairFlightCommon, and a note states its measures (risers, treads, rise, run, 2R + G and pitch) for the checks. For IfcRamp shape and stair are null and ramp is the flight: length (metres on the plan, at most max_ramp_length) and rise (metres, less than the length), width (default 1.2), thickness (at right angles to the slope, default 0.2) and landing (the length in metres of a landing at the top, or null); at is the foot of the ramp's middle and rotation the direction it rises; the slope is stated in Pset_RampFlightCommon, and whether it is allowed (such as at most 1:12) is for the checks to say. For an IfcRailing along an edge, such as a slab's, a balcony's or a stair opening's, at, rotation and shape are null and railing is its run: path, [x, y] points in the storey's plane (two or more; end on the first point to close it around), height of the rail's top above z (default 1.1, at most max_railing_height), rail, the top rail's width and depth (default 0.05), spacing, the most between posts (default 1.2), and panel, the thickness of a panel under the rail between the posts (such as 0.01 for glass), or null for none; the app makes the rail, a post at every point and between them, and the panel in one body, with the path as its axis, Pset_RailingCommon.Height and its length in Qto_RailingBaseQuantities. Since catalogue 1.34.0 a railing part_of a stair takes path null to follow the stair: sides is left, right or both (null: both) as the stair rises, inset the metres from the flight's side to the rail's centre (null: 0.05); its rail, round and rail across, runs at height above the nosings' line on the flights and above the landings round their outer edges (straight across the inner corner of a turn), its posts stand on the treads and landings at most spacing apart, and panel fills under the rail as on an edge; Pset_RailingCommon has Height and Diameter, and the length along the slope is in Qto_RailingBaseQuantities. Whether the openings are small enough is for the checks to say. For IfcCurtainWall at, z, rotation, shape and stair are null and curtain is the façade, along its axis as a wall is: start and end [x, y] metres in the storey's plane, height (default 3) and base metres above the storey (default 0), and its even grid: bays, the number of bays along it, or bay_width, the most a bay is wide in metres, and rows or row_height up it the same way (both null: 1.5 m); predefined_type is null. The app makes its mullions and transoms (IfcMember MULLION) and its glass panels (IfcPlate CURTAIN_PANEL) as its parts, with the sizes and materials of its type (define_type curtain_wall; without one 0.05 × 0.15 m aluminium and 0.03 m glass), and sets its IsExternal from the topology, where it counts as a wall: let it meet the walls on their lines, as walls meet. Answers the ref of the element. Since catalogue 1.45.0 also IfcPlate (a flat plate or sheet: SHEET, CURTAIN_PANEL, in IFC 4.3 BASE_PLATE, GUSSET_PLATE and more), IfcBuildingElementPart (a part of a built element, such as a layer of insulation or a precast panel: INSULATION, PRECASTPANEL; no PredefinedType and no type in IFC2X3) and IfcMechanicalFastener (a bolt, screw, dowel, nail plate or anchor bolt: BOLT, SCREW, DOWEL, NAILPLATE, ANCHORBOLT ...; no PredefinedType in IFC2X3), each with a shape as a column's or a beam's, mostly as a part of a whole (part_of), such as an insulation layer of a wall or a bolt of a frame. Since catalogue 1.48.0 an IfcBeam or IfcMember may bend: shape.path is the polyline its profile's centre follows, [x, y] or [x, y, z] metres in the storey's plane and above the storey (z 0 when left out), ending on the first point to close it round; at, z, rotation, shape.depth and shape.along are then null, and the profile stands upright, x across and y up. The stretches meet in mitres, each bend level or in one vertical plane, at most 150 degrees. Its length, and for a profile that is symmetric about the bends its volume and surface, are in its base quantities.",
+      "description": "Add a building element that has no tool of its own, of the most specific IFC class (since catalogue 1.49.0 any concrete IfcElement class of the file's schema): IfcColumn, IfcBeam, IfcMember, IfcFooting, IfcPile, IfcCovering, IfcRailing, IfcChimney, IfcShadingDevice, IfcSanitaryTerminal, IfcFurniture (IfcFurnishingElement in IFC2X3), IfcStair for a straight stair, IfcRamp for a straight ramp or IfcCurtainWall for a glass façade; IfcBuildingElementProxy only when no class says what it is. predefined_type is a value of the class's list (search_ifc_class gives them), such as COLUMN; BEAM or LINTEL; STUD or RAFTER; PAD_FOOTING or STRIP_FOOTING; BORED or DRIVEN; FLOORING, CEILING, CLADDING, ROOFING or INSULATION; HANDRAIL, GUARDRAIL or BALUSTRADE; JALOUSIE or AWNING; WASHHANDBASIN or TOILETPAN; TABLE or BED; null for NOTDEFINED or the type's, and USERDEFINED only with object_type. type is the ref of a define_type step of the class's kind (column, beam, footing, covering, railing or curtain_wall) or a type's GlobalId or id. at is [x, y] metres in the storey's plane, z metres above the storey and rotation degrees counter-clockwise from x. shape is the body: profile rectangle (x by y metres), circle (radius) or polygon (outline, [x, y] corners in the storey's plane; at and rotation are then ignored), extruded depth metres. A steel or timber section is IFC's own profile: i (an I or H section: x the flanges' width, y the depth, wall the web's thickness, flange the flanges'), u (a channel, as i), t (a tee, as i with one flange), l (an angle: x and y the legs, wall their thickness), rectangle_hollow (a rectangular tube, x by y, wall its thickness) or circle_hollow (a round tube, radius outside, wall); fillet is the root radius or null, and section the designation, such as HEA 200, IPE 300 or VKR 100x100x5, with its sizes as the standard tables give them in metres (the core looks up no tables); leave wall, flange, fillet and section out or null for the other profiles. With a column or beam type that carries a profile (define_type profile), give shape {profile: type, depth, along} and the element takes the type's profile, IFC's own way. along z (the default) stands the profile in the plan centred on at and extrudes it up from z: a column, footing, pile, covering, chimney, sanitary terminal or furniture (give a footing or a pile a negative z to reach down). along x lays the profile across, centred on a line at height z, and extrudes it from at in the direction of rotation, x its width and y its height: a beam, member or railing. A covering with a type takes its depth from the type's layers, so leave depth null. part_of (a ref, GlobalId or id) makes the element a part of a whole, such as a railing of a stair: aggregated in it and on its storey, not in the storey itself, so leave storey null. host (only for IfcCovering) is the element or space it covers. For IfcStair shape is null and stair is the flight: risers (the number of risers, from 2), riser_height and tread_length in metres, width (default 1), thickness (the waist at right angles to the slope, at least riser_height; default 0.2) and landing (the length in metres of a landing at the top, or null); at is the foot of the first riser's middle and rotation the direction it rises, and the last riser is the front edge of the landing or of the floor above. With turn left or right it is a quarter-turn stair (predefined_type QUARTER_TURN_STAIR or null): its first `first` risers (null: half of them; at least two in each flight) rise to a square landing as wide as the flights, and the rest rise from that landing's left or right side, turned a quarter that way; landing then follows the second flight. With angle 180 as well it is a half-turn stair (predefined_type HALF_TURN_STAIR or null): the landing is as long as the flights are wide and twice as wide, and the rest rise from its near edge back beside the first flight, on its left or right; angle 90 or null is the quarter turn. Since catalogue 1.34.0 risers and riser_height may be null: the stair then rises rise metres (null: to the storey above, from z), with the fewest risers no higher than max_riser (null: 0.18), or with risers or riser_height as given (a riser_height must divide the rise); tread_length null takes 2R + G = 0.63 m (Blondel's step), and end, an [x, y] point for a straight stair, puts its top (the last riser) there: the stair rises from at toward end (rotation null) and, with tread_length null, its treads share the run. A rise given with both risers and riser_height must be their product. The stair gets Pset_StairCommon (risers, treads, riser height, tread length and, in IFC4 and later, waist thickness), its flights Pset_StairFlightCommon, and a note states its measures (risers, treads, rise, run, 2R + G and pitch) for the checks. For IfcRamp shape and stair are null and ramp is the flight: length (metres on the plan, at most max_ramp_length) and rise (metres, less than the length), width (default 1.2), thickness (at right angles to the slope, default 0.2) and landing (the length in metres of a landing at the top, or null); at is the foot of the ramp's middle and rotation the direction it rises; the slope is stated in Pset_RampFlightCommon, and whether it is allowed (such as at most 1:12) is for the checks to say. For an IfcRailing along an edge, such as a slab's, a balcony's or a stair opening's, at, rotation and shape are null and railing is its run: path, [x, y] points in the storey's plane (two or more; end on the first point to close it around), height of the rail's top above z (default 1.1, at most max_railing_height), rail, the top rail's width and depth (default 0.05), spacing, the most between posts (default 1.2), and panel, the thickness of a panel under the rail between the posts (such as 0.01 for glass), or null for none; the app makes the rail, a post at every point and between them, and the panel in one body, with the path as its axis, Pset_RailingCommon.Height and its length in Qto_RailingBaseQuantities. Since catalogue 1.34.0 a railing part_of a stair takes path null to follow the stair: sides is left, right or both (null: both) as the stair rises, inset the metres from the flight's side to the rail's centre (null: 0.05); its rail, round and rail across, runs at height above the nosings' line on the flights and above the landings round their outer edges (straight across the inner corner of a turn), its posts stand on the treads and landings at most spacing apart, and panel fills under the rail as on an edge; Pset_RailingCommon has Height and Diameter, and the length along the slope is in Qto_RailingBaseQuantities. Whether the openings are small enough is for the checks to say. For IfcCurtainWall at, z, rotation, shape and stair are null and curtain is the façade, along its axis as a wall is: start and end [x, y] metres in the storey's plane, height (default 3) and base metres above the storey (default 0), and its even grid: bays, the number of bays along it, or bay_width, the most a bay is wide in metres, and rows or row_height up it the same way (both null: 1.5 m); predefined_type is null. The app makes its mullions and transoms (IfcMember MULLION) and its glass panels (IfcPlate CURTAIN_PANEL) as its parts, with the sizes and materials of its type (define_type curtain_wall; without one 0.05 × 0.15 m aluminium and 0.03 m glass), and sets its IsExternal from the topology, where it counts as a wall: let it meet the walls on their lines, as walls meet. Answers the ref of the element. Since catalogue 1.45.0 also IfcPlate (a flat plate or sheet: SHEET, CURTAIN_PANEL, in IFC 4.3 BASE_PLATE, GUSSET_PLATE and more), IfcBuildingElementPart (a part of a built element, such as a layer of insulation or a precast panel: INSULATION, PRECASTPANEL; no PredefinedType and no type in IFC2X3) and IfcMechanicalFastener (a bolt, screw, dowel, nail plate or anchor bolt: BOLT, SCREW, DOWEL, NAILPLATE, ANCHORBOLT ...; no PredefinedType in IFC2X3), each with a shape as a column's or a beam's, mostly as a part of a whole (part_of), such as an insulation layer of a wall or a bolt of a frame. Since catalogue 1.48.0 an IfcBeam or IfcMember may bend: shape.path is the polyline its profile's centre follows, [x, y] or [x, y, z] metres in the storey's plane and above the storey (z 0 when left out), ending on the first point to close it round; at, z, rotation, shape.depth and shape.along are then null, and the profile stands upright, x across and y up. The stretches meet in mitres, each bend level or in one vertical plane, at most 150 degrees. Its length, and for a profile that is symmetric about the bends its volume and surface, are in its base quantities. Since catalogue 1.49.0 ifc_class may be any concrete IfcElement class of the file's schema, such as IfcBoiler, IfcValve, IfcPipeSegment, IfcTransportElement, IfcElementAssembly, IfcGeographicElement or IfcVirtualElement (search_ifc_class finds them), and shape may be null for all but IfcStair, IfcRamp and IfcCurtainWall: the element then has the shape of its type (the type's representation maps), or a place alone, at null being the storey's origin. An IfcWall, IfcSlab, IfcRoof, IfcDoor or IfcWindow made here is the element and its shape alone; create_wall, create_slab, create_roof and create_opening make them with their layers, joints and openings. Refused with the reason: an opening or another feature of an element, a StandardCase or ElementedCase class, an abstract class, and a class whose required attributes are not taken (IfcReinforcingBar in IFC2X3).",
       "operation": {
         "type": "object",
         "description": "An IfcStair has at and stair (predefined_type STRAIGHT_RUN_STAIR or null); an IfcRamp has at and ramp, with shape and stair null (predefined_type STRAIGHT_RUN_RAMP or null), and only an IfcRamp carries ramp; an IfcCurtainWall has curtain and part_names, with at, z, rotation, shape, stair, part_of and host null (predefined_type NOTDEFINED, USERDEFINED or null); every other class has shape, and at unless the shape is a polygon. host is for an IfcCovering. USERDEFINED needs object_type.",
@@ -1786,27 +1834,8 @@
           },
           "ifc_class": {
             "type": "string",
-            "enum": [
-              "IfcColumn",
-              "IfcBeam",
-              "IfcMember",
-              "IfcFooting",
-              "IfcPile",
-              "IfcCovering",
-              "IfcRailing",
-              "IfcChimney",
-              "IfcShadingDevice",
-              "IfcSanitaryTerminal",
-              "IfcFurniture",
-              "IfcFurnishingElement",
-              "IfcStair",
-              "IfcCurtainWall",
-              "IfcRamp",
-              "IfcPlate",
-              "IfcBuildingElementPart",
-              "IfcMechanicalFastener"
-            ],
-            "x-enum": "element_classes"
+            "maxLength": 60,
+            "pattern": "^[Ii][Ff][Cc][A-Za-z0-9]+$"
           },
           "predefined_type": {
             "type": ["string", "null"],
@@ -6293,7 +6322,7 @@
       "ref": "none",
       "server": true,
       "summary": "Merge alike owner histories, applications, people and organisations, and anonymise the people if asked.",
-      "description": "Make the model's owner histories and what they name one of each: IfcOwnerHistory, IfcApplication, IfcPersonAndOrganization, IfcPerson, IfcOrganization, IfcActorRole and IfcAddress instances alike in every attribute become one, as a program that writes a new owner history for every change leaves thousands of the same. Applications of the same identifier and version, or of the same full name and version, are one application, as IFC's rules UR1 and UR2 of IfcApplication make them; an application that shares its identifier with another but has another version is identified with its version too (such as Bonsai 0.8.1). An owner history is kept for every change, its user, application, dates and action, since they record who changed what and when; only alike ones merge, and no object loses its owner history. anonymise true (null: false) makes every person the neutral user the core writes itself: Identification user, FamilyName User, no other names or titles, as IfcPerson's rule IdentifiablePerson takes it, and removes the people's addresses (telephone, e-mail and post); organisations stay as they are, and the people then merge into one. What of these nothing refers to any more is removed. Only when the person asked for it in this conversation; confirm must be true to say so, and the person confirms again before approval. A note gives the counts.",
+      "description": "Make the model's owner histories and what they name one of each: IfcOwnerHistory, IfcApplication, IfcPersonAndOrganization, IfcPerson, IfcOrganization, IfcActorRole and IfcAddress instances alike in every attribute become one, as a program that writes a new owner history for every change leaves thousands of the same. Applications of the same identifier and version, or of the same full name and version, are one application, as IFC's rules UR1 and UR2 of IfcApplication make them; an application that shares its identifier with another but has another version is identified with its version too (such as Bonsai 0.8.1). An owner history is kept for every change, its user, application, dates and action, since they record who changed what and when; only alike ones merge, and no object loses its owner history. anonymise true (null: false) makes every person the neutral user the core writes itself: Identification user, FamilyName User, no other names or titles, as IfcPerson's rule IdentifiablePerson takes it, and removes the people's addresses (telephone, e-mail and post); organisations stay as they are, and the people then merge into one; since catalogue 1.49.0 the file header's author, organisation and authorisation are emptied too. What of these nothing refers to any more is removed. Only when the person asked for it in this conversation; confirm must be true to say so, and the person confirms again before approval. A note gives the counts.",
       "operation": {
         "type": "object",
         "properties": {
@@ -6996,7 +7025,7 @@
       "ref": "none",
       "server": true,
       "summary": "Remove a phase with its dates, its sequences and its assignments; the elements stay.",
-      "description": "Remove a phase (id: the GlobalId, id or ref of its IfcTask, or its name) with what is its own: its IfcTaskTime, the IfcRelSequence relationships to the phases before and after it, its place in its schedule (IfcRelAssignsToControl), its assignment of elements (IfcRelAssignsToProcess) and the tasks nested in it (IfcRelNests), as another program may have made them. The elements stay, with their status. A schedule left without phases goes too, when nothing but its declaration refers to it. Only when the person asked for it in this conversation; confirm must be true to say so, and the person confirms again before approval. The phase is listed as deleted. IFC2X3 is refused.",
+      "description": "Remove a phase (id: the GlobalId, id or ref of its IfcTask, or its name) with what is its own: its IfcTaskTime, the IfcRelSequence relationships to the phases before and after it, its place in its schedule (IfcRelAssignsToControl), its assignment of elements (IfcRelAssignsToProcess) and the tasks nested in it (IfcRelNests), as another program may have made them. The elements stay, with their status. A schedule left without phases goes too, when nothing but its declaration refers to it. Only when the person asked for it in this conversation; confirm must be true to say so, and the person confirms again before approval. The phase is listed as deleted. IFC2X3's tasks are removed too since 1.49.0.",
       "operation": {
         "type": "object",
         "properties": {
@@ -8634,6 +8663,912 @@
             "tool": "clip_elements",
             "ids": ["2O2Fr$t4X7Zf8NOew3FLOH"],
             "by": null,
+            "remove": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "create_work_schedule",
+      "since": "1.49.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Create a work schedule, which the tasks of the work belong to.",
+      "description": "A work schedule (an IfcWorkSchedule) named name, with identification, description and predefined_type: PLANNED, BASELINE (a plan kept to compare with), ACTUAL (what was done) or NOTDEFINED, or null. start and finish are its days as YYYY-MM-DD, or null; once its tasks have days its start and finish span them, and IFC requires a start, so without one it is the time the schedule is made. plan names the work plan it is a part of (IfcWorkPlan, by an IfcRelAggregates), made when the model has none of the name, or null; without a plan the schedule is declared to the project. The ref is the schedule. Its tasks are made with create_task. A name the model has is refused. IFC2X3 requires identification.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "create_work_schedule"},
+          "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "identification": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 200},
+          "predefined_type": {
+            "type": ["string", "null"],
+            "enum": ["ACTUAL", "BASELINE", "PLANNED", "NOTDEFINED", null],
+            "x-enum": "schedule_types"
+          },
+          "start": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+          "finish": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+          "plan": {"type": ["string", "null"], "maxLength": 200}
+        },
+        "required": ["tool", "name"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string"},
+          "identification": {"type": ["string", "null"]},
+          "description": {"type": ["string", "null"]},
+          "predefined_type": {
+            "type": ["string", "null"],
+            "enum": ["ACTUAL", "BASELINE", "PLANNED", "NOTDEFINED", null],
+            "x-enum": "schedule_types"
+          },
+          "start": {"type": ["string", "null"]},
+          "finish": {"type": ["string", "null"]},
+          "plan": {"type": ["string", "null"]}
+        }
+      },
+      "limits": ["text_length"],
+      "examples": [
+        {
+          "tool": {
+            "name": "Main schedule",
+            "identification": "MS",
+            "description": null,
+            "predefined_type": "PLANNED",
+            "start": null,
+            "finish": null,
+            "plan": "Extension"
+          },
+          "operation": {
+            "tool": "create_work_schedule",
+            "name": "Main schedule",
+            "identification": "MS",
+            "predefined_type": "PLANNED",
+            "plan": "Extension"
+          }
+        }
+      ]
+    },
+    {
+      "name": "create_task",
+      "since": "1.49.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Create a task or a milestone of a work schedule, also as a part of another task.",
+      "description": "A task of the work (an IfcTask) named name, with identification (such as 2.1), description and predefined_type (its IfcTaskTypeEnum, such as CONSTRUCTION, INSTALLATION or DEMOLITION), or null. schedule names the work schedule it belongs to; null is the model's only one. parent names the task it is a part of instead, whose schedule it is then in (IfcRelNests); it comes last in it. milestone true makes it a point in time: its day is start or finish, and it has no duration. start and finish are its scheduled days as YYYY-MM-DD, both included, and duration its whole days (elapsed time); two of the three give the third, and null leaves out what is not known. after lists the tasks it follows (each FINISH_START; another type or a lag is given with link_tasks). Tasks and schedules are named by GlobalId, id, ref or name. The ref is the task: assign_phase gives it its elements, set_task_time its times, and remove_phase removes it. create_phase is the shorter way to a phase of a renovation. IFC2X3 requires identification and has no predefined_type.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "create_task"},
+          "schedule": {"type": ["integer", "string", "null"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "parent": {"type": ["integer", "string", "null"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "identification": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 200},
+          "predefined_type": {
+            "type": ["string", "null"],
+            "enum": [
+              "ADJUSTMENT", "ATTENDANCE", "CALIBRATION", "CONSTRUCTION", "DEMOLITION", "DISMANTLE", "DISPOSAL",
+              "EMERGENCY", "INSPECTION", "INSTALLATION", "LOGISTIC", "MAINTENANCE", "MOVE", "OPERATION",
+              "REMOVAL", "RENOVATION", "SAFETY", "SHUTDOWN", "STARTUP", "TESTING", "TROUBLESHOOTING",
+              "NOTDEFINED", null
+            ],
+            "x-enum": "task_types"
+          },
+          "milestone": {"type": ["boolean", "null"]},
+          "start": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+          "finish": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+          "duration": {"type": ["integer", "null"], "minimum": 0, "maximum": 36500},
+          "after": {
+            "type": ["array", "null"],
+            "maxItems": 500,
+            "items": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"}
+          }
+        },
+        "required": ["tool", "name"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "schedule": {"type": ["integer", "string", "null"]},
+          "parent": {"type": ["integer", "string", "null"]},
+          "name": {"type": "string"},
+          "identification": {"type": ["string", "null"]},
+          "description": {"type": ["string", "null"]},
+          "predefined_type": {
+            "type": ["string", "null"],
+            "enum": [
+              "ADJUSTMENT", "ATTENDANCE", "CALIBRATION", "CONSTRUCTION", "DEMOLITION", "DISMANTLE", "DISPOSAL",
+              "EMERGENCY", "INSPECTION", "INSTALLATION", "LOGISTIC", "MAINTENANCE", "MOVE", "OPERATION",
+              "REMOVAL", "RENOVATION", "SAFETY", "SHUTDOWN", "STARTUP", "TESTING", "TROUBLESHOOTING",
+              "NOTDEFINED", null
+            ],
+            "x-enum": "task_types"
+          },
+          "milestone": {"type": ["boolean", "null"]},
+          "start": {"type": ["string", "null"]},
+          "finish": {"type": ["string", "null"]},
+          "duration": {"type": ["integer", "null"]},
+          "after": {
+            "type": ["array", "null"],
+            "items": {"type": ["integer", "string"]}
+          }
+        }
+      },
+      "limits": ["text_length", "max_ids", "max_days"],
+      "examples": [
+        {
+          "tool": {
+            "schedule": "new-69",
+            "parent": null,
+            "name": "Structure",
+            "identification": "1",
+            "description": null,
+            "predefined_type": "CONSTRUCTION",
+            "milestone": null,
+            "start": "2027-04-01",
+            "finish": "2027-05-31",
+            "duration": null,
+            "after": null
+          },
+          "operation": {
+            "tool": "create_task",
+            "schedule": "new-69",
+            "name": "Structure",
+            "identification": "1",
+            "predefined_type": "CONSTRUCTION",
+            "start": "2027-04-01",
+            "finish": "2027-05-31"
+          }
+        },
+        {
+          "tool": {
+            "schedule": null,
+            "parent": "new-70",
+            "name": "Walls",
+            "identification": "1.1",
+            "description": null,
+            "predefined_type": "CONSTRUCTION",
+            "milestone": null,
+            "start": "2027-04-01",
+            "finish": null,
+            "duration": 20,
+            "after": null
+          },
+          "operation": {
+            "tool": "create_task",
+            "parent": "new-70",
+            "name": "Walls",
+            "identification": "1.1",
+            "predefined_type": "CONSTRUCTION",
+            "start": "2027-04-01",
+            "duration": 20
+          }
+        },
+        {
+          "tool": {
+            "schedule": "new-69",
+            "parent": null,
+            "name": "Structure complete",
+            "identification": "M1",
+            "description": null,
+            "predefined_type": null,
+            "milestone": true,
+            "start": null,
+            "finish": "2027-05-31",
+            "duration": null,
+            "after": ["new-70"]
+          },
+          "operation": {
+            "tool": "create_task",
+            "schedule": "new-69",
+            "name": "Structure complete",
+            "identification": "M1",
+            "milestone": true,
+            "finish": "2027-05-31",
+            "after": ["new-70"]
+          }
+        }
+      ]
+    },
+    {
+      "name": "set_task_time",
+      "since": "1.49.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Set a task's scheduled and actual days, its duration and how much of it is done.",
+      "description": "The times of a task (task: its GlobalId, id, ref or name), as its IfcTaskTime holds them, made when it has none: start and finish, its scheduled days as YYYY-MM-DD, both included, and duration, its whole days (elapsed time), two of which give the third; actual_start and actual_finish; and completion, how much is done from 0 to 1 (0.5 is half). null leaves a value as it is; an empty text takes a day off, and completion 0 takes the completion off, since IFC holds only a share above zero. A milestone has one day and no duration. The schedule's start and finish follow. No other task moves: days that break a sequence, or lie outside the task it is a part of, are said in a note.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "set_task_time"},
+          "task": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "start": {"type": ["string", "null"], "pattern": "^([0-9]{4}-[0-9]{2}-[0-9]{2})?$"},
+          "finish": {"type": ["string", "null"], "pattern": "^([0-9]{4}-[0-9]{2}-[0-9]{2})?$"},
+          "duration": {"type": ["integer", "null"], "minimum": 0, "maximum": 36500},
+          "completion": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+          "actual_start": {"type": ["string", "null"], "pattern": "^([0-9]{4}-[0-9]{2}-[0-9]{2})?$"},
+          "actual_finish": {"type": ["string", "null"], "pattern": "^([0-9]{4}-[0-9]{2}-[0-9]{2})?$"}
+        },
+        "required": ["tool", "task"],
+        "additionalProperties": false,
+        "minProperties": 3
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "task": {"type": ["integer", "string"]},
+          "start": {"type": ["string", "null"]},
+          "finish": {"type": ["string", "null"]},
+          "duration": {"type": ["integer", "null"]},
+          "completion": {"type": ["number", "null"]},
+          "actual_start": {"type": ["string", "null"]},
+          "actual_finish": {"type": ["string", "null"]}
+        }
+      },
+      "limits": ["text_length", "max_days"],
+      "examples": [
+        {
+          "tool": {
+            "task": "new-71",
+            "start": null,
+            "finish": null,
+            "duration": null,
+            "completion": 0.5,
+            "actual_start": "2027-04-02",
+            "actual_finish": null
+          },
+          "operation": {"tool": "set_task_time", "task": "new-71", "completion": 0.5, "actual_start": "2027-04-02"}
+        },
+        {
+          "tool": {
+            "task": "new-70",
+            "start": "2027-04-01",
+            "finish": null,
+            "duration": 61,
+            "completion": null,
+            "actual_start": null,
+            "actual_finish": null
+          },
+          "operation": {"tool": "set_task_time", "task": "new-70", "start": "2027-04-01", "duration": 61}
+        }
+      ]
+    },
+    {
+      "name": "link_tasks",
+      "since": "1.49.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Set the order of two tasks, its kind and its lag, or take it away.",
+      "description": "The order of two tasks (an IfcRelSequence): to follows from (each a GlobalId, id, ref or name) by type: FINISH_START (to starts when from is finished, the default), START_START, FINISH_FINISH or START_FINISH, with lag whole days between them (elapsed time, negative for a lead), or null. A sequence the two have already is changed and keeps its GlobalId: null leaves its type or its lag, and lag 0 takes the lag off. remove true takes the sequence away. No task moves: days that break the sequence are said in a note. A sequence that goes in a circle, or between a task and one it is a part of, is refused.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "link_tasks"},
+          "from": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "to": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "type": {
+            "type": ["string", "null"],
+            "enum": ["FINISH_START", "START_START", "FINISH_FINISH", "START_FINISH", null],
+            "x-enum": "sequence_types"
+          },
+          "lag": {"type": ["integer", "null"], "minimum": -36500, "maximum": 36500},
+          "remove": {"type": ["boolean", "null"]}
+        },
+        "required": ["tool", "from", "to"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "from": {"type": ["integer", "string"]},
+          "to": {"type": ["integer", "string"]},
+          "type": {
+            "type": ["string", "null"],
+            "enum": ["FINISH_START", "START_START", "FINISH_FINISH", "START_FINISH", null],
+            "x-enum": "sequence_types"
+          },
+          "lag": {"type": ["integer", "null"]},
+          "remove": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": ["text_length", "max_days"],
+      "examples": [
+        {
+          "tool": {"from": "new-70", "to": "new-72", "type": "FINISH_FINISH", "lag": 0, "remove": null},
+          "operation": {"tool": "link_tasks", "from": "new-70", "to": "new-72", "type": "FINISH_FINISH", "lag": 0}
+        },
+        {
+          "tool": {"from": "new-48", "to": "new-70", "type": "FINISH_START", "lag": 1, "remove": null},
+          "operation": {"tool": "link_tasks", "from": "new-48", "to": "new-70", "type": "FINISH_START", "lag": 1}
+        }
+      ]
+    },
+    {
+      "name": "create_cost_schedule",
+      "since": "1.49.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Create a cost schedule, such as an estimate or a bill of quantities, which the cost items belong to.",
+      "description": "A cost schedule (an IfcCostSchedule) named name, with identification, description, status (a text, such as DRAFT or APPROVED) and predefined_type: BUDGET, COSTPLAN, ESTIMATE, TENDER, PRICEDBILLOFQUANTITIES, UNPRICEDBILLOFQUANTITIES, SCHEDULEOFRATES or NOTDEFINED, or null. currency (ISO 4217, such as SEK) sets the project's currency when it has none; another than the project's is refused, since a project has one. The ref is the schedule, declared to the project. Its items are made with create_cost_item. A name the model has is refused, and delete_elements removes a schedule. IFC2X3 requires identification.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "create_cost_schedule"},
+          "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "identification": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 200},
+          "predefined_type": {
+            "type": ["string", "null"],
+            "enum": [
+              "BUDGET", "COSTPLAN", "ESTIMATE", "TENDER", "PRICEDBILLOFQUANTITIES", "UNPRICEDBILLOFQUANTITIES",
+              "SCHEDULEOFRATES", "NOTDEFINED", null
+            ],
+            "x-enum": "cost_schedule_types"
+          },
+          "status": {"type": ["string", "null"], "maxLength": 200},
+          "currency": {"type": ["string", "null"], "pattern": "^[A-Z]{3}$"}
+        },
+        "required": ["tool", "name"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string"},
+          "identification": {"type": ["string", "null"]},
+          "description": {"type": ["string", "null"]},
+          "predefined_type": {
+            "type": ["string", "null"],
+            "enum": [
+              "BUDGET", "COSTPLAN", "ESTIMATE", "TENDER", "PRICEDBILLOFQUANTITIES", "UNPRICEDBILLOFQUANTITIES",
+              "SCHEDULEOFRATES", "NOTDEFINED", null
+            ],
+            "x-enum": "cost_schedule_types"
+          },
+          "status": {"type": ["string", "null"]},
+          "currency": {"type": ["string", "null"]}
+        }
+      },
+      "limits": ["text_length"],
+      "examples": [
+        {
+          "tool": {
+            "name": "Estimate",
+            "identification": "K1",
+            "description": null,
+            "predefined_type": "ESTIMATE",
+            "status": "DRAFT",
+            "currency": "SEK"
+          },
+          "operation": {
+            "tool": "create_cost_schedule",
+            "name": "Estimate",
+            "identification": "K1",
+            "predefined_type": "ESTIMATE",
+            "status": "DRAFT",
+            "currency": "SEK"
+          }
+        }
+      ]
+    },
+    {
+      "name": "create_cost_item",
+      "since": "1.49.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Create a cost item with its unit prices and quantities, in a cost schedule or under another item.",
+      "description": "A cost item (an IfcCostItem) named name, with identification (such as 1.2) and description. schedule names the cost schedule it is a root item of; null is the model's only one. parent names the cost item it is a part of instead (IfcRelNests); it comes last in it. values are its unit prices, each {amount, category, unit_basis}: amount in the project's currency (set by create_cost_schedule's or set_units' currency), category such as Material or Labour, and unit_basis what the amount is for, such as {value 1, unit m2} or {value 100, unit m}, or null for one of the item's quantity. A value of a category without an amount is the sum of what the items nested in it cost of the category (* for all). quantities are {name, value, unit} of one kind, which add up: unit m, m2, m3, kg, t, h, d or pcs. The item's cost is its amounts times its quantity (once when it has none). assign_cost gives it the elements it covers, and their own quantities. Schedules and items are named by GlobalId, id, ref or name. The ref is the item; delete_elements removes it with the items nested in it. IFC2X3 requires an amount and a category of each value and has no identification and no quantities of an item.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "create_cost_item"},
+          "schedule": {"type": ["integer", "string", "null"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "parent": {"type": ["integer", "string", "null"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "identification": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 200},
+          "values": {
+            "type": ["array", "null"],
+            "maxItems": 50,
+            "items": {
+              "type": "object",
+              "properties": {
+                "amount": {"type": ["number", "null"]},
+                "category": {"type": ["string", "null"], "maxLength": 200},
+                "unit_basis": {
+                  "type": ["object", "null"],
+                  "properties": {
+                    "value": {"type": ["number", "null"], "exclusiveMinimum": 0},
+                    "unit": {"type": "string", "enum": ["m", "m2", "m3", "kg", "t", "h", "d"]}
+                  },
+                  "required": ["unit"],
+                  "additionalProperties": false
+                }
+              },
+              "additionalProperties": false,
+              "minProperties": 1
+            }
+          },
+          "quantities": {
+            "type": ["array", "null"],
+            "maxItems": 50,
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+                "value": {"type": "number", "minimum": 0},
+                "unit": {
+                  "type": "string",
+                  "enum": ["m", "m2", "m3", "kg", "t", "h", "d", "pcs"],
+                  "x-enum": "cost_units"
+                }
+              },
+              "required": ["name", "value", "unit"],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["tool", "name"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "schedule": {"type": ["integer", "string", "null"]},
+          "parent": {"type": ["integer", "string", "null"]},
+          "name": {"type": "string"},
+          "identification": {"type": ["string", "null"]},
+          "description": {"type": ["string", "null"]},
+          "values": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "amount": {"type": ["number", "null"]},
+                "category": {"type": ["string", "null"]},
+                "unit_basis": {
+                  "type": ["object", "null"],
+                  "properties": {
+                    "value": {"type": ["number", "null"]},
+                    "unit": {"type": "string", "enum": ["m", "m2", "m3", "kg", "t", "h", "d"]}
+                  }
+                }
+              }
+            }
+          },
+          "quantities": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {"type": "string"},
+                "value": {"type": "number"},
+                "unit": {
+                  "type": "string",
+                  "enum": ["m", "m2", "m3", "kg", "t", "h", "d", "pcs"],
+                  "x-enum": "cost_units"
+                }
+              }
+            }
+          }
+        }
+      },
+      "limits": ["text_length", "max_cost_values", "max_quantities"],
+      "examples": [
+        {
+          "tool": {
+            "schedule": "new-73",
+            "parent": null,
+            "name": "Walls",
+            "identification": "1",
+            "description": null,
+            "values": [
+              {"amount": null, "category": "*", "unit_basis": null}
+            ],
+            "quantities": null
+          },
+          "operation": {
+            "tool": "create_cost_item",
+            "schedule": "new-73",
+            "name": "Walls",
+            "identification": "1",
+            "values": [
+              {"category": "*"}
+            ]
+          }
+        },
+        {
+          "tool": {
+            "schedule": null,
+            "parent": "new-74",
+            "name": "Outer walls",
+            "identification": "1.1",
+            "description": null,
+            "values": [
+              {
+                "amount": 1450,
+                "category": "Material",
+                "unit_basis": {"value": 1, "unit": "m2"}
+              },
+              {
+                "amount": 620,
+                "category": "Labour",
+                "unit_basis": {"value": 1, "unit": "m2"}
+              }
+            ],
+            "quantities": null
+          },
+          "operation": {
+            "tool": "create_cost_item",
+            "parent": "new-74",
+            "name": "Outer walls",
+            "identification": "1.1",
+            "values": [
+              {
+                "amount": 1450,
+                "category": "Material",
+                "unit_basis": {"value": 1, "unit": "m2"}
+              },
+              {
+                "amount": 620,
+                "category": "Labour",
+                "unit_basis": {"value": 1, "unit": "m2"}
+              }
+            ]
+          }
+        },
+        {
+          "tool": {
+            "schedule": null,
+            "parent": "new-74",
+            "name": "Scaffolding",
+            "identification": "1.2",
+            "description": null,
+            "values": [
+              {"amount": 95, "category": null, "unit_basis": null}
+            ],
+            "quantities": [
+              {"name": "Rent", "value": 240, "unit": "m2"}
+            ]
+          },
+          "operation": {
+            "tool": "create_cost_item",
+            "parent": "new-74",
+            "name": "Scaffolding",
+            "identification": "1.2",
+            "values": [
+              {"amount": 95}
+            ],
+            "quantities": [
+              {"name": "Rent", "value": 240, "unit": "m2"}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "assign_cost",
+      "since": "1.49.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Give a cost item the elements it covers, and their quantities, or take them away.",
+      "description": "The elements a cost item covers (item: its GlobalId, id, ref or name; ids: elements, spaces, tasks or resources), by an IfcRelAssignsToControl. quantity_name makes the elements' own quantities of that name the item's quantities, such as NetSideArea, or Qto_WallBaseQuantities.NetSideArea when an element has the name in more than one set: the item then follows the elements, also when they are measured anew. Every element must have the quantity (compute_quantities and set_quantities give one), all of one kind and unit, and an item with a quantity of its own is refused, since the two would be added. null covers the elements without quantities. An element may be covered by several items. remove true takes the elements off the item, with their quantities. IFC2X3 has no quantities of an item, so quantity_name is refused there.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "assign_cost"},
+          "item": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "ids": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 500,
+            "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}
+          },
+          "quantity_name": {"type": ["string", "null"], "maxLength": 200},
+          "remove": {"type": ["boolean", "null"]}
+        },
+        "required": ["tool", "item", "ids"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "item": {"type": ["integer", "string"]},
+          "ids": {
+            "type": "array",
+            "items": {"type": ["integer", "string"]}
+          },
+          "quantity_name": {"type": ["string", "null"]},
+          "remove": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": ["text_length", "max_ids"],
+      "examples": [
+        {
+          "tool": {"item": "new-75", "ids": ["new-4"], "quantity_name": "NetSideArea", "remove": null},
+          "operation": {"tool": "assign_cost", "item": "new-75", "ids": ["new-4"], "quantity_name": "NetSideArea"}
+        },
+        {
+          "tool": {"item": "new-76", "ids": ["new-4", "new-5"], "quantity_name": null, "remove": null},
+          "operation": {"tool": "assign_cost", "item": "new-76", "ids": ["new-4", "new-5"]}
+        },
+        {
+          "tool": {"item": "new-76", "ids": ["new-5"], "quantity_name": null, "remove": true},
+          "operation": {"tool": "assign_cost", "item": "new-76", "ids": ["new-5"], "remove": true}
+        }
+      ]
+    },
+    {
+      "name": "set_units",
+      "since": "1.49.0",
+      "effect": "project",
+      "ref": "none",
+      "server": true,
+      "summary": "Set the project's units, with every number recalculated or the units alone, and its currency.",
+      "description": "The units the project counts in: length (m, dm, cm, mm, km, ft, in), area (m2, dm2, cm2, mm2, ft2, in2), volume (m3, dm3, cm3, mm3, ft3, in3), angle (rad, deg: the plane angles) and currency (ISO 4217, such as SEK); null leaves one as it is, and one the project lacks is added. When a unit is changed and the model holds numbers in it, convert says what becomes of them: true recalculates every one, so that everything keeps its size and place: geometry, placements, profiles, heights, the contexts' precision, a map conversion's scale, and the properties and quantities that name no unit of their own; false leaves the numbers and changes the unit alone, which puts right a file whose numbers were never in the unit it names, and changes the size of everything else. Without a choice such a step is refused. A number a program wrote without a measure (a plain real or a text) cannot be known to be a length and stays. Area and volume are units of their own and do not follow length. A form that cannot be converted with certainty (a curve in the parameters of a curved surface, a table's or a time series' values, IFC2X3's ePSet_MapConversion) is refused before anything is changed. convert true goes first in a change set. Amounts of money are never recalculated: another currency than the project's needs convert false when the model holds amounts. The operations themselves always take metres and degrees.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "set_units"},
+          "length": {
+            "type": ["string", "null"],
+            "enum": ["m", "dm", "cm", "mm", "km", "ft", "in", null],
+            "x-enum": "length_units"
+          },
+          "area": {
+            "type": ["string", "null"],
+            "enum": ["m2", "dm2", "cm2", "mm2", "ft2", "in2", null],
+            "x-enum": "area_units"
+          },
+          "volume": {
+            "type": ["string", "null"],
+            "enum": ["m3", "dm3", "cm3", "mm3", "ft3", "in3", null],
+            "x-enum": "volume_units"
+          },
+          "angle": {"type": ["string", "null"], "enum": ["rad", "deg", null], "x-enum": "angle_units"},
+          "currency": {"type": ["string", "null"], "pattern": "^[A-Z]{3}$"},
+          "convert": {"type": ["boolean", "null"]}
+        },
+        "required": ["tool"],
+        "additionalProperties": false,
+        "minProperties": 2
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "length": {
+            "type": ["string", "null"],
+            "enum": ["m", "dm", "cm", "mm", "km", "ft", "in", null],
+            "x-enum": "length_units"
+          },
+          "area": {
+            "type": ["string", "null"],
+            "enum": ["m2", "dm2", "cm2", "mm2", "ft2", "in2", null],
+            "x-enum": "area_units"
+          },
+          "volume": {
+            "type": ["string", "null"],
+            "enum": ["m3", "dm3", "cm3", "mm3", "ft3", "in3", null],
+            "x-enum": "volume_units"
+          },
+          "angle": {"type": ["string", "null"], "enum": ["rad", "deg", null], "x-enum": "angle_units"},
+          "currency": {"type": ["string", "null"]},
+          "convert": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": [],
+      "examples": [
+        {
+          "tool": {"length": null, "area": null, "volume": null, "angle": "deg", "currency": null, "convert": false},
+          "operation": {"tool": "set_units", "angle": "deg", "convert": false}
+        },
+        {
+          "tool": {"length": null, "area": null, "volume": null, "angle": null, "currency": "SEK", "convert": null},
+          "operation": {"tool": "set_units", "currency": "SEK"}
+        }
+      ]
+    },
+    {
+      "name": "create_context",
+      "since": "1.49.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Create a representation context or a sub-context, such as a plan's or a footprint's.",
+      "description": "What representations are drawn in. type is Model (three dimensions) or Plan (two). Alone it makes the project's own context of the type (an IfcGeometricRepresentationContext at the origin), with precision, the distance in metres within which two points are one, such as 0.00001, or null; the model has one of each type at most. With identifier (Body, Axis, Box, FootPrint, Annotation, Profile, Clearance ...) and target_view (MODEL_VIEW, PLAN_VIEW, GRAPH_VIEW, SKETCH_VIEW, REFLECTED_PLAN_VIEW, SECTION_VIEW, ELEVATION_VIEW or NOTDEFINED) it makes a sub-context of it (IfcGeometricRepresentationSubContext), or of the context parent (its id); its precision and its true north are its parent's, and a parent that is lacking is made. One the model has is refused. The ref is the context.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "create_context"},
+          "type": {"type": "string", "enum": ["Model", "Plan"], "x-enum": "context_types"},
+          "identifier": {"type": ["string", "null"], "maxLength": 200},
+          "target_view": {
+            "type": ["string", "null"],
+            "enum": [
+              "GRAPH_VIEW", "SKETCH_VIEW", "MODEL_VIEW", "PLAN_VIEW", "REFLECTED_PLAN_VIEW", "SECTION_VIEW",
+              "ELEVATION_VIEW", "NOTDEFINED", null
+            ],
+            "x-enum": "target_views"
+          },
+          "parent": {"type": ["integer", "string", "null"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "precision": {"type": ["number", "null"], "maximum": 1, "exclusiveMinimum": 0}
+        },
+        "required": ["tool", "type"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "type": {"type": "string", "enum": ["Model", "Plan"], "x-enum": "context_types"},
+          "identifier": {"type": ["string", "null"]},
+          "target_view": {
+            "type": ["string", "null"],
+            "enum": [
+              "GRAPH_VIEW", "SKETCH_VIEW", "MODEL_VIEW", "PLAN_VIEW", "REFLECTED_PLAN_VIEW", "SECTION_VIEW",
+              "ELEVATION_VIEW", "NOTDEFINED", null
+            ],
+            "x-enum": "target_views"
+          },
+          "parent": {"type": ["integer", "string", "null"]},
+          "precision": {"type": ["number", "null"]}
+        }
+      },
+      "limits": ["text_length"],
+      "examples": [
+        {
+          "tool": {
+            "type": "Model",
+            "identifier": "Clearance",
+            "target_view": "MODEL_VIEW",
+            "parent": null,
+            "precision": null
+          },
+          "operation": {"tool": "create_context", "type": "Model", "identifier": "Clearance", "target_view": "MODEL_VIEW"}
+        },
+        {
+          "tool": {
+            "type": "Plan",
+            "identifier": "FootPrint",
+            "target_view": "PLAN_VIEW",
+            "parent": null,
+            "precision": null
+          },
+          "operation": {"tool": "create_context", "type": "Plan", "identifier": "FootPrint", "target_view": "PLAN_VIEW"}
+        }
+      ]
+    },
+    {
+      "name": "set_true_north",
+      "since": "1.49.0",
+      "effect": "project",
+      "ref": "none",
+      "server": true,
+      "summary": "Set the way to true north, or take it off.",
+      "description": "The way to true north (TrueNorth of the project's own representation contexts): angle is how many degrees it lies clockwise from the model's +y, seen from above, as set_site's rotation counts a turn; null takes it off. The direction is written as one of its own, never one that placements share. With a map conversion true north only informs and must agree with it, so another angle is refused: set_site's rotation turns the conversion, and true north with it.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "set_true_north"},
+          "angle": {"type": ["number", "null"], "minimum": -360, "maximum": 360}
+        },
+        "required": ["tool", "angle"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "angle": {"type": ["number", "null"]}
+        }
+      },
+      "limits": [],
+      "examples": [
+        {
+          "tool": {"angle": 2.5},
+          "operation": {"tool": "set_true_north", "angle": 2.5}
+        }
+      ]
+    },
+    {
+      "name": "assign_actor",
+      "since": "1.49.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Name the organisation that answers for elements, in a role, or take them from it.",
+      "description": "The organisation (company or authority) that has a role for elements (ids: elements, spaces, storeys, groups or tasks), such as the contractor of the ventilation or the supplier of the windows, by an IfcRelAssignsToActor from its IfcActor, only as the person or a document names it; never guess one, and never write a person's name. organization is its name: the actor the model has of it, such as its responsible party, is used, else one is made. role and user_role are as for set_responsible_party, or null when not given; an element may have several organisations, and one organisation several roles. remove true takes the elements from the organisation, in the role given or in every one; an actor that then answers for nothing goes. The organisation that answers for the whole model is set_responsible_party's.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "assign_actor"},
+          "ids": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 500,
+            "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}
+          },
+          "organization": {"type": "string", "maxLength": 255, "pattern": "\\S"},
+          "role": {
+            "type": ["string", "null"],
+            "enum": [
+              "ARCHITECT", "STRUCTURALENGINEER", "MECHANICALENGINEER", "ELECTRICALENGINEER", "CIVILENGINEER",
+              "ENGINEER", "CONSULTANT", "COSTENGINEER", "COMMISSIONINGENGINEER", "PROJECTMANAGER",
+              "CONSTRUCTIONMANAGER", "FIELDCONSTRUCTIONMANAGER", "CONTRACTOR", "SUBCONTRACTOR", "SUPPLIER",
+              "MANUFACTURER", "RESELLER", "CLIENT", "OWNER", "BUILDINGOWNER", "BUILDINGOPERATOR",
+              "FACILITIESMANAGER", "USERDEFINED", null
+            ],
+            "x-enum": "roles"
+          },
+          "user_role": {"type": ["string", "null"], "maxLength": 255, "pattern": "\\S"},
+          "remove": {"type": ["boolean", "null"]}
+        },
+        "required": ["tool", "ids", "organization"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {"type": ["integer", "string"]}
+          },
+          "organization": {"type": "string"},
+          "role": {
+            "type": ["string", "null"],
+            "enum": [
+              "ARCHITECT", "STRUCTURALENGINEER", "MECHANICALENGINEER", "ELECTRICALENGINEER", "CIVILENGINEER",
+              "ENGINEER", "CONSULTANT", "COSTENGINEER", "COMMISSIONINGENGINEER", "PROJECTMANAGER",
+              "CONSTRUCTIONMANAGER", "FIELDCONSTRUCTIONMANAGER", "CONTRACTOR", "SUBCONTRACTOR", "SUPPLIER",
+              "MANUFACTURER", "RESELLER", "CLIENT", "OWNER", "BUILDINGOWNER", "BUILDINGOPERATOR",
+              "FACILITIESMANAGER", "USERDEFINED", null
+            ],
+            "x-enum": "roles"
+          },
+          "user_role": {"type": ["string", "null"]},
+          "remove": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": ["party_text_length", "max_ids"],
+      "examples": [
+        {
+          "tool": {
+            "ids": ["new-4", "new-5"],
+            "organization": "Example Construction",
+            "role": "CONTRACTOR",
+            "user_role": null,
+            "remove": null
+          },
+          "operation": {
+            "tool": "assign_actor",
+            "ids": ["new-4", "new-5"],
+            "organization": "Example Construction",
+            "role": "CONTRACTOR"
+          }
+        },
+        {
+          "tool": {
+            "ids": ["new-5"],
+            "organization": "Example Construction",
+            "role": "CONTRACTOR",
+            "user_role": null,
+            "remove": true
+          },
+          "operation": {
+            "tool": "assign_actor",
+            "ids": ["new-5"],
+            "organization": "Example Construction",
+            "role": "CONTRACTOR",
             "remove": true
           }
         }

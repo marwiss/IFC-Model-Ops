@@ -1,0 +1,284 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The work's schedule and costs (1.58.0, catalogue 1.49.0): create_work_schedule, create_task, set_task_time and link_tasks with
+schedule_facts, and create_cost_schedule, create_cost_item and assign_cost with cost_facts, in all three schemas."""
+
+import importlib.util
+import os
+import sys
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+import ifc_model_ops as core  # noqa: E402
+from test_core import base_model, rule_errors  # noqa: E402
+
+HAS_IFCOPENSHELL = importlib.util.find_spec("ifcopenshell") is not None
+SCHEMAS = ("IFC4X3_ADD2", "IFC4", "IFC2X3")
+
+
+class Case(unittest.TestCase):
+    def refused(self, cs, op, words):
+        with self.assertRaises(core.ModelOpsError, msg=op) as caught:
+            cs.apply([op])
+        self.assertIn(words, str(caught.exception))
+
+    @staticmethod
+    def start(schema, ops, changeset_id=None):
+        """A model with a storey and the steps applied."""
+        model = base_model(schema)
+        cs = core.ChangeSet(model, changeset_id=changeset_id)
+        cs.apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}], "grid": None}] + ops)
+        return model, cs
+
+
+@unittest.skipUnless(HAS_IFCOPENSHELL, "IfcOpenShell is not installed")
+class ScheduleTest(Case):
+    OPS = [{"tool": "create_work_schedule", "name": "Main", "identification": "MS", "predefined_type": "PLANNED"},
+           {"tool": "create_task", "name": "Structure", "identification": "1", "start": "2027-04-01", "finish": "2027-05-31"},
+           {"tool": "create_task", "parent": "new-2", "name": "Walls", "identification": "1.1", "start": "2027-04-01", "duration": 20},
+           {"tool": "create_task", "parent": "new-2", "name": "Slabs", "identification": "1.2", "finish": "2027-05-10", "duration": 10, "after": ["Walls"]},
+           {"tool": "create_task", "schedule": "Main", "name": "Complete", "identification": "M1", "milestone": True, "finish": "2027-05-31", "after": ["new-2"]}]
+
+    def test_tasks(self):
+        """A schedule with a task in two parts and a milestone, read back the same in every schema and valid against its rules."""
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs = self.start(schema, self.OPS)
+                self.assertEqual(rule_errors(model), [])
+                facts = cs.schedule_facts()
+                g = lambda ref: cs.refs[ref].GlobalId  # noqa: E731
+                [s] = facts["schedules"]
+                self.assertEqual((s["name"], s["identification"], s["predefined_type"], s["start"], s["finish"], s["tasks"]),
+                                 ("Main", "MS", "PLANNED", "2027-04-01", "2027-05-31", [g("new-2"), g("new-5")]))
+                rows = {t["name"]: t for t in facts["tasks"]}
+                self.assertEqual({k: (t["start"], t["finish"], t["duration"], t["milestone"]) for k, t in rows.items()},
+                                 {"Structure": ("2027-04-01", "2027-05-31", 61, False), "Walls": ("2027-04-01", "2027-04-20", 20, False),
+                                  "Slabs": ("2027-05-01", "2027-05-10", 10, False), "Complete": ("2027-05-31", "2027-05-31", 0, True)})
+                self.assertEqual([rows[k]["parent"] for k in ("Walls", "Slabs", "Structure")], [g("new-2"), g("new-2"), None])
+                self.assertEqual({t["schedule"] for t in rows.values()}, {s["id"]}, "a part is in its whole's schedule")
+                self.assertEqual(rows["Slabs"]["after"], [{"task": g("new-3"), "type": "FINISH_START", "lag": 0}])
+                self.assertEqual(len(model.by_type("IfcRelNests")), 1, "one relationship for the parts")
+                self.assertEqual(cs.notes, [n for n in cs.notes if "time unit" in n], "no sequence is broken")
+                if schema != "IFC2X3":
+                    self.assertEqual(len(model.by_type("IfcRelAssignsToControl")), 1)
+                    self.assertEqual(cs.refs["new-1"].HasContext[0].is_a(), "IfcRelDeclares")
+
+    def test_schedule_spans_nested_tasks(self):
+        """A task without days of its own does not hide those of the tasks in it."""
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                _, cs = self.start(schema, [self.OPS[0], {"tool": "create_task", "schedule": "Main", "name": "All", "identification": "1"},
+                                            {"tool": "create_task", "parent": "All", "name": "Part", "identification": "1.1", "start": "2027-03-01", "duration": 3},
+                                            {"tool": "create_task", "schedule": "Main", "name": "Done", "identification": "2", "milestone": True, "start": "2027-03-20"}])
+                got = cs.schedule_facts()["schedules"][0]
+                self.assertEqual((got["start"], got["finish"]), ("2027-03-01", "2027-03-20"))
+
+    def test_times(self):
+        """set_task_time changes what is given alone, keeps the time of day, and takes off what is empty."""
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs = self.start(schema, self.OPS + [{"tool": "create_task", "name": "Bare", "identification": "2"}])
+                bare = lambda name="Bare": next(t for t in cs.schedule_facts()["tasks"] if t["name"] == name)  # noqa: E731
+                self.assertEqual((bare()["start"], bare()["duration"]), (None, None))
+                cs.apply([{"tool": "set_task_time", "task": "Bare", "start": "2027-06-01", "duration": 5, "completion": 0.25, "actual_start": "2027-06-02"}])
+                self.assertEqual([bare()[k] for k in ("start", "finish", "duration", "completion", "actual_start", "actual_finish")], ["2027-06-01", "2027-06-05", 5, 0.25, "2027-06-02", None])
+                self.assertEqual(cs.schedule_facts()["schedules"][0]["finish"], "2027-06-05", "the schedule spans it")
+                cs.apply([{"tool": "set_task_time", "task": "new-6", "finish": "2027-06-10", "actual_start": "", "completion": 0}])
+                self.assertEqual([bare()[k] for k in ("start", "finish", "duration", "completion", "actual_start")], ["2027-06-01", "2027-06-10", 10, None, None])
+                cs.apply([{"tool": "set_task_time", "task": "Complete", "start": "2027-06-11"}])
+                self.assertEqual([bare("Complete")[k] for k in ("start", "finish", "duration")], ["2027-06-11", "2027-06-11", 0])
+                self.assertEqual(rule_errors(model), [])
+                n = len(model.by_type("IfcCalendarDate")) if schema == "IFC2X3" else None
+                cs.apply([{"tool": "set_task_time", "task": "Bare", "start": "2027-06-02", "finish": "2027-06-10"}])
+                if n is not None:
+                    self.assertEqual(len(model.by_type("IfcCalendarDate")), n, "the old dates go")
+                for op, words in (({"task": "Bare", "finish": "2027-05-01"}, "is before start 2027-06-02"), ({"task": "Bare", "start": "1 June"}, "start must be a date"),
+                                  ({"task": "Bare", "start": "2027-06-01", "finish": "2027-06-05", "duration": 9}, "is 5 days, not 9"),
+                                  ({"task": "Bare", "duration": 0}, "at least one day"), ({"task": "Complete", "duration": 3}, "a milestone is a point in time"),
+                                  ({"task": "Bare", "completion": 40}, "0 to 1"), ({"task": "Bare"}, "give start, finish"), ({"task": "Roof", "duration": 3}, "no task named 'Roof'")):
+                    self.refused(cs, {"tool": "set_task_time", **op}, words)
+
+    def test_time_of_day_and_working_time(self):
+        """Another program's times keep their hours, and a duration in working time does not follow new days."""
+        model, cs = self.start("IFC4", self.OPS)
+        walls = cs.refs["new-3"]
+        walls.TaskTime.ScheduleStart, walls.TaskTime.ScheduleFinish = "2027-04-01T07:00:00", "2027-04-20T16:00:00"
+        walls.TaskTime.DurationType, walls.TaskTime.ScheduleDuration = "WORKTIME", "P14D"
+        cs.apply([{"tool": "set_task_time", "task": "Walls", "start": "2027-04-02"}])
+        self.assertEqual((walls.TaskTime.ScheduleStart, walls.TaskTime.ScheduleFinish, walls.TaskTime.ScheduleDuration), ("2027-04-02T07:00:00", "2027-04-20T16:00:00", None))
+        self.assertTrue(any("14 days of working time" in n for n in cs.notes))
+        shared = cs.refs["new-4"]
+        shared.TaskTime = walls.TaskTime
+        cs.apply([{"tool": "set_task_time", "task": "Slabs", "completion": 1}])
+        self.assertIsNone(walls.TaskTime.Completion, "a time two tasks share is made the task's own")
+        self.assertEqual([core._iso_days(x) for x in ("P31D", "P2W", "PT12H", "-P1D", "P1M", "", None)], [31, 14, 0.5, -1, None, None, None])
+
+    def test_links(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs = self.start(schema, self.OPS)
+                after = lambda name="Slabs": [(a["type"], a["lag"]) for t in cs.schedule_facts()["tasks"] if t["name"] == name for a in t["after"]]  # noqa: E731
+                [rel] = [r for r in model.by_type("IfcRelSequence") if r.RelatedProcess == cs.refs["new-4"]]
+                guid = rel.GlobalId
+                cs.apply([{"tool": "link_tasks", "from": "Walls", "to": "Slabs", "lag": 3}])
+                self.assertEqual((after(), rel.GlobalId), ([("FINISH_START", 3)], guid), "changed in place")
+                cs.apply([{"tool": "link_tasks", "from": "Walls", "to": "Slabs", "type": "START_START"}])
+                self.assertEqual(after(), [("START_START", 3)], "the lag stays")
+                cs.apply([{"tool": "link_tasks", "from": "Walls", "to": "Slabs", "lag": -2}])
+                self.assertEqual(after(), [("START_START", -2)])
+                self.assertEqual(rule_errors(model), [])
+                cs.apply([{"tool": "link_tasks", "from": "Walls", "to": "Slabs", "lag": 40}])
+                self.assertTrue(any("breaks its sequence START_START with 40 days' lag" in n for n in cs.notes), cs.notes)
+                cs.apply([{"tool": "link_tasks", "from": "Walls", "to": "Slabs", "lag": 0}])
+                if schema != "IFC2X3":
+                    self.assertEqual(len(model.by_type("IfcLagTime")), 0, "no lag left behind")
+                for op, words in (({"from": "Slabs", "to": "Walls"}, "in a circle"), ({"from": "Walls", "to": "Walls"}, "the same task"), ({"from": "Walls", "to": "Structure"}, "nested in"),
+                                  ({"from": "Walls", "to": "Slabs", "type": "AFTER"}, "type must be one of"), ({"from": "Walls", "to": "Slabs", "lag": 1.5}, "whole number of days"),
+                                  ({"from": "Structure", "to": "Main", "remove": True}, "no task named 'Main'")):
+                    self.refused(cs, {"tool": "link_tasks", **op}, words)
+                cs.apply([{"tool": "link_tasks", "from": "Walls", "to": "Slabs", "remove": True}])
+                self.assertEqual(after(), [])
+                self.assertEqual(rule_errors(model), [])
+
+    def test_plan_and_refusals(self):
+        model, cs = self.start("IFC4X3_ADD2", [{"tool": "create_work_schedule", "name": "A", "plan": "Works", "start": "2027-01-01", "finish": "2027-12-31"},
+                                              {"tool": "create_work_schedule", "name": "B", "plan": "works"}])
+        [plan] = model.by_type("IfcWorkPlan")
+        facts = cs.schedule_facts()
+        self.assertEqual([facts["plans"][0]["name"], facts["plans"][0]["schedules"]], ["Works", [s["id"] for s in facts["schedules"]]])
+        self.assertEqual((facts["schedules"][0]["start"], facts["schedules"][0]["finish"], facts["schedules"][0]["predefined_type"]), ("2027-01-01", "2027-12-31", None))
+        self.assertEqual([d.is_a() for r in model.by_type("IfcRelDeclares") for d in r.RelatedDefinitions], ["IfcWorkPlan"], "the plan is declared, its parts not")
+        self.assertEqual(rule_errors(model), [])
+        self.refused(cs, {"tool": "create_task", "name": "X"}, "2 work schedules: name one in schedule")
+        self.refused(cs, {"tool": "create_work_schedule", "name": "a"}, "has a work schedule named 'a' already")
+        self.refused(cs, {"tool": "create_task", "name": "X", "schedule": "A", "predefined_type": "PAINTING"}, "predefined_type must be one of")
+        self.refused(cs, {"tool": "create_task", "name": "X", "schedule": "A", "milestone": True, "start": "2027-01-01", "finish": "2027-01-02"}, "give one day")
+        self.refused(cs, {"tool": "create_task", "name": "X", "schedule": "A", "after": ["A"]}, "after[0]: no task named 'A'")
+        cs.apply([{"tool": "create_task", "name": "X", "schedule": "A"}])
+        self.refused(cs, {"tool": "create_task", "name": "Y", "schedule": "B", "parent": "X"}, "a task is in its parent's schedule")
+        self.refused(cs, {"tool": "create_task", "name": "Y", "parent": "X", "after": ["X"]}, "which it is nested in")
+        self.refused(cs, {"tool": "delete_elements", "ids": ["new-1"], "confirm": True}, "a schedule once its tasks are gone")
+        cs.apply([{"tool": "delete_elements", "ids": ["new-2"], "confirm": True}])
+        self.assertEqual([s["name"] for s in cs.schedule_facts()["schedules"]], ["A"], "one without tasks is deleted")
+        self.assertEqual(rule_errors(model), [])
+        _, old = self.start("IFC2X3", [])
+        self.refused(old, {"tool": "create_task", "name": "X", "identification": "1"}, "the model has no work schedule")
+        self.refused(old, {"tool": "create_work_schedule", "name": "X"}, "requires an identification of every work schedule")
+        self.refused(old, {"tool": "create_task", "name": "X", "predefined_type": "MOVE"}, "has no predefined_type")
+        self.refused(old, {"tool": "create_task", "name": "X"}, "requires an identification of every task")
+
+    def test_removed(self):
+        """remove_phase takes a task with its parts, times and sequences, in IFC2X3 with its time control and dates."""
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs = self.start(schema, self.OPS)
+                cs.apply([{"tool": "remove_phase", "id": "Structure", "confirm": True}])
+                self.assertEqual([t.Name for t in model.by_type("IfcTask")], ["Complete"])
+                left = "IfcScheduleTimeControl" if schema == "IFC2X3" else "IfcTaskTime"
+                self.assertEqual((len(model.by_type(left)), len(model.by_type("IfcRelSequence")), len(model.by_type("IfcRelNests"))), (1, 0, 0))
+                self.assertEqual(cs.schedule_facts()["schedules"][0]["start"], "2027-05-31")
+                self.assertEqual(rule_errors(model), [])
+                cs.apply([{"tool": "remove_phase", "id": "Complete", "confirm": True}])
+                self.assertEqual([len(model.by_type(c)) for c in ("IfcWorkSchedule", "IfcTask", "IfcRelAssignsToControl", left)], [0, 0, 0, 0])
+                if schema == "IFC2X3":
+                    self.assertEqual(len(model.by_type("IfcCalendarDate")), 0)
+
+    def test_phases_and_derived(self):
+        """A task takes elements as a phase does, and the GlobalIds are derived."""
+        wall = {"tool": "create_wall", "storey": "Plan 1", "start": [0, 0], "end": [4, 0], "thickness": 0.2, "height": 3}
+        made = []
+        for _ in range(2):
+            model, cs = self.start("IFC4", self.OPS + [wall, {"tool": "assign_phase", "ids": ["new-6"], "phase": "new-3"}], changeset_id="plan")
+            self.assertEqual(next(t["elements"] for t in cs.schedule_facts()["tasks"] if t["name"] == "Walls"), [cs.refs["new-6"].GlobalId])
+            made.append([x.GlobalId for c in ("IfcControl", "IfcProcess", "IfcRelSequence", "IfcRelNests", "IfcRelAssigns") for x in model.by_type(c)])
+        self.assertEqual(made[0], made[1])
+
+
+@unittest.skipUnless(HAS_IFCOPENSHELL, "IfcOpenShell is not installed")
+class CostTest(Case):
+    WALL = {"tool": "create_wall", "storey": "Plan 1", "start": [0, 0], "end": [4, 0], "thickness": 0.2, "height": 3}
+    OPS = [WALL, {**WALL, "start": [0, 5], "end": [6, 5]},
+           {"tool": "create_cost_schedule", "name": "Estimate", "identification": "K1", "predefined_type": "ESTIMATE", "status": "DRAFT", "currency": "SEK"}]
+    ITEMS = [{"tool": "create_cost_item", "name": "Walls", "identification": "1", "values": [{"category": "*"}]},
+             {"tool": "create_cost_item", "parent": "Walls", "name": "Outer walls", "identification": "1.1",
+              "values": [{"amount": 1450, "category": "Material", "unit_basis": {"value": 1, "unit": "m2"}}, {"amount": 620.5, "category": "Labour", "unit_basis": {"unit": "h"}}]},
+             {"tool": "create_cost_item", "parent": "new-4", "name": "Rent", "values": [{"amount": 95}], "quantities": [{"name": "A", "value": 2, "unit": "d"}, {"name": "B", "value": 12, "unit": "h"}]}]
+
+    def test_items(self):
+        for schema in SCHEMAS[:2]:
+            with self.subTest(schema):
+                model, cs = self.start(schema, self.OPS + self.ITEMS)
+                self.assertEqual(rule_errors(model), [])
+                g = lambda ref: cs.refs[ref].GlobalId  # noqa: E731
+                facts = cs.cost_facts()
+                self.assertEqual(facts["currency"], "SEK")
+                [s] = facts["schedules"]
+                self.assertEqual((s["name"], s["identification"], s["predefined_type"], s["status"], s["items"]), ("Estimate", "K1", "ESTIMATE", "DRAFT", [g("new-4")]))
+                walls, outer, rent = facts["items"]
+                self.assertEqual((walls["items"], outer["parent"], outer["schedule"]), ([g("new-5"), g("new-6")], g("new-4"), s["id"]))
+                self.assertEqual([(v["amount"], v["category"], v["unit_basis"]) for v in walls["values"] + outer["values"] + rent["values"]],
+                                 [(None, "*", None), (1450, "Material", {"value": 1, "unit": "m2"}), (620.5, "Labour", {"value": 1, "unit": "h"}), (95, None, None)])
+                self.assertEqual([(q["name"], q["value"], q["unit"], q["element"]) for q in rent["quantities"]], [("A", 172800, "s", None), ("B", 43200, "s", None)])
+                self.assertEqual({q.Unit.Name for q in cs.refs["new-6"].CostQuantities}, {"day", "hour"}, "the project has no time unit")
+                self.assertEqual(len(model.by_type("IfcRelNests")), 1)
+
+    def test_quantities_follow(self):
+        """The elements' own quantities are the item's, follow a change of an element, and leave with it."""
+        model, cs = self.start("IFC4X3_ADD2", self.OPS + self.ITEMS + [{"tool": "assign_cost", "item": "Outer walls", "ids": ["new-1", "new-2"], "quantity_name": "NetSideArea"}])
+        item = cs.refs["new-5"]
+        areas = lambda: sorted(round(q["value"], 3) for i in cs.cost_facts()["items"] if i["id"] == item.GlobalId for q in i["quantities"])  # noqa: E731
+        self.assertEqual(areas(), [12, 18])
+        self.assertEqual({q["element"] for i in cs.cost_facts()["items"] for q in i["quantities"] if q["element"]}, {cs.refs["new-1"].GlobalId, cs.refs["new-2"].GlobalId})
+        cs.apply([{"tool": "edit_element", "id": "new-1", "height": 4}, {"tool": "assign_cost", "item": "new-5", "ids": ["new-1"], "quantity_name": "Qto_WallBaseQuantities.NetSideArea"}])
+        self.assertEqual(areas(), [16, 18], "measured anew, and given twice it counts once")
+        self.refused(cs, {"tool": "assign_cost", "item": "new-5", "ids": ["new-1"], "quantity_name": "Length"}, "of one kind and unit")
+        self.refused(cs, {"tool": "assign_cost", "item": "new-5", "ids": ["new-1"], "quantity_name": "Nothing"}, "has no quantity named Nothing")
+        self.refused(cs, {"tool": "assign_cost", "item": "Rent", "ids": ["new-1"], "quantity_name": "NetSideArea"}, "a quantity of its own, A, B")
+        self.refused(cs, {"tool": "assign_cost", "item": "Rent", "ids": ["new-3"]}, "covers elements, spaces, tasks")
+        self.assertEqual(rule_errors(model), [])
+        cs.apply([{"tool": "delete_elements", "ids": ["new-2"], "confirm": True}])
+        self.assertEqual(areas(), [16], "a deleted wall is not counted")
+        cs.apply([{"tool": "assign_cost", "item": "new-5", "ids": ["new-1"], "remove": True}])
+        self.assertEqual((areas(), item.Controls, item.CostQuantities), ([], (), None))
+        self.assertTrue(cs.quantities_named(cs.refs["new-1"], "NetSideArea"), "the wall keeps its quantity")
+        self.assertEqual(rule_errors(model), [])
+        cs.apply([{"tool": "delete_elements", "ids": ["new-3", "new-4"], "confirm": True}])
+        self.assertEqual([len(model.by_type(c)) for c in ("IfcCostSchedule", "IfcCostItem", "IfcCostValue", "IfcRelNests", "IfcQuantityTime")], [0, 0, 0, 0, 0])
+        self.assertEqual(rule_errors(model), [])
+
+    def test_ifc2x3(self):
+        """IFC2X3 relates the values and has no quantities of an item."""
+        model, cs = self.start("IFC2X3", self.OPS)
+        cs.apply([{"tool": "create_cost_item", "name": "Walls", "values": [{"amount": 100, "category": "Material", "unit_basis": {"unit": "m3"}}, {"amount": 50, "category": "Labour"}]},
+                  {"tool": "assign_cost", "item": "Walls", "ids": ["new-1"]}])
+        [item] = cs.cost_facts()["items"]
+        self.assertEqual([(v["amount"], v["category"], v["unit_basis"]) for v in item["values"]], [(100, "Material", {"value": 1, "unit": "m3"}), (50, "Labour", None)])
+        self.assertEqual((item["elements"], item["schedule"]), ([cs.refs["new-1"].GlobalId], cs.refs["new-3"].GlobalId))
+        self.assertEqual(rule_errors(model), [])
+        for op, words in (({"tool": "create_cost_item", "name": "X", "identification": "1"}, "has no identification"), ({"tool": "create_cost_item", "name": "X", "values": [{"amount": 1}]}, "values[0]: IFC2X3 requires"),
+                          ({"tool": "create_cost_item", "name": "X", "quantities": [{"name": "A", "value": 1, "unit": "m"}]}, "has no quantities"),
+                          ({"tool": "assign_cost", "item": "Walls", "ids": ["new-1"], "quantity_name": "Length"}, "has no quantities"),
+                          ({"tool": "create_cost_schedule", "name": "B"}, "requires an identification"), ({"tool": "create_cost_schedule", "name": "B", "identification": "K1"}, "which no other has")):
+            self.refused(cs, op, words)
+        cs.apply([{"tool": "delete_elements", "ids": [item["id"]], "confirm": True}])
+        self.assertEqual([len(model.by_type(c)) for c in ("IfcCostItem", "IfcRelAssociatesAppliedValue", "IfcCostValue")], [0, 0, 0])
+        self.assertEqual(rule_errors(model), [])
+
+    def test_refusals(self):
+        _, cs = self.start("IFC4", [])
+        self.refused(cs, {"tool": "create_cost_item", "name": "X"}, "no cost schedule: make one")
+        cs.apply([{"tool": "create_cost_schedule", "name": "S"}, {"tool": "create_cost_schedule", "name": "T"}])
+        item = {"tool": "create_cost_item", "name": "X", "schedule": "S"}
+        for op, words in (({"name": "X", "schedule": None}, "2 cost schedules"), ({"values": [{"amount": 1}]}, "has no currency for the amounts"), ({"values": [{}]}, "values[0] needs an amount"),
+                          ({"values": [{"category": "*"}, {"amount": 1, "unit_basis": {"unit": "pcs"}}]}, "values[1].unit_basis"), ({"quantities": [{"name": "A", "value": 1.5, "unit": "pcs"}]}, "whole number"),
+                          ({"quantities": [{"name": "A", "value": 1, "unit": "m"}, {"name": "B", "value": 1, "unit": "m2"}]}, "of one kind, not m and m2"),
+                          ({"quantities": [{"name": "A", "value": -1, "unit": "m"}]}, "quantities[0].value")):
+            self.refused(cs, {**item, **op}, words)
+        self.refused(cs, {"tool": "create_cost_schedule", "name": "s"}, "already")
+        cs.apply([{"tool": "create_cost_schedule", "name": "U", "currency": "EUR"}])
+        self.refused(cs, {"tool": "create_cost_schedule", "name": "V", "currency": "SEK"}, "the model's currency is EUR")
+
+
+if __name__ == "__main__":
+    unittest.main()

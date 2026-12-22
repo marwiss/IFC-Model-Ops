@@ -22,6 +22,8 @@ and writes it. The one file the module reads is the catalogue, and only when ``c
   steps give the same GlobalIds wherever they run; a derived GlobalId the model holds already is refused.
 - ``new_model()`` is a new model as a client starts one, and ``facts(model)`` the facts of a model that the conformance cases
   compare (conformance/README.md): what every copy of the core must give for the same steps, on any version of IfcOpenShell.
+- ``migrate_schema(model, schema)`` gives the model in a later schema and what did not follow, and ``set_header`` and ``header_facts``
+  write and read the file's header (1.58.0).
 - ``merge_models(base, others)`` makes one model of a model and its linked models (B-199): identity by GlobalId, the base's
   project, units and contexts kept. It is not an operation of the catalogue.
 
@@ -37,7 +39,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.57.0"
+__version__ = "1.58.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -925,6 +927,17 @@ OPERATION_FIELDS = {
     "move_spatial": "id parent keep_place",
     "join_walls": "ids join ends",
     "clip_elements": "ids by keep remove",
+    "create_work_schedule": "name:200 identification:200 description:200 predefined_type start finish plan",
+    "create_task": "schedule parent name:200 identification:200 description:200 predefined_type milestone start finish duration after",
+    "set_task_time": "task start finish duration completion actual_start actual_finish",
+    "link_tasks": "from to type lag remove",
+    "create_cost_schedule": "name:200 identification:200 description:200 predefined_type status:200 currency",
+    "create_cost_item": "schedule parent name:200 identification:200 description:200 values(amount category unit_basis(value unit)) quantities(name:200 value unit)",
+    "assign_cost": "item ids quantity_name remove",
+    "set_units": "length area volume angle currency convert",
+    "create_context": "type identifier:200 target_view parent precision",
+    "set_true_north": "angle",
+    "assign_actor": "ids organization role user_role remove",
 }
 # ---- the operations' fields: end ----
 
@@ -2906,7 +2919,7 @@ class _SolidForms:
         for i in range(0, len(t), 3):
             a, b, c = (v[3 * k:3 * k + 3] for k in t[i:i + 3])
             total += _cs_dot(a, _cs_cross(b, c))
-        return abs(total) / 6.0
+        return abs(total) / 6.0 * _kernel_scale(e) ** 3
 
     def clipped_quantities(self, e, name, method):
         """base_quantities for a clipped element: the gross ones its unclipped body's, of the net ones only NetVolume, measured on the
@@ -3497,7 +3510,1526 @@ class _SolidForms:
 # ---- end of roofs, falls, bends, clipping and form changes ----------------------------------------------------------------------------
 
 
-class _ChangeSet(_WallForms, _SolidForms):
+# ---- the work's schedule (1.58.0, catalogue 1.49.0; Dataspatium's P-674) --------------------------------------------------------------
+
+
+def _iso_days(text):
+    """An IfcDuration's length in days (P31D, P2W, PT8H, -P1DT12H); None for one with years or months, whose length varies, or that is
+    no duration."""
+    n = r"(\d+(?:\.\d+)?)"
+    m = re.fullmatch(r"([-+]?)P(?:%sW)?(?:%sD)?(?:T(?:%sH)?(?:%sM)?(?:%sS)?)?" % (n, n, n, n, n), str(text or "").strip())
+    if not m or not any(m.groups()[1:]):
+        return None
+    w, d, h, mi, s = (float(x or 0) for x in m.groups()[1:])
+    return _whole((w * 7 + d + h / 24 + mi / 1440 + s / 86400) * (-1 if m.group(1) == "-" else 1))
+
+
+def _whole(days):
+    """A number of days without rounding noise, a whole one as an integer; None for None."""
+    if days is None:
+        return None
+    days = round(float(days), 6)
+    return int(days) if days == int(days) else days
+
+
+def _upgrade_date(value, kind):
+    """An IFC2X3 date or time as the ISO 8601 text of the IFC4 type `kind` (IfcDate, IfcTime, IfcDateTime); None when it lacks a part."""
+    day = value.DateComponent if value.is_a("IfcDateAndTime") else value if value.is_a("IfcCalendarDate") else None
+    clock = value.TimeComponent if value.is_a("IfcDateAndTime") else value if value.is_a("IfcLocalTime") else None
+    date = "%04d-%02d-%02d" % (day.YearComponent, day.MonthComponent, day.DayComponent) if day is not None else None
+    time = "%02d:%02d:%02d" % (clock.HourComponent, clock.MinuteComponent or 0, int(clock.SecondComponent or 0)) if clock is not None else None
+    if kind == "IfcDate":
+        return date
+    if kind == "IfcTime":
+        return time
+    return "%sT%s" % (date, time or "00:00:00") if date else None
+
+
+class _Schedules:
+    """The operations of the work's schedule: work schedules, tasks in tasks, milestones, their times and their sequences. IFC4 and
+    later hold a task's times in an IfcTaskTime and IFC2X3 in an IfcScheduleTimeControl of its IfcRelAssignsTasks; both are written."""
+    SEQUENCE_TYPES = ("FINISH_START", "START_START", "FINISH_FINISH", "START_FINISH")
+    SCHEDULE_TYPES = ("ACTUAL", "BASELINE", "PLANNED", "NOTDEFINED")  # IfcWorkScheduleTypeEnum without USERDEFINED
+    MAX_DAYS = 36500
+
+    # -- what both the schedule's and the costs' operations read
+    def one_named(self, given, key, cls, what):
+        """An object of the class by its GlobalId, STEP id or ref, or by its name when it is the model's only one of the name."""
+        if given is None or (isinstance(given, str) and not given.strip()):
+            raise DataspatiumError("%s is required: the %s's GlobalId, id, ref or name" % (key, what))
+        text = str(given).strip()
+        if isinstance(given, int) or text in self.refs or text.isdigit() or (len(text) == 22 and self.GUID_CHARS.issuperset(text)):
+            e = self.entity(given)
+            if not e.is_a(cls):
+                raise DataspatiumError("%s names %s #%d, not a %s (an %s)" % (key, e.is_a(), e.id(), what, cls))
+            return e
+        every = self.m.by_type(cls)
+        for exact in (True, False):
+            found = [e for e in every if (_ifc_text(e.Name) or "") == text or (not exact and (_ifc_text(e.Name) or "").lower() == text.lower())]
+            if len(found) > 1:
+                raise DataspatiumError("%s: %d are named %r; name the one meant by its GlobalId (%s)" % (key, len(found), text, _ifc_list([e.GlobalId for e in found], 5)))
+            if found:
+                return found[0]
+        raise DataspatiumError("%s: no %s named %r; the model has %s" % (key, what, text, _ifc_list([repr(_ifc_text(e.Name) or "") for e in every]) or "none"))
+
+    def own_name(self, op, what):
+        name = str(op.get("name") or "").strip()
+        if not name or len(name) > self.IFC_TEXT:
+            raise DataspatiumError("name is the %s's name, 1 to %d characters" % (what, self.IFC_TEXT))
+        return name
+
+    def own_texts(self, op, *keys):
+        """The texts of a step, None for what is null or blank."""
+        out = []
+        for key in keys:
+            text = str(op.get(key) or "").strip() or None
+            if text is not None and len(text) > self.IFC_TEXT:
+                raise DataspatiumError("%s is at most %d characters" % (key, self.IFC_TEXT))
+            out.append(text)
+        return out
+
+    @staticmethod
+    def one_of(op, key, values, where):
+        """A value of a list, or None for null."""
+        value = str(op.get(key) or "").strip().upper() or None
+        if value is not None and value not in values:
+            raise DataspatiumError("%s must be one of %s (%s), or null" % (key, ", ".join(values), where))
+        return value
+
+    def relate(self, cls, one, one_key, many_key, more):
+        """Objects put last in the relationship of a class that `one` has as its one side, or in a new one."""
+        import ifcopenshell.guid
+        rel = next((r for r in self.m.get_inverse(one) if r.is_a() == cls and getattr(r, one_key) == one), None)
+        if rel is None:
+            return self.m.create_entity(cls, **{"GlobalId": ifcopenshell.guid.new(), "OwnerHistory": self.owner, many_key: list(more), one_key: one})
+        have = {o.id() for o in getattr(rel, many_key)}
+        setattr(rel, many_key, list(getattr(rel, many_key)) + [o for o in more if o.id() not in have])
+        return rel
+
+    def declare(self, thing):
+        """An object declared to the project (IfcRelDeclares), as IFC4 and later do; IFC2X3 has no such relationship."""
+        import ifcopenshell.api.project
+        projects = self.m.by_type("IfcProject")
+        if self.m.schema != "IFC2X3" and projects:
+            ifcopenshell.api.project.assign_declaration(self.m, definitions=[thing], relating_context=projects[0])
+
+    def touch_old(self, e):
+        """An object the model had before the change set marked as changed (one the change set made is created already)."""
+        if e is not None and all(c["id"] != e.id() for c in self.created):
+            self.touch(e)
+
+    @staticmethod
+    def nested_in(e):
+        """The object an object is nested in (IfcRelNests), or None."""
+        rels = list(getattr(e, "Nests", None) or ()) + list(getattr(e, "Decomposes", None) or ())
+        return next((r.RelatingObject for r in rels if r.is_a("IfcRelNests")), None)
+
+    @staticmethod
+    def nested_under(e, cls):
+        """The objects of a class nested in an object, in order."""
+        rels = list(getattr(e, "IsNestedBy", None) or ()) + list(getattr(e, "IsDecomposedBy", None) or ())
+        return list(dict.fromkeys(o for r in rels if r.is_a("IfcRelNests") for o in r.RelatedObjects if o.is_a(cls)))
+
+    def project_unit(self, kind):
+        """The project's unit of a kind (LENGTHUNIT, TIMEUNIT ...), or None."""
+        for project in self.m.by_type("IfcProject"):
+            for unit in (project.UnitsInContext.Units or ()) if project.UnitsInContext is not None else ():
+                if getattr(unit, "UnitType", None) == kind:
+                    return unit
+        return None
+
+    def assign_units(self, made, gone=()):
+        """Units put in the project's IfcUnitAssignment, made when it has none, and others taken out of it."""
+        project = self.m.by_type("IfcProject")[0]
+        held = project.UnitsInContext
+        if held is None:
+            project.UnitsInContext = self.m.create_entity("IfcUnitAssignment", Units=list(made))
+        else:
+            held.Units = [u for u in held.Units if u not in gone] + list(made)
+
+    def seconds_per_time(self, make=True):
+        """How many seconds one of the project's time unit is, in which IFC2X3 counts a duration: a project without one gets the
+        second when a duration is written (make), and is read as if it had it."""
+        import ifcopenshell.util.unit
+        if make and self.project_unit("TIMEUNIT") is None:
+            self.assign_units([self.m.create_entity("IfcSIUnit", UnitType="TIMEUNIT", Name="SECOND")])
+            self.note_once("the project had no time unit, which IFC2X3's durations count in: it is set to seconds")
+        return float(ifcopenshell.util.unit.calculate_unit_scale(self.m, "TIMEUNIT") or 1.0)
+
+    # -- times, in both forms
+    @staticmethod
+    def old_time(task):
+        """IFC2X3: (the IfcRelAssignsTasks of a task, its IfcScheduleTimeControl), either None."""
+        rel = next((r for r in (task.HasAssignments or ()) if r.is_a("IfcRelAssignsTasks")), None)
+        return rel, (rel.TimeForTask if rel is not None else None)
+
+    @staticmethod
+    def when(value):
+        """A date or a time of either schema as ISO 8601 text, or None."""
+        return (value or None) if value is None or isinstance(value, str) else _upgrade_date(value, "IfcDateTime")
+
+    TIME_NAMES = {"start": "ScheduleStart", "finish": "ScheduleFinish", "actual_start": "ActualStart", "actual_finish": "ActualFinish"}
+    NO_TIMES = {"start": None, "finish": None, "actual_start": None, "actual_finish": None, "duration": None, "worktime": False, "completion": None, "critical": None}
+
+    def times(self, task):
+        """What a task's time says: {start, finish, actual_start, actual_finish: ISO 8601 texts, duration: days, worktime: whether the
+        duration counts working time, completion: 0 to 1, critical}, each None where the file says nothing."""
+        old = self.m.schema == "IFC2X3"
+        tt = self.old_time(task)[1] if old else getattr(task, "TaskTime", None)
+        if tt is None:
+            return dict(self.NO_TIMES)
+        if old:
+            days = _whole(None if tt.ScheduleDuration is None else float(tt.ScheduleDuration) * self.seconds_per_time(make=False) / 86400.0)
+        else:
+            days = _iso_days(tt.ScheduleDuration)
+        return {**{k: self.when(getattr(tt, a)) for k, a in self.TIME_NAMES.items()}, "duration": days, "worktime": getattr(tt, "DurationType", None) == "WORKTIME",
+                "completion": tt.Completion, "critical": tt.IsCritical}
+
+    def write_times(self, task, values):
+        """A task's times written: the keys of TIME_NAMES (ISO texts), duration (days) and completion, None taking one off. The
+        IfcTaskTime, or IFC2X3's IfcScheduleTimeControl, is made when the task has none; an IfcTaskTime several tasks share is made
+        the task's own."""
+        import ifcopenshell.guid
+        old = self.m.schema == "IFC2X3"
+        if old:
+            rel, tt = self.old_time(task)
+            if rel is None:
+                schedule = self.schedule_of(task)
+                if schedule is None:
+                    raise DataspatiumError("task %r is in no work schedule, and IFC2X3 gives a task its times through its schedule (IfcRelAssignsTasks)" % (_ifc_text(task.Name) or ""))
+                rel = self.assign_task(schedule, task)
+            if tt is None:
+                tt = self.m.create_entity("IfcScheduleTimeControl", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner)
+                rel.TimeForTask = tt
+        else:
+            tt = task.TaskTime
+            if tt is None:
+                tt = task.TaskTime = self.m.create_entity("IfcTaskTime")
+            elif self.m.get_total_inverses(tt) > 1:
+                tt = task.TaskTime = self.m.create_entity(tt.is_a(), *list(tt))
+        for key, value in values.items():
+            if key in self.TIME_NAMES:
+                was = getattr(tt, self.TIME_NAMES[key])
+                setattr(tt, self.TIME_NAMES[key], self.calendar_date(value[:10]) if old and value else value)
+                if old:
+                    self.drop_when(was)
+            elif key == "duration" and old:
+                tt.ScheduleDuration = None if value is None else value * 86400.0 / self.seconds_per_time()
+            elif key == "duration":
+                tt.ScheduleDuration = None if value is None else "P%dD" % value
+                tt.DurationType = "ELAPSEDTIME" if value is not None else tt.DurationType
+            else:
+                tt.Completion = value
+
+    def drop_when(self, old):
+        """An IFC2X3 date, or a date and time, that nothing names any more removed."""
+        if old is not None and old.is_a("IfcDateAndTime"):
+            self.drop(old)
+        else:
+            self.drop_date(old)
+
+    def day_count(self, value, key="duration"):
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value != int(value) or not 0 <= value <= self.MAX_DAYS:
+            raise DataspatiumError("%s is a whole number of days, at most %d, not %r" % (key, self.MAX_DAYS, value))
+        return int(value)
+
+    def planned(self, op, was, milestone):
+        """The times a step gives a task over what it had (times), only the keys that change. A day keeps the time of day the task had; a
+        new start is the day's beginning and a new finish its end. With a duration the end not given is counted, both days
+        included; a milestone is one point in time, its start and finish the same and its duration none."""
+        import datetime
+        date, days = datetime.date.fromisoformat, {}
+        for key in self.TIME_NAMES:
+            given = op.get(key)
+            if given is None:
+                continue
+            days[key] = None if str(given).strip() == "" else self.phase_date(given)
+            if days[key] is None and str(given).strip() != "":
+                raise DataspatiumError("%s must be a date YYYY-MM-DD, such as 2027-03-01, an empty text to take it off, or null" % key)
+        duration = self.day_count(op.get("duration"))
+        start, finish, first, last = (days[k] if k in days else (was[k] or "")[:10] or None for k in self.TIME_NAMES)
+        out = {}
+        if milestone:
+            if duration:
+                raise DataspatiumError("a milestone is a point in time and has no duration; give its day in start or finish")
+            if days.get("start") and days.get("finish") and start != finish:
+                raise DataspatiumError("a milestone is a point in time: give one day, not %s to %s" % (start, finish))
+            if "start" in days or "finish" in days:
+                day = days.get("start") or days.get("finish")
+                hour = (was["start"] or was["finish"] or "")[10:] or ("T00:00:00" if days.get("start") else "T23:59:59")
+                out["start"] = out["finish"] = day + hour if day else None
+                out["duration"] = 0 if day else None
+        else:
+            if duration == 0:
+                raise DataspatiumError("duration is at least one day; a milestone (create_task's milestone) has none")
+            if duration is not None:
+                more = datetime.timedelta(days=duration - 1)
+                if days.get("start") and days.get("finish"):
+                    if date(finish) - date(start) != more:
+                        raise DataspatiumError("start %s to finish %s is %d days, not %d; give two of the three" % (start, finish, (date(finish) - date(start)).days + 1, duration))
+                elif finish and (days.get("finish") or not start):
+                    start = days["start"] = (date(finish) - more).isoformat()
+                elif start:
+                    finish = days["finish"] = (date(start) + more).isoformat()
+            if start and finish and finish < start:
+                raise DataspatiumError("finish %s is before start %s; give both when the task moves" % (finish, start))
+            for key, hour in (("start", "T00:00:00"), ("finish", "T23:59:59")):
+                if key in days:
+                    out[key] = days[key] + ((was[key] or "")[10:] or hour) if days[key] else None
+            if duration is not None:
+                out["duration"] = duration
+            elif "start" in days or "finish" in days:
+                if start and finish and not was["worktime"]:
+                    out["duration"] = (date(finish) - date(start)).days + 1
+                elif was["duration"] is not None and was["worktime"]:
+                    out["duration"] = None
+                    self.note_once("the task's duration, %s days of working time, does not follow its new days and is taken off; give duration to set one" % was["duration"])
+        if first and last and last < first:
+            raise DataspatiumError("actual_finish %s is before actual_start %s" % (last, first))
+        for key, hour in (("actual_start", "T00:00:00"), ("actual_finish", "T23:59:59")):
+            if key in days:
+                out[key] = days[key] + ((was[key] or "")[10:] or hour) if days[key] else None
+        return out
+
+    def assign_task(self, schedule, task):
+        """A task put under the control of a schedule: in its IfcRelAssignsToControl, or by an IfcRelAssignsTasks of its own in IFC2X3,
+        which takes one task and carries its time; a plain assignment another program gave the task there is replaced by it."""
+        import ifcopenshell.guid
+        if self.m.schema != "IFC2X3":
+            return self.relate("IfcRelAssignsToControl", schedule, "RelatingControl", "RelatedObjects", [task])
+        for r in list(task.HasAssignments or ()):
+            if r.is_a() == "IfcRelAssignsToControl" and r.RelatingControl == schedule:
+                rest = [o for o in r.RelatedObjects if o != task]
+                if rest:
+                    r.RelatedObjects = rest
+                else:
+                    self.remove_relation(r)
+        return self.m.create_entity("IfcRelAssignsTasks", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=[task], RelatingControl=schedule)
+
+    def root_tasks(self, schedule):
+        """The tasks a schedule controls that are nested in no other, in order."""
+        return list(dict.fromkeys(t for t in self.phase_tasks(schedule) if self.nested_in(t) is None))
+
+    def every_task(self, schedule):
+        """The tasks of a schedule with those nested in them, each once."""
+        out, queue = {}, list(self.phase_tasks(schedule))
+        while queue:
+            t = queue.pop(0)
+            if t.id() not in out:
+                out[t.id()] = t
+                queue += self.nested_under(t, "IfcTask")
+        return list(out.values())
+
+    def span_schedule(self, schedule):
+        """phase_span, in IFC2X3 too: a schedule's start and finish made to span its tasks', nested ones too, where they have dates."""
+        if schedule is None or not schedule.is_a("IfcWorkSchedule"):
+            return
+        if self.m.schema != "IFC2X3":
+            self.phase_span(schedule)
+            return
+        found = [self.times(t) for t in self.every_task(schedule)]
+        for name, day in (("StartTime", min((t["start"][:10] for t in found if t["start"]), default=None)), ("FinishTime", max((t["finish"][:10] for t in found if t["finish"]), default=None))):
+            was = getattr(schedule, name)
+            if day and (self.when(was) or "")[:10] != day:
+                setattr(schedule, name, self.calendar_date(day))
+                self.drop_when(was)
+
+    # -- the operations
+    def op_create_work_schedule(self, op):
+        """A work schedule (1.58.0) with a ref: an IfcWorkSchedule of the name, its Identification, Description, PredefinedType (ACTUAL,
+        BASELINE, PLANNED or NOTDEFINED) and its days. IFC requires a StartTime: without a start it is the time the schedule is made,
+        until its tasks have dates, which it then spans (span_schedule). It is declared to the project, or a part of the IfcWorkPlan
+        named, made when the model has none of the name (IfcRelAggregates). IFC2X3 requires an identification."""
+        name = self.own_name(op, "work schedule")
+        identification, description = self.own_texts(op, "identification", "description")
+        kind = self.one_of(op, "predefined_type", self.SCHEDULE_TYPES, "IFC's IfcWorkScheduleTypeEnum")
+        start, finish = self.phase_dates(op)
+        if any((_ifc_text(s.Name) or "").lower() == name.lower() for s in self.schedules()):
+            raise DataspatiumError("the model has a work schedule named %r already" % name)
+        old = self.m.schema == "IFC2X3"
+        if old and not identification:
+            raise DataspatiumError("IFC2X3 requires an identification of every work schedule (its Identifier); give identification")
+        plan, given = None, str(op.get("plan") or "").strip()
+        if given and (given in self.refs or given.isdigit() or (len(given) == 22 and self.GUID_CHARS.issuperset(given))
+                      or any((_ifc_text(p.Name) or "").lower() == given.lower() for p in self.m.by_type("IfcWorkPlan"))):
+            plan = self.one_named(op.get("plan"), "plan", "IfcWorkPlan", "work plan")
+        elif given and old:
+            raise DataspatiumError("the model has no work plan named %r, and IFC2X3 requires an identification of a new one: leave plan out" % given)
+        now = self.phase_now()
+        s = self.root("IfcWorkSchedule", name)
+        s.Description = description
+        if old:
+            s.Identifier, s.CreationDate, s.StartTime = identification, self.calendar_date(now[:10]), self.calendar_date(start or now[:10])
+            s.FinishTime, s.WorkControlType = self.calendar_date(finish) if finish else None, kind
+        else:
+            s.Identification, s.CreationDate, s.StartTime = identification, now, start + "T00:00:00" if start else now
+            s.FinishTime, s.PredefinedType = finish + "T23:59:59" if finish else None, kind
+        if given and plan is None:
+            plan = self.root("IfcWorkPlan", given)
+            plan.CreationDate, plan.StartTime = now, s.StartTime
+            self.declare(plan)
+            self.register(plan, ref=False)
+        if plan is not None:
+            self.relate("IfcRelAggregates", plan, "RelatingObject", "RelatedObjects", [s])
+            self.touch_old(plan)
+        else:
+            self.declare(s)
+        self.register(s)
+
+    def op_create_task(self, op):
+        """A task of a work schedule (1.58.0) with a ref: an IfcTask of the name, its Identification, Description and PredefinedType, a
+        milestone or not, with its scheduled days (planned). It is a root task of the schedule (IfcRelAssignsToControl; without one
+        named the model's only schedule) or nested last in the task `parent` (IfcRelNests), and follows the tasks of `after`, each by an
+        IfcRelSequence FINISH_START. IFC2X3 requires an identification (its TaskId), has no PredefinedType and holds the days in an
+        IfcScheduleTimeControl."""
+        name = self.own_name(op, "task")
+        identification, description = self.own_texts(op, "identification", "description")
+        kind = self.one_of(op, "predefined_type", self.TASK_TYPES, "IFC's IfcTaskTypeEnum")
+        if op.get("milestone") not in (None, True, False):
+            raise DataspatiumError("milestone is true, false or null")
+        old = self.m.schema == "IFC2X3"
+        if old and kind is not None:
+            raise DataspatiumError("IFC2X3's IfcTask has no predefined_type; leave it out, or upgrade the model to IFC4 or IFC 4.3")
+        if old and not identification:
+            raise DataspatiumError("IFC2X3 requires an identification of every task (its TaskId); give identification")
+        parent = self.one_named(op.get("parent"), "parent", "IfcTask", "task") if op.get("parent") is not None else None
+        named = self.one_named(op.get("schedule"), "schedule", "IfcWorkSchedule", "work schedule") if op.get("schedule") is not None else None
+        if parent is not None:
+            schedule = self.schedule_of(parent)
+            if named is not None and named != schedule:
+                raise DataspatiumError("parent %r is in %s, and a task is in its parent's schedule; leave schedule out"
+                                       % (_ifc_text(parent.Name) or "", "the schedule %r" % (_ifc_text(schedule.Name) or "") if schedule is not None else "no schedule"))
+        elif named is not None:
+            schedule = named
+        else:
+            every = self.schedules()
+            if len(every) != 1:
+                raise DataspatiumError("the model has %d work schedules: name one in schedule" % len(every) if every else "the model has no work schedule: make one with create_work_schedule")
+            schedule = every[0]
+        given = op.get("after")
+        given = [] if given is None else list(given) if isinstance(given, (list, tuple)) else [given]
+        if len(given) > self.MAX_IDS:
+            raise DataspatiumError("at most %d tasks in after" % self.MAX_IDS)
+        after = list(dict.fromkeys(self.one_named(x, "after[%d]" % i, "IfcTask", "task") for i, x in enumerate(given)))
+        above = parent
+        while above is not None:
+            if above in after:
+                raise DataspatiumError("the task cannot follow %r, which it is nested in" % (_ifc_text(above.Name) or ""))
+            above = self.nested_in(above)
+        times = self.planned({k: op.get(k) for k in ("start", "finish", "duration")}, self.NO_TIMES, op.get("milestone") is True)
+        task = self.root("IfcTask", name)
+        task.Description, task.IsMilestone = description, op.get("milestone") is True
+        if old:
+            task.TaskId = identification
+        else:
+            task.Identification = identification
+            if kind is not None:
+                self.predefined(task, kind)
+        if parent is not None:
+            self.relate("IfcRelNests", parent, "RelatingObject", "RelatedObjects", [task])
+            self.touch_old(parent)
+        else:
+            self.assign_task(schedule, task)
+        if times:
+            self.write_times(task, times)
+        for t in after:
+            self.note_sequence(self.sequence(t, task, "FINISH_START", 0))
+        self.note_inside(task)
+        self.span_schedule(schedule)
+        self.touch_old(schedule)
+        self.register(task)
+
+    def op_set_task_time(self, op):
+        """A task's times (1.58.0): the scheduled start and finish and the duration in whole days, two of which give the third; the
+        actual start and finish; and how much is done, 0 to 1. What is null stays and an empty text takes a date off; completion 0
+        takes it off, since IFC's Completion is above zero. The IfcTaskTime (IFC2X3's IfcScheduleTimeControl) is made when the task
+        has none. The schedule spans its tasks' new days, and a sequence the days break is noted, not moved."""
+        task = self.one_named(op.get("task"), "task", "IfcTask", "task")
+        done = op.get("completion")
+        if done is not None and (isinstance(done, bool) or not isinstance(done, (int, float)) or not 0 <= done <= 1):
+            raise DataspatiumError("completion is how much of the task is done, 0 to 1 (0.5 is half), not %r" % (done,))
+        values = self.planned(op, self.times(task), bool(task.IsMilestone))
+        if done is not None:
+            values["completion"] = float(done) or None
+        if not values:
+            raise DataspatiumError("give start, finish, duration, completion, actual_start or actual_finish")
+        self.write_times(task, values)
+        for r in list(task.IsSuccessorFrom or ()) + list(task.IsPredecessorTo or ()):
+            self.note_sequence(r)
+        self.note_inside(task)
+        for t in self.nested_under(task, "IfcTask"):
+            self.note_inside(t)
+        schedule = self.schedule_of(task)
+        self.span_schedule(schedule)
+        self.touch(task)
+        self.touch_old(schedule)
+
+    def note_inside(self, task):
+        """A note when a task's days lie outside those of the task it is nested in."""
+        parent = self.nested_in(task)
+        if parent is None or not parent.is_a("IfcTask"):
+            return
+        (a, b), (c, d) = (((t["start"] or "")[:10], (t["finish"] or "")[:10]) for t in (self.times(task), self.times(parent)))
+        if (a and c and a < c) or (b and d and b > d):
+            self.note_once("task %r (%s to %s) lies outside %r (%s to %s), which it is a part of" % (_ifc_text(task.Name) or "", a or "?", b or "?", _ifc_text(parent.Name) or "", c or "?", d or "?"))
+
+    # -- sequences
+    def lag_of(self, rel):
+        """A sequence's lag in days, 0 without one; None for one that is no number of days (a share, or months)."""
+        lag = rel.TimeLag
+        if lag is None:
+            return 0
+        if self.m.schema == "IFC2X3":
+            return _whole(float(lag) * self.seconds_per_time(make=False) / 86400.0)
+        return _iso_days(lag.LagValue.wrappedValue) if lag.LagValue.is_a("IfcDuration") else None
+
+    def write_lag(self, rel, days):
+        if self.m.schema == "IFC2X3":  # required there: a number in the project's time unit
+            rel.TimeLag = days * 86400.0 / self.seconds_per_time() if days else 0.0
+            return
+        was, rel.TimeLag = rel.TimeLag, None
+        if was is not None and not self.m.get_total_inverses(was):
+            self.m.remove(was)
+        if days:
+            rel.TimeLag = self.m.create_entity("IfcLagTime", LagValue=self.m.create_entity("IfcDuration", "%sP%dD" % ("-" if days < 0 else "", abs(days))), DurationType="ELAPSEDTIME")
+
+    def sequence(self, before, after, kind, lag):
+        """An IfcRelSequence from one task to another; refused when the second already comes before the first, on any way."""
+        import ifcopenshell.guid
+        seen, todo = set(), [after]
+        while todo:
+            t = todo.pop()
+            if t == before:
+                raise DataspatiumError("task %r already comes before %r, so the sequence would go in a circle" % (_ifc_text(after.Name) or "", _ifc_text(before.Name) or ""))
+            if t.id() not in seen:
+                seen.add(t.id())
+                todo += [r.RelatedProcess for r in (t.IsPredecessorTo or ())]
+        rel = self.m.create_entity("IfcRelSequence", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingProcess=before, RelatedProcess=after, SequenceType=kind,
+                                   **({"TimeLag": 0.0} if self.m.schema == "IFC2X3" else {}))
+        if lag:
+            self.write_lag(rel, lag)
+        return rel
+
+    def note_sequence(self, rel):
+        """A note when the scheduled days of two tasks break their sequence. The tasks are not moved."""
+        import datetime
+        a, b, kind, lag = rel.RelatingProcess, rel.RelatedProcess, rel.SequenceType, self.lag_of(rel)
+        if kind not in self.SEQUENCE_TYPES or lag is None or not (a.is_a("IfcTask") and b.is_a("IfcTask")):
+            return
+        first, then = kind.lower().split("_")
+        one, two = self.times(a)[first], self.times(b)[then]
+        if not one or not two:
+            return
+        days = (datetime.date.fromisoformat(two[:10]) - datetime.date.fromisoformat(one[:10])).days
+        # What follows a task that ends with a day starts the next day; a milestone, and two starts or two finishes, may share the day.
+        if days < lag + (1 if kind == "FINISH_START" and not (a.IsMilestone or b.IsMilestone) else 0):
+            self.note_once("task %r %s %s breaks its sequence %s%s after %r, whose %s is %s" % (
+                _ifc_text(b.Name) or "", then, two[:10], kind, " with %s days' lag" % lag if lag else "", _ifc_text(a.Name) or "", first, one[:10]))
+
+    def op_link_tasks(self, op):
+        """The order of two tasks (1.58.0): an IfcRelSequence from `from` to `to` of a type (FINISH_START without one) with a lag in whole
+        days (elapsed time, negative for a lead), or the one they have changed in place, keeping its GlobalId; null leaves its type and
+        its lag, and a lag of 0 takes the lag off. With remove true the sequence goes. A circle, and a task and one it is nested in,
+        are refused; the tasks' days are not moved, and days that break the sequence are noted."""
+        a, b = (self.one_named(op.get(k), k, "IfcTask", "task") for k in ("from", "to"))
+        if a == b:
+            raise DataspatiumError("from and to are the same task, %r" % (_ifc_text(a.Name) or ""))
+        kind = self.one_of(op, "type", self.SEQUENCE_TYPES, "IFC's IfcSequenceEnum")
+        lag = op.get("lag")
+        if lag is not None:
+            lag = -self.day_count(-lag, "lag") if isinstance(lag, (int, float)) and not isinstance(lag, bool) and lag < 0 else self.day_count(lag, "lag")
+        rels = [r for r in (a.IsPredecessorTo or ()) if r.RelatedProcess == b]
+        if op.get("remove") is True:
+            if not rels:
+                raise DataspatiumError("no sequence goes from %r to %r" % (_ifc_text(a.Name) or "", _ifc_text(b.Name) or ""))
+            for r in rels:
+                was = r.TimeLag
+                self.remove_relation(r)
+                if hasattr(was, "is_a") and not self.m.get_total_inverses(was):
+                    self.m.remove(was)
+        else:
+            for x, y in ((a, b), (b, a)):
+                above = self.nested_in(x)
+                while above is not None:
+                    if above == y:
+                        raise DataspatiumError("%r is nested in %r, and a task has no order against its own whole" % (_ifc_text(x.Name) or "", _ifc_text(y.Name) or ""))
+                    above = self.nested_in(above)
+            if rels:
+                rel = rels[0]
+                if kind is not None:
+                    rel.SequenceType = kind
+                    if getattr(rel, "UserDefinedSequenceType", None):
+                        rel.UserDefinedSequenceType = None
+                if lag is not None:
+                    self.write_lag(rel, lag)
+            else:
+                rel = self.sequence(a, b, kind or "FINISH_START", lag or 0)
+            self.note_sequence(rel)
+        self.touch(a)
+        self.touch(b)
+
+    def schedule_facts(self):
+        """The model's schedules and tasks as the operations take them (1.58.0), so that an editor reads back what it can change:
+        {plans: [{id, name, schedules}], schedules: [{id, name, identification, description, predefined_type, start, finish, plan,
+        tasks: its root tasks}], tasks: [{id, name, identification, description, predefined_type, milestone, schedule, parent, start,
+        finish, duration, worktime, completion, actual_start, actual_finish, critical, after: [{task, type, lag}], elements}]}. The
+        ids are GlobalIds, the days YYYY-MM-DD, durations and lags days (null for one that is no number of days), and elements those
+        a task builds or takes down (phase_facts). Read in all three schemas."""
+        old = self.m.schema == "IFC2X3"
+        day = lambda v: (self.when(v) or "")[:10] or None  # noqa: E731
+        guid = lambda e: e.GlobalId if e is not None else None  # noqa: E731
+        phases = {p["id"]: p for p in self.phase_facts()["phases"]}
+        plans = {}
+        for p in self.m.by_type("IfcWorkPlan"):
+            for r in p.IsDecomposedBy or ():
+                for s in r.RelatedObjects if r.is_a("IfcRelAggregates") else ():
+                    plans.setdefault(s.id(), p)
+        tasks = []
+        for t in self.m.by_type("IfcTask"):
+            got, p = self.times(t), phases[t.GlobalId]
+            tasks.append({"id": t.GlobalId, "name": _ifc_text(t.Name), "identification": p["identification"], "description": _ifc_text(t.Description), "predefined_type": p["predefined_type"],
+                          "milestone": bool(t.IsMilestone), "schedule": guid(self.schedule_of(t)), "parent": guid(self.nested_in(t)), "start": day(got["start"]), "finish": day(got["finish"]),
+                          "duration": got["duration"], "worktime": got["worktime"], "completion": got["completion"], "actual_start": day(got["actual_start"]),
+                          "actual_finish": day(got["actual_finish"]), "critical": got["critical"],
+                          "after": [{"task": r.RelatingProcess.GlobalId, "type": r.SequenceType, "lag": self.lag_of(r)} for r in (t.IsSuccessorFrom or ())], "elements": p["elements"]})
+        schedules = [{"id": s.GlobalId, "name": _ifc_text(s.Name), "identification": _ifc_text(s.Identifier if old else s.Identification), "description": _ifc_text(s.Description),
+                      "predefined_type": s.WorkControlType if old else s.PredefinedType, "start": day(s.StartTime), "finish": day(s.FinishTime),
+                      "plan": guid(plans.get(s.id())), "tasks": [t.GlobalId for t in self.root_tasks(s)]} for s in self.schedules()]
+        return {"plans": [{"id": p.GlobalId, "name": _ifc_text(p.Name), "schedules": [s.GlobalId for s in self.schedules() if plans.get(s.id()) == p]} for p in self.m.by_type("IfcWorkPlan")],
+                "schedules": schedules, "tasks": tasks}
+
+
+# ---- end of the work's schedule ------------------------------------------------------------------------------------------------------
+
+
+# ---- the costs (1.58.0, catalogue 1.49.0; Dataspatium's P-674) ------------------------------------------------------------------------
+
+
+class _Costs:
+    """The operations of the costs: cost schedules, cost items in cost items with their values and quantities, and the elements they
+    cover. IFC4 and later hold an item's values and quantities on the item; IFC2X3 gives it its values by an
+    IfcRelAssociatesAppliedValue each and has no quantities of an item."""
+    COST_SCHEDULE_TYPES = ("BUDGET", "COSTPLAN", "ESTIMATE", "TENDER", "PRICEDBILLOFQUANTITIES", "UNPRICEDBILLOFQUANTITIES", "SCHEDULEOFRATES", "NOTDEFINED")
+    # The units a quantity and a price's basis are given in: (the kind of measure, how many of the SI unit one is, as an SI unit
+    # (prefix, name) or a conversion of its own by name).
+    COST_UNITS = {"m": ("length", 1.0, (None, "METRE")), "m2": ("area", 1.0, (None, "SQUARE_METRE")), "m3": ("volume", 1.0, (None, "CUBIC_METRE")),
+                  "kg": ("weight", 1000.0, ("KILO", "GRAM")), "t": ("weight", 1e6, ("MEGA", "GRAM")), "h": ("time", 3600.0, "hour"), "d": ("time", 86400.0, "day"), "pcs": ("count", 1.0, None)}
+    COST_KINDS = {"length": ("LENGTHUNIT", "IfcLengthMeasure", "IfcQuantityLength", "LengthValue"), "area": ("AREAUNIT", "IfcAreaMeasure", "IfcQuantityArea", "AreaValue"),
+                  "volume": ("VOLUMEUNIT", "IfcVolumeMeasure", "IfcQuantityVolume", "VolumeValue"), "weight": ("MASSUNIT", "IfcMassMeasure", "IfcQuantityWeight", "WeightValue"),
+                  "time": ("TIMEUNIT", "IfcTimeMeasure", "IfcQuantityTime", "TimeValue"), "count": (None, "IfcCountMeasure", "IfcQuantityCount", "CountValue")}
+    MAX_COST_VALUES = 50
+
+    def currency_set(self, given=None):
+        """The project's currency for the amounts of a step (money), with the way to set one when it has none."""
+        if given is None and self.project_currency() is None:
+            raise DataspatiumError("the model has no currency for the amounts: give it with create_cost_schedule's currency or set_units, such as SEK")
+        items = _ifc_enum_items(self.check_class("IfcMonetaryUnit"), "Currency") if self.m.schema == "IFC2X3" else None
+        if given is not None and items and str(given).strip().upper() not in items:
+            raise DataspatiumError("IFC2X3 has no currency %r; it knows %s" % (given, ", ".join(items)))
+        self.money(given)
+
+    def project_currency(self):
+        for project in self.m.by_type("IfcProject"):
+            for u in (project.UnitsInContext.Units or ()) if project.UnitsInContext is not None else ():
+                if u.is_a("IfcMonetaryUnit"):
+                    return str(u.Currency)
+        return None
+
+    def unit_named(self, unit):
+        """The IfcUnit of a unit of COST_UNITS: one the file has, or a new one."""
+        kind, _, form = self.COST_UNITS[unit]
+        what = self.COST_KINDS[kind][0]
+        if isinstance(form, tuple):
+            for u in self.m.by_type("IfcSIUnit"):
+                if u.UnitType == what and (u.Prefix, u.Name) == form:
+                    return u
+            return self.m.create_entity("IfcSIUnit", UnitType=what, Prefix=form[0], Name=form[1])
+        for u in self.m.by_type("IfcConversionBasedUnit"):
+            if u.UnitType == what and str(u.Name).lower() == form:
+                return u
+        base = next((u for u in self.m.by_type("IfcSIUnit") if (u.UnitType, u.Prefix, u.Name) == ("TIMEUNIT", None, "SECOND")), None)
+        base = base or self.m.create_entity("IfcSIUnit", UnitType="TIMEUNIT", Name="SECOND")
+        factor = self.m.create_entity("IfcMeasureWithUnit", ValueComponent=self.m.create_entity("IfcTimeMeasure", self.COST_UNITS[unit][1]), UnitComponent=base)
+        return self.m.create_entity("IfcConversionBasedUnit", Dimensions=self.m.create_entity("IfcDimensionalExponents", 0, 0, 1, 0, 0, 0, 0), UnitType=what, Name=form, ConversionFactor=factor)
+
+    def cost_values(self, given):
+        """create_cost_item's values checked: [(amount or None, category, (value, unit) or None)]."""
+        if given is None:
+            return []
+        if not isinstance(given, (list, tuple)) or len(given) > self.MAX_COST_VALUES:
+            raise DataspatiumError("values is a list of at most %d {amount, category, unit_basis}" % self.MAX_COST_VALUES)
+        out = []
+        for i, v in enumerate(given):
+            at = "values[%d]" % i
+            if not isinstance(v, dict):
+                raise DataspatiumError("%s is {amount, category, unit_basis}" % at)
+            amount, [category] = v.get("amount"), self.own_texts({"category": v.get("category")}, "category")
+            if amount is not None and not _terrain_number(amount):
+                raise DataspatiumError("%s.amount is an amount of money, not %r" % (at, amount))
+            if amount is None and not category:
+                raise DataspatiumError("%s needs an amount, or a category alone for the sum of what the items nested in it cost of the category (* for all)" % at)
+            basis = v.get("unit_basis")
+            if basis is not None:
+                unit = basis.get("unit") if isinstance(basis, dict) else None
+                if unit not in self.COST_UNITS or unit == "pcs":
+                    raise DataspatiumError("%s.unit_basis is {value, unit}, what the amount is for, with unit one of %s; an amount per piece needs none" % (at, ", ".join(k for k in self.COST_UNITS if k != "pcs")))
+                size = 1 if basis.get("value") is None else basis["value"]
+                if not _terrain_number(size) or size <= 0:
+                    raise DataspatiumError("%s.unit_basis.value is above zero, not %r" % (at, size))
+                if amount is None:
+                    raise DataspatiumError("%s has a unit_basis without an amount" % at)
+                basis = (float(size), unit)
+            if self.m.schema == "IFC2X3" and (amount is None or not category):
+                raise DataspatiumError("%s: IFC2X3 requires an amount and a category of every cost value (its CostType); give both" % at)
+            out.append((amount, category, basis))
+        return out
+
+    def cost_quantities(self, given):
+        """create_cost_item's quantities checked: [(name, value, unit)], all of one kind, since the item's quantity is their sum."""
+        if given is None or given == []:
+            return []
+        if self.m.schema == "IFC2X3":
+            raise DataspatiumError("an IFC2X3 cost item has no quantities (CostQuantities came with IFC4): leave quantities out, or upgrade the model")
+        if not isinstance(given, (list, tuple)) or len(given) > self.MAX_QUANTITIES:
+            raise DataspatiumError("quantities is a list of at most %d {name, value, unit}" % self.MAX_QUANTITIES)
+        out = []
+        for i, q in enumerate(given):
+            at = "quantities[%d]" % i
+            if not isinstance(q, dict) or q.get("unit") not in self.COST_UNITS:
+                raise DataspatiumError("%s is {name, value, unit}, with unit one of %s" % (at, ", ".join(self.COST_UNITS)))
+            name, value = str(q.get("name") or "").strip(), q.get("value")
+            if not name or len(name) > self.IFC_TEXT:
+                raise DataspatiumError("%s.name is the quantity's name, such as NetSideArea" % at)
+            if not _terrain_number(value) or value < 0:
+                raise DataspatiumError("%s.value is a quantity of zero or more, not %r" % (at, value))
+            if q["unit"] == "pcs" and value != int(value):
+                raise DataspatiumError("%s.value is a count, a whole number, not %r" % (at, value))
+            out.append((name, value, q["unit"]))
+        if len({self.COST_UNITS[u][0] for _, _, u in out}) > 1:
+            raise DataspatiumError("quantities are added up, so they are of one kind, not %s; make a cost item of each" % " and ".join(dict.fromkeys(u for _, _, u in out)))
+        return out
+
+    def cost_value(self, amount, category, basis):
+        """An IfcCostValue: an amount of the project's currency for a unit basis, or a category alone."""
+        v = self.m.create_entity("IfcCostValue")
+        if amount is not None:
+            v.AppliedValue = self.m.create_entity("IfcMonetaryMeasure", float(amount))
+        if basis is not None:
+            measure = self.COST_KINDS[self.COST_UNITS[basis[1]][0]][1]
+            v.UnitBasis = self.m.create_entity("IfcMeasureWithUnit", ValueComponent=self.m.create_entity(measure, basis[0]), UnitComponent=self.unit_named(basis[1]))
+        setattr(v, "CostType" if self.m.schema == "IFC2X3" else "Category", category)
+        return v
+
+    def cost_quantity(self, name, value, unit):
+        """An IfcPhysicalSimpleQuantity of a cost item, in the project's unit of the kind, or with its own unit where the project has
+        none (a weight, a time)."""
+        kind, factor, _ = self.COST_UNITS[unit]
+        what, _, cls, attribute = self.COST_KINDS[kind]
+        q = self.m.create_entity(cls, Name=name)
+        if kind == "count":
+            setattr(q, attribute, int(value) if self.base_type("IfcCountMeasure") == "INT" else float(int(value)))
+        elif self.project_unit(what) is None:
+            q.Unit = self.unit_named(unit)
+            setattr(q, attribute, float(value))
+        else:
+            setattr(q, attribute, round(value * factor / self.unit_size(what), 9))
+        return q
+
+    def unit_size(self, what, unit=None):
+        """How many of the SI unit (metre, square metre, cubic metre, gram, second) the project's unit of a kind, or another, is."""
+        import ifcopenshell.util.unit as uu
+        unit = unit or self.project_unit(what)
+        size = 1.0
+        while unit is not None and unit.is_a("IfcConversionBasedUnit"):
+            size *= float(getattr(unit.ConversionFactor.ValueComponent, "wrappedValue", 1.0))
+            unit = unit.ConversionFactor.UnitComponent
+        if unit is not None and unit.is_a("IfcSIUnit"):
+            size *= uu.get_prefix_multiplier(unit.Prefix) ** {"SQUARE_METRE": 2, "CUBIC_METRE": 3}.get(unit.Name, 1)
+        return size
+
+    def cost_items(self, schedule):
+        """The root cost items of a cost schedule, in order."""
+        return [o for r in (schedule.Controls or ()) if r.is_a("IfcRelAssignsToControl") for o in r.RelatedObjects if o.is_a("IfcCostItem") and self.nested_in(o) is None]
+
+    def cost_schedule_of(self, item):
+        seen = set()
+        while item is not None and item.id() not in seen:
+            seen.add(item.id())
+            for r in item.HasAssignments or ():
+                if r.is_a("IfcRelAssignsToControl") and r.RelatingControl.is_a("IfcCostSchedule"):
+                    return r.RelatingControl
+            item = self.nested_in(item)
+        return None
+
+    # -- the operations
+    def op_create_cost_schedule(self, op):
+        """A cost schedule (1.58.0) with a ref: an IfcCostSchedule of the name, its Identification, Description, Status and
+        PredefinedType, declared to the project, and the project's currency when it has none (money). IFC2X3 requires an
+        identification of its own (ID) and a type."""
+        name = self.own_name(op, "cost schedule")
+        identification, description, status = self.own_texts(op, "identification", "description", "status")
+        kind = self.one_of(op, "predefined_type", self.COST_SCHEDULE_TYPES, "IFC's IfcCostScheduleTypeEnum")
+        every = self.m.by_type("IfcCostSchedule")
+        if any((_ifc_text(s.Name) or "").lower() == name.lower() for s in every):
+            raise DataspatiumError("the model has a cost schedule named %r already" % name)
+        old = self.m.schema == "IFC2X3"
+        if old and (not identification or any(s.ID == identification for s in every)):
+            raise DataspatiumError("IFC2X3 requires an identification of every cost schedule, which no other has (its ID); give identification")
+        if op.get("currency") is not None:
+            self.currency_set(op["currency"])
+        s = self.root("IfcCostSchedule", name)
+        s.Description, s.Status = description, status
+        if old:
+            s.ID, s.PredefinedType = identification, kind or "NOTDEFINED"
+        else:
+            s.Identification, s.PredefinedType = identification, kind
+        self.declare(s)
+        self.register(s)
+
+    def op_create_cost_item(self, op):
+        """A cost item (1.58.0) with a ref: an IfcCostItem of the name, its Identification and Description, last among the root items of
+        a cost schedule (without one named the model's only one) or among those nested in the item `parent`. Its values are
+        IfcCostValues of an amount in the project's currency with a category and a unit basis (IfcMeasureWithUnit), or of a category
+        alone; its quantities IfcPhysicalSimpleQuantities of one kind. Its cost is its values times the sum of its quantities, as IFC
+        has it. IFC2X3 relates each value by an IfcRelAssociatesAppliedValue and has neither an identification nor quantities."""
+        import ifcopenshell.guid
+        name = self.own_name(op, "cost item")
+        identification, description = self.own_texts(op, "identification", "description")
+        old = self.m.schema == "IFC2X3"
+        if old and identification:
+            raise DataspatiumError("an IFC2X3 cost item has no identification; put it in the name, or upgrade the model")
+        parent = self.one_named(op.get("parent"), "parent", "IfcCostItem", "cost item") if op.get("parent") is not None else None
+        named = self.one_named(op.get("schedule"), "schedule", "IfcCostSchedule", "cost schedule") if op.get("schedule") is not None else None
+        if parent is not None:
+            schedule = self.cost_schedule_of(parent)
+            if named is not None and named != schedule:
+                raise DataspatiumError("parent %r is in another cost schedule, and an item is in its parent's; leave schedule out" % (_ifc_text(parent.Name) or ""))
+        elif named is not None:
+            schedule = named
+        else:
+            every = self.m.by_type("IfcCostSchedule")
+            if len(every) != 1:
+                raise DataspatiumError("the model has %d cost schedules: name one in schedule" % len(every) if every else "the model has no cost schedule: make one with create_cost_schedule")
+            schedule = every[0]
+        values, quantities = self.cost_values(op.get("values")), self.cost_quantities(op.get("quantities"))
+        if any(a is not None for a, _, _ in values):
+            self.currency_set()
+        item = self.root("IfcCostItem", name)
+        item.Description = description
+        made = [self.cost_value(*v) for v in values]
+        if old:
+            for v in made:
+                self.m.create_entity("IfcRelAssociatesAppliedValue", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=[item], RelatingAppliedValue=v)
+        else:
+            item.Identification, item.CostValues = identification, made or None
+            item.CostQuantities = [self.cost_quantity(*q) for q in quantities] or None
+        if parent is not None:
+            self.relate("IfcRelNests", parent, "RelatingObject", "RelatedObjects", [item])
+        else:
+            self.relate("IfcRelAssignsToControl", schedule, "RelatingControl", "RelatedObjects", [item])
+        self.touch_old(parent if parent is not None else schedule)
+        self.register(item)
+
+    def quantities_named(self, e, name):
+        """The element's own quantities of a name, or of a set and a name (Qto_WallBaseQuantities.NetSideArea), each with its set."""
+        out = []
+        for r in getattr(e, "IsDefinedBy", None) or ():
+            d = r.RelatingPropertyDefinition if r.is_a("IfcRelDefinesByProperties") else None
+            for s in d if isinstance(d, (list, tuple)) else (d,) if d is not None else ():
+                if s.is_a("IfcElementQuantity"):
+                    out += [(s, q) for q in s.Quantities or () if name in (q.Name, "%s.%s" % (s.Name, q.Name)) and not q.is_a("IfcPhysicalComplexQuantity")]
+        return out
+
+    def element_quantities(self, e):
+        """The ids of all of an element's own quantities."""
+        return {q.id() for r in (getattr(e, "IsDefinedBy", None) or ()) if r.is_a("IfcRelDefinesByProperties")
+                for s in (r.RelatingPropertyDefinition if isinstance(r.RelatingPropertyDefinition, (list, tuple)) else (r.RelatingPropertyDefinition,)) if s.is_a("IfcElementQuantity") for q in s.Quantities or ()}
+
+    def op_assign_cost(self, op):
+        """The elements a cost item covers (1.58.0), by one IfcRelAssignsToControl of the item; tasks and resources may be given too.
+        With quantity_name the elements' own quantities of that name are the item's (CostQuantities names the same instances), so
+        that the item's quantity follows them when they are measured anew. With remove true the elements leave the item, and their
+        quantities with them. IFC2X3 has the elements but no quantities of an item."""
+        item = self.one_named(op.get("item"), "item", "IfcCostItem", "cost item")
+        elements = list(dict.fromkeys(self.elements(op)))
+        wrong = [e for e in elements if not any(e.is_a(c) for c in ("IfcProduct", "IfcProcess", "IfcResource"))]
+        if wrong:
+            raise DataspatiumError("%s: a cost item covers elements, spaces, tasks and resources" % _ifc_list(["#%d %s" % (e.id(), e.is_a()) for e in wrong], 5))
+        rels = [r for r in (item.Controls or ()) if r.is_a("IfcRelAssignsToControl")]
+        held = {o.id() for r in rels for o in r.RelatedObjects}
+        name = str(op.get("quantity_name") or "").strip() or None
+        old = self.m.schema == "IFC2X3"
+        if op.get("remove") is True:
+            if name:
+                raise DataspatiumError("quantity_name goes with giving elements; what leaves takes its quantities with it")
+            outside = [e for e in elements if e.id() not in held]
+            if outside:
+                self.note_once("%s: not covered by the cost item %r" % (_ifc_list(["#%d" % e.id() for e in outside], 5), _ifc_text(item.Name) or ""))
+            gone, theirs = {e.id() for e in elements}, set().union(*(self.element_quantities(e) for e in elements))
+            for r in rels:
+                left = [o for o in r.RelatedObjects if o.id() not in gone]
+                if left:
+                    r.RelatedObjects = left
+                else:
+                    self.remove_relation(r)
+            if not old and item.CostQuantities:
+                item.CostQuantities = [q for q in item.CostQuantities if q.id() not in theirs] or None
+        else:
+            if name:
+                self.take_quantities(item, elements, name)
+            new = [e for e in elements if e.id() not in held]
+            if new:
+                self.relate("IfcRelAssignsToControl", item, "RelatingControl", "RelatedObjects", new)
+        for e in elements:
+            self._step_touched.add(e.id())
+        self.touch(item)
+
+    def take_quantities(self, item, elements, name):
+        """The elements' own quantities of a name put among a cost item's, each once."""
+        if self.m.schema == "IFC2X3":
+            raise DataspatiumError("an IFC2X3 cost item has no quantities (CostQuantities came with IFC4): leave quantity_name out, or upgrade the model")
+        if any(not self.quantities_named(e, name) for e in elements):
+            self.join_now()  # what this change set made is measured at its end, and here already when a step asks for it
+            self.base_quantities()
+        found, without = [], []
+        for e in elements:
+            got = self.quantities_named(e, name)
+            if len(got) > 1:
+                raise DataspatiumError("%s has %d quantities named %s, in %s; name the set too, as %s.%s" % (self.element_label(e), len(got), name, " and ".join(str(s.Name) for s, _ in got), got[0][0].Name, name))
+            found += [q for _, q in got]
+            without += [] if got else [e]
+        if without:
+            raise DataspatiumError("%s %s no quantity named %s: measure them with compute_quantities, or set it with set_quantities, first"
+                                   % (_ifc_list([self.element_label(e) for e in without], 5), "has" if len(without) == 1 else "have", name))
+        now = list(item.CostQuantities or ())
+        loose = [q for q in now if not any(x.is_a("IfcElementQuantity") for x in self.m.get_inverse(q))]
+        if loose:
+            raise DataspatiumError("the cost item %r has a quantity of its own, %s, which the elements' would be added to; take it off first (set_entity_attributes, CostQuantities null)"
+                                   % (_ifc_text(item.Name) or "", _ifc_list([str(q.Name) for q in loose], 5)))
+        kinds = {(q.is_a(), q.Unit.id() if q.Unit is not None else 0) for q in now + found}
+        if len(kinds) > 1:
+            raise DataspatiumError("the quantities of a cost item are added up, so they are of one kind and unit, not %s" % " and ".join(sorted({q.is_a() for q in now + found}) if len({q.is_a() for q in now + found}) > 1 else ["of several units"]))
+        have = {q.id() for q in now}
+        item.CostQuantities = now + [q for q in dict.fromkeys(found) if q.id() not in have]
+
+    def leave_costs(self, elements):
+        """The quantities of elements about to be deleted taken out of the cost items that follow them, so that none counts what is
+        gone (delete_elements)."""
+        if self.m.schema == "IFC2X3":
+            return
+        items = [i for i in self.m.by_type("IfcCostItem") if i.CostQuantities]
+        gone = set().union(*(self.element_quantities(e) for e in elements)) if items and elements else set()
+        for i in items:
+            left = [q for q in i.CostQuantities if q.id() not in gone]
+            if len(left) < len(i.CostQuantities):
+                i.CostQuantities = left or None
+                self.touch(i)
+
+    def cost_facts(self):
+        """The model's cost schedules and items as the operations take them (1.58.0), so that an editor reads back what it can change:
+        {currency, schedules: [{id, name, identification, description, predefined_type, status, items: its root items}], items: [{id,
+        name, identification, description, schedule, parent, items, values: [{id, amount, category, unit_basis: {value, unit}}],
+        quantities: [{id, name, kind, value, unit, element}], elements}]}. The ids of objects are GlobalIds, those of values and
+        quantities STEP ids; a quantity's value is in SI units (metres, square and cubic metres, kilograms, seconds; unit m, m2, m3,
+        kg, s, pcs) and its element the one whose own it is, null for the item's own; a unit basis in the unit the file gives, by
+        COST_UNITS' name or null for another. Read in all three schemas."""
+        old, guid = self.m.schema == "IFC2X3", lambda e: e.GlobalId if e is not None else None
+        si = {"IfcQuantityLength": ("length", "m", 1.0), "IfcQuantityArea": ("area", "m2", 1.0), "IfcQuantityVolume": ("volume", "m3", 1.0), "IfcQuantityWeight": ("weight", "kg", 1000.0),
+              "IfcQuantityTime": ("time", "s", 1.0), "IfcQuantityCount": ("count", "pcs", None)}
+
+        def unit_name(u):
+            for name, (kind, factor, form) in self.COST_UNITS.items():
+                if form is not None and u is not None and getattr(u, "UnitType", None) == self.COST_KINDS[kind][0] and math.isclose(self.unit_size(None, u), factor, rel_tol=1e-9):
+                    return name
+            return None
+
+        def value(v):
+            amount, basis = getattr(v.AppliedValue, "wrappedValue", None), v.UnitBasis
+            return {"id": v.id(), "amount": amount if isinstance(amount, (int, float)) else None, "category": _ifc_text(v.CostType if old else v.Category) if v.is_a("IfcCostValue") else None,
+                    "unit_basis": {"value": getattr(basis.ValueComponent, "wrappedValue", None), "unit": unit_name(basis.UnitComponent)} if basis is not None else None}
+
+        def quantity(q):
+            kind, unit, per = si.get(q.is_a(), (None, None, None))
+            number = q[3] if kind else None
+            if per is not None and number is not None:
+                number = float("%.12g" % (number * self.unit_size(self.COST_KINDS[kind][0], q.Unit) / per))
+            sets = [x for x in self.m.get_inverse(q) if x.is_a("IfcElementQuantity")]
+            owner = next((o for s in sets for r in (getattr(s, "DefinesOccurrence", None) or ()) for o in r.RelatedObjects), None)
+            return {"id": q.id(), "name": _ifc_text(q.Name), "kind": kind, "value": number, "unit": unit, "element": guid(owner)}
+        applied = {}
+        for r in self.m.by_type("IfcRelAssociatesAppliedValue") if old else ():
+            for o in r.RelatedObjects:
+                applied.setdefault(o.id(), []).append(r.RelatingAppliedValue)
+        items = [{"id": i.GlobalId, "name": _ifc_text(i.Name), "identification": None if old else _ifc_text(i.Identification), "description": _ifc_text(i.Description), "schedule": guid(self.cost_schedule_of(i)),
+                  "parent": guid(self.nested_in(i)), "items": [x.GlobalId for x in self.nested_under(i, "IfcCostItem")],
+                  "values": [value(v) for v in (applied.get(i.id(), ()) if old else i.CostValues or ())], "quantities": [quantity(q) for q in (() if old else i.CostQuantities or ())],
+                  "elements": [o.GlobalId for r in (i.Controls or ()) if r.is_a("IfcRelAssignsToControl") for o in r.RelatedObjects]} for i in self.m.by_type("IfcCostItem")]
+        schedules = [{"id": s.GlobalId, "name": _ifc_text(s.Name), "identification": _ifc_text(s.ID if old else s.Identification), "description": _ifc_text(s.Description), "predefined_type": s.PredefinedType,
+                      "status": _ifc_text(s.Status), "items": [x.GlobalId for x in self.cost_items(s)]} for s in self.m.by_type("IfcCostSchedule")]
+        return {"currency": self.project_currency(), "schedules": schedules, "items": items}
+
+
+# ---- end of the costs ------------------------------------------------------------------------------------------------------------------
+
+
+# ---- the project's units, contexts and true north (1.58.0, catalogue 1.49.0; Dataspatium's P-675) ----------------------------------------
+
+
+def _ifc_measures(t, seen=()):
+    """The defined types an attribute's values may be of, through lists and selects: {name: whether by a select, so that the value itself
+    says its type}. Entities and enumerations have none."""
+    if t is None or type(t).__name__ == "simple_type":
+        return {}
+    if type(t).__name__ == "aggregation_type":
+        return _ifc_measures(t.as_aggregation_type().type_of_element(), seen)
+    if type(t).__name__ == "named_type":
+        t = t.as_named_type().declared_type()
+    if type(t).__name__ == "type_declaration":
+        return {t.name(): False, **_ifc_measures(t.as_type_declaration().declared_type(), seen)}
+    if type(t).__name__ == "select_type":
+        out = {}
+        for x in t.as_select_type().select_list():
+            if x.as_entity() is None and x.name() not in seen:
+                out.update({k: True for k in _ifc_measures(x, seen + (t.name(),))})
+                out[x.name()] = True
+        return out
+    return {}
+
+
+class _Units:
+    """The operations of what the project counts in: its units (with every number recalculated, or the units alone), its representation
+    contexts and its true north."""
+    # By field: the unit's kind, the measures counted in it, and the units: an SI unit (prefix, name) or a conversion-based unit
+    # (name, how many of the SI unit one is).
+    UNIT_KINDS = {
+        "length": ("LENGTHUNIT", ("IfcLengthMeasure", "IfcPositiveLengthMeasure", "IfcNonNegativeLengthMeasure"),
+                   {"m": (None, "METRE"), "dm": ("DECI", "METRE"), "cm": ("CENTI", "METRE"), "mm": ("MILLI", "METRE"), "km": ("KILO", "METRE"), "ft": ("foot", 0.3048), "in": ("inch", 0.0254)}),
+        "area": ("AREAUNIT", ("IfcAreaMeasure",), {"m2": (None, "SQUARE_METRE"), "dm2": ("DECI", "SQUARE_METRE"), "cm2": ("CENTI", "SQUARE_METRE"), "mm2": ("MILLI", "SQUARE_METRE"),
+                                                   "ft2": ("square foot", 0.09290304), "in2": ("square inch", 0.00064516)}),
+        "volume": ("VOLUMEUNIT", ("IfcVolumeMeasure",), {"m3": (None, "CUBIC_METRE"), "dm3": ("DECI", "CUBIC_METRE"), "cm3": ("CENTI", "CUBIC_METRE"), "mm3": ("MILLI", "CUBIC_METRE"),
+                                                         "ft3": ("cubic foot", 0.028316846592), "in3": ("cubic inch", 0.000016387064)}),
+        "angle": ("PLANEANGLEUNIT", ("IfcPlaneAngleMeasure", "IfcPositivePlaneAngleMeasure"), {"rad": (None, "RADIAN"), "deg": ("degree", math.pi / 180.0)})}
+    UNIT_DIMENSIONS = {"length": (1, 0, 0, 0, 0, 0, 0), "area": (2, 0, 0, 0, 0, 0, 0), "volume": (3, 0, 0, 0, 0, 0, 0), "angle": (0, 0, 0, 0, 0, 0, 0)}
+    CONTEXT_TYPES = ("Model", "Plan")
+    TARGET_VIEWS = ("GRAPH_VIEW", "SKETCH_VIEW", "MODEL_VIEW", "PLAN_VIEW", "REFLECTED_PLAN_VIEW", "SECTION_VIEW", "ELEVATION_VIEW", "NOTDEFINED")
+
+    # Values whose unit an attribute beside them names; they count in the project's only where it is empty.
+    OWN_UNIT = {"IfcPropertySingleValue": "Unit", "IfcPropertyBoundedValue": "Unit", "IfcPropertyListValue": "Unit", "IfcPropertyEnumeration": "Unit", "IfcPhysicalSimpleQuantity": "Unit"}
+    # The curve a parameter (IfcParameterValue) is a place on, by the class that holds it.
+    CURVE_PARAMETERS = {"IfcTrimmedCurve": "BasisCurve", "IfcSweptDiskSolid": "Directrix", "IfcSurfaceCurveSweptAreaSolid": "Directrix", "IfcFixedReferenceSweptAreaSolid": "Directrix",
+                        "IfcDirectrixCurveSweptAreaSolid": "Directrix", "IfcPointOnCurve": "BasisCurve", "IfcCurveSegment": "ParentCurve", "IfcPointByDistanceExpression": "BasisCurve"}
+    # What holds lengths or angles in a form no attribute type tells, so that no conversion of it is sure.
+    UNSURE = {"IfcRectangularTrimmedSurface": "its limits are parameters of its surface", "IfcPointOnSurface": "its place is parameters of its surface",
+              "IfcPolynomialCurve": "its coefficients carry powers of the length", "IfcLightSourcePositional": "its attenuation counts in the length unit", "IfcRigidOperation": "its coordinates may be lengths or angles",
+              "IfcTableRow": "a table's cells take their units from its columns", "IfcTimeSeriesValue": "a time series names the unit of its values elsewhere",
+              "IfcIrregularTimeSeriesValue": "a time series names the unit of its values elsewhere"}
+    # Measures of several dimensions, which count in a derived unit of their own.
+    DERIVED = ("IfcMomentOfInertiaMeasure", "IfcSectionModulusMeasure", "IfcWarpingConstantMeasure", "IfcMassPerLengthMeasure", "IfcLinearForceMeasure", "IfcPlanarForceMeasure", "IfcTorqueMeasure",
+               "IfcLinearMomentMeasure", "IfcCurvatureMeasure", "IfcAreaDensityMeasure", "IfcMassDensityMeasure", "IfcSectionalAreaIntegralMeasure")
+
+    def unit_code(self, kind, unit):
+        """The name set_units has for a unit of a kind, by its size; None for another."""
+        if unit is None:
+            return None
+        size = self.unit_size(None, unit)
+        return next((k for k, form in self.UNIT_KINDS[kind][2].items() if math.isclose(self.form_size(form), size, rel_tol=1e-6)), None)
+
+    @staticmethod
+    def form_size(form):
+        """How many of the SI unit a unit of UNIT_KINDS is."""
+        if isinstance(form[1], float):
+            return form[1]
+        import ifcopenshell.util.unit
+        return ifcopenshell.util.unit.get_prefix_multiplier(form[0]) ** {"SQUARE_METRE": 2, "CUBIC_METRE": 3}.get(form[1], 1)
+
+    def made_unit(self, kind, code):
+        """An IfcSIUnit or an IfcConversionBasedUnit of a unit of UNIT_KINDS."""
+        what, measures, forms = self.UNIT_KINDS[kind]
+        form = forms[code]
+        if not isinstance(form[1], float):
+            return self.m.create_entity("IfcSIUnit", UnitType=what, Prefix=form[0], Name=form[1])
+        base = self.m.create_entity("IfcSIUnit", UnitType=what, Name=next(iter(forms.values()))[1])
+        factor = self.m.create_entity("IfcMeasureWithUnit", ValueComponent=self.m.create_entity(measures[0], form[1]), UnitComponent=base)
+        return self.m.create_entity("IfcConversionBasedUnit", Dimensions=self.m.create_entity("IfcDimensionalExponents", *self.UNIT_DIMENSIONS[kind]), UnitType=what, Name=form[0], ConversionFactor=factor)
+
+    # -- the walk over every number of a kind
+    def measured_attributes(self, kinds):
+        """{class: [(attribute's index, name, {measure: whether by a select})]} of the attributes that may hold a number of the kinds, a
+        parameter of a curve or a derived measure; the classes without any are left out."""
+        wanted = {m for k in kinds for m in self.UNIT_KINDS[k][1]} | set(self.DERIVED)
+        out = {}
+        for e in self.schema_def().entities():
+            found = []
+            for i, a in enumerate(e.all_attributes()):
+                got = {n: s for n, s in _ifc_measures(a.type_of_attribute()).items() if n in wanted or (n == "IfcParameterValue" and any(self.kind_of(e, c) for c in self.CURVE_PARAMETERS))}
+                if got:
+                    found.append((i, a.name(), got))
+            if found or any(self.kind_of(e, c) for c in (*self.UNSURE, "IfcPcurve", "IfcSurfaceTexture")):
+                out[e.name()] = found
+        return out
+
+    @staticmethod
+    def kind_of(decl, cls):
+        """Whether an entity's declaration is of a class."""
+        while decl is not None:
+            if decl.name() == cls:
+                return True
+            decl = decl.supertype()
+        return False
+
+    def parameter_turns(self, curve, angle, seen=0):
+        """Whether a parameter of a curve is an angle (True) or a number no unit changes (False); refused (None) for a curve whose
+        parameter this cannot tell."""
+        is_a = lambda c: self.of_class(curve, (c,))  # noqa: E731
+        if is_a("IfcConic"):
+            return True
+        if is_a("IfcTrimmedCurve") and seen < 20:
+            return self.parameter_turns(curve.BasisCurve, angle, seen + 1)
+        if is_a("IfcCompositeCurve"):
+            if seen >= 20 or not all(s.is_a("IfcCompositeCurveSegment") for s in curve.Segments):
+                return None  # an alignment's, whose parameter is a length along it
+            parts = {self.parameter_turns(s.ParentCurve, angle, seen + 1) for s in curve.Segments}
+            return None if None in parts or (True in parts and angle) else False
+        if is_a("IfcIndexedPolyCurve"):
+            return None if angle and any(s.is_a("IfcArcIndex") for s in curve.Segments or ()) else False
+        return False if is_a("IfcLine") or is_a("IfcBoundedCurve") else None
+
+    def converted(self, factors):
+        """Every value that changes when the units do: yields (the instance, the attribute's index, its new value), and refuses a file
+        that holds a length or an angle in a form whose conversion is not sure. factors: {kind: what its numbers are multiplied by}."""
+        by_measure = {m: factors[k] for k in factors for m in self.UNIT_KINDS[k][1]}
+        length, angle = factors.get("length"), factors.get("angle")
+        spatial = length is not None or angle is not None
+        attributes = self.measured_attributes(factors)
+        derived = {}
+
+        def unsure(e, why):
+            raise DataspatiumError("the model's numbers cannot be converted with certainty: %s #%d, %s; nothing is changed" % (e.is_a(), e.id(), why))
+
+        def number(v, k):
+            return tuple(number(x, k) for x in v) if isinstance(v, tuple) else None if v is None else float("%.15g" % (v * k))
+
+        def new(v, got):
+            """A value with its numbers multiplied: by its attribute's type, or by its own in a select."""
+            if isinstance(v, tuple):
+                return tuple(new(x, got) for x in v)
+            if hasattr(v, "is_a"):
+                if v.id():
+                    return v
+                if v.is_a() in self.DERIVED:
+                    derived[v.is_a()] = derived.get(v.is_a(), 0) + 1
+                k = by_measure.get(v.is_a())
+                return v if k is None else self.m.create_entity(v.is_a(), number(v.wrappedValue, k))
+            k = next((by_measure[n] for n, select in got.items() if not select and n in by_measure), None)
+            return v if k is None else number(v, k)
+        for cls, found in attributes.items():
+            for e in self.m.by_type(cls, False):
+                if e.is_a("IfcMeasureWithUnit") or e.is_a("IfcNamedUnit"):
+                    continue
+                for c, why in self.UNSURE.items():
+                    values = c in ("IfcTableRow", "IfcTimeSeriesValue", "IfcIrregularTimeSeriesValue")
+                    if (spatial or values) and self.of_class(e, (c,)) and not (values and all(self.same_value(e[i], new(e[i], got)) for i, _, got in found)):
+                        unsure(e, why)
+                if spatial and e.is_a("IfcPcurve") and not e.BasisSurface.is_a("IfcPlane"):
+                    unsure(e, "a curve in the parameters of an %s" % e.BasisSurface.is_a())
+                if length is not None and e.is_a("IfcSurfaceTexture") and e.TextureTransform is not None:
+                    unsure(e, "its transform places a picture, not the model")
+                unit = next((a for c, a in self.OWN_UNIT.items() if e.is_a(c)), None)
+                if unit is not None and getattr(e, unit) is not None:
+                    continue
+                if e.is_a("IfcPropertyEnumeratedValue") and e.EnumerationReference is not None and e.EnumerationReference.Unit is not None:
+                    continue
+                if e.is_a("IfcPhysicalSimpleQuantity") and not any(x.is_a("IfcElementQuantity") or x.is_a("IfcPhysicalComplexQuantity") for x in self.m.get_inverse(e)):
+                    continue  # a cost item's or a resource's own quantity keeps its number and names its unit (keep_costs)
+                away = self.m.schema != "IFC2X3" and e.is_a("IfcMapConversion") and getattr(e.TargetCRS, "MapUnit", None) is not None  # its coordinates are in the map's unit
+                for i, name, got in found:
+                    was = e[i]
+                    if was is None or away:
+                        continue
+                    if e.is_a("IfcPropertyTableValue") and getattr(e, {"DefiningValues": "DefiningUnit", "DefinedValues": "DefinedUnit"}.get(name, "Expression"), None) is not None:
+                        continue
+                    if spatial and "IfcParameterValue" in got:
+                        curve = next(getattr(e, a) for c, a in self.CURVE_PARAMETERS.items() if self.of_class(e, (c,)))
+                        held = was if isinstance(was, tuple) else (was,)
+                        typed = [v for v in held if hasattr(v, "is_a") and v.is_a("IfcParameterValue")] or [v for v in held if isinstance(v, float)]
+                        if typed:
+                            turns = self.parameter_turns(curve, angle is not None)
+                            if turns is None:
+                                unsure(e, "a place given as a parameter of an %s" % curve.is_a())
+                            if turns and angle is not None:
+                                k = lambda v: self.m.create_entity("IfcParameterValue", number(v.wrappedValue, angle)) if hasattr(v, "is_a") and v.is_a("IfcParameterValue") else number(v, angle) if isinstance(v, float) else v  # noqa: E731
+                                yield e, i, tuple(k(v) for v in was) if isinstance(was, tuple) else k(was)
+                                continue
+                    now = new(was, got)
+                    if not self.same_value(was, now):
+                        yield e, i, now
+        if length is not None:
+            for c in self.m.by_type("IfcGeometricRepresentationContext", False):
+                if c.Precision is not None:
+                    yield c, [a.name() for a in self.check_class(c.is_a()).all_attributes()].index("Precision"), number(c.Precision, length)
+            if self.m.schema != "IFC2X3":
+                for c in self.m.by_type("IfcMapConversion"):
+                    unit = getattr(c.TargetCRS, "MapUnit", None)
+                    if unit is not None and (c.Scale is not None or math.isclose(self.unit_size(None, unit), self.scale, rel_tol=1e-9)):
+                        yield c, [a.name() for a in self.check_class(c.is_a()).all_attributes()].index("Scale"), number(1.0 if c.Scale is None else c.Scale, 1.0 / length)
+        self._derived_left = derived
+
+    @staticmethod
+    def same_value(a, b):
+        if isinstance(a, tuple) and isinstance(b, tuple):
+            return len(a) == len(b) and all(_Units.same_value(x, y) for x, y in zip(a, b))
+        if hasattr(a, "is_a") and not a.id():
+            return a is b or (a.is_a() == b.is_a() and a.wrappedValue == b.wrappedValue)
+        return a == b
+
+    def keep_costs(self, kinds, before):
+        """What a price is for kept when the units change: a quantity of a cost item's or a resource's own names the unit it is counted in,
+        and the prices without a unit basis on an item that follows its elements' quantities are for one of the old unit."""
+        for kind in kinds:
+            what, measures, _ = self.UNIT_KINDS[kind]
+            cls = next((c for k, m, c, _ in self.COST_KINDS.values() if k == what), None)
+            if cls is None:
+                continue
+            for q in self.m.by_type(cls):
+                if q.Unit is None and not any(x.is_a("IfcElementQuantity") or x.is_a("IfcPhysicalComplexQuantity") for x in self.m.get_inverse(q)):
+                    q.Unit = before[kind]
+            for item in self.m.by_type("IfcCostItem") if self.m.schema != "IFC2X3" else ():
+                if any(q.is_a(cls) and q.Unit is None for q in item.CostQuantities or ()):
+                    for v in item.CostValues or ():
+                        if v.AppliedValue is not None and v.UnitBasis is None:
+                            v.UnitBasis = self.m.create_entity("IfcMeasureWithUnit", ValueComponent=self.m.create_entity(measures[0], 1.0), UnitComponent=before[kind])
+
+    # -- the operations
+    def op_set_units(self, op):
+        """The project's units (1.58.0): length, area, volume and plane angle by their names in UNIT_KINDS, and the currency (ISO 4217).
+        A unit the project lacks is added. One it has is replaced, and then the numbers the model holds in it are either recalculated
+        (convert true), so that everything keeps its size, or left (convert false), so that the unit alone changes: a file whose
+        numbers never were in the unit it names is put right so. Without a choice the step is refused when the model holds such
+        numbers. A conversion takes every length, area, volume and plane angle of the file by its attribute's or its own type:
+        geometry, placements, profiles, properties and quantities without a unit of their own, the contexts' precision, the scale
+        of a map conversion; what names its own unit stays, as do the units a derived unit, a CRS or a price refers to. A form it
+        cannot convert with certainty is refused before anything is changed. It goes first in a change set. Amounts of money are
+        never recalculated, since IFC knows no exchange rate."""
+        convert = op.get("convert")
+        if convert not in (None, True, False):
+            raise DataspatiumError("convert is true, false or null")
+        if len(self.m.by_type("IfcProject")) != 1:
+            raise DataspatiumError("the model has %d projects, and units are a project's" % len(self.m.by_type("IfcProject")))
+        given = {}
+        for kind, (_, _, forms) in self.UNIT_KINDS.items():
+            code = str(op.get(kind) or "").strip() or None
+            if code is not None and code not in forms:
+                raise DataspatiumError("%s must be one of %s, or null, not %r" % (kind, ", ".join(forms), code))
+            if code is not None:
+                given[kind] = code
+        currency = str(op.get("currency") or "").strip().upper() or None
+        if not given and currency is None:
+            raise DataspatiumError("give length, area, volume, angle or currency")
+        project = self.m.by_type("IfcProject")[0]
+        before = {k: self.project_unit(self.UNIT_KINDS[k][0]) for k in given}
+        change = {k: c for k, c in given.items() if before[k] is None or self.unit_code(k, before[k]) != c}
+        factors = {k: self.unit_size(None, before[k]) / self.form_size(self.UNIT_KINDS[k][2][c]) for k, c in change.items() if before[k] is not None}
+        if factors:
+            self.recalculate(factors, change, before, convert)
+        if currency is not None:
+            self.change_currency(currency, convert)
+        gone = [before[k] for k in factors]
+        if change:
+            self.assign_units([self.made_unit(k, c) for k, c in change.items()], gone)
+        for u in gone:
+            self.drop(u)
+        if "length" in change:
+            import ifcopenshell.util.unit
+            self.scale = float(ifcopenshell.util.unit.calculate_unit_scale(self.m) or 1.0)
+        if not change and currency is None:
+            self.notes.append("the project has these units already")
+        self.touch(project)
+
+    def recalculate(self, factors, change, before, convert):
+        """The numbers of the kinds that change their unit multiplied (convert true), or left with a note (false)."""
+        names = ", ".join("%s from %s to %s" % (k, self.unit_code(k, before[k]) or str(before[k].Name), change[k]) for k in factors)
+        if convert is False:
+            self.notes.append("the unit alone is changed (%s): every number stays, so what it measures is now another size" % names)
+            return
+        others = {c.UnitsInContext.id() for c in self.m.by_type("IfcContext" if self.m.schema != "IFC2X3" else "IfcProject") if c.UnitsInContext is not None}
+        if len(others) > 1 and convert:
+            raise DataspatiumError("the model has %d contexts with units of their own (an IfcProjectLibrary), whose numbers cannot be told apart" % len(others))
+        if "length" in factors and any(k == "epset_mapconversion" for k in _geo_psets(self.m)):
+            raise DataspatiumError("the map conversion is in property sets (ePSet_MapConversion), whose scale counts in the length unit: convert the units in the program that wrote it, or write the place anew "
+                                   "after taking the sets off")
+        plan = list(self.converted(factors))
+        held = any(not e.is_a("IfcGeometricRepresentationContext") for e, _, _ in plan)  # a new model has a precision alone
+        if held and convert is None:
+            raise DataspatiumError("the model holds numbers in the unit it has (%s): convert true recalculates them, so that everything keeps its size, and convert false changes the unit alone" % names)
+        if held and (self.steps_done or self.created):
+            raise DataspatiumError("a conversion of units goes first in a change set of its own, since the steps before it are finished in the old units")
+        for e, i, value in plan:
+            e[i] = value
+        self.keep_costs(factors, before)
+        self.notes.append("units converted (%s): %d values recalculated in %d instances" % (names, len(plan), len({e.id() for e, _, _ in plan})))
+        if self._derived_left and "length" in factors:
+            told = {str(u.UnitType) for p in self.m.by_type("IfcProject") for u in p.UnitsInContext.Units if u.is_a("IfcDerivedUnit")}
+            if not told:
+                self.notes.append("%s have no unit in the project (IfcDerivedUnit), so nothing says what they are counted in, and they are left" % ", ".join("%d %s" % (n, c) for c, n in sorted(self._derived_left.items())))
+
+    def change_currency(self, code, convert):
+        """The project's currency set, or another put in its place when the model has no amounts or convert is false."""
+        if not re.fullmatch("[A-Z]{3}", code):
+            raise DataspatiumError("currency is a code of three letters (ISO 4217), such as SEK or EUR, not %r" % code)
+        now = self.project_currency()
+        if now is None:
+            self.currency_set(code)
+        elif now != code:
+            amounts = 0
+            for cls, found in self.money_attributes().items():
+                for e in self.m.by_type(cls, False):
+                    for i in found:
+                        held = e[i] if isinstance(e[i], tuple) else (e[i],)
+                        amounts += sum(1 for v in held if isinstance(v, float) or (hasattr(v, "is_a") and v.is_a("IfcMonetaryMeasure")))
+            if amounts and convert is not False:
+                raise DataspatiumError("the model has %d amounts in %s, and IFC knows no exchange rate: convert false changes the currency's name alone" % (amounts, now))
+            unit = next(u for p in self.m.by_type("IfcProject") for u in p.UnitsInContext.Units if u.is_a("IfcMonetaryUnit"))
+            items = _ifc_enum_items(self.check_class("IfcMonetaryUnit"), "Currency") if self.m.schema == "IFC2X3" else None
+            if items and code not in items:
+                raise DataspatiumError("IFC2X3 has no currency %r; it knows %s" % (code, ", ".join(items)))
+            unit.Currency = code
+            if amounts:
+                self.notes.append("the currency alone is changed, from %s to %s: %d amounts keep their numbers" % (now, code, amounts))
+
+    def money_attributes(self):
+        """{class: the indexes of its attributes that may hold an amount of money}, properties too."""
+        out = {}
+        for e in self.schema_def().entities():
+            found = [i for i, a in enumerate(e.all_attributes()) if "IfcMonetaryMeasure" in _ifc_measures(a.type_of_attribute())]
+            if found:
+                out[e.name()] = found
+        return out
+
+    def context_label(self, c):
+        return "%s/%s/%s" % (c.ContextType, c.ContextIdentifier, c.TargetView) if c.is_a("IfcGeometricRepresentationSubContext") else str(c.ContextType)
+
+    def op_create_context(self, op):
+        """A representation context (1.58.0) with a ref: of the type alone the project's own, an IfcGeometricRepresentationContext Model
+        (three dimensions) or Plan (two) at the origin with its precision; with an identifier (Body, Axis, FootPrint, Annotation ...)
+        and a target view an IfcGeometricRepresentationSubContext of it, or of `parent`. The context a sub-context needs is made when
+        the model has none; its precision and its true north are its parent's. One the model has already is refused, and so is another
+        precision than the one its contexts have."""
+        kind = op.get("type")
+        if kind not in self.CONTEXT_TYPES:
+            raise DataspatiumError("type must be Model or Plan, not %r" % (kind,))
+        [identifier] = self.own_texts(op, "identifier")
+        view = self.one_of(op, "target_view", self.TARGET_VIEWS, "IFC's IfcGeometricProjectionEnum")
+        precision = op.get("precision")
+        if precision is not None and (not _terrain_number(precision) or not 0 < precision <= 1):
+            raise DataspatiumError("precision is a distance in metres above zero, at most 1, such as 0.00001, not %r" % (precision,))
+        roots = [c for c in self.parent_contexts() if (c.ContextType or "Model") == kind]
+        parent = None
+        if op.get("parent") is not None:
+            parent = self.entity(op["parent"])
+            if not parent.is_a("IfcGeometricRepresentationContext") or parent.is_a("IfcGeometricRepresentationSubContext"):
+                raise DataspatiumError("parent names %s #%d, not a context of the project's own (IfcGeometricRepresentationContext)" % (parent.is_a(), parent.id()))
+            if (parent.ContextType or "Model") != kind:
+                raise DataspatiumError("parent is a %s context, not %s" % (parent.ContextType, kind))
+        if identifier is None and view is None and parent is None:
+            if roots:
+                raise DataspatiumError("the model has a %s context already (#%d); give an identifier and a target_view for a sub-context of it" % (kind, roots[0].id()))
+            made = self.root_context(kind, precision)
+        else:
+            if identifier is None or view is None:
+                raise DataspatiumError("a sub-context needs both an identifier, such as Body, and a target_view, such as MODEL_VIEW")
+            if precision is not None:
+                raise DataspatiumError("a sub-context has its parent's precision; leave precision out")
+            for c in self.m.by_type("IfcGeometricRepresentationSubContext"):
+                if (c.ContextType or "Model") == kind and c.ContextIdentifier == identifier and c.TargetView == view and (parent is None or c.ParentContext == parent):
+                    raise DataspatiumError("the model has the sub-context %s already (#%d)" % (self.context_label(c), c.id()))
+            parent = parent or (roots[0] if roots else self.root_context(kind, None))
+            made = self.m.create_entity("IfcGeometricRepresentationSubContext", ContextIdentifier=identifier, ContextType=kind, ParentContext=parent, TargetView=view)
+        self.touch(self.m.by_type("IfcProject")[0])
+        self.register(made)
+
+    def root_context(self, kind, precision):
+        """A context of the project's own at the origin, with the precision and the true north of those the project has: IFC's rule
+        IfcRepresentationContextSameWCS wants them all in one coordinate system with one precision."""
+        import ifcopenshell.api.context
+        others = self.parent_contexts()
+        same = next((c.Precision for c in others if c.Precision is not None), None)
+        if precision is not None and same is not None and not math.isclose(self.u(precision), same, rel_tol=1e-3):
+            raise DataspatiumError("the model's contexts have the precision %g m, and IFC wants one precision in all of them; leave precision out" % (same * self.scale))
+        made = ifcopenshell.api.context.add_context(self.m, context_type=kind)
+        made.Precision = same if same is not None else None if precision is None else float("%.12g" % self.u(precision))
+        north = next((c.TrueNorth for c in others if c.TrueNorth is not None), None)
+        if north is not None:
+            made.TrueNorth = self.direction(*north.DirectionRatios[:2])
+        return made
+
+    def op_set_true_north(self, op):
+        """The way to true north (1.58.0): how many degrees it lies clockwise from the model's +y seen from above (as set_site's
+        rotation and georeference_report count a turn), in an IfcDirection of its own on every context of the project's own; null
+        takes it off. With a map conversion TrueNorth only informs and must agree with it, so another angle is refused."""
+        angle = op.get("angle")
+        if angle is not None and (not _terrain_number(angle) or not -360 <= angle <= 360):
+            raise DataspatiumError("angle is degrees clockwise from the model's +y to true north, -360 to 360, or null, not %r" % (angle,))
+        contexts = self.parent_contexts()
+        if not contexts:
+            raise DataspatiumError("the model has no representation context to give a true north; make one with create_context")
+        conversion = _geo_conversion(self.m)
+        if conversion is not None and angle is not None:
+            turn = conversion.get("rotation")
+            if turn is None:
+                raise DataspatiumError(conversion["refused"])
+            if abs(_geo_wrap(turn - angle)) > GEOREF_ANGLE:
+                raise DataspatiumError("the model's map conversion turns it %.4f degrees, and TrueNorth must agree with it: turn the conversion with set_site's rotation" % turn)
+        x, y = (_geo_clean(f(math.radians(angle))) for f in (math.sin, math.cos)) if angle is not None else (None, None)
+        for c in contexts:
+            old = c.TrueNorth
+            c.TrueNorth = self.direction(x, y) if angle is not None else None
+            self.touch(c)
+            self.drop(old)
+        self.touch(self.m.by_type("IfcProject")[0])
+
+    def project_facts(self):
+        """What the project counts in and draws in, as set_units, create_context and set_true_north take it (1.58.0): {schema, units:
+        {length, area, volume, angle: set_units' name of each, or null}, assigned: [{id, type, name, size: how many of the SI unit it
+        is}], currency, contexts: [{id, type, identifier, target_view, parent, dimension, precision in metres, true_north in degrees,
+        representations: how many it holds}]}. The ids are STEP ids."""
+        assigned = []
+        for project in self.m.by_type("IfcProject"):
+            for u in (project.UnitsInContext.Units or ()) if project.UnitsInContext is not None else ():
+                named = u.is_a("IfcSIUnit") or u.is_a("IfcConversionBasedUnit")
+                assigned.append({"id": u.id(), "type": getattr(u, "UnitType", None) or u.is_a(), "name": (("%s " % u.Prefix if getattr(u, "Prefix", None) else "") + str(u.Name)) if named
+                                 else _ifc_text(getattr(u, "Currency", None) or getattr(u, "Name", None) or getattr(u, "UserDefinedType", None)), "size": self.unit_size(None, u) if named else None})
+        contexts = []
+        for c in self.m.by_type("IfcGeometricRepresentationContext"):
+            sub = c.is_a("IfcGeometricRepresentationSubContext")
+            root = c.ParentContext if sub else c
+            contexts.append({"id": c.id(), "type": c.ContextType, "identifier": c.ContextIdentifier, "target_view": c.TargetView if sub else None, "parent": root.id() if sub else None,
+                             "dimension": root.CoordinateSpaceDimension, "precision": None if root.Precision is None else float("%.12g" % (root.Precision * self.scale)),
+                             "true_north": _geo_north_rotation(root), "representations": len(c.RepresentationsInContext or ())})
+        return {"schema": getattr(self.m, "schema_identifier", None) or self.m.schema, "units": {k: self.unit_code(k, self.project_unit(what)) for k, (what, _, _) in self.UNIT_KINDS.items()},
+                "assigned": assigned, "currency": self.project_currency(), "contexts": contexts}
+
+
+# ---- end of the project's units, contexts and true north ---------------------------------------------------------------------------------
+
+
+# ---- who answers for what (1.58.0, catalogue 1.49.0; Dataspatium's P-682) ----------------------------------------------------------------
+class _Actors:
+    """The operation that gives elements the organisation that answers for them, or another party, and its reader."""
+
+    def actor_role(self, op):
+        """(role, user_role) of an operation, checked against IfcRoleEnum in the file's schema."""
+        role = str(op.get("role") or "").strip().upper() or None
+        user_role = str(op.get("user_role") or "").strip()[:255] or None
+        if role is not None:
+            items = _ifc_enum_items(self.check_class("IfcActorRole"), "Role") or ()
+            if role == "COMMISSIONINGENGINEER" and role not in items and "COMISSIONINGENGINEER" in items:
+                role = "COMISSIONINGENGINEER"  # IFC2X3's spelling
+            if role not in items:
+                raise DataspatiumError("role must be one of %s, or null" % ", ".join(items))
+        if role == "USERDEFINED" and not user_role:
+            raise DataspatiumError("role USERDEFINED needs user_role, the name of the role")
+        if user_role and role != "USERDEFINED":
+            raise DataspatiumError("user_role goes with role USERDEFINED")
+        return role, user_role
+
+    @staticmethod
+    def role_key(role):
+        """An IfcActorRole as (Role, UserDefinedRole); (None, None) for none."""
+        return (None, None) if role is None else (str(role.Role), _ifc_text(role.UserDefinedRole) or None)
+
+    def actors_of(self, name):
+        """The model's actors (no occupants) of an organisation of the name, in any case."""
+        return [a for a in self.m.by_type("IfcActor") if not a.is_a("IfcOccupant") and _ifc_text(getattr(self.party_of(a.TheActor), "Name", None)).strip().lower() == name.lower()]
+
+    def op_assign_actor(self, op):
+        """The organisation that has a role for elements (1.58.0): an IfcRelAssignsToActor with that ActingRole, from the IfcActor the
+        model has of the organisation already (the project's responsible party's, for one) or a new one named as it. One relationship
+        per actor and role takes in more elements. With remove true the elements leave the organisation, in the role or in every
+        one, and an actor that then answers for nothing goes. The project's own party is set_responsible_party's."""
+        import ifcopenshell.guid
+        name = str(op.get("organization") or "").strip()[:255]
+        if not name:
+            raise DataspatiumError("organization is required: the name of the company or authority")
+        role, user_role = self.actor_role(op)
+        elements = list(dict.fromkeys(self.elements(op)))
+        for e in elements:
+            if e.is_a("IfcProject"):
+                raise DataspatiumError("#%d is the IfcProject: set_responsible_party names who answers for the whole model" % e.id())
+            if not e.is_a("IfcObject") or e.is_a("IfcActor"):
+                raise DataspatiumError("#%d is an %s: an organisation answers for elements, spaces, storeys, groups and tasks" % (e.id(), e.is_a()))
+        actors = self.actors_of(name)
+        rels = [r for a in actors for r in (a.IsActingUpon or ()) if r.is_a() == "IfcRelAssignsToActor"]
+        if op.get("remove") is True:
+            if not actors:
+                raise DataspatiumError("organization: the model has no actor of %r; it has %s" % (name, _ifc_list([repr(p["organization"]) for p in self.party_facts() if p["organization"]]) or "none"))
+            gone, left = {e.id() for e in elements}, {e.id() for e in elements}
+            for r in rels:
+                if role is not None and self.role_key(r.ActingRole) != (role, user_role):
+                    continue
+                stay = [o for o in r.RelatedObjects if o.id() not in gone]
+                if len(stay) == len(r.RelatedObjects):
+                    continue
+                left -= {o.id() for o in r.RelatedObjects}
+                if stay:
+                    r.RelatedObjects = stay
+                    self.touch(r)
+                    continue
+                actor, acting = r.RelatingActor, r.ActingRole
+                self.remove_relation(r)
+                if not self.m.get_total_inverses(actor):
+                    who = actor.TheActor
+                    self.remove_relation(actor)  # an actor that answers for nothing any more, with its owner history
+                    self.party_unused([who])
+                self.party_unused([acting])
+            if left:
+                self.note_once("%s: not assigned to %r" % (_ifc_list(["#%d" % i for i in sorted(left)], 5), name))
+        else:
+            rel = next((r for r in rels if self.role_key(r.ActingRole) == (role, user_role) and not any(o.is_a("IfcProject") for o in r.RelatedObjects)), None)
+            if rel is None:
+                if actors:
+                    actor = actors[0]
+                else:
+                    org = next((o for o in self.m.by_type("IfcOrganization") if _ifc_text(o.Name).strip().lower() == name.lower()), None) or self.m.create_entity("IfcOrganization", Name=name)
+                    actor = self.m.create_entity("IfcActor", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, Name=_ifc_text(org.Name), TheActor=org)
+                    self.register(actor, ref=False)
+                acting = None
+                if role is not None:
+                    acting = next((r.ActingRole for r in rels if self.role_key(r.ActingRole) == (role, user_role)), None) or self.m.create_entity("IfcActorRole", Role=role, UserDefinedRole=user_role)
+                rel = self.m.create_entity("IfcRelAssignsToActor", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=elements, RelatingActor=actor, ActingRole=acting)
+                self.register(rel, ref=False)
+            else:
+                have = {o.id() for o in rel.RelatedObjects}
+                rel.RelatedObjects = list(rel.RelatedObjects) + [e for e in elements if e.id() not in have]
+                self.touch(rel)
+        for e in elements:
+            self._step_touched.add(e.id())
+
+    def party_facts(self):
+        """Who answers for what, as set_responsible_party and assign_actor take it (1.58.0): [{id: the actor's GlobalId, organization,
+        designation, contact_role, contact_person, role, user_role, project: whether for the whole model, ids: the GlobalIds of the
+        rest it answers for}], one per actor and role; an actor assigned to nothing has neither."""
+        out = []
+        for a in self.m.by_type("IfcActor"):
+            if a.is_a("IfcOccupant"):
+                continue
+            org = self.party_of(a.TheActor)
+            person = None if a.TheActor is None or org is a.TheActor else getattr(a.TheActor, "ThePerson", None) or (a.TheActor if a.TheActor.is_a("IfcPerson") else None)
+            base = {"id": a.GlobalId, "organization": _ifc_text(org.Name) if org is not None else None, "designation": _ifc_text(a.Name) or None, "contact_role": _ifc_text(a.Description) or None,
+                    "contact_person": None if person is None else " ".join(x for x in (_ifc_text(person.GivenName), _ifc_text(person.FamilyName)) if x) or None}
+            rels = sorted((r for r in (a.IsActingUpon or ()) if r.is_a("IfcRelAssignsToActor")), key=lambda r: r.id())
+            for r in rels or [None]:
+                role, user_role = self.role_key(r.ActingRole if r is not None else None)
+                held = list(r.RelatedObjects) if r is not None else []
+                out.append({**base, "role": role, "user_role": user_role, "project": any(o.is_a("IfcProject") for o in held), "ids": [o.GlobalId for o in held if not o.is_a("IfcProject")]})
+        return out
+
+
+# ---- end of who answers for what ---------------------------------------------------------------------------------------------------------
+
+
+class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors):
     """Applies a change set to an IfcOpenShell model and reports what it created, changed and deleted.
 
     The operations are the form "dataspatium-tools/1", which Dataregium takes in a change proposal as well; new operations and fields
@@ -4232,6 +5764,25 @@ class _ChangeSet(_WallForms, _SolidForms):
         edit_type {..., profile, material, material_category}
             a column, beam or footing type and its elements (apply_profile_change); a layer's role as a text, and layers 0 m thick.
 
+    Since 1.58.0 (catalogue 1.49.0), the work's schedule, its costs and the project's basis (_Schedules, _Costs, _Units, _Actors):
+
+        create_work_schedule {name, identification, description, predefined_type, start, finish, plan}
+        create_task {schedule, parent, name, identification, description, predefined_type, milestone, start, finish, duration, after}
+        set_task_time {task, start, finish, duration, completion, actual_start, actual_finish}
+        link_tasks {from, to, type, lag, remove}
+            an IfcWorkSchedule with its tasks, milestones, days and order; schedule_facts reads them back.
+        create_cost_schedule {name, identification, description, predefined_type, status, currency}
+        create_cost_item {schedule, parent, name, identification, description, values, quantities}
+        assign_cost {item, ids, quantity_name, remove}
+            a bill of cost items with their values, quantities and elements; cost_facts reads them back.
+        set_units {length, area, volume, angle, currency, convert}
+        create_context {type, identifier, target_view, parent, precision}
+        set_true_north {angle}
+            the project's units with every number recalculated, its contexts and true north; project_facts reads them back.
+        assign_actor {ids, organization, role, user_role, remove}
+            the organisation that has a role for elements; party_facts reads the parties back.
+    and create_element takes every concrete IfcElement class of the schema, also without a shape.
+
     Since catalogue 1.48.0, repairs of files that other programs wrote. None guesses: `repairs` has a record per step of what it
     found, changed and left with why, and the notes say it in words; what stays keeps its GlobalId and its place in the world:
 
@@ -4246,7 +5797,7 @@ class _ChangeSet(_WallForms, _SolidForms):
         repair_geometry {ids, tolerance}: repeated points, empty faces and representations without items taken away.
     """
 
-    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port")
+    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_context")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
@@ -10612,8 +12163,8 @@ class _ChangeSet(_WallForms, _SolidForms):
                 raise DataspatiumError("#%d %r is the project, which every model needs: delete what it holds instead" % (e.id(), _ifc_text(e.Name) or ""))
             if self.is_drawing(e):  # since 1.37.0: its group, labels and documents go with it there
                 raise DataspatiumError("#%d %r is a drawing: remove it with remove_drawing" % (e.id(), _ifc_text(e.Name) or ""))
-            if e.is_a("IfcTask") or e.is_a("IfcWorkControl"):  # since 1.39.0: its time, sequences and assignments go with it there
-                raise DataspatiumError("#%d %r is a phase or its schedule: remove a phase with remove_phase" % (e.id(), _ifc_text(e.Name) or ""))
+            if e.is_a("IfcTask") or (e.is_a("IfcWorkControl") and (self.phase_tasks(e) or e.IsDecomposedBy)):  # since 1.39.0: its time, sequences and assignments go with it there; one without tasks goes here (1.58.0)
+                raise DataspatiumError("#%d %r is a phase or its schedule: remove a phase with remove_phase, and a schedule once its tasks are gone" % (e.id(), _ifc_text(e.Name) or ""))
         self.check_contents(targets, contents)
         if resources:
             self.delete_resources(resources)
@@ -10658,6 +12209,7 @@ class _ChangeSet(_WallForms, _SolidForms):
                 if holder is not None and holder.is_a("IfcBuilding"):
                     holders[holder.id()] = (holder, eid)
                 going.append(fid)
+        self.leave_costs([self.m.by_id(i) for i in going])
         for fid in going:
             try:
                 f = self.m.by_id(fid)
@@ -10696,6 +12248,7 @@ class _ChangeSet(_WallForms, _SolidForms):
             for x in v if isinstance(v, (list, tuple)) else (v,):
                 if hasattr(x, "is_a") and x.id() and not x.is_a("IfcRoot") and not x.is_a("IfcOwnerHistory"):
                     out.append(x.id())
+        out += [r.RelatingAppliedValue.id() for r in (getattr(e, "HasAssociations", None) or ()) if r.is_a() == "IfcRelAssociatesAppliedValue"]  # IFC2X3's values
         return out
 
     def costs_below(self, targets):
@@ -15514,13 +17067,13 @@ class _ChangeSet(_WallForms, _SolidForms):
             for r in getattr(task, "HasAssignments", None) or ():
                 if r.is_a("IfcRelAssignsToControl") and r.RelatingControl.is_a("IfcWorkControl"):
                     return r.RelatingControl
-            task = next((r.RelatingObject for r in (getattr(task, "Nests", None) or ()) if r.is_a("IfcRelNests")), None)
+            task = self.nested_in(task)  # IFC2X3's, whose inverse is Decomposes, too (1.58.0)
         return None
 
     def phase_span(self, schedule):
-        """A schedule's StartTime and FinishTime made to span its tasks' scheduled dates, where they have them."""
+        """A schedule's StartTime and FinishTime made to span its tasks' scheduled dates, those of nested tasks too, where they have them."""
         starts, finishes = [], []
-        for t in self.phase_tasks(schedule):
+        for t in self.every_task(schedule):
             tt = getattr(t, "TaskTime", None)
             if tt is not None and tt.ScheduleStart:
                 starts.append(str(tt.ScheduleStart))
@@ -15656,8 +17209,8 @@ class _ChangeSet(_WallForms, _SolidForms):
     def op_remove_phase(self, op):
         """A phase removed (1.39.0) with its task time, its sequences, its place in its schedule and its assignment of elements, and
         the tasks nested in it (IfcRelNests), as another program may have made; the elements stay, with their status. A schedule left
-        without tasks goes too, when nothing but its declaration refers to it."""
-        self.phase_schema()
+        without tasks goes too, when nothing but its declaration refers to it. In IFC2X3 too since 1.58.0, with the task's
+        IfcScheduleTimeControl and its dates."""
         if op.get("confirm") is not True:
             raise DataspatiumError("confirm must be true: remove a phase only when the person asked for it")
         task = self.phase_of(op.get("id"), "id")
@@ -15666,29 +17219,31 @@ class _ChangeSet(_WallForms, _SolidForms):
         while todo:
             t = todo.pop()
             going.append(t)
-            todo += [o for r in (getattr(t, "IsNestedBy", None) or ()) for o in r.RelatedObjects if o.is_a("IfcTask") and o not in going]
+            todo += [o for o in self.nested_under(t, "IfcTask") if o not in going]
         for t in going:
             for e in [o for r in (getattr(t, "OperatesOn", None) or ()) for o in r.RelatedObjects]:
                 self.touch(e)
-            time_ = getattr(t, "TaskTime", None)
+            time_ = self.old_time(t)[1] if self.m.schema == "IFC2X3" else t.TaskTime
             history = t.OwnerHistory
             self.detach(t)
             self.deleted.append(self.record(t))
             self.changed.pop(t.id(), None)
             self.m.remove(t)
             self.drop_history(history)
-            if time_ is not None and not self.m.get_total_inverses(time_):
-                self.m.remove(time_)
+            self.drop(time_, keep=(self.owner,) if self.owner is not None else ())
         if schedule is not None and not self.phase_tasks(schedule) and all(r.is_a("IfcRelDeclares") or (r.is_a("IfcRelAssignsToControl") and not r.RelatedObjects)
                                                                             for r in self.m.get_inverse(schedule)):
             history = schedule.OwnerHistory
+            dates = [d for d in (schedule.CreationDate, schedule.StartTime, schedule.FinishTime) if hasattr(d, "is_a")]
             self.detach(schedule)
             self.deleted.append(self.record(schedule))
             self.changed.pop(schedule.id(), None)
             self.m.remove(schedule)
+            for d in dict.fromkeys(dates):  # IFC2X3's
+                self.drop_when(d)
             self.drop_history(history)
         elif schedule is not None:
-            self.phase_span(schedule)
+            self.span_schedule(schedule)
             self.touch(schedule)
 
     def phase_facts(self):
@@ -15792,18 +17347,7 @@ class _ChangeSet(_WallForms, _SolidForms):
         name = text("organization")
         if not name:
             raise DataspatiumError("organization is required: the name of the company or authority that answers for the model")
-        role = str(op.get("role") or "").strip().upper() or None
-        user_role = text("user_role")
-        if role is not None:
-            items = _ifc_enum_items(self.check_class("IfcActorRole"), "Role") or ()
-            if role == "COMMISSIONINGENGINEER" and role not in items and "COMISSIONINGENGINEER" in items:
-                role = "COMISSIONINGENGINEER"  # IFC2X3's spelling
-            if role not in items:
-                raise DataspatiumError("role must be one of %s, or null" % ", ".join(items))
-        if role == "USERDEFINED" and not user_role:
-            raise DataspatiumError("role USERDEFINED needs user_role, the name of the role")
-        if user_role and role != "USERDEFINED":
-            raise DataspatiumError("user_role goes with role USERDEFINED")
+        role, user_role = self.actor_role(op)
         projects = self.m.by_type("IfcProject")
         if not projects:
             raise DataspatiumError("the model has no IfcProject to assign its responsible party to")
@@ -15840,6 +17384,10 @@ class _ChangeSet(_WallForms, _SolidForms):
             self.register(actor, ref=False)
             self.register(rel, ref=False)
             return
+        if org != old_org and len([r for r in (actor.IsActingUpon or ()) if r.is_a("IfcRelAssignsToActor")]) > 1:  # it answers for elements too (assign_actor), which keep it
+            actor = self.m.create_entity("IfcActor", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner)
+            rel.RelatingActor = actor
+            self.register(actor, ref=False)
         actor.Name, actor.Description, actor.TheActor = text("designation"), text("contact_role"), who
         rel.ActingRole = acting
         self.touch(actor)
@@ -16044,7 +17592,8 @@ class _ChangeSet(_WallForms, _SolidForms):
     # -- more building elements, straight stairs, and door and window types (recommendations 4 and 11 of the native IFC study)
     # The classes create_element makes; IfcFurniture is IfcFurnishingElement in IFC2X3, IfcStair is a straight stair and
     # IfcCurtainWall a glass façade of panels between mullions and transoms. Since 1.52.0 plates, building element parts and mechanical
-    # fasteners, with a shape as a column's, mostly as parts of a whole (part_of).
+    # fasteners, with a shape as a column's, mostly as parts of a whole (part_of). Since 1.58.0 every other concrete IfcElement class of
+    # the file's schema as well (element_class), also without a shape.
     ELEMENT_CLASSES = ("IfcColumn", "IfcBeam", "IfcMember", "IfcFooting", "IfcPile", "IfcCovering", "IfcRailing", "IfcChimney",
                        "IfcShadingDevice", "IfcSanitaryTerminal", "IfcFurniture", "IfcFurnishingElement", "IfcStair", "IfcCurtainWall", "IfcRamp",
                        "IfcPlate", "IfcBuildingElementPart", "IfcMechanicalFastener")
@@ -17907,7 +19456,8 @@ class _ChangeSet(_WallForms, _SolidForms):
         ones merge, and none is taken off an object (IFC4's OwnerHistory is optional, but dropping it would lose that record). With
         anonymise every person becomes the neutral user the core writes itself (Identification "user", FamilyName "User", no other
         names), which IfcPerson's rule IdentifiablePerson takes, and loses its addresses (telephone, e-mail, post), so that the
-        persons merge into one; organisations stay as they are. Last, what of these nothing refers to any more is removed. The person
+        persons merge into one; organisations stay as they are; the file header's author, organisation and authorisation are
+        emptied and a path in its file name is cut to the name (1.58.0). Last, what of these nothing refers to any more is removed. The person
         confirms it. A note gives the counts."""
         if op.get("confirm") is not True:
             raise DataspatiumError("tidying the owner histories needs confirm: true, which the person gives")
@@ -17918,6 +19468,8 @@ class _ChangeSet(_WallForms, _SolidForms):
         people = addresses = 0
         if anonymise:
             people, addresses = self.anonymise_people()
+            if _header_anonymise(self.m):
+                self.notes.append("the file header names no author, organisation or authorisation any more")
         for cls in self.OWNER_MERGE:
             if cls == "IfcApplication":
                 self.merge_applications()
@@ -18051,12 +19603,13 @@ class _ChangeSet(_WallForms, _SolidForms):
         self.notes.append("tidy_relations took %d parts out of a spatial container of their own; their wholes hold them" % parts)
 
     def op_create_element(self, op):
-        """A building element of ELEMENT_CLASSES with a ref: its class (element_class), PredefinedType and ObjectType checked against
+        """An element of ELEMENT_CLASSES, or since 1.58.0 of any concrete IfcElement class of the schema, with a ref: its class (element_class), PredefinedType and ObjectType checked against
         the schema (element_predefined), a SweptSolid body (element_body) placed at `at` and z in the storey's plane, turned by
         rotation (element_placement), and contained in the storey, or for a part (part_of) aggregated in its whole and on the whole's
         storey, never both; a covering with a host is, in IFC4 and later, a part of that element (IfcRelAggregates) or contained in
         that space, and only in IFC2X3 gets IfcRelCoversBldgElements or IfcRelCoversSpaces (cover); and a type gets its
-        IfcRelDefinesByType (relate_type). IfcStair goes to create_stair, IfcRamp to create_ramp, IfcCurtainWall to
+        IfcRelDefinesByType (relate_type). Without a shape it has none of its own (1.58.0): its type's representation maps, or a
+        placement alone, `at` null being the storey's origin. IfcStair goes to create_stair, IfcRamp to create_ramp, IfcCurtainWall to
         create_curtain_wall."""
         import ifcopenshell.api.aggregate
         cls = self.element_class(op.get("ifc_class"))
@@ -18075,7 +19628,7 @@ class _ChangeSet(_WallForms, _SolidForms):
         if op.get("stair") is not None:
             raise DataspatiumError("stair is for IfcStair; %s takes shape" % cls)
         path = self.path_points(op, cls, op["shape"]) if isinstance(op.get("shape"), dict) and op["shape"].get("path") is not None else None
-        shape = self.element_shape(op.get("shape") if path is None else dict(op["shape"], along="x"))
+        shape = {"profile": None, "depth": None, "along": "z"} if op.get("shape") is None else self.element_shape(op["shape"] if path is None else dict(op["shape"], along="x"))
         if path is not None:  # catalogue 1.48.0: a beam along a polyline
             run = next(((b[0] - a[0], b[1] - a[1]) for a, b in zip(path, path[1:]) if math.dist(a[:2], b[:2]) > 1e-6), (1.0, 0.0))
             shape.update(path=path, heading=(run[0] / math.hypot(*run), run[1] / math.hypot(*run)), depth=sum(math.dist(a, b) for a, b in zip(path, path[1:])))
@@ -18088,7 +19641,7 @@ class _ChangeSet(_WallForms, _SolidForms):
             if depth is not None and abs(depth - total) > 0.0005:
                 raise DataspatiumError("depth %g m differs from the %g m of the layers of type %r; leave depth null" % (depth, total, _ifc_text(typ.Name)))
             depth = total
-        if depth is None or depth <= 0:
+        if shape["profile"] is not None and (depth is None or depth <= 0):
             raise DataspatiumError("shape.depth is required (metres)")
         if op.get("host") not in (None, "") and cls != "IfcCovering":
             raise DataspatiumError("host is for IfcCovering: the element or space it covers; a part of a whole is part_of")
@@ -18097,12 +19650,16 @@ class _ChangeSet(_WallForms, _SolidForms):
         if object_type:
             e.ObjectType = object_type
         self.element_predefined(e, typ, op.get("predefined_type"))
-        e.ObjectPlacement = self.element_placement(op, shape, storey, whole)
+        if cls not in self.ELEMENT_CLASSES:
+            self.fill_required(e, e)
+        e.ObjectPlacement = self.element_placement(op if op.get("at") is not None or shape["profile"] is not None else dict(op, at=[0.0, 0.0]), shape, storey, whole)
         profiles = self.type_material(typ, "IfcMaterialProfileSet") if typ is not None and self.m.schema != "IFC2X3" else None
         if shape["profile"] == "type":
             if profiles is None or len(profiles.MaterialProfiles or ()) != 1 or profiles.MaterialProfiles[0].Profile is None:
                 raise DataspatiumError("shape.profile type takes the profile of a column or beam type with one; this element's type has none, so give its shape")
             e.Representation = self.element_body(shape, depth, profiles.MaterialProfiles[0].Profile)
+        elif shape["profile"] is None:
+            e.Representation = self.mapped_shape(typ)
         else:  # a shape of its own, also for a type with a profile (a library's types often have one)
             e.Representation = self.element_body(shape, depth)
         if whole is not None:
@@ -18119,6 +19676,16 @@ class _ChangeSet(_WallForms, _SolidForms):
             if path is None:
                 self.profile_axis(e, shape["along"], depth)
 
+    def mapped_shape(self, typ):
+        """The shape an element of a type takes from it: each of the type's representation maps in an IfcMappedItem as it is, in the
+        map's own context; None without a type or its maps."""
+        reps = []
+        for rmap in (getattr(typ, "RepresentationMaps", None) or ()) if typ is not None else ():
+            target = self.m.createIfcCartesianTransformationOperator3D(self.direction(1, 0, 0), self.direction(0, 1, 0), self.point(0, 0, 0), 1.0, self.direction(0, 0, 1))
+            old = rmap.MappedRepresentation
+            reps.append(self.m.createIfcShapeRepresentation(old.ContextOfItems, old.RepresentationIdentifier, "MappedRepresentation", [self.m.createIfcMappedItem(rmap, target)]))
+        return self.m.createIfcProductDefinitionShape(None, None, reps) if reps else None
+
     def profile_axis(self, e, along, depth):
         """The 'Axis' (Curve3D) IFC4.3 asks of an element with an IfcMaterialProfileSetUsage, beside its body: the line its profile's
         centre is extruded along (CardinalPoint 5), up from its placement or along its x."""
@@ -18129,12 +19696,10 @@ class _ChangeSet(_WallForms, _SolidForms):
 
     def element_class(self, value):
         """The class create_element writes, checked against the file's schema: IfcFurniture and IfcFurnishingElement are IfcFurniture
-        in IFC4 and later and IfcFurnishingElement in IFC2X3; a class the schema lacks (IfcChimney in IFC2X3) is an error."""
+        in IFC4 and later and IfcFurnishingElement in IFC2X3; a class the schema lacks (IfcChimney in IFC2X3) is an error. Since
+        1.58.0 any concrete IfcElement class (any_element_class)."""
         name = str(value or "").strip()
-        cls = next((c for c in self.ELEMENT_CLASSES if c.lower() == name.lower()), None)
-        if cls is None:
-            raise DataspatiumError("ifc_class must be one of %s; walls, slabs, roofs, openings with their doors and windows, and spaces have tools of their own"
-                                   % ", ".join(self.ELEMENT_CLASSES))
+        cls = next((c for c in self.ELEMENT_CLASSES if c.lower() == name.lower()), None) or self.any_element_class(name)
         if cls in ("IfcFurniture", "IfcFurnishingElement"):
             cls = "IfcFurnishingElement" if self.m.schema == "IFC2X3" else "IfcFurniture"
             if cls.lower() != name.lower():
@@ -18143,6 +19708,33 @@ class _ChangeSet(_WallForms, _SolidForms):
             self.check_class(cls)
         except DataspatiumError as exc:
             raise DataspatiumError("%s; create_element cannot make it in this file's schema, so leave it out or ask the person" % exc)
+        return cls
+
+    # The elements that IFC lets be only with something else, and what makes them.
+    BOUND_ELEMENTS = {"IfcFeatureElementSubtraction": "it is a hole in one element (IfcRelVoidsElement); create_opening makes it", "IfcFeatureElementAddition": "it is a projection of one element (IfcRelProjectsElement)"}
+    OWN_TOOLS = {"IfcWall": "create_wall", "IfcSlab": "create_slab", "IfcRoof": "create_roof", "IfcDoor": "create_opening", "IfcWindow": "create_opening"}
+
+    def any_element_class(self, name):
+        """The concrete IfcElement class of the file's schema by its name in any case (1.58.0). Refused with the reason: a class that is
+        no element or abstract, a feature that must belong to an element, the StandardCase and ElementedCase classes, which want a
+        material usage and are deprecated, and one whose required attributes only the person knows (a reinforcing bar in IFC2X3)."""
+        decl = next((d for d in self.schema_def().declarations() if d.name().lower() == name.lower() and d.as_entity() is not None), None)
+        cls = self.check_class(decl.name() if decl is not None else name or "an empty ifc_class").name()
+        if not self.kind_of(decl, "IfcElement"):
+            raise DataspatiumError("ifc_class must be a concrete IfcElement class, such as %s; %s is none: spaces, storeys, types and groups have tools of their own" % (", ".join(self.ELEMENT_CLASSES[:4]), cls))
+        for bound, why in self.BOUND_ELEMENTS.items():
+            if self.kind_of(decl, bound):
+                raise DataspatiumError("an %s cannot be made alone: %s" % (cls, why))
+        if cls == "IfcSurfaceFeature" and _ifc_declaration(self.schema_def(), "IfcRelAdheresToElement") is not None:
+            raise DataspatiumError("an IfcSurfaceFeature cannot be made alone in %s: it adheres to one element (IfcRelAdheresToElement)" % self.m.schema)
+        if cls.endswith("Case"):
+            raise DataspatiumError("%s wants a material layer or profile usage and is deprecated; give %s" % (cls, re.sub("(Standard|Elemented)Case$", "", cls)))
+        import ifcopenshell.util.attribute as at
+        needs = [a.name() for a in decl.all_attributes() if not a.optional() and a.name() not in ("GlobalId", "OwnerHistory", "Name") and at.get_primitive_type(a) not in ("enum", "boolean", "logical")]
+        if needs:
+            raise DataspatiumError("an %s needs %s in %s, which create_element does not take" % (cls, ", ".join(needs), self.m.schema))
+        if cls in self.OWN_TOOLS:
+            self.notes.append("%s makes an %s with what belongs to it (layers, joints, a filled opening); create_element makes the element and its shape alone" % (self.OWN_TOOLS[cls], cls))
         return cls
 
     def element_shape(self, shape):
@@ -18243,6 +19835,12 @@ class _ChangeSet(_WallForms, _SolidForms):
         schema = self.schema_def()
         names = [cls + "Type"] + (["IfcFurnitureType", "IfcSystemFurnitureElementType"] if cls == "IfcFurnishingElement" else [])
         allowed = [n for n in names if _ifc_declaration(schema, n) is not None]
+        if not allowed:
+            import ifcopenshell.util.type
+            try:
+                allowed = list(ifcopenshell.util.type.get_applicable_types(cls, schema=getattr(self.m, "schema_identifier", None) or self.m.schema))
+            except Exception:
+                pass
         if not allowed:
             raise DataspatiumError("%s has no type class in %s; leave type null" % (cls, schema.name()))
         if not any(t.is_a(n) for n in allowed):
@@ -20815,7 +22413,8 @@ class _ChangeSet(_WallForms, _SolidForms):
             return []
         geometry = getattr(shape, "geometry", shape)
         v, f = geometry.verts, geometry.faces
-        pts = [(float(v[i]), float(v[i + 1]), float(v[i + 2])) for i in range(0, len(v), 3)]
+        k = _kernel_scale(inst)
+        pts = [(float(v[i]) * k, float(v[i + 1]) * k, float(v[i + 2]) * k) for i in range(0, len(v), 3)]
         return [(pts[f[i]], pts[f[i + 1]], pts[f[i + 2]]) for i in range(0, len(f), 3)]
 
     @staticmethod
@@ -22661,6 +24260,44 @@ def _topo_thickness(wall, scale):
     return None
 
 
+_KERNEL_READS_PAST = []  # whether this kernel reads the project's units past a library without units of its own, measured once
+
+
+def _kernel_reads_past():
+    """Whether the geometry kernel leaves a project library (IfcProjectLibrary) without units out when it reads the file's units:
+    0.9.1 does, 0.9.0 does not. Measured on a triangle a thousand millimetres long, not taken from the version, which the browser's
+    build gives as 0.0.0."""
+    if not _KERNEL_READS_PAST:
+        import ifcopenshell
+        import ifcopenshell.geom
+        m = ifcopenshell.file(schema="IFC4")
+        point = m.create_entity("IfcCartesianPoint", (0.0, 0.0, 0.0))
+        ctx = m.create_entity("IfcGeometricRepresentationContext", None, "Model", 3, 1e-5, m.create_entity("IfcAxis2Placement3D", point))
+        units = m.create_entity("IfcUnitAssignment", [m.create_entity("IfcSIUnit", None, "LENGTHUNIT", "MILLI", "METRE")])
+        m.create_entity("IfcProject", ifcopenshell.guid.new(), RepresentationContexts=[ctx], UnitsInContext=units)
+        m.create_entity("IfcProjectLibrary", ifcopenshell.guid.new(), Name="L")
+        face = m.create_entity("IfcTriangulatedFaceSet", m.create_entity("IfcCartesianPointList3D", ((0.0, 0.0, 0.0), (1000.0, 0.0, 0.0), (0.0, 1000.0, 0.0))),
+                               CoordIndex=((1, 2, 3),))
+        body = m.create_entity("IfcShapeRepresentation", ctx, "Body", "Tessellation", [face])
+        e = m.create_entity("IfcBuildingElementProxy", ifcopenshell.guid.new(), Representation=m.create_entity("IfcProductDefinitionShape", None, None, [body]))
+        _KERNEL_READS_PAST.append(max(ifcopenshell.geom.create_shape(ifcopenshell.geom.settings(), e).geometry.verts) < 10)
+    return _KERNEL_READS_PAST[0]
+
+
+def _kernel_scale(e):
+    """What the geometry kernel's lengths are multiplied by to be metres: 1, but in a file with more than one context (a project and a
+    project library, IfcProjectLibrary) IfcOpenShell reads no units and gives the lengths in the file's own. Since 0.9.1 it reads past
+    the libraries that have no units of their own."""
+    contexts = [] if e.file.schema == "IFC2X3" else e.file.by_type("IfcContext")
+    if len(contexts) < 2:
+        return 1.0
+    with_units = [c for c in contexts if not (c.is_a("IfcProjectLibrary") and not (c.UnitsInContext and c.UnitsInContext.Units))]
+    if len(with_units) == 1 and _kernel_reads_past():
+        return 1.0
+    import ifcopenshell.util.unit
+    return float(ifcopenshell.util.unit.calculate_unit_scale(e.file) or 1.0)
+
+
 def _topo_settings():
     import ifcopenshell.geom
     settings = ifcopenshell.geom.settings()
@@ -22678,7 +24315,7 @@ def _topo_footprint(wall, settings):
     import ifcopenshell.geom
     import ifcopenshell.util.shape as shape_util
     import shapely
-    verts = shape_util.get_vertices(ifcopenshell.geom.create_shape(settings, wall).geometry)
+    verts = shape_util.get_vertices(ifcopenshell.geom.create_shape(settings, wall).geometry) * _kernel_scale(wall)
     if len(verts) < 2:
         return None, None
     rect = shapely.oriented_envelope(shapely.MultiPoint([(float(v[0]), float(v[1])) for v in verts]))
@@ -22870,7 +24507,7 @@ class _Yards:
                         self.settings = ifcopenshell.geom.settings()
                         self.settings.set("use-world-coords", True)  # with the openings: a slab does not cover its own hole
                     g = ifcopenshell.geom.create_shape(self.settings, e).geometry
-                    out = shape_util.get_vertices(g)[shape_util.get_faces(g)]
+                    out = shape_util.get_vertices(g)[shape_util.get_faces(g)] * _kernel_scale(e)
                 except Exception:
                     out = None
             self.meshes[e.id()] = out if out is not None and len(out) else None
@@ -23956,12 +25593,36 @@ def georeference_report(model):
             "building_distance": distance, "issues": issues}
 
 
+def _work_facts(model, num):
+    """The facts of the schedule, the costs and who answers for what, by names instead of GlobalIds, each only when the model has any
+    (1.58.0); with what these operations left out, a model gives the same facts as before."""
+    import json
+    cs, out = _ChangeSet(model), {}
+    label = lambda guid: None if guid is None else "%s %s" % (model.by_guid(guid).is_a(), model.by_guid(guid).Name)  # noqa: E731
+    keep = lambda row, *keys: {k: num(row[k]) for k in keys}  # noqa: E731
+    order = lambda rows: sorted(rows, key=lambda x: json.dumps(x, sort_keys=True))  # noqa: E731
+    if model.by_type("IfcWorkControl"):
+        got = cs.schedule_facts()
+        out["schedules"] = order({**keep(x, "name", "identification", "predefined_type", "start", "finish"), "plan": label(x["plan"])} for x in got["schedules"])
+        out["tasks"] = order({**keep(x, "name", "identification", "predefined_type", "milestone", "start", "finish", "duration", "completion", "actual_start", "actual_finish"), "schedule": label(x["schedule"]),
+                              "parent": label(x["parent"]), "after": order([label(a["task"]), a["type"], num(a["lag"])] for a in x["after"])} for x in got["tasks"])
+    if model.by_type("IfcCostItem"):
+        got = cs.cost_facts()
+        out["costs"] = {"currency": got["currency"], "items": order({
+            **keep(x, "name", "identification"), "schedule": label(x["schedule"]), "parent": label(x["parent"]), "elements": sorted(label(g) for g in x["elements"]),
+            "values": [{"amount": num(v["amount"]), "category": v["category"], "unit_basis": None if v["unit_basis"] is None else keep(v["unit_basis"], "value", "unit")} for v in x["values"]],
+            "quantities": order({**keep(q, "name", "value", "unit"), "element": label(q["element"])} for q in x["quantities"])} for x in got["items"])}
+    if model.by_type("IfcActor"):
+        out["parties"] = order({**keep(x, "organization", "designation", "role", "user_role", "project"), "assigned": sorted(label(g) for g in x["ids"])} for x in cs.party_facts())
+    return out
+
+
 def facts(model, digits=3):
     """The facts of a model that the conformance cases compare (conformance/README.md): what every copy of the core must give for
     the same steps on the same base, on any version of IfcOpenShell. Not the file's bytes, nor the GlobalIds, nor the order of the
     instances: the classes and how many of each, the storeys and the grid, the elements with their storey, type, material,
     quantities and properties, the types, the materials with their category, properties and library references (since 1.5.0), the
-    rooms with what bounds them, the openings and what fills them, the classification (a material's too, since 1.8.0), the documents referred to (since 1.9.0, when there are any), the profiles' property sets (since 1.48.0, when there are any) and the place on earth. A property of another kind than a single or an enumerated value is given as set_properties takes it (since 1.48.0). Lengths are metres, areas square metres, volumes cubic metres and angles degrees, rounded to `digits`
+    rooms with what bounds them, the openings and what fills them, the classification (a material's too, since 1.8.0), the documents referred to (since 1.9.0, when there are any), the profiles' property sets (since 1.48.0, when there are any), the schedule, costs and parties (since 1.58.0, when there are any) and the place on earth. A property of another kind than a single or an enumerated value is given as set_properties takes it (since 1.48.0). Lengths are metres, areas square metres, volumes cubic metres and angles degrees, rounded to `digits`
     decimals, and every list is sorted. Elements are named by their class and name, which a conformance case keeps unique."""
     import math
     import ifcopenshell.util.element as ue
@@ -23971,6 +25632,9 @@ def facts(model, digits=3):
     except Exception:
         scale = 1.0
     factors = {"IfcQuantityLength": scale, "IfcQuantityArea": scale ** 2, "IfcQuantityVolume": scale ** 3}
+    for cls, kind in (("IfcQuantityArea", "AREAUNIT"), ("IfcQuantityVolume", "VOLUMEUNIT")):  # a model in millimetres may count areas in m2
+        if uu.get_project_unit(model, kind) is not None:
+            factors[cls] = float(uu.calculate_unit_scale(model, kind) or factors[cls])
 
     def num(v, factor=1.0):
         if v is None or isinstance(v, bool) or not isinstance(v, (int, float)):
@@ -24156,7 +25820,7 @@ def facts(model, digits=3):
                                "rotation": num(c["rotation"]), "scale": num(c["scale"])})
     return {"schema": getattr(model, "schema_identifier", None) or model.schema, "counts": dict(sorted(counts.items())), "storeys": storeys, "grid": grid, "elements": elements,
             "types": types, "materials": materials, "spaces": spaces, "openings": openings, "classification": classification, "site": site,
-            "georeferencing": georeferencing, **({"class_parents": dict(sorted(class_parents.items()))} if class_parents else {}),
+            "georeferencing": georeferencing, **({"class_parents": dict(sorted(class_parents.items()))} if class_parents else {}), **_work_facts(model, num),
             **({"documents": documents} if documents else {}), **({"profiles": profiles} if profiles else {})}
 
 
@@ -25413,7 +27077,75 @@ def _merge_issues(result, inputs, sources):
     return issues
 
 
-def merge_models(base, others, *, guid_conflict="new", placement="map", named=False, check=True):
+def _merge_party_key(rel):
+    """An assignment to an actor by its organisation (or person) and role, to tell whether two files name the same party."""
+    who = rel.RelatingActor.TheActor
+    org = _ChangeSet.party_of(who)
+    return (_ifc_text(org.Name).strip().lower() if org is not None else str(who.get_info(include_identifier=False, recursive=True)), _Actors.role_key(rel.ActingRole))
+
+
+def _merge_party_rels(model):
+    """The assignments of a model's project to an actor that is no occupant."""
+    return [r for r in sorted(model.by_type("IfcRelAssignsToActor"), key=lambda r: r.id()) if r.RelatingActor is not None and not r.RelatingActor.is_a("IfcOccupant")
+            and any(o.is_a("IfcProject") for o in r.RelatedObjects)]
+
+
+def _merge_party_same(o, base):
+    """The other model without the parties of its project that the base's project has as well, which then answer for both; the model
+    itself when there are none, else a copy. Returns (the model, [the organisation and role of each left out])."""
+    import ifcopenshell
+    known = {_merge_party_key(r) for r in _merge_party_rels(base)}
+    if not any(_merge_party_key(r) in known for r in _merge_party_rels(o)):
+        return o, []
+    o = ifcopenshell.file.from_string(o.to_string())
+    out = []
+
+    gone = set()
+
+    def unused(e):
+        i = e.id()
+        if i in gone or e.is_a("IfcOwnerHistory") or (e.is_a("IfcObjectDefinition") and not e.is_a("IfcActor")) or o.get_total_inverses(e):
+            return
+        inner = [v for x in e if x is not None for v in (x if isinstance(x, tuple) else (x,)) if isinstance(v, ifcopenshell.entity_instance) and v.id()]
+        gone.add(i)
+        o.remove(e)
+        for x in {v.id(): v for v in inner if v.id() not in gone}.values():
+            unused(x)
+    for r in _merge_party_rels(o):
+        if _merge_party_key(r) in known:
+            org = _ChangeSet.party_of(r.RelatingActor.TheActor)
+            out.append({"organization": _ifc_text(org.Name) if org is not None else None, "role": _Actors.role_key(r.ActingRole)[0], "elements": 0, "base": True})
+            left = [x for x in r.RelatedObjects if not x.is_a("IfcProject")]
+            if left:
+                r.RelatedObjects = left
+            else:
+                unused(r)
+    return o, out
+
+
+def _merge_party_elements(result, sources, o):
+    """The parties of an added model's project given its elements instead, so that each part of the merged model says who answers for
+    it; a model without elements leaves them the project's. Returns [{organization, role, elements, base: False}]."""
+    mine = []
+    for i, (f, _j) in sorted(sources.items()):
+        if f is o:
+            try:
+                mine.append(result.by_id(i))
+            except RuntimeError:
+                continue  # it was made and dropped again
+    elements = [e for e in mine if e.is_a("IfcElement") and not e.is_a("IfcFeatureElement")]
+    out = []
+    for r in mine:
+        if not r.is_a("IfcRelAssignsToActor") or r.RelatingActor is None or r.RelatingActor.is_a("IfcOccupant") or not any(x.is_a("IfcProject") for x in r.RelatedObjects):
+            continue
+        org = _ChangeSet.party_of(r.RelatingActor.TheActor)
+        out.append({"organization": _ifc_text(org.Name) if org is not None else None, "role": _Actors.role_key(r.ActingRole)[0], "elements": len(elements), "base": False})
+        if elements:
+            r.RelatedObjects = list(dict.fromkeys([x for x in r.RelatedObjects if not x.is_a("IfcProject")] + elements))
+    return out
+
+
+def merge_models(base, others, *, guid_conflict="new", placement="map", named=False, check=True, parties=False):
     """Merge IFC models into one: a model and its linked models (architecture, structure, building services, each its own file)
     become one file. Returns ``(merged, report)``; ``base`` and ``others`` are not changed. Not an operation of the catalogue.
 
@@ -25457,6 +27189,11 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", named=Fa
     units. The base's then stands for both, the other's occurrences are of the base's type, and nothing is said twice. What has the
     same name and other content is never merged: both are kept, and the report's ``named_conflicts`` says what differs.
 
+    ``parties`` (1.58.0) keeps who answers for what apart: the organisation each other model's project is assigned to
+    (IfcRelAssignsToActor; set_responsible_party writes it) is then assigned that model's elements instead of the common project,
+    whose own party stays the base's, and one that the base's project has too, in the same role, answers for both and is not
+    repeated. False, as before, leaves every party on the project.
+
     The schemas must be the same (``schema_identifier``), and the units of length, area, volume and plane angle; a model that
     differs is refused with a ModelOpsError. With ``check`` the merged model is checked with IfcOpenShell (the schema, and the EXPRESS
     WHERE, global and UNIQUE rules on what the merge made or changed) and refused when it has anything its inputs do not.
@@ -25476,7 +27213,8 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", named=Fa
     (``merged``, ``new`` with ``new_global_id``, ``base`` or ``other``); ``named``, the kinds merged by name, and ``named_conflicts``,
     each name both use for other content: ``{input, kind, ifc_class, name, system (a reference's classification), global_id (a
     type's), differs (the attributes and what is said about it that differ), resolution}`` (``both`` kept, or ``base`` when it
-    belongs to an object both models have, which keeps the base's); and ``issues``, what the check found new (empty), or None
+    belongs to an object both models have, which keeps the base's); ``parties`` in each input's record, with ``parties`` on, ``[{organization,
+    role, elements, base}]`` (how many elements it was given; ``base`` when the base's project has it already); and ``issues``, what the check found new (empty), or None
     without the check."""
     import ifcopenshell
     if guid_conflict not in MERGE_CHOICES:
@@ -25522,7 +27260,12 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", named=Fa
                     record["placements"], shared = _merge_lay(o, base, matrix, unit, "model %d" % n)
                     loads = _merge_loads(o, base, matrix, shared)
                     record["placements"] += loads.pop("placements")
+            told = []
+            if parties:
+                o, told = _merge_party_same(o, base)
             inputs.append({**merger.add(o, n, unit if matrix is not None else None), "placement": record, "loads": loads})
+            if parties:
+                inputs[-1]["parties"] = told + _merge_party_elements(result, merger.sources, o)
         report = {"schema": result.schema_identifier, "guid_conflict": guid_conflict, "placement": placement, "named": list(kinds), "inputs": inputs,
                   "conflicts": merger.conflicts, "named_conflicts": merger.differ, "issues": None}
         if check:
@@ -25537,9 +27280,429 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", named=Fa
     return result, report
 
 
+# ---- another schema for a model, and the file's header (1.58.0; Dataspatium's P-676 and P-683) -------------------------------------------
+# IfcOpenShell's Migrator (ifcopenshell.util.schema) copies a file instance by instance into one of another schema. It gives up on the
+# first class the new schema does not have, puts some values in the wrong attribute and makes values up for what the new schema requires,
+# so _ifc_migrator mends that: every instance keeps its STEP id and GlobalId, a class that went becomes the one the schema has for it or
+# its nearest superclass, and what has no place is left out and counted, class by class and attribute by attribute.
+MIGRATE_SCHEMAS = ("IFC2X3", "IFC4", "IFC4X3_ADD2")
+_MIGRATE_STYLES = {"IfcDoorStyle": "IfcDoorType", "IfcWindowStyle": "IfcWindowType"}  # deprecated in IFC4 since the types took over
+_MIGRATE_CLASSES = {
+    "IFC4": {
+        **_MIGRATE_STYLES, "IfcElectricDistributionPoint": "IfcElectricDistributionBoard", "IfcElectricalCircuit": "IfcDistributionCircuit",
+        "IfcElectricHeaterType": "IfcSpaceHeaterType", "IfcGasTerminalType": "IfcBurnerType", "IfcElectricalElement": "IfcBuildingElementProxy",
+        "IfcEquipmentElement": "IfcBuildingElementProxy", "IfcExtendedMaterialProperties": "IfcMaterialProperties"},
+    "IFC4X3_ADD2": {**_MIGRATE_STYLES, "IfcProxy": "IfcBuildingElementProxy"},
+}
+# Material properties that were classes of their own are sets of IfcMaterialProperties in IFC4, the attributes' names the properties'.
+_MIGRATE_MATERIAL = {
+    "IfcGeneralMaterialProperties": "Pset_MaterialCommon", "IfcThermalMaterialProperties": "Pset_MaterialThermal",
+    "IfcMechanicalMaterialProperties": "Pset_MaterialMechanical", "IfcMechanicalSteelMaterialProperties": "Pset_MaterialSteel",
+    "IfcMechanicalConcreteMaterialProperties": "Pset_MaterialConcrete", "IfcOpticalMaterialProperties": "Pset_MaterialOptical",
+    "IfcHygroscopicMaterialProperties": "Pset_MaterialHygroscopic", "IfcFuelProperties": "Pset_MaterialFuel",
+    "IfcWaterProperties": "Pset_MaterialWater", "IfcProductsOfCombustionProperties": "Pset_MaterialCombustion",
+}
+_RESOURCES = ("IfcConstructionEquipmentResource", "IfcConstructionMaterialResource", "IfcConstructionProductResource", "IfcCrewResource", "IfcLaborResource", "IfcSubContractResource")
+_MIGRATE_NAMES = {  # an attribute's old name by the class and the new name, where the Migrator's tables lack it or go a step wrong; None for no old one
+    **{(c, n): None for c in _RESOURCES for n in ("LongDescription", "Usage", "PredefinedType")}, ("IfcDocumentInformation", "Location"): None, ("IfcLibraryInformation", "Location"): None,
+    ("IfcObjective", "LogicalAggregator"): None, ("IfcAsymmetricIShapeProfileDef", "BottomFlangeEdgeRadius"): None, ("IfcImageTexture", "Parameter"): None,
+    ("IfcApproval", "TimeOfApproval"): "ApprovalDateTime", ("IfcApproval", "Status"): "ApprovalStatus", ("IfcApproval", "Level"): "ApprovalLevel", ("IfcApproval", "Qualifier"): "ApprovalQualifier",
+    ("IfcCostSchedule", "Identification"): "ID", ("IfcProcedure", "LongDescription"): None, ("IfcProcedure", "PredefinedType"): "ProcedureType",
+    ("IfcStairFlight", "NumberOfRisers"): "NumberOfRiser", ("IfcCurveStyleFontAndScaling", "CurveStyleFont"): "CurveFont", ("IfcMaterialRelationship", "MaterialExpression"): "Expression",
+    ("IfcStructuralCurveConnection", "AxisDirection"): "Axis", ("IfcFillAreaStyle", "ModelOrDraughting"): "ModelorDraughting"}
+_MIGRATE_DATES = ("IfcCalendarDate", "IfcLocalTime", "IfcDateAndTime", "IfcCoordinatedUniversalTimeOffset")
+
+
+def _migrate_duration(seconds):
+    """A number of seconds as an IfcDuration: whole days, or whole seconds, or with their decimals."""
+    sign, seconds = "-" if seconds < 0 else "", round(abs(seconds), 3)
+    return sign + ("P%dD" % (seconds / 86400) if seconds % 86400 == 0 else "PT%sS" % (("%.3f" % seconds).rstrip("0").rstrip(".")))
+
+
+def _ifc_migrator(old, new):
+    """IfcOpenShell's Migrator from old to the empty new, one schema later, with the mending above; `mapped` counts the classes that
+    became others, `lost` the values without a place, as Class.Attribute, and `unset` what the new schema requires and the file does
+    not say. Returns it and the function that names the new class of an old one, or None."""
+    import ifcopenshell
+    from ifcopenshell.util.schema import Migrator
+    source, target = ifcopenshell.schema_by_name(old.schema_identifier), ifcopenshell.schema_by_name(new.schema_identifier)
+    here = {d.name(): d for d in target.entities()}
+    renamed = _MIGRATE_CLASSES[str(new.schema_identifier).upper()]
+    classes, names = {}, {}
+    time_unit = _ChangeSet(old).seconds_per_time(make=False) if old.schema == "IFC2X3" else 1.0
+
+    def attributes(schema, cls):
+        key = (schema.name(), cls)
+        if key not in names:
+            names[key] = [a.name() for a in schema.declaration_by_name(cls).all_attributes()]
+        return names[key]
+
+    def class_of(cls):
+        """The new class of an old one: its own, the one named above, or its nearest superclass that can stand by itself; or None."""
+        if cls not in classes:
+            found = renamed.get(cls) or ("IfcMaterialProperties" if cls in _MIGRATE_MATERIAL else None)
+            decl = source.declaration_by_name(cls).as_entity()
+            while found is None and decl is not None:
+                found = decl.name() if decl.name() in here and not here[decl.name()].is_abstract() else None
+                decl = decl.supertype()
+            classes[cls] = found
+        return classes[cls]
+
+    def empty(e, name):
+        try:
+            return getattr(e, name) is None
+        except RuntimeError:  # an attribute never written, as IfcOpenShell has it
+            return True
+
+    class Upgrader(Migrator):
+        mapped, lost, unset = {}, {}, {}
+
+        def migrate(self, element, new_file):
+            if element.id() == 0 and element.is_a("IfcCountMeasure") and isinstance(element.wrappedValue, float) and element.wrappedValue == int(element.wrappedValue):
+                try:
+                    return new_file.create_entity("IfcCountMeasure", int(element.wrappedValue))  # a whole number since IFC4.3
+                except Exception:
+                    pass
+            return super().migrate(element, new_file)
+
+        def migrate_class(self, element, new_file):
+            cls = class_of(element.is_a())
+            if element.is_a("IfcQuantityCount") and "IfcQuantityNumber" in here and element.CountValue != int(element.CountValue):
+                cls = "IfcQuantityNumber"
+            return new_file.create_entity(cls, id=element.id())
+
+        def old_name(self, was, cls, name):
+            """The old class's name of an attribute that the new one has under another. The Migrator's table shifts some classes'
+            attributes a step (IfcTask's Status to LongDescription): only a name the new class does not have itself counts."""
+            table = self.attributes_mapping.get((new.schema, old.schema)) or {}
+            if name in attributes(source, was):
+                return None
+            named = _MIGRATE_NAMES[cls, name] if (cls, name) in _MIGRATE_NAMES else table.get(cls, {}).get(name) or ("CountValue" if cls == "IfcQuantityNumber" and name == "NumberValue" else None)
+            return named if named and named in attributes(source, was) and named not in attributes(target, cls) else None
+
+        def find_equivalent_attribute(self, new_element, attribute, element, attributes_mapping, reverse_mapping=False):
+            named = self.old_name(element.is_a(), new_element.is_a(), attribute.name())
+            return getattr(element, named) if named else None
+
+        def generate_default_value(self, attribute, new_file):
+            """What the new schema requires and the file does not say: a list's own NOTDEFINED, or an empty text; nothing is made up."""
+            import ifcopenshell.util.attribute as at
+            kind = at.get_primitive_type(attribute)
+            return "NOTDEFINED" if kind == "enum" and "NOTDEFINED" in at.get_enum_items(attribute) else "" if kind == "string" else None
+
+        def migrate_attribute(self, attribute, element, new_file, new_element, new_element_schema):
+            name = attribute.name()
+            value = getattr(element, name, None)
+            if isinstance(value, ifcopenshell.entity_instance) and value.is_a() in _MIGRATE_DATES:
+                kind = attribute.type_of_attribute()
+                kind = kind.declared_type().name() if hasattr(kind, "declared_type") else "IfcDate"
+                text = _upgrade_date(value, kind)
+                if text:
+                    setattr(new_element, name, text)
+                else:
+                    self.lose(element.is_a(), name)
+                return
+            if name == "CountValue" and isinstance(value, float) and value == int(value) and "IfcQuantityNumber" in here:
+                new_element.CountValue = int(value)
+                return
+            was = name if name in attributes(source, element.is_a()) else self.old_name(element.is_a(), new_element.is_a(), name)
+            held = getattr(element, was) if was else None
+            kind = attribute.type_of_attribute()
+            kind = kind.declared_type() if hasattr(kind, "declared_type") else None
+            if isinstance(held, (int, float, str)) and kind is not None and kind.as_select_type():  # a plain number that is one of several types now
+                typed = next(a for a in source.declaration_by_name(element.is_a()).all_attributes() if a.name() == was).type_of_attribute().declared_type().name()
+                try:
+                    setattr(new_element, name, new_file.create_entity(typed, held))
+                except Exception:
+                    self.lose(element.is_a(), was)
+                return
+            if name == "TimeLag" and isinstance(value, float):  # a sequence's lag, a number in the file's time unit in IFC2X3
+                if value:
+                    lag = new_file.create_entity("IfcDuration", _migrate_duration(value * time_unit))
+                    new_element.TimeLag = new_file.create_entity("IfcLagTime", LagValue=lag, DurationType="NOTDEFINED")
+                return
+            try:
+                super().migrate_attribute(attribute, element, new_file, new_element, new_element_schema)
+            except RuntimeError:
+                self.lose(element.is_a(), was or name)  # a value of another type there
+            if not attribute.optional() and empty(new_element, name):
+                key = "%s.%s" % (new_element.is_a(), name)
+                self.unset[key] = self.unset.get(key, 0) + 1
+
+        def lose(self, cls, name):
+            key = "%s.%s" % (cls, name)
+            self.lost[key] = self.lost.get(key, 0) + 1
+
+        def migrate_attributes(self, element, new_file, new_element, new_element_schema):
+            super().migrate_attributes(element, new_file, new_element, new_element_schema)
+            was, cls = element.is_a(), new_element.is_a()
+            if was != cls:
+                key = "%s > %s" % (was, cls)
+                self.mapped[key] = self.mapped.get(key, 0) + 1
+            if was in _MIGRATE_MATERIAL:
+                props = []
+                for a in source.declaration_by_name(was).all_attributes():
+                    v = getattr(element, a.name())
+                    if a.name() == "Material" or v is None:
+                        continue
+                    if isinstance(v, (tuple, list, ifcopenshell.entity_instance)):
+                        self.lose(was, a.name())
+                        continue
+                    kind = a.type_of_attribute().declared_type().name()
+                    try:
+                        props.append(new_file.create_entity("IfcPropertySingleValue", Name=a.name(), NominalValue=new_file.create_entity(kind, v)))
+                    except Exception:
+                        self.lose(was, a.name())
+                new_element.Name = _MIGRATE_MATERIAL[was]
+                new_element.Properties = props
+                for key in [k for k in self.unset if k.startswith("IfcMaterialProperties.")]:
+                    self.unset.pop(key)
+                return new_element
+            taken = set(attributes(target, cls)) | {self.old_name(was, cls, n) for n in attributes(target, cls)}
+            if was in _MIGRATE_STYLES:
+                new_element.PredefinedType = "DOOR" if was == "IfcDoorStyle" else "WINDOW"
+                if was == "IfcWindowStyle":
+                    new_element.PartitioningType = element.OperationType
+                    self.unset.pop("IfcWindowType.PartitioningType", None)
+                    taken.add("OperationType")
+            for i, name in enumerate(attributes(source, was)):
+                value = element[i]
+                if name not in taken and value not in (None, (), "", False, "NOTDEFINED"):
+                    self.lose(was, name)
+                elif isinstance(value, str) and name in attributes(target, cls) and empty(new_element, name):
+                    self.lose(was, name)  # a value the new schema's list does not have
+            return new_element
+
+    return Upgrader(), class_of
+
+
+_MIGRATE_TIMES = (("ScheduleStart", "ScheduleFinish", "ActualStart", "ActualFinish", "EarlyStart", "EarlyFinish", "LateStart", "LateFinish", "StatusTime"),
+                  ("ScheduleDuration", "ActualDuration", "RemainingTime", "FreeFloat", "TotalFloat"))
+
+
+def _migrate_carried(old):
+    """What IFC2X3 says by classes IFC4 has no successor of, though IFC4 has the place: a task's times (IfcScheduleTimeControl, IFC4's
+    IfcTaskTime) and a cost item's values (IfcRelAssociatesAppliedValue, IFC4's CostValues). Returns ({task's id: its IfcTaskTime's
+    attributes}, {item's id: [its values' ids]}, the ids of the time controls and the relationships that are carried whole)."""
+    if old.schema != "IFC2X3":
+        return {}, {}, {}
+    cs = _ChangeSet(old)
+    times, values, whole = {}, {}, {}
+    for task in old.by_type("IfcTask"):
+        _rel, tt = cs.old_time(task)
+        if tt is None:
+            continue
+        got = {name: cs.when(getattr(tt, name)) for name in _MIGRATE_TIMES[0]}
+        for name in _MIGRATE_TIMES[1]:
+            v = getattr(tt, name)
+            got[name] = None if v is None else _migrate_duration(float(v) * cs.seconds_per_time(make=False))
+        got.update(IsCritical=tt.IsCritical, Completion=tt.Completion)
+        times[task.id()] = {k: v for k, v in got.items() if v is not None}
+        whole[tt.id()] = "IfcScheduleTimeControl > IfcTaskTime"
+    for rel in old.by_type("IfcRelAssociatesAppliedValue"):
+        items = [x for x in rel.RelatedObjects or () if x.is_a("IfcCostItem")]
+        if rel.RelatingAppliedValue is None or not rel.RelatingAppliedValue.is_a("IfcCostValue") or len(items) != len(rel.RelatedObjects or ()):
+            continue
+        for x in items:
+            values.setdefault(x.id(), []).append(rel.RelatingAppliedValue.id())
+        whole[rel.id()] = "IfcRelAssociatesAppliedValue > IfcCostItem.CostValues"
+    return times, values, whole
+
+
+def _migrate_step(old, schema):
+    """A model (which is changed) one schema later: (the new model, {mapped, dropped, lost, unset})."""
+    import contextlib
+    import io
+    import ifcopenshell
+    new = ifcopenshell.file(schema=schema)
+    new.assign_header_from(old)
+    if schema != "IFC4":  # IFC4.3 has the styles themselves in an IfcStyledItem
+        for wrap in old.by_type("IfcPresentationStyleAssignment"):
+            for item in [x for x in old.get_inverse(wrap) if x.is_a("IfcStyledItem")]:
+                item.Styles = list(dict.fromkeys(s for st in item.Styles for s in (st.Styles if st.is_a("IfcPresentationStyleAssignment") else (st,)) if s.id()))
+    migrator, class_of = _ifc_migrator(old, new)
+    source = ifcopenshell.schema_by_name(old.schema_identifier)
+    times, values, whole = _migrate_carried(old)
+    dropped, mapped = {}, {}
+    # What the new schema has no class for goes first, so that nothing refers to it; a relationship or a shape that then holds nothing
+    # goes too. A style assignment's styles are in its items, so it goes unsaid.
+    dates = {e.id() for cls in _MIGRATE_DATES for e in (old.by_type(cls, False) if old.schema == "IFC2X3" else ())}
+    gone = [e.id() for e in old if class_of(e.is_a()) is None and e.is_a() not in _MIGRATE_DATES]
+    while gone:
+        emptied = set()
+        for i in gone:
+            try:
+                e = old.by_id(i)
+            except RuntimeError:
+                continue
+            around = [x.id() for x in old.get_inverse(e)]
+            if i in whole:
+                mapped[whole[i]] = mapped.get(whole[i], 0) + 1
+            elif not e.is_a("IfcPresentationStyleAssignment"):
+                dropped[e.is_a()] = dropped.get(e.is_a(), 0) + 1
+            old.remove(e)
+            for j in around:
+                x = old.by_id(j) if j != i else None
+                if x is not None and any((v is None or v == ()) and not a.optional() for v, a in zip(x, source.declaration_by_name(x.is_a()).all_attributes())):
+                    emptied.add(j)
+        gone = sorted(emptied)
+    with contextlib.redirect_stdout(io.StringIO()):  # the Migrator prints what it cannot match
+        # The highest id first: what the Migrator makes itself then gets ids above every one of the file's.
+        for i in sorted((e.id() for e in old), reverse=True):
+            if i not in dates:
+                migrator.migrate(old.by_id(i), new)
+    for i, got in times.items():
+        new.by_id(i).TaskTime = new.create_entity("IfcTaskTime", **got)
+    for i, held in values.items():
+        new.by_id(i).CostValues = [new.by_id(j) for j in held]
+    for k, n in migrator.mapped.items():
+        mapped[k] = mapped.get(k, 0) + n
+    return new, {"mapped": mapped, "dropped": dropped, "lost": dict(migrator.lost), "unset": dict(migrator.unset)}
+
+
+def migrate_schema(model, schema="IFC4X3_ADD2"):
+    """A model rewritten to a later schema (1.58.0): IFC2X3 to IFC4 or IFC4X3_ADD2, and IFC4 to IFC4X3_ADD2. Returns ``(migrated,
+    report)``; ``model`` is not changed. Not an operation of the catalogue, since it makes another file.
+
+    Every instance keeps its STEP id and its GlobalId. A class the schema does not have becomes the one it has for it (IfcDoorStyle is
+    IfcDoorType, IfcEquipmentElement IfcBuildingElementProxy) or its nearest superclass, a value goes to the attribute that took over,
+    IFC2X3's times of a task and values of a cost item go to IfcTaskTime and CostValues, and its material property classes become
+    IfcMaterialProperties. What has no place is left out and told, and nothing is made up: what the new schema requires and the file
+    does not say stays empty and is told too, for the schema check finds it.
+
+    The report: ``from``, ``schema``, ``steps`` (the schemas passed), ``instances``, ``mapped`` ({class > class: count}), ``dropped``
+    ({class: count}, what has no class there), ``lost`` ({Class.Attribute: count}), ``unset`` ({Class.Attribute: count}) and ``guids``
+    ({before, after, missing: the first 50 gone}).
+
+    An earlier schema is refused: what the later one can say, such as IFC 4.3's facilities and alignments or IFC4's tessellated and
+    swept shapes, has no place there, so the result would be another model with the same GlobalIds; export it from the program that
+    made it instead."""
+    import ifcopenshell
+    asked = str(schema or "").strip().upper()
+    asked = {"IFC4X3": "IFC4X3_ADD2"}.get(asked, asked)
+    now = str(model.schema_identifier).upper()
+    if asked not in MIGRATE_SCHEMAS:
+        raise ModelOpsError("schema must be IFC4 or IFC4X3_ADD2, not %r" % (schema,))
+    if now not in MIGRATE_SCHEMAS:
+        raise ModelOpsError("the model is %s, and only %s are migrated" % (now, " and ".join(MIGRATE_SCHEMAS[:2])))
+    if asked == now:
+        raise ModelOpsError("the model is %s already" % now)
+    first, last = MIGRATE_SCHEMAS.index(now), MIGRATE_SCHEMAS.index(asked)
+    if last < first:
+        raise ModelOpsError("a model is not taken back from %s to %s: what only the later schema can say has no place there; export it from the program that made it" % (now, asked))
+    guids = {r.GlobalId for r in model.by_type("IfcRoot")}
+    report = {"from": now, "schema": asked, "steps": list(MIGRATE_SCHEMAS[first + 1:last + 1]), "instances": 0, "mapped": {}, "dropped": {}, "lost": {}, "unset": {}}
+    limit = sys.getrecursionlimit()
+    sys.setrecursionlimit(max(limit, 20000))
+    try:
+        result = ifcopenshell.file.from_string(model.to_string())
+        for step in report["steps"]:
+            result, told = _migrate_step(result, step)
+            for key, counts in told.items():
+                if key == "unset":
+                    report[key] = counts  # the last step's: what an earlier one left empty is still empty, or not required any more
+                    continue
+                for k, n in counts.items():
+                    report[key][k] = report[key].get(k, 0) + n
+    finally:
+        sys.setrecursionlimit(limit)
+    kept = {r.GlobalId for r in result.by_type("IfcRoot")}
+    report["instances"] = sum(1 for _e in result)
+    report["guids"] = {"before": len(guids), "after": len(kept & guids), "missing": sorted(guids - kept)[:50]}
+    return result, report
+
+
+# The view definition the header of a written file declares, per schema: the names buildingSMART's validation service accepts are
+# CoordinationView_V2.0 for IFC2X3 and ReferenceView_V1.2 for IFC4, the base views those schemas have. IFC4X3_ADD2 accepts only
+# ReferenceView and Alignment-basedView, and bSI rule IFC430 places IfcExtrudedAreaSolid, IfcMaterialLayerSetUsage,
+# IfcRelConnectsPathElements and IfcRelSpaceBoundary outside the IFC4.3 Reference View, so there the header says 'ViewDefinition
+# [notYetAssigned]', the neutral form of buildingSMART's own example files, rather than claim a view the file does not follow.
+HEADER_VIEWS = {"IFC2X3": "CoordinationView_V2.0", "IFC4": "ReferenceView_V1.2", "IFC4X3": None}
+HEADER_VALID = {"IFC2X3": ("CoordinationView_V2.0", "SpaceBoundaryAddonView", "BasicFMHandoverView", "StructuralAnalysisView"),
+                "IFC4": ("ReferenceView_V1.2", "IFC4Precast"), "IFC4X3": ("ReferenceView", "Alignment-basedView")}
+# What programs write for a person or an organisation nobody gave.
+HEADER_PLACEHOLDERS = ("", "none", "unknown", "undefined", "not defined", "not specified", "nobody", "n/a", "-", "?")
+
+
+def _header_view(entries, schema, new):
+    """FILE_DESCRIPTION.description: the entries (Comment, ExchangeRequirement, Option ...) kept, and the ViewDefinition entry the
+    schema's (HEADER_VIEWS) on a new file, or on a file whose own names no view the validation service accepts for its schema; a file's
+    valid view stays, since it is its author's statement."""
+    entries = [str(e) for e in (entries or ()) if str(e).strip()]
+    views = [e for e in entries if e.strip().startswith("ViewDefinition")]
+    named = []
+    for e in views:
+        found = re.search(r"\[(.*)\]", e)
+        named += [v.strip() for v in (found.group(1) if found else "").split(",") if v.strip()]
+    valid = HEADER_VALID.get(schema, ())
+    if not new and named and all(v in valid or "AddOnView" in v for v in named) and all(re.match(r"^ViewDefinition \[", e.strip()) for e in views):
+        return tuple(entries)
+    return tuple(["ViewDefinition [%s]" % (HEADER_VIEWS.get(schema) or "notYetAssigned")] + [e for e in entries if e not in views])
+
+
+def set_header(model, file_name=None, *, application=None, author=None, organization=None, authorization=None, new=False):
+    """The STEP header of a model about to be written (1.58.0; buildingSMART's header guide): FILE_DESCRIPTION with the view definition
+    (_header_view) and implementation level '2;1', and FILE_NAME with the file's name (a path is cut to it; None keeps the header's), the
+    time in ISO 8601 (UTC), the preprocessor and the originating system, 'developer - name - version' as the validation service reads it.
+    ``application`` is the host's {name, version, developer}; without it ifc-model-ops is the preprocessor and the originating system
+    stays. ``author``, ``organization`` and ``authorization`` are personal data: None keeps what the file says (a ``new`` file's are then
+    empty), a text or a list of texts is written, and "" empties it. A file changed keeps the originating system of another program.
+    Returns header_facts(model)."""
+    import datetime
+    import ifcopenshell
+    header, name = model.header, model.header.file_name
+    schema = "IFC4X3" if str(model.schema).upper().startswith("IFC4X3") else str(model.schema).upper()
+    given = {k: str((application or {}).get(k) or "").strip()[:255] for k in ("name", "version", "developer")}
+    if application is not None and not given["name"]:
+        raise ModelOpsError("application is {name, version, developer}, and its name is required")
+    header.file_description.description = _header_view(header.file_description.description, schema, new)
+    header.file_description.implementation_level = "2;1"
+    said = str(name.name or "") if file_name is None else str(file_name)
+    name.name = said.replace("\\", "/").rsplit("/", 1)[-1] or "model.ifc"
+    name.time_stamp = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat()
+    name.preprocessor_version = "%s (IfcOpenShell %s)" % (("%s %s" % (given["name"], given["version"])).strip() if application else "ifc-model-ops %s" % __version__, ifcopenshell.version)
+    origin = str(name.originating_system or "").strip()
+    if application and (new or not origin or origin.startswith("IfcOpenShell") or origin.startswith(given["developer"] or given["name"]) or origin.startswith(given["name"])):
+        name.originating_system = " - ".join(x for x in (given["developer"] or given["name"], given["name"], given["version"]) if x)
+    texts = lambda v: tuple(str(x or "").strip()[:255] for x in (v if isinstance(v, (list, tuple)) else (v,))) or ("",)  # noqa: E731
+    if author is not None or new:
+        name.author = texts(author)
+    if organization is not None or new:
+        name.organization = texts(organization)
+    if authorization is not None or new:
+        name.authorization = texts(authorization)[0]
+    return header_facts(model)
+
+
+def header_facts(model):
+    """What the file's header says (1.58.0): {file_name, time_stamp, author: [...], organization: [...], authorization, preprocessor,
+    originating_system, description: [...], schema, people: what it says of persons and their computers, that is the author,
+    organisation and authorisation that are given and a name with a path}."""
+    fn, about = model.header.file_name, model.header.file_description
+    author, organization = ([str(v) for v in x or () if str(v or "").strip()] for x in (fn.author, fn.organization))
+    name, authorization = str(fn.name or ""), str(fn.authorization or "")
+    people = [v for v in author + organization + [authorization] if v.strip().lower() not in HEADER_PLACEHOLDERS] + ([name] if "/" in name or "\\" in name else [])
+    return {"file_name": name, "time_stamp": str(fn.time_stamp or ""), "author": author, "organization": organization, "authorization": authorization, "preprocessor": str(fn.preprocessor_version or ""),
+            "originating_system": str(fn.originating_system or ""), "description": [str(x) for x in about.description or ()], "schema": model.schema_identifier, "people": people}
+
+
+def _header_anonymise(model):
+    """FILE_NAME's author, organisation and authorisation emptied and a path cut to the file's name; whether it said any of it."""
+    if not header_facts(model)["people"]:
+        return False
+    fn = model.header.file_name
+    fn.name = str(fn.name or "").replace("\\", "/").rsplit("/", 1)[-1]
+    fn.author, fn.organization, fn.authorization = ("",), ("",), ""
+    return True
+
+
+# ---- end of another schema and the file's header -----------------------------------------------------------------------------------------
+
+
 # ---- the public names --------------------------------------------------------------------------------------------------------
 # The names above keep the wheel's, so that each copy of the core is a diff away from the others. These are the ones to use.
 ChangeSet = _ChangeSet
 topology = _ifc_topology
 __all__ = ["FORM", "__version__", "ModelOpsError", "DataspatiumError", "ChangeSet", "topology", "new_model", "facts", "read_properties", "FACT_CLASSES",
-           "derived_global_id", "catalogue", "entity_attributes", "merge_models", "MERGE_CHOICES", "MERGE_PLACEMENTS", "MERGE_NAMED", "georeference_report"]
+           "derived_global_id", "catalogue", "entity_attributes", "merge_models", "MERGE_CHOICES", "MERGE_PLACEMENTS", "MERGE_NAMED", "georeference_report", "migrate_schema", "MIGRATE_SCHEMAS",
+           "set_header", "header_facts"]
