@@ -655,6 +655,24 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Types edited further** (1.57.0, catalogue 1.48.0): `edit_type` takes `profile`, `material` and `material_category` for a column, beam or
   footing type, whose elements follow; a layer's `role` may be a text of its own, is kept when left out of `edit_type`, and a membrane may
   be 0 m thick (IFC4 and later). A footing swept along a wall gets its Length, Width and Height the right way round.
+- **The work's schedule** (1.58.0, catalogue 1.49.0): `create_work_schedule`, `create_task` (a task in a schedule or in another task, or a
+  milestone), `set_task_time` (planned and actual days, duration and completion) and `link_tasks` (order, with a lag in days) write
+  `IfcWorkSchedule`, `IfcTask`, `IfcTaskTime` and `IfcRelSequence`, and IFC2X3's `IfcScheduleTimeControl`. A date that contradicts the start
+  and duration given is refused. `schedule_facts` reads it all back.
+- **Costs** (1.58.0, catalogue 1.49.0): `create_cost_schedule`, `create_cost_item` (values with a category and a unit basis, quantities of its
+  own) and `assign_cost`, which gives an item the elements it covers and lets it follow their own base quantities. No price is looked up
+  and no sum is written. `cost_facts` reads them back, and `delete_elements` deletes items and schedules.
+- **Units, contexts and true north** (1.58.0, catalogue 1.49.0): `set_units` changes the project's units with every length, area, volume and
+  angle recalculated (`convert` true), or the units alone, and refuses a file that holds one it cannot convert with certainty;
+  `create_context` makes a representation context or sub-context, and `set_true_north` turns or removes true north. `project_facts` reads them.
+- **An element of any class** (1.58.0, catalogue 1.49.0): `create_element` takes every concrete `IfcElement` class of the file's schema, also
+  without a shape: it then has its type's, or a place alone. An opening or another feature of an element is refused with the reason.
+- **Who answers for what** (1.58.0, catalogue 1.49.0): `assign_actor` gives elements an organisation in a role (`IfcRelAssignsToActor`), and
+  `merge_models(..., parties=True)` gives each file's elements the party its project had. `party_facts` reads the parties back.
+- **Another schema** (1.58.0): `migrate_schema(model, schema)` gives an IFC2X3 model as IFC4 or IFC4X3_ADD2 and an IFC4 model as IFC4X3_ADD2, with
+  every GlobalId and STEP id kept, and a report of what became another class, was left out or is missing. An earlier schema is refused.
+- **The file's header** (1.58.0): `set_header` writes FILE_DESCRIPTION and FILE_NAME as buildingSMART's guide has them, `header_facts` reads
+  them, and `tidy_owner_history` with `anonymise` empties the author, organisation and authorisation there too.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

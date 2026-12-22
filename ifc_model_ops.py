@@ -22,6 +22,8 @@ and writes it. The one file the module reads is the catalogue, and only when ``c
   steps give the same GlobalIds wherever they run; a derived GlobalId the model holds already is refused.
 - ``new_model()`` is a new model as a client starts one, and ``facts(model)`` the facts of a model that the conformance cases
   compare (conformance/README.md): what every copy of the core must give for the same steps, on any version of IfcOpenShell.
+- ``migrate_schema(model, schema)`` gives the model in a later schema and what did not follow, and ``set_header`` and ``header_facts``
+  write and read the file's header (1.58.0).
 - ``merge_models(base, others)`` makes one model of a model and its linked models (B-199): identity by GlobalId, the base's
   project, units and contexts kept. It is not an operation of the catalogue.
 
@@ -3810,14 +3812,24 @@ class _Schedules:
         """The tasks a schedule controls that are nested in no other, in order."""
         return list(dict.fromkeys(t for t in self.phase_tasks(schedule) if self.nested_in(t) is None))
 
+    def every_task(self, schedule):
+        """The tasks of a schedule with those nested in them, each once."""
+        out, queue = {}, list(self.phase_tasks(schedule))
+        while queue:
+            t = queue.pop(0)
+            if t.id() not in out:
+                out[t.id()] = t
+                queue += self.nested_under(t, "IfcTask")
+        return list(out.values())
+
     def span_schedule(self, schedule):
-        """phase_span, in IFC2X3 too: a schedule's start and finish made to span its root tasks', where they have dates."""
+        """phase_span, in IFC2X3 too: a schedule's start and finish made to span its tasks', nested ones too, where they have dates."""
         if schedule is None or not schedule.is_a("IfcWorkSchedule"):
             return
         if self.m.schema != "IFC2X3":
             self.phase_span(schedule)
             return
-        found = [self.times(t) for t in self.root_tasks(schedule)]
+        found = [self.times(t) for t in self.every_task(schedule)]
         for name, day in (("StartTime", min((t["start"][:10] for t in found if t["start"]), default=None)), ("FinishTime", max((t["finish"][:10] for t in found if t["finish"]), default=None))):
             was = getattr(schedule, name)
             if day and (self.when(was) or "")[:10] != day:
@@ -5751,6 +5763,25 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors):
             slab (edit_slab_opening), a recess in a wall (edit_recess), a stair (edit_stair) and a terrain's heights (edit_terrain).
         edit_type {..., profile, material, material_category}
             a column, beam or footing type and its elements (apply_profile_change); a layer's role as a text, and layers 0 m thick.
+
+    Since 1.58.0 (catalogue 1.49.0), the work's schedule, its costs and the project's basis (_Schedules, _Costs, _Units, _Actors):
+
+        create_work_schedule {name, identification, description, predefined_type, start, finish, plan}
+        create_task {schedule, parent, name, identification, description, predefined_type, milestone, start, finish, duration, after}
+        set_task_time {task, start, finish, duration, completion, actual_start, actual_finish}
+        link_tasks {from, to, type, lag, remove}
+            an IfcWorkSchedule with its tasks, milestones, days and order; schedule_facts reads them back.
+        create_cost_schedule {name, identification, description, predefined_type, status, currency}
+        create_cost_item {schedule, parent, name, identification, description, values, quantities}
+        assign_cost {item, ids, quantity_name, remove}
+            a bill of cost items with their values, quantities and elements; cost_facts reads them back.
+        set_units {length, area, volume, angle, currency, convert}
+        create_context {type, identifier, target_view, parent, precision}
+        set_true_north {angle}
+            the project's units with every number recalculated, its contexts and true north; project_facts reads them back.
+        assign_actor {ids, organization, role, user_role, remove}
+            the organisation that has a role for elements; party_facts reads the parties back.
+    and create_element takes every concrete IfcElement class of the schema, also without a shape.
 
     Since catalogue 1.48.0, repairs of files that other programs wrote. None guesses: `repairs` has a record per step of what it
     found, changed and left with why, and the notes say it in words; what stays keeps its GlobalId and its place in the world:
@@ -17039,9 +17070,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors):
         return None
 
     def phase_span(self, schedule):
-        """A schedule's StartTime and FinishTime made to span its tasks' scheduled dates, where they have them."""
+        """A schedule's StartTime and FinishTime made to span its tasks' scheduled dates, those of nested tasks too, where they have them."""
         starts, finishes = [], []
-        for t in self.phase_tasks(schedule):
+        for t in self.every_task(schedule):
             tt = getattr(t, "TaskTime", None)
             if tt is not None and tt.ScheduleStart:
                 starts.append(str(tt.ScheduleStart))
@@ -25532,12 +25563,36 @@ def georeference_report(model):
             "building_distance": distance, "issues": issues}
 
 
+def _work_facts(model, num):
+    """The facts of the schedule, the costs and who answers for what, by names instead of GlobalIds, each only when the model has any
+    (1.58.0); with what these operations left out, a model gives the same facts as before."""
+    import json
+    cs, out = _ChangeSet(model), {}
+    label = lambda guid: None if guid is None else "%s %s" % (model.by_guid(guid).is_a(), model.by_guid(guid).Name)  # noqa: E731
+    keep = lambda row, *keys: {k: num(row[k]) for k in keys}  # noqa: E731
+    order = lambda rows: sorted(rows, key=lambda x: json.dumps(x, sort_keys=True))  # noqa: E731
+    if model.by_type("IfcWorkControl"):
+        got = cs.schedule_facts()
+        out["schedules"] = order({**keep(x, "name", "identification", "predefined_type", "start", "finish"), "plan": label(x["plan"])} for x in got["schedules"])
+        out["tasks"] = order({**keep(x, "name", "identification", "predefined_type", "milestone", "start", "finish", "duration", "completion", "actual_start", "actual_finish"), "schedule": label(x["schedule"]),
+                              "parent": label(x["parent"]), "after": order([label(a["task"]), a["type"], num(a["lag"])] for a in x["after"])} for x in got["tasks"])
+    if model.by_type("IfcCostItem"):
+        got = cs.cost_facts()
+        out["costs"] = {"currency": got["currency"], "items": order({
+            **keep(x, "name", "identification"), "schedule": label(x["schedule"]), "parent": label(x["parent"]), "elements": sorted(label(g) for g in x["elements"]),
+            "values": [{"amount": num(v["amount"]), "category": v["category"], "unit_basis": None if v["unit_basis"] is None else keep(v["unit_basis"], "value", "unit")} for v in x["values"]],
+            "quantities": order({**keep(q, "name", "value", "unit"), "element": label(q["element"])} for q in x["quantities"])} for x in got["items"])}
+    if model.by_type("IfcActor"):
+        out["parties"] = order({**keep(x, "organization", "designation", "role", "user_role", "project"), "assigned": sorted(label(g) for g in x["ids"])} for x in cs.party_facts())
+    return out
+
+
 def facts(model, digits=3):
     """The facts of a model that the conformance cases compare (conformance/README.md): what every copy of the core must give for
     the same steps on the same base, on any version of IfcOpenShell. Not the file's bytes, nor the GlobalIds, nor the order of the
     instances: the classes and how many of each, the storeys and the grid, the elements with their storey, type, material,
     quantities and properties, the types, the materials with their category, properties and library references (since 1.5.0), the
-    rooms with what bounds them, the openings and what fills them, the classification (a material's too, since 1.8.0), the documents referred to (since 1.9.0, when there are any), the profiles' property sets (since 1.48.0, when there are any) and the place on earth. A property of another kind than a single or an enumerated value is given as set_properties takes it (since 1.48.0). Lengths are metres, areas square metres, volumes cubic metres and angles degrees, rounded to `digits`
+    rooms with what bounds them, the openings and what fills them, the classification (a material's too, since 1.8.0), the documents referred to (since 1.9.0, when there are any), the profiles' property sets (since 1.48.0, when there are any), the schedule, costs and parties (since 1.58.0, when there are any) and the place on earth. A property of another kind than a single or an enumerated value is given as set_properties takes it (since 1.48.0). Lengths are metres, areas square metres, volumes cubic metres and angles degrees, rounded to `digits`
     decimals, and every list is sorted. Elements are named by their class and name, which a conformance case keeps unique."""
     import math
     import ifcopenshell.util.element as ue
@@ -25547,6 +25602,9 @@ def facts(model, digits=3):
     except Exception:
         scale = 1.0
     factors = {"IfcQuantityLength": scale, "IfcQuantityArea": scale ** 2, "IfcQuantityVolume": scale ** 3}
+    for cls, kind in (("IfcQuantityArea", "AREAUNIT"), ("IfcQuantityVolume", "VOLUMEUNIT")):  # a model in millimetres may count areas in m2
+        if uu.get_project_unit(model, kind) is not None:
+            factors[cls] = float(uu.calculate_unit_scale(model, kind) or factors[cls])
 
     def num(v, factor=1.0):
         if v is None or isinstance(v, bool) or not isinstance(v, (int, float)):
@@ -25732,7 +25790,7 @@ def facts(model, digits=3):
                                "rotation": num(c["rotation"]), "scale": num(c["scale"])})
     return {"schema": getattr(model, "schema_identifier", None) or model.schema, "counts": dict(sorted(counts.items())), "storeys": storeys, "grid": grid, "elements": elements,
             "types": types, "materials": materials, "spaces": spaces, "openings": openings, "classification": classification, "site": site,
-            "georeferencing": georeferencing, **({"class_parents": dict(sorted(class_parents.items()))} if class_parents else {}),
+            "georeferencing": georeferencing, **({"class_parents": dict(sorted(class_parents.items()))} if class_parents else {}), **_work_facts(model, num),
             **({"documents": documents} if documents else {}), **({"profiles": profiles} if profiles else {})}
 
 

@@ -64,6 +64,16 @@ class ScheduleTest(Case):
                     self.assertEqual(len(model.by_type("IfcRelAssignsToControl")), 1)
                     self.assertEqual(cs.refs["new-1"].HasContext[0].is_a(), "IfcRelDeclares")
 
+    def test_schedule_spans_nested_tasks(self):
+        """A task without days of its own does not hide those of the tasks in it."""
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                _, cs = self.start(schema, [self.OPS[0], {"tool": "create_task", "schedule": "Main", "name": "All", "identification": "1"},
+                                            {"tool": "create_task", "parent": "All", "name": "Part", "identification": "1.1", "start": "2027-03-01", "duration": 3},
+                                            {"tool": "create_task", "schedule": "Main", "name": "Done", "identification": "2", "milestone": True, "start": "2027-03-20"}])
+                got = cs.schedule_facts()["schedules"][0]
+                self.assertEqual((got["start"], got["finish"]), ("2027-03-01", "2027-03-20"))
+
     def test_times(self):
         """set_task_time changes what is given alone, keeps the time of day, and takes off what is empty."""
         for schema in SCHEMAS:

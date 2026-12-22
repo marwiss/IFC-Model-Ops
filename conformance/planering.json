@@ -1,0 +1,1029 @@
+{
+ "form": "dataspatium-tools/1",
+ "catalogue": "1.49.0",
+ "name": "planering",
+ "title": "Planering, the time, cost and basis of a small work",
+ "description": "Two walls and a boiler without a shape in a model in millimetres, a plan context with a footprint sub-context and true north, the work schedule with a task in two parts, their order and a milestone, a budget whose items follow the walls' net side area or have a quantity of their own, and the organisations that answer for the model, the walls and the boiler.",
+ "base": {
+  "schema": "IFC4X3_ADD2"
+ },
+ "changeset_id": "planering",
+ "calls": [
+  [
+   "set_units",
+   {
+    "length": "mm",
+    "area": null,
+    "volume": null,
+    "angle": null,
+    "currency": "SEK",
+    "convert": null
+   }
+  ],
+  [
+   "create_context",
+   {
+    "type": "Plan",
+    "identifier": null,
+    "target_view": null,
+    "parent": null,
+    "precision": null
+   }
+  ],
+  [
+   "create_context",
+   {
+    "type": "Plan",
+    "identifier": "FootPrint",
+    "target_view": "PLAN_VIEW",
+    "parent": "new-1",
+    "precision": null
+   }
+  ],
+  [
+   "set_true_north",
+   {
+    "angle": 5
+   }
+  ],
+  [
+   "create_storeys_and_grid",
+   {
+    "storeys": [
+     {
+      "name": "Plan 1",
+      "elevation": 0,
+      "description": null,
+      "long_name": null
+     }
+    ],
+    "building": null,
+    "grid": null
+   }
+  ],
+  [
+   "set_responsible_party",
+   {
+    "organization": "Example Architects",
+    "role": "ARCHITECT",
+    "user_role": null,
+    "designation": "A",
+    "contact_role": null,
+    "contact_person": null
+   }
+  ],
+  [
+   "create_wall",
+   {
+    "storey": "Plan 1",
+    "start": [
+     0,
+     0
+    ],
+    "end": [
+     6,
+     0
+    ],
+    "thickness": 0.2,
+    "height": 2.7,
+    "name": "Wall 1",
+    "type": null,
+    "base": null,
+    "partition": null,
+    "load_bearing": null,
+    "status": null,
+    "slant": null,
+    "through": null
+   }
+  ],
+  [
+   "create_wall",
+   {
+    "storey": "Plan 1",
+    "start": [
+     6,
+     0
+    ],
+    "end": [
+     6,
+     4
+    ],
+    "thickness": 0.2,
+    "height": 2.7,
+    "name": "Wall 2",
+    "type": null,
+    "base": null,
+    "partition": null,
+    "load_bearing": null,
+    "status": null,
+    "slant": null,
+    "through": null
+   }
+  ],
+  [
+   "create_element",
+   {
+    "storey": "Plan 1",
+    "ifc_class": "IfcBoiler",
+    "predefined_type": "WATER",
+    "object_type": null,
+    "name": "Boiler",
+    "at": [
+     3,
+     2
+    ],
+    "z": 0,
+    "rotation": null,
+    "shape": null,
+    "stair": null,
+    "part_of": null,
+    "host": null,
+    "type": null,
+    "curtain": null,
+    "part_names": null,
+    "ramp": null,
+    "railing": null
+   }
+  ],
+  [
+   "create_work_schedule",
+   {
+    "name": "Main schedule",
+    "identification": "S1",
+    "description": null,
+    "predefined_type": "PLANNED",
+    "start": "2027-03-01",
+    "finish": null,
+    "plan": null
+   }
+  ],
+  [
+   "create_task",
+   {
+    "schedule": "new-6",
+    "parent": null,
+    "name": "Structure",
+    "identification": "1",
+    "description": null,
+    "predefined_type": null,
+    "milestone": null,
+    "start": null,
+    "finish": null,
+    "duration": null,
+    "after": null
+   }
+  ],
+  [
+   "create_task",
+   {
+    "schedule": null,
+    "parent": "new-7",
+    "name": "Walls",
+    "identification": "1.1",
+    "description": null,
+    "predefined_type": "CONSTRUCTION",
+    "milestone": null,
+    "start": "2027-03-01",
+    "finish": null,
+    "duration": 10,
+    "after": null
+   }
+  ],
+  [
+   "create_task",
+   {
+    "schedule": null,
+    "parent": "new-7",
+    "name": "Boiler",
+    "identification": "1.2",
+    "description": null,
+    "predefined_type": "INSTALLATION",
+    "milestone": null,
+    "start": "2027-03-15",
+    "finish": null,
+    "duration": 2,
+    "after": null
+   }
+  ],
+  [
+   "create_task",
+   {
+    "schedule": "new-6",
+    "parent": null,
+    "name": "Structure done",
+    "identification": "2",
+    "description": null,
+    "predefined_type": null,
+    "milestone": true,
+    "start": "2027-03-20",
+    "finish": null,
+    "duration": null,
+    "after": [
+     "new-9"
+    ]
+   }
+  ],
+  [
+   "link_tasks",
+   {
+    "from": "new-8",
+    "to": "new-9",
+    "type": "FINISH_START",
+    "lag": 2,
+    "remove": null
+   }
+  ],
+  [
+   "set_task_time",
+   {
+    "task": "new-8",
+    "start": null,
+    "finish": null,
+    "duration": null,
+    "completion": 0.5,
+    "actual_start": "2027-03-02",
+    "actual_finish": null
+   }
+  ],
+  [
+   "create_cost_schedule",
+   {
+    "name": "Budget",
+    "identification": "B1",
+    "description": null,
+    "predefined_type": "BUDGET",
+    "status": null,
+    "currency": null
+   }
+  ],
+  [
+   "create_cost_item",
+   {
+    "schedule": "new-11",
+    "parent": null,
+    "name": "Walls",
+    "identification": "1",
+    "description": null,
+    "values": [
+     {
+      "amount": 1500,
+      "category": "Labor",
+      "unit_basis": null
+     },
+     {
+      "amount": 900,
+      "category": "Material",
+      "unit_basis": null
+     }
+    ],
+    "quantities": null
+   }
+  ],
+  [
+   "create_cost_item",
+   {
+    "schedule": "new-11",
+    "parent": null,
+    "name": "Paint",
+    "identification": "2",
+    "description": null,
+    "values": [
+     {
+      "amount": 80,
+      "category": null,
+      "unit_basis": {
+       "value": 1,
+       "unit": "m2"
+      }
+     }
+    ],
+    "quantities": [
+     {
+      "name": "Painted area",
+      "value": 54,
+      "unit": "m2"
+     }
+    ]
+   }
+  ],
+  [
+   "assign_cost",
+   {
+    "item": "new-12",
+    "ids": [
+     "new-3",
+     "new-4"
+    ],
+    "quantity_name": "NetSideArea",
+    "remove": null
+   }
+  ],
+  [
+   "assign_actor",
+   {
+    "ids": [
+     "new-3",
+     "new-4"
+    ],
+    "organization": "Example Construction",
+    "role": "CONTRACTOR",
+    "user_role": null,
+    "remove": null
+   }
+  ],
+  [
+   "assign_actor",
+   {
+    "ids": [
+     "new-5"
+    ],
+    "organization": "Example Heating",
+    "role": "USERDEFINED",
+    "user_role": "Installer",
+    "remove": null
+   }
+  ]
+ ],
+ "steps": [
+  {
+   "tool": "set_units",
+   "length": "mm",
+   "currency": "SEK"
+  },
+  {
+   "tool": "create_context",
+   "type": "Plan"
+  },
+  {
+   "tool": "create_context",
+   "type": "Plan",
+   "identifier": "FootPrint",
+   "target_view": "PLAN_VIEW",
+   "parent": "new-1"
+  },
+  {
+   "tool": "set_true_north",
+   "angle": 5
+  },
+  {
+   "tool": "create_storeys_and_grid",
+   "storeys": [
+    {
+     "name": "Plan 1",
+     "elevation": 0
+    }
+   ],
+   "grid": null
+  },
+  {
+   "tool": "set_responsible_party",
+   "organization": "Example Architects",
+   "role": "ARCHITECT",
+   "designation": "A"
+  },
+  {
+   "tool": "create_wall",
+   "storey": "Plan 1",
+   "start": [
+    0,
+    0
+   ],
+   "end": [
+    6,
+    0
+   ],
+   "thickness": 0.2,
+   "height": 2.7,
+   "name": "Wall 1"
+  },
+  {
+   "tool": "create_wall",
+   "storey": "Plan 1",
+   "start": [
+    6,
+    0
+   ],
+   "end": [
+    6,
+    4
+   ],
+   "thickness": 0.2,
+   "height": 2.7,
+   "name": "Wall 2"
+  },
+  {
+   "tool": "create_element",
+   "storey": "Plan 1",
+   "ifc_class": "IfcBoiler",
+   "predefined_type": "WATER",
+   "object_type": null,
+   "name": "Boiler",
+   "at": [
+    3,
+    2
+   ],
+   "z": 0,
+   "rotation": null,
+   "shape": null,
+   "stair": null,
+   "part_of": null,
+   "host": null
+  },
+  {
+   "tool": "create_work_schedule",
+   "name": "Main schedule",
+   "identification": "S1",
+   "predefined_type": "PLANNED",
+   "start": "2027-03-01"
+  },
+  {
+   "tool": "create_task",
+   "schedule": "new-6",
+   "name": "Structure",
+   "identification": "1"
+  },
+  {
+   "tool": "create_task",
+   "parent": "new-7",
+   "name": "Walls",
+   "identification": "1.1",
+   "predefined_type": "CONSTRUCTION",
+   "start": "2027-03-01",
+   "duration": 10
+  },
+  {
+   "tool": "create_task",
+   "parent": "new-7",
+   "name": "Boiler",
+   "identification": "1.2",
+   "predefined_type": "INSTALLATION",
+   "start": "2027-03-15",
+   "duration": 2
+  },
+  {
+   "tool": "create_task",
+   "schedule": "new-6",
+   "name": "Structure done",
+   "identification": "2",
+   "milestone": true,
+   "start": "2027-03-20",
+   "after": [
+    "new-9"
+   ]
+  },
+  {
+   "tool": "link_tasks",
+   "from": "new-8",
+   "to": "new-9",
+   "type": "FINISH_START",
+   "lag": 2
+  },
+  {
+   "tool": "set_task_time",
+   "task": "new-8",
+   "completion": 0.5,
+   "actual_start": "2027-03-02"
+  },
+  {
+   "tool": "create_cost_schedule",
+   "name": "Budget",
+   "identification": "B1",
+   "predefined_type": "BUDGET"
+  },
+  {
+   "tool": "create_cost_item",
+   "schedule": "new-11",
+   "name": "Walls",
+   "identification": "1",
+   "values": [
+    {
+     "amount": 1500,
+     "category": "Labor"
+    },
+    {
+     "amount": 900,
+     "category": "Material"
+    }
+   ]
+  },
+  {
+   "tool": "create_cost_item",
+   "schedule": "new-11",
+   "name": "Paint",
+   "identification": "2",
+   "values": [
+    {
+     "amount": 80,
+     "unit_basis": {
+      "value": 1,
+      "unit": "m2"
+     }
+    }
+   ],
+   "quantities": [
+    {
+     "name": "Painted area",
+     "value": 54,
+     "unit": "m2"
+    }
+   ]
+  },
+  {
+   "tool": "assign_cost",
+   "item": "new-12",
+   "ids": [
+    "new-3",
+    "new-4"
+   ],
+   "quantity_name": "NetSideArea"
+  },
+  {
+   "tool": "assign_actor",
+   "ids": [
+    "new-3",
+    "new-4"
+   ],
+   "organization": "Example Construction",
+   "role": "CONTRACTOR"
+  },
+  {
+   "tool": "assign_actor",
+   "ids": [
+    "new-5"
+   ],
+   "organization": "Example Heating",
+   "role": "USERDEFINED",
+   "user_role": "Installer"
+  }
+ ],
+ "made_with": {
+  "core": "1.58.0",
+  "ifcopenshell": "0.9.0.post1",
+  "python": "3.13"
+ },
+ "facts": {
+  "schema": "IFC4X3_ADD2",
+  "counts": {
+   "IfcBoiler": 1,
+   "IfcBuilding": 1,
+   "IfcBuildingStorey": 1,
+   "IfcElementQuantity": 2,
+   "IfcRelAggregates": 3,
+   "IfcRelAssignsToActor": 3,
+   "IfcRelAssignsToControl": 3,
+   "IfcRelConnectsPathElements": 1,
+   "IfcRelContainedInSpatialStructure": 1,
+   "IfcRelDeclares": 1,
+   "IfcRelDefinesByProperties": 2,
+   "IfcRelNests": 1,
+   "IfcRelSequence": 2,
+   "IfcSite": 1,
+   "IfcWall": 2
+  },
+  "storeys": [
+   [
+    "Plan 1",
+    0.0
+   ]
+  ],
+  "grid": [],
+  "elements": [
+   {
+    "element": "IfcBoiler Boiler",
+    "predefined_type": "WATER",
+    "storey": "Plan 1",
+    "type": null,
+    "material": null,
+    "quantities": {},
+    "properties": {}
+   },
+   {
+    "element": "IfcWall Wall 1",
+    "predefined_type": "SOLIDWALL",
+    "storey": "Plan 1",
+    "type": null,
+    "material": null,
+    "quantities": {
+     "Qto_WallBaseQuantities.GrossFootPrintArea": 1.22,
+     "Qto_WallBaseQuantities.GrossSideArea": 16.47,
+     "Qto_WallBaseQuantities.GrossVolume": 3.294,
+     "Qto_WallBaseQuantities.Height": 2.7,
+     "Qto_WallBaseQuantities.Length": 6.1,
+     "Qto_WallBaseQuantities.NetFootPrintArea": 1.22,
+     "Qto_WallBaseQuantities.NetSideArea": 16.47,
+     "Qto_WallBaseQuantities.NetVolume": 3.294,
+     "Qto_WallBaseQuantities.Width": 0.2
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcWall Wall 2",
+    "predefined_type": "SOLIDWALL",
+    "storey": "Plan 1",
+    "type": null,
+    "material": null,
+    "quantities": {
+     "Qto_WallBaseQuantities.GrossFootPrintArea": 0.78,
+     "Qto_WallBaseQuantities.GrossSideArea": 10.53,
+     "Qto_WallBaseQuantities.GrossVolume": 2.106,
+     "Qto_WallBaseQuantities.Height": 2.7,
+     "Qto_WallBaseQuantities.Length": 3.9,
+     "Qto_WallBaseQuantities.NetFootPrintArea": 0.78,
+     "Qto_WallBaseQuantities.NetSideArea": 10.53,
+     "Qto_WallBaseQuantities.NetVolume": 2.106,
+     "Qto_WallBaseQuantities.Width": 0.2
+    },
+    "properties": {}
+   }
+  ],
+  "types": [],
+  "materials": [],
+  "spaces": [],
+  "openings": [],
+  "classification": {},
+  "site": [
+   {
+    "site": "IfcSite Site",
+    "latitude": null,
+    "longitude": null,
+    "elevation": null
+   }
+  ],
+  "georeferencing": [],
+  "schedules": [
+   {
+    "name": "Main schedule",
+    "identification": "S1",
+    "predefined_type": "PLANNED",
+    "start": "2027-03-01",
+    "finish": "2027-03-20",
+    "plan": null
+   }
+  ],
+  "tasks": [
+   {
+    "name": "Walls",
+    "identification": "1.1",
+    "predefined_type": "CONSTRUCTION",
+    "milestone": false,
+    "start": "2027-03-01",
+    "finish": "2027-03-10",
+    "duration": 10.0,
+    "completion": 0.5,
+    "actual_start": "2027-03-02",
+    "actual_finish": null,
+    "schedule": "IfcWorkSchedule Main schedule",
+    "parent": "IfcTask Structure",
+    "after": []
+   },
+   {
+    "name": "Structure done",
+    "identification": "2",
+    "predefined_type": null,
+    "milestone": true,
+    "start": "2027-03-20",
+    "finish": "2027-03-20",
+    "duration": 0.0,
+    "completion": null,
+    "actual_start": null,
+    "actual_finish": null,
+    "schedule": "IfcWorkSchedule Main schedule",
+    "parent": null,
+    "after": [
+     [
+      "IfcTask Boiler",
+      "FINISH_START",
+      0.0
+     ]
+    ]
+   },
+   {
+    "name": "Boiler",
+    "identification": "1.2",
+    "predefined_type": "INSTALLATION",
+    "milestone": false,
+    "start": "2027-03-15",
+    "finish": "2027-03-16",
+    "duration": 2.0,
+    "completion": null,
+    "actual_start": null,
+    "actual_finish": null,
+    "schedule": "IfcWorkSchedule Main schedule",
+    "parent": "IfcTask Structure",
+    "after": [
+     [
+      "IfcTask Walls",
+      "FINISH_START",
+      2.0
+     ]
+    ]
+   },
+   {
+    "name": "Structure",
+    "identification": "1",
+    "predefined_type": null,
+    "milestone": false,
+    "start": null,
+    "finish": null,
+    "duration": null,
+    "completion": null,
+    "actual_start": null,
+    "actual_finish": null,
+    "schedule": "IfcWorkSchedule Main schedule",
+    "parent": null,
+    "after": []
+   }
+  ],
+  "costs": {
+   "currency": "SEK",
+   "items": [
+    {
+     "name": "Walls",
+     "identification": "1",
+     "schedule": "IfcCostSchedule Budget",
+     "parent": null,
+     "elements": [
+      "IfcWall Wall 1",
+      "IfcWall Wall 2"
+     ],
+     "values": [
+      {
+       "amount": 1500.0,
+       "category": "Labor",
+       "unit_basis": null
+      },
+      {
+       "amount": 900.0,
+       "category": "Material",
+       "unit_basis": null
+      }
+     ],
+     "quantities": [
+      {
+       "name": "NetSideArea",
+       "value": 16.47,
+       "unit": "m2",
+       "element": "IfcWall Wall 1"
+      },
+      {
+       "name": "NetSideArea",
+       "value": 10.53,
+       "unit": "m2",
+       "element": "IfcWall Wall 2"
+      }
+     ]
+    },
+    {
+     "name": "Paint",
+     "identification": "2",
+     "schedule": "IfcCostSchedule Budget",
+     "parent": null,
+     "elements": [],
+     "values": [
+      {
+       "amount": 80.0,
+       "category": null,
+       "unit_basis": {
+        "value": 1.0,
+        "unit": "m2"
+       }
+      }
+     ],
+     "quantities": [
+      {
+       "name": "Painted area",
+       "value": 54.0,
+       "unit": "m2",
+       "element": null
+      }
+     ]
+    }
+   ]
+  },
+  "parties": [
+   {
+    "organization": "Example Heating",
+    "designation": "Example Heating",
+    "role": "USERDEFINED",
+    "user_role": "Installer",
+    "project": false,
+    "assigned": [
+     "IfcBoiler Boiler"
+    ]
+   },
+   {
+    "organization": "Example Construction",
+    "designation": "Example Construction",
+    "role": "CONTRACTOR",
+    "user_role": null,
+    "project": false,
+    "assigned": [
+     "IfcWall Wall 1",
+     "IfcWall Wall 2"
+    ]
+   },
+   {
+    "organization": "Example Architects",
+    "designation": "A",
+    "role": "ARCHITECT",
+    "user_role": null,
+    "project": true,
+    "assigned": []
+   }
+  ],
+  "global_ids": [
+   [
+    5,
+    1,
+    "IfcBuildingStorey",
+    "1_sG91OXoEXOEFtJhZ10Pj"
+   ],
+   [
+    5,
+    2,
+    "IfcRelAggregates",
+    "165gHyWQY3yPDqZ0h62EdR"
+   ],
+   [
+    6,
+    1,
+    "IfcActor",
+    "08l1te_$g1huhdGfAz1uDX"
+   ],
+   [
+    6,
+    2,
+    "IfcRelAssignsToActor",
+    "1nG5UuUso9bBeSoWbEo0EA"
+   ],
+   [
+    7,
+    1,
+    "IfcWall",
+    "3Xr3qqY_EF3hyj1oxzV1Fs"
+   ],
+   [
+    7,
+    2,
+    "IfcRelContainedInSpatialStructure",
+    "28o3Q50iEA9vw3KA1uUGGD"
+   ],
+   [
+    8,
+    1,
+    "IfcWall",
+    "2L9qc2XU242AkFwzyG787Z"
+   ],
+   [
+    9,
+    1,
+    "IfcBoiler",
+    "3pVgh6xPkEMeVudiqlhoip"
+   ],
+   [
+    10,
+    1,
+    "IfcWorkSchedule",
+    "20nzRPivU6sQmvSnVxEg5S"
+   ],
+   [
+    10,
+    2,
+    "IfcRelDeclares",
+    "1RAlg0UEY7LA1SWNetXYPY"
+   ],
+   [
+    11,
+    1,
+    "IfcTask",
+    "0qeORFefg0WuX4E23GFV3t"
+   ],
+   [
+    11,
+    2,
+    "IfcRelAssignsToControl",
+    "0xzNxg2Kw7$hdZeAIZ_GHy"
+   ],
+   [
+    12,
+    1,
+    "IfcTask",
+    "0bnD3Tyso3WBjJiLvWBsID"
+   ],
+   [
+    12,
+    2,
+    "IfcRelNests",
+    "340kaMdl_3Se$77eU9ogJc"
+   ],
+   [
+    13,
+    1,
+    "IfcTask",
+    "1e4WD4v1wDYumasm2wVF0s"
+   ],
+   [
+    14,
+    1,
+    "IfcTask",
+    "1gfGOpuxc8uPqN7yZYFbW_"
+   ],
+   [
+    14,
+    2,
+    "IfcRelSequence",
+    "0781BpdZc4B8tLTdPf5ash"
+   ],
+   [
+    15,
+    1,
+    "IfcRelSequence",
+    "0DsIfJi5_DFfqKJBU5bNCN"
+   ],
+   [
+    17,
+    1,
+    "IfcCostSchedule",
+    "2IAwHoMKc9rwyaeZks$lfx"
+   ],
+   [
+    18,
+    1,
+    "IfcCostItem",
+    "0A8PzZ5ew349FNw3z_1lk0"
+   ],
+   [
+    18,
+    2,
+    "IfcRelAssignsToControl",
+    "0e0Vzo_TMFBPjHFO1tb9ke"
+   ],
+   [
+    19,
+    1,
+    "IfcCostItem",
+    "0SgRZGySU3iPogw1d8ikfq"
+   ],
+   [
+    20,
+    1,
+    "IfcRelConnectsPathElements",
+    "1vhzHMcgYAkR0gOP_1sAnq"
+   ],
+   [
+    20,
+    2,
+    "IfcElementQuantity",
+    "3Ji1fJSSc23e5yinYAt$hE"
+   ],
+   [
+    20,
+    3,
+    "IfcRelDefinesByProperties",
+    "0bsu1MVHQ0OxG3FsG_jJge"
+   ],
+   [
+    20,
+    4,
+    "IfcElementQuantity",
+    "2YyK9BKy62kR7P8d9OR0tD"
+   ],
+   [
+    20,
+    5,
+    "IfcRelDefinesByProperties",
+    "0mMwzspKI7tPLklktQ43n9"
+   ],
+   [
+    20,
+    6,
+    "IfcRelAssignsToControl",
+    "1otnTSTvo6ZB3209kZCxkg"
+   ],
+   [
+    21,
+    1,
+    "IfcActor",
+    "0SnvlpNiE1tAeFoUdpjCws"
+   ],
+   [
+    21,
+    2,
+    "IfcRelAssignsToActor",
+    "24MFtjn1U7kwMvxuRXaa6U"
+   ],
+   [
+    22,
+    1,
+    "IfcActor",
+    "0SC3VchukFuuoxPIakp6gx"
+   ],
+   [
+    22,
+    2,
+    "IfcRelAssignsToActor",
+    "0W9b1GfdgEdOcY5sB8four"
+   ]
+  ]
+ }
+}
