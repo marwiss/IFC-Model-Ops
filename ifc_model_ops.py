@@ -37,7 +37,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.53.1"
+__version__ = "1.54.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1509,6 +1509,17 @@ class _ChangeSet:
     set_group takes ports as members of a distribution system (port_free), and in IFC 4.3 makes an IfcBuiltSystem instead of the
     deprecated IfcBuildingSystem and serves the buildings by IfcRelReferencedInSpatialStructure instead of the deprecated
     IfcRelServicesBuildings (built_system, serve, set_served); delete_elements deletes the ports on what it deletes (ports_of).
+
+    Since 1.54.0 (catalogue 1.46.0; decision B-201: georeferencing written the native IFC way), a new operation and a reader:
+
+        normalize_georeference {crs, eastings, northings, height, rotation}
+            the top IfcSite's turn about z and its offset moved into the map conversion (the new conversion is the old one after
+            the site's placement), the site's placement made the identity and every element kept on its place on the map; the
+            conversion's values on every parent context and TrueNorth made to agree with it; IFC2X3 in ePSet_MapConversion. A model
+            without a conversion needs crs, eastings and northings (op_normalize_georeference).
+        set_site writes TrueNorth to agree with the turn of the conversion it writes (true_north).
+    and georeference_report(model): the model's georeferencing read (LoGeoRef level, CRS, conversion, the site's turn and offset,
+    TrueNorth against the conversion, scale against the unit) with its issues.
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port")
@@ -7720,6 +7731,171 @@ class _ChangeSet:
                 for key, value in values.items():
                     setattr(conversion, key, value)
                 self.touch(conversion)
+        self.true_north(rotation, contexts)  # 1.54.0: TrueNorth agrees with the conversion, never turns the model a second time
+
+    def true_north(self, rotation, contexts=None):
+        """Every parent context's TrueNorth made to agree with a map conversion that turns the model `rotation` degrees (1.54.0):
+        map north in the model's coordinates, (sin, cos) of the turn, written 2D as IFC4's rule North2D asks (IFC2X3 keeps a 3D one
+        3D). IFC 4.3 makes TrueNorth information only when a map conversion exists, and an app that applied both would turn the
+        model twice, so it is never left to disagree. One that agrees already, and none while the turn is 0 (+y is north then),
+        stays. A new IfcDirection is written, as directions are shared; the old one goes when nothing uses it. The number changed."""
+        a = math.radians(rotation)
+        x, y = _geo_clean(math.sin(a)), _geo_clean(math.cos(a))
+        n = 0
+        for context in contexts if contexts is not None else self.parent_contexts():
+            old = context.TrueNorth
+            now = _geo_north_rotation(context)
+            if (now is None and old is None and abs(_geo_wrap(rotation)) < 1e-9) or (now is not None and abs(_geo_wrap(now - rotation)) < 1e-9):
+                continue
+            three = self.m.schema == "IFC2X3" and old is not None and len(old.DirectionRatios) == 3
+            context.TrueNorth = self.direction(x, y, 0.0 if three else None)
+            self.touch(context)
+            self.drop(old)
+            n += 1
+        return n
+
+    def op_normalize_georeference(self, op):
+        """The site's placement moved into the map conversion (1.54.0, B-201): the top IfcSite's turn about z and its offset go into
+        the conversion (the new conversion is the old one after the site's placement), the site's placement becomes the identity
+        and what is placed relative to it keeps its relative placement, so the building is square to the project's axes and every
+        element keeps its place on the map, as bSI advises (the building orthogonal in its local system, its turn and offset in the
+        map conversion). A placement relative to nothing other than the site's, and a shape without a placement, are given the
+        site's placement turned back, so they keep their places too. Every parent context then gets the same conversion (bSI rule
+        GRF001) and a TrueNorth that agrees with it (true_north). IFC2X3 writes ePSet_MapConversion (and ePSet_ProjectedCRS) where
+        the model has them, on the IfcProject or the top site, else on the IfcProject as bSI's guide and IfcOpenShell have them.
+        Without a conversion, crs, eastings and northings (and height) make one: the map coordinates of the project's origin, the
+        project's axes turned `rotation` degrees from the map's (as IfcMapConversion measures it), else as its TrueNorth says (grid
+        north taken as true north), else east and north; a model whose TrueNorth repeats the site's turn (a known export fault)
+        takes rotation 0. With no crs the step is refused, as IfcMapConversion needs a target CRS and a made-up local one would
+        mislead. With several top sites the first one's placement goes into the conversion and the others keep their places. A
+        tilted site, a site placed relative to another placement, a placement along an alignment and a scaled or other coordinate
+        operation are refused. The notes say what moved: the turn in degrees and the offset in metres."""
+        crs = str(op.get("crs") or "").strip().upper() or None
+        sites = _geo_top_sites(self.m)[:1]  # the first; another top site keeps its place as any placement relative to nothing
+        if not sites:
+            raise DataspatiumError("the model has no IfcSite whose placement could go into the map conversion")
+        p = sites[0].ObjectPlacement
+        if p is not None and (not p.is_a("IfcLocalPlacement") or p.PlacementRelTo is not None):
+            raise DataspatiumError("the placement of site %r is not a local placement relative to the project; it cannot go into the map conversion" % (_ifc_text(sites[0].Name) or "",))
+        frame = _cs_axes(p.RelativePlacement if p is not None else None)
+        if abs(frame[2][2] - 1.0) > 1e-9:
+            raise DataspatiumError("the site's placement is tilted (its z axis is not up): a map conversion turns about the vertical only, so it cannot take the tilt")
+        for p in self.m.by_type("IfcObjectPlacement"):
+            if not p.is_a("IfcLocalPlacement") and not p.is_a("IfcGridPlacement"):
+                raise DataspatiumError("the model has a %s (#%d): a placement along an alignment does not follow a change of the project's coordinates, so it is refused" % (p.is_a(), p.id()))
+        before = _geo_conversion(self.m)
+        if before is not None and before.get("refused"):
+            raise DataspatiumError(before["refused"])
+        if before is not None and (crs is not None or op.get("eastings") is not None or op.get("northings") is not None):
+            raise DataspatiumError("the model has a map conversion already (to %s): leave crs, eastings and northings out; set_site changes the conversion itself" % (before["crs"] or "its CRS",))
+        if before is None:
+            if crs is None:
+                raise DataspatiumError("the model has no map conversion to move the site's placement into: give crs (an EPSG code such as EPSG:3006), eastings and northings, "
+                                       "the map coordinates of the project's origin, to make one")
+            if not (crs.startswith("EPSG:") and crs[5:].isdigit()):
+                raise DataspatiumError("crs must be an EPSG code such as EPSG:3006")
+            if op.get("rotation") is not None:
+                north = _cs_num(op, "rotation", unit="degrees")
+            else:
+                north = _geo_north_rotation(next((c for c in self.parent_contexts() if (c.ContextType or "Model") == "Model"), self.parent_contexts()[0]))
+            before = {"eastings": _cs_num(op, "eastings"), "northings": _cs_num(op, "northings"), "height": _cs_num(op, "height", 0.0),
+                      "rotation": north or 0.0, "scale": self.scale, "crs": crs, "new": True}
+        elif op.get("height") is not None or op.get("rotation") is not None:
+            raise DataspatiumError("height and rotation go with crs, eastings and northings, for a model without a map conversion")
+        turn = math.degrees(math.atan2(frame[0][1], frame[0][0]))
+        t = frame[3]
+        s = before["scale"]
+        a = math.radians(before["rotation"])
+        after = {"eastings": before["eastings"] + s * (math.cos(a) * t[0] - math.sin(a) * t[1]),
+                 "northings": before["northings"] + s * (math.sin(a) * t[0] + math.cos(a) * t[1]),
+                 "height": before["height"] + s * t[2], "rotation": _geo_wrap(before["rotation"] + turn), "scale": s}
+        self.write_conversion(before, after, sites)
+        moved = 0
+        identity = max(abs(a - b) for u, v in zip(frame, _cs_axes(None)) for a, b in zip(u, v)) <= 1e-12
+        if not identity:
+            back = _cs_invert(frame)
+            own = {x.ObjectPlacement.id() for x in sites if x.ObjectPlacement is not None}
+            olds = []
+            for p in self.m.by_type("IfcLocalPlacement"):
+                if p.PlacementRelTo is not None or p.id() in own:
+                    continue
+                olds.append(p.RelativePlacement)
+                p.RelativePlacement = self.axis_of(_cs_compose(back, _cs_axes(p.RelativePlacement)))
+                for e in getattr(p, "PlacesObject", None) or ():
+                    self._step_touched.add(e.id())  # in the step's record but not changed: it stays where it was, so no join,
+                moved += 1                          # quantity or boundary is made anew for it
+            for e in self.m.by_type("IfcProduct"):
+                if e.ObjectPlacement is None and e.Representation is not None:
+                    e.ObjectPlacement = self.m.createIfcLocalPlacement(None, self.axis_of(back))
+                    self._step_touched.add(e.id())
+                    moved += 1
+            for site in sites:
+                if site.ObjectPlacement is not None and site.ObjectPlacement.RelativePlacement is not None:
+                    olds.append(site.ObjectPlacement.RelativePlacement)
+                    site.ObjectPlacement.RelativePlacement = self.m.createIfcAxis2Placement3D(self.point(0, 0, 0), None, None)
+                self.touch(site)
+            for old in {o.id(): o for o in olds}.values():  # each once: IfcOpenShell 0.9.1 refuses a removed instance
+                self.drop(old)
+        norths = self.true_north(after["rotation"])
+        offset = [round(c * self.scale, 6) for c in t]
+        self.notes.append("the site's placement went into the map conversion: it turned the model %.4f degrees and moved it (%.3f, %.3f, %.3f) m; "
+                          "the conversion now turns %.4f degrees with eastings %.3f, northings %.3f and height %.3f%s; TrueNorth set to agree in %d contexts"
+                          % (turn, offset[0], offset[1], offset[2], after["rotation"], after["eastings"], after["northings"], after["height"],
+                             "; %d other placements and shapes kept their places" % moved if moved else "", norths)
+                          if not identity else "the site's placement is the identity already; the conversion and TrueNorth were made to agree (%d contexts)" % norths)
+
+    def axis_of(self, m):
+        """An IfcAxis2Placement3D of a matrix (_cs_axes' form): its origin, its z axis and its x axis, the axes left out when they
+        are the project's."""
+        clean = [[_geo_clean(c) for c in v] for v in m]
+        x, z, o = clean[0], clean[2], clean[3]
+        if z == [0.0, 0.0, 1.0] and x == [1.0, 0.0, 0.0]:
+            return self.m.createIfcAxis2Placement3D(self.point(*o), None, None)
+        return self.m.createIfcAxis2Placement3D(self.point(*o), self.direction(*z), self.direction(*x))
+
+    def write_conversion(self, before, after, sites):
+        """normalize_georeference's conversion written: IFC4 and later the IfcMapConversion of every parent context with the new
+        values (one made, with the same target and scale, for a context without), or a new one to the CRS given (map_conversion);
+        IFC2X3 the ePSet_MapConversion where it is, else a new one, with an ePSet_ProjectedCRS, on the IfcProject."""
+        if self.m.schema != "IFC2X3":
+            if before.get("new"):
+                self.map_conversion(before["crs"], after["eastings"], after["northings"], after["height"], after["rotation"])
+                return
+            a = math.radians(after["rotation"])
+            values = {"Eastings": float(after["eastings"]), "Northings": float(after["northings"]), "OrthogonalHeight": float(after["height"]),
+                      "XAxisAbscissa": _geo_clean(math.cos(a)), "XAxisOrdinate": _geo_clean(math.sin(a))}
+            reference = before["entity"]
+            for context in self.parent_contexts():
+                conversion = next((c for c in (getattr(context, "HasCoordinateOperation", None) or ()) if c.is_a("IfcMapConversion")), None)
+                if conversion is None:
+                    conversion = self.m.create_entity("IfcMapConversion", SourceCRS=context, TargetCRS=reference.TargetCRS, Scale=reference.Scale, **values)
+                    self.register(conversion, ref=False)
+                    continue
+                for key, value in values.items():
+                    setattr(conversion, key, value)
+                self.touch(conversion)
+            return
+        import ifcopenshell.api.pset
+        holder, pset = before.get("holder"), before.get("pset")
+        if pset is None:
+            holder = self.m.by_type("IfcProject")[0]
+            pset = ifcopenshell.api.pset.add_pset(self.m, product=holder, name="ePSet_MapConversion")
+            code = int(before["crs"][5:])
+            datum, projection, zone = _cs_crs_facts(before["crs"])
+            vertical = _cs_crs_vertical(code, None)
+            crs = ifcopenshell.api.pset.add_pset(self.m, product=holder, name="ePSet_ProjectedCRS")
+            texts = {"Name": self.m.createIfcLabel(before["crs"])}
+            for key, value, kind in (("Description", _cs_crs_description(code, vertical), "IfcText"), ("GeodeticDatum", datum, "IfcIdentifier"),
+                                     ("VerticalDatum", vertical, "IfcIdentifier"), ("MapProjection", projection, "IfcIdentifier"), ("MapZone", zone, "IfcIdentifier")):
+                if value:
+                    texts[key] = self.m.create_entity(kind, value)
+            ifcopenshell.api.pset.edit_pset(self.m, pset=crs, properties=texts)
+        a = math.radians(after["rotation"])
+        values = {"Eastings": self.m.createIfcLengthMeasure(float(after["eastings"])), "Northings": self.m.createIfcLengthMeasure(float(after["northings"])),
+                  "OrthogonalHeight": self.m.createIfcLengthMeasure(float(after["height"])), "XAxisAbscissa": self.m.createIfcReal(_geo_clean(math.cos(a))),
+                  "XAxisOrdinate": self.m.createIfcReal(_geo_clean(math.sin(a))), "Scale": self.m.createIfcReal(float(after["scale"]))}
+        ifcopenshell.api.pset.edit_pset(self.m, pset=pset, properties=values)
+        self.touch(holder)
 
     # -- the terrain (1.34.0, phase K5 of the course rebuild: the course's sections 126, 127 and 135)
     MAX_TERRAIN_POINTS = 100000
@@ -17908,6 +18084,279 @@ def read_properties(model, obj, quantities=False):
     return out
 
 
+# ---- georeferencing (1.54.0, B-201): normalize_georeference and georeference_report ----------------------------------------
+GEOREF_ANGLE = 0.01  # degrees: two turns closer than this agree
+GEOREF_OFFSET = 0.001  # metres: a site placed nearer the origin than this is at it
+GEOREF_FAR = 1000.0  # metres: a building farther from the project's origin than this loses precision in many apps
+
+
+def _geo_clean(v):
+    """A cosine or sine without the rounding dust of 1e-16, so that 0 and 1 are written as 0 and 1."""
+    v = float(v)
+    for exact in (0.0, 1.0, -1.0):
+        if abs(v - exact) < 1e-15:
+            return exact
+    return v
+
+
+def _geo_wrap(degrees):
+    """An angle in degrees between -180 (excluded) and 180."""
+    d = (float(degrees) + 180.0) % 360.0 - 180.0
+    return 180.0 if d == -180.0 else d
+
+
+def _geo_north_rotation(context):
+    """The turn a context's TrueNorth gives the model, in degrees as IfcMapConversion measures its turn (from the map's x axis to
+    the model's, counter-clockwise): atan2 of the direction's x and y. None without a TrueNorth (or with a zero one)."""
+    north = getattr(context, "TrueNorth", None) if context is not None else None
+    if north is None:
+        return None
+    r = [float(v) for v in north.DirectionRatios] + [0.0, 0.0]
+    if math.hypot(r[0], r[1]) == 0:
+        return None
+    return math.degrees(math.atan2(r[0], r[1]))
+
+
+def _geo_parent_contexts(model):
+    return [c for c in model.by_type("IfcGeometricRepresentationContext") if not c.is_a("IfcGeometricRepresentationSubContext")]
+
+
+def _geo_model_context(model):
+    contexts = _geo_parent_contexts(model)
+    return next((c for c in contexts if (c.ContextType or "Model") == "Model"), contexts[0] if contexts else None)
+
+
+def _geo_top_sites(model):
+    """The IfcSite instances right under the IfcProject, else the sites under nothing."""
+    sites = model.by_type("IfcSite")
+    top = [s for s in sites if any(r.RelatingObject is not None and r.RelatingObject.is_a("IfcProject") for r in (s.Decomposes or ()))]
+    return top or [s for s in sites if not s.Decomposes]
+
+
+def _geo_psets(model):
+    """IFC2X3's map conversion and CRS: {'epset_mapconversion' and 'epset_projectedcrs': (holder, values with the set's id)}, the
+    names matched without case, the IfcProject's first (bSI's guide, IfcOpenShell), then the top sites' (some exporters')."""
+    import ifcopenshell.util.element
+    out = {}
+    for holder in list(model.by_type("IfcProject")) + _geo_top_sites(model):
+        for name, values in ifcopenshell.util.element.get_psets(holder, psets_only=True).items():
+            key = name.lower()
+            if key in ("epset_mapconversion", "epset_projectedcrs") and key not in out:
+                out[key] = (holder, values)
+    return out
+
+
+def _geo_conversion(model):
+    """The model's map conversion as {source, eastings, northings, height, rotation (degrees), scale, crs, entity or holder and
+    pset}: the Model context's IfcMapConversion (IFC4 and later), else the first; IFC2X3's ePSet_MapConversion. None when the model
+    has none; {'refused': why} for a coordinate operation normalize_georeference does not take (another or a scaled one, or one
+    from another CRS)."""
+    if model.schema == "IFC2X3":
+        found = _geo_psets(model)
+        if "epset_mapconversion" not in found:
+            return None
+        holder, v = found["epset_mapconversion"]
+        crs = found.get("epset_projectedcrs", (None, {}))[1]
+        a = v.get("XAxisAbscissa")
+        b = v.get("XAxisOrdinate")
+        return {"source": "ePSet_MapConversion", "eastings": float(v.get("Eastings") or 0.0), "northings": float(v.get("Northings") or 0.0),
+                "height": float(v.get("OrthogonalHeight") or 0.0), "rotation": math.degrees(math.atan2(float(b or 0.0), float(1.0 if a is None else a))),
+                "scale": float(v.get("Scale") or 1.0), "crs": crs.get("Name"), "holder": holder, "pset": model.by_id(v["id"]), "on": holder.is_a()}
+    operations = list(model.by_type("IfcCoordinateOperation"))
+    if not operations:
+        return None
+    others = [o for o in operations if o.is_a() != "IfcMapConversion"]
+    if others:
+        return {"refused": "the model has an %s, which normalize_georeference does not change: only an IfcMapConversion without factors" % others[0].is_a()}
+    context = _geo_model_context(model)
+    own = [o for o in operations if context is not None and o.SourceCRS is not None and o.SourceCRS.id() == context.id()]
+    c = own[0] if own else operations[0]
+    if c.SourceCRS is None or not c.SourceCRS.is_a("IfcGeometricRepresentationContext"):
+        return {"refused": "the model's IfcMapConversion converts from another CRS, not from the model's representation context"}
+    a = 1.0 if c.XAxisAbscissa is None else float(c.XAxisAbscissa)
+    b = 0.0 if c.XAxisOrdinate is None else float(c.XAxisOrdinate)
+    return {"source": "IfcMapConversion", "eastings": float(c.Eastings or 0.0), "northings": float(c.Northings or 0.0),
+            "height": float(c.OrthogonalHeight or 0.0), "rotation": math.degrees(math.atan2(b, a)), "scale": float(c.Scale) if c.Scale is not None else 1.0,
+            "crs": c.TargetCRS.Name if c.TargetCRS is not None else None, "entity": c}
+
+
+def _geo_unit_metres(unit):
+    """Metres per unit of an IfcSIUnit or an IfcConversionBasedUnit of length; None for anything else."""
+    import ifcopenshell.util.unit
+    if unit is None:
+        return None
+    if unit.is_a("IfcSIUnit"):
+        return ifcopenshell.util.unit.get_prefix_multiplier(unit.Prefix) if unit.Name == "METRE" else None
+    if unit.is_a("IfcConversionBasedUnit"):
+        factor = unit.ConversionFactor
+        base = _geo_unit_metres(factor.UnitComponent) if factor is not None else None
+        value = getattr(factor.ValueComponent, "wrappedValue", factor.ValueComponent) if factor is not None else None
+        return float(value) * base if base is not None and value is not None else None
+    return None
+
+
+def _geo_compound(angle):
+    """Degrees of an IfcCompoundPlaneAngleMeasure (every part carrying the sign); None for none."""
+    if not angle:
+        return None
+    parts = [float(p) for p in angle] + [0.0, 0.0, 0.0]
+    return parts[0] + parts[1] / 60.0 + parts[2] / 3600.0 + parts[3] / 3.6e9
+
+
+def georeference_report(model):
+    """How a model is georeferenced, read only (1.54.0, B-201), for a host that helps a person get it right in native IFC:
+    {schema, level (LoGeoRef 10 to 50: the highest met), levels (all met), unit (metres per file length unit), crs ({name,
+    description, geodetic_datum, vertical_datum, map_projection, map_zone, map_unit} or None), conversion ({source, eastings,
+    northings, height, rotation in degrees, scale, expected_scale, contexts with one, of parent contexts, on (IFC2X3: the class
+    the sets are on)} or None), site ({name, latitude, longitude, elevation, rotation in degrees, offset in metres, tilted} or
+    None), true_north ({ratios, rotation in degrees as the conversion measures its turn, difference from the conversion's turn,
+    agrees} or None), building_distance (metres from the project's origin to the farthest building's, along the ground; None
+    without buildings), issues: [{code, severity (error, warning, info), message}]}.
+
+    The levels: 10 a postal address on the site or a building, 20 the site's latitude and longitude, 30 a site placement that is
+    not the identity, 40 a context's TrueNorth or a WorldCoordinateSystem that is not the identity, 50 a map conversion to a
+    projected CRS (IFC2X3: ePSet_MapConversion)."""
+    import ifcopenshell.util.unit
+    try:
+        unit = float(ifcopenshell.util.unit.calculate_unit_scale(model) or 1.0)
+    except Exception:
+        unit = 1.0
+    issues = []
+
+    def issue(code, severity, message):
+        issues.append({"code": code, "severity": severity, "message": message})
+
+    levels = set()
+    sites = _geo_top_sites(model)
+    site = sites[0] if sites else None
+    if any(getattr(s, "SiteAddress", None) is not None for s in model.by_type("IfcSite")) or \
+            any(getattr(b, "BuildingAddress", None) is not None for b in model.by_type("IfcBuilding")):
+        levels.add(10)
+    site_out = None
+    if site is not None:
+        latitude, longitude = _geo_compound(site.RefLatitude), _geo_compound(site.RefLongitude)
+        if latitude is not None and longitude is not None:
+            levels.add(20)
+        frame = _cs_placement(site.ObjectPlacement)
+        if frame is not None:
+            turn = math.degrees(math.atan2(frame[0][1], frame[0][0]))
+            offset = [c * unit for c in frame[3]]
+            tilted = abs(frame[2][2] - 1.0) > 1e-9
+            site_out = {"name": _ifc_text(site.Name), "latitude": latitude, "longitude": longitude,
+                        "elevation": float(site.RefElevation) * unit if site.RefElevation is not None else None,
+                        "rotation": turn, "offset": offset, "tilted": tilted}
+            if tilted or abs(turn) > GEOREF_ANGLE / 100.0 or math.hypot(*offset) > GEOREF_OFFSET:
+                levels.add(30)
+    contexts = _geo_parent_contexts(model)
+    for c in contexts:
+        wcs = c.WorldCoordinateSystem
+        m = _cs_axes(wcs) if wcs is not None else _cs_axes(None)
+        if max(abs(a - b) for u, v in zip(m, _cs_axes(None)) for a, b in zip(u, v)) > 1e-9:
+            levels.add(40)
+            issue("wcs_not_identity", "warning", "The %s context's WorldCoordinateSystem is not the identity; apps differ in whether they apply it "
+                  "before the map conversion. Keep it at the origin, unturned." % (c.ContextType or "Model"))
+        if _geo_north_rotation(c) is not None:
+            levels.add(40)
+    conv = _geo_conversion(model)
+    crs_out = conversion_out = None
+    if conv is not None and conv.get("refused"):
+        issue("other_operation", "info", "The model's coordinate operation is not a plain IfcMapConversion; this report does not read it.")
+        conv = None
+    if conv is not None:
+        levels.add(50)
+        map_unit = None
+        if conv["source"] == "IfcMapConversion":
+            target = conv["entity"].TargetCRS
+            if target is not None:
+                crs_out = {"name": target.Name, "description": target.Description, "geodetic_datum": getattr(target, "GeodeticDatum", None),
+                           "vertical_datum": getattr(target, "VerticalDatum", None), "map_projection": getattr(target, "MapProjection", None),
+                           "map_zone": getattr(target, "MapZone", None), "map_unit": None}
+                if getattr(target, "MapUnit", None) is not None:
+                    map_unit = _geo_unit_metres(target.MapUnit)
+                    crs_out["map_unit"] = map_unit
+            have = [c for c in contexts if any(o.is_a("IfcMapConversion") for o in (getattr(c, "HasCoordinateOperation", None) or ()))]
+            values = {tuple(round(float(getattr(o, k) or 0.0), 6) for k in ("Eastings", "Northings", "OrthogonalHeight", "XAxisAbscissa", "XAxisOrdinate", "Scale"))
+                      for o in model.by_type("IfcMapConversion")}
+            if len(have) < len(contexts) or len(values) > 1:
+                issue("contexts_differ", "warning", "Not every parent representation context has the same map conversion (%d of %d have one, %d sets of values); "
+                      "bSI rule GRF001 asks for one conversion with the same values for all." % (len(have), len(contexts), len(values)))
+        else:
+            found = _geo_psets(model)
+            values = found.get("epset_projectedcrs", (None, {}))[1]
+            if values:
+                crs_out = {"name": values.get("Name"), "description": values.get("Description"), "geodetic_datum": values.get("GeodeticDatum"),
+                           "vertical_datum": values.get("VerticalDatum"), "map_projection": values.get("MapProjection"), "map_zone": values.get("MapZone"),
+                           "map_unit": values.get("MapUnit")}
+                label = str(values.get("MapUnit") or "").upper()
+                map_unit = {"METRE": 1.0, "MILLIMETRE": 0.001, "CENTIMETRE": 0.01, "FOOT": 0.3048, "US SURVEY FOOT": 1200.0 / 3937.0}.get(label)
+            have = []
+            if conv["on"] != "IfcProject":
+                issue("psets_on_site", "info", "The ePSet_MapConversion is on the %s; bSI's guide and IfcOpenShell read it on the IfcProject." % conv["on"])
+        expected = unit / (map_unit or unit)
+        conversion_out = {"source": conv["source"], "eastings": conv["eastings"], "northings": conv["northings"], "height": conv["height"],
+                          "rotation": conv["rotation"], "scale": conv["scale"], "expected_scale": expected, "contexts": len(have), "of": len(contexts),
+                          "on": conv.get("on")}
+        if abs(conv["scale"] / expected - 1.0) > 0.01:
+            issue("scale_unit", "error", "The map conversion's Scale is %g, but a file unit is %g map units: map coordinates come out %g times too %s. "
+                  "Scale is the file's length unit in the map's unit (bSI rule GRF005)." % (conv["scale"], expected, max(conv["scale"], expected) / min(conv["scale"], expected) if min(conv["scale"], expected) > 0 else 0,
+                                                                                         "large" if conv["scale"] > expected else "small"))
+        name = (crs_out or {}).get("name") or ""
+        if not re.match(r"^EPSG:[0-9]+$", str(name)):
+            issue("crs_name", "info", "The CRS is named %r; bSI asks for the EPSG code written as EPSG:nnnn, so that apps can look it up." % name)
+    else:
+        issue("no_map_conversion", "warning", "The model has no map conversion (an IfcMapConversion to an IfcProjectedCRS; in IFC2X3 ePSet_MapConversion), "
+              "so maps and other models cannot place it the native way: give it one with set_site.")
+    if site_out is not None:
+        if site_out["tilted"]:
+            issue("site_tilted", "error", "The IfcSite's placement is tilted (its z axis is not up); a map conversion cannot take that, and apps place the model differently.")
+        where = "the map conversion: normalize_georeference moves it there without moving anything on the map" if conv is not None else \
+            "a map conversion: normalize_georeference with crs, eastings and northings moves it there"
+        if abs(site_out["rotation"]) > GEOREF_ANGLE:
+            issue("site_rotated", "warning" if conv is not None else "info",
+                  "The IfcSite's placement turns the model %.3f degrees. bSI advises keeping the building square in the project, the site unturned at "
+                  "the origin, and the turn in %s." % (site_out["rotation"], where))
+        if math.hypot(*site_out["offset"]) > GEOREF_OFFSET:
+            issue("site_offset", "warning" if conv is not None else "info",
+                  "The IfcSite's placement moves the model (%.3f, %.3f, %.3f) m. bSI advises the site at the origin and the offset in %s."
+                  % (site_out["offset"][0], site_out["offset"][1], site_out["offset"][2], where))
+        if site_out["latitude"] is None or site_out["longitude"] is None:
+            issue("no_latitude", "info", "The IfcSite has no RefLatitude and RefLongitude, which apps without a map conversion use to place it roughly.")
+    north_out = None
+    context = _geo_model_context(model)
+    north = _geo_north_rotation(context)
+    if north is not None:
+        north_out = {"ratios": [float(v) for v in context.TrueNorth.DirectionRatios], "rotation": north, "difference": None, "agrees": None}
+        if conv is not None:
+            difference = _geo_wrap(north - conv["rotation"])
+            north_out.update(difference=difference, agrees=abs(difference) <= GEOREF_ANGLE)
+            if abs(difference) > GEOREF_ANGLE:
+                if abs(north) > GEOREF_ANGLE and abs(conv["rotation"]) > GEOREF_ANGLE:
+                    issue("double_rotation", "error", "TrueNorth turns the model %.3f degrees and the map conversion %.3f degrees: an app that applies both turns it "
+                          "twice. With a map conversion TrueNorth is information only and must agree with it (normalize_georeference or set_site writes it so)."
+                          % (north, conv["rotation"]))
+                else:
+                    issue("true_north_disagrees", "warning", "TrueNorth gives %.3f degrees but the map conversion %.3f; the conversion takes precedence, and apps "
+                          "that read TrueNorth alone point north wrong." % (north, conv["rotation"]))
+        elif site_out is not None and abs(north) > GEOREF_ANGLE and abs(_geo_wrap(north - site_out["rotation"])) <= GEOREF_ANGLE:
+            issue("true_north_repeats_site", "warning", "TrueNorth turns the model %.3f degrees, as much as the IfcSite's placement does: an app that applies "
+                  "both turns it twice (a known export fault). Compare with the other models of the federation; when the site's turn alone is right, "
+                  "normalize_georeference takes rotation 0." % north)
+        elif abs(north) > GEOREF_ANGLE:
+            issue("true_north_only", "info", "Only TrueNorth (%.3f degrees) orients the model; apps read it differently. A map conversion is the native way." % north)
+    distance = None
+    for b in model.by_type("IfcBuilding"):
+        frame = _cs_placement(b.ObjectPlacement)
+        if frame is not None:
+            d = math.hypot(frame[3][0], frame[3][1]) * unit
+            distance = d if distance is None else max(distance, d)
+    if distance is not None and distance > GEOREF_FAR:
+        issue("far_from_origin", "warning", "A building lies %.0f m from the project's origin; large coordinates lose precision in many apps. Keep the building "
+              "near the origin and the offset in the map conversion." % distance)
+    return {"schema": getattr(model, "schema_identifier", None) or model.schema, "level": max(levels) if levels else 0, "levels": sorted(levels),
+            "unit": unit, "crs": crs_out, "conversion": conversion_out, "site": site_out, "true_north": north_out,
+            "building_distance": distance, "issues": issues}
+
+
 def facts(model, digits=3):
     """The facts of a model that the conformance cases compare (conformance/README.md): what every copy of the core must give for
     the same steps on the same base, on any version of IfcOpenShell. Not the file's bytes, nor the GlobalIds, nor the order of the
@@ -18745,4 +19194,4 @@ def merge_models(base, others, *, guid_conflict="new", check=True):
 ChangeSet = _ChangeSet
 topology = _ifc_topology
 __all__ = ["FORM", "__version__", "ModelOpsError", "DataspatiumError", "ChangeSet", "topology", "new_model", "facts", "read_properties", "FACT_CLASSES",
-           "derived_global_id", "catalogue", "entity_attributes", "merge_models", "MERGE_CHOICES"]
+           "derived_global_id", "catalogue", "entity_attributes", "merge_models", "MERGE_CHOICES", "georeference_report"]

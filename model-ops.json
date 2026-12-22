@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.45.0",
+  "catalogue": "1.46.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -7753,6 +7753,46 @@
         {
           "tool": {"port": 5012, "other": 5020, "realizing_element": null, "remove": true},
           "operation": {"tool": "connect_ports", "port": 5012, "other": 5020, "remove": true}
+        }
+      ]
+    },
+    {
+      "name": "normalize_georeference",
+      "since": "1.46.0",
+      "effect": "project",
+      "ref": "none",
+      "server": true,
+      "summary": "Move the site's turn and offset into the map conversion, so the building lies square in the project and stays put on the map.",
+      "description": "Make the model's georeferencing the native IFC way that buildingSMART advises: the building is modelled square to the project's axes, and its true turn and place on the map are in the map conversion (IfcMapConversion; ePSet_MapConversion in IFC2X3), not in the IfcSite's placement. The top IfcSite's turn about the vertical and its offset are moved into the map conversion (the new conversion is the old one after the site's placement), the site's placement becomes the identity, and what is placed relative to the site keeps its relative placement, so every element keeps its place on the map; a placement relative to nothing else and a shape without a placement keep their places too. Every parent representation context gets the same conversion, and TrueNorth is set to agree with it (map north in the model's coordinates), so no app turns the model twice. The notes give the turn in degrees and the offset in metres that moved. A model that has a conversion takes no fields. A model without one needs crs (an EPSG code, as set_site takes it), eastings and northings: the map coordinates of the project's origin in metres, with height (null: 0) the origin's height, and rotation the turn from grid east to the project's X axis, counter-clockwise positive, before the site's (null: the turn TrueNorth gives, else 0). Give rotation 0 when TrueNorth only repeats the site's turn, a known export fault (georeference_report warns of it). Without a conversion and without crs the step is refused: an IfcMapConversion needs a target CRS. With several top sites the first one's placement goes into the conversion and the others keep their places. Refused: a tilted site, a site placed relative to another placement, a placement along an alignment, and a coordinate operation other than a plain IfcMapConversion.",
+      "operation": {
+        "type": "object",
+        "description": "crs, eastings and northings go together, and only for a model without a map conversion; height and rotation go with them.",
+        "properties": {
+          "tool": {"const": "normalize_georeference"},
+          "crs": {"type": ["string", "null"], "maxLength": 200, "pattern": "^EPSG:[0-9]+$"},
+          "eastings": {"type": ["number", "null"]},
+          "northings": {"type": ["number", "null"]},
+          "height": {"type": ["number", "null"]},
+          "rotation": {"type": ["number", "null"]}
+        },
+        "required": ["tool"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "crs": {"type": ["string", "null"]},
+          "eastings": {"type": ["number", "null"]},
+          "northings": {"type": ["number", "null"]},
+          "height": {"type": ["number", "null"]},
+          "rotation": {"type": ["number", "null"]}
+        }
+      },
+      "limits": ["text_length"],
+      "examples": [
+        {
+          "tool": {"crs": null, "eastings": null, "northings": null, "height": null, "rotation": null},
+          "operation": {"tool": "normalize_georeference"}
         }
       ]
     }
