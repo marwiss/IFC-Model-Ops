@@ -560,6 +560,16 @@ for every program that models through them: buttons and the mouse, code and AI, 
   Without `contents` a spatial element that holds something is refused, where its contents were left without a container before; a
   wall's or a stair's parts and a space's coverings go along as before, and so do components nested in an element, and a call that
   names the contents too needs no choice. A relationship left without what IFC requires it to relate goes with what was deleted.
+- **Repair of imported files** (catalogue 1.48.0): ten operations for what other programs' exports get wrong. None of them guesses:
+  each says in the notes, and as a record in the change set's `repairs`, what it found, changed and left and why, and what stays keeps
+  its GlobalId and its place in the world. `attach_fill` puts loose doors, windows and openings in the wall, slab or roof they stand in,
+  with an IfcOpeningElement, IfcRelVoidsElement and IfcRelFillsElement; `rebase_coordinates` moves a building far from the project's
+  origin to it, the offset kept in the IfcMapConversion; `merge_storeys` merges storeys that are one, and `edit_storey` changes a
+  storey's name and elevation, its contents going along or staying; `adopt_guids` gives elements the GlobalIds of an earlier version
+  back, by Tag or Name and place, or by given pairs, and `renew_guids` new ones where several objects share one;
+  `remove_representation` takes the shape off a whole whose parts have theirs; `rebuild_as_extrusion` makes BREPs and triangle meshes
+  that are prisms IfcExtrudedAreaSolids, on request with the holes of a wall as openings; `merge_stacked` makes walls and columns
+  split by storey one; `repair_geometry` takes away repeated points, faces without area and representations without items.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

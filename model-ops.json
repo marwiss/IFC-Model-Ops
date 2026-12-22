@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.47.0",
+  "catalogue": "1.48.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -296,7 +296,31 @@
     "max_property_values": {"value": 250, "unit": "count", "applies": "both", "where": "set_properties: the values of a list value ({\"list\": [...]}), of each of a table's two lists (defining, defined) and of an enumeration's values given as a list"},
     "entity_text_length": {"value": 10000, "unit": "characters", "applies": "both", "where": "set_entity_attributes: a text of a STRING other than an IfcLabel or an IfcIdentifier (attribute_length), such as an IfcText, also in a list or a typed value, and a BINARY's bits (catalogue 1.44.0)"},
     "max_entity_values": {"value": 10000, "unit": "count", "applies": "both", "where": "set_entity_attributes: the values of one step, each attribute's value that is not null, each list and each item of a list counted, a typed value as its value (catalogue 1.44.0)"},
-    "rule_instances": {"value": 20000, "unit": "count", "applies": "core", "where": "set_entity_attributes: the instances that refer to the instance changed whose WHERE rules the step tries, the first by STEP id (catalogue 1.44.0)"}
+    "rule_instances": {"value": 20000, "unit": "count", "applies": "core", "where": "set_entity_attributes: the instances that refer to the instance changed whose WHERE rules the step tries, the first by STEP id (catalogue 1.44.0)"},
+    "rebase_far": {
+      "value": 1000,
+      "unit": "m",
+      "applies": "core",
+      "where": "rebase_coordinates: how far from the origin the building lies at least when no point is given, and from its placement a shape whose points are moved to it"
+    },
+    "max_prism_tolerance": {
+      "value": 0.05,
+      "unit": "m",
+      "applies": "both",
+      "where": "rebuild_as_extrusion: tolerance, how far a corner may lie from the prism"
+    },
+    "max_prism_triangles": {
+      "value": 50000,
+      "unit": "count",
+      "applies": "core",
+      "where": "rebuild_as_extrusion: the triangles of one shape"
+    },
+    "max_repair_tolerance": {
+      "value": 0.001,
+      "unit": "m",
+      "applies": "both",
+      "where": "repair_geometry: tolerance, how near two points in a row are one"
+    }
   },
   "enums": {
     "roof_shapes": {
@@ -556,6 +580,22 @@
     "flow_directions": {
       "values": ["SOURCE", "SINK", "SOURCEANDSINK", "NOTDEFINED"],
       "where": "create_port: flow_direction, IfcFlowDirectionEnum (catalogue 1.45.0)"
+    },
+    "rebase_conversions": {
+      "values": ["move", "keep"],
+      "where": "rebase_coordinates: conversion"
+    },
+    "storey_contents": {
+      "values": ["move", "stay"],
+      "where": "edit_storey: contents"
+    },
+    "guid_matches": {
+      "values": ["tag", "name"],
+      "where": "adopt_guids: by"
+    },
+    "first_layers": {
+      "values": ["right", "left", "top", "bottom"],
+      "where": "rebuild_as_extrusion: first_layer"
     }
   },
   "operations": [
@@ -7809,6 +7849,397 @@
         {
           "tool": {"crs": null, "eastings": null, "northings": null, "height": null, "rotation": null},
           "operation": {"tool": "normalize_georeference"}
+        }
+      ]
+    },
+    {
+      "name": "attach_fill",
+      "since": "1.48.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Put doors, windows and openings that lie loose into the wall, slab or roof they stand in.",
+      "description": "Repair of an imported file: doors and windows without an opening, and openings without a host, are put in the wall, slab or roof they stand in (IfcOpeningElement, IfcRelVoidsElement, IfcRelFillsElement). ids: the doors, windows and openings. host (null: found by where their bodies lie) names the element they are in, for all of them; an element with no host round it, or more than one, is left and named, never guessed, and when none can be attached the step is refused. An unfilled opening that is there already is used; else one of the door's or window's size is made through the host's thickness. Each keeps its GlobalId, its storey and its place. Where the host's own shape already lacks material there, the opening is made all the same and a note says so: run rebuild_as_extrusion with openings true first, and the wall becomes whole with real openings. The notes say what was found, changed and left.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "attach_fill"},
+          "ids": {"type": "array", "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "minItems": 1, "maxItems": 500},
+          "host": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}
+        },
+        "required": ["tool", "ids"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {"type": "array", "items": {"type": ["integer", "string"]}},
+          "host": {"type": ["integer", "string", "null"]}
+        }
+      },
+      "limits": ["max_ids"],
+      "examples": [
+        {
+          "tool": {"ids": ["2Hf9sLq0D3xRkT7uVbNcWe"], "host": null},
+          "operation": {"tool": "attach_fill", "ids": ["2Hf9sLq0D3xRkT7uVbNcWe"]}
+        },
+        {
+          "tool": {"ids": ["2Hf9sLq0D3xRkT7uVbNcWe", 5012], "host": "1Kb0aVn4X7yOeWq2PzLmRt"},
+          "operation": {"tool": "attach_fill", "ids": ["2Hf9sLq0D3xRkT7uVbNcWe", 5012], "host": "1Kb0aVn4X7yOeWq2PzLmRt"}
+        }
+      ]
+    },
+    {
+      "name": "rebase_coordinates",
+      "since": "1.48.0",
+      "effect": "project",
+      "ref": "none",
+      "server": true,
+      "summary": "Move the model's coordinates near the project's origin, the offset kept in the map conversion.",
+      "description": "Repair of an imported file whose coordinates are far from the project's origin (georeference_report tells): point ([x, y, z] in metres in the project's coordinates; null: the building's south-west corner rounded down to whole hundreds of metres, height 0) becomes the origin. Every element moves by the same offset, and shapes whose own points lie far from their placement get them moved to it; one that cannot be moved whole is left and named. conversion move (null) puts the offset in the map conversion, so the building stays put on the map; keep leaves the conversion as it is, for a model whose coordinates hold the map's offset although the conversion gives it too. A model without a conversion needs crs, the EPSG code its coordinates are in. Other models of the same federation must be moved by the same point. confirm must be true: ask the person first. Refused: a building within 1000 m of the origin when point is null, and placements along an alignment.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "rebase_coordinates"},
+          "point": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+          "conversion": {"type": "string", "enum": ["move", "keep"], "x-enum": "rebase_conversions"},
+          "crs": {"type": ["string", "null"], "maxLength": 200, "pattern": "^EPSG:[0-9]+$"},
+          "confirm": {"const": true}
+        },
+        "required": ["tool", "confirm"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "point": {"type": ["array", "null"], "items": {"type": "number"}},
+          "conversion": {"type": ["string", "null"]},
+          "crs": {"type": ["string", "null"]},
+          "confirm": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": ["text_length", "rebase_far"],
+      "examples": [
+        {
+          "tool": {"point": null, "conversion": null, "crs": "EPSG:3006", "confirm": true},
+          "operation": {"tool": "rebase_coordinates", "crs": "EPSG:3006", "confirm": true}
+        },
+        {
+          "tool": {"point": [674000, 6580000, 0], "conversion": "keep", "crs": null, "confirm": true},
+          "operation": {"tool": "rebase_coordinates", "point": [674000, 6580000, 0], "conversion": "keep", "confirm": true}
+        }
+      ]
+    },
+    {
+      "name": "merge_storeys",
+      "since": "1.48.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Merge storeys that are one into one of them, everything kept where it stands.",
+      "description": "Repair of an imported file with storeys that are no storeys (help levels of the exporting program): the storeys in ids are merged into into, a storey of the same building (its name, building/storey, GlobalId or id). What they hold keeps its GlobalId and its place in the world, and the empty storeys are deleted. The notes give the height between them and what was theirs alone and went with them (property sets, classes, documents). confirm must be true: ask the person first.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "merge_storeys"},
+          "ids": {"type": "array", "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "minItems": 1, "maxItems": 500},
+          "into": {"type": ["string", "integer"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "confirm": {"const": true}
+        },
+        "required": ["tool", "ids", "into", "confirm"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {"type": "array", "items": {"type": ["integer", "string"]}},
+          "into": {"type": ["string", "integer"]},
+          "confirm": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": ["max_ids", "text_length"],
+      "examples": [
+        {
+          "tool": {"ids": ["2Hf9sLq0D3xRkT7uVbNcWe"], "into": "House/Plan 1", "confirm": true},
+          "operation": {"tool": "merge_storeys", "ids": ["2Hf9sLq0D3xRkT7uVbNcWe"], "into": "House/Plan 1", "confirm": true}
+        }
+      ]
+    },
+    {
+      "name": "edit_storey",
+      "since": "1.48.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Change a storey's name, description, long name or elevation in place.",
+      "description": "Change a storey (storey: its name, building/storey, GlobalId, id or ref) in place: name (unique in its building), description, long_name and elevation, metres above its building's origin; null keeps what it has, and an empty description or long_name clears it. The elevation is written in the storey's placement and, except in IFC 4.3, in its Elevation; a storey whose Elevation disagrees with its placement is put right by giving the elevation again. When the storey holds something and would move, contents is needed: move, it goes along, or stay, it keeps its place in the world. Ask the person which.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "edit_storey"},
+          "storey": {"type": ["string", "integer"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "description": {"type": "string", "maxLength": 200},
+          "long_name": {"type": "string", "maxLength": 200},
+          "elevation": {"type": "number"},
+          "contents": {"type": "string", "enum": ["move", "stay"], "x-enum": "storey_contents"}
+        },
+        "required": ["tool", "storey"],
+        "additionalProperties": false,
+        "minProperties": 3
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "storey": {"type": ["string", "integer"]},
+          "name": {"type": ["string", "null"]},
+          "description": {"type": ["string", "null"]},
+          "long_name": {"type": ["string", "null"]},
+          "elevation": {"type": ["number", "null"]},
+          "contents": {"type": ["string", "null"]}
+        }
+      },
+      "limits": ["text_length"],
+      "examples": [
+        {
+          "tool": {"storey": "House/Plan 2", "name": "Plan 2", "description": null, "long_name": null, "elevation": 3.0, "contents": "stay"},
+          "operation": {"tool": "edit_storey", "storey": "House/Plan 2", "name": "Plan 2", "elevation": 3.0, "contents": "stay"}
+        }
+      ]
+    },
+    {
+      "name": "adopt_guids",
+      "since": "1.48.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Give elements back the GlobalIds they had in an earlier version of the model.",
+      "description": "Repair of a file that a program exported with new GlobalIds: the elements that are the same as in an earlier version get their GlobalIds back, so that issues, phases and changes tied to them go on. Give pairs, [{id, global_id}] (the element here and the GlobalId it is to have; two may change places), or library, the name of the earlier version that the host opened. With library an element whose GlobalId the earlier version lacks is paired by by: tag (null; Tag, where programs write their own element id) or name, with the same class, unique in both and no farther away than distance metres (null: 0.5); ids limits it to some elements. What is not certain is left and named, never guessed. Two objects never get the same GlobalId. confirm must be true: ask the person first.",
+      "operation": {
+        "type": "object",
+        "description": "Either pairs, or library with by, distance and ids.",
+        "properties": {
+          "tool": {"const": "adopt_guids"},
+          "pairs": {"type": ["array", "null"], "items": {"type": "object", "properties": {"id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "global_id": {"type": "string", "pattern": "^[0-3][0-9A-Za-z_$]{21}$"}}, "required": ["id", "global_id"], "additionalProperties": false}, "minItems": 1, "maxItems": 500},
+          "library": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "by": {"type": "string", "enum": ["tag", "name"], "x-enum": "guid_matches"},
+          "distance": {"type": ["number", "null"], "exclusiveMinimum": 0},
+          "ids": {"type": ["array", "null"], "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "minItems": 1, "maxItems": 500},
+          "confirm": {"const": true}
+        },
+        "required": ["tool", "confirm"],
+        "additionalProperties": false,
+        "minProperties": 3
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "pairs": {"type": ["array", "null"], "items": {"type": "object", "properties": {"id": {"type": ["integer", "string"]}, "global_id": {"type": "string"}}}},
+          "library": {"type": ["string", "null"]},
+          "by": {"type": ["string", "null"]},
+          "distance": {"type": ["number", "null"]},
+          "ids": {"type": ["array", "null"], "items": {"type": ["integer", "string"]}},
+          "confirm": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": ["max_ids", "text_length"],
+      "examples": [
+        {
+          "tool": {"pairs": null, "library": "House-v3.ifc", "by": "tag", "distance": null, "ids": null, "confirm": true},
+          "operation": {"tool": "adopt_guids", "library": "House-v3.ifc", "by": "tag", "confirm": true}
+        },
+        {
+          "tool": {"pairs": [{"id": 5012, "global_id": "2Hf9sLq0D3xRkT7uVbNcWe"}], "library": null, "by": null, "distance": null, "ids": null, "confirm": true},
+          "operation": {"tool": "adopt_guids", "pairs": [{"id": 5012, "global_id": "2Hf9sLq0D3xRkT7uVbNcWe"}], "confirm": true}
+        }
+      ]
+    },
+    {
+      "name": "renew_guids",
+      "since": "1.48.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Give new GlobalIds to objects that share one, or whose GlobalId is not one.",
+      "description": "Repair of a file that breaks IFC's rule that every GlobalId is unique. ids null: of the objects that share a GlobalId one keeps it (the project and the spatial structure before elements, elements before types, those before groups, property sets and relationships, then the lowest id), and the others, and those whose GlobalId is no valid one, get new ones; a model without the fault is left as it is. ids: these objects get new GlobalIds, such as those of a project that a program gives the same in every file; name duplicates by STEP id. References from outside the model (issues, links) to a changed GlobalId are lost, which is why confirm must be true: ask the person first.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "renew_guids"},
+          "ids": {"type": ["array", "null"], "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "minItems": 1, "maxItems": 500},
+          "confirm": {"const": true}
+        },
+        "required": ["tool", "confirm"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {"type": ["array", "null"], "items": {"type": ["integer", "string"]}},
+          "confirm": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": ["max_ids"],
+      "examples": [
+        {
+          "tool": {"ids": null, "confirm": true},
+          "operation": {"tool": "renew_guids", "confirm": true}
+        },
+        {
+          "tool": {"ids": [1, 31], "confirm": true},
+          "operation": {"tool": "renew_guids", "ids": [1, 31], "confirm": true}
+        }
+      ]
+    },
+    {
+      "name": "remove_representation",
+      "since": "1.48.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Take a shape off elements whose parts have it already, so nothing is drawn and counted twice.",
+      "description": "Repair of a whole (a curtain wall, a roof, a stair, an assembly) that has a shape although its parts have theirs: the representation of the given identifier (null: Body) is taken off the elements in ids. An element that would be left without a shape, itself and in its parts, is left and named unless empty is true. A shape that is the type's goes from the element alone. The element keeps its GlobalId, properties, type and other representations. confirm must be true: ask the person first.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "remove_representation"},
+          "ids": {"type": "array", "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "minItems": 1, "maxItems": 500},
+          "identifier": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "empty": {"type": "boolean"},
+          "confirm": {"const": true}
+        },
+        "required": ["tool", "ids", "confirm"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {"type": "array", "items": {"type": ["integer", "string"]}},
+          "identifier": {"type": ["string", "null"]},
+          "empty": {"type": ["boolean", "null"]},
+          "confirm": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": ["max_ids", "text_length"],
+      "examples": [
+        {
+          "tool": {"ids": ["2Hf9sLq0D3xRkT7uVbNcWe"], "identifier": null, "empty": null, "confirm": true},
+          "operation": {"tool": "remove_representation", "ids": ["2Hf9sLq0D3xRkT7uVbNcWe"], "confirm": true}
+        },
+        {
+          "tool": {"ids": ["2Hf9sLq0D3xRkT7uVbNcWe"], "identifier": "FootPrint", "empty": true, "confirm": true},
+          "operation": {"tool": "remove_representation", "ids": ["2Hf9sLq0D3xRkT7uVbNcWe"], "identifier": "FootPrint", "empty": true, "confirm": true}
+        }
+      ]
+    },
+    {
+      "name": "rebuild_as_extrusion",
+      "since": "1.48.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Make shapes of facets that are prisms into extrusions, which can then be edited.",
+      "description": "Repair of an imported file whose walls, slabs, columns and beams are drawn as facets (BREP, triangulated face sets): a closed shape that is a prism, all its corners on two parallel planes within tolerance metres (null: 0.001), becomes one extrusion (IfcExtrudedAreaSolid) in the same place, which edit_element and the other operations can change. A shape that is no prism, is not closed or has too many triangles is left and named with why. openings true: a wall drawn with its holes is made whole and each hole becomes an IfcOpeningElement, which attach_fill then puts the doors and windows in. first_layer says where the first of the element's material layers lies when they do not read the same both ways: right or left of a wall seen from its start to its end, top or bottom of a slab; without it the layers get no usage and a note says so, since the file does not tell. A shape that comes from the type is rebuilt for all its occurrences. The notes give the volume before and after.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "rebuild_as_extrusion"},
+          "ids": {"type": "array", "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "minItems": 1, "maxItems": 500},
+          "tolerance": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 0.05},
+          "openings": {"type": "boolean"},
+          "first_layer": {"type": "string", "enum": ["right", "left", "top", "bottom"], "x-enum": "first_layers"}
+        },
+        "required": ["tool", "ids"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {"type": "array", "items": {"type": ["integer", "string"]}},
+          "tolerance": {"type": ["number", "null"]},
+          "openings": {"type": ["boolean", "null"]},
+          "first_layer": {"type": ["string", "null"]}
+        }
+      },
+      "limits": ["max_ids", "max_prism_tolerance", "max_prism_triangles"],
+      "examples": [
+        {
+          "tool": {"ids": ["2Hf9sLq0D3xRkT7uVbNcWe", "1Kb0aVn4X7yOeWq2PzLmRt"], "tolerance": null, "openings": null, "first_layer": null},
+          "operation": {"tool": "rebuild_as_extrusion", "ids": ["2Hf9sLq0D3xRkT7uVbNcWe", "1Kb0aVn4X7yOeWq2PzLmRt"]}
+        },
+        {
+          "tool": {"ids": ["2Hf9sLq0D3xRkT7uVbNcWe"], "tolerance": null, "openings": true, "first_layer": "right"},
+          "operation": {"tool": "rebuild_as_extrusion", "ids": ["2Hf9sLq0D3xRkT7uVbNcWe"], "openings": true, "first_layer": "right"}
+        }
+      ]
+    },
+    {
+      "name": "merge_stacked",
+      "since": "1.48.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Merge walls or columns that a program split by storey into one from foot to top.",
+      "description": "Repair of walls, columns or other elements that a program split at every storey: the elements in ids (two or more of the same class and type, each one upright extrusion of the same outline beginning where the one below ends) become one, the lowest, which keeps its GlobalId, storey and properties and reaches over all of them; the other storeys reference it. Openings, doors, windows and coverings go to it with their GlobalIds. The other elements are deleted, and the notes name them and the properties in which they differed. A gap, an overlap or another outline is refused. confirm must be true: ask the person first.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "merge_stacked"},
+          "ids": {"type": "array", "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "minItems": 2, "maxItems": 500},
+          "confirm": {"const": true}
+        },
+        "required": ["tool", "ids", "confirm"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {"type": "array", "items": {"type": ["integer", "string"]}},
+          "confirm": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": ["max_ids"],
+      "examples": [
+        {
+          "tool": {"ids": ["2Hf9sLq0D3xRkT7uVbNcWe", "1Kb0aVn4X7yOeWq2PzLmRt"], "confirm": true},
+          "operation": {"tool": "merge_stacked", "ids": ["2Hf9sLq0D3xRkT7uVbNcWe", "1Kb0aVn4X7yOeWq2PzLmRt"], "confirm": true}
+        }
+      ]
+    },
+    {
+      "name": "repair_geometry",
+      "since": "1.48.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Take away repeated points, empty faces and empty shapes that change nothing of the look.",
+      "description": "Repair of faults in shapes that validation finds and that change nothing of what they look like: a point repeated after itself in a polyline or a face's loop (within tolerance metres; null: 0.000001, at most 0.001), faces and triangles that have fewer than three corners, and representations without items. ids: the elements; null: the whole model. The notes count what was changed and name elements that are left without a shape, which must be drawn again in the program they came from.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "repair_geometry"},
+          "ids": {"type": ["array", "null"], "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "minItems": 1, "maxItems": 500},
+          "tolerance": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 0.001}
+        },
+        "required": ["tool"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {"type": ["array", "null"], "items": {"type": ["integer", "string"]}},
+          "tolerance": {"type": ["number", "null"]}
+        }
+      },
+      "limits": ["max_ids", "max_repair_tolerance"],
+      "examples": [
+        {
+          "tool": {"ids": null, "tolerance": null},
+          "operation": {"tool": "repair_geometry"}
+        },
+        {
+          "tool": {"ids": ["2Hf9sLq0D3xRkT7uVbNcWe"], "tolerance": 0.0001},
+          "operation": {"tool": "repair_geometry", "ids": ["2Hf9sLq0D3xRkT7uVbNcWe"], "tolerance": 0.0001}
         }
       ]
     }
