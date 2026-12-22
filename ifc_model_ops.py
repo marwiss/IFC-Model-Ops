@@ -275,20 +275,27 @@ def _cs_angle(degrees):
 CS_SWEREF_ZONES = ("12 00", "13 30", "15 00", "16 30", "18 00", "14 15", "15 45", "17 15", "18 45", "20 15", "21 45", "23 15")
 
 
-CS_COMPOUND_RH2000 = (5845, 5857)
+# The Nordic height systems by EPSG code, and the compound codes as (plan, heights): SWEREF 99 with RH 2000, ETRS89 / UTM with NN2000
+# (Norway) and with DVR90 (Denmark).
+CS_HEIGHTS = {5613: "RH 2000", 5718: "RH 70", 5799: "DVR90", 5941: "NN2000", 3900: "N2000", 8089: "ISH2004"}
+
+
+CS_COMPOUND = {**{5845 + i: (3006 + i, 5613) for i in range(13)}, **{5972 + i: (25832 + i, 5941) for i in range(4)}, 7416: (25832, 5799), 7417: (25833, 5799)}
 
 
 CS_RH2000 = "RH 2000"
 
 
 def _cs_crs_plan(code):
-    """The projected code of a compound code with RH 2000 (5845 to 5857 give 3006 to 3018), any other code as it is."""
-    return code - 2839 if CS_COMPOUND_RH2000[0] <= code <= CS_COMPOUND_RH2000[1] else code
+    """The projected code of a compound code with heights (CS_COMPOUND: 5845 to 5857 give 3006 to 3018, 5972 gives 25832), any other
+    code as it is."""
+    return CS_COMPOUND[code][0] if code in CS_COMPOUND else code
 
 
 def _cs_crs_height(code):
-    """The height system a compound EPSG code gives (RH 2000 for 5845 to 5857), None for a projected code without heights."""
-    return CS_RH2000 if CS_COMPOUND_RH2000[0] <= code <= CS_COMPOUND_RH2000[1] else None
+    """The height system a compound EPSG code gives (RH 2000 for 5845 to 5857, NN2000 for 5972), None for a projected code without
+    heights."""
+    return CS_HEIGHTS[CS_COMPOUND[code][1]] if code in CS_COMPOUND else None
 
 
 def _cs_crs_vertical(code, given=None):
@@ -4468,7 +4475,7 @@ class _ChangeSet:
         is checked before any is written, and IfcOpenShell's own check of the value (ifcopenshell.validate.assert_valid) follows each
         write. The schema in force is the file's own (FILE_SCHEMA): its LIST OF UNIQUE (LIST_UNIQUE) and a SET hold each item once,
         and once written the step must break none of the schema's rules that held before it: the WHERE rules of the instance's
-        entity and its values' types and of the entities of the instances that refer to it or that it refers to (before or after),
+        entity and its values' types and of the entities of the instances that refer to it or that it refers to (before or after; for a relationship also those at its other end),
         the global rules (IfcSingleProjectInstance, IfcRepresentationContextSameWCS ...), the UNIQUE rules (UNIQUE_RULES) and the
         INVERSE attributes' counts of the instances it refers to (before or after). The WHERE and global rules are IfcOpenShell's
         compiled EXPRESS (_ifc_where_rules) and are left out where IfcOpenShell lacks them. A rule the file broke already does not
@@ -4530,6 +4537,10 @@ class _ChangeSet:
         targets.pop(e.id(), None)
         referrers = sorted(self.m.get_inverse(e), key=lambda x: x.id())[:RULE_INSTANCES]
         scope = [e] + [x for x in referrers if x.id() not in targets] + [targets[k] for k in sorted(targets)]
+        if e.is_a("IfcRelationship"):  # the other end too, whose rules read the relationship: IfcZone says what its members may be
+            held = {x.id() for x in scope}
+            other = {x.id(): x for i, a in enumerate(attrs) if i not in after and not derived[i] for x in _ifc_instances_in(e[i])}
+            scope += [other[k] for k in sorted(other) if k not in held][:RULE_INSTANCES]
         rules_before = _ifc_rules_broken(self.m, rules, scope, values_of=[e], files=True)
         inverse_before = _ifc_inverses_broken(self.m, targets.values())
         twins_before = _ifc_unique_twins(self.m, e, family)
@@ -21223,20 +21234,144 @@ def _merge_georef(model, name, unit):
             "rotation": math.degrees(math.atan2(b, a)), "scale": scale * fx, "scale_z": scale * fz, "crs": _ifc_text(crs), "vertical": _ifc_text(vertical)}
 
 
+# ---- what a coordinate system's name stands for: begin ------------------------------------------------------------------------------
+# As Dataspatium's data/geo crsIdentity and heightCode: a name is read whole or not at all, so N2000 (Finland) is never NN2000 (Norway).
+def _crs_letters(s):
+    return re.sub(r"[^a-z0-9]+", "", str(s).lower())
+
+
+def _crs_unnamed(name):
+    """Whether a CRS's name says nothing: empty, or GeoPackage's undefined systems."""
+    return name is None or re.match(r"\s*(undefined\b.*)?$", str(name), re.I) is not None
+
+
+def _crs_plan_names():
+    names = {"sweref99tm": 3006, "tm35fin": 3067, "etrstm35fin": 3067, "etrs89tm35fin": 3067, "etrs89tm35finen": 3067, "etrs89etrstm35fin": 3067, "isn93": 3057,
+             "isn93lambert1993": 3057, "webmercator": 3857, "pseudomercator": 3857, "wgs84pseudomercator": 3857, "wgs84webmercator": 3857}
+    names.update({"sweref99" + _crs_letters(zone): 3007 + i for i, zone in enumerate(CS_SWEREF_ZONES)})
+    names.update({"rt9025gon" + v + end: 3021 for v in "vw" for end in ("", "015")})
+    names.update({form % z: 3854 + z for z in range(19, 32) for form in ("gk%dfin", "etrsgk%d", "etrsgk%dfin", "etrs89gk%dfin")})
+    for z in range(32, 36):
+        names.update({datum + word + str(z) + north: 25800 + z for datum in ("etrs89", "etrs1989", "euref89") for word in ("utm", "utmzone", "utmsone", "utmzon") for north in ("", "n")})
+        names.update({datum + word + str(z) + "n": 32600 + z for datum in ("wgs84", "wgs1984") for word in ("utm", "utmzone")})
+    return names
+
+
+CRS_PLAN_NAMES = _crs_plan_names()  # the plan systems' names, letters and digits only; a datum alone (SWEREF 99) names no projection
+
+
+CRS_HEIGHT_NAMES = {"rh2000": 5613, "rh2000height": 5613, "riketshjdsystem2000": 5613, "rikshjdsystem2000": 5613, "rh70": 5718, "rh70height": 5718, "rh1970": 5718, "dvr90": 5799,
+                    "dvr90height": 5799, "danskvertikalreference1990": 5799, "nn2000": 5941, "nn2000height": 5941, "normalnull2000": 5941, "n2000": 3900, "n2000height": 3900,
+                    "ish2004": 8089, "ish2004height": 8089}
+
+
+CRS_CODES = re.compile(r"epsg\D{0,6}(?:\d{1,2}(?:\.\d+)*[:/])?(\d{4,6})(?!\d)", re.I | re.A)  # a code in a text, a URN or a URL
+
+
+CRS_WKT = re.compile(r"\s*(PROJCS|PROJCRS|PROJECTEDCRS|COMPD_CS|COMPOUNDCRS|VERT_CS|VERTCRS|VERTICALCRS)\s*[\[(]\s*\"((?:[^\"]|\"\")*)\"", re.I)
+
+
+def _crs_wkt(s):
+    """What a WKT's own level holds, (its name, its own EPSG code or None, the systems it is made of), or None for a text that is
+    not WKT."""
+    m = CRS_WKT.match(s)
+    if m is None:
+        return None
+    kids, depth, quoted, start = [], 1, False, m.end()
+    for i in range(start, len(s)):
+        c = s[i]
+        if c == '"':
+            quoted = not quoted
+        elif quoted:
+            continue
+        elif c in "[(":
+            depth += 1
+        elif c in "])":
+            depth -= 1
+            if depth <= 1:
+                kids.append(s[start:i + 1])
+                start = i + 1
+            if not depth:
+                break
+        elif c == "," and depth == 1:
+            start = i + 1
+    own = next((k for k in (re.match(r"\s*(?:AUTHORITY|ID)\s*[\[(]\s*\"EPSG\"\s*,\s*\"?(\d{4,6})", x, re.I | re.A) for x in kids) if k), None)
+    return m.group(2), int(own.group(1)) if own else None, [k for k in kids if CRS_WKT.match(k)]
+
+
+def _crs_codes(s):
+    return [int(s)] if re.fullmatch(r"\d{4,6}", s, re.A) else [int(c) for c in CRS_CODES.findall(s)]
+
+
+def _crs_identity(name):
+    """(the plan system's EPSG code, the height system's or None) that a CRS's name stands for: an EPSG code in any form (EPSG:3006, a
+    URN, a URL, OGC's crs-compound), WKT with its own code or name, or a known name, with a height system after it ("SWEREF 99 TM +
+    RH 2000"). (None, None) for a name that is not known whole, fits several systems or contradicts its own code."""
+    from urllib.parse import unquote
+    none = (None, None)
+    if _crs_unnamed(name):
+        return none
+    s = str(name).strip()
+    wkt = _crs_wkt(s)
+    if wkt and wkt[1]:
+        return _crs_identity(wkt[1])
+    if wkt and wkt[2]:
+        plan = next((x for x in map(_crs_identity, wkt[2]) if x[0]), None)
+        return (plan[0], next(filter(None, map(_crs_height_code, wkt[2])), None) or plan[1]) if plan else none
+    s = unquote(wkt[0] if wkt else s)
+    codes, plans, heights = _crs_codes(s), set(), set()
+    for c in codes:
+        if c in CS_HEIGHTS:
+            heights.add(c)
+        else:
+            plans.add(_cs_crs_plan(c))
+            heights |= {CS_COMPOUND[c][1]} if c in CS_COMPOUND else set()
+    words = CRS_CODES.sub(" ", s)
+    named = CRS_PLAN_NAMES.get(_crs_letters(words))
+    for m in () if named else re.finditer(r"[^a-z0-9]+(?=[a-z])", words, re.I | re.A):  # a height system after the plan's name
+        high, before = CRS_HEIGHT_NAMES.get(_crs_letters(words[m.start():])), _crs_letters(words[:m.start()])
+        if high and (before in CRS_PLAN_NAMES or codes):
+            heights.add(high)
+            named = CRS_PLAN_NAMES.get(before)
+            break
+    plans |= {named} if named else set()
+    return (next(iter(plans)), next(iter(heights), None)) if len(plans) == 1 and len(heights) < 2 else none
+
+
+def _crs_height_code(name):
+    """The EPSG code of a height system by its code, WKT or name (IfcProjectedCRS.VerticalDatum); None for one not known."""
+    if _crs_unnamed(name):
+        return None
+    s = str(name).strip()
+    wkt = _crs_wkt(s)
+    if wkt:
+        return _crs_height_code(wkt[1] or wkt[0])
+    found = {c if c in CS_HEIGHTS else CS_COMPOUND[c][1] if c in CS_COMPOUND else None for c in _crs_codes(s)}
+    named = CRS_HEIGHT_NAMES.get(_crs_letters(CRS_CODES.sub(" ", s)))
+    found |= {named} if named else set()
+    return next(iter(found)) if len(found) == 1 else None
+# ---- what a coordinate system's name stands for: end --------------------------------------------------------------------------------
+
+
 def _merge_crs(name):
-    """(the plan system, the height system) a CRS's name stands for, made comparable: the EPSG code of the plan, also of a compound code
-    (EPSG:5845 is EPSG:3006 with RH 2000), else the name's letters and digits; '' and None where it says nothing."""
-    text = str(name or "").strip()
-    code = re.search(r"(?:epsg\D{0,4}|^)(\d{4,6})\s*$", text, re.I)
-    if code:
-        return str(_cs_crs_plan(int(code.group(1)))), _cs_crs_height(int(code.group(1)))
-    return re.sub(r"[^a-z0-9]+", "", text.lower()), None
+    """(the plan system, the height system) a CRS's name stands for, made comparable: EPSG codes (_crs_identity), the plan as the name's
+    letters and digits when it is not known; '' and None where it says nothing."""
+    plan, height = _crs_identity(name)
+    return plan or ("" if _crs_unnamed(name) else _crs_letters(name)), height
 
 
 def _merge_vertical(crs, vertical):
-    """A height system's name made comparable: the CRS's own (a compound code) or its VerticalDatum; EPSG:5613 is RH 2000."""
-    key = re.sub(r"[^a-z0-9]+", "", str(_merge_crs(crs)[1] or vertical or "").lower())
-    return "rh2000" if key in ("epsg5613", "5613") else key
+    """A height system made comparable: the CRS's own (a compound system) or its VerticalDatum, as the EPSG code, or the name's letters
+    and digits when it is not known; '' where nothing is said."""
+    return _merge_crs(crs)[1] or _crs_height_code(vertical) or ("" if _crs_unnamed(vertical) else _crs_letters(vertical))
+
+
+def _merge_differ(a, b, texts, what):
+    """What two systems that are not written as the same one are said to be: different when both are known, else not known to be the
+    same (a name the merge does not know may still stand for the other's system)."""
+    both = isinstance(a, int) and isinstance(b, int)
+    return "%s and the base in %s: %s" % (texts[0], texts[1], "the merge does not convert between %s systems" % what if both else
+                                          "whether that is the same system cannot be told from the names; write both as EPSG codes (set_site, normalize_georeference)")
 
 
 def _merge_place(base, other, number, unit):
@@ -21255,11 +21390,10 @@ def _merge_place(base, other, number, unit):
                             "conversion first (set_site or normalize_georeference)" % ((name, "the base", "the base") if a is None else ("the base", name, name)))
     p, q = _merge_crs(a["crs"])[0], _merge_crs(b["crs"])[0]
     if p and q and p != q:
-        raise _merge_refuse("georef_crs", "%s is in %s and the base in %s: the merge does not convert between coordinate systems" % (name, b["crs"], a["crs"]))
+        raise _merge_refuse("georef_crs", "%s is in %s" % (name, _merge_differ(p, q, (b["crs"], a["crs"]), "coordinate")))
     p_z, q_z = _merge_vertical(a["crs"], a["vertical"]), _merge_vertical(b["crs"], b["vertical"])
-    if p_z and q_z and p_z not in q_z and q_z not in p_z:
-        raise _merge_refuse("georef_vertical", "%s has its heights in %s and the base in %s: the merge does not convert between height systems"
-                            % (name, _merge_crs(b["crs"])[1] or b["vertical"], _merge_crs(a["crs"])[1] or a["vertical"]))
+    if p_z and q_z and p_z != q_z:
+        raise _merge_refuse("georef_vertical", "%s has its heights in %s" % (name, _merge_differ(p_z, q_z, [CS_HEIGHTS.get(z) or x["vertical"] for z, x in ((q_z, b), (p_z, a))], "height")))
     if any(abs(b[k] / a[k] - 1.0) > MERGE_SCALE for k in ("scale", "scale_z")):
         raise _merge_refuse("georef_scale", "%s has the map scale %.10g (%.10g in height) and the base %.10g (%.10g): placements cannot make up for different scales"
                             % (name, b["scale"], b["scale_z"], a["scale"], a["scale_z"]))

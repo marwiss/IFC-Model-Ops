@@ -598,6 +598,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   references too, with the references under them and the relationships that gave them to something, where it stopped with an error
   before; a material still used in a layer, a profile or a constituent set is refused. A cost item goes with those nested in it, and the
   values and organisations that only a deleted cost item, group or actor had go too.
+- **Coordinate systems by what their names stand for**: the merge's placement by the map reads EPSG codes in every form (also URN, URL and
+  the compound codes with RH 2000, NN2000 and DVR90), WKT and the Nordic systems' names, as Dataspatium does; the Finnish N2000 is no
+  longer taken for the Norwegian NN2000, and two names it cannot tell to be the same are refused with that reason.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

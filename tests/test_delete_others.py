@@ -87,5 +87,25 @@ class DeleteOthersTest(unittest.TestCase):
                 self.apply(model, {"tool": "delete_elements", "ids": [model.by_type(cls)[0].id()], "confirm": True})
 
 
+class ZoneMembersTest(unittest.TestCase):
+    def test_no_wall_in_a_zone(self):
+        """set_entity_attributes holds IfcZone's rule for its members when the relationship is what changes."""
+        for schema in ("IFC2X3", "IFC4", "IFC4X3_ADD2"):
+            with self.subTest(schema=schema):
+                model = base_model(schema)
+                cs = core.ChangeSet(model)
+                cs.apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}], "grid": None}, dict(WALL),
+                          {**WALL, "start": [0, 5], "end": [6, 5]}, {**WALL, "end": [0, 5]}, {**WALL, "start": [6, 0], "end": [6, 5]}, {"tool": "create_spaces", "storey": "Plan 1", "rooms": None, "height": 2.7}])
+                cs.apply([{"tool": "create_group", "ifc_class": "IfcZone", "name": "Z", "ids": [model.by_type("IfcSpace")[0].id()]}])
+                rel, wall, space = (model.by_type(c)[0] for c in ("IfcRelAssignsToGroup", "IfcWall", "IfcSpace"))
+                step = {"tool": "set_entity_attributes", "id": rel.id(), "attributes": {"RelatedObjects": [{"ref": space.id()}, {"ref": wall.id()}]}}
+                with self.assertRaisesRegex(core.ModelOpsError, "IfcZone"):
+                    core.ChangeSet(model).apply([step])
+                self.assertEqual([o.is_a() for o in rel.RelatedObjects], ["IfcSpace"])
+                step["attributes"] = {"RelatedObjects": [{"ref": space.id()}], "Name": "Members"}
+                core.ChangeSet(model).apply([step])
+                self.assertEqual(rel.Name, "Members")
+
+
 if __name__ == "__main__":
     unittest.main()
