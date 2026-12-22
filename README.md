@@ -509,6 +509,15 @@ for every program that models through them: buttons and the mouse, code and AI, 
   kind, ifc_class, name, system, global_id, differs, resolution}`, where `differs` names the attributes and what is said about it that
   differ, such as MaterialLayers or IfcMaterialProperties. The report counts what was merged per model and kind (`materials_merged`,
   `material_sets_merged`, `types_merged`, `classifications_merged`).
+  Since 1.56.0 structural loads and reactions in global axes (GLOBAL_COORDS) turn with a model laid anew by the map. In IFC4 and
+  later those axes are the analysis model's `SharedPlacement`, which is turned, so the values stay; an analysis model without one is
+  given its members' common placement, or the turned place of its file's origin. In IFC2X3 they are the project's axes, so the
+  forces, moments and displacements themselves are turned, and so is `OrientationOf2DPlane`; a load that activities in local axes
+  share is copied first. A load that cannot be turned rightly keeps its values and is listed in the report's `loads` per model:
+  `{global, turned, with_placement, not_turned: [{global_id, ifc_class, name, load_class, why, message}]}`, with `why` one of
+  `projected` (a horizontal load per projected length, turned by anything but a multiple of 90 degrees), `partial_displacement` (a
+  displacement prescribed along one axis only), `unknown_load` and `no_shared_placement` (an IFC4 analysis model whose members have
+  different placements); it must be given anew in the merged model.
 - **Georeferencing the native way** (1.54.0, catalogue 1.46.0): georeferencing and federation go wrong in many exports, and
   apps read them differently, so the core helps write them as IFC has them. buildingSMART advises modelling the building square to
   the project's axes and putting its true turn and its place on the map in the map conversion (IfcMapConversion to an

@@ -19032,7 +19032,7 @@ def _merge_lay(model, base, matrix, unit, name):
     """Lay a copy of another model in the base's coordinates: every placement relative to nothing (IfcSite's, normally) is carried by
     ``matrix``, what is placed relative to it follows, and a shape without a placement is given one; no geometry changes. A placement
     that thereby becomes that of the base's object of the same GlobalId takes its very numbers, so that the two still are one. The
-    number of placements written."""
+    number of placements written, and the one given to the shapes without (IFC4 and later; None when there were none)."""
     for p in model.by_type("IfcObjectPlacement"):
         if not p.is_a("IfcLocalPlacement") and not p.is_a("IfcGridPlacement"):
             raise _merge_refuse("georef_placement", "%s has a %s (#%d): a placement along an alignment does not follow a change of the coordinates" % (name, p.is_a(), p.id()))
@@ -19059,7 +19059,147 @@ def _merge_lay(model, base, matrix, unit, name):
                 placement = model.create_entity("IfcLocalPlacement", None, _merge_axis(model, matrix))
                 n += 1
             e.ObjectPlacement = placement
-    return n
+    return n, placement if model.schema != "IFC2X3" else None
+
+
+# The horizontal components of the structural loads that have a direction, as (x, y) pairs, each a vector that a turn about the
+# vertical turns; the vertical ones, warping and distortion stay. A temperature's differences are across the member's own section.
+_MERGE_LOADS = (("IfcStructuralLoadSingleForce", (("ForceX", "ForceY"), ("MomentX", "MomentY"))),
+                ("IfcStructuralLoadLinearForce", (("LinearForceX", "LinearForceY"), ("LinearMomentX", "LinearMomentY"))),
+                ("IfcStructuralLoadPlanarForce", (("PlanarForceX", "PlanarForceY"),)),
+                ("IfcStructuralLoadSingleDisplacement", (("DisplacementX", "DisplacementY"), ("RotationalDisplacementRX", "RotationalDisplacementRY"))),
+                ("IfcStructuralLoadTemperature", ()))
+
+
+def _merge_loads(model, base, matrix, placement):
+    """After _merge_lay: the structural loads and reactions given in global axes (GlobalOrLocal GLOBAL_COORDS) made to turn with the
+    model, as each schema means those axes (1.56.0, P-574). In IFC2X3 they are the project's, so the values themselves are turned
+    (_merge_turn_load) and so is an analysis model's OrientationOf2DPlane. In IFC4 and later they are the analysis model's,
+    IfcStructuralAnalysisModel.SharedPlacement, which has been laid anew with everything else: the values stay, and an analysis
+    model without a SharedPlacement, whose axes were the project's so far, gets that of its members, or the one given to the shapes
+    without a placement. The record: {global (how many there are), turned (whose values were turned), with_placement (that turn with
+    their placement), not_turned: [{global_id, ifc_class, name, load_class, why, message}], placements (written)}."""
+    record = {"global": 0, "turned": 0, "with_placement": 0, "not_turned": [], "placements": 0}
+    activities = [a for a in model.by_type("IfcStructuralActivity") if a.GlobalOrLocal == "GLOBAL_COORDS"]
+    record["global"] = len(activities)
+
+    def left(a, why, message):
+        record["not_turned"].append({"global_id": a.GlobalId, "ifc_class": a.is_a(), "name": _ifc_text(a.Name), "load_class": a.AppliedLoad.is_a(),
+                                     "why": why, "message": message})
+    if model.schema != "IFC2X3":
+        def laid():
+            nonlocal placement
+            if placement is None:
+                placement = model.create_entity("IfcLocalPlacement", None, _merge_axis(model, matrix))
+                record["placements"] += 1
+            return placement
+
+        def members(group, seen):
+            """The products of an analysis model or a group of loads or results, through the groups in it."""
+            if group is None or group.id() in seen:
+                return []
+            seen.add(group.id())
+            inside = [x for r in (group.IsGroupedBy or ()) for x in r.RelatedObjects]
+            inside += [g for name in ("LoadedBy", "HasResults") for g in (getattr(group, name, None) or ())]
+            return [x for x in inside if x.is_a("IfcProduct")] + [y for x in inside if x.is_a("IfcGroup") for y in members(x, seen)]
+        for a in activities:
+            items = [r.RelatingElement for r in (a.AssignedToStructuralItem or ())]
+            if a.ObjectPlacement is None and all(getattr(x, "ObjectPlacement", None) is None for x in items):
+                a.ObjectPlacement = laid()
+        unknown = set()
+        for m in model.by_type("IfcStructuralAnalysisModel"):
+            if m.SharedPlacement is None:
+                inside = members(m, set())
+                own = {x.ObjectPlacement.id(): x.ObjectPlacement for x in inside if x.ObjectPlacement is not None}
+                if len(own) <= 1:
+                    m.SharedPlacement = next(iter(own.values())) if own else laid()
+                elif abs(matrix[0][1]) > 1e-12 or matrix[0][0] < 0:  # turned, and nothing says which of the placements the axes are
+                    unknown.update(x.id() for x in inside)
+        for a in activities:
+            if a.id() in unknown:
+                left(a, "no_shared_placement", "its analysis model has no SharedPlacement and members with different placements, so nothing says which axes the load is given in: give the analysis model a SharedPlacement")
+            else:
+                record["with_placement"] += 1
+        return record
+    for m in model.by_type("IfcStructuralAnalysisModel"):
+        if m.OrientationOf2DPlane is not None:
+            m.OrientationOf2DPlane = _merge_axis(model, _cs_compose(matrix, _cs_axes(m.OrientationOf2DPlane)))
+    c, s = [round(v) if abs(v - round(v)) < 1e-9 else v for v in matrix[0][:2]]
+    if (c, s) == (1, 0):
+        return record  # moved, not turned
+    done, old = {}, []
+    for a in activities:
+        loads = [a.AppliedLoad] + list(getattr(a, "SubsequentAppliedLoads", None) or ())
+        try:
+            twin = base.by_guid(a.GlobalId)
+        except Exception:
+            twin = None
+        theirs = [getattr(twin, "AppliedLoad", None)] + list(getattr(twin, "SubsequentAppliedLoads", None) or ()) if twin is not None else []
+        why = next((w for w in (_merge_load_kept(a, load, c, s) for load in loads if load is not None) if w), None)
+        if why:
+            left(a, *why)
+            continue
+        new = []
+        for k, load in enumerate(loads):
+            if load is not None and load.id() not in done:
+                done[load.id()] = _merge_turn_load(model, load, c, s, theirs[k] if k < len(theirs) else None)
+            new.append(done[load.id()] if load is not None else None)
+        if any(x is not None and x.id() != y.id() for x, y in zip(new, loads)):
+            old += [x.id() for x in loads if x is not None]
+            a.AppliedLoad = new[0]
+            if len(new) > 1:
+                a.SubsequentAppliedLoads = new[1:]
+            record["turned"] += 1
+    for i in dict.fromkeys(old):  # a load that only turned activities had; ids first, as IfcOpenShell 0.9.1 refuses a removed instance
+        if not model.get_total_inverses(model.by_id(i)):
+            model.remove(model.by_id(i))
+    return record
+
+
+def _merge_load_pairs(load):
+    """The (x, y) pairs of attributes of a load that has a direction; None for a load the merge does not know."""
+    return next((pairs for cls, pairs in _MERGE_LOADS if load.is_a(cls)), None)
+
+
+def _merge_load_kept(activity, load, c, s):
+    """Why a load of an activity in the project's axes cannot be turned, as (code, message), or None. c and s: the turn."""
+    pairs = _merge_load_pairs(load)
+    if pairs is None:
+        return "unknown_load", "%s is a kind of load the merge does not turn: give its values in the merged model's axes" % load.is_a()
+    if c in (0, 1, -1):
+        return None  # by a multiple of 90 degrees the axes change places, and what holds along them with them
+    for p, q in pairs:
+        x, y = getattr(load, p), getattr(load, q)
+        if (x or y) and getattr(activity, "ProjectedOrTrue", None) == "PROJECTED_LENGTH":
+            return "projected", "its horizontal load is given per projected length along the project's x and y axes, which another direction does not have: give it per true length, or anew in the merged model's axes"
+        if load.is_a("IfcStructuralLoadSingleDisplacement") and (x is None) != (y is None):
+            return "partial_displacement", "it prescribes %s and leaves %s open, which has no counterpart in turned axes: give it anew in the merged model's axes" % ((q, p) if x is None else (p, q))
+    return None
+
+
+def _merge_turn_load(model, load, c, s, twin):
+    """A load turned about the vertical by the angle of cosine c and sine s: a new instance with the turned values, or the load itself
+    when it has no horizontal ones. Values that thereby become those of ``twin``, the load of the base's activity of the same
+    GlobalId, take its very numbers."""
+    turned = {}
+    for p, q in _merge_load_pairs(load) or ():
+        x, y = getattr(load, p), getattr(load, q)
+        if not x and not y and (x is None) == (y is None):
+            continue
+        size = math.hypot(x or 0.0, y or 0.0)
+        for name, v, open_ in ((p, c * (x or 0.0) - s * (y or 0.0), x is None if c else y is None), (q, s * (x or 0.0) + c * (y or 0.0), y is None if c else x is None)):
+            if c in (0, 1, -1) and open_:
+                turned[name] = None  # a value left out stays so along its axis
+                continue
+            v = 0.0 if abs(v) < 1e-12 * size else v
+            there = getattr(twin, name, None) if twin is not None and twin.is_a() == load.is_a() else None
+            turned[name] = there if there is not None and abs(there - v) <= 1e-9 * size else v
+    if not turned:
+        return load
+    new = model.create_entity(load.is_a())
+    for k, n in _merge_names(load):
+        new[k] = turned.get(n, load[k])
+    return new
 
 
 _MERGE_GEOREF_SETS = ("epset_mapconversion", "epset_projectedcrs")
@@ -19835,7 +19975,9 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", named=Fa
     differ or do not fit the units (``georef_scale``), another coordinate operation (``georef_operation``), different
     WorldCoordinateSystems (``georef_wcs``) or a placement along an alignment (``georef_placement``). ``"origin"`` lays them origin to
     origin whatever they say, for a person who knows better. The merged model keeps the base's georeferencing alone, whatever the
-    others have. A site, building or storey both have stays at the base's place, and what the other placed relative to it keeps its
+    others have. Structural loads and reactions in global axes turn with their model (1.56.0): in IFC4 and later those axes are the
+    analysis model's SharedPlacement, which is laid anew, and in IFC2X3 the project's, so there the values are turned; one that
+    cannot be turned rightly keeps its values and is named in the report. A site, building or storey both have stays at the base's place, and what the other placed relative to it keeps its
     own place on the map.
 
     Identity is by GlobalId. An object of another model with a GlobalId the merged model has is the same object when its content is
@@ -19869,7 +20011,10 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", named=Fa
     and ``placement``: ``{by, why, rotation, offset, crs, crs_unknown, placements}``, how it was laid (``map`` or ``origin``), why
     (``moved``, ``same`` already, ``none`` georeferenced or ``chosen``), its turn in degrees and its origin's offset in metres in the
     base's coordinates, the CRS (``crs_unknown`` when one of the two does not name it, which is trusted to be the same) and the
-    number of placements recomputed; ``conflicts``, each GlobalId both had with other content: ``{input, global_id, ifc_class, base_class, resolution}``
+    number of placements recomputed; and ``loads``, None for a model that was not laid anew, else its structural activities in global
+    axes: ``{global, turned, with_placement, not_turned}``, how many there are, whose values were turned (IFC2X3), that turn with
+    their placement (IFC4 and later), and those that must be given anew, ``[{global_id, ifc_class, name, load_class, why,
+    message}]`` (``why``: ``projected``, ``partial_displacement``, ``unknown_load`` or ``no_shared_placement``); ``conflicts``, each GlobalId both had with other content: ``{input, global_id, ifc_class, base_class, resolution}``
     (``merged``, ``new`` with ``new_global_id``, ``base`` or ``other``); ``named``, the kinds merged by name, and ``named_conflicts``,
     each name both use for other content: ``{input, kind, ifc_class, name, system (a reference's classification), global_id (a
     type's), differs (the attributes and what is said about it that differ), resolution}`` (``both`` kept, or ``base`` when it
@@ -19911,12 +20056,15 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", named=Fa
         merger = _Merger(result, base, guid_conflict, kinds)
         inputs = []
         for n, (o, (matrix, record)) in enumerate(zip(others, places), 1):
+            loads = None
             if matrix is not None or _merge_georeferenced(o):
                 o = ifcopenshell.file.from_string(o.to_string())  # the input is not changed
                 _merge_strip(o)
                 if matrix is not None:
-                    record["placements"] = _merge_lay(o, base, matrix, unit, "model %d" % n)
-            inputs.append({**merger.add(o, n, unit if matrix is not None else None), "placement": record})
+                    record["placements"], shared = _merge_lay(o, base, matrix, unit, "model %d" % n)
+                    loads = _merge_loads(o, base, matrix, shared)
+                    record["placements"] += loads.pop("placements")
+            inputs.append({**merger.add(o, n, unit if matrix is not None else None), "placement": record, "loads": loads})
         report = {"schema": result.schema_identifier, "guid_conflict": guid_conflict, "placement": placement, "named": list(kinds), "inputs": inputs,
                   "conflicts": merger.conflicts, "named_conflicts": merger.differ, "issues": None}
         if check:
