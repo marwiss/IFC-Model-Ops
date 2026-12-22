@@ -1967,7 +1967,265 @@ def _plane_corner(f, g, z):
 # ---- end of wall forms, joins and arcs ----------------------------------------------------------------------------------------------
 
 
-class _ChangeSet(_WallForms):
+# ---- roofs, falls, bends, clipping and form changes (1.57.0, catalogue 1.48.0; Dataspatium's P-294, P-295, P-297, P-293, P-74, P-288) ----
+
+
+def _cs_wavefront(ring, speeds):
+    """The faces of a roof over a counter-clockwise outline without holes, whose side k (from corner k to the next) rises inward by the
+    height h where its line has moved speeds[k] x h inward (1 / the tangent of its pitch), or stands still (0, a gable): the weighted
+    straight skeleton, by moving the outline's sides until nothing is left of it. For each side the quadrilaterals it swept, whose
+    union is its face in the plan; None when the sides do not close. A side that shrinks to nothing leaves the outline, two that meet
+    face to face leave a ridge, and a corner that reaches another side splits the outline in two."""
+    n = len(ring)
+    size = max(math.dist(ring[0], p) for p in ring)
+    eps = 1e-9 * size + 1e-10
+    normal, swept = [], [[] for _ in ring]
+    for k in range(n):
+        (ax, ay), (bx, by) = ring[k], ring[(k + 1) % n]
+        d = math.hypot(bx - ax, by - ay)
+        normal.append((-(by - ay) / d, (bx - ax) / d))
+    cross = lambda i, j: normal[i][0] * normal[j][1] - normal[i][1] * normal[j][0]
+    dot = lambda i, j: normal[i][0] * normal[j][0] + normal[i][1] * normal[j][1]
+
+    def velocity(i, j):
+        """How the corner between the sides i and j, in that order, moves with the height; None when they run along one line."""
+        c = cross(i, j)
+        if abs(c) < 1e-9:
+            return (normal[i][0] * speeds[i], normal[i][1] * speeds[i]) if dot(i, j) > 0 and abs(speeds[i] - speeds[j]) < 1e-9 else None
+        (a, b), (e, f), u, v = normal[i], normal[j], speeds[i], speeds[j]
+        return (u * f - v * b) / c, (a * v - e * u) / c
+
+    def tidy(loop):
+        """The outlines a loop [(corner, the side from it)] is once sides without length, spikes and touching corners are taken care of."""
+        loops, done = [loop], []
+        while loops:
+            loop = loops.pop()
+            m = len(loop)
+            if m < 3:
+                continue
+            k = next((k for k in range(m) if math.dist(loop[k][0], loop[(k + 1) % m][0]) <= eps * 10), None)
+            if k is not None:  # a side without length
+                loops.append(loop[:k] + loop[k + 1:])
+                continue
+            k = next((k for k in range(m) if abs(cross(loop[k - 1][1], loop[k][1])) < 1e-9 and dot(loop[k - 1][1], loop[k][1]) < 0), None)
+            if k is not None:  # a spike: the sides before and after the corner k lie on each other, as at the end of a ridge
+                a, b = loop[k - 1][0], loop[(k + 1) % m][0]
+                tip = loop[k][0]
+                if math.dist(a, tip) > math.dist(b, tip):  # the later side goes, and the earlier ends where it did
+                    loop = [x for i, x in enumerate(loop) if i != k]
+                else:
+                    loop = [(b, loop[k][1]) if i == k else x for i, x in enumerate(loop) if i != (k - 1) % m]
+                    if math.dist(a, b) > eps * 10:  # what is left of the later side starts where the earlier one did
+                        loop = [(a, s) if p == b and s == loop[(k - 1) % len(loop)][1] else (p, s) for p, s in loop]
+                loops.append(loop)
+                continue
+            split = None
+            for i in range(m):
+                p = loop[i][0]
+                for j in range(m):
+                    if j in (i, (i - 1) % m):
+                        continue
+                    (a, s), b = loop[j], loop[(j + 1) % m][0]
+                    long = math.dist(a, b)
+                    t = ((p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1])) / long
+                    off = abs((p[0] - a[0]) * normal[s][0] + (p[1] - a[1]) * normal[s][1])
+                    if off <= eps * 10 and -eps * 10 <= t <= long + eps * 10:
+                        split = (i, j, p, s)
+                        break
+                if split:
+                    break
+            if split is None:
+                done.append(loop)
+                continue
+            i, j, p, s = split  # one part from the corner round to the side it touches, the other from there round to the corner
+            order = [loop[(i + k) % m] for k in range(m)]
+            q = (j - i) % m
+            loops += [order[:q + 1], [(p, s)] + order[q + 1:]]
+        return done
+    fronts, left = [[(tuple(ring[k]), k) for k in range(n)]], 40 * n + 100
+    while fronts:
+        left -= 1
+        loop = fronts.pop()
+        m = len(loop)
+        moves = [velocity(loop[k - 1][1], loop[k][1]) for k in range(m)]
+        if left < 0 or None in moves:
+            return None
+        best = None
+        for k in range(m):  # a side shrinks to nothing
+            (p, s), q = loop[k], loop[(k + 1) % m][0]
+            t = (normal[s][1], -normal[s][0])
+            w = moves[(k + 1) % m]
+            long, rate = (q[0] - p[0]) * t[0] + (q[1] - p[1]) * t[1], (w[0] - moves[k][0]) * t[0] + (w[1] - moves[k][1]) * t[1]
+            if rate < -1e-12 and (best is None or long / -rate < best):
+                best = max(0.0, long / -rate)
+        for i in range(m):  # a corner reaches a side
+            p, w = loop[i][0], moves[i]
+            for j in range(m):
+                if j in (i, (i - 1) % m):
+                    continue
+                (a, s), b = loop[j], loop[(j + 1) % m][0]
+                off = (p[0] - a[0]) * normal[s][0] + (p[1] - a[1]) * normal[s][1]
+                rate = w[0] * normal[s][0] + w[1] * normal[s][1] - speeds[s]
+                if off <= 0 or rate > -1e-12 or (best is not None and off / -rate >= best):
+                    continue
+                h = off / -rate
+                t = (normal[s][1], -normal[s][0])
+                at = lambda c, v: (c[0] + v[0] * h) * t[0] + (c[1] + v[1] * h) * t[1]
+                if at(a, moves[j]) - eps <= at(p, w) <= at(b, moves[(j + 1) % m]) + eps:
+                    best = h
+        if best is None:
+            return None
+        moved = [((p[0] + w[0] * best, p[1] + w[1] * best), s) for (p, s), w in zip(loop, moves)]
+        for k in range(m):
+            swept[loop[k][1]].append([loop[k][0], loop[(k + 1) % m][0], moved[(k + 1) % m][0], moved[k][0]])
+        fronts += tidy(moved)
+    return swept
+
+
+def _cs_sloped_faces(ring, pitches, overhang):
+    """The faces of a roof with a pitch in radians per side of a counter-clockwise outline, None for a gable: [(the side's index, its
+    face in the plan (shapely))], widened by the overhang (metres): a gable's side is moved out first, and at the eaves each face goes on
+    down in its plane, neighbours parting along the line where their planes meet."""
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+    n = len(ring)
+    speeds = [1.0 / math.tan(p) if p is not None else 0.0 for p in pitches]
+    lines = []
+    for k in range(n):
+        (ax, ay), (bx, by) = ring[k], ring[(k + 1) % n]
+        d = math.hypot(bx - ax, by - ay)
+        nx, ny = -(by - ay) / d, (bx - ax) / d
+        lines.append((nx, ny, nx * ax + ny * ay - (overhang if pitches[k] is None else 0.0)))
+
+    def corner(i, j, out=0.0):
+        """Where the lines of the sides i and j meet, the eaves among them moved out."""
+        (a, b, u), (c, d, v) = lines[i], lines[j]
+        u, v, det = u - (out if speeds[i] else 0.0), v - (out if speeds[j] else 0.0), a * d - b * c
+        if abs(det) < 1e-9:  # on along one line
+            p = ring[j]
+            g = u - a * p[0] - b * p[1]
+            return p[0] + a * g, p[1] + b * g
+        return (u * d - v * b) / det, (a * v - c * u) / det
+    ring = [corner(k - 1, k) for k in range(n)]
+    if not Polygon(ring).is_valid:
+        raise DataspatiumError("the overhang does not fit the outline's gables; give a smaller one")
+    swept = _cs_wavefront(ring, speeds)
+    if swept is None:
+        raise DataspatiumError("the roof does not close over its outline with these pitches: a side it ends against must slope, or two neighbours in line must have one pitch")
+    if abs(sum(Polygon(q).area for face in swept for q in face) - Polygon(ring).area) > 1e-5 * max(1.0, Polygon(ring).area):
+        raise DataspatiumError("the roof does not close over its outline with these pitches; change one of them a little, or make the roof of several")
+    out = []
+    for k in range(n):
+        if not speeds[k]:
+            continue
+        parts = []
+        for q in swept[k]:  # a side that shrank to a point ends in one corner
+            q = [p for i, p in enumerate(q) if math.dist(p, q[i - 1]) > 1e-6]
+            if len(q) > 2:
+                parts.append(Polygon(q))
+        if overhang > 0:
+            ends = []
+            for i, j in ((k - 1, k), (k, (k + 1) % n)):  # at its start and its end
+                p, far = ring[j], corner(i, j, overhang)
+                turn = lines[i][0] * lines[j][1] - lines[i][1] * lines[j][0]
+                if abs(turn) < 1e-9:
+                    ends.append([p, far])
+                    continue
+                u, v = speeds[i], speeds[j]
+                w = ((u * lines[j][1] - v * lines[i][1]) / turn, (lines[i][0] * v - lines[j][0] * u) / turn)
+                times = [(overhang / z, x) for z, x in ((u, i), (v, j)) if z]
+                t, on = min(times) if turn > 0 else max(times)  # where their planes' line leaves the overhang, and over whose edge
+                r = (p[0] - w[0] * t, p[1] - w[1] * t)
+                ends.append([p, r] if on == k or len(times) < 2 else [p, r, far])
+            parts.append(Polygon(ends[0] + ends[1][::-1]))
+        parts = [p if p.is_valid else p.buffer(0) for p in parts if p.area > 1e-12]
+        # Laid together a hair wide, so that what floating point left between the parts closes, and shrunk back.
+        whole = sum(p.area for p in parts)
+        for hair in (1e-7, 1e-6, 3e-6):
+            face = unary_union([p.buffer(hair, join_style=2) for p in parts]).buffer(-hair, join_style=2).simplify(2.0 * hair)
+            made = [Polygon([(round(x, 8) + 0.0, round(y, 8) + 0.0) for x, y in list(g.exterior.coords)[:-1]]) for g in getattr(face, "geoms", [face]) if g.area > 1e-6]
+            if all(g.is_valid for g in made) and abs(sum(g.area for g in made) - whole) < 1e-4 * max(1.0, whole):
+                break
+        else:
+            raise DataspatiumError("the roof's face at outline side %d cannot be drawn with these pitches; change one of them a little" % (k + 1))
+        out += [(k, g) for g in made]
+    whole = unary_union([g for _, g in out])
+    if abs(sum(g.area for _, g in out) - whole.area) > 1e-4 * max(1.0, whole.area):
+        raise DataspatiumError("the overhang closes a notch of the outline, so faces would lie on each other; give a smaller one")
+    return out
+
+
+class _SolidForms:
+    """The operations' shapes since 1.57.0 other than walls': a roof with a slope per edge."""
+
+    # -- a roof with a slope per edge (P-294)
+    MAX_ROOF_PITCH, MAX_ROOF_SIDES = 75.0, 100
+
+    def pitched_faces(self, op, pts, overhang):
+        """create_roof's faces with pitches, one per side of its outline pts (metres; the side from each corner to the next) in degrees,
+        None for a gable: [(fall, underside corners (x, y, z) in the roof's placement, pitch in degrees)], the eaves at height 0."""
+        from shapely.geometry import Polygon
+        ring = [p for i, p in enumerate(pts) if i == 0 or math.dist(p, pts[i - 1]) > 1e-9]
+        if len(ring) > 1 and math.dist(ring[0], ring[-1]) <= 1e-9:
+            ring.pop()
+        given, n = op["pitches"], len(ring)
+        if n > self.MAX_ROOF_SIDES:
+            raise DataspatiumError("a roof with pitches has at most %d sides" % self.MAX_ROOF_SIDES)
+        if not isinstance(given, (list, tuple)) or len(given) != n:
+            raise DataspatiumError("pitches must be one per side of the outline, %d in all: the first for the side from its first corner to its second, null for a gable" % n)
+        pitches = [None if p is None else _cs_num({"pitches": p}, "pitches", unit="degrees") for p in given]
+        if any(p is not None and not 0.0 < p <= self.MAX_ROOF_PITCH for p in pitches):
+            raise DataspatiumError("each of pitches must be more than 0 and at most %g degrees, or null for a gable" % self.MAX_ROOF_PITCH)
+        if all(p is None for p in pitches):
+            raise DataspatiumError("at least one side of the roof must slope: pitches are all null")
+        poly = Polygon(ring)
+        if not poly.is_valid or poly.area < 0.01 or min(math.dist(ring[i - 1], ring[i]) for i in range(n)) < 0.01:
+            raise DataspatiumError("the roof's outline must be a polygon that does not cross itself, of at least 0.01 m² and with sides of at least 0.01 m")
+        if not poly.exterior.is_ccw:  # the side after corner i of the turned outline is the one before it in the given
+            ring, pitches = ring[::-1], [pitches[n - 2 - i] for i in range(n)]
+        x0, y0 = poly.bounds[:2]
+        ring = [(x - x0, y - y0) for x, y in ring]
+        faces = []
+        for k, region in _cs_sloped_faces(ring, [None if p is None else math.radians(p) for p in pitches], overhang):
+            (ax, ay), (bx, by) = ring[k], ring[(k + 1) % n]
+            d, tan = math.hypot(bx - ax, by - ay), math.tan(math.radians(pitches[k]))
+            nx, ny = -(by - ay) / d, (bx - ax) / d
+            corners = list(region.exterior.coords)[:-1]
+            if not region.exterior.is_ccw:
+                corners.reverse()
+            faces.append(((-nx, -ny), [(x, y, ((x - ax) * nx + (y - ay) * ny) * tan) for x, y in corners], pitches[k]))
+        return faces
+
+    def faces_over(self, wall, f, roof, faces, grads):
+        """The indices of the roof's faces a wall stands under, for a roof with valleys, where the lowest of all its planes is not its
+        underside: those over the wall's foot (and, leaning, what it leans over). A wall under a valley is refused, since a body is
+        clipped by planes that all hold for the whole of it. All faces where the lowest of the planes is the underside there."""
+        from shapely.geometry import MultiPoint, Polygon
+        form, inv = f["form"], _cs_invert(_cs_placement(wall.ObjectPlacement))
+        foot = [(form["lo"][0], form["y0"]), (form["hi"][0], form["y0"]), (form["hi"][1], form["y1"]), (form["lo"][1], form["y1"])]
+        lean = math.tan(form["slant"]) * form["height"]
+        foot = MultiPoint(foot + [(x, y + lean) for x, y in foot]).convex_hull
+        over = []
+        for i, (_, outline) in enumerate(faces):
+            face = Polygon([_cs_at(inv, (x, y, 0.0))[:2] for x, y in outline])
+            part = (face if face.is_valid else face.buffer(0)).intersection(foot)
+            for g in getattr(part, "geoms", [part]):
+                if g.geom_type == "Polygon" and g.area > self.u(0.001) ** 2:
+                    over.append((i, list(g.exterior.coords)))
+        z = lambda i, x, y: grads[i][2] + grads[i][0] * x + grads[i][1] * y
+        lowest = lambda among: all(z(i, x, y) <= min(z(j, x, y) for j in among) + self.u(0.002) for i, ring in over for x, y in ring)
+        if lowest(range(len(faces))):
+            return list(range(len(faces)))
+        own = sorted({i for i, _ in over})
+        if lowest(own):
+            return own
+        raise DataspatiumError("wall #%d crosses a valley of roof #%d, where it would need a notch: split it at the valley first (split_wall)" % (wall.id(), roof.id()))
+
+
+# ---- end of roofs, falls, bends, clipping and form changes ----------------------------------------------------------------------------
+
+
+class _ChangeSet(_WallForms, _SolidForms):
     """Applies a change set to an IfcOpenShell model and reports what it created, changed and deleted.
 
     The operations are the form "dataspatium-tools/1", which Dataregium takes in a change proposal as well; new operations and fields
@@ -3674,7 +3932,8 @@ class _ChangeSet(_WallForms):
         thickness at right angles is the given one, and neighbouring faces meet in the vertical planes through the ridge and the hips
         without a gap or an overlap. A gambrel or mansard roof (1.18.0) has two tiers of faces (_cs_roof_tiers): the lower ones rise at
         lower_pitch (default 60 degrees, steeper than pitch) from the eaves to the break, `break` metres in (default a third of half the
-        shorter span), and the upper ones at pitch (default 25 degrees) from there."""
+        shorter span), and the upper ones at pitch (default 25 degrees) from there. With pitches (1.57.0) a hip roof has a slope per side
+        of its outline, which need not be convex, and gables where they are null (pitched_faces)."""
         import ifcopenshell.api.aggregate
         op, typ = self.with_type(op, "roof")
         shape = str(op.get("shape") or "").strip().lower()
@@ -3685,7 +3944,10 @@ class _ChangeSet(_WallForms):
             raise DataspatiumError("lower_pitch and break are for a gambrel or mansard roof; leave them null")
         storey = self.storey(op.get("storey"), top=True)
         flat = shape == "flat"
-        pitch = 0.0 if flat else _cs_num(op, "pitch", 10.0 if shape == "shed" else 25.0 if tiered else 30.0, unit="degrees")
+        pitches = op.get("pitches")  # catalogue 1.48.0: a slope per side of the outline
+        if pitches is not None and (shape != "hip" or not op.get("outline")):
+            raise DataspatiumError("pitches go with shape hip and an outline, a pitch for each of its sides (null for a gable)")
+        pitch = 0.0 if flat else 30.0 if pitches is not None else _cs_num(op, "pitch", 10.0 if shape == "shed" else 25.0 if tiered else 30.0, unit="degrees")
         if not flat and not 0.0 < pitch <= 75.0:
             raise DataspatiumError("pitch must be more than 0 and at most 75 degrees; use shape flat for a flat roof")
         overhang = _cs_num(op, "overhang", 0.0 if flat else 0.4)
@@ -3712,7 +3974,7 @@ class _ChangeSet(_WallForms):
             raise DataspatiumError("give an outline: storey %r has no walls whose shape the app can read" % _ifc_text(storey.Name))
         if pts is None and direction is not None:
             pts = [(extent[0], extent[1]), (extent[2], extent[1]), (extent[2], extent[3]), (extent[0], extent[3])]
-        if pts is not None and (direction is not None or not _cs_rectangle(pts)):
+        if pts is not None and pitches is None and (direction is not None or not _cs_rectangle(pts)):
             # catalogue 1.34.0: the roof follows the outline itself, in any direction (roof_outline_faces); a hip roof over an
             # outline that is not convex, and gambrel and mansard roofs, still cover its bounding box.
             polygon = self.roof_outline(pts, shape, extent)
@@ -3725,6 +3987,8 @@ class _ChangeSet(_WallForms):
         if length < 0.1 or width < 0.1:
             raise DataspatiumError("the roof must span at least 0.1 m along x and along y, not %.3g x %.3g m" % (length, width))
         base = _cs_num(op, "base", 2.7 if top is None else top)
+        pitched = self.pitched_faces(op, pts, overhang) if pitches is not None else None
+        form = "FREEFORM" if pitched is not None and any(p is None for p in pitches) else self.ROOF_TYPES[shape]
         inset, lower = None, pitch
         if tiered:
             half = (min(length, width) if shape == "mansard" or ridge is None else width if ridge == "x" else length) / 2.0
@@ -3738,10 +4002,10 @@ class _ChangeSet(_WallForms):
         roof = self.root("IfcRoof", name)
         roof.ObjectPlacement = self.placement(storey.ObjectPlacement, self.u(x0), self.u(y0), self.u(base))
         if self.m.schema == "IFC2X3":
-            if self.check_enum(roof, self.ROOF_TYPES[shape], "ShapeType"):
-                roof.ShapeType = self.ROOF_TYPES[shape]
+            if self.check_enum(roof, form, "ShapeType"):
+                roof.ShapeType = form
         else:
-            self.predefined(roof, self.ROOF_TYPES[shape])
+            self.predefined(roof, form)
         self.contain(roof, storey)
         self.register(roof, storey)
         slabs = []
@@ -3749,8 +4013,10 @@ class _ChangeSet(_WallForms):
             if direction is None:
                 direction = self.roof_direction(polygon, shape, ridge)
             faces = self.roof_outline_faces(polygon, shape, math.radians(pitch), overhang, direction)
-        for i, (fall, corners, tier) in enumerate(_cs_roof_tiers(shape, length, width, overhang, ridge, inset) if polygon is None else faces):
-            if polygon is not None:  # corners are the face's underside, (x, y, z) metres in the roof's placement
+        for i, (fall, corners, tier) in enumerate(_cs_roof_tiers(shape, length, width, overhang, ridge, inset) if polygon is None and pitched is None else pitched or faces):
+            if pitched is not None:  # tier is the face's pitch
+                solid = self.face_solid(corners, fall, math.radians(tier), thickness)
+            elif polygon is not None:  # corners are the face's underside, (x, y, z) metres in the roof's placement
                 solid = self.face_solid(corners, fall, math.radians(pitch), thickness)
             elif tier == 0:
                 solid = self.roof_solid(fall, corners, length, width, math.radians(lower), thickness)
@@ -8036,6 +8302,8 @@ class _ChangeSet(_WallForms):
             if k < 0.05:
                 raise DataspatiumError("wall #%d leans along a face of roof #%d, so it does not reach it" % (wall.id(), roof.id()))
             grads.append((a / k, b / k, (c - b * z0 * lean) / k))
+        kept = self.faces_over(wall, f, roof, faces, grads)
+        planes, grads = [planes[i] for i in kept], [grads[i] for i in kept]
         mid = _cs_at(W, ((x0 + x1) / 2.0, cy, z0))
         if not any(_cs_in_or_near(outline, (mid[0], mid[1]), self.u(f["thickness"] / 2.0 + 0.001)) for _, outline in faces):
             raise DataspatiumError("wall #%d does not stand under roof #%d" % (wall.id(), roof.id()))

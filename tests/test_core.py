@@ -29,7 +29,7 @@ _spec.loader.exec_module(check_catalogue)
 
 # The limits the core holds with a constant of its own, by the catalogue's name.
 CONSTANTS = {"max_ids": CS.MAX_IDS, "max_parents": CS.MAX_PARENTS, "max_rooms": CS.MAX_ROOMS, "max_outline": CS.MAX_OUTLINE, "max_depth": CS.MAX_DEPTH,
-             "curtain_max_height": CS.MAX_DEPTH, "max_layers_thickness": CS.MAX_LAYERS_THICKNESS, "min_wall_length": CS.MIN_WALL, "wall_max_slant": CS.MAX_WALL_SLANT, "wall_max_arc_radius": CS.MAX_ARC_RADIUS,
+             "curtain_max_height": CS.MAX_DEPTH, "max_layers_thickness": CS.MAX_LAYERS_THICKNESS, "min_wall_length": CS.MIN_WALL, "wall_max_slant": CS.MAX_WALL_SLANT, "wall_max_arc_radius": CS.MAX_ARC_RADIUS, "roof_max_sides": CS.MAX_ROOF_SIDES,
              "max_layers": CS.MAX_LAYERS, "max_risers": CS.MAX_RISERS, "max_ramp_length": CS.MAX_RAMP_LENGTH, "max_railing_height": CS.MAX_RAILING_HEIGHT, "curtain_max_bays": CS.MAX_BAYS,
              "curtain_max_rows": CS.MAX_ROWS, "curtain_max_panels": CS.MAX_PANELS, "attribute_length": CS.IFC_TEXT,
              "template_properties": CS.MAX_TEMPLATE_PROPERTIES, "max_array": CS.MAX_ARRAY,

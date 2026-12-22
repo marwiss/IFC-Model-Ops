@@ -581,6 +581,10 @@ for every program that models through them: buttons and the mouse, code and AI, 
   straight and curved walls it meets, holds openings, doors and windows across the arc, bounds rooms (whose edges follow it in chords)
   and is moved, turned, mirrored and copied. Refused on it: a slant, a recess, a cladding, a footing, and splitting, merging, aligning
   and extending.
+- **A roof with a slope per edge** (1.57.0, catalogue 1.48.0): `pitches` on `create_roof` gives each side of a hip roof's outline a slope,
+  or none (`null`, a gable), over an outline with inner corners too: the faces are those of the weighted straight skeleton, one `IfcSlab`
+  `ROOF` per side, their undersides meeting exactly in hips, ridges and valleys. The `IfcRoof` is `HIP_ROOF`, or `FREEFORM` where a side is
+  a gable. `extend_walls` fits a wall under the faces above it, and refuses one that crosses a valley.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

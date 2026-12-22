@@ -409,5 +409,90 @@ class CurvedWallTest(GeometryTest):
                 self.refused([self.arc(), wall([4, 0], [8, 0]), slab, step], "curved")
 
 
+class PitchedRoofTest(GeometryTest):
+    """create_roof's pitches (P-294)."""
+    RECT, L = [[0, 0], [10, 0], [10, 6], [0, 6]], [[0, 0], [10, 0], [10, 4], [4, 4], [4, 9], [0, 9]]
+
+    def roof(self, outline, pitches, **more):
+        return dict({"tool": "create_roof", "storey": "Plan 1", "shape": "hip", "outline": outline, "pitch": None, "pitches": pitches, "overhang": 0, "thickness": 0.2, "ridge": None,
+                     "base": 3, "name": None}, **more)
+
+    @staticmethod
+    def slabs(cs, ref="new-1"):
+        return list(cs.refs[ref].IsDecomposedBy[0].RelatedObjects)
+
+    def area(self, cs):
+        """The plan area under the roof's faces, from their volumes: a face's volume over its thickness straight up."""
+        return sum(measure(s)[0] / 0.2 * math.cos(self.pitch(s)) for s in self.slabs(cs))
+
+    @staticmethod
+    def pitch(slab):
+        d = slab.Representation.Representations[0].Items[0].Position.Axis.DirectionRatios
+        return math.atan2(math.hypot(d[0], d[1]), d[2])
+
+    def test_unequal_over_a_rectangle(self):
+        """Slopes of 30, 45, 45 and 30 degrees: hips and a ridge at height x tan, exact corners, and the undersides meet."""
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs = made([self.roof(self.RECT, [45, 30, 45, 30])], schema)
+                slabs = self.slabs(cs)
+                self.assertEqual(len(slabs), 4)
+                self.assertAlmostEqual(self.area(cs), 60, 4)
+                in_from_end = 3 / math.tan(math.radians(30))  # 5.196 m: more than half the length, so the ends meet below the ridge
+                self.assertGreater(in_from_end, 5)
+                top = max(p[2] for s in slabs for p in measure(s)[1])
+                self.assertAlmostEqual(top - 0.2 / math.cos(math.radians(45)), 3 + 5 * math.tan(math.radians(30)), 3)
+                roof = cs.refs["new-1"]
+                self.assertEqual(getattr(roof, "ShapeType", None) or roof.PredefinedType, "HIP_ROOF")
+                self.assertEqual(rule_errors(model), [])
+
+    def test_gable_and_order(self):
+        """null is a gable, for the side its place in the list names, clockwise or not."""
+        _model, cs = made([self.roof(self.RECT, [30, None, 30, 60])])
+        self.assertEqual(sorted(round(math.degrees(self.pitch(s))) for s in self.slabs(cs)), [30, 30, 60])
+        self.assertEqual(cs.refs["new-1"].PredefinedType, "FREEFORM")
+        steep = next(s for s in self.slabs(cs) if self.pitch(s) > 0.9)
+        self.assertEqual(min(p[0] for p in measure(steep)[1]), 0.0)
+        self.assertLess(max(p[0] for p in measure(steep)[1]), 3)
+        _model, turned = made([self.roof(self.RECT[::-1], [30, None, 30, 60])])  # its fourth side is again the one along x = 0
+        steep = next(s for s in self.slabs(turned) if self.pitch(s) > 0.9)
+        self.assertLess(max(p[0] for p in measure(steep)[1]), 3)
+
+    def test_valley_and_overhang(self):
+        """An L with a valley, its area with 0.5 m overhang that of the outline moved out, two of its sides gables."""
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs = made([self.roof(self.L, [30, None, 30, 30, None, 30], overhang=0.5)], schema)
+                self.assertAlmostEqual(self.area(cs), 11 * 5 + 5 * 5, 3)
+                self.assertEqual(len(self.slabs(cs)), 4)
+                low = min(p[2] for s in self.slabs(cs) for p in measure(s)[1])
+                self.assertAlmostEqual(low, 3 - 0.5 * math.tan(math.radians(30)), 3)
+                self.assertEqual(rule_errors(model), [])
+
+    def test_walls_under_it(self):
+        """A wall under one wing is clipped by the faces over it alone; one across the valley is refused."""
+        steps = [wall([8, 0.2], [8, 3.8]), wall([0.2, 7], [3.8, 7]), wall([3, 3.5], [7, 6 - 2.4]), self.roof(self.L, [30] * 6)]
+        model, cs = made(steps + [{"tool": "extend_walls", "ids": ["new-1", "new-2"], "to": "new-4"}])
+        for ref in ("new-1", "new-2"):
+            self.assertAlmostEqual(max(p[2] for p in measure(cs.refs[ref])[1]), 3 + 2 * math.tan(math.radians(30)), 2)
+            self.assertAlmostEqual(measure(cs.refs[ref])[0], quantities(cs.refs[ref])["NetVolume"], 3)
+        self.refused(steps + [{"tool": "extend_walls", "ids": ["new-3"], "to": "new-4"}], "valley")
+
+    def test_typed_and_lifted(self):
+        model, cs = made([{"tool": "define_type", "kind": "roof", "name": "Tak", "layers": [{"material": "Wood", "thickness": 0.2}]}, self.roof(self.L, [40, 25, 30, 30, 25, 40], thickness=None, type="new-1")])
+        self.assertEqual({el.get_material(s).is_a() for s in self.slabs(cs, "new-2")}, {"IfcMaterialLayerSetUsage"})
+        cs.apply([{"tool": "edit_element", "id": cs.refs["new-2"].GlobalId, "base": 4}])
+        self.assertAlmostEqual(min(p[2] for s in self.slabs(cs, "new-2") for p in measure(s)[1]), 4, 4)
+        self.assertEqual(rule_errors(model), [])
+
+    def test_refusals(self):
+        self.refused([self.roof(self.RECT, [30, 30, 30])], "one per side")
+        self.refused([self.roof(self.RECT, [None] * 4)], "must slope")
+        self.refused([self.roof(self.RECT, [30, 80, 30, 30])], "at most 75")
+        self.refused([self.roof(self.RECT, [30] * 4, shape="gable")], "shape hip")
+        self.refused([self.roof(None, [30] * 4)], "shape hip")
+        self.refused([self.roof([[0, 0], [5, 0], [10, 0], [10, 6], [0, 6]], [30, 40, 30, 30, 30])], "one pitch")
+
+
 if __name__ == "__main__":
     unittest.main()
