@@ -30515,15 +30515,19 @@ def _kernel_name():
     import importlib.metadata
     import ifcopenshell
     said = [str(getattr(ifcopenshell, "version", "") or "")]
+    known = lambda: [v for v in said if v[:1].isdigit() and not v.startswith("0.0.0")]  # noqa: E731
     try:
         said.append(str(importlib.metadata.version("ifcopenshell") or ""))
     except Exception:
         pass
-    try:
-        said.append(str(ifcopenshell.file(schema="IFC4").header.file_name.preprocessor_version or "").replace("IfcOpenShell", "").strip())
-    except Exception:
-        pass
-    return " ".join(["IfcOpenShell"] + [v for v in said if v[:1].isdigit() and not v.startswith("0.0.0")][:1])
+    if not known():
+        try:
+            # The file is held while its header is read: the header is the C++ file's own, and a file nobody holds is freed under it.
+            made = ifcopenshell.file(schema="IFC4")
+            said.append(str(made.header.file_name.preprocessor_version or "").replace("IfcOpenShell", "").strip())
+        except Exception:
+            pass
+    return " ".join(["IfcOpenShell"] + known()[:1])
 
 
 def set_header(model, file_name=None, *, application=None, author=None, organization=None, authorization=None, new=False):
