@@ -3534,7 +3534,7 @@
       "ref": "none",
       "server": true,
       "summary": "Change a wall, slab, opening or roof in place, keeping its GlobalId.",
-      "description": "Change an existing element in place, keeping its GlobalId: id is its id, GlobalId or ref, and every other field is null to keep it. A wall takes start and end ([x, y] metres in its storey's plane), thickness, height and type; its openings keep their place along it while its direction stays the same (else their offset from its start), the app joins it anew with the walls it meets, and the spaces along it follow the rooms the walls then enclose (the report names one they no longer enclose). A slab takes outline (its [x, y] corners in metres), thickness and type, its top staying where it is. An opening, or the door or window in it, takes offset (metres from the wall's start), width, height and sill; the opening and its door or window change together and must stay within the wall. A roof takes pitch, overhang and base (the eaves' height above the storey), and its roof slabs follow. Any element takes name. A typed wall or slab takes its thickness from its type, so give another wall or slab type (define_type) to change it. get_parameters reads an element's current measures. Change elements with this instead of deleting and recreating them.",
+      "description": "Change an existing element in place, keeping its GlobalId: id is its id, GlobalId or ref, and every other field is null to keep it. A wall takes start and end ([x, y] metres in its storey's plane), thickness, height and type; its openings keep their place along it while its direction stays the same (else their offset from its start), the app joins it anew with the walls it meets, and the spaces along it follow the rooms the walls then enclose (the report names one they no longer enclose). A slab takes outline (its [x, y] corners in metres), thickness and type, its top staying where it is. An opening, or the door or window in it, takes offset (metres from the wall's start), width, height and sill; the opening and its door or window change together and must stay within the wall. A roof takes pitch, overhang and base (the eaves' height above the storey), and its roof slabs follow. Any element takes name. A typed wall or slab takes its thickness from its type, so give another wall or slab type (define_type) to change it. get_parameters reads an element's current measures. Change elements with this instead of deleting and recreating them. A mitred end of a wall stays mitred where that end and the wall's direction stay, and is cut square where it moves (catalogue 1.48.0; join_walls mitres it again).",
       "operation": {
         "type": "object",
         "description": "At least one field besides id; besides name, the fields of one kind of element: a wall start, end, thickness, height and type; a slab outline, thickness and type; an opening, door or window offset, width, height and sill; a roof pitch, overhang and base.",
@@ -7809,6 +7809,80 @@
         {
           "tool": {"crs": null, "eastings": null, "northings": null, "height": null, "rotation": null},
           "operation": {"tool": "normalize_georeference"}
+        }
+      ]
+    },
+    {
+      "name": "join_walls",
+      "since": "1.48.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Join walls with a mitre, a butt or a tee, extending or trimming them to where they meet.",
+      "description": "Join walls the way the person says; walls whose lines meet are joined by the app anyway, a corner at right angles with the thicker, then the longer, wall running through, so use this for another kind of joint, for a corner at another angle, and to extend or trim two walls to each other. ids names walls of one storey (ids, GlobalIds or refs). With two walls mitre and butt first move the nearest end of each along its line to where the lines cross (ends names the end, start or end, that moves in each instead), and tee the nearest end of the first to the second's line, which must reach there. join is mitre (both ends cut along the corner's diagonal, at any angle), butt (the first runs through to the second's outer face and the second stops at the first's inner face), tee (the first stops at the second's face) or none (their joint is taken apart and their ends are square again). With more than two walls mitre and butt join every corner where two of them meet already. The joint is an IfcRelConnectsPathElements whose Description is MITRE or BUTT, the wall that runs through relating, and a wall edited or moved later is joined the same way again where it still meets the other. Walls in line or side by side are refused. A curved wall is neither extended nor trimmed: its end must lie at the other's already. Openings keep their place.",
+      "operation": {
+        "type": "object",
+        "description": "ids are two walls for tee and with ends.",
+        "properties": {
+          "tool": {"const": "join_walls"},
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": ["integer", "string"],
+              "minimum": 1,
+              "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"
+            },
+            "minItems": 2,
+            "maxItems": 500
+          },
+          "join": {
+            "type": "string",
+            "enum": ["mitre", "butt", "tee", "none"]
+          },
+          "ends": {
+            "type": "array",
+            "items": {
+              "type": ["string", "null"],
+              "enum": ["start", "end", null]
+            },
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "required": ["tool", "ids", "join"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": ["integer", "string"]
+            }
+          },
+          "join": {"type": "string"},
+          "ends": {
+            "type": ["array", "null"],
+            "items": {
+              "type": ["string", "null"]
+            }
+          }
+        }
+      },
+      "limits": ["max_ids", "min_wall_length"],
+      "examples": [
+        {
+          "tool": {
+            "ids": ["2O2Fr$t4X7Zf8NOew3FLOH", "2O2Fr$t4X7Zf8NOew3FLOS"],
+            "join": "mitre",
+            "ends": null
+          },
+          "operation": {
+            "tool": "join_walls",
+            "ids": ["2O2Fr$t4X7Zf8NOew3FLOH", "2O2Fr$t4X7Zf8NOew3FLOS"],
+            "join": "mitre"
+          }
         }
       ]
     }

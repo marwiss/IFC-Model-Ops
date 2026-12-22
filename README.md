@@ -342,10 +342,10 @@ for every program that models through them: buttons and the mouse, code and AI, 
   both change the room merge without a conflict on every face of the space.
 - **Walls drawn by Bonsai** (1.41.0): `edit_element`, `split_wall`, `merge_walls`, `align_walls`, `extend_walls` and
   `mirror_elements` take a wall whose body is one upright extrusion of a closed outline of four corners with its two faces along
-  its axis and square or mitred ends, as Bonsai draws one. The wall they change gets create_wall's body first, a rectangle over
-  its corners' extreme x, so that its mitred ends become square (a note says so), and gets it back should the step fail;
+  its axis and square or mitred ends, as Bonsai draws one. Until 1.57.0 the wall they changed got create_wall's
+  rectangle first, so that its mitred ends became square; since then a mitre stays (below);
   `get_parameters` reads such a wall's measures without changing it, and a wall it aligns others with stays as drawn. A body of
-  another form is refused as before, and `create_footings` and `create_coverings` still want create_wall's body.
+  another form is refused as before.
 - **Openings drawn by Bonsai** (1.42.0): those tools also take such a wall with openings of Bonsai's form (a body of another form
   than create_opening's box, such as an IfcMappedItem of an extrusion or a face set, placed in the wall) and their doors and
   windows: moved with the wall or its ends as create_opening's are, by the bounds of their corners, with their bodies as drawn;
@@ -560,6 +560,16 @@ for every program that models through them: buttons and the mouse, code and AI, 
   Without `contents` a spatial element that holds something is refused, where its contents were left without a container before; a
   wall's or a stair's parts and a space's coverings go along as before, and so do components nested in an element, and a call that
   names the contents too needs no choice. A relationship left without what IFC requires it to relate goes with what was deleted.
+- **Walls joined as the person says** (1.57.0, catalogue 1.48.0): `join_walls` joins walls with a `mitre` (both ends cut along the
+  corner's diagonal, at any angle), a `butt` (the first runs through, the second stops at its inner face) or a `tee` (the first stops at
+  the second's face), or takes their joint apart (`none`). Two walls are first extended or trimmed along their lines to where they
+  cross, at their nearest ends or those `ends` names; more than two are joined at every corner where two of them meet. A mitred end is
+  the wall's own profile, an IfcArbitraryClosedProfileDef of its four corners, and the joint an IfcRelConnectsPathElements whose
+  Description is MITRE or BUTT, so that a wall edited later is joined the same way again. Walls whose lines meet are still joined as
+  before without it: a corner at right angles butt, one at another angle as drawn.
+- **A mitred end that does not move stays mitred** (1.57.0): `edit_element`, `split_wall`, `merge_walls`, `extend_walls`, `edit_type` and
+  `mirror_elements` keep how a wall's end is cut, Bonsai's too, where the end's point and the wall's direction stay, along the new faces
+  when the thickness changes; an end that moves is cut square, with a note. The base quantities take such a wall by its middle plane.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

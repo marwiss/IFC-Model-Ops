@@ -525,9 +525,9 @@ def _cs_profile_points(profile):
     curve = profile.OuterCurve if profile.is_a("IfcArbitraryClosedProfileDef") else None
     if curve is not None and curve.is_a("IfcPolyline"):
         return [[float(c) for c in p.Coordinates][:2] for p in curve.Points]
-    if curve is not None and curve.is_a("IfcIndexedPolyCurve"):
+    if curve is not None and curve.is_a("IfcIndexedPolyCurve") and not any(x.is_a("IfcArcIndex") for x in (curve.Segments or ())):
         return [[float(c) for c in p][:2] for p in curve.Points.CoordList]
-    return []
+    return [list(p) for p in _cs_curve_points(curve)] if curve is not None else []  # arcs as chords, as a curved wall's (1.57.0)
 
 
 def _cs_item_points(item, depth=0):
@@ -821,7 +821,1153 @@ def _mesh_oriented(points, triangles):
     return out
 
 
-class _ChangeSet:
+# ---- wall forms, joins and arcs (1.57.0; Dataspatium's P-298, P-76, P-292 and P-291) ------------------------------------------------
+# A wall's body is one extrusion straight up, or leaning across the wall, of a rectangle, of a quadrilateral whose two long sides are
+# the wall's faces (ends cut at an angle, as a mitre is and as Bonsai draws one), or of the ring between two arcs; around it the half
+# spaces of a roof (extend_walls) and those that cut the ends of leaning walls. wall_form reads it, and set_wall_faces writes it.
+
+
+def _cs_circle(p0, pm, p1):
+    """The circle through three (x, y) points and the arc from the first by the second to the third: (centre, radius, the angle of
+    the first in radians, the signed sweep, counter-clockwise positive); None when they lie on a line."""
+    ax, ay, bx, by = pm[0] - p0[0], pm[1] - p0[1], p1[0] - p0[0], p1[1] - p0[1]
+    d = 2.0 * (ax * by - ay * bx)
+    if abs(d) < 1e-9 * max(ax * ax + ay * ay, bx * bx + by * by, 1e-12):
+        return None
+    a2, b2 = ax * ax + ay * ay, bx * bx + by * by
+    c = (p0[0] + (by * a2 - ay * b2) / d, p0[1] + (ax * b2 - bx * a2) / d)
+    a0, a1 = math.atan2(p0[1] - c[1], p0[0] - c[0]), math.atan2(p1[1] - c[1], p1[0] - c[0])
+    sweep = (a1 - a0) % (2.0 * math.pi)
+    return c, math.dist(c, p0), a0, sweep if d > 0 else sweep - 2.0 * math.pi
+
+
+ARC_STEP = math.radians(7.5)  # the most a chord turns where an arc is read as straight pieces (the topology, the rooms' outlines)
+
+
+def _cs_arc_points(c, r, a0, sweep):
+    """An arc as the points of chords that turn at most ARC_STEP each, its ends included."""
+    n = max(2, int(math.ceil(abs(sweep) / ARC_STEP - 1e-9)))
+    return [(c[0] + r * math.cos(a0 + sweep * k / n), c[1] + r * math.sin(a0 + sweep * k / n)) for k in range(n + 1)]
+
+
+def _cs_trimmed_arc(curve):
+    """An IfcTrimmedCurve of an IfcCircle in the plane, trimmed by points, as (centre, radius, start angle, signed sweep); None for
+    another curve, or one trimmed by parameters alone, whose unit is the project's angle unit."""
+    if not curve.is_a("IfcTrimmedCurve") or not curve.BasisCurve.is_a("IfcCircle") or not curve.BasisCurve.Position.is_a("IfcAxis2Placement2D"):
+        return None
+    ends = [next(([float(v) for v in t.Coordinates][:2] for t in trim if hasattr(t, "is_a") and t.is_a("IfcCartesianPoint")), None) for trim in (curve.Trim1, curve.Trim2)]
+    if ends[0] is None or ends[1] is None:
+        return None
+    m, r = _cs_axes(curve.BasisCurve.Position), float(curve.BasisCurve.Radius)
+    a0, a1 = (math.atan2(p[1] - m[3][1], p[0] - m[3][0]) for p in ends)
+    sweep = (a1 - a0) % (2.0 * math.pi)
+    return (m[3][0], m[3][1]), r, a0, sweep if curve.SenseAgreement else sweep - 2.0 * math.pi
+
+
+def _cs_curve_parts(curve):
+    """The parts of a bounded plane curve in order: ("line", [points]) and ("arc", centre, radius, start angle, signed sweep), of an
+    IfcPolyline, an IfcIndexedPolyCurve or an IfcCompositeCurve of polylines and circular arcs; None for a curve of another kind."""
+    if curve.is_a("IfcPolyline"):
+        return [("line", [tuple(float(c) for c in p.Coordinates)[:2] for p in curve.Points])]
+    if curve.is_a("IfcIndexedPolyCurve"):
+        pts = [tuple(float(c) for c in p)[:2] for p in curve.Points.CoordList]
+        if not getattr(curve, "Segments", None):
+            return [("line", pts)]
+        out = []
+        for seg in curve.Segments:
+            at = [pts[int(i) - 1] for i in seg.wrappedValue]
+            arc = _cs_circle(*at) if seg.is_a("IfcArcIndex") else None
+            out.append(("arc",) + arc if arc is not None else ("line", at))
+        return out
+    if curve.is_a("IfcCompositeCurve"):
+        out = []
+        for seg in curve.Segments:
+            if not getattr(seg, "SameSense", False):
+                return None
+            arc = _cs_trimmed_arc(seg.ParentCurve)
+            part = [("arc",) + arc] if arc is not None else _cs_curve_parts(seg.ParentCurve) if seg.ParentCurve.is_a("IfcPolyline") else None
+            if part is None:
+                return None
+            out += part
+        return out
+    arc = _cs_trimmed_arc(curve)
+    return [("arc",) + arc] if arc is not None else None
+
+
+def _cs_curve_points(curve):
+    """The points of a plane curve of straight pieces and circular arcs (_cs_curve_parts), the arcs as chords; [] for another."""
+    out = []
+    for part in _cs_curve_parts(curve) or ():
+        for p in (part[1] if part[0] == "line" else _cs_arc_points(*part[1:])):
+            if not out or math.dist(out[-1], p) > 1e-9:
+                out.append(p)
+    return out
+
+
+def _cs_wall_chain(item):
+    """A wall's body taken apart: (the swept solid, the roof's planes, the ends' planes), each plane (point, normal) in the body's
+    coordinates, innermost first. A half space of a roof is extend_walls' (_cs_clip_chain): its normal points up out of the wall and
+    AgreementFlag is false; one that cuts a leaning wall's end (cut_by_plane) has its normal into the wall and AgreementFlag true.
+    (None, [], []) for a body clipped otherwise."""
+    roofs, ends = [], []
+    while item.is_a("IfcBooleanClippingResult"):
+        h = item.SecondOperand
+        if item.Operator != "DIFFERENCE" or h.is_a() != "IfcHalfSpaceSolid" or not h.BaseSurface.is_a("IfcPlane"):
+            return None, [], []
+        m = _cs_axes(h.BaseSurface.Position)
+        if h.AgreementFlag:
+            ends.append((m[3], m[2]))
+        elif m[2][2] < 0.05:
+            return None, [], []
+        else:
+            roofs.append((m[3], m[2]))
+        item = item.FirstOperand
+    return item, roofs[::-1], ends[::-1]
+
+
+def _cs_wall_solid(item):
+    """The swept solid of a wall's body in the plan: {"lo", "hi", "y0", "y1", "slant", "base", "height", "arc"}, or None for another
+    form. y0 < y1 are its faces' y at the base, lo and hi its ends' x at (y0, y1), slant the angle in radians its extrusion leans
+    toward y, base and height its underside and vertical height, all in the item's units and coordinates. A curved body has arc
+    {"parts": its two arcs as _cs_curve_parts gives them} instead of lo, hi, y0 and y1."""
+    if item is None or not item.is_a("IfcExtrudedAreaSolid"):
+        return None
+    m, d = _cs_axes(item.Position), _cs_unit([float(c) for c in item.ExtrudedDirection.DirectionRatios])
+    if abs(m[0][0] - 1.0) > 1e-9 or abs(m[2][2] - 1.0) > 1e-9 or abs(m[3][0]) > 1e-9 or abs(m[3][1]) > 1e-9 or d is None or abs(d[0]) > 1e-9 or d[2] < 0.1:
+        return None
+    slant = math.atan2(d[1], d[2])
+    out = {"slant": slant if abs(slant) > 1e-9 else 0.0, "base": m[3][2], "height": float(item.Depth) * d[2], "arc": None}
+    profile = item.SweptArea
+    if profile.is_a("IfcRectangleProfileDef") and profile.Position is not None:
+        p = _cs_axes(profile.Position)
+        if abs(p[0][0] - 1.0) > 1e-9:
+            return None
+        hx, hy = float(profile.XDim) / 2.0, float(profile.YDim) / 2.0
+        return dict(out, lo=(p[3][0] - hx,) * 2, hi=(p[3][0] + hx,) * 2, y0=p[3][1] - hy, y1=p[3][1] + hy)
+    if profile.is_a() != "IfcArbitraryClosedProfileDef":
+        return None
+    parts = _cs_curve_parts(profile.OuterCurve)
+    arcs = [p for p in parts or () if p[0] == "arc"]
+    if len(arcs) == 2 and abs(out["slant"]) < 1e-9 and math.dist(arcs[0][1], arcs[1][1]) < 1e-6 * arcs[0][2]:
+        return dict(out, arc={"parts": arcs})
+    if arcs or not parts:
+        return None
+    pts = [p for part in parts for p in part[1]]
+    size = max(math.dist(p, pts[0]) for p in pts) or 1.0
+    tol = 1e-7 * size
+    pts = [p for i, p in enumerate(pts) if i == 0 or math.dist(p, pts[i - 1]) > tol]
+    if len(pts) > 1 and math.dist(pts[0], pts[-1]) <= tol:
+        pts = pts[:-1]
+    if len(pts) != 4:
+        return None
+    for k in (0, 1):  # the faces are the edges k to k + 1 and k + 2 to k + 3, which run opposite ways
+        a, b, c, e = pts[k], pts[k + 1], pts[k + 2], pts[(k + 3) % 4]
+        if (abs(a[1] - b[1]) <= 10 * tol and abs(c[1] - e[1]) <= 10 * tol and abs(a[1] - c[1]) > 10 * tol
+                and (b[0] - a[0]) * (e[0] - c[0]) < 0 and abs(b[0] - a[0]) > tol and abs(e[0] - c[0]) > tol):
+            low, high = sorted((sorted((a, b)), sorted((c, e))), key=lambda f: f[0][1])
+            return dict(out, lo=(low[0][0], high[0][0]), hi=(low[1][0], high[1][0]), y0=low[0][1], y1=high[0][1])
+    return None
+
+
+def _cs_wall_width(element):
+    """A wall's width in the plan, in file units, from its body when it is one of the forms wall_form reads; None otherwise."""
+    rep = getattr(element, "Representation", None)
+    items = [i for r in (rep.Representations if rep is not None else ()) if (r.RepresentationIdentifier or "") == "Body" for i in (r.Items or ())]
+    form = _cs_wall_solid(_cs_wall_chain(items[0])[0]) if len(items) == 1 else None
+    if form is None:
+        return None
+    return form["y1"] - form["y0"] if form["arc"] is None else abs(form["arc"]["parts"][0][2] - form["arc"]["parts"][1][2])
+
+
+def _cs_meet(f, g, near):
+    """Where two faces in the plan meet, the point nearest to `near`: a face is ("line", point, direction) or ("arc", centre,
+    radius); None when they do not."""
+    if f[0] == "arc" and g[0] == "line":
+        f, g = g, f
+    if f[0] == "line" and g[0] == "line":
+        den = f[2][0] * g[2][1] - f[2][1] * g[2][0]
+        if abs(den) < 1e-9:
+            return None
+        t = ((g[1][0] - f[1][0]) * g[2][1] - (g[1][1] - f[1][1]) * g[2][0]) / den
+        return f[1][0] + t * f[2][0], f[1][1] + t * f[2][1]
+    if f[0] == "line":
+        c, r = g[1], g[2]
+        t = (c[0] - f[1][0]) * f[2][0] + (c[1] - f[1][1]) * f[2][1]
+        foot = (f[1][0] + t * f[2][0], f[1][1] + t * f[2][1])
+        along = f[2]
+    else:
+        d = math.dist(f[1], g[1])
+        if d < 1e-9:
+            return None
+        along = ((g[1][0] - f[1][0]) / d, (g[1][1] - f[1][1]) / d)
+        t = (d * d + f[2] ** 2 - g[2] ** 2) / (2.0 * d)
+        foot, c, r = (f[1][0] + along[0] * t, f[1][1] + along[1] * t), f[1], f[2]
+        along = (-along[1], along[0])
+    h2 = r * r - math.dist(foot, c) ** 2
+    if h2 < 0:
+        return None
+    h = math.sqrt(h2)
+    return min(((foot[0] + s * h * along[0], foot[1] + s * h * along[1]) for s in (1.0, -1.0)), key=lambda p: math.dist(p, near))
+
+
+class _WallForms:
+    """The part of the change set that reads and writes the walls' bodies, joins their ends and draws curved walls."""
+
+    MAX_WALL_SLANT = 45.0  # degrees from the vertical that create_wall's slant leans a wall at most
+    MAX_ARC_RADIUS = 1000.0  # metres: a flatter arc is a straight wall
+    JOINS = ("mitre", "butt", "tee", "none")
+
+    # -- the form of a wall's body
+    def wall_form(self, wall):
+        """A wall's body as _cs_wall_solid reads it, with its representation, its item and the half spaces round it (rep, item, outer,
+        roofs, ends); None when it is of another form. A curved wall's arc is read against its Axis (arc_form)."""
+        rep, outer = self.body_item(wall)
+        base, roofs, ends = _cs_wall_chain(outer) if outer is not None else (None, [], [])
+        form = _cs_wall_solid(base)
+        if form is None:
+            return None
+        form.update(rep=rep, item=base, outer=outer, roofs=roofs, ends=ends)
+        if form["arc"] is not None:
+            form["arc"] = self.arc_form(wall, form["arc"]["parts"])
+            if form["arc"] is None:
+                return None
+        return form
+
+    def arc_form(self, wall, parts):
+        """A curved wall's arc from its Axis (an IfcTrimmedCurve of an IfcCircle) and its body's two arcs: {"c", "r", "a0", "sweep"} of
+        the Axis, "sign" (1 when it runs counter-clockwise), "left" and "right" the faces' radii seen from its start toward its end, and
+        "from" and "to" the angles from the Axis's start at which the (right, left) face begins and ends; None when they do not agree."""
+        axis = next((i for r in wall.Representation.Representations if (r.RepresentationIdentifier or "") == "Axis" for i in (r.Items or ())), None)
+        got = _cs_trimmed_arc(axis) if axis is not None else None
+        if got is None:
+            return None
+        c, r, a0, sweep = got
+        if any(math.dist(p[1], c) > 1e-6 * r for p in parts):
+            return None
+        sign = 1.0 if sweep > 0 else -1.0
+        inner, outer = sorted(parts, key=lambda p: p[2])
+        right, left = (outer, inner) if sign > 0 else (inner, outer)
+
+        def span(part):  # an arc of the body from the end where the wall starts, whichever way it is drawn
+            a = part[3] if sign * part[4] > 0 else part[3] + part[4]
+            lo = (sign * (a - a0) + math.pi) % (2.0 * math.pi) - math.pi
+            return lo, lo + abs(part[4])
+        (rf, rt), (lf, lt) = span(right), span(left)
+        return {"c": c, "r": r, "a0": a0, "sweep": sweep, "sign": sign, "left": left[2], "right": right[2], "from": (rf, lf), "to": (rt, lt)}
+
+    def set_wall_faces(self, form, lo, hi, y0, y1):
+        """Draw a straight wall's profile anew: its ends' x at the faces y0 and y1 (file units), an IfcRectangleProfileDef when both ends
+        are square, else an IfcArbitraryClosedProfileDef of its four corners, which IFC has for walls joined at an angle."""
+        item, tol = form["item"], self.u(1e-6)
+        old = item.SweptArea
+        square = abs(lo[0] - lo[1]) <= tol and abs(hi[0] - hi[1]) <= tol
+        if square:
+            x0, x1 = (lo[0] + lo[1]) / 2.0, (hi[0] + hi[1]) / 2.0
+            centre = (round((x0 + x1) / 2.0, 9), round((y0 + y1) / 2.0, 9))
+            if old.is_a("IfcRectangleProfileDef"):
+                p = self.own(item, "SweptArea")
+                p.XDim, p.YDim = round(x1 - x0, 9), round(y1 - y0, 9)
+                self.set_point(self.own(p, "Position"), "Location", centre)
+            else:
+                position = self.m.createIfcAxis2Placement2D(self.point(*centre), None)
+                item.SweptArea = self.m.createIfcRectangleProfileDef("AREA", old.ProfileName, position, round(x1 - x0, 9), round(y1 - y0, 9))
+        else:
+            corners = [(round(x, 9), round(y, 9)) for x, y in ((lo[0], y0), (hi[0], y0), (hi[1], y1), (lo[1], y1))]
+            item.SweptArea = self.m.createIfcArbitraryClosedProfileDef("AREA", old.ProfileName, self.closed(corners))
+        if item.SweptArea.id() != old.id():
+            self.drop(old)
+        form.update(lo=tuple(lo), hi=tuple(hi), y0=y0, y1=y1)
+
+    def set_wall_planes(self, form, roofs=None, ends=None):
+        """Put other half spaces round a wall's swept solid than those it has: the roof's and the ends' planes (_cs_wall_chain), as nested
+        IfcBooleanClippingResults, the representation's type Clipping with any and SweptSolid without."""
+        roofs = form["roofs"] if roofs is None else roofs
+        ends = form["ends"] if ends is None else ends
+        if roofs is form["roofs"] and ends is form["ends"]:
+            return
+        old, new = form["outer"], form["item"]
+        for (q, n), flag in [(p, True) for p in ends] + [(p, False) for p in roofs]:
+            xdir = (1.0, 0.0, 0.0) if abs(n[0]) < 0.9 else (0.0, 1.0, 0.0)
+            x = _cs_unit([a - _cs_dot(xdir, n) * b for a, b in zip(xdir, n)])
+            place = self.m.createIfcAxis2Placement3D(self.point(*[round(c, 9) + 0.0 for c in q]), self.direction(*[round(c, 12) + 0.0 for c in n]), self.direction(*[round(c, 12) + 0.0 for c in x]))
+            new = self.m.createIfcBooleanClippingResult("DIFFERENCE", new, self.m.createIfcHalfSpaceSolid(self.m.createIfcPlane(place), flag))
+        self.replace_item(form["rep"], old, new)
+        form["rep"].RepresentationType = "Clipping" if roofs or ends else "SweptSolid"
+        form.update(outer=new, roofs=list(roofs), ends=list(ends))
+
+    def lean(self, wall_or_form):
+        """The angle in radians a wall leans toward its left (create_wall's slant), 0 for one that stands upright or is of another form."""
+        form = wall_or_form if isinstance(wall_or_form, dict) else self.wall_form(wall_or_form)
+        return form["slant"] if form is not None else 0.0
+
+    # -- openings in leaning walls
+    def lean_opening(self, form, x, y, z):
+        """The matrix, in the wall's coordinates, of an opening in a leaning wall whose bottom corner lies x along it and z up (file
+        units) and y off the middle between its faces: its x along the wall and its z along the wall's lean, so that it is a box in its
+        own coordinates, square to the faces, with the door or window in it leaning as the wall does."""
+        a = form["slant"]
+        middle = (form["y0"] + form["y1"]) / 2.0 + (z - form["base"]) * math.tan(a)
+        across = (0.0, math.cos(a), -math.sin(a))
+        return [[1.0, 0.0, 0.0], list(across), [0.0, math.sin(a), math.cos(a)], [x, middle + across[1] * y, z + across[2] * y]]
+
+    # -- joining the ends of walls
+    def wall_ends(self, w):
+        """A wall of join_wall with what joining needs added: its form, its thickness across the plan and its faces."""
+        if "form" not in w:
+            w["form"] = self.wall_form(w["e"])
+        return w["form"]
+
+    def forward(self, w):
+        """Whether a straight wall's Axis runs along its x."""
+        return w["line"][-1][0] >= w["line"][0][0]
+
+    def outward(self, w, k):
+        """The unit direction in the world's plan out of a wall's end (0 at its Axis's start, 1 at its end), along a curved wall's tangent."""
+        form = self.wall_ends(w)
+        if form is not None and form["arc"] is not None:
+            arc = form["arc"]
+            a = arc["a0"] + (arc["sweep"] if k == 1 else 0.0)
+            t = arc["sign"] * (1.0 if k == 1 else -1.0)
+            v = _cs_turn(w["m"], (-math.sin(a) * t, math.cos(a) * t, 0.0))
+            n = math.hypot(v[0], v[1])
+            return v[0] / n, v[1] / n
+        return w["u"] if k == 1 else (-w["u"][0], -w["u"][1])
+
+    def end_faces(self, w, k):
+        """The two faces of a wall at its base in the world's plan (file units), seen out of its end k: [(face, side)] left and right, a
+        face as _cs_meet takes it and side 0 for the one of the lesser y (a curved wall's right face) and 1 for the other."""
+        form, m = self.wall_ends(w), w["m"]
+        if form["arc"] is not None:
+            arc = form["arc"]
+            c = tuple(_cs_at(m, (arc["c"][0], arc["c"][1], 0.0))[:2])
+            sides = [(("arc", c, arc["right"]), 0), (("arc", c, arc["left"]), 1)]
+            return sides[::-1] if k == 1 else sides
+        d = _cs_turn(m, (1.0, 0.0, 0.0))
+        sides = [(("line", tuple(_cs_at(m, (0.0, y, 0.0))[:2]), (d[0], d[1])), i) for i, y in enumerate((form["y0"], form["y1"]))]
+        return sides[::-1] if (k == 1) == self.forward(w) else sides
+
+    def end_at(self, w, k):
+        """The point of a wall's Axis at its end k in the world's plan, in file units."""
+        p = w["a"] if k == 0 else w["b"]
+        return p[0] / self.scale, p[1] / self.scale
+
+    def set_end(self, w, k, points, dry=False):
+        """Move the end k of a wall's body so that its faces end at points {side: (x, y)} of the world's plan (file units); False, with
+        nothing moved, when a face would be shorter than a centimetre. dry only checks."""
+        form, back = self.wall_ends(w), _cs_invert(w["m"])
+        local = {s: _cs_at(back, (p[0], p[1], w["m"][3][2])) for s, p in points.items()}
+        least = self.u(self.MIN_WALL)
+        if form["arc"] is not None:
+            arc = form["arc"]
+            ends = [list(arc["from"]), list(arc["to"])]
+            for s, p in local.items():
+                a = arc["sign"] * (math.atan2(p[1] - arc["c"][1], p[0] - arc["c"][0]) - arc["a0"])
+                was = abs(arc["sweep"]) if k == 1 else 0.0
+                ends[k][s] = was + (a - was + math.pi) % (2.0 * math.pi) - math.pi
+            if any((ends[1][s] - ends[0][s]) * arc["r"] < least for s in (0, 1)):
+                return False
+            if not dry:
+                self.set_arc_body(form, dict(arc, **{"from": tuple(ends[0]), "to": tuple(ends[1])}))
+            return True
+        lo, hi = list(form["lo"]), list(form["hi"])
+        for s, p in local.items():
+            (hi if (k == 1) == self.forward(w) else lo)[s] = p[0]
+        if any(hi[s] - lo[s] < least for s in (0, 1)):
+            return False
+        if not dry:
+            self.set_wall_faces(form, lo, hi, form["y0"], form["y1"])
+            w["box"] = self.wall_box(w["e"])
+        return True
+
+    def reset_end(self, w, k):
+        """Let a wall's body end square at its Axis's end k again, without the planes that cut a leaning wall there."""
+        form = self.wall_ends(w)
+        if form["ends"]:
+            high = (k == 1) == self.forward(w)
+            self.set_wall_planes(form, ends=[p for p in form["ends"] if (p[1][0] < 0) != high])
+        if form["arc"] is not None:
+            arc = form["arc"]
+            ends = [arc["from"], arc["to"]]
+            ends[k] = (abs(arc["sweep"]) if k == 1 else 0.0,) * 2
+            self.set_arc_body(form, dict(arc, **{"from": ends[0], "to": ends[1]}))
+            return
+        x = w["line"][-1][0] if k == 1 else w["line"][0][0]
+        high = (k == 1) == self.forward(w)
+        self.set_wall_faces(form, form["lo"] if high else (x, x), (x, x) if high else form["hi"], form["y0"], form["y1"])
+
+    def face_planes(self, w, k):
+        """end_faces of a straight wall as planes in the world: [((point, normal), side)] left and right, the normals leaning with it."""
+        form, m = self.wall_ends(w), w["m"]
+        a = form["slant"]
+        n = _cs_turn(m, (0.0, math.cos(a), -math.sin(a)))
+        sides = [((_cs_at(m, (0.0, y, form["base"])), n), i) for i, y in enumerate((form["y0"], form["y1"]))]
+        return sides[::-1] if (k == 1) == self.forward(w) else sides
+
+    def cut_by_plane(self, w, k, q, n, dry=False):
+        """Cut the end k of a straight wall by the plane through q with the normal n (world, file units): its body runs as far as the
+        plane cuts any of its long edges, and a half space takes what is beyond it (_cs_wall_chain); a plane that stands upright cuts an
+        upright wall's profile instead."""
+        back = _cs_invert(w["m"])
+        return self.cut_local(w, k, _cs_at(back, q), _cs_turn(back, n), dry)
+
+    def cut_local(self, w, k, q, n, dry=False):
+        """cut_by_plane with the plane in the wall's own coordinates."""
+        form = self.wall_ends(w)
+        high = (k == 1) == self.forward(w)
+        if abs(n[0]) < 0.05:
+            return False
+        if (n[0] > 0) == high:
+            n = [-c for c in n]  # into the wall
+
+        def x_at(y, z):
+            return q[0] - (n[1] * (y - q[1]) + n[2] * (z - q[2])) / n[0]
+        tan, z0, z1 = math.tan(form["slant"]), form["base"], form["base"] + form["height"]
+        faces = [[x_at(y, z0), x_at(y + (z1 - z0) * tan, z1)] for y in (form["y0"], form["y1"])]
+        least = self.u(self.MIN_WALL)
+        other = form["lo"] if high else form["hi"]
+        if any((x - other[s] if high else other[s] - x) < least for s in (0, 1) for x in faces[s]):
+            return False
+        if dry:
+            return True
+        rest = [p for p in form["ends"] if (p[1][0] < 0) != high]  # what cut this end before goes
+        if all(abs(f[0] - f[1]) < self.u(1e-6) for f in faces):  # the same x all the way up both faces: no half space is needed
+            ends = (faces[0][0], faces[1][0])
+            if len(rest) < len(form["ends"]):
+                self.set_wall_planes(form, ends=rest)
+        else:
+            x = (max if high else min)(x for f in faces for x in f)
+            ends = (x, x)
+            self.set_wall_planes(form, ends=rest + [(q, n)])
+        self.set_wall_faces(form, form["lo"] if high else ends, ends if high else form["hi"], form["y0"], form["y1"])
+        w["box"] = self.wall_box(w["e"])
+        return True
+
+    def meet_ends(self, e1, e2, kind, dry=False):
+        """Cut two wall ends (a wall of join_walls and 0 or 1) where they meet, at any angle: kind mitre both along the line, or for a
+        leaning wall the plane, through the corner's inner and outer edge; butt the first past the corner to the second's outer face and
+        the second at the first's inner face; tee the first at the face of the second it comes to. False, with nothing cut, when their
+        faces do not meet or a wall would be left shorter than a centimetre; dry only checks."""
+        (w1, k1), (w2, k2) = e1, e2
+        f1, f2 = self.wall_ends(w1), self.wall_ends(w2)
+        if f1 is None or f2 is None:
+            return False
+        o1 = self.outward(w1, k1)
+        if kind == "tee":
+            p = self.end_at(w1, k1)
+            into = (p[0] - o1[0] * self.u(0.5), p[1] - o1[1] * self.u(0.5))  # half a metre back along the abutting wall
+            faces = self.end_faces(w2, 1)
+            i = min((0, 1), key=lambda j: self.face_gap(faces[j][0], into))
+            if f1["slant"] == 0.0 and f2["slant"] == 0.0:
+                pts = {s: _cs_meet(f, faces[i][0], p) for f, s in self.end_faces(w1, k1)}
+                return None not in pts.values() and self.set_end(w1, k1, pts, dry)
+            if f1["arc"] is not None or f2["arc"] is not None:
+                return False
+            q, n = self.face_planes(w2, 1)[i][0]
+            return self.cut_by_plane(w1, k1, q, n, dry)
+        o2 = self.outward(w2, k2)
+        left = o1[0] * -o2[1] - o1[1] * -o2[0] > 0  # the way turns left at the corner, from the first wall into the second
+        inner, outer = (0, 1) if left else (1, 0)  # of the first wall's faces seen out of its end; of the second's the other way round
+        p = self.end_at(w1, k1)
+        if f1["slant"] == 0.0 and f2["slant"] == 0.0:
+            a, b = self.end_faces(w1, k1), self.end_faces(w2, k2)
+            if kind == "mitre":
+                pi, po = _cs_meet(a[inner][0], b[outer][0], p), _cs_meet(a[outer][0], b[inner][0], p)
+                first, second = {a[inner][1]: pi, a[outer][1]: po}, {b[outer][1]: pi, b[inner][1]: po}
+            else:
+                far, near = b[inner][0], a[inner][0]
+                first, second = {s: _cs_meet(f, far, p) for f, s in a}, {s: _cs_meet(f, near, p) for f, s in b}
+            if None in first.values() or None in second.values() or not self.set_end(w1, k1, first, True) or not self.set_end(w2, k2, second, True):
+                return False
+            if not dry:
+                self.set_end(w1, k1, first)
+                self.set_end(w2, k2, second)
+            return True
+        if f1["arc"] is not None or f2["arc"] is not None:
+            return False
+        a, b = self.face_planes(w1, k1), self.face_planes(w2, k2)
+        if kind == "mitre":
+            edge = _cs_unit(_cs_cross(a[0][0][1], b[0][0][1]))
+            z = w1["m"][3][2] + f1["base"]
+            ps = [_plane_corner(a[inner][0], b[outer][0], z), _plane_corner(a[outer][0], b[inner][0], z)]
+            n = _cs_unit(_cs_cross(edge, [v - u for u, v in zip(*ps)])) if edge is not None and None not in ps else None
+            if n is None:
+                return False
+            cuts = [(w1, k1, ps[0], n), (w2, k2, ps[0], n)]
+        else:
+            cuts = [(w1, k1) + b[inner][0], (w2, k2) + a[inner][0]]
+        if not all(self.cut_by_plane(*c, dry=True) for c in cuts):
+            return False
+        if not dry:
+            for c in cuts:
+                self.cut_by_plane(*c)
+        return True
+
+    @staticmethod
+    def face_gap(face, p):
+        """How far the point p lies from a face in the plan (_cs_meet's)."""
+        if face[0] == "arc":
+            return abs(math.dist(p, face[1]) - face[2])
+        return abs((p[0] - face[1][0]) * face[2][1] - (p[1] - face[1][1]) * face[2][0])
+
+    def drawn_mitred(self, w, k):
+        """Whether the end k of a wall's body is cut at an angle, as a mitre is."""
+        form = self.wall_ends(w)
+        if form is None or form["arc"] is not None:
+            return False
+        e = form["hi"] if (k == 1) == self.forward(w) else form["lo"]
+        return abs(e[0] - e[1]) > self.u(1e-6)
+
+    def note_kind(self, rel):
+        """Keep how two walls were joined when their join is undone (unjoin), so that it is made anew the same way where they still meet:
+        join_kinds {the pair's ids: (mitre or butt, the relating wall's id)}, from the relationship's Description, as IfcOpenShell and
+        Bonsai name a join, or from ends that are both drawn mitred."""
+        kind = {"MITRE": "mitre", "BUTT": "butt"}.get(str(rel.Description or "").strip().upper())
+        a, b = rel.RelatingElement, rel.RelatedElement
+        if kind is None:
+            ends = [(e, {"ATSTART": 0, "ATEND": 1}.get(t)) for e, t in ((a, rel.RelatingConnectionType), (b, rel.RelatedConnectionType))]
+            walls = [(self.join_wall(e, False), k) for e, k in ends if k is not None]
+            if len(walls) == 2 and all(w is not None and self.drawn_mitred(w, k) for w, k in walls):
+                kind = "mitre"
+        if kind is not None:
+            self.join_kinds[frozenset((a.id(), b.id()))] = (kind, a.id())
+
+    def special_ends(self, *walls):
+        """Whether one of the walls leans or curves, so that the joins of upright boxes do not take it."""
+        return any(f is not None and (f["arc"] is not None or f["slant"] != 0.0) for f in (self.wall_ends(w) for w in walls))
+
+    def join_ends(self, e1, e2, cos, done):
+        """join_l for two ends (cos of the angle between them) where a wall leans or curves, where one has ends cut at an angle, or where
+        the pair was joined with a kind of its own (note_kind) or is drawn mitred: that kind, else butt, the thicker and then the longer
+        running through. True when it joined them; False leaves them to join_l."""
+        (w1, k1), (w2, k2) = e1, e2
+        kept = self.join_kinds.get(frozenset((w1["id"], w2["id"])))
+        if kept is None and self.drawn_mitred(w1, k1) and self.drawn_mitred(w2, k2):
+            kept = ("mitre", None)
+        special = self.special_ends(w1, w2)
+        square = cos <= self.JOIN_RIGHT and None not in (self.wall_ends(w1), self.wall_ends(w2)) and (w1["box"] is None or w2["box"] is None)
+        if kept is None and not special and not square:
+            return False
+        first, second = sorted((e1, e2), key=lambda e: (-round(e[0]["t"], 6), -round(e[0]["len"], 6), e[0]["id"]))
+        if kept is not None and kept[1] == second[0]["id"]:
+            first, second = second, first
+        kind = kept[0] if kept is not None else "butt"
+        cut = self.meet_ends(first, second, kind)
+        if not cut and kept is None:  # where one all but continues the other, no wall runs through the other: they are mitred
+            kind = "mitre"
+            cut = self.meet_ends(first, second, kind)
+        if cut:
+            self.touch(first[0]["e"])
+            self.touch(second[0]["e"])
+        elif not special:
+            return False
+        else:
+            self.note_uncut(first[0], second[0])
+        self.connect(first[0], self.end_type(first[1]), second[0], self.end_type(second[1]), kind.upper() if cut and (kept is not None or kind == "mitre") else None)
+        done.add(frozenset((w1["id"], w2["id"])))
+        return True
+
+    def note_uncut(self, a, b):
+        self.notes.append("walls %s and %s were joined as drawn: their faces do not meet where their ends do" % (self.label(a), self.label(b)))
+
+    def abut_angle(self, end, a):
+        """|cos| of the angle at which a wall's end meets the wall a, at the nearest point of a curved one."""
+        b, k = end
+        o, u = self.outward(b, k), a["u"]
+        if a.get("arc"):
+            c = _cs_at(a["m"], (a["form"]["arc"]["c"][0], a["form"]["arc"]["c"][1], 0.0))
+            p = self.end_at(b, k)
+            r = math.dist(p, c[:2]) or 1.0
+            u = (-(p[1] - c[1]) / r, (p[0] - c[0]) / r)
+        return abs(o[0] * u[0] + o[1] * u[1])
+
+    def join_tee(self, end, a, a_type, cos, done):
+        """abut for an end where either wall leans or curves, where the abutting wall has an end cut at an angle, or where join_walls'
+        tee joined them (note_kind): the end is cut along the face it comes to, at any angle. False leaves it to abut."""
+        b, k = end
+        pair = frozenset((a["id"], b["id"]))
+        kept, special = pair in self.join_kinds, self.special_ends(a, b)
+        if not kept and not special and not (cos <= self.JOIN_RIGHT and b["box"] is None and None not in (self.wall_ends(a), self.wall_ends(b))):
+            return False
+        cut = self.meet_ends(end, (a, 1), "tee")
+        if cut:
+            self.touch(b["e"])
+        elif not special:
+            return False
+        else:
+            self.note_uncut(b, a)
+        self.connect(b, self.end_type(k), a, a_type, "BUTT" if kept and cut else None)
+        done.add(pair)
+        return True
+
+    def join_arc(self, wall, new, m):
+        """join_wall for a curved wall: a, b its Axis's ends, u and len its chord's direction and its length along the arc."""
+        form = self.wall_form(wall)
+        if form is None or form["arc"] is None:
+            return None
+        arc, s = form["arc"], self.scale
+        line = [(arc["c"][0] + arc["r"] * math.cos(x), arc["c"][1] + arc["r"] * math.sin(x)) for x in (arc["a0"], arc["a0"] + arc["sweep"])]
+        a, b = [(q[0] * s, q[1] * s) for q in (_cs_at(m, (x, y, 0.0)) for x, y in line)]
+        chord = math.dist(a, b)
+        return {"e": wall, "id": wall.id(), "new": new, "a": a, "b": b, "u": ((b[0] - a[0]) / chord, (b[1] - a[1]) / chord), "len": abs(arc["sweep"]) * arc["r"] * s,
+                "t": abs(arc["left"] - arc["right"]) * s, "m": m, "line": line, "box": None, "form": form, "arc": True}
+
+    # -- ends cut at an angle, kept through a change (P-76)
+    @staticmethod
+    def end_cut(f, k):
+        """How the end k of a wall (wall_frame) is cut at an angle: (y, how far it reaches past its Axis's end there) at each of its
+        faces, y from the Axis (file units); None for a square end."""
+        form, line = f["form"], f["line"]
+        sense = 1.0 if line[1][0] >= line[0][0] else -1.0
+        e = form["hi"] if (k == 1) == (sense > 0) else form["lo"]
+        if abs(e[0] - e[1]) <= 1e-6 * max(1.0, abs(form["y1"] - form["y0"])):
+            return None
+        o = sense if k == 1 else -sense
+        return tuple((y - line[0][1], o * (x - line[k][0])) for x, y in zip(e, (form["y0"], form["y1"])))
+
+    @staticmethod
+    def kept_end(f, k, start, end, same, mirror):
+        """Whether the end k of a wall that edit_wall draws from start to end keeps how it is cut: its point and the wall's direction stay,
+        or the whole wall is mirrored or moved as it stands."""
+        was, now = (f["start"], f["end"]), (start, end)
+        gap = [(q[0] - p[0], q[1] - p[1]) for p, q in zip(was, now)]
+        return mirror or same and (math.hypot(*gap[k]) <= 1e-9 or math.dist(*gap) <= 1e-9)
+
+    def bevelled(self, f, line, start, end, same, mirror, width, across, leaning):
+        """The x of edit_wall's new ends (lo, hi) at its faces, for its new Axis line and width (file units): an end cut at an angle keeps
+        its cut where kept_end says so, along the new faces, and any other is square at the Axis's end."""
+        sense = 1.0 if line[1][0] >= line[0][0] else -1.0
+        faces = (f["off"] + across - width / 2.0, f["off"] + across + width / 2.0)
+        out = []
+        for k in (0, 1):
+            x, cut = line[k][0], self.end_cut(f, 1 - k if mirror else k)
+            if cut is None or leaning:
+                out.append((x, x))
+            elif not self.kept_end(f, k, start, end, same, mirror):
+                self.bevels[(f["wall"].id(), k)] = True
+                out.append((x, x))
+            else:
+                (ya, da), (yb, db) = cut
+                o = sense if k == 1 else -sense
+                out.append(tuple(x + o * (da + (db - da) * (y - ya) / (yb - ya)) for y in faces))
+        lo, hi = out if sense > 0 else out[::-1]
+        if min(hi[0] - lo[0], hi[1] - lo[1]) < self.u(self.MIN_WALL):
+            raise DataspatiumError("wall %s would be so short that its mitred ends cross" % self.element_label(f["wall"]))
+        return lo, hi
+
+    def recut_end(self, wall, k, cut):
+        """Cut the end k of a wall as end_cut read another's of the same thickness (merge_walls)."""
+        f = self.wall_frame(wall)
+        form, line = f["form"], f["line"]
+        sense = 1.0 if line[1][0] >= line[0][0] else -1.0
+        o = sense if k == 1 else -sense
+        e = tuple(line[k][0] + o * d for _y, d in cut)
+        high = (k == 1) == (sense > 0)
+        self.set_wall_faces(form, form["lo"] if high else e, e if high else form["hi"], form["y0"], form["y1"])
+        self.bevels.pop((wall.id(), k), None)
+
+    def kept_planes(self, f, line, start, end, same, mirror):
+        """The planes that cut a leaning wall's ends (wall_form) and that it keeps when edit_wall draws it from start to end along the Axis
+        line: [(end, point, normal)] in its new coordinates."""
+        form, was = f["form"], f["line"]
+        sense, now = [1.0 if p[1][0] >= p[0][0] else -1.0 for p in (was, line)]
+        out = []
+        for q, n in form["ends"]:
+            src = 1 if (n[0] < 0) == (sense > 0) else 0
+            k = 1 - src if mirror else src
+            if not self.kept_end(f, k, start, end, same, mirror):
+                continue
+            o = (sense if src == 1 else -sense) * (now if k == 1 else -now)
+            out.append((k, [line[k][0] + o * (q[0] - was[src][0]), q[1] + line[0][1] - was[0][1], q[2]], [o * n[0], n[1], n[2]]))
+        return out
+
+    def note_bevels(self):
+        """A note for each mitred end that a step moved, which is square now unless a join cut it anew."""
+        for i, k in sorted(self.bevels):
+            try:
+                w = self.join_wall(self.m.by_id(i), False)
+            except Exception:
+                continue  # deleted later in the change set
+            if w is not None and not self.drawn_mitred(w, k):
+                self.note_once("the mitred %s of wall %s moved and is square now; join_walls mitres it with the wall it meets" % ("end" if k else "start", self.element_label(w["e"])))
+        self.bevels = {}
+
+    def pass_kind(self, old, new, other):
+        """Let the wall of the id new be joined to the wall `other` as the wall of the id old was (note_kind), when it takes its place."""
+        kept = self.join_kinds.pop(frozenset((old, other)), None)
+        if kept is not None:
+            self.join_kinds[frozenset((new, other))] = (kept[0], new if kept[1] == old else kept[1])
+
+    # -- leaning walls
+    def wall_slant(self, op):
+        """The angle in radians by which an operation's slant (degrees, toward the wall's left) leans a wall; 0 without one."""
+        if op.get("slant") is None:
+            return 0.0
+        a = _cs_num(op, "slant", unit="degrees")
+        if abs(a) > self.MAX_WALL_SLANT:
+            raise DataspatiumError("a wall leans at most %g degrees from the vertical, not %g; a flatter one is a sloping slab or a roof" % (self.MAX_WALL_SLANT, a))
+        return math.radians(a) if abs(a) > 1e-6 else 0.0
+
+    def set_slant(self, item, slant, height):
+        """Extrude a wall's solid along its lean (radians toward its left) up to the vertical height (file units)."""
+        self.set_direction(item, "ExtrudedDirection", (0.0, round(math.sin(slant), 12), round(math.cos(slant), 12)))
+        item.Depth = round(height / math.cos(slant), 9)
+
+    def matrix_axis(self, m):
+        """An IfcAxis2Placement3D of a matrix in file units."""
+        return self.m.createIfcAxis2Placement3D(self.point(*[round(c, 9) for c in m[3]]), self.direction(*[round(c, 12) for c in m[2]]), self.direction(*[round(c, 12) for c in m[0]]))
+
+    def special_opening_box(self, item, wall, rel, form):
+        """opening_box for a wall that leans or curves: where the opening's middle lies along it and up; None when it is not laid as
+        lean_opening or arc_opening lays it."""
+        if form["arc"] is not None:
+            return self.arc_opening_box(form, rel, item) if abs(rel[2][2] - 1.0) <= 1e-6 else None
+        a = form["slant"]
+        if abs(rel[0][0] - 1.0) > 1e-6 or abs(rel[2][1] - math.sin(a)) > 1e-6 or abs(rel[2][2] - math.cos(a)) > 1e-6:
+            return None
+        at = [float(c) for c in item.SweptArea.Position.Location.Coordinates]
+        p, half = _cs_at(rel, (at[0], at[1], _cs_axes(item.Position)[3][2])), float(item.SweptArea.XDim) / 2.0
+        return p[0] - half, p[0] + half, p[2], p[2] + float(item.Depth) * math.cos(a)
+
+    def through_arc(self, w, p, tol):
+        """(how far off, along) of the point p (metres, the world's plan) from a curved wall's Axis, along in metres from its start; None
+        when it lies beyond its ends, as `through` reads a straight one."""
+        arc, q = self.wall_ends(w)["arc"], _cs_at(_cs_invert(w["m"]), (p[0] / self.scale, p[1] / self.scale, w["m"][3][2]))
+        a = (arc["sign"] * (math.atan2(q[1] - arc["c"][1], q[0] - arc["c"][0]) - arc["a0"])) % (2.0 * math.pi)
+        along, off = a * arc["r"] * self.scale, abs(math.dist(q[:2], arc["c"]) - arc["r"]) * self.scale
+        return (off, along) if tol < along < w["len"] - tol else None
+
+    def op_join_walls(self, op):
+        """Join walls the way the person says (catalogue 1.48.0). Two walls are brought to each other first: mitre and butt move the
+        nearest end of each along its line to where the lines cross, extending or trimming it, and tee the nearest end of the first to the
+        second's line. mitre cuts both ends along the corner's diagonal, butt lets the first run through to the second's outer face and the
+        second stop at the first's inner one, tee stops the first at the second's face, none takes their join apart and ends them square.
+        More than two walls with mitre or butt are joined at every corner where two of them meet already. ends names which end (start, end)
+        of each wall moves. The join is an IfcRelConnectsPathElements whose Description says MITRE or BUTT, so that a wall edited or moved
+        later is joined the same way again (note_kind); a butt's relating wall is the one that runs through."""
+        join = str(op.get("join") or "").strip().lower()
+        if join not in self.JOINS:
+            raise DataspatiumError("join must be mitre, butt, tee or none")
+        walls = self.elements(op)
+        if len(walls) < 2 or len({w.id() for w in walls}) != len(walls):
+            raise DataspatiumError("ids must be two walls or more, none of them twice")
+        for w in walls:
+            if self.edit_kind(w) != "wall":
+                raise DataspatiumError("%s %s is not a wall: join_walls joins walls" % (w.is_a(), self.element_label(w)))
+            if self.wall_form(w) is None:
+                raise self.cannot(w, "its body is not one extruded wall along its axis", "create_wall")
+        homes = {self.container(w).id() if self.container(w) is not None else None for w in walls}
+        if None in homes or len(homes) > 1:
+            raise DataspatiumError("the walls must stand on one storey")
+        ends = op.get("ends")
+        if ends is not None and (not isinstance(ends, (list, tuple)) or len(ends) != 2 or len(walls) != 2 or any(e not in (None, "start", "end") for e in ends)):
+            raise DataspatiumError("ends names the end (start, end or null) of each of two walls")
+        if join == "none":
+            pairs = [(a, b) for i, a in enumerate(walls) for b in walls[i + 1:]]
+            if not sum(self.part_walls(a, b) for a, b in pairs):
+                raise DataspatiumError("the walls are not joined to each other")
+            return
+        if len(walls) == 2:
+            pairs = [self.bring_together(walls[0], walls[1], join, ends or (None, None))]
+        else:
+            if join == "tee":
+                raise DataspatiumError("tee joins two walls: the first to the second")
+            pairs = self.corners_of(walls)
+            if not pairs:
+                raise DataspatiumError("no two of the walls meet end to end")
+        for (a, k), (b, m) in pairs:
+            self.join_as(a, k, b, m, join)
+
+    def part_walls(self, a, b):
+        """Take the join of two walls apart: their relationship goes and the ends it cut are square at their axes' ends; how many went."""
+        found = [(rel, mine, theirs) for rel, mine, other, theirs in self.path_joins(a) if other.id() == b.id()]
+        for rel, mine, theirs in found:
+            self.m.remove(rel)
+            for w, t in ((a, mine), (b, theirs)):
+                if t in ("ATSTART", "ATEND"):
+                    self.draw_out(w, 0 if t == "ATSTART" else 1)
+                self.touch(w)
+        if found:
+            self.join_kinds.pop(frozenset((a.id(), b.id())), None)
+            self.parted.add(frozenset((a.id(), b.id())))
+        return len(found)
+
+    def corners_of(self, walls):
+        """The corners where two of the walls meet end to end, as join_storey finds them: [((wall, end), (wall, end))]."""
+        read = [self.join_wall(w, True) for w in walls]
+        out = []
+        for i, a in enumerate(read):
+            for b in read[i + 1:] if a is not None else ():
+                if b is None:
+                    continue
+                tol = max(a["t"], b["t"]) / 2.0 + 0.05
+                near = [(math.dist(p, q), k, m) for k, p in ((0, a["a"]), (1, a["b"])) for m, q in ((0, b["a"]), (1, b["b"]))]
+                gap, k, m = min(near)
+                o, v = self.outward(a, k), self.outward(b, m)
+                if gap <= tol and abs(o[0] * v[0] + o[1] * v[1]) < self.JOIN_LINE:
+                    out.append(((a["e"], k), (b["e"], m)))
+        return out
+
+    def bring_together(self, a, b, join, ends):
+        """Move the ends of two walls to where their axes cross, for join_walls, and return the ends ((a, end), (b, end)), b's None for a
+        tee. A curved wall is not extended: its end must lie there already."""
+        ra, rb = self.join_wall(a, True), self.join_wall(b, True)
+        if ra is None or rb is None:
+            raise DataspatiumError("the axis of wall %s cannot be read" % self.element_label(a if ra is None else b))
+        named = [None if e is None else 0 if e == "start" else 1 for e in ends]
+        curved = [self.wall_ends(r)["arc"] is not None for r in (ra, rb)]
+        tol = max(ra["t"], rb["t"]) / 2.0 + 0.05
+        if any(curved):
+            points = [(r["a"], r["b"]) for r in (ra, rb)]
+            if join == "tee":
+                k = named[0] if named[0] is not None else min((0, 1), key=lambda j: self.axis_gap(rb, points[0][j]))
+                if self.axis_gap(rb, points[0][k]) > tol:
+                    raise DataspatiumError("a curved wall is neither extended nor trimmed: let the end of wall %s lie on wall %s first" % (self.element_label(a), self.element_label(b)))
+                return (a, k), (b, None)
+            gap, k, m = min((math.dist(points[0][i], points[1][j]), i, j) for i in (0, 1) for j in (0, 1) if named[0] in (None, i) and named[1] in (None, j))
+            if gap > tol:
+                raise DataspatiumError("a curved wall is neither extended nor trimmed: let the ends of walls %s and %s meet first (they lie %.3g m apart)" % (self.element_label(a), self.element_label(b), gap))
+            return (a, k), (b, m)
+        cos = abs(ra["u"][0] * rb["u"][0] + ra["u"][1] * rb["u"][1])
+        if cos >= self.JOIN_LINE:
+            raise DataspatiumError("walls %s and %s run in line or side by side, so they meet at no corner; merge_walls makes one wall of two in line" % (self.element_label(a), self.element_label(b)))
+        t, x = _topo_cross(ra["a"], ra["u"], rb["a"], rb["b"])
+
+        def nearest(r, name):
+            return name if name is not None else (0 if math.dist(r["a"], x) <= math.dist(r["b"], x) else 1)
+        k = nearest(ra, named[0])
+        if join == "tee":
+            along = (x[0] - rb["a"][0]) * rb["u"][0] + (x[1] - rb["a"][1]) * rb["u"][1]
+            if not -tol <= along <= rb["len"] + tol:
+                raise DataspatiumError("the line of wall %s passes wall %s %.3g m beyond its end: extend that wall first, or join them mitre or butt"
+                                       % (self.element_label(a), self.element_label(b), max(-along, along - rb["len"])))
+            self.move_end(ra, k, x)
+            return (a, k), (b, None)
+        m = nearest(rb, named[1])
+        self.move_end(ra, k, x)
+        self.move_end(rb, m, x)
+        return (a, k), (b, m)
+
+    def axis_gap(self, w, p):
+        """How far a point (metres, the world's plan) lies from a wall's axis between its ends."""
+        form = self.wall_ends(w)
+        if form["arc"] is not None:
+            got = self.through_arc(w, p, -1e-9)
+            return got[0] if got is not None else min(math.dist(p, w["a"]), math.dist(p, w["b"]))
+        t = max(0.0, min(w["len"], (p[0] - w["a"][0]) * w["u"][0] + (p[1] - w["a"][1]) * w["u"][1]))
+        return math.dist(p, (w["a"][0] + w["u"][0] * t, w["a"][1] + w["u"][1] * t))
+
+    def move_end(self, w, k, x):
+        """Move the end k of a straight wall to the point x of the world's plan (metres) along its line (edit_wall)."""
+        if math.dist(w["a"] if k == 0 else w["b"], x) <= 1e-6:
+            return
+        far = w["b"] if k == 0 else w["a"]
+        along = ((x[0] - far[0]) * w["u"][0] + (x[1] - far[1]) * w["u"][1]) * (1.0 if k == 1 else -1.0)
+        if along < self.MIN_WALL:
+            raise DataspatiumError("the lines cross beyond the other end of wall %s, so nothing of it would be left; name the end that moves in ends" % self.element_label(w["e"]))
+        S = _cs_placement(self.container(w["e"]).ObjectPlacement)
+        q = _cs_at(_cs_invert(S), (x[0] / self.scale, x[1] / self.scale, S[3][2]))
+        self.edit_wall(w["e"], {"start" if k == 0 else "end": [round(q[0] * self.scale, 9), round(q[1] * self.scale, 9)]})
+
+    def join_as(self, a, k, b, m, join):
+        """Join the end k of wall a with the end m of wall b (None: with its side, a tee) as join says, at once: the join they had and those
+        at the same ends of theirs are undone, the bodies cut and the relationship made; a refusal when they cannot be cut so."""
+        for w, end in ((a, k), (b, m)):
+            for rel, mine, other, theirs in self.path_joins(w):
+                if other.id() in (a.id(), b.id()):
+                    self.m.remove(rel)
+            if end is not None:
+                self.draw_out(w, end)
+        ra, rb = self.join_wall(a, True), self.join_wall(b, True)
+        if not self.meet_ends((ra, k), (rb, m if m is not None else 1), join):
+            raise DataspatiumError("walls %s and %s cannot be joined so: their faces do not meet there, or a wall would be shorter than %g m; %s"
+                                   % (self.element_label(a), self.element_label(b), self.MIN_WALL, "a curved wall is not joined to a leaning one" if any(self.wall_ends(r)["arc"] for r in (ra, rb)) else "move their ends first with edit_element"))
+        self.connect(ra, self.end_type(k), rb, "ATPATH" if m is None else self.end_type(m), "MITRE" if join == "mitre" else "BUTT")
+        self.parted.discard(frozenset((a.id(), b.id())))
+        for w in (a, b):
+            self.touch(w)
+
+    # -- curved walls
+    def arc_of(self, start, end, through, thickness=None):
+        """A curved wall's arc from three points in metres (create_wall's start, through and end): (centre, radius, start angle, signed
+        sweep), checked against the thickness."""
+        got = _cs_circle(start, through, end)
+        if got is None or got[1] > self.MAX_ARC_RADIUS:
+            raise DataspatiumError("start, through and end lie on a line, or nearly (a radius over %g m): leave through null for a straight wall" % self.MAX_ARC_RADIUS)
+        if min(math.dist(start, through), math.dist(through, end)) < self.MIN_WALL:
+            raise DataspatiumError("through must lie at least %g m from start and end" % self.MIN_WALL)
+        if thickness is not None and got[1] <= thickness / 2.0 + 0.01:
+            raise DataspatiumError("the arc's radius, %.3g m, must be more than half the wall's thickness" % got[1])
+        return got
+
+    def arc_curve(self, c, r, a0, sweep):
+        """An IfcTrimmedCurve of an IfcCircle from the angle a0 over the signed sweep (file units), trimmed by its end points."""
+        circle = self.m.createIfcCircle(self.m.createIfcAxis2Placement2D(self.point(round(c[0], 9), round(c[1], 9)), None), round(r, 9))
+        ends = [self.point(round(c[0] + r * math.cos(a), 9), round(c[1] + r * math.sin(a), 9)) for a in (a0, a0 + sweep)]
+        return self.m.createIfcTrimmedCurve(circle, [ends[0]], [ends[1]], sweep > 0, "CARTESIAN")
+
+    def arc_profile(self, arc):
+        """The profile of a curved wall (arc_form, file units): the right face's arc from start to end, the end, the left face's arc back
+        and the start, an IfcIndexedPolyCurve of arcs and lines, in IFC2X3 an IfcCompositeCurve of trimmed circles and polylines."""
+        c, sign = arc["c"], arc["sign"]
+
+        def at(r, a):
+            a = arc["a0"] + sign * a
+            return round(c[0] + r * math.cos(a), 9), round(c[1] + r * math.sin(a), 9)
+        (rf, lf), (rt, lt), R, L = arc["from"], arc["to"], arc["right"], arc["left"]
+        pts = [at(R, rf), at(R, (rf + rt) / 2.0), at(R, rt), at(L, lt), at(L, (lf + lt) / 2.0), at(L, lf)]
+        if self.m.schema != "IFC2X3":
+            index = lambda cls, ids: self.m.create_entity(cls, ids)
+            curve = self.m.createIfcIndexedPolyCurve(self.m.createIfcCartesianPointList2D(pts),
+                                                     [index("IfcArcIndex", [1, 2, 3]), index("IfcLineIndex", [3, 4]), index("IfcArcIndex", [4, 5, 6]), index("IfcLineIndex", [6, 1])], False)
+        else:
+            line = lambda p, q: self.m.createIfcPolyline([self.point(*p), self.point(*q)])
+            parts = [self.arc_curve(c, R, arc["a0"] + sign * rf, sign * (rt - rf)), line(pts[2], pts[3]),
+                     self.arc_curve(c, L, arc["a0"] + sign * lt, sign * (lf - lt)), line(pts[5], pts[0])]
+            curve = self.m.createIfcCompositeCurve([self.m.createIfcCompositeCurveSegment("CONTINUOUS", True, p) for p in parts], False)
+        return self.m.createIfcArbitraryClosedProfileDef("AREA", None, curve)
+
+    def set_arc_body(self, form, arc):
+        """Draw a curved wall's profile anew for another arc (arc_form)."""
+        old = form["item"].SweptArea
+        form["item"].SweptArea = self.arc_profile(arc)
+        self.drop(old)
+        form["arc"] = arc
+
+    def arc_local(self, start, end, through, thickness, across=0.0):
+        """arc_form's arc of a curved wall placed at start with its x toward end, in its own coordinates (file units), its thickness
+        (metres) centred `across` metres to the left of its Axis."""
+        length = math.dist(start, end)
+        u = ((end[0] - start[0]) / length, (end[1] - start[1]) / length)
+
+        def local(p):
+            d = (p[0] - start[0], p[1] - start[1])
+            return self.u(d[0] * u[0] + d[1] * u[1]), self.u(d[1] * u[0] - d[0] * u[1])
+        c, r, a0, sweep = _cs_circle(local(start), local(through), local(end))
+        sign, half, off = (1.0 if sweep > 0 else -1.0), self.u(thickness) / 2.0, self.u(across)
+        return {"c": c, "r": r, "a0": a0, "sweep": sweep, "sign": sign, "left": r - sign * (off + half), "right": r - sign * (off - half),
+                "from": (0.0, 0.0), "to": (abs(sweep), abs(sweep))}
+
+    def arc_shape(self, arc, height, base):
+        """The Body and Axis of a curved wall of arc_local's arc, height and base in file units."""
+        solid = self.m.createIfcExtrudedAreaSolid(self.arc_profile(arc), self.axis3(0, 0, base), self.direction(0, 0, 1), float(height))
+        shape = self.shape(solid)
+        axis = self.arc_curve(arc["c"], arc["r"], arc["a0"], arc["sweep"])
+        shape.Representations = list(shape.Representations) + [self.m.createIfcShapeRepresentation(self.axis_context(), "Axis", "Curve2D", [axis])]
+        return shape
+
+    def arc_frame(self, wall):
+        """A curved wall as edit_element reads it (wall_frame): its form, its storey, matrices and height, and its start, end and a point
+        halfway (through) in the storey's plane, its thickness and the distance its middle lies left of its Axis, in metres; None for a
+        wall that is not curved."""
+        form = self.wall_form(wall) if self.movable(wall) else None
+        if form is None or form["arc"] is None:
+            return None
+        storey = self.container(wall)
+        S = _cs_placement(storey.ObjectPlacement) if storey is not None else None
+        rel = _cs_compose(_cs_invert(S), _cs_placement(wall.ObjectPlacement)) if S is not None else None
+        if rel is None or abs(rel[2][2] - 1.0) > 1e-6:
+            raise self.cannot(wall, "it is in no storey, or does not stand upright in it", "create_wall")
+        arc, s = form["arc"], self.scale
+        at = lambda a: tuple(round(c * s, 12) + 0.0 for c in _cs_at(rel, (arc["c"][0] + arc["r"] * math.cos(a), arc["c"][1] + arc["r"] * math.sin(a), 0.0))[:2])
+        return {"form": form, "storey": storey, "S": S, "rel": rel, "z": rel[3][2], "start": at(arc["a0"]), "through": at(arc["a0"] + arc["sweep"] / 2.0),
+                "end": at(arc["a0"] + arc["sweep"]), "thickness": abs(arc["left"] - arc["right"]) * s, "height": form["height"] * s,
+                "off": arc["sign"] * (arc["r"] - (arc["left"] + arc["right"]) / 2.0) * s, "length": abs(arc["sweep"]) * arc["r"] * s}
+
+    def edit_arc_wall(self, wall, f, op, mirror=False, fit=None, dry=False):
+        """edit_wall on a curved wall (arc_frame): start, through and end draw its arc anew; an end moved alone keeps how far the arc
+        turns; thickness, height and type as a straight wall's. Its openings keep their distance along the arc from its start (mirrored,
+        from its end)."""
+        given = {k: _cs_xy(op[k], k) for k in ("start", "through", "end") if op.get(k) is not None}
+        start, end = given.get("start", f["start"]), given.get("end", f["end"])
+        thickness, typ = self.edit_thickness(wall, op, "wall", f["thickness"]) if fit is None else (fit[0], None)
+        if op.get("slant") not in (None, 0, 0.0):
+            raise DataspatiumError("a curved wall stands upright; slant is for a straight wall")
+        off = f["off"] + (fit[1] if fit is not None else 0.0)
+        height = _cs_num(op, "height", positive=True) if op.get("height") is not None else f["height"]
+        if math.dist(start, end) < self.MIN_WALL:
+            raise DataspatiumError("start and end are the same point")
+        if "through" in given:
+            through = given["through"]
+        else:  # the same arc over the new chord: turned, scaled and moved with it
+            z = lambda p: complex(*p)
+            k = (z(end) - z(start)) / (z(f["end"]) - z(f["start"]))
+            q = z(start) + k * (z(f["through"]) - z(f["start"]))
+            through = (q.real, q.imag)
+        _, radius, _, sweep = self.arc_of(start, end, through, thickness)
+        length, moving = radius * abs(sweep), bool(given)
+        form = f["form"]
+        openings = []
+        for rel in getattr(wall, "HasOpenings", None) or ():
+            o = rel.RelatedOpeningElement
+            box = self.opening_box(o, wall)
+            if box is None or not self.placed_in(o, wall):
+                raise DataspatiumError("opening %s in wall %s is not one create_opening made, so it does not follow a curved wall; ask the person what to do with it" % (self.element_label(o), self.element_label(wall)))
+            x0, x1, z0, z1 = (v * self.scale for v in box)
+            if mirror:
+                x0, x1 = f["length"] - x1, f["length"] - x0
+            if x0 < -0.001 or x1 > length + 0.001 or z1 > form["base"] * self.scale + height + 0.001:
+                raise DataspatiumError("opening %s would reach beyond wall %s (%.3g to %.3g m along its %.3g m, its top %.3g m up); move or resize it first with edit_element"
+                                       % (self.element_label(o), self.element_label(wall), x0, x1, length, z1))
+            openings.append((o, x0, x1 - x0, z0))
+        if dry:
+            return
+        self.moving_wall(wall)
+        self.unjoin(wall)
+        form = self.wall_form(wall)
+        if moving:
+            u = ((end[0] - start[0]) / math.dist(start, end), (end[1] - start[1]) / math.dist(start, end))
+            self.place_wall(wall, f, start, u)
+        arc = self.arc_local(start, end, through, thickness, off)
+        self.set_arc_body(form, arc)
+        form["item"].Depth = round(self.u(height), 9)
+        rep, axis = next((r, i) for r in wall.Representation.Representations if (r.RepresentationIdentifier or "") == "Axis" for i in r.Items)
+        self.replace_item(rep, axis, self.arc_curve(arc["c"], arc["r"], arc["a0"], arc["sweep"]))
+        for o, x0, width, z in openings:
+            self.set_arc_opening(o, arc, x0, width, z)
+            self.touch(o)
+        if typ is not None:
+            self.untype(wall)
+            self.give_type(wall, typ, "AXIS2", "POSITIVE", off - thickness / 2.0)
+        self.touch(wall)
+
+    def arc_opening(self, arc, offset, width, z):
+        """Where an opening in a curved wall lies (arc_form): its matrix in the wall's coordinates, x along the tangent at its middle, y to
+        the left and the origin on the Axis's side of its start (file units), and its body's extent (y0, y1) through the curved wall and
+        SLAB_MARGIN past it; offset and width in metres along the wall."""
+        w, sign, margin = self.u(width), arc["sign"], self.u(0.02)
+        low, high = sorted((arc["left"], arc["right"]))
+        if w / 2.0 >= low:
+            raise DataspatiumError("an opening %g m wide does not fit across the arc, whose inner face has a radius of %.3g m" % (width, low * self.scale))
+        a = arc["a0"] + sign * (self.u(offset) + w / 2.0) / arc["r"]
+        out = (math.cos(a), math.sin(a))
+        x = (-out[1] * sign, out[0] * sign)
+        y = (-x[1], x[0])
+        p = (arc["c"][0] + out[0] * arc["r"] - x[0] * w / 2.0, arc["c"][1] + out[1] * arc["r"] - x[1] * w / 2.0)
+        inner, outer = arc["r"] - math.sqrt(low * low - w * w / 4.0), high - arc["r"]  # toward the centre and away from it
+        span = (-outer - margin, inner + margin) if sign > 0 else (-inner - margin, outer + margin)
+        return [[x[0], x[1], 0.0], [y[0], y[1], 0.0], [0.0, 0.0, 1.0], [p[0], p[1], self.u(z)]], span
+
+    def set_arc_opening(self, opening, arc, offset, width, z):
+        """Lay an opening of a curved wall, as create_opening drew it, at offset metres along it, width metres wide and z up."""
+        m, (y0, y1) = self.arc_opening(arc, offset, width, z)
+        self.set_local(opening.ObjectPlacement, m)
+        p = self.own(self.wall_box(opening), "SweptArea")
+        p.XDim, p.YDim = round(self.u(width), 9), round(y1 - y0, 9)
+        self.set_point(self.own(p, "Position"), "Location", (round(self.u(width) / 2.0, 9), round((y0 + y1) / 2.0, 9)))
+
+    def arc_opening_box(self, form, rel, item):
+        """opening_box for a curved wall: the opening's extent along the wall's Axis, by its middle, and up (file units)."""
+        arc, p = form["arc"], item.SweptArea
+        mid = _cs_at(rel, (float(p.Position.Location.Coordinates[0]), 0.0, 0.0))
+        a = arc["sign"] * (math.atan2(mid[1] - arc["c"][1], mid[0] - arc["c"][0]) - arc["a0"])
+        along, half = (a % (2.0 * math.pi)) * arc["r"], float(p.XDim) / 2.0
+        z0 = rel[3][2] + _cs_axes(item.Position)[3][2]
+        return along - half, along + half, z0, z0 + float(item.Depth)
+
+    @staticmethod
+    def arc_outline(arc):
+        """A curved wall's foot (arc_form) as the topology reads its Axis: its faces' chords parallel to the Axis's (_cs_arc_points), half
+        its thickness off them, so that the rooms along it and their boundaries lie on its faces."""
+        sweep, r, sign, c = abs(arc["sweep"]), arc["r"], arc["sign"], arc["c"]
+        n = len(_cs_arc_points(c, r, arc["a0"], arc["sweep"])) - 1
+        step = sweep / n
+        cos = math.cos(step / 2.0)
+
+        def side(face, lo, hi):
+            flat = r * cos + face - r  # how far its chords lie from the centre
+            out = []
+            for a in [lo] + [k * step for k in range(1, n) if lo + 1e-9 < k * step < hi - 1e-9] + [hi]:
+                k = min(n - 1, max(0, int(a // step)))
+                d = flat / math.cos(a - (k + 0.5) * step)
+                t = arc["a0"] + sign * a
+                out.append((c[0] + d * math.cos(t), c[1] + d * math.sin(t)))
+            return out
+        return side(arc["right"], arc["from"][0], arc["to"][0]) + side(arc["left"], arc["from"][1], arc["to"][1])[::-1]
+
+    @staticmethod
+    def arc_area(arc):
+        """The area between a curved wall's faces and ends in the plan, exactly, in square file units."""
+        (rf, lf), (rt, lt), R, L = arc["from"], arc["to"], arc["right"], arc["left"]
+        at = lambda r, a: (r * math.cos(a), r * math.sin(a))
+        cross = lambda p, q: p[0] * q[1] - p[1] * q[0]
+        return abs(R * R * (rt - rf) + cross(at(R, rt), at(L, lt)) - L * L * (lt - lf) + cross(at(L, lf), at(R, rf))) / 2.0
+
+    def qto_arc_wall(self, wall, form):
+        """qto_wall for a curved wall: Length along the middle between its faces, the areas and volumes exact, and an opening's as the
+        strip it cuts across the curved body."""
+        s, arc = self.scale, form["arc"]
+        height, width = form["height"] * s, abs(arc["left"] - arc["right"]) * s
+        foot = self.arc_area(arc) * s * s
+        side = foot / width * height
+        values = {"Length": ("length", foot / width), "Width": ("length", width), "Height": ("length", height),
+                  "GrossFootprintArea": ("area", foot), "GrossSideArea": ("area", side), "GrossVolume": ("volume", foot * height)}
+        low, high = sorted((arc["left"] * s, arc["right"] * s))
+        under = lambda r, x: x * math.sqrt(r * r - x * x) / 2.0 + r * r * math.asin(x / r) / 2.0
+        cut = through = 0.0
+        z0, z1 = form["base"], form["base"] + form["height"]
+        for rel in getattr(wall, "HasOpenings", None) or ():
+            box = self.opening_box(rel.RelatedOpeningElement, wall)
+            if box is None or (box[1] - box[0]) * s / 2.0 >= low:
+                return values
+            x = (box[1] - box[0]) * s / 2.0
+            strip = 2.0 * (under(high, x) - under(low, x))
+            cut += strip * max(0.0, min(z1, box[3]) - max(z0, box[2])) * s
+            if box[2] <= z0 + 1e-9 and box[3] >= z1 - 1e-9:
+                through += strip
+        values.update({"NetFootprintArea": ("area", foot - through), "NetSideArea": ("area", side - cut / width), "NetVolume": ("volume", foot * height - cut)})
+        return values
+
+    def qto_lean_wall(self, wall, form):
+        """qto_wall for a leaning wall: Width its thickness at right angles to its faces, Height the vertical one, the side its middle plane
+        measured along the lean (a polygon cut by the planes of its ends and its roof) and the volume that side times the thickness."""
+        from shapely.geometry import Polygon, box as rectangle
+        s, a = self.scale, form["slant"]
+        cos, y = math.cos(a), (form["y0"] + form["y1"]) / 2.0
+        x0, x1, z0, h = sum(form["lo"]) / 2.0, sum(form["hi"]) / 2.0, form["base"], form["height"] / cos
+        middle = rectangle(x0, 0.0, x1, h)  # x along the wall, v up along its lean from its base
+        far = 10.0 * (x1 - x0 + h) + 1.0
+        for (q, n), keep in [(p, 1.0) for p in form["ends"]] + [(p, -1.0) for p in form["roofs"]]:
+            nx, nv = keep * n[0], keep * (n[1] * math.sin(a) + n[2] * cos)
+            k = keep * (n[0] * q[0] + n[1] * (q[1] - y) + n[2] * (q[2] - z0))  # kept where nx x + nv v >= k
+            size = math.hypot(nx, nv)
+            if size < 1e-12:
+                continue
+            nx, nv, k = nx / size, nv / size, k / size
+            c = (nx * k, nv * k)
+            t = (-nv, nx)
+            middle = middle.intersection(Polygon([(c[0] + t[0] * far, c[1] + t[1] * far), (c[0] - t[0] * far, c[1] - t[1] * far),
+                                                  (c[0] - t[0] * far + nx * far, c[1] - t[1] * far + nv * far), (c[0] + t[0] * far + nx * far, c[1] + t[1] * far + nv * far)]))
+        width, side = (form["y1"] - form["y0"]) * cos * s, middle.area * s * s
+        foot = (x1 - x0) * (form["y1"] - form["y0"]) * s * s
+        values = {"Length": ("length", (x1 - x0) * s), "Width": ("length", width), "Height": ("length", form["height"] * s),
+                  "GrossFootprintArea": ("area", foot), "GrossSideArea": ("area", side), "GrossVolume": ("volume", side * width)}
+        net = middle
+        for rel in getattr(wall, "HasOpenings", None) or ():
+            o = rel.RelatedOpeningElement
+            box = self.opening_box(o, wall)
+            if box is None or self.is_recess(o):
+                return values
+            net = net.difference(rectangle(box[0], (box[2] - z0) / cos, box[1], (box[3] - z0) / cos))
+        values.update({"NetSideArea": ("area", net.area * s * s), "NetVolume": ("volume", net.area * s * s * width)})
+        if not (getattr(wall, "HasOpenings", None) or ()):
+            values["NetFootprintArea"] = ("area", foot)
+        return values
+
+
+def _plane_corner(f, g, z):
+    """The point at the height z where two planes (point, normal) meet; None when they are parallel in the plan."""
+    (p, n), (q, m) = f, g
+    a, b = _cs_dot(n, p) - n[2] * z, _cs_dot(m, q) - m[2] * z
+    det = n[0] * m[1] - n[1] * m[0]
+    if abs(det) < 1e-9:
+        return None
+    return [(a * m[1] - b * n[1]) / det, (n[0] * b - m[0] * a) / det, z]
+
+
+# ---- end of wall forms, joins and arcs ----------------------------------------------------------------------------------------------
+
+
+class _ChangeSet(_WallForms):
     """Applies a change set to an IfcOpenShell model and reports what it created, changed and deleted.
 
     The operations are the form "dataspatium-tools/1", which Dataregium takes in a change proposal as well; new operations and fields
@@ -1591,7 +2737,9 @@ class _ChangeSet:
         self.unbounded = set()  # ids of spaces a deleted element bounded, whose other faces space_boundaries writes anew
         self.measured = set()  # ids of elements whose only change is their base quantities (compute_quantities); see reshaped
         self._hands = {}  # door and window type id -> its type of the other hand, made once (hand_type, 1.36.0)
-        self._squared = []  # (extrusion, its old profile, the note) of the walls square_wall squared in this step
+        self.join_kinds = {}  # frozenset of two walls' ids -> (mitre or butt, the relating wall's id) of a join undone (note_kind)
+        self.parted = set()  # pairs of walls whose join join_walls took apart, which the end of the change set leaves so
+        self.bevels = {}  # (wall id, end) -> whether a mitred end of the wall was moved, and so cut square, for note_bevels
 
     # -- units, lookups and bookkeeping
     def u(self, metres):
@@ -2031,13 +3179,15 @@ class _ChangeSet:
         return self.shape(self.m.createIfcExtrudedAreaSolid(profile, self.axis3(0, 0, z0), self.direction(0, 0, 1), float(height)))
 
     def wall_thickness(self, wall):
-        """The YDim of the wall's rectangle profile, in file units; 0.2 m when the wall has another shape."""
+        """A wall's width in the plan, in file units: the YDim of its rectangle profile, or between its faces (_cs_wall_width); 0.2 m when
+        the wall has another shape."""
         rep = getattr(wall, "Representation", None)
         for r in (rep.Representations if rep is not None else []):
             for item in (r.Items or []):
                 if item.is_a("IfcExtrudedAreaSolid") and item.SweptArea.is_a("IfcRectangleProfileDef"):
                     return float(item.SweptArea.YDim)
-        return self.u(0.2)
+        width = _cs_wall_width(wall)
+        return width if width is not None else self.u(0.2)
 
     def grid_outline(self):
         pts = []
@@ -2397,12 +3547,24 @@ class _ChangeSet:
         base = _cs_num(op, "base", 0.0)  # catalogue 1.25.0: the underside above (or below) the storey, as a basement wall on the slab's underside
         if abs(base) > self.MAX_WALL_BASE:
             raise DataspatiumError("base must be at most %g m above or below the storey, not %g" % (self.MAX_WALL_BASE, base))
+        slant = self.wall_slant(op)
+        through = _cs_xy(op["through"], "through") if op.get("through") is not None else None
+        if through is not None:  # catalogue 1.48.0: a curved wall
+            if slant:
+                raise DataspatiumError("a curved wall stands upright; leave slant or through null")
+            self.arc_of((x1, y1), (x2, y2), through, thickness)
         wall = self.root("IfcWall", op.get("name") or "Wall")
         wall.ObjectPlacement = self.placement(storey.ObjectPlacement, self.u(x1), self.u(y1), 0, (x2 - x1) / length, (y2 - y1) / length)
-        wall.Representation = self.box(self.u(length), self.u(thickness), self.u(height), 0, -self.u(thickness) / 2.0, self.u(base))
-        # The centreline as the wall's 'Axis' (Curve2D), after the body, so that the topology reads it without the geometry kernel.
-        axis = self.m.createIfcPolyline([self.point(0, 0), self.point(self.u(length), 0)])
-        wall.Representation.Representations = list(wall.Representation.Representations) + [self.m.createIfcShapeRepresentation(self.axis_context(), "Axis", "Curve2D", [axis])]
+        if through is not None:
+            wall.Representation = self.arc_shape(self.arc_local((x1, y1), (x2, y2), through, thickness), self.u(height), self.u(base))
+        else:
+            width = thickness / math.cos(slant)  # across the plan: the faces lie its thickness apart at right angles to them
+            wall.Representation = self.box(self.u(length), self.u(width), self.u(height), 0, -self.u(width) / 2.0, self.u(base))
+            if slant:
+                self.set_slant(self.body_item(wall)[1], slant, self.u(height))
+            # The centreline as the wall's 'Axis' (Curve2D), after the body, so that the topology reads it without the geometry kernel.
+            axis = self.m.createIfcPolyline([self.point(0, 0), self.point(self.u(length), 0)])
+            wall.Representation.Representations = list(wall.Representation.Representations) + [self.m.createIfcShapeRepresentation(self.axis_context(), "Axis", "Curve2D", [axis])]
         # STANDARD is deprecated (IFC102): a wall the AI calls a non-load-bearing interior wall partitions, any other is solid.
         self.predefined(wall, "PARTITIONING" if op.get("partition") is True else "SOLIDWALL")
         self.contain(wall, storey)
@@ -2924,10 +4086,23 @@ class _ChangeSet:
         sill = _cs_num(op, "sill", 0.0)
         thickness = self.wall_thickness(wall)
         storey = self.container(wall)
+        form = self.wall_form(wall)
+        special = form is not None and (form["arc"] is not None or form["slant"] != 0.0)
+        cy = (form["y0"] + form["y1"]) / 2.0 if form is not None and form["arc"] is None and form["item"].SweptArea.is_a("IfcArbitraryClosedProfileDef") else 0.0
+        if special and form["arc"] is not None:
+            matrix, span = self.arc_opening(form["arc"], offset, width, sill)
+        elif special:
+            thickness *= math.cos(form["slant"])  # its own, at right angles to its faces
+            matrix = self.lean_opening(form, self.u(offset), 0.0, self.u(sill))
         opening = self.root("IfcOpeningElement", op.get("name") or ("Recess" if recess else "Opening"))
-        opening.ObjectPlacement = self.placement(wall.ObjectPlacement, self.u(offset), 0, self.u(sill))
+        if special:
+            opening.ObjectPlacement = self.m.createIfcLocalPlacement(wall.ObjectPlacement, self.matrix_axis(matrix))
+        else:
+            opening.ObjectPlacement = self.placement(wall.ObjectPlacement, self.u(offset), cy if recess is None else 0, self.u(sill))
         margin = self.u(0.02)
-        if recess is None:
+        if special and form["arc"] is not None:
+            opening.Representation = self.box(self.u(width), span[1] - span[0], self.u(height), 0, span[0], 0)
+        elif recess is None:
             opening.Representation = self.box(self.u(width), thickness + 2 * margin, self.u(height), 0, -thickness / 2.0 - margin, 0)
         else:  # from the face on its side into the wall, and out past that face as an opening through reaches past both
             depth, face, left = recess
@@ -2974,16 +4149,19 @@ class _ChangeSet:
         if fill or op.get("type") not in (None, ""):
             raise DataspatiumError("a recess holds no door or window; leave fill and type null, or depth null for an opening through the wall")
         depth = _cs_num(op, "depth", positive=True)
-        body = self.wall_box(wall)
-        if body is None:
+        form = self.wall_form(wall)
+        if form is None:
             raise DataspatiumError("wall #%d is not drawn as create_wall draws a wall, so its faces cannot be found for a recess" % wall.id())
-        t = float(body.SweptArea.YDim)
+        if form["arc"] is not None or form["slant"] != 0.0:
+            raise DataspatiumError("a recess is cut in a straight wall that stands upright, and wall #%d %s; leave depth null for an opening through it"
+                                   % (wall.id(), "is curved" if form["arc"] is not None else "leans"))
+        t = form["y1"] - form["y0"]
         if self.u(depth) >= t - self.u(0.001):
             raise DataspatiumError("a recess %g m deep does not stop inside wall #%d, %g m thick; leave depth null for an opening through it" % (depth, wall.id(), t * self.scale))
         side = op.get("side") or "left"
         if side not in ("left", "right"):
             raise DataspatiumError("side is left or right, the face of the wall the recess is cut from")
-        cy = float(body.SweptArea.Position.Location.Coordinates[1])
+        cy = (form["y0"] + form["y1"]) / 2.0
         return self.u(depth), cy + t / 2.0 if side == "left" else cy - t / 2.0, side == "left"
 
     @staticmethod
@@ -3371,6 +4549,9 @@ class _ChangeSet:
         if len(rings[0]) < 3:
             return None
         s = self.scale
+        form = self.wall_form(product) if product.is_a("IfcWall") and not profile.is_a("IfcRectangleProfileDef") else None
+        if form is not None and form["arc"] is not None:  # with its faces parallel to the chords its Axis is read as
+            rings = [self.arc_outline(form["arc"])]
         world = [[(q[0] * s, q[1] * s) for q in (_cs_at(p, (x, y, 0.0)) for x, y in ring)] for ring in rings]
         poly = Polygon(world[0], world[1:])
         if not poly.is_valid:
@@ -3445,7 +4626,8 @@ class _ChangeSet:
                 continue
             width = float(0.2 if width is None else width)
             zs = [p[2] for p in self.world_points(w)]
-            out.append({"e": w, "segs": segs, "w": width, "band": unary_union([LineString([a, b]).buffer(width / 2.0, cap_style="flat") if width > 0 else LineString([a, b]) for a, b in segs]),
+            curved = self.prism_of(w) if len(segs) > 1 and w.is_a("IfcWall") else None  # a curved wall's foot has no notches where its chords meet
+            out.append({"e": w, "segs": segs, "w": width, "band": curved[0] if curved is not None else unary_union([LineString([a, b]).buffer(width / 2.0, cap_style="flat") if width > 0 else LineString([a, b]) for a, b in segs]),
                         "z": (min(zs), max(zs)) if zs else None})
         ctx["walls"][storey.id()] = out
         return out
@@ -5113,7 +6295,7 @@ class _ChangeSet:
             if any(y.id() != e.id() and self.placed_in(e, y) for y in group) or e.is_a("IfcOpeningElement") or e.is_a("IfcDoor") or e.is_a("IfcWindow"):
                 continue  # it goes with its wall, or with what it is placed in
             if e.is_a("IfcWall"):
-                f = self.wall_frame(e, quads=True)
+                f = self.wall_frame(e)
                 self.edit_wall(e, {"start": mirrored(f["end"]), "end": mirrored(f["start"])}, mirror=True)
             elif self.edit_kind(e) == "slab":
                 holes = self.slab_holes(e)
@@ -5505,6 +6687,7 @@ class _ChangeSet:
             for rel, mine, other, theirs in self.path_joins(w):
                 if end is not None and mine != self.end_type(end):
                     continue
+                self.note_kind(rel)
                 self.m.remove(rel)
                 if theirs in ("ATSTART", "ATEND"):
                     todo.append((other, 0 if theirs == "ATSTART" else 1))
@@ -5513,9 +6696,15 @@ class _ChangeSet:
 
     def draw_out(self, w, end):
         """Let the end of a wall's body (0 on its axis's start's side, 1 on its end's) reach its axis's end again, as before a join cut
-        it; nothing for a body of another form than create_wall's."""
+        it; nothing for a body of another form than wall_form reads."""
         j = self.join_wall(w, False)
-        if j is not None and j["box"] is not None and self.cut_end(j, end, j["a"] if end == 0 else j["b"]):
+        if j is None:
+            return
+        if j["box"] is not None:
+            if self.cut_end(j, end, j["a"] if end == 0 else j["b"]):
+                self.touch(w)
+        elif self.wall_ends(j) is not None:
+            self.reset_end(j, end)
             self.touch(w)
 
     def moving_wall(self, wall):
@@ -5530,21 +6719,28 @@ class _ChangeSet:
     def opening_outside(self, opening, wall):
         """How an opening of create_opening's form (opening_box) reaches out of its wall's body of create_wall's form (wall_box): past
         its ends, above its top or below its base, or off its thickness; None when it lies within, or when either is of another form."""
-        body, item = self.wall_box(wall), self.wall_box(opening)
-        box = self.opening_box(opening, wall) if body is not None and item is not None else None
+        form, item = self.wall_form(wall), self.wall_box(opening)
+        box = self.opening_box(opening, wall) if form is not None and item is not None else None
         if box is None:
             return None
-        s, tol, p, q = self.scale, self.u(0.001), body.SweptArea, item.SweptArea
-        cx, cy = [float(c) for c in p.Position.Location.Coordinates][:2]
-        x0, x1, z0 = cx - float(p.XDim) / 2.0, cx + float(p.XDim) / 2.0, _cs_axes(body.Position)[3][2]
+        s, tol, q = self.scale, self.u(0.001), item.SweptArea
+        if form["arc"] is None:
+            x0, x1, y0, y1 = min(form["lo"]), max(form["hi"]), form["y0"], form["y1"]
+        else:
+            arc = form["arc"]
+            x0, x1 = min(arc["from"]) * arc["r"], max(arc["to"]) * arc["r"]
+        z0, z1 = form["base"], form["base"] + form["height"]
+        cy = (y0 + y1) / 2.0 if form["arc"] is None else 0.0
         rel = _cs_compose(_cs_invert(_cs_placement(wall.ObjectPlacement)), _cs_placement(opening.ObjectPlacement))
         oy = rel[3][1] + float(q.Position.Location.Coordinates[1])
         label = "wall #%d %r" % (wall.id(), _ifc_text(wall.Name) or "")
         if box[0] < x0 - tol or box[1] > x1 + tol:
             return "reach past the ends of %s (%.4g to %.4g m along it, whose body runs from %.4g to %.4g m)" % (label, box[0] * s, box[1] * s, x0 * s, x1 * s)
-        if box[2] < z0 - tol or box[3] > z0 + float(body.Depth) + tol:
-            return "reach above or below %s (%.4g to %.4g m up in a body from %.4g to %.4g m)" % (label, box[2] * s, box[3] * s, z0 * s, (z0 + float(body.Depth)) * s)
-        low, high = oy - float(q.YDim) / 2.0 > cy - float(p.YDim) / 2.0 + tol, oy + float(q.YDim) / 2.0 < cy + float(p.YDim) / 2.0 - tol
+        if box[2] < z0 - tol or box[3] > z1 + tol:
+            return "reach above or below %s (%.4g to %.4g m up in a body from %.4g to %.4g m)" % (label, box[2] * s, box[3] * s, z0 * s, z1 * s)
+        if form["arc"] is not None or form["slant"] != 0.0:
+            return None  # an opening of a curved or a leaning wall is laid through it (arc_opening, lean_opening)
+        low, high = oy - float(q.YDim) / 2.0 > y0 + tol, oy + float(q.YDim) / 2.0 < y1 - tol
         if self.is_recess(opening) and low and high:
             return "no longer reach a face of %s, %.4g m off its axis" % (label, (oy - cy) * s)
         if not self.is_recess(opening) and (low or high):
@@ -5553,7 +6749,8 @@ class _ChangeSet:
 
     def check_openings(self):
         """After the joins: a note for each opening of the walls whose joins the change set undid that a join's cut leaves reaching out
-        of its wall's body (opening_outside)."""
+        of its wall's body (opening_outside), and for each mitred end that was moved and is square now (note_bevels)."""
+        self.note_bevels()
         for i in sorted(self.rejoin):
             try:
                 wall = self.m.by_id(i)
@@ -5787,9 +6984,9 @@ class _ChangeSet:
                 self.touch(space)
 
     # -- edit_element (recommendation 7 of the Praxi study, 17 of the native IFC study)
-    EDITS = {"wall": ("start", "end", "thickness", "height", "type"), "slab": ("outline", "thickness", "type"),
+    EDITS = {"wall": ("start", "end", "through", "thickness", "height", "slant", "type"), "slab": ("outline", "thickness", "type"),
              "opening": ("offset", "width", "height", "sill"), "roof": ("pitch", "overhang", "base")}
-    EDIT_FIELDS = ("name", "start", "end", "thickness", "height", "type", "outline", "offset", "width", "sill", "pitch", "overhang", "base")
+    EDIT_FIELDS = ("name", "start", "end", "through", "thickness", "height", "slant", "type", "outline", "offset", "width", "sill", "pitch", "overhang", "base")
 
     def op_edit_element(self, op):
         """Change an existing element in place and keep its GlobalId. The fields given (not null) must be name or those of the element's
@@ -5905,13 +7102,12 @@ class _ChangeSet:
             if material is not None and (material.is_a("IfcMaterialLayerSetUsage") or material.is_a("IfcMaterial")) and self.m.get_total_inverses(material) == 0:
                 self.m.remove(material)  # not deep: a layer set stays with its type
 
-    def wall_frame(self, wall, quads=False):
+    def wall_frame(self, wall):
         """A wall of create_wall's form as edit_element reads it: its storey and the storey's absolute matrix S, its placement relative
-        to the storey (rel), its Axis (representation, item and two points along its x, file units), its body (wall_box), its start and
-        end in the storey's plane (metres), the storey-plane height of its axis (z, file units), its body's centre off the axis (off,
-        file units), its thickness and height (metres) and its body's base (file units); else the refusal of cannot. With quads also a
-        wall as Bonsai draws it (wall_quad), for what reads its measures and does not change its body, or squares it first (square_wall):
-        its body is then the extrusion, whose profile is no rectangle."""
+        to the storey (rel), its Axis (representation, item and two points along its x, file units), its body's form (wall_form), its
+        start and end in the storey's plane (metres), the storey-plane height of its axis (z, file units), its body's centre at its base
+        off the axis (off, file units), its thickness at right angles to its faces, its width across the plan and its height (metres),
+        its body's base (file units) and the angle it leans (slant, radians); else the refusal of cannot."""
         s = self.scale
         storey = self.container(wall)
         S = _cs_placement(storey.ObjectPlacement) if storey is not None else None
@@ -5919,15 +7115,16 @@ class _ChangeSet:
         rep = getattr(wall, "Representation", None)
         axis_rep, axis_item = next(((r, i) for r in (rep.Representations if rep is not None else ()) if (r.RepresentationIdentifier or "") == "Axis" for i in (r.Items or ())), (None, None))
         line = _topo_curve(axis_item) if axis_item is not None else None
-        box = self.wall_box(wall)
-        quad = self.wall_quad(wall) if box is None and quads else None
+        form = self.wall_form(wall)
         rel = _cs_compose(_cs_invert(S), W) if S is not None and W is not None else None
         why = None
         if rel is None:
             why = "it is in no storey, or its placement cannot be read"
+        elif form is not None and form["arc"] is not None:
+            why = "it is curved, which this step does not take"
         elif not line or len(line) != 2 or abs(line[0][1] - line[1][1]) > self.u(AXIS_SKEW) or abs(line[1][0] - line[0][0]) < self.u(0.01):
             why = "it has no straight Axis of two points along its x"
-        elif box is None and quad is None:
+        elif form is None:
             why = "its body is not one extruded rectangle along its axis"
         elif len(getattr(rep, "ShapeOfProduct", None) or ()) > 1:
             why = "it shares its shape with other elements"
@@ -5936,15 +7133,16 @@ class _ChangeSet:
         if why:
             raise self.cannot(wall, why, "create_wall")
         a, b = _cs_at(rel, (line[0][0], line[0][1], 0.0)), _cs_at(rel, (line[1][0], line[1][1], 0.0))
-        if box is not None:
-            p = box.SweptArea
+        p, item = form["item"].SweptArea, form["item"]
+        if p.is_a("IfcRectangleProfileDef"):
             middle, width = float(p.Position.Location.Coordinates[1]), float(p.YDim)
         else:
-            box, _x0, _x1, y0, y1 = quad
-            middle, width = (y0 + y1) / 2.0, y1 - y0
-        return {"storey": storey, "S": S, "rel": rel, "axis_rep": axis_rep, "axis_item": axis_item, "line": line, "box": box,
-                "start": (a[0] * s, a[1] * s), "end": (b[0] * s, b[1] * s), "z": a[2], "off": middle - line[0][1],
-                "thickness": width * s, "height": float(box.Depth) * s, "base": _cs_axes(box.Position)[3][2]}
+            middle, width = (form["y0"] + form["y1"]) / 2.0, form["y1"] - form["y0"]
+        cos = math.cos(form["slant"])
+        return {"wall": wall, "storey": storey, "S": S, "rel": rel, "axis_rep": axis_rep, "axis_item": axis_item, "line": line, "form": form,
+                "start": (a[0] * s, a[1] * s), "end": (b[0] * s, b[1] * s), "z": a[2], "off": middle - line[0][1], "slant": form["slant"],
+                "width": width * s, "thickness": width * s * cos if form["slant"] else width * s,
+                "height": form["height"] * s if form["slant"] else float(item.Depth) * s, "base": _cs_axes(item.Position)[3][2]}
 
     def edit_wall(self, wall, op, mirror=False, fitted=False, fit=None, dry=False):
         """edit_element on a wall (wall_frame). start and end place it at the new start along the new axis and draw its Axis and body
@@ -5957,11 +7155,20 @@ class _ChangeSet:
         fitted under a roof (wall_clips) is fitted under it again when it moves, and loses the roof's cut and its connection to the
         roof when it is given a height; fitted is extend_walls' own height, which keeps the connection. fit is edit_type's (thickness,
         across) in metres (1.43.0): the new thickness of its layers, and how far its body's middle moves across its axis, toward its
-        left, as the layers' place about the axis asks; dry checks that the wall takes it and changes nothing but square_wall's
-        profile, which a failed step puts back."""
+        left, as the layers' place about the axis asks; dry checks that the wall takes it and changes nothing. An end of its body that is
+        cut at an angle (a mitre, as Bonsai draws one) stays so where the end's point and the wall's direction stay, also through a new
+        thickness, and where the wall is moved as it stands or mirrored; one that moves is cut square (bevels). slant leans it toward its
+        left (degrees), its openings, doors and windows with it. A curved wall is edit_arc_wall's."""
         s = self.scale
-        self.square_wall(wall)
+        curved = self.arc_frame(wall)
+        if curved is not None:
+            return self.edit_arc_wall(wall, curved, op, mirror, fit, dry)
+        if op.get("through") is not None:
+            raise DataspatiumError("wall %s is straight: through is for a curved wall, which create_wall draws with through" % self.element_label(wall))
         f = self.wall_frame(wall)
+        form = f["form"]
+        slant = self.wall_slant(op) if op.get("slant") is not None else f["slant"]
+        leaning = slant != f["slant"]
         clips, explicit = self.wall_clips(wall), op.get("height") is not None
         roof = self.reached_roof(wall) if clips else None
         start = _cs_xy(op["start"], "start") if op.get("start") is not None else f["start"]
@@ -5970,10 +7177,12 @@ class _ChangeSet:
         if length < 0.01:
             raise DataspatiumError("start and end are the same point")
         thickness, typ = self.edit_thickness(wall, op, "wall", f["thickness"]) if fit is None else (fit[0], None)
-        across = self.u(fit[1]) if fit is not None else 0.0  # file units
+        cos = math.cos(slant)
+        across = self.u(fit[1] / cos if slant else fit[1]) if fit is not None else 0.0  # file units, in the plan
+        width = thickness / cos if slant else thickness
         height = _cs_num(op, "height", positive=True) if op.get("height") is not None else f["height"]
         moving = mirror or math.dist(start, f["start"]) > 1e-9 or math.dist(end, f["end"]) > 1e-9  # mirrored onto its own line, its openings still move
-        resizing = abs(thickness - f["thickness"]) > 1e-9 or abs(across) > 1e-12
+        resizing = abs(thickness - f["thickness"]) > 1e-9 or abs(across) > 1e-12 or leaning
         line = f["line"]
         u = ((end[0] - start[0]) / length, (end[1] - start[1]) / length)
         was = math.dist(f["start"], f["end"])
@@ -5981,6 +7190,8 @@ class _ChangeSet:
         new_line = [(0.0, 0.0), (self.u(length), 0.0)] if moving else line
         lo, hi = min(new_line[0][0], new_line[1][0]), max(new_line[0][0], new_line[1][0])
         top, tol = f["base"] + self.u(height), self.u(0.001)
+        cuts = self.bevelled(f, new_line, start, end, same, mirror, self.u(width), across, leaning)
+        middle = (form["y0"] + form["y1"]) / 2.0
         plan, faces = [], {}
         for rel in getattr(wall, "HasOpenings", None) or ():
             o = rel.RelatedOpeningElement
@@ -5990,7 +7201,8 @@ class _ChangeSet:
             if box is None or item is None:  # of another form, as Bonsai draws one (1.42.0): it moves with the wall as it is
                 box, item = (self.opening_extent(o, wall) if inside and (moving or resizing) else None), None
                 if box is not None:
-                    why = self.foreign_opening(o, wall, f, box, thickness if resizing else None, mirror and moving, across)
+                    why = ("is not create_opening's box, so it does not follow a wall that leans" if slant or f["slant"] else
+                           self.foreign_opening(o, wall, f, box, thickness if resizing else None, mirror and moving, across))
                     if why:
                         raise DataspatiumError("%s in wall #%d %s; change the wall otherwise, or ask the person what to do with the opening" % (label, wall.id(), why))
             if box is None or not inside:
@@ -5999,7 +7211,9 @@ class _ChangeSet:
                 continue
             ox, oy, oz = ([float(c) for c in opl.RelativePlacement.Location.Coordinates] + [0.0, 0.0, 0.0])[:3]
             if self.is_recess(o) and item is not None:  # the side of the wall's middle it is cut from, so it keeps its face and depth
-                faces[o.id()] = 1.0 if oy + float(item.SweptArea.Position.Location.Coordinates[1]) > float(f["box"].SweptArea.Position.Location.Coordinates[1]) else -1.0
+                if slant:
+                    raise DataspatiumError("%s is a recess, which is cut only in a wall that stands upright; leave slant null, or ask the person what to do with it" % label)
+                faces[o.id()] = 1.0 if oy + float(item.SweptArea.Position.Location.Coordinates[1]) > middle else -1.0
             nx, ny = ox, oy
             if moving and mirror:  # its box runs as far from the new start as it ran from the old end
                 sense = 1.0 if line[1][0] >= line[0][0] else -1.0
@@ -6016,25 +7230,45 @@ class _ChangeSet:
                                        % (label, wall.id(), (x0 - lo) * s, (x1 - lo) * s, (hi - lo) * s, (box[3] - f["base"]) * s, height,
                                           "first move or resize it with edit_element (offset, width, height, sill), or ask the person whether to delete it" if item is not None
                                           else "its body is not create_opening's box, which edit_element moves; ask the person what to do with it"))
-            plan.append((o, item, (nx, ny, oz), _cs_placement(opl), self.loose_fillings(o) if moving else []))
+            lie = (x0, box[2]) if (slant or f["slant"]) and item is not None else None  # in a leaning wall it is laid anew
+            plan.append((o, item, (nx, ny, oz), _cs_placement(opl), self.loose_fillings(o) if moving or lie else [], lie))
         if dry:
             return
-        refit = bool(clips) and (moving or explicit)
+        refit = bool(clips) and (moving or explicit or leaning)
         if refit:
             self.unclip(wall)
         if moving or resizing:
             self.moving_wall(wall)
             self.unjoin(wall)
+        if refit:
+            form = self.wall_form(wall)
+        planes = self.kept_planes(f, new_line, start, end, same, mirror) if form["ends"] and not leaning else []
+        if form["ends"] and (planes or moving or leaning or explicit or resizing):
+            form = self.wall_form(wall)
+            self.set_wall_planes(form, ends=[])
         if moving:
             self.place_wall(wall, f, start, u)
             self.set_axis(f, new_line)
         if moving or resizing:
-            p = self.own(f["box"], "SweptArea")
-            p.XDim = round(hi - lo, 9)
-            p.YDim = round(self.u(thickness), 9)
-            self.set_point(self.own(p, "Position"), "Location", (round((lo + hi) / 2.0, 9), round(new_line[0][1] + f["off"] + across, 9)))
-        f["box"].Depth = round(self.u(height), 9)
-        for o, item, at, before, loose in plan:
+            cy, half = new_line[0][1] + f["off"] + across, self.u(width) / 2.0
+            self.set_wall_faces(form, cuts[0], cuts[1], cy - half, cy + half)
+        form["item"].Depth = round(self.u(height / cos if slant else height), 9)
+        if leaning:
+            self.set_slant(form["item"], slant, self.u(height))
+        if planes:
+            j = self.join_wall(wall, False)
+            for k, q, n in planes:
+                self.cut_local(j, k, q, n)
+        for o, item, at, before, loose, lie in plan:
+            if lie is not None:
+                now = self.wall_form(wall)
+                self.set_local(o.ObjectPlacement, self.lean_opening(now, lie[0], 0.0, lie[1]))
+                q = self.own(item, "SweptArea")
+                q.YDim = round(self.u(thickness + 2.0 * 0.02), 9)
+                self.set_point(self.own(q, "Position"), "Location", (float(q.Position.Location.Coordinates[0]), 0.0))
+                self.follow(o, before, loose)
+                self.touch(o)
+                continue
             if moving:
                 self.set_point(self.own(o.ObjectPlacement, "RelativePlacement"), "Location", [round(c, 9) for c in at])
                 self.follow(o, before, loose)
@@ -6054,7 +7288,7 @@ class _ChangeSet:
                 self.touch(o)
         if typ is not None:
             self.untype(wall)
-            self.give_type(wall, typ, "AXIS2", "POSITIVE", f["off"] * s - thickness / 2.0)
+            self.give_type(wall, typ, "AXIS2", "POSITIVE", f["off"] * s * cos - thickness / 2.0)
         self.touch(wall)
         if refit and roof is not None and explicit and not fitted:
             self.connect_to(wall, None)
@@ -6209,14 +7443,17 @@ class _ChangeSet:
             raise self.cannot(e, "it fills no opening", "create_opening")
         wall = next((r.RelatingBuildingElement for r in (getattr(opening, "VoidsElements", None) or ())), None)
         box = self.opening_box(opening, wall) if wall is not None else None
-        item, body = self.wall_box(opening), (self.wall_box(wall) if wall is not None else None)
-        if wall is None or not wall.is_a("IfcWall") or box is None or item is None or body is None or not self.movable(opening):
+        item, form = self.wall_box(opening), (self.wall_form(wall) if wall is not None else None)
+        if wall is None or not wall.is_a("IfcWall") or box is None or item is None or form is None or not self.movable(opening):
             raise self.cannot(e, "it is not an opening of create_opening's form in a wall of create_wall's form", "create_opening")
-        cx, half = float(body.SweptArea.Position.Location.Coordinates[0]), float(body.SweptArea.XDim) / 2.0
-        bz = _cs_axes(body.Position)[3][2]
-        return {"opening": opening, "wall": wall, "item": item, "fillings": [r.RelatedBuildingElement for r in (getattr(opening, "HasFillings", None) or ())],
-                "offset": box[0] * s, "width": (box[1] - box[0]) * s, "sill": box[2] * s, "height": (box[3] - box[2]) * s,
-                "bx0": (cx - half) * s, "bx1": (cx + half) * s, "bz0": bz * s, "bz1": (bz + float(body.Depth)) * s}
+        if form["arc"] is not None:  # along the arc
+            bx0, bx1 = min(form["arc"]["from"]) * form["arc"]["r"], max(form["arc"]["to"]) * form["arc"]["r"]
+        else:
+            bx0, bx1 = min(form["lo"]), max(form["hi"])
+        bz, cos = form["base"], math.cos(form["slant"])
+        return {"opening": opening, "wall": wall, "item": item, "form": form, "cos": cos, "fillings": [r.RelatedBuildingElement for r in (getattr(opening, "HasFillings", None) or ())],
+                "offset": box[0] * s, "width": (box[1] - box[0]) * s, "sill": box[2] * s, "height": (box[3] - box[2]) * s / cos,
+                "bx0": bx0 * s, "bx1": bx1 * s, "bz0": bz * s, "bz1": (bz + form["height"]) * s}
 
     def edit_opening(self, e, op):
         """edit_element on an opening (opening_frame) or the door or window in it: offset (metres from the wall's start, along it), sill
@@ -6230,7 +7467,7 @@ class _ChangeSet:
         new = {k: (_cs_num(op, k, positive=k in ("width", "height")) if op.get(k) is not None else v)
                for k, v in (("offset", offset), ("width", width), ("sill", sill), ("height", height))}
         bx0, bx1, bz0, bz1 = f["bx0"], f["bx1"], f["bz0"], f["bz1"]
-        if new["offset"] < bx0 - 0.001 or new["offset"] + new["width"] > bx1 + 0.001 or new["sill"] < bz0 - 0.001 or new["sill"] + new["height"] > bz1 + 0.001:
+        if new["offset"] < bx0 - 0.001 or new["offset"] + new["width"] > bx1 + 0.001 or new["sill"] < bz0 - 0.001 or new["sill"] + new["height"] * f["cos"] > bz1 + 0.001:
             raise DataspatiumError("%s #%d would reach beyond wall #%d %r, whose body runs from %.3g to %.3g m from its start and from %.3g to %.3g m up; give an offset, width, sill and height within it"
                                    % (e.is_a(), e.id(), wall.id(), _ifc_text(wall.Name) or "", bx0, bx1, bz0, bz1))
         resize = abs(new["width"] - width) > 1e-9 or abs(new["height"] - height) > 1e-9
@@ -6241,8 +7478,14 @@ class _ChangeSet:
                 raise self.cannot(x, "its body is not the box create_opening draws, so its size cannot change", "create_opening")
             boxes.append(b)
         loose = self.loose_fillings(opening)
-        d = (self.u(new["offset"] - offset), 0.0, self.u(new["sill"] - sill))
-        if any(abs(c) > 1e-12 for c in d):
+        form = f["form"]
+        d = (self.u(new["offset"] - offset), self.u(new["sill"] - sill) * math.tan(form["slant"]), self.u(new["sill"] - sill))
+        if form["arc"] is not None and (any(abs(c) > 1e-12 for c in d) or resize):  # laid anew along the arc, the doors and windows with it
+            before = _cs_placement(opening.ObjectPlacement)
+            self.set_arc_opening(opening, form["arc"], new["offset"], new["width"], new["sill"])
+            self.follow(opening, before, loose)
+            self.slid.update(x.id() for x in fillings)
+        elif any(abs(c) > 1e-12 for c in d):
             before = _cs_placement(opening.ObjectPlacement)
             self.shift(opening, _cs_placement(wall.ObjectPlacement), d)
             self.follow(opening, before, loose)
@@ -6439,11 +7682,15 @@ class _ChangeSet:
         typed = _ifc_text(t.Name) if t is not None else None
 
         def r6(v):
-            return round(float(v), 6)
+            return round(float(v), 6) + 0.0
         try:
             if kind == "wall":
-                f = self.wall_frame(e, quads=True)
+                f = self.arc_frame(e) or self.wall_frame(e)
                 out.update(start=[r6(v) for v in f["start"]], end=[r6(v) for v in f["end"]], thickness=r6(f["thickness"]), height=r6(f["height"]), type=typed)
+                if f.get("through"):
+                    out.update(through=[r6(v) for v in f["through"]], radius=r6(f["form"]["arc"]["r"] * self.scale))
+                elif f["slant"]:
+                    out["slant"] = r6(math.degrees(f["slant"]))
             elif kind == "slab":
                 f = self.slab_frame(e)
                 out.update(outline=[[r6(v) for v in p] for p in f["outline"]], thickness=r6(f["thickness"]), type=typed)
@@ -6493,7 +7740,6 @@ class _ChangeSet:
         wall = self.entity(op.get("id"))
         if self.edit_kind(wall) != "wall":
             raise DataspatiumError("%s #%d %r is not a wall: split_wall splits walls" % (wall.is_a(), wall.id(), _ifc_text(getattr(wall, "Name", None)) or ""))
-        self.square_wall(wall)  # before it is copied, so that the copy is square too
         f = self.wall_frame(wall)
         length = math.dist(f["start"], f["end"])
         at = _cs_num(op, "at", positive=True)
@@ -6531,8 +7777,13 @@ class _ChangeSet:
             ifcopenshell.api.root.remove_product(self.m, product=o)
         for o in later:
             self.rehost(o, wall, new)
+        beyond = [other.id() for _rel, mine, other, _theirs in self.path_joins(wall) if mine == "ATEND"]
         self.edit_wall(wall, {"end": point})
         self.edit_wall(new, {"start": point})
+        self.bevels.pop((wall.id(), 1), None)  # the split itself is square: nothing to note
+        self.bevels.pop((new.id(), 0), None)
+        for other in beyond:  # what the wall was joined to at its old end the new wall is joined to the same way
+            self.pass_kind(wall.id(), new.id(), other)
         if roof is not None:  # the copy has no connection of its own, so it is fitted under the wall's roof here
             try:
                 self.fit_to_roof(new, roof)
@@ -6556,7 +7807,7 @@ class _ChangeSet:
         for w in (a, b):
             if self.edit_kind(w) != "wall":
                 raise DataspatiumError("%s #%d %r is not a wall: merge_walls merges walls" % (w.is_a(), w.id(), _ifc_text(getattr(w, "Name", None)) or ""))
-        fa, fb = self.wall_frame(a, quads=True), self.wall_frame(b, quads=True)
+        fa, fb = self.wall_frame(a), self.wall_frame(b)
         la = math.dist(fa["start"], fa["end"])
         ua = ((fa["end"][0] - fa["start"][0]) / la, (fa["end"][1] - fa["start"][1]) / la)
         lb = math.dist(fb["start"], fb["end"])
@@ -6567,7 +7818,7 @@ class _ChangeSet:
         roofed = self.wall_clips(a) and self.wall_clips(b) and self.reached_roof(a) is not None and self.reached_roof(a) == self.reached_roof(b)
         same = [("thickness", abs(fa["thickness"] - fb["thickness"]) <= 1e-6), ("height", roofed or abs(fa["height"] - fb["height"]) <= 1e-6),
                 ("base", abs(fa["base"] - fb["base"]) * self.scale <= 1e-6 and abs(fa["z"] - fb["z"]) * self.scale <= 1e-6),
-                ("type", self.type_of(a) == self.type_of(b)), ("layers' side", abs(fa["off"] - fb["off"]) * self.scale <= 1e-6)]
+                ("slant", abs(fa["slant"] - fb["slant"]) <= 1e-9), ("type", self.type_of(a) == self.type_of(b)), ("layers' side", abs(fa["off"] - fb["off"]) * self.scale <= 1e-6)]
         differ = [k for k, ok in same if not ok]
         if differ:
             raise DataspatiumError("%s differ in %s: change one with edit_element first" % (what, ", ".join(differ)))
@@ -6586,6 +7837,9 @@ class _ChangeSet:
         end = [fa["start"][0] + ua[0] * hi, fa["start"][1] + ua[1] * hi]
         for rel in list(getattr(b, "HasOpenings", None) or ()):
             self.rehost(rel.RelatedOpeningElement, b, a)
+        far = 1 if t0 > -0.001 else 0  # the end of a that takes b's place, and b's end there as it is cut
+        cut = self.end_cut(fb, far)
+        beyond = [other.id() for _rel, _mine, other, _theirs in self.path_joins(b) if other.id() != a.id()]
         rec = self.record(b, self.container(b))
         rec["with"] = a.id()
         self.deleted.append(rec)
@@ -6595,6 +7849,11 @@ class _ChangeSet:
         self.unjoin(b)
         ifcopenshell.api.root.remove_product(self.m, product=b)
         self.edit_wall(a, {"start": start, "end": end})
+        for other in beyond:
+            self.pass_kind(b.id(), a.id(), other)
+        self.join_kinds.pop(frozenset((a.id(), b.id())), None)
+        if cut is not None:
+            self.recut_end(a, far, cut)
 
     WALL_SIDES = ("left", "centre", "right")
 
@@ -6627,13 +7886,13 @@ class _ChangeSet:
             raise DataspatiumError("ids must not hold the wall to, which the others are aligned with")
         if len({w.id() for w in walls}) != len(walls):
             raise DataspatiumError("ids must not name a wall twice")
-        fr = self.wall_frame(ref, quads=True)
+        fr = self.wall_frame(ref)
         a, u, n, _l, off = self.wall_line(fr)
         sign = {"left": 1.0, "centre": 0.0, "right": -1.0}[side]
         target = a[0] * n[0] + a[1] * n[1] + off + sign * fr["thickness"] / 2.0
         moves = []
         for w in walls:
-            f = self.wall_frame(w, quads=True)
+            f = self.wall_frame(w)
             if f["storey"].id() != fr["storey"].id():
                 raise DataspatiumError("wall #%d is on another storey than wall #%d" % (w.id(), ref.id()))
             b, v, m, _lw, offw = self.wall_line(f)
@@ -6666,7 +7925,6 @@ class _ChangeSet:
             for w in walls:
                 if self.edit_kind(w) != "wall":
                     raise DataspatiumError("%s #%d %r is not a wall: extend_walls extends walls" % (w.is_a(), w.id(), _ifc_text(getattr(w, "Name", None)) or ""))
-                self.square_wall(w)  # put back should a wall not fit (unsquare)
                 self.roof_fit(w, roof, faces)  # every wall is checked before any changes
             for w in walls:
                 self.fit_to_roof(w, roof, faces)
@@ -6682,7 +7940,7 @@ class _ChangeSet:
         for w in walls:
             if self.edit_kind(w) != "wall":
                 raise DataspatiumError("%s #%d %r is not a wall: extend_walls extends walls" % (w.is_a(), w.id(), _ifc_text(getattr(w, "Name", None)) or ""))
-            f = self.wall_frame(w, quads=True)
+            f = self.wall_frame(w)
             B = _cs_compose(_cs_compose(_cs_invert(f["S"]), P), _cs_axes(g["item"].Position))  # the slab's body in the wall's storey
             under = B[3][2]
             T = _cs_compose(_cs_invert(f["S"]), _cs_placement(self.container(slab).ObjectPlacement))
@@ -6724,15 +7982,17 @@ class _ChangeSet:
 
     def wall_clips(self, wall):
         """The planes along which extend_walls clipped a wall under a roof, as (point, normal) in the wall's own coordinates (file
-        units, _cs_clip_chain); [] for a wall that is not clipped so."""
+        units, _cs_wall_chain); [] for a wall that is not clipped so."""
         rep, item = self.body_item(wall)
-        return (_cs_clip_chain(item)[1] or []) if item is not None and item.is_a("IfcBooleanClippingResult") else []
+        return _cs_wall_chain(item)[1] if item is not None and item.is_a("IfcBooleanClippingResult") else []
 
     def unclip(self, wall):
         """Take the roof's clipping off a wall (wall_clips): its body is its box again, as create_wall draws it."""
         rep, item = self.body_item(wall)
-        inner, planes = _cs_clip_chain(item) if item is not None else (None, None)
-        if planes:
+        inner, planes, ends = _cs_wall_chain(item) if item is not None else (None, [], [])
+        if planes and ends:  # a leaning wall keeps the planes that cut its ends
+            self.set_wall_planes(self.wall_form(wall), roofs=[])
+        elif planes:
             self.replace_item(rep, item, inner)
             rep.RepresentationType = "SweptSolid"
 
@@ -6764,27 +8024,34 @@ class _ChangeSet:
         f = self.wall_frame(wall)
         W = _cs_placement(wall.ObjectPlacement)
         planes = [(L[3], L[2], L[0]) for L in (_cs_compose(_cs_invert(W), A) for A, _ in faces)]
-        p = f["box"].SweptArea
-        cx, cy = [float(c) for c in p.Position.Location.Coordinates][:2]
-        x0, x1, y0, y1 = cx - float(p.XDim) / 2.0, cx + float(p.XDim) / 2.0, cy - float(p.YDim) / 2.0, cy + float(p.YDim) / 2.0
-        z0 = f["base"]
+        form = f["form"]
+        x0, x1, y0, y1 = min(form["lo"]), max(form["hi"]), form["y0"], form["y1"]
+        cy, z0, lean = (y0 + y1) / 2.0, f["base"], math.tan(form["slant"])
+        # The planes as heights c + a x + b y over the wall's foot: what the vertical line of a point, or the line a leaning wall rises
+        # along from it, meets.
+        grads = []
+        for q, n, _ in planes:
+            a, b, c = -n[0] / n[2], -n[1] / n[2], _cs_plane_z(q, n, 0.0, 0.0)
+            k = 1.0 - b * lean
+            if k < 0.05:
+                raise DataspatiumError("wall #%d leans along a face of roof #%d, so it does not reach it" % (wall.id(), roof.id()))
+            grads.append((a / k, b / k, (c - b * z0 * lean) / k))
         mid = _cs_at(W, ((x0 + x1) / 2.0, cy, z0))
         if not any(_cs_in_or_near(outline, (mid[0], mid[1]), self.u(f["thickness"] / 2.0 + 0.001)) for _, outline in faces):
             raise DataspatiumError("wall #%d does not stand under roof #%d" % (wall.id(), roof.id()))
 
         def under(x, y):
-            return min(_cs_plane_z(q, n, x, y) for q, n, _ in planes)
-        corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+            return min(c + a * x + b * y for a, b, c in grads)
+        corners = [(form["lo"][0], y0), (form["hi"][0], y0), (form["hi"][1], y1), (form["lo"][1], y1)]
         points = list(corners)
         for i in range(4):  # where two faces' planes cross the footprint's edges
             a, b = corners[i], corners[(i + 1) % 4]
-            for (qa, na, _), (qb, nb, _) in combinations(planes, 2):
-                d0 = _cs_plane_z(qa, na, *a) - _cs_plane_z(qb, nb, *a)
-                d1 = _cs_plane_z(qa, na, *b) - _cs_plane_z(qb, nb, *b)
+            for ga, gb in combinations(grads, 2):
+                d0 = ga[2] + ga[0] * a[0] + ga[1] * a[1] - gb[2] - gb[0] * a[0] - gb[1] * a[1]
+                d1 = ga[2] + ga[0] * b[0] + ga[1] * b[1] - gb[2] - gb[0] * b[0] - gb[1] * b[1]
                 if d0 * d1 < 0:
                     t = d0 / (d0 - d1)
                     points.append((a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])))
-        grads = [(-n[0] / n[2], -n[1] / n[2], _cs_plane_z(q, n, 0.0, 0.0)) for q, n, _ in planes]
         for (ga, gb, gc) in combinations(grads, 3):  # where three faces meet over the footprint, as at the top of a hipped roof
             a11, a12, b1 = ga[0] - gb[0], ga[1] - gb[1], gb[2] - ga[2]
             a21, a22, b2 = ga[0] - gc[0], ga[1] - gc[1], gc[2] - ga[2]
@@ -6804,7 +8071,7 @@ class _ChangeSet:
             if box is not None and box[3] > min(under(x, y) for x in (box[0], box[1]) for y in (y0, y1)) + tol:
                 raise DataspatiumError("opening #%d %r in wall #%d would reach above the underside of roof #%d; lower it first with edit_element (height, sill), or ask the person what to do with it"
                                        % (o.id(), _ifc_text(o.Name) or "", wall.id(), roof.id()))
-        cuts = [(q, n, xd) for q, n, xd in planes if min(_cs_plane_z(q, n, x, y) for x, y in corners) < top - self.u(1e-6)]
+        cuts = [pl for pl, (a, b, c) in zip(planes, grads) if min(c + a * x + b * y for x, y in corners) < top - self.u(1e-6)]
         return (top - z0) * s, cuts
 
     def fit_to_roof(self, wall, roof, faces=None):
@@ -7368,10 +8635,11 @@ class _ChangeSet:
         if self.edit_kind(wall) != "wall":
             raise DataspatiumError("%s is not a wall: CLADDING covers walls (IfcWall), FLOORING and CEILING cover spaces" % label)
         f = self.wall_frame(wall)
-        p, depth = f["box"].SweptArea, float(f["box"].Depth)
-        cx, cy = (float(c) for c in p.Position.Location.Coordinates[:2])
-        x0, x1 = cx - float(p.XDim) / 2.0, cx + float(p.XDim) / 2.0
-        low, high = f["base"], f["base"] + depth
+        form = f["form"]
+        if form["slant"]:
+            raise DataspatiumError("%s leans, and CLADDING covers walls that stand upright" % label)
+        x0, x1 = min(form["lo"]), max(form["hi"])
+        low, high = f["base"], f["base"] + form["height"]
         lift = f["rel"][3][2]  # the wall's placement above its storey
         base, top = (levels or {}).get("base"), (levels or {}).get("top")
         zb = self.u(base) - lift if base is not None else low
@@ -7383,7 +8651,8 @@ class _ChangeSet:
         external = side is None
         side = side or self.outer_side(wall, f, sides, label)
         t = self.u(thickness)
-        face = cy - float(p.YDim) / 2.0 if side == "right" else cy + float(p.YDim) / 2.0
+        face = form["y0"] if side == "right" else form["y1"]
+        x0, x1 = (form["lo"][0], form["hi"][0]) if side == "right" else (form["lo"][1], form["hi"][1])
         middle = face - t / 2.0 if side == "right" else face + t / 2.0
         x0, x1 = self.cladding_run(wall, f, x0, x1, face, -1.0 if side == "right" else 1.0, t, sides)
         whole = box(x0, zb, x1, zt)
@@ -12759,10 +14028,11 @@ class _ChangeSet:
                 self.set_point(rp, "Location", tuple(round(v, 9) for v in loc))
                 wall = next((r.RelatingOpeningElement.VoidsElements[0].RelatingBuildingElement for r in fills
                              if getattr(r.RelatingOpeningElement, "VoidsElements", None)), None)
-                box = self.wall_box(wall) if wall is not None else None
-                if box is not None and new_depth > float(box.SweptArea.YDim) * self.scale + 0.001:
+                form = self.wall_form(wall) if wall is not None else None
+                deep = _cs_wall_width(wall) * math.cos(form["slant"]) * self.scale if form is not None else None
+                if deep is not None and new_depth > deep + 0.001:
                     self.notes.append("the lining of type %s (%.3g m) is deeper than wall %s (%.3g m), so %s %s stands out of its other face"
-                                      % (_ifc_text(t.Name), new_depth, _ifc_text(wall.Name), float(box.SweptArea.YDim) * self.scale, kind, _ifc_text(o.Name)))
+                                      % (_ifc_text(t.Name), new_depth, _ifc_text(wall.Name), deep, kind, _ifc_text(o.Name)))
             self.touch(o)
         self.touch(t)
         if occ:
@@ -13217,7 +14487,7 @@ class _ChangeSet:
         LayerSetDirection, toward its DirectionSense, over [lo, hi]; they are scaled about a fixed point a: the reference line or
         plane (0), or for a covering the face of its last layer, the one against what it covers (define_type lists a covering's
         layers from its exposed face in). A wall of the write tools' form is edit_wall's (fit: its new thickness and its body's
-        middle moved across as the layers' middle moves; square_wall first for Bonsai's, its openings by 1.42.0's rule), a slab of
+        middle moved across as the layers' middle moves; the openings of Bonsai's by 1.42.0's rule), a slab of
         create_slab's form edit_slab's (its top moved as the layers' top), and any other element is fitted by its extrusions
         (layer_items)."""
         what = "%s %s" % (e.is_a(), self.element_label(e))
@@ -15563,7 +16833,7 @@ class _ChangeSet:
         if not storeys:
             return
         done = {frozenset((r.RelatingElement.id(), r.RelatedElement.id())) for r in self.m.by_type("IfcRelConnectsPathElements")
-                if r.RelatingElement is not None and r.RelatedElement is not None}
+                if r.RelatingElement is not None and r.RelatedElement is not None} | self.parted
         for s in storeys.values():
             walls = [self.join_wall(e, e.id() in new) for e in _storey_walls(s)]
             walls = sorted((w for w in walls if w is not None), key=lambda w: w["id"])
@@ -15592,7 +16862,7 @@ class _ChangeSet:
             line = next((pts for r in (rep.Representations if rep is not None and m is not None else ()) if (r.RepresentationIdentifier or "") == "Axis"
                          for pts in (_topo_curve(item) for item in (r.Items or ())) if pts and len(pts) == 2), None)
             if line is None:
-                return None
+                return self.join_arc(wall, new, m)
             s = self.scale
             a, b = [(q[0] * s, q[1] * s) for q in (_cs_at(m, (x, y, 0.0)) for x, y in line)]
             length = math.dist(a, b)
@@ -15621,84 +16891,17 @@ class _ChangeSet:
 
     @staticmethod
     def upright(item):
-        """Whether an IfcExtrudedAreaSolid is extruded straight up from a position that only lifts it (wall_box, wall_quad)."""
+        """Whether an IfcExtrudedAreaSolid is extruded straight up from a position that only lifts it (wall_box)."""
         m = _cs_axes(item.Position)
         d = _cs_unit([float(c) for c in item.ExtrudedDirection.DirectionRatios])
         return (abs(m[0][0] - 1.0) < 1e-9 and abs(m[2][2] - 1.0) < 1e-9 and abs(m[3][0]) < 1e-9 and abs(m[3][1]) < 1e-9
                 and d is not None and abs(d[2] - 1.0) < 1e-9)
 
-    def wall_quad(self, element):
-        """The body of a wall as Bonsai draws it (1.41.0): one IfcExtrudedAreaSolid, upright as wall_box wants it, of an
-        IfcArbitraryClosedProfileDef whose outer curve (an IfcPolyline, or an IfcIndexedPolyCurve of straight segments) is a polygon of
-        four corners with two edges along x at different y, the wall's faces, and two ends joining them, square or mitred; (item, x0,
-        x1, y0, y1) in the item's coordinates (file units), x0 and x1 the corners' extreme x and y0 < y1 the faces'; else None."""
-        rep = getattr(element, "Representation", None)
-        bodies = [r for r in (rep.Representations if rep is not None else ()) if (r.RepresentationIdentifier or "") == "Body"]
-        items = list(bodies[0].Items or ()) if len(bodies) == 1 else []
-        item = items[0] if len(items) == 1 else None
-        if item is None or not item.is_a("IfcExtrudedAreaSolid") or item.SweptArea.is_a() != "IfcArbitraryClosedProfileDef" or not self.upright(item):
-            return None
-        curve = item.SweptArea.OuterCurve
-        if curve.is_a("IfcIndexedPolyCurve") and any(not s.is_a("IfcLineIndex") for s in (curve.Segments or ())):
-            return None
-        pts = _topo_curve(curve) if curve.is_a("IfcPolyline") or curve.is_a("IfcIndexedPolyCurve") else None
-        tol = self.u(1e-6)
-        if pts and len(pts) > 1 and math.dist(pts[0], pts[-1]) <= tol:
-            pts = pts[:-1]
-        if not pts or len(pts) != 4 or any(math.dist(pts[i], pts[i - 1]) <= tol for i in range(4)):
-            return None
-        for k in (0, 1):  # the faces are the edges k to k + 1 and k + 2 to k + 3, which run opposite ways
-            a, b, c, d = pts[k], pts[k + 1], pts[k + 2], pts[(k + 3) % 4]
-            if (abs(a[1] - b[1]) <= tol and abs(c[1] - d[1]) <= tol and abs(a[1] - c[1]) > tol
-                    and (b[0] - a[0]) * (d[0] - c[0]) < 0 and abs(b[0] - a[0]) > tol and abs(d[0] - c[0]) > tol):
-                xs = [p[0] for p in pts]
-                return item, min(xs), max(xs), min(a[1], c[1]), max(a[1], c[1])
-        return None
-
-    def square_wall(self, wall):
-        """Give a wall that Bonsai drew (wall_quad) the body create_wall draws, before a write tool changes the wall itself: its
-        extrusion's profile becomes the IfcRectangleProfileDef over its corners' extreme x and between its faces, so that its mitred
-        ends become square and the tools read it (wall_box). The extrusion is the wall's own, and its old profile, which no other
-        element's body changes with, is dropped when the step is done (drop_squared), or put back should the step fail (unsquare).
-        Nothing for a wall of create_wall's form or of another."""
-        if self.wall_box(wall) is not None:
-            return
-        quad = self.wall_quad(wall)
-        if quad is None:
-            return
-        item, x0, x1, y0, y1 = quad
-        if sum(1 for r in self.m.get_inverse(item) if r.is_a("IfcRepresentation")) != 1:
-            return  # its shape is shared: wall_frame refuses it
-        old = item.SweptArea
-        position = self.m.createIfcAxis2Placement2D(self.point(round((x0 + x1) / 2.0, 9), round((y0 + y1) / 2.0, 9)), None)
-        item.SweptArea = self.m.createIfcRectangleProfileDef("AREA", None, position, round(x1 - x0, 9), round(y1 - y0, 9))
-        note = "wall %s was drawn by another program with ends that may be mitred; they are square now, as create_wall draws them" % self.element_label(wall)
-        fresh = note not in self.notes
-        self.note_once(note)
-        self._squared.append((item, old, note if fresh else None))
-
-    def unsquare(self):
-        """Put back the profiles square_wall replaced in a step that failed, and take back its notes."""
-        while self._squared:
-            item, old, note = self._squared.pop()
-            new, item.SweptArea = item.SweptArea, old
-            self.drop(new)
-            if note in self.notes:
-                self.notes.remove(note)
-
-    def drop_squared(self):
-        """Drop the profiles square_wall replaced in a step that is done, when nothing uses them any more."""
-        for _item, old, _note in self._squared:
-            try:
-                self.drop(old)
-            except RuntimeError:  # removed already, with its wall (merge_walls)
-                pass
-        self._squared = []
-
     def cut_end(self, w, end, q):
         """Move the end of a wall's body on the side of its axis's start (end 0) or end (1) to the plan point q (metres, world) along
         the wall; False, with nothing moved, when the body would be shorter than a centimetre."""
         item, m, s = w["box"], w["m"], self.scale
+        w.pop("form", None)  # read anew: its ends change
         profile = item.SweptArea
         x = (q[0] / s - m[3][0]) * m[0][0] + (q[1] / s - m[3][1]) * m[0][1]  # q along the wall's x, in file units
         cx, cy = [float(c) for c in profile.Position.Location.Coordinates][:2]
@@ -15749,14 +16952,18 @@ class _ChangeSet:
             elif len(group) > 2:
                 self.join_node(group, p, done)
 
-    @staticmethod
-    def through(walls, group, p, tol):
+    def through(self, walls, group, p, tol):
         """The wall, not one of the group's, whose axis passes within tol of the point p between its ends (farther than tol from
         both), the nearest; None."""
         own = {w["id"] for w, _ in group}
         best = None
         for w in walls:
             if w["id"] in own:
+                continue
+            if w.get("arc"):
+                got = self.through_arc(w, p, tol)
+                if got is not None and got[0] <= tol and (best is None or got[0] < best[0]):
+                    best = (got[0], w)
                 continue
             dx, dy = p[0] - w["a"][0], p[1] - w["a"][1]
             along, off = dx * w["u"][0] + dy * w["u"][1], abs(dx * w["u"][1] - dy * w["u"][0])
@@ -15781,9 +16988,11 @@ class _ChangeSet:
         ATSTART or ATEND and a with a_type (ATPATH at a T), and the abutting wall's body stops at a's face."""
         b, k = end
         pair = frozenset((a["id"], b["id"]))
-        cos = abs(a["u"][0] * b["u"][0] + a["u"][1] * b["u"][1])
+        cos = self.abut_angle(end, a)
         if pair in done or not (a["new"] or b["new"]) or cos >= self.JOIN_LINE:
             return  # joined before, both old, or side by side as the layers of a wall
+        if self.join_tee(end, a, a_type, cos, done):
+            return
         p = _topo_cross(b["a"], b["u"], a["a"], a["b"])[1]  # where b's axis meets a's
         if cos <= self.JOIN_RIGHT and b["box"] is not None:
             into = b["u"] if k == 0 else (-b["u"][0], -b["u"][1])
@@ -15801,13 +17010,14 @@ class _ChangeSet:
         pair = frozenset((w1["id"], w2["id"]))
         if pair in done or not (w1["new"] or w2["new"]):
             return
-        out1 = w1["u"] if k1 == 1 else (-w1["u"][0], -w1["u"][1])
-        out2 = w2["u"] if k2 == 1 else (-w2["u"][0], -w2["u"][1])
+        out1, out2 = self.outward(w1, k1), self.outward(w2, k2)
         dot = out1[0] * out2[0] + out1[1] * out2[1]
         if abs(dot) >= self.JOIN_LINE:
             if dot < 0:  # one continues the other; side by side is no joint
                 self.connect(w1, self.end_type(k1), w2, self.end_type(k2))
                 done.add(pair)
+            return
+        if self.join_ends(e1, e2, abs(dot), done):
             return
         (wm, km), (wo, ko) = sorted((e1, e2), key=lambda e: (-round(e[0]["t"], 6), -round(e[0]["len"], 6), e[0]["id"]))
         if abs(dot) <= self.JOIN_RIGHT and wm["box"] is not None and wo["box"] is not None:
@@ -15828,7 +17038,7 @@ class _ChangeSet:
         abuts that line, the thicker of the two relating, then the older (at a cross the line of the thicker, then the longer,
         walls); without such a line the walls are left as drawn, with a note."""
         def out(e):
-            return e[0]["u"] if e[1] == 1 else (-e[0]["u"][0], -e[0]["u"][1])
+            return self.outward(*e)
         lines = [(e1, e2) for i, e1 in enumerate(group) for e2 in group[i + 1:] if out(e1)[0] * out(e2)[0] + out(e1)[1] * out(e2)[1] <= -self.JOIN_LINE]
         if not lines:
             self.notes.append("walls %s meet at (%.2f, %.2f) in a way the app does not join, so they were left as drawn" % (", ".join(self.label(w) for w, _ in group), p[0], p[1]))
@@ -15840,12 +17050,13 @@ class _ChangeSet:
             if e is not e1 and e is not e2:
                 self.abut(e, line[0], self.end_type(line[1]), max(e1[0]["t"], e2[0]["t"]), done)
 
-    def connect(self, relating, relating_type, related, related_type):
-        """An IfcRelConnectsPathElements between two walls of join_walls, without priorities or connection geometry."""
+    def connect(self, relating, relating_type, related, related_type, kind=None):
+        """An IfcRelConnectsPathElements between two walls of join_walls, without priorities or connection geometry; kind (MITRE or
+        BUTT) as its Description, as IfcOpenShell names a join of the kind a person chose."""
         import ifcopenshell.guid
         self.m.create_entity("IfcRelConnectsPathElements", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner,
                              RelatingElement=relating["e"], RelatedElement=related["e"], RelatingPriorities=[], RelatedPriorities=[],
-                             RelatingConnectionType=relating_type, RelatedConnectionType=related_type)
+                             RelatingConnectionType=relating_type, RelatedConnectionType=related_type, Description=kind)
 
     QUANTITIES = (("IfcWall", "Qto_WallBaseQuantities", "qto_wall"), ("IfcSlab", "Qto_SlabBaseQuantities", "qto_slab"),
                   ("IfcRoof", "Qto_RoofBaseQuantities", "qto_roof"), ("IfcDoor", "Qto_DoorBaseQuantities", "qto_filling"),
@@ -16111,19 +17322,26 @@ class _ChangeSet:
         """A wall of create_wall's form (wall_box): Length along its body's centreline as joined, Width, Height, the footprint, the
         side of its middle plane and the volume, gross and, less the openings of create_opening's form within the body, net (the
         footprint loses only an opening through the whole height); without the net values when an opening has another form."""
-        item = self.wall_box(wall)
-        if item is None:
+        form = self.wall_form(wall)
+        if form is None:
             return None
-        s, p = self.scale, item.SweptArea
-        cx = float(p.Position.Location.Coordinates[0])
-        x0, x1 = cx - float(p.XDim) / 2.0, cx + float(p.XDim) / 2.0
+        if form["arc"] is not None:
+            return self.qto_arc_wall(wall, form)
+        if form["slant"] or form["ends"]:
+            return self.qto_lean_wall(wall, form)
+        item, s, p = form["item"], self.scale, form["item"].SweptArea
+        if p.is_a("IfcRectangleProfileDef"):
+            (cx, cy), long, deep = [float(c) for c in p.Position.Location.Coordinates][:2], float(p.XDim), float(p.YDim)
+        else:  # ends cut at an angle: its middle, whose length times the thickness is its foot
+            x0, x1 = sum(form["lo"]) / 2.0, sum(form["hi"]) / 2.0
+            cx, cy, long, deep = (x0 + x1) / 2.0, (form["y0"] + form["y1"]) / 2.0, x1 - x0, form["y1"] - form["y0"]
+        x0, x1 = cx - long / 2.0, cx + long / 2.0
         z0 = _cs_axes(item.Position)[3][2]
         z1 = z0 + float(item.Depth)
-        length, width, height = (x1 - x0) * s, float(p.YDim) * s, float(item.Depth) * s
+        length, width, height = (x1 - x0) * s, deep * s, float(item.Depth) * s
         side, foot = length * height, length * width
         clips = self.wall_clips(wall)
         if clips:  # under a roof: the area below the lowest of the planes and the top along the wall's middle, exact between crossings
-            cy = float(p.Position.Location.Coordinates[1])
             lines = [(_cs_plane_z(q, n, 0.0, cy), -n[0] / n[2]) for q, n in clips] + [(z1, 0.0)]
             xs = {x0, x1}
             for i in range(len(lines)):
@@ -16147,7 +17365,7 @@ class _ChangeSet:
                 o = rel.RelatedOpeningElement
                 oy = _cs_compose(_cs_invert(_cs_placement(wall.ObjectPlacement)), _cs_placement(o.ObjectPlacement))[3][1]
                 oy += float(self.wall_box(o).SweptArea.Position.Location.Coordinates[1])
-                cy, half, qh = float(p.Position.Location.Coordinates[1]), float(p.YDim) / 2.0, float(self.wall_box(o).SweptArea.YDim) / 2.0
+                half, qh = deep / 2.0, float(self.wall_box(o).SweptArea.YDim) / 2.0
                 hollow += w * h * max(0.0, min(cy + half, oy + qh) - max(cy - half, oy - qh)) * s
                 continue
             cut += w * h
@@ -16164,6 +17382,9 @@ class _ChangeSet:
         if item is None or mw is None or mo is None:
             return None
         rel = _cs_compose(_cs_invert(mw), mo)
+        form = self.wall_form(wall) if wall.is_a("IfcWall") else None
+        if form is not None and (form["arc"] is not None or form["slant"] != 0.0):
+            return self.special_opening_box(item, wall, rel, form)
         if abs(rel[0][0] - 1.0) > 1e-6 or abs(rel[2][2] - 1.0) > 1e-6:
             return None
         cx, half = rel[3][0] + float(item.SweptArea.Position.Location.Coordinates[0]), float(item.SweptArea.XDim) / 2.0
@@ -16209,7 +17430,7 @@ class _ChangeSet:
         if thickness is not None:
             if self.is_recess(opening):
                 return "is a recess whose body is not create_opening's box, so its depth cannot follow a new thickness"
-            cy, half = float(f["box"].SweptArea.Position.Location.Coordinates[1]) + across, self.u(thickness) / 2.0
+            cy, half = (f["form"]["y0"] + f["form"]["y1"]) / 2.0 + across, self.u(thickness) / 2.0
             if box[4] > cy - half + tol or box[5] < cy + half - tol:
                 return ("is not create_opening's box and does not reach through a wall %.4g m thick (it runs from %.4g to %.4g m across the wall's middle)"
                         % (thickness, (box[4] - cy) * self.scale, (box[5] - cy) * self.scale))
@@ -17181,19 +18402,15 @@ class _ChangeSet:
             if fn is None:
                 raise DataspatiumError("step %d: unknown operation %r" % (i + 1, name))
             mark = self.step_mark()
-            self._squared = []
             try:
                 with self.deriving(self.steps_done + 1):
                     fn(op)
                     self.owner_copies(mark["top"])
             except DataspatiumError as exc:
-                self.unsquare()
                 exc.args = ("step %d (%s): %s" % (i + 1, name, exc),)  # the same error, so that its global_id stays
                 raise
             except Exception as exc:
-                self.unsquare()
                 raise DataspatiumError("step %d (%s): %s: %s" % (i + 1, name, type(exc).__name__, exc))
-            self.drop_squared()
             self.steps_done += 1
             self.step_log.append(self.step_record(mark, self.steps_done, name))
 
@@ -17402,6 +18619,12 @@ def _topo_curve(item):
     return None
 
 
+def _topo_arc(item):
+    """The points of an axis that is a circular arc (a curved wall's, 1.57.0), as chords (_cs_arc_points); None for another curve."""
+    arc = _cs_trimmed_arc(item)
+    return _cs_arc_points(*arc) if arc is not None else None
+
+
 def _topo_axis(wall, scale):
     """The wall's 'Axis' representation in plan, in metres in world coordinates through its placement; None without one."""
     import ifcopenshell.util.placement as placement
@@ -17410,7 +18633,7 @@ def _topo_axis(wall, scale):
         if (r.RepresentationIdentifier or "") != "Axis":
             continue
         for item in (r.Items or ()):
-            pts = _topo_curve(item)
+            pts = _topo_curve(item) or _topo_arc(item)
             if pts and len(pts) >= 2:
                 m = (getattr(placement, "get_local_placement", None) or placement.get_placement)(wall.ObjectPlacement)  # get_placement since IfcOpenShell 0.9.1
                 return [((m[0][0] * x + m[0][1] * y + m[0][3]) * scale, (m[1][0] * x + m[1][1] * y + m[1][3]) * scale) for x, y in pts]
@@ -17435,6 +18658,9 @@ def _topo_thickness(wall, scale):
         for item in (r.Items or ()):
             if item.is_a("IfcExtrudedAreaSolid") and item.SweptArea.is_a("IfcRectangleProfileDef"):
                 return min(float(item.SweptArea.XDim), float(item.SweptArea.YDim)) * scale
+    width = _cs_wall_width(wall) if wall.is_a("IfcWall") else None  # a leaning, curved or mitred wall's (1.57.0)
+    if width is not None:
+        return width * scale
     try:
         import ifcopenshell.util.element as el
         mat = el.get_material(wall)
