@@ -921,6 +921,8 @@ OPERATION_FIELDS = {
     "repair_geometry": "ids tolerance",
     "set_group_parent": "id parent keep",
     "set_asset": "id identification:200 owner user date original_value current_value replacement_value depreciated_value currency",
+    "nest_elements": "ids host",
+    "move_spatial": "id parent keep_place",
 }
 # ---- the operations' fields: end ----
 
@@ -4940,6 +4942,8 @@ class _ChangeSet:
             whole = self.whole_of(e)
             if whole is not None and e.is_a("IfcElement"):
                 raise DataspatiumError("%s is a part of %s %s and is contained where that is; move the whole" % (self.element_label(e), whole.is_a(), self.element_label(whole)))
+            if self.nest_of(e) is not None:
+                raise DataspatiumError("%s is nested in %s and is contained where that is; take it out with nest_elements (host null) first" % (self.element_label(e), self.element_label(self.nest_of(e))))
             if e.is_a("IfcFeatureElement"):
                 raise DataspatiumError("%s is an opening or another feature: it belongs to its element, and IFC does not contain it" % self.element_label(e))
         return to
@@ -5497,6 +5501,7 @@ class _ChangeSet:
                 parts.append(np_)
             if parts:
                 self.m.create_entity("IfcRelAggregates", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingObject=new, RelatedObjects=parts)
+        self.copy_nested(e, new, copies, follow)
         return new
 
     # ---- ports of copies (P-289): begin ----------------------------------------------------------------------------------------
@@ -8175,8 +8180,9 @@ class _ChangeSet:
                 and (not p.PlacesObject or any(x.id() not in gone for x in p.PlacesObject))]
 
     def take_in(self, holder, items, aggregate):
-        """Items taken out of the relationship that holds them and put in the holder's: aggregated in it (IfcRelAggregates) or
-        contained in it (IfcRelContainedInSpatialStructure), one relationship a holder."""
+        """Items taken out of the relationship that holds them and put in the holder's: aggregated in it (IfcRelAggregates),
+        contained in it (IfcRelContainedInSpatialStructure) or, for aggregate "nest", nested in it after what it nests already
+        (IfcRelNests, not the one of its ports), one relationship a holder."""
         import ifcopenshell.guid
         if not items:
             return
@@ -8193,7 +8199,9 @@ class _ChangeSet:
                 self.remove_relation(r)
         cls, inverse, relating, related = (("IfcRelAggregates", "IsDecomposedBy", "RelatingObject", "RelatedObjects") if aggregate else
                                            ("IfcRelContainedInSpatialStructure", "ContainsElements", "RelatingStructure", "RelatedElements"))
-        rel = next((r for r in (getattr(holder, inverse, None) or ()) if r.is_a(cls)), None)
+        if aggregate == "nest":
+            cls, inverse = "IfcRelNests", "IsNestedBy"
+        rel = next((r for r in (getattr(holder, inverse, None) or ()) if r.is_a(cls) and not (aggregate == "nest" and any(x.is_a("IfcPort") for x in r.RelatedObjects))), None)
         if rel is None:
             self.m.create_entity(cls, GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, **{relating: holder, related: items})
         else:
@@ -9236,6 +9244,159 @@ class _ChangeSet:
             ifc_class, name, "project" if parent.is_a("IfcProject") else parent.is_a(), _ifc_text(parent.Name) or "",
             " as a part of it (CompositionType PARTIAL)" if partial and "CompositionType" in attributes else "", x, y, z, angle,
             "; it has no shape: create_spaces makes rooms from the walls" if ifc_class == "IfcSpace" else ""))
+
+    # ---- elements nested in an element, and a spatial element moved in the tree: begin -----------------------------------------
+    @staticmethod
+    def nest_of(e):
+        """The element that e, an element and no port, is nested in (IfcRelNests), or None."""
+        return next((r.RelatingObject for r in (getattr(e, "Nests", None) or ()) if r.RelatingObject.is_a("IfcElement")), None) if e.is_a("IfcElement") else None
+
+    def copy_nested(self, e, new, copies, follow):
+        """The elements nested in e copied with it and nested in its copy, in their order."""
+        nested = [p for r in list(getattr(e, "IsNestedBy", None) or ()) for p in r.RelatedObjects if p.is_a("IfcElement")] if e.is_a("IfcElement") else []
+        made = []
+        for p in nested:
+            q = self.copy_product(p, copies)
+            follow(p, q)
+            made.append(q)
+        self.take_in(new, made, "nest")
+
+    def op_nest_elements(self, op):
+        """Elements (ids) nested in another (host), or taken out of what they are nested in (host null): IfcRelNests, IFC's relation
+        for a component that is attached to its host and hidden from no one as a part of it: a tap on a basin, a sensor on a duct,
+        fasteners on a beam. They leave their storey or their former host, are ordered after what the host nests already, and are
+        placed relative to it, so that they follow it; nothing moves. Taken out, they are contained where the host is. IFC2X3 nests
+        only objects of one class (IfcRelNests WR1), none of them elements, so it is refused there."""
+        if self.m.schema == "IFC2X3":
+            raise DataspatiumError("IFC2X3 nests only objects of the same class in each other (IfcRelNests), not a component in its host; make an assembly of them (create_assembly) or convert the model to IFC4")
+        items = list({e.id(): e for e in self.elements(op)}.values())
+        host = None if op.get("host") in (None, "") else self.entity(op["host"])
+        if host is not None and (not host.is_a("IfcElement") or host.is_a("IfcFeatureElement") or not self.movable(host)):
+            raise DataspatiumError("host must name an element with a place of its own, no opening, not %s" % self.full_label(host))
+        above, up = set(), host
+        while up is not None and up.id() not in above:
+            above.add(up.id())
+            up = self.whole_of(up) if self.whole_of(up) is not None else self.nest_of(up)
+        to = None
+        for e in items:
+            label = self.full_label(e)
+            if not e.is_a("IfcElement") or e.is_a("IfcFeatureElement") or getattr(e, "FillsVoids", None):
+                raise DataspatiumError("%s is not nested: an element nests elements, not openings, nor the doors and windows that fill them, and its ports go with add_port" % label)
+            if e.id() in above:
+                raise DataspatiumError("%s is the host or what the host belongs to, so it cannot be nested in it" % label)
+            whole, now = self.whole_of(e), self.nest_of(e)
+            if whole is not None:
+                raise DataspatiumError("%s is a part of %s and stays one; an element has one whole" % (label, self.full_label(whole)))
+            if host is None and now is None:
+                raise DataspatiumError("%s is nested in no element" % label)
+            if host is not None and now is not None and now.id() == host.id():
+                raise DataspatiumError("%s is nested in %s already" % (label, self.full_label(host)))
+            if not self.movable(e):
+                raise DataspatiumError("%s has no local placement that can be made relative to another" % label)
+            if host is None and self.container(now) is None:
+                raise DataspatiumError("%s, which %s is nested in, lies in no storey or other container that could take it" % (self.full_label(now), label))
+        for e in items:
+            was = self.nest_of(e)
+            to = host if host is not None else self.container(was)
+            self.take_in(to, [e], "nest" if host is not None else False)
+            if to.ObjectPlacement is not None and not (host is None and to.ObjectPlacement.is_a() != "IfcLocalPlacement"):
+                self.reparent(e, to.ObjectPlacement)
+            self.touch(e)
+            if was is not None:
+                self.touch(was)
+                self.notes.append("%s left %s%s" % (self.full_label(e), self.full_label(was), "" if host is not None else " and is contained in %s" % self.full_label(to)))
+        if host is not None:
+            self.touch(host)
+
+    def op_move_spatial(self, op):
+        """A site, a building, a storey, a space or another spatial element (id) put under another parent, the project or a spatial
+        element (parent, as create_spatial names it), where IFC allows it (spatial_children), with everything it holds. keep_place
+        true (the default): it stays where it stands in the world; false: it keeps its place relative to its parent, so that it
+        and what it holds move as the new parent lies to the old. CompositionType follows the new parent, a storey's Elevation is
+        measured from its new building and a building's ElevationOfRefHeight from its new site (not in IFC 4.3). Refused: a parent
+        inside it, a name the new surroundings have, and in IFC2X3 a second site under the project."""
+        if op.get("id") in (None, ""):
+            raise DataspatiumError("id must name a spatial element: its name (a storey also as building/storey), GlobalId, id or ref")
+        e, parent = self.spatial_parent(op["id"]), self.spatial_parent(op.get("parent"))
+        label, where = self.full_label(e), self.full_label(parent)
+        keep = op.get("keep_place") is not False
+        if e.is_a("IfcProject"):
+            raise DataspatiumError("the project is the top of the tree and is not moved")
+        old = self.whole_of(e)
+        if old is not None and old.id() == parent.id():
+            raise DataspatiumError("%s is in %s already" % (label, where))
+        if e.id() == parent.id() or any(w.id() == e.id() for w in self.wholes(parent)):
+            raise DataspatiumError("%s cannot go into %s, which is %s" % (label, where, "itself" if e.id() == parent.id() else "in it"))
+        allowed = self.spatial_children(parent.is_a())
+        if e.is_a() not in allowed:
+            raise DataspatiumError("IFC does not put %s under %s in %s; under it go %s" % (e.is_a(), where, self.schema_def().name(), ", ".join(allowed) or "no spatial element"))
+        if e.is_a("IfcSite") and parent.is_a("IfcProject") and self.m.schema == "IFC2X3" and any(s.is_a("IfcSite") for s in self.held_by(parent)[1]):
+            raise DataspatiumError("IFC2X3 puts at most one site under the project")
+        below, todo = [], [e]
+        while todo:  # every spatial element in it, and it
+            x = todo.pop()
+            below.append(x)
+            todo += self.held_by(x)[1]
+        storeys = [x for x in below if x.is_a("IfcBuildingStorey") and (e.is_a("IfcBuildingStorey"))]
+        building = parent if parent.is_a("IfcBuilding") else self.building_of(parent)
+        if storeys and building is not None:
+            taken = {str(s.Name or "").strip().lower(): s for s in self.storeys_of(building) if all(s.id() != x.id() for x in storeys)}
+            for s in storeys:
+                twin = taken.get(str(s.Name or "").strip().lower())
+                if twin is not None:
+                    raise DataspatiumError("%s has a storey named %r already (#%d); rename one with edit_storey first" % (self.full_label(building), _ifc_text(s.Name) or "", twin.id()))
+        elif not storeys and any(x.id() != e.id() and x.is_a() == e.is_a() and str(x.Name or "").strip().lower() == str(e.Name or "").strip().lower() for x in self.held_by(parent)[1]) and str(e.Name or "").strip():
+            raise DataspatiumError("%s has an %s named %r already; give one of them another name first" % (where, e.is_a(), _ifc_text(e.Name)))
+        frame, target = _cs_placement(getattr(parent, "ObjectPlacement", None)), getattr(parent, "ObjectPlacement", None)
+        before = _cs_placement(e.ObjectPlacement)
+        placed = e.ObjectPlacement is not None
+        if placed and (not self.movable(e) or frame is None):
+            raise DataspatiumError("%s or %s has a placement that cannot be followed, so it cannot be moved" % (label, where))
+        far = 0.0
+        if placed:
+            base = _cs_placement(getattr(old, "ObjectPlacement", None)) if old is not None else _cs_axes(None)
+            if not keep and base is None:
+                raise DataspatiumError("the placement of %s cannot be followed; give keep_place true" % self.full_label(old))
+            after = before if keep else _cs_compose(frame, _cs_compose(_cs_invert(base), before))
+            loose = [] if keep else self.loose_in(e, below)
+            e.ObjectPlacement.PlacementRelTo = target
+            self.set_local(e.ObjectPlacement, _cs_compose(_cs_invert(frame), after))
+            turn = _cs_compose(after, _cs_invert(before))
+            for x, world in loose:
+                self.set_local(x.ObjectPlacement, _cs_compose(_cs_invert(_cs_placement(x.ObjectPlacement.PlacementRelTo)), _cs_compose(turn, world)))
+            far = math.dist(before[3], after[3]) * self.scale
+        self.take_in(parent, [e], True)
+        self.fit_spatial(e, parent)
+        for x in below:
+            if x.id() != e.id() and x.is_a("IfcBuildingStorey"):
+                self.fit_spatial(x, self.whole_of(x))
+            site = self.spatial_above(x, "IfcSite") if x.is_a("IfcBuilding") and self.m.schema != "IFC4X3" else None
+            if site is not None and site.RefElevation is not None and x.ElevationOfRefHeight is not None and _cs_placement(x.ObjectPlacement) is not None:
+                x.ElevationOfRefHeight = float(site.RefElevation) + _cs_placement(x.ObjectPlacement)[3][2]
+        for x in (e, parent) + ((old,) if old is not None else ()):
+            self.touch(x)
+        self.notes.append("%s went from %s to %s%s" % (label, self.full_label(old) if old is not None else "no parent", where, ", where it stands" if far < 1e-6 else " and moved %.4g m with what it holds" % far))
+
+    def loose_in(self, e, below):
+        """What the spatial elements `below` (e among them) hold that is not placed, directly or through others, relative to e, as
+        [(object, its absolute matrix)], only the outermost of those placed in each other; a refusal where one cannot be moved."""
+        items = {}
+        for x in below:
+            for p in ([x] if x.id() != e.id() else []) + self.held_by(x)[0]:
+                items[p.id()] = p
+                for q in (self.parts_of(p) + self.nested_of(p)) if p.is_a("IfcElement") else ():
+                    items[q.id()] = q
+        for p in list(items.values()):
+            for r in getattr(p, "HasOpenings", None) or ():
+                o = r.RelatedOpeningElement
+                for q in [o] + [f.RelatedBuildingElement for f in getattr(o, "HasFillings", None) or ()]:
+                    items[q.id()] = q
+        loose = [p for p in items.values() if getattr(p, "ObjectPlacement", None) is not None and not self.placed_in(p, e)]
+        for p in loose:
+            if not self.movable(p):
+                raise DataspatiumError("%s has a placement that cannot be moved along; give keep_place true" % self.full_label(p))
+        return [(p, _cs_placement(p.ObjectPlacement)) for p in loose if not any(q.id() != p.id() and self.placed_in(p, q) for q in loose)]
+    # ---- elements nested, and a spatial element moved: end ---------------------------------------------------------------------
 
     def spatial_above(self, e, ifc_class):
         """The nearest element of the class that e is aggregated in, through its wholes, or None."""

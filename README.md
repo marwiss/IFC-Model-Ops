@@ -601,6 +601,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Coordinate systems by what their names stand for**: the merge's placement by the map reads EPSG codes in every form (also URN, URL and
   the compound codes with RH 2000, NN2000 and DVR90), WKT and the Nordic systems' names, as Dataspatium does; the Finnish N2000 is no
   longer taken for the Norwegian NN2000, and two names it cannot tell to be the same are refused with that reason.
+- **Nested components and moves in the spatial tree** (catalogue 1.48.0): `nest_elements` attaches elements to a host (IfcRelNests, IFC4
+  and later) or takes them out, and `copy_elements` copies them with the host; `move_spatial` puts a site, building, storey, space or
+  other spatial element under another parent that IFC allows, where it stands or (`keep_place` false) where it lay relative to its parent.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

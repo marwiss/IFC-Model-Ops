@@ -3402,8 +3402,8 @@
           }
         },
         {
-          "tool": {"ids": ["new-12"], "storey": null, "material": null, "category": null, "container": "2Hf9sLq0D3xRkT7uVbNcWe"},
-          "operation": {"tool": "assign", "ids": ["new-12"], "storey": null, "material": null, "container": "2Hf9sLq0D3xRkT7uVbNcWe"}
+          "tool": {"ids": ["2Hf9sLq0D3xRkT7uVbNcWe"], "storey": null, "material": null, "category": null, "container": "Building"},
+          "operation": {"tool": "assign", "ids": ["2Hf9sLq0D3xRkT7uVbNcWe"], "storey": null, "material": null, "container": "Building"}
         }
       ]
     },
@@ -6769,8 +6769,8 @@
           "operation": {"tool": "set_material_style", "material": "Concrete", "surface": {"colour": "#b5b2ab", "transparency": 0, "reflectance": "MATT", "roughness": 0.8}}
         },
         {
-          "tool": {"material": "Glass", "target_view": null, "target_scale": null, "curve": null, "hatching": null, "fill": null, "remove": null, "surface": {"colour": "#a8c8d8", "transparency": 0.7}, "remove_surface": null},
-          "operation": {"tool": "set_material_style", "material": "Glass", "surface": {"colour": "#a8c8d8", "transparency": 0.7}}
+          "tool": {"material": "Triple glazing", "target_view": null, "target_scale": null, "curve": null, "hatching": null, "fill": null, "remove": null, "surface": {"colour": "#a8c8d8", "transparency": 0.7}, "remove_surface": null},
+          "operation": {"tool": "set_material_style", "material": "Triple glazing", "surface": {"colour": "#a8c8d8", "transparency": 0.7}}
         }
       ]
     },
@@ -8359,6 +8359,82 @@
         {
           "tool": {"id": "2Hf9sLq0D3xRkT7uVbNcWe", "identification": "A-1042", "owner": "Example Properties", "user": null, "date": "2026-05-01", "original_value": 125000, "current_value": null, "replacement_value": null, "depreciated_value": null, "currency": "SEK"},
           "operation": {"tool": "set_asset", "id": "2Hf9sLq0D3xRkT7uVbNcWe", "identification": "A-1042", "owner": "Example Properties", "date": "2026-05-01", "original_value": 125000, "currency": "SEK"}
+        }
+      ]
+    },
+    {
+      "name": "nest_elements",
+      "since": "1.48.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Attach components to an element (IfcRelNests), such as a tap to a basin, or take them out again.",
+      "description": "Nest elements (ids) in another (host): IFC's relation for a component attached to its host, such as a tap on a basin, a sensor on a duct or fasteners on a beam, unlike a part that makes up a whole (create_assembly). They leave their storey or their former host, come after what the host nests already in the order given, and are placed relative to it so that they follow it; nothing moves. host null takes them out: they are then contained where the host is. Openings, doors and windows in them, ports (add_port) and parts of a whole are refused, as is an element that the host belongs to. copy_elements copies an element with what is nested in it, and delete_elements deletes it with it. IFC2X3 nests only objects of one class in each other, so there the operation is refused.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "nest_elements"},
+          "ids": {"type": "array", "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "minItems": 1, "maxItems": 500},
+          "host": {"type": ["integer", "string", "null"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}
+        },
+        "required": ["tool", "ids", "host"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {"type": "array", "items": {"type": ["integer", "string"]}},
+          "host": {"type": ["integer", "string", "null"]}
+        }
+      },
+      "limits": ["max_ids"],
+      "examples": [
+        {
+          "tool": {"ids": ["1Kb0aVn4X7yOeWq2PzLmRt", "3Wd2cTn6Q9sFgHr4VxKjPa"], "host": "2Hf9sLq0D3xRkT7uVbNcWe"},
+          "operation": {"tool": "nest_elements", "ids": ["1Kb0aVn4X7yOeWq2PzLmRt", "3Wd2cTn6Q9sFgHr4VxKjPa"], "host": "2Hf9sLq0D3xRkT7uVbNcWe"}
+        },
+        {
+          "tool": {"ids": ["2Hf9sLq0D3xRkT7uVbNcWe"], "host": null},
+          "operation": {"tool": "nest_elements", "ids": ["2Hf9sLq0D3xRkT7uVbNcWe"], "host": null}
+        }
+      ]
+    },
+    {
+      "name": "move_spatial",
+      "since": "1.48.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Move a site, building, storey, space or other spatial element to another parent.",
+      "description": "Put a spatial element (id: its name, a storey also as building/storey, its GlobalId, id or ref) with everything it holds under another parent (null or \"project\": the project; otherwise named as id), where IFC allows it, as create_spatial says for each class. keep_place true, or null, leaves it and what it holds where they stand in the world; false keeps their place relative to the parent, so that they move as the new parent lies to the old: a storey put wrongly in the neighbouring house of a copy goes to the same place in its own. Its CompositionType, a storey's Elevation and a building's height above the sea follow. Refused: a parent inside it, a name that is taken there, and in IFC2X3 a second site under the project. GlobalIds are kept. Ask the person whether it should move when the two parents lie apart.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "move_spatial"},
+          "id": {"type": ["string", "integer"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "parent": {"type": ["string", "integer", "null"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "keep_place": {"type": "boolean"}
+        },
+        "required": ["tool", "id", "parent"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {"type": ["string", "integer"]},
+          "parent": {"type": ["string", "integer", "null"]},
+          "keep_place": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": [],
+      "examples": [
+        {
+          "tool": {"id": "House B/Plan 2", "parent": "House A", "keep_place": false},
+          "operation": {"tool": "move_spatial", "id": "House B/Plan 2", "parent": "House A", "keep_place": false}
+        },
+        {
+          "tool": {"id": "House A", "parent": "North plot", "keep_place": null},
+          "operation": {"tool": "move_spatial", "id": "House A", "parent": "North plot"}
         }
       ]
     }

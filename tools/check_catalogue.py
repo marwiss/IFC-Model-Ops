@@ -261,6 +261,9 @@ def check_operation(op, i, limits, enums):
 REF = re.compile(r"^new-([1-9][0-9]*)$")
 # The fields that name an element, as the examples use them.
 NAMING = ("id", "ids", "wall_id", "slab_id", "to", "part_of", "whole", "element", "port", "other", "origin_port", "realizing_element")
+# The operations that repair or rearrange a file another program made: their examples speak of that file, not of the change set's model.
+OTHER_MODEL = ("attach_fill", "rebase_coordinates", "merge_storeys", "edit_storey", "adopt_guids", "renew_guids", "remove_representation", "rebuild_as_extrusion", "merge_stacked",
+               "repair_geometry", "move_spatial")
 # What a ref names, by the operation that made it; every other operation that gives refs makes elements.
 MAKES = {"define_type": "type", "append_type": "type", "lift_type": "type", "define_type_from_element": "type", "create_building": "building", "copy_building": "building",
          "create_terrain": "terrain", "create_property_line": "annotation", "create_drawing": "annotation", "create_phase": "phase",
@@ -290,12 +293,12 @@ GUID = re.compile(r"^[0-9A-Za-z_$]{22}$")
 
 def in_change_set(operation):
     """Whether an example is of the examples' change set: not one that names an element of another model by its GlobalId or
-    STEP id, takes a type from a library, or makes rooms (create_spaces needs walls that close). A name, as copy_building's id may
+    STEP id or repairs one (OTHER_MODEL), takes a type from a library, or makes rooms (create_spaces needs walls that close). A name, as copy_building's id may
     be, is the change set's."""
     o = operation
     named = [o.get(k) for k in NAMING if k != "ids"] + list(o.get("ids") or []) + [i.get("id") for i in o.get("items") or [] if isinstance(i, dict)]
     foreign = [n for n in named if isinstance(n, int) or (isinstance(n, str) and GUID.match(n) and not REF.match(n))]
-    return not (o.get("tool") == "create_spaces" or o.get("library") is not None or foreign)
+    return not (o.get("tool") == "create_spaces" or o.get("tool") in OTHER_MODEL or o.get("library") is not None or foreign)
 
 
 def refs_made(operation, ref):
