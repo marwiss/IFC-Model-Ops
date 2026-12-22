@@ -35,7 +35,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.51.0"
+__version__ = "1.52.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1480,9 +1480,36 @@ class _ChangeSet:
             UNIQUE rules, LIST OF UNIQUE and the INVERSE counts (rules_kept, _ifc_where_rules), or it is refused with the rule's
             name; IfcOpenShell writes the values as ISO 10303-21 has them.
     and entity_attributes(model, id), the attributes of an instance with their types and values in the same form, for an editor.
+
+    Since 1.52.0 (catalogue 1.45.0; Dataspatium's Struktur, Ny …: groups, ports and wholes as the IFC structure rules of IFC2X3, IFC4
+    and IFC 4.3 allow them), new operations:
+
+        create_group {ifc_class, name, description, object_type, long_name, predefined_type, ids, parent, spatial, origin_port}
+            an IfcGroup, IfcSystem, IfcZone, IfcDistributionSystem, IfcDistributionCircuit, IfcBuildingSystem (IFC4), IfcBuiltSystem
+            (IFC 4.3) or IfcStructuralAnalysisModel (GROUP_CLASSES) with a ref, with or without members (an IfcRelAssignsToGroup of
+            the classes each class groups, group_member_rule; IFC2X3 requires members), in a parent group as IFC has it (a zone in a
+            zone and any group in an IfcGroup as a member, a distribution system or circuit in one and a built system in one as a
+            part, group_parent), serving a spatial element (set_served) and coming from a port (IfcRelAssignsToProduct)
+            (op_create_group).
+        create_port {element, name, flow_direction, predefined_type, system_type, object_type, at}
+            an IfcDistributionPort with a ref on a distribution element, nested (IfcRelNests, IFC4 and later) or related
+            (IfcRelConnectsPortToElement, IFC2X3), placed relative to the element (op_create_port).
+        connect_ports {port, other, realizing_element, remove}
+            two ports of two elements connected by an IfcRelConnectsPorts from the SOURCE to the SINK, their flows and kinds
+            checked, or taken apart (op_connect_ports).
+        add_to_assembly {whole, ids}
+            existing elements made parts of an assembly or another whole on its storey (join_assembly; op_add_to_assembly).
+    and new fields and classes:
+        create_slab {..., part_of}
+            a part of a whole, ROOF in a roof and LANDING in a stair or a ramp (op_create_slab).
+        create_element {ifc_class: ... | IfcPlate | IfcBuildingElementPart | IfcMechanicalFastener}
+            with a shape as the other classes, mostly as parts (part_of).
+    set_group takes ports as members of a distribution system (port_free), and in IFC 4.3 makes an IfcBuiltSystem instead of the
+    deprecated IfcBuildingSystem and serves the buildings by IfcRelReferencedInSpatialStructure instead of the deprecated
+    IfcRelServicesBuildings (built_system, serve, set_served); delete_elements deletes the ports on what it deletes (ports_of).
     """
 
-    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial")
+    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
@@ -2382,8 +2409,12 @@ class _ChangeSet:
         self.register(e, storey)
 
     def op_create_slab(self, op):
+        """A slab with a ref: its outline in the storey's plane (or the grid's), its top at the storey and thickness down, contained
+        in the storey; since 1.52.0 with part_of a part of a whole on its storey (element_storey), aggregated in it and not contained
+        itself, placed relative to it where the storey's plane is, and ROOF in a roof, LANDING in a stair or a ramp, else FLOOR."""
+        import ifcopenshell.api.aggregate
         op, typ = self.with_type(op, "slab")
-        storey = self.storey(op.get("storey"))
+        whole, storey = self.element_storey(op)
         thickness = _cs_num(op, "thickness", 0.25, positive=True)
         outline = op.get("outline") or self.grid_outline()
         if not isinstance(outline, (list, tuple)) or len(outline) < 3:
@@ -2391,7 +2422,10 @@ class _ChangeSet:
         pts = [_cs_xy(p, "outline") for p in outline]
         sloped = self.slab_slope(op.get("slope"), pts) if op.get("slope") is not None else None
         slab = self.root("IfcSlab", op.get("name") or "Slab")
-        slab.ObjectPlacement = self.placement(storey.ObjectPlacement, 0, 0, 0)
+        if whole is None:
+            slab.ObjectPlacement = self.placement(storey.ObjectPlacement, 0, 0, 0)
+        else:
+            slab.ObjectPlacement = self.local_placement(storey, whole, 0.0, 0.0, 0.0, 1.0, 0.0)
         if sloped is None:
             slab.Representation = self.prism([(self.u(x), self.u(y)) for x, y in pts], self.u(thickness), -self.u(thickness))
         else:  # catalogue 1.34.0: its top in the sloping plane, drawn there and extruded straight down, so that its edges stay plumb
@@ -2405,8 +2439,13 @@ class _ChangeSet:
             self.notes.append("slab %s rises %.4g degrees (%.4g %%) toward %.4g degrees, its top %.4g m to %.4g m above the storey"
                               % (_ifc_text(slab.Name), angle, 100.0 * math.tan(pitch), math.degrees(math.atan2(rise_to[1], rise_to[0])) % 360.0,
                                  min(p[2] for p in top), max(p[2] for p in top)))
-        self.predefined(slab, "FLOOR")
-        self.contain(slab, storey)
+        if whole is None:
+            self.predefined(slab, "FLOOR")
+            self.contain(slab, storey)
+        else:
+            self.predefined(slab, "ROOF" if whole.is_a("IfcRoof") else "LANDING" if whole.is_a("IfcStair") or whole.is_a("IfcRamp") else "FLOOR")
+            ifcopenshell.api.aggregate.assign_object(self.m, products=[slab], relating_object=whole)
+            self.touch(whole)
         self.register(slab, storey)
         self.mark_common(slab, op)
         self.give_type(slab, typ, "AXIS3", "NEGATIVE", 0.0)  # the top at the storey, the first layer at the top (a sloping top too)
@@ -7021,6 +7060,25 @@ class _ChangeSet:
             self.relate_type(e, typ)
         self.join_assembly(e, parts)
 
+    def op_add_to_assembly(self, op):
+        """Existing elements made parts of an existing whole (1.52.0): an assembly (IfcElementAssembly) or another element that has
+        parts, such as a roof, a stair, a ramp, a railing or a curtain wall (as create_element's part_of names one), on its storey.
+        Each part is taken out of its storey and aggregated in the whole's IfcRelAggregates, which it then stands in, as IFC asks of
+        a part, and placed relative to the whole, keeping where it lies (join_assembly); a part of another whole, an opening, a door
+        or window in one, and the whole or a whole it is a part of are refused (assembly_parts)."""
+        whole = self.entity(op.get("whole"))
+        label = "%s #%d %r" % (whole.is_a(), whole.id(), _ifc_text(getattr(whole, "Name", None)) or "")
+        if not whole.is_a("IfcElement") or whole.is_a("IfcFeatureElement") or whole.is_a("IfcDoor") or whole.is_a("IfcWindow"):
+            raise DataspatiumError("whole must name an element that has parts, such as an assembly, a roof or a stair, not the %s" % label)
+        if self.container(whole) is None:
+            raise DataspatiumError("%s lies in no storey of its own%s, so its parts would lie in none; give a whole that stands in a storey" % (
+                label, " (it is a part of %s #%d)" % (self.whole_of(whole).is_a(), self.whole_of(whole).id()) if self.whole_of(whole) is not None else ""))
+        pl = getattr(whole, "ObjectPlacement", None)
+        if pl is None or not pl.is_a("IfcLocalPlacement") or _cs_placement(pl) is None:
+            raise DataspatiumError("%s has no local placement to place parts in" % label)
+        self.join_assembly(whole, self.elements(op))
+        self.touch(whole)
+
     def op_remove_assembly(self, op):
         """Assemblies dissolved: their parts contained in the assembly's storey again, their placements made relative to the storey's,
         keeping where they lie, and the assembly removed with its IfcRelAggregates (its type stays, for purge_unused). An assembly
@@ -7479,9 +7537,10 @@ class _ChangeSet:
             self.notes.append(plan["note"])
 
     def op_delete_elements(self, op):
-        """Delete elements; the doors and windows in an element's openings go with it, and so do the parts of a whole (parts_of) and,
-        since 1.32.0, the coverings of a space or an element (coverings_of), so nothing is left hanging in the air. What goes is all
-        read first and removed after, so that nothing removed is read again (IfcOpenShell 0.9.1 refuses that; 1.34.0)."""
+        """Delete elements; the doors and windows in an element's openings go with it, and so do the parts of a whole (parts_of),
+        since 1.32.0 the coverings of a space or an element (coverings_of) and since 1.52.0 the ports on it (ports_of), so nothing is
+        left hanging in the air. What goes is all read first and removed after, so that nothing removed is read again (IfcOpenShell
+        0.9.1 refuses that; 1.34.0)."""
         import ifcopenshell.api.root
         if op.get("confirm") is not True:
             raise DataspatiumError("deleting needs confirm: true, which the person gives")
@@ -7502,7 +7561,7 @@ class _ChangeSet:
                     if f.RelatedBuildingElement.id() not in ids:
                         fillings.append(f.RelatedBuildingElement)
             ids |= {f.id() for f in fillings}
-            parts = list({p.id(): p for p in self.parts_of(e) + self.coverings_of(e) if p.id() not in ids}.values())
+            parts = list({p.id(): p for p in self.parts_of(e) + self.coverings_of(e) + self.ports_of(e) if p.id() not in ids}.values())
             ids |= {p.id() for p in parts}
             for f in fillings + parts + [e]:
                 fid = f.id()
@@ -10599,7 +10658,8 @@ class _ChangeSet:
         """The class set_group gives a group of `kind` with `predefined`: IfcZone for a zone (which takes no type); for a system
         IfcDistributionSystem when its enumeration has the value (heating, ventilation, electricity ...), else IfcBuildingSystem
         when that one's has it (load bearing, outer shell, fenestration ...), and IfcSystem without one. IFC2X3 has neither
-        subtype, so there a system is an IfcSystem whose ObjectType names its type."""
+        subtype, so there a system is an IfcSystem whose ObjectType names its type; IFC 4.3 deprecates IfcBuildingSystem for
+        IfcBuiltSystem, which it is there (1.52.0)."""
         if kind == "zone":
             if predefined is not None:
                 raise DataspatiumError("a zone takes no predefined_type; leave it null")
@@ -10611,7 +10671,7 @@ class _ChangeSet:
         if self.m.schema == "IFC2X3":
             return "IfcSystem"
         offered = []
-        for cls in ("IfcDistributionSystem", "IfcBuildingSystem"):
+        for cls in ("IfcDistributionSystem", self.built_system()):
             decl = _ifc_declaration(self.schema_def(), cls)
             items = _ifc_enum_items(decl) if decl is not None else None
             if items and predefined in items:
@@ -10636,7 +10696,9 @@ class _ChangeSet:
                 if not any(e.is_a(c) for c in ("IfcSpace", "IfcSpatialZone", "IfcZone")):
                     raise DataspatiumError("%s is not a space: a zone groups spaces (IfcSpace), spatial zones and zones" % label)
             elif "IfcDistributionSystem" in names:
-                if not e.is_a("IfcDistributionElement"):
+                if e.is_a("IfcDistributionPort"):  # 1.52.0: a port of its own system, as IFC4 allows
+                    self.port_free(e, group)
+                elif not e.is_a("IfcDistributionElement"):
                     raise DataspatiumError("%s is not a distribution element: a %s system groups ducts, pipes, cables, terminals and the like; give it another type, or none" % (label, predefined))
             elif not e.is_a("IfcElement") or e.is_a("IfcFeatureElement"):
                 raise DataspatiumError("%s is not an element: a system groups elements" % label)
@@ -10684,8 +10746,9 @@ class _ChangeSet:
                 self.serve(group, left)
                 self.touch(group)
                 return
-            for r in list(getattr(group, "ServicesBuildings", None) or ()) + ([rel] if rel is not None else []):
-                self.m.remove(r)
+            self.set_served(group, [])
+            if rel is not None:
+                self.m.remove(rel)
             self.deleted.append(self.record(group))
             self.m.remove(group)
             return
@@ -10723,24 +10786,439 @@ class _ChangeSet:
             self.touch(e)
 
     def serve(self, group, members):
-        """A system's IfcRelServicesBuildings made to name the buildings its members stand in (none: the relation goes); a zone
-        serves nothing."""
-        import ifcopenshell.guid
+        """A system made to serve the buildings its members stand in (none: no building), the other spatial elements it serves kept
+        (create_group's spatial, 1.52.0), as set_served writes it; a zone serves nothing here."""
         if group.is_a("IfcZone"):
             return
-        buildings = self.buildings_of(members)
-        rels = list(getattr(group, "ServicesBuildings", None) or ())
-        if not buildings:
-            for r in rels:
+        others = [s for s in self.served(group) if not s.is_a("IfcBuilding")]
+        self.set_served(group, self.buildings_of(members) + others)
+
+    def references_groups(self):
+        """Whether the file's schema relates a group to the spatial structure by an IfcRelReferencedInSpatialStructure (IFC 4.3,
+        which deprecates IfcRelServicesBuildings for it), rather than by an IfcRelServicesBuildings (IFC4 and IFC2X3)."""
+        return self.m.schema == "IFC4X3"
+
+    @staticmethod
+    def served(group):
+        """The spatial elements a group serves (IfcRelServicesBuildings) or is referenced in (IfcRelReferencedInSpatialStructure,
+        IFC 4.3), each once, in order."""
+        out = [b for r in (getattr(group, "ServicesBuildings", None) or ()) for b in (r.RelatedBuildings or ())]
+        out += [r.RelatingStructure for r in (getattr(group, "ReferencedInStructures", None) or ())]
+        return list({e.id(): e for e in out}.values())
+
+    def set_served(self, group, structures):
+        """The spatial elements a group serves made `structures` (none: no relation left), 1.52.0. In IFC 4.3 each is an
+        IfcRelReferencedInSpatialStructure of the spatial element that relates the group (one that relates other elements too only
+        loses the group), and an IfcRelServicesBuildings the group has from before goes; in IFC4 and IFC2X3 the system's one
+        IfcRelServicesBuildings names them (ServicesBuildings is SET [0:1])."""
+        import ifcopenshell.guid
+        structures = list({e.id(): e for e in structures}.values())
+        services = list(getattr(group, "ServicesBuildings", None) or ())
+        if self.references_groups():
+            for r in services:
+                self.m.remove(r)
+            keep, have = {e.id() for e in structures}, set()
+            for r in list(getattr(group, "ReferencedInStructures", None) or ()):
+                at = r.RelatingStructure.id()
+                if at in keep and at not in have:
+                    have.add(at)
+                    continue
+                rest = [x for x in r.RelatedElements if x.id() != group.id()]
+                if rest:
+                    r.RelatedElements = rest
+                else:
+                    self.m.remove(r)
+            for s in structures:
+                if s.id() not in have:
+                    rel = self.m.create_entity("IfcRelReferencedInSpatialStructure", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner,
+                                               RelatedElements=[group], RelatingStructure=s)
+                    self.register(rel, ref=False)
+            return
+        if not structures:
+            for r in services:
                 self.m.remove(r)
             return
-        if rels:
-            rels[0].RelatedBuildings = buildings
-            for r in rels[1:]:
+        if services:
+            services[0].RelatedBuildings = structures
+            for r in services[1:]:
                 self.m.remove(r)
         else:
-            rel = self.m.create_entity("IfcRelServicesBuildings", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingSystem=group, RelatedBuildings=buildings)
+            rel = self.m.create_entity("IfcRelServicesBuildings", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingSystem=group, RelatedBuildings=structures)
             self.register(rel, ref=False)
+
+    def built_system(self):
+        """The class of a system of built elements: IfcBuiltSystem in IFC 4.3, which deprecates IfcBuildingSystem for it, else
+        IfcBuildingSystem (IFC4; IFC2X3 has neither)."""
+        return "IfcBuiltSystem" if _ifc_declaration(self.schema_def(), "IfcBuiltSystem") is not None else "IfcBuildingSystem"
+
+    def port_free(self, port, group=None):
+        """A port is directly in one distribution system at most (IFC4's Group Assignment of IfcDistributionSystem): refused when it
+        is in another than `group`."""
+        for r in getattr(port, "HasAssignments", None) or ():
+            g = r.RelatingGroup if r.is_a("IfcRelAssignsToGroup") else None
+            if g is not None and g.is_a("IfcDistributionSystem") and (group is None or g.id() != group.id()):
+                raise DataspatiumError("port #%d %r is in the %s %r already: a port is directly in one distribution system at most" % (
+                    port.id(), _ifc_text(port.Name) or "", g.is_a(), _ifc_text(g.Name) or ""))
+
+    # -- groups, ports and their connections (1.52.0, catalogue 1.45.0; Dataspatium's Struktur, Ny …)
+    # The classes create_group makes, as the schemas have them: IfcBuiltSystem is IFC 4.3's, which deprecates IfcBuildingSystem;
+    # IFC2X3 has IfcGroup, IfcSystem, IfcZone and IfcStructuralAnalysisModel.
+    GROUP_CLASSES = ("IfcGroup", "IfcSystem", "IfcZone", "IfcDistributionSystem", "IfcDistributionCircuit", "IfcBuildingSystem", "IfcBuiltSystem",
+                     "IfcStructuralAnalysisModel")
+    FLOW_DIRECTIONS = ("SOURCE", "SINK", "SOURCEANDSINK", "NOTDEFINED")
+
+    def class_names(self, cls):
+        """The names of a class and of the classes above it in the file's schema."""
+        names, decl = set(), self.check_class(cls)
+        while decl is not None:
+            names.add(decl.name())
+            decl = decl.supertype()
+        return names
+
+    @staticmethod
+    def of_class(e, classes):
+        """Whether e is of one of the classes; a class the file's schema lacks (IfcSpatialZone in IFC2X3) holds nothing."""
+        for c in classes:
+            try:
+                if e.is_a(c):
+                    return True
+            except Exception:
+                pass
+        return False
+
+    def group_family(self, cls):
+        """The groups whose names a new group's must differ from, as set_group finds them by name: zones, systems (neither zones nor
+        structural analysis models), structural analysis models, and groups of the class IfcGroup itself; None for another class."""
+        names = self.class_names(cls)
+        for family in ("IfcZone", "IfcStructuralAnalysisModel", "IfcSystem"):
+            if family in names:
+                return family
+        return "IfcGroup" if cls == "IfcGroup" else None
+
+    def group_member_rule(self, cls):
+        """(the classes the members of a group of class `cls` are of, the classes they are not, what to say of it): a zone groups spaces,
+        spatial zones and zones (IfcZone's WR1); a distribution system or circuit distribution elements and ports (IFC4's Group
+        Assignment); a built or building system built elements, furnishing, element assemblies and transport elements; a structural
+        analysis model structural members and connections; any other system elements, never openings; a group objects and types,
+        never the project."""
+        if cls == "IfcZone":
+            return ("IfcSpace", "IfcZone", "IfcSpatialZone"), (), "a zone groups spaces, spatial zones and zones (IfcZone's rule WR1)"
+        if cls in ("IfcDistributionSystem", "IfcDistributionCircuit"):
+            return (("IfcDistributionElement", "IfcDistributionPort"), (),
+                    "a distribution system or circuit groups distribution elements (ducts, pipes, cables, terminals and the like) and ports")
+        if cls in ("IfcBuiltSystem", "IfcBuildingSystem"):
+            return ((("IfcBuiltElement" if cls == "IfcBuiltSystem" else "IfcBuildingElement"), "IfcFurnishingElement", "IfcElementAssembly", "IfcTransportElement"), (),
+                    "a %s groups built elements, furnishing, element assemblies and transport elements" % cls)
+        if cls == "IfcStructuralAnalysisModel":
+            return ("IfcStructuralMember", "IfcStructuralConnection"), (), "a structural analysis model groups structural members and connections"
+        if cls == "IfcSystem":
+            return ("IfcElement",), ("IfcFeatureElement",), "a system groups elements, not openings"
+        return ("IfcObjectDefinition",), ("IfcContext", "IfcProject"), "a group groups objects and types, not the project"
+
+    def group_ancestors(self, g):
+        """g and the groups it is in, as a member (IfcRelAssignsToGroup) or a part (IfcRelAggregates), and theirs in turn."""
+        out, todo = [], [g]
+        while todo and len(out) < 256:
+            x = todo.pop()
+            if any(y.id() == x.id() for y in out):
+                continue
+            out.append(x)
+            todo += [r.RelatingGroup for r in (getattr(x, "HasAssignments", None) or ()) if r.is_a("IfcRelAssignsToGroup")]
+            todo += [r.RelatingObject for r in (getattr(x, "Decomposes", None) or ()) if r.is_a("IfcRelAggregates")]
+        return out
+
+    def group_parent(self, cls, parent):
+        """How a new group of class `cls` goes into the group `parent`, as the IFC documentation of the classes has it: "member" (an
+        IfcRelAssignsToGroup of the parent: a zone in a zone, since zones are not hierarchical and IfcZone's WR1 lets a zone group
+        zones, and any group in a group of the class IfcGroup, which groups any object) or "part" (an IfcRelAggregates of the
+        parent: a distribution system or circuit in a distribution system or circuit, a built or building system in one of its own
+        class, the partial systems of IFC4's and IFC 4.3's Aggregation); a refusal that says what goes where for any other."""
+        if not parent.is_a("IfcGroup"):
+            raise DataspatiumError("parent must name a group (a zone, a system, a group ...), not the %s #%d %r" % (parent.is_a(), parent.id(), _ifc_text(getattr(parent, "Name", None)) or ""))
+        if parent.is_a() == "IfcGroup" or (cls == "IfcZone" and parent.is_a("IfcZone")):
+            return "member"
+        if cls in ("IfcDistributionSystem", "IfcDistributionCircuit") and parent.is_a("IfcDistributionSystem"):
+            return "part"
+        if cls in ("IfcBuiltSystem", "IfcBuildingSystem") and parent.is_a(cls):
+            return "part"
+        raise DataspatiumError("IFC does not put an %s in the %s #%d %r: a zone goes into a zone (as a member), a distribution system or circuit into "
+                               "a distribution system or circuit and a built system into a built system (as parts), and any group into a group of the class IfcGroup"
+                               % (cls, parent.is_a(), parent.id(), _ifc_text(parent.Name) or ""))
+
+    def group_members_new(self, cls, predefined, op, parent):
+        """create_group's members (ids, or none for null), each once and checked against the class (group_member_rule): not a group
+        the new one goes into, a port in no other distribution system (port_free), and an element in no other distribution system or
+        circuit of the same predefined type, which IFC4 allows one of."""
+        ids = op.get("ids")
+        if ids is None:
+            return []
+        members = self.elements(op)
+        inside = {g.id() for g in self.group_ancestors(parent)} if parent is not None else set()
+        classes, never, words = self.group_member_rule(cls)
+        out = []
+        for e in members:
+            label = "%s #%d %r" % (e.is_a(), e.id(), _ifc_text(getattr(e, "Name", None)) or "")
+            if e.id() in inside:
+                raise DataspatiumError("%s is a group the new %s goes into, so it cannot be its member" % (label, cls))
+            if not self.of_class(e, classes) or self.of_class(e, never):
+                raise DataspatiumError("%s cannot be a member of an %s: %s" % (label, cls, words))
+            if e.is_a("IfcDistributionPort"):
+                self.port_free(e)
+            elif cls in ("IfcDistributionSystem", "IfcDistributionCircuit") and predefined not in (None, "NOTDEFINED", "USERDEFINED"):
+                for r in getattr(e, "HasAssignments", None) or ():
+                    g = r.RelatingGroup if r.is_a("IfcRelAssignsToGroup") else None
+                    if g is not None and g.is_a("IfcDistributionSystem") and getattr(g, "PredefinedType", None) == predefined:
+                        raise DataspatiumError("%s is in the %s %r of the type %s already: an element is in one distribution system or circuit of a type at most" % (
+                            label, g.is_a(), _ifc_text(g.Name) or "", predefined))
+            if all(x.id() != e.id() for x in out):
+                out.append(e)
+        return out
+
+    def op_create_group(self, op):
+        """A group of GROUP_CLASSES with a ref (1.52.0): an IfcGroup (null), IfcSystem, IfcZone, IfcDistributionSystem,
+        IfcDistributionCircuit, IfcBuildingSystem (IFC4), IfcBuiltSystem (IFC 4.3, which deprecates IfcBuildingSystem for it) or
+        IfcStructuralAnalysisModel, as the file's schema has them, its name unique among the groups of its family (group_family);
+        description, object_type and long_name (where the class has LongName) as given, predefined_type checked against the class's
+        enumeration (USERDEFINED with object_type; a structural analysis model takes NOTDEFINED, which IFC requires, when none is
+        given). Its members (ids, optional) are assigned by one IfcRelAssignsToGroup and checked (group_members_new); in parent it is
+        a member or a part as IFC has it (group_parent); spatial names a spatial element it serves: an IfcRelReferencedInSpatialStructure
+        for any group in IFC 4.3, an IfcRelServicesBuildings for a system in IFC4 (a zone is one there) and IFC2X3 (set_served), never
+        an IfcRelDeclares, which declares the project's types and libraries; origin_port is the port of a distribution system's or
+        circuit's host or origin, by an IfcRelAssignsToProduct (IFC4's Group Assignment). Everything is checked before anything is
+        made."""
+        import ifcopenshell.guid
+        schema = self.schema_def()
+        given = str(op.get("ifc_class") or "IfcGroup").strip()
+        cls = next((c for c in self.GROUP_CLASSES if c.lower() == given.lower()), None)
+        if cls is None:
+            raise DataspatiumError("ifc_class must be one of %s, not %r" % (", ".join(self.GROUP_CLASSES), given))
+        if cls == "IfcBuildingSystem" and self.built_system() == "IfcBuiltSystem":
+            raise DataspatiumError("%s deprecates IfcBuildingSystem; make an IfcBuiltSystem" % schema.name())
+        if _ifc_declaration(schema, cls) is None:
+            instead = ("an IfcBuildingSystem" if cls == "IfcBuiltSystem" and self.m.schema != "IFC2X3"
+                       else "an IfcSystem whose object_type names its type, as set_group makes one")
+            raise DataspatiumError("%s has no %s; make %s" % (schema.name(), cls, instead))
+        name = str(op.get("name") or "").strip()[:self.IFC_TEXT]
+        if not name:
+            raise DataspatiumError("a group needs a name, such as Lgh 1101 or VS1")
+        family = self.group_family(cls)
+        same = [g for g in self.m.by_type("IfcGroup") if _ifc_text(g.Name) == name and family is not None and self.group_family(g.is_a()) == family]
+        if same:
+            raise DataspatiumError("the model has an %s named %r already (#%d); %sgive the new one another name" % (
+                same[0].is_a(), name, same[0].id(), "add members to it with set_group, or " if family in ("IfcZone", "IfcSystem") else ""))
+        attributes = {a.name() for a in self.check_class(cls).all_attributes()}
+        predefined = str(op.get("predefined_type") or "").strip().upper() or None
+        if predefined and "PredefinedType" not in attributes:
+            raise DataspatiumError("%s has no PredefinedType in %s; leave predefined_type null%s" % (
+                cls, schema.name(), " or make an IfcDistributionSystem or " + self.built_system() if cls == "IfcSystem" and self.m.schema != "IFC2X3" else ""))
+        texts = {}
+        for key, attribute in (("description", "Description"), ("object_type", "ObjectType"), ("long_name", "LongName")):
+            value = str(op.get(key) or "").strip()[:self.IFC_TEXT]
+            if value and attribute not in attributes:
+                raise DataspatiumError("%s has no %s in %s; leave %s null" % (cls, attribute, schema.name(), key))
+            if value:
+                texts[attribute] = value
+        parent, how = None, None
+        if op.get("parent") not in (None, ""):
+            parent = self.entity(op.get("parent"))
+            how = self.group_parent(cls, parent)
+        members = self.group_members_new(cls, predefined, op, parent)
+        if self.m.schema == "IFC2X3" and not members:
+            raise DataspatiumError("IFC2X3 requires every group to have members (IfcGroup's IsGroupedBy is [1:1]); give ids")
+        spatial = None
+        if op.get("spatial") not in (None, ""):
+            spatial = self.spatial_parent(op.get("spatial"))
+            if spatial.is_a("IfcProject") or spatial.is_a("IfcContext"):
+                raise DataspatiumError("spatial names a spatial element the group serves (a site, a building, a storey, a space ...), not the project")
+            if not self.references_groups() and "IfcSystem" not in self.class_names(cls):
+                raise DataspatiumError("%s relates only a system to the spatial structure (IfcRelServicesBuildings), and an %s is none; leave spatial null" % (schema.name(), cls))
+        port = None
+        if op.get("origin_port") not in (None, ""):
+            port = self.entity(op.get("origin_port"))
+            if cls not in ("IfcDistributionSystem", "IfcDistributionCircuit"):
+                raise DataspatiumError("origin_port is the port a distribution system or circuit comes from; an %s has none" % cls)
+            if not port.is_a("IfcDistributionPort"):
+                raise DataspatiumError("origin_port must name a port (IfcDistributionPort), not the %s #%d" % (port.is_a(), port.id()))
+        e = self.root(cls, name)
+        try:  # the enumeration is checked on the new group, which goes again when it is refused
+            for attribute, value in texts.items():
+                setattr(e, attribute, value)
+            if predefined:
+                self.predefined(e, predefined)
+            elif cls == "IfcStructuralAnalysisModel":
+                e.PredefinedType = "NOTDEFINED"  # required
+        except DataspatiumError:
+            self.m.remove(e)
+            raise
+        self.register(e)
+        if members:
+            rel = self.m.create_entity("IfcRelAssignsToGroup", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=members, RelatingGroup=e)
+            self.register(rel, ref=False)
+            for x in members:
+                self.touch(x)
+        if how == "member":
+            rel = next(iter(parent.IsGroupedBy or ()), None)
+            if rel is not None:
+                rel.RelatedObjects = list(rel.RelatedObjects) + [e]
+            else:
+                self.register(self.m.create_entity("IfcRelAssignsToGroup", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=[e], RelatingGroup=parent), ref=False)
+            self.touch(parent)
+        elif how == "part":
+            rel = next((r for r in (parent.IsDecomposedBy or ()) if r.is_a("IfcRelAggregates")), None)
+            if rel is not None:
+                rel.RelatedObjects = list(rel.RelatedObjects) + [e]
+            else:
+                self.register(self.m.create_entity("IfcRelAggregates", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingObject=parent, RelatedObjects=[e]), ref=False)
+            self.touch(parent)
+        if spatial is not None:
+            self.set_served(e, [spatial])
+        if port is not None:
+            self.register(self.m.create_entity("IfcRelAssignsToProduct", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=[e], RelatingProduct=port), ref=False)
+            self.touch(port)
+
+    @staticmethod
+    def port_owner(port):
+        """The element a port is on: the one that nests it (IFC4 and later) or that IfcRelConnectsPortToElement relates (IFC2X3)."""
+        found = [r.RelatingObject for r in (getattr(port, "Nests", None) or ())] + [r.RelatedElement for r in (getattr(port, "ContainedIn", None) or ())]
+        return found[0] if found else None
+
+    def port_label(self, p):
+        owner = self.port_owner(p)
+        return "port #%d %r%s" % (p.id(), _ifc_text(p.Name) or "", " of %s #%d %r" % (owner.is_a(), owner.id(), _ifc_text(owner.Name) or "") if owner is not None else "")
+
+    def op_create_port(self, op):
+        """A distribution port with a ref on a distribution element (1.52.0): an IfcDistributionPort named name with FlowDirection
+        (flow_direction, null NOTDEFINED), and in IFC4 and later PredefinedType and SystemType checked against their enumerations
+        (IFC2X3's port has neither, and refuses them), placed at `at` (metres in the element's own coordinates, null its origin)
+        relative to the element's placement, and on the element as the schema has it: nested by the element's IfcRelNests of ports
+        (IFC4 and later, the Port Nesting concept; a new one when it has none) or related by an IfcRelConnectsPortToElement (IFC2X3).
+        A port is not contained in the spatial structure: it is where its element is."""
+        import ifcopenshell.guid
+        e = self.entity(op.get("element"))
+        label = "%s #%d %r" % (e.is_a(), e.id(), _ifc_text(getattr(e, "Name", None)) or "")
+        if not e.is_a("IfcDistributionElement"):
+            raise DataspatiumError("%s is not a distribution element: a port goes on a duct, pipe, cable, terminal, fitting, piece of equipment or the like (IfcDistributionElement)" % label)
+        name = str(op.get("name") or "").strip()[:self.IFC_TEXT]
+        if not name:
+            raise DataspatiumError("a port needs a name, such as In, Out or Supply")
+        flow = str(op.get("flow_direction") or "NOTDEFINED").strip().upper()
+        if flow not in self.FLOW_DIRECTIONS:
+            raise DataspatiumError("flow_direction must be one of %s, not %r" % (", ".join(self.FLOW_DIRECTIONS), op.get("flow_direction")))
+        predefined = str(op.get("predefined_type") or "").strip().upper() or None
+        system_type = str(op.get("system_type") or "").strip().upper() or None
+        object_type = str(op.get("object_type") or "").strip()[:self.IFC_TEXT] or None
+        if self.m.schema == "IFC2X3" and (predefined or system_type):
+            raise DataspatiumError("IFC2X3's IfcDistributionPort has no PredefinedType or SystemType (IFC4 added them); leave predefined_type and system_type null")
+        at = op.get("at")
+        if at is not None:
+            if (not isinstance(at, (list, tuple)) or len(at) != 3
+                    or not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in at)):
+                raise DataspatiumError("at must be [x, y, z], metres in the element's own coordinates, or null for its origin")
+            if any(abs(v) > self.MAX_DEPTH for v in at):
+                raise DataspatiumError("at lies at most %g m from the element's origin" % self.MAX_DEPTH)
+        place = getattr(e, "ObjectPlacement", None)
+        if at is not None and place is None:
+            raise DataspatiumError("%s has no placement, so its port cannot be placed at %s; leave at null" % (label, list(at)))
+        port = self.root("IfcDistributionPort", name)
+        try:  # the enumerations are checked on the new port, which goes again when one is refused
+            port.FlowDirection = flow
+            if object_type:
+                port.ObjectType = object_type
+            if predefined:
+                self.predefined(port, predefined)
+            if system_type and self.check_enum(port, system_type, "SystemType"):
+                port.SystemType = system_type
+        except DataspatiumError:
+            self.m.remove(port)
+            raise
+        if place is not None:
+            x, y, z = at if at is not None else (0.0, 0.0, 0.0)
+            port.ObjectPlacement = self.placement(place, self.u(x), self.u(y), self.u(z))
+        self.register(port, self.container(e))
+        if self.m.schema == "IFC2X3":
+            rel = self.m.create_entity("IfcRelConnectsPortToElement", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingPort=port, RelatedElement=e)
+            self.register(rel, ref=False)
+        else:
+            rel = next((r for r in (e.IsNestedBy or ()) if r.RelatedObjects and all(x.is_a("IfcPort") for x in r.RelatedObjects)), None)
+            if rel is not None:
+                rel.RelatedObjects = list(rel.RelatedObjects) + [port]
+            else:
+                self.register(self.m.create_entity("IfcRelNests", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingObject=e, RelatedObjects=[port]), ref=False)
+        self.touch(e)
+
+    def op_connect_ports(self, op):
+        """Two ports of two elements connected by an IfcRelConnectsPorts (1.52.0), or with remove true their connection taken away.
+        A port connects to one other at most (IfcPort's ConnectedTo and ConnectedFrom are SET [0:1]); the flow runs from the
+        RelatingPort to the RelatedPort, so a SOURCE is the relating port and a SINK the related one, and with neither, port is the
+        relating one. Refused: a port of no element or of the same element, a SOURCE with a SOURCE or a SINK with a SINK, a port that
+        flows both ways (SOURCEANDSINK) with one that flows one way (NOTDEFINED goes with any), and in IFC4 and later ports of two
+        kinds (PredefinedType: DUCT, PIPE, CABLE ...) or of two system types. realizing_element is the element the connection runs
+        through, such as a duct between a fan and a terminal (RealizingElement)."""
+        import ifcopenshell.guid
+        a, b = self.entity(op.get("port")), self.entity(op.get("other"))
+        for x, key in ((a, "port"), (b, "other")):
+            if not x.is_a("IfcPort"):
+                raise DataspatiumError("%s must name a port (IfcDistributionPort, as create_port makes one), not the %s #%d %r" % (key, x.is_a(), x.id(), _ifc_text(getattr(x, "Name", None)) or ""))
+        if a.id() == b.id():
+            raise DataspatiumError("a port cannot be connected to itself")
+        links = lambda p: list(getattr(p, "ConnectedTo", None) or ()) + list(getattr(p, "ConnectedFrom", None) or ())  # noqa: E731
+        between = [r for r in links(a) if {r.RelatingPort.id(), r.RelatedPort.id()} == {a.id(), b.id()}]
+        if op.get("remove"):
+            if op.get("realizing_element") not in (None, ""):
+                raise DataspatiumError("realizing_element is for a connection made; leave it null with remove")
+            if not between:
+                raise DataspatiumError("%s and %s are not connected" % (self.port_label(a), self.port_label(b)))
+            for r in between:
+                self.m.remove(r)
+            self.touch(a)
+            self.touch(b)
+            return
+        oa, ob = self.port_owner(a), self.port_owner(b)
+        for p, owner in ((a, oa), (b, ob)):
+            if owner is None:
+                raise DataspatiumError("%s is on no element; a connection joins the ports of two elements, as create_port makes them" % self.port_label(p))
+        if oa.id() == ob.id():
+            raise DataspatiumError("both ports are on %s #%d %r; a connection joins the ports of two elements" % (oa.is_a(), oa.id(), _ifc_text(oa.Name) or ""))
+        if between:
+            raise DataspatiumError("%s and %s are connected already" % (self.port_label(a), self.port_label(b)))
+        for p in (a, b):
+            held = links(p)
+            if held:
+                other = held[0].RelatedPort if held[0].RelatingPort.id() == p.id() else held[0].RelatingPort
+                raise DataspatiumError("%s is connected to %s already: a port connects to one other port at most; take that connection away first (connect_ports with remove true)" % (
+                    self.port_label(p), self.port_label(other)))
+        fa, fb = (str(getattr(p, "FlowDirection", None) or "NOTDEFINED") for p in (a, b))
+        if fa == fb and fa in ("SOURCE", "SINK"):
+            raise DataspatiumError("both ports are %s: a SOURCE connects to a SINK" % fa)
+        if "NOTDEFINED" not in (fa, fb) and (fa == "SOURCEANDSINK") != (fb == "SOURCEANDSINK"):
+            raise DataspatiumError("%s flows %s and %s %s: a port that flows both ways (SOURCEANDSINK) connects to another that does" % (
+                self.port_label(a), fa, self.port_label(b), fb))
+        if self.m.schema != "IFC2X3":
+            for attribute, what in (("PredefinedType", "kind"), ("SystemType", "system type")):
+                va, vb = getattr(a, attribute, None), getattr(b, attribute, None)
+                if va and vb and va not in ("NOTDEFINED", "USERDEFINED") and vb not in ("NOTDEFINED", "USERDEFINED") and va != vb:
+                    raise DataspatiumError("%s is of the %s %s and %s of %s: the ports of a connection are of one %s" % (
+                        self.port_label(a), what, va, self.port_label(b), vb, what))
+        realizing = None
+        if op.get("realizing_element") not in (None, ""):
+            realizing = self.entity(op.get("realizing_element"))
+            if not realizing.is_a("IfcElement") or realizing.is_a("IfcFeatureElement"):
+                raise DataspatiumError("realizing_element must name an element the connection runs through, such as a duct or a cable, not the %s #%d" % (realizing.is_a(), realizing.id()))
+        relating, related = (b, a) if fb == "SOURCE" or fa == "SINK" else (a, b)
+        rel = self.m.create_entity("IfcRelConnectsPorts", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingPort=relating, RelatedPort=related,
+                                   RealizingElement=realizing)
+        self.register(rel, ref=False)
+        self.touch(a)
+        self.touch(b)
+
+    @staticmethod
+    def ports_of(e):
+        """The ports on an element and on its parts (IfcRelNests, and IfcRelConnectsPortToElement in IFC2X3), which go with it."""
+        out = []
+        for x in [e] + _ChangeSet.parts_of(e):
+            out += [p for r in (getattr(x, "IsNestedBy", None) or ()) for p in (r.RelatedObjects or ()) if p.is_a("IfcPort")]
+            out += [r.RelatingPort for r in (getattr(x, "HasPorts", None) or ()) if r.RelatingPort is not None]
+        return out
 
     def op_set_approval(self, op):
         """An approval (1.21.0): an IfcApproval, such as the release of a control area for construction, related to the objects it
@@ -11491,9 +11969,11 @@ class _ChangeSet:
 
     # -- more building elements, straight stairs, and door and window types (recommendations 4 and 11 of the native IFC study)
     # The classes create_element makes; IfcFurniture is IfcFurnishingElement in IFC2X3, IfcStair is a straight stair and
-    # IfcCurtainWall a glass façade of panels between mullions and transoms.
+    # IfcCurtainWall a glass façade of panels between mullions and transoms. Since 1.52.0 plates, building element parts and mechanical
+    # fasteners, with a shape as a column's, mostly as parts of a whole (part_of).
     ELEMENT_CLASSES = ("IfcColumn", "IfcBeam", "IfcMember", "IfcFooting", "IfcPile", "IfcCovering", "IfcRailing", "IfcChimney",
-                       "IfcShadingDevice", "IfcSanitaryTerminal", "IfcFurniture", "IfcFurnishingElement", "IfcStair", "IfcCurtainWall", "IfcRamp")
+                       "IfcShadingDevice", "IfcSanitaryTerminal", "IfcFurniture", "IfcFurnishingElement", "IfcStair", "IfcCurtainWall", "IfcRamp",
+                       "IfcPlate", "IfcBuildingElementPart", "IfcMechanicalFastener")
     ELEMENT_TYPE_KINDS = {"column": ("IfcColumnType", "COLUMN"), "beam": ("IfcBeamType", "BEAM"), "footing": ("IfcFootingType", "NOTDEFINED"),
                           "railing": ("IfcRailingType", "NOTDEFINED"), "door": ("IfcDoorType", "DOOR"), "window": ("IfcWindowType", "WINDOW"),
                           "curtain_wall": ("IfcCurtainWallType", "NOTDEFINED")}

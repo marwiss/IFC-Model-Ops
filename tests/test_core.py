@@ -44,7 +44,7 @@ VALUE_LISTS = {"roof_shapes": list(CS.ROOF_TYPES), "material_categories": list(C
                "window_partitions": list(CS.WINDOW_PARTITIONS), "element_classes": list(CS.ELEMENT_CLASSES),
                "drawing_views": list(CS.DRAWING_VIEWS), "document_statuses": list(CS.DOCUMENT_STATUSES),
                "element_statuses": list(CS.ELEMENT_STATUSES), "task_types": list(CS.TASK_TYPES),
-               "spatial_classes": list(CS.SPATIAL_CLASSES)}
+               "spatial_classes": list(CS.SPATIAL_CLASSES), "group_classes": list(CS.GROUP_CLASSES), "flow_directions": list(CS.FLOW_DIRECTIONS)}
 
 
 class CatalogueTest(unittest.TestCase):
@@ -137,7 +137,7 @@ class CoreTest(unittest.TestCase):
         counted = [(o["tool"], check_catalogue.MAKES.get(o["tool"], "element")) for o in examples() for _ in range(check_catalogue.refs_made(o, kinds[o["tool"]]))]
         self.assertEqual(len(cs.refs), len(counted), "the refs check_catalogue counts are the ones the core gives")
         what = {"type": "IfcTypeObject", "building": "IfcBuilding", "terrain": "IfcGeographicElement", "annotation": "IfcAnnotation", "phase": "IfcTask", "element": "IfcElement",
-                "site": "IfcSite", "grid": "IfcGrid", "spatial": "IfcSpatialElement"}
+                "site": "IfcSite", "grid": "IfcGrid", "spatial": "IfcSpatialElement", "group": "IfcGroup", "port": "IfcDistributionPort"}
         held = {r["ref"]: r["id"] for r in cs.created if r.get("ref")}
 
         def kept(ref):  # what a later example deleted or merged away is not read again
@@ -1008,10 +1008,12 @@ class GroupTest(unittest.TestCase):
         self.assertFalse(getattr(zone, "ServicesBuildings", None), "a zone serves nothing")
         systems = {s.Name: s for s in model.by_type("IfcSystem") if not s.is_a("IfcZone")}
         self.assertEqual({k: (v.is_a(), getattr(v, "PredefinedType", None)) for k, v in systems.items()},
-                         {"Spillvatten": ("IfcDistributionSystem", "DRAINAGE"), "Stomme": ("IfcBuildingSystem", "LOADBEARING"), "Övrigt": ("IfcSystem", None)})
+                         {"Spillvatten": ("IfcDistributionSystem", "DRAINAGE"), "Stomme": ("IfcBuiltSystem", "LOADBEARING"), "Övrigt": ("IfcSystem", None)},
+                         "IFC 4.3 deprecates IfcBuildingSystem for IfcBuiltSystem (1.52.0)")
         building = model.by_type("IfcBuilding")[0]
         for s in systems.values():
-            self.assertEqual([b for r in s.ServicesBuildings for b in r.RelatedBuildings], [building], s.Name)
+            self.assertEqual([r.RelatingStructure for r in s.ServicesFacilities], [building], s.Name)
+            self.assertFalse(s.ServicesBuildings, "IFC 4.3 deprecates IfcRelServicesBuildings (1.52.0)")
         # The same zone again: one more member, the same group and relation.
         before = zone.IsGroupedBy[0].GlobalId
         cs.apply([self.group("system", "Stomme", ["new-3"])])
@@ -1022,7 +1024,8 @@ class GroupTest(unittest.TestCase):
         self.assertEqual([s.Name for s in zone.IsGroupedBy[0].RelatedObjects], ["102"])
         cs.apply([self.group("system", "Spillvatten", ["new-8"], remove=True)])
         self.assertEqual([s.Name for s in model.by_type("IfcDistributionSystem")], [])
-        self.assertEqual(len(model.by_type("IfcRelServicesBuildings")), 2)
+        self.assertEqual(len(model.by_type("IfcRelReferencedInSpatialStructure")), 2)
+        self.assertEqual(rule_errors(model), [])
         for bad, words in ((self.group("zone", "Z", ["new-1"]), "is not a space"),
                            (self.group("zone", "Z", ["new-6"], "HEATING"), "takes no predefined_type"),
                            (self.group("system", "V", ["new-1"], "HEATING"), "not a distribution element"),

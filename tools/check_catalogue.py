@@ -260,11 +260,12 @@ def check_operation(op, i, limits, enums):
 
 REF = re.compile(r"^new-([1-9][0-9]*)$")
 # The fields that name an element, as the examples use them.
-NAMING = ("id", "ids", "wall_id", "slab_id", "to")
+NAMING = ("id", "ids", "wall_id", "slab_id", "to", "part_of", "whole", "element", "port", "other", "origin_port", "realizing_element")
 # What a ref names, by the operation that made it; every other operation that gives refs makes elements.
 MAKES = {"define_type": "type", "append_type": "type", "lift_type": "type", "define_type_from_element": "type", "create_building": "building", "copy_building": "building",
          "create_terrain": "terrain", "create_property_line": "annotation", "create_drawing": "annotation", "create_phase": "phase",
-         "create_site": "site", "create_grid": "grid", "create_dimension": "annotation", "create_spatial": "spatial"}
+         "create_site": "site", "create_grid": "grid", "create_dimension": "annotation", "create_spatial": "spatial",
+         "create_group": "group", "create_port": "port"}
 # The kinds a ref may name, by field, and by operation and field where the operation takes fewer or more.
 TAKES = {"type": ("type",)}
 TAKES_BY_OPERATION = {("cut_terrain", "id"): ("terrain",), ("copy_building", "id"): ("building",), ("create_existing_building", "building"): ("building",), ("set_reference_designation", "designations.id"): ("type", "element", "terrain", "building"),
@@ -273,7 +274,12 @@ TAKES_BY_OPERATION = {("cut_terrain", "id"): ("terrain",), ("copy_building", "id
                       ("edit_type", "id"): ("type",), ("create_building", "site"): ("site", "spatial"), ("create_grid", "container"): ("site", "building", "spatial"),
                       ("create_grid", "storeys"): (), ("edit_grid", "grid"): ("grid",),
                       ("create_dimension", "container"): ("site", "building", "spatial"),
-                      ("create_spatial", "parent"): ("site", "building", "spatial")}
+                      ("create_spatial", "parent"): ("site", "building", "spatial"),
+                      ("set_group", "ids"): ("element", "terrain", "spatial", "port"), ("add_to_assembly", "whole"): ("element",),
+                      ("create_group", "ids"): ("element", "terrain", "spatial", "group", "port"), ("create_group", "parent"): ("group",),
+                      ("create_group", "spatial"): ("site", "building", "spatial"), ("create_group", "origin_port"): ("port",),
+                      ("create_port", "element"): ("element",), ("connect_ports", "port"): ("port",), ("connect_ports", "other"): ("port",),
+                      ("connect_ports", "realizing_element"): ("element",)}
 ELEMENTS = ("element", "terrain")
 # The operations whose refs may name anything a ref names: set_entity_attributes changes any instance and refers to any.
 TAKES_ANY = ("set_entity_attributes",)

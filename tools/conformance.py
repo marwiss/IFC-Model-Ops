@@ -23,7 +23,8 @@ CASES = ROOT / "conformance"
 CASE_KEYS = ("form", "catalogue", "name", "title", "description", "base", "calls", "steps", "made_with", "facts")
 REF = re.compile(r"^new-([1-9][0-9]*)$")
 # The arguments of an operation that name an element or a type of the model (by GlobalId, STEP id or ref).
-NAMING = ("id", "ids", "type", "wall_id", "part_of", "host", "assembly", "slab_id", "site", "container", "grid", "parent")
+NAMING = ("id", "ids", "type", "wall_id", "part_of", "host", "assembly", "slab_id", "site", "container", "grid", "parent", "whole", "element",
+          "port", "other", "origin_port", "realizing_element", "spatial")
 # How far two numbers of the facts may lie apart: the facts round to thousandths, and two versions of IfcOpenShell may round a
 # value that lies on the boundary to either side.
 TOLERANCE = 0.0015
