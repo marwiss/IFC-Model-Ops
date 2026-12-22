@@ -78,7 +78,10 @@ def facets(model, e, kind="brep", holes=False):
         item, how = model.createIfcTriangulatedFaceSet(model.createIfcCartesianPointList3D(pts), None, True, [[i + 1 for i in t] for t in tris]), "Tessellation"
     body = next(r for r in e.Representation.Representations if r.RepresentationIdentifier == "Body")
     body.Items, body.RepresentationType = [item], how
+    others = [r for r in e.Representation.Representations if r != body]
     e.Representation.Representations = [body]
+    for r in others:
+        model.remove(r)
     if holes:
         for o in [r.RelatedOpeningElement for r in e.HasOpenings]:
             for f in list(o.HasFillings):
@@ -108,6 +111,8 @@ class RepairTest(unittest.TestCase):
             self.apply(model, step)
 
     def valid(self, model):
+        if self.case and self.case.endswith(" mm"):  # the EXPRESS rules read no unit: once per schema is enough, and they are slow
+            return
         self.assertEqual(rule_errors(model), [])
 
     def model(self, schema, *steps, mm=False):
@@ -400,7 +405,7 @@ class ShapeTest(RepairTest):
         for schema, model in self.each(column, {**column, "name": "C2", "at": [5, 2]}):
             c1, c2 = named(model, "C1"), named(model, "C2")
             facets(model, c1)
-            body, old = c1.Representation.Representations[0], [c1.Representation, c2.Representation]
+            body, old = c1.Representation.Representations[0], [c1.Representation, c2.Representation, c2.Representation.Representations[0]]
             o = model.createIfcCartesianPoint([0.0, 0.0, 0.0])
             source = model.createIfcRepresentationMap(model.createIfcAxis2Placement3D(o), body)
             for c in (c1, c2):
