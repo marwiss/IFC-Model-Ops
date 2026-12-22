@@ -530,6 +530,16 @@ for every program that models through them: buttons and the mouse, code and AI, 
   MapProjection, MapZone, MapUnit METRE) in IFC2X3, where it left the conversion out with a note before. They are the sets of bSI's guide
   for georeferencing in IFC2X3, which `normalize_georeference` writes and `georeference_report`, `merge_models` and IfcOpenShell read,
   on the IfcProject or where the model has them; a second call replaces them. `facts` gives them as `georeferencing`.
+- **The contents of what is deleted** (1.56.0, catalogue 1.47.0): `delete_elements` takes `contents`, what becomes of what a site, a
+  building, a storey, a space or another spatial element holds, and of the parts of a whole. `delete`: everything goes with it, all the
+  way down, a drawing as `remove_drawing` takes it. `move`: it is put in `container` (a spatial element by its name, a storey also as
+  building/storey, GlobalId, id or ref) and stays where it stands in the world; without `container` in the nearest that may hold it:
+  for a space its storey, for a storey the storey of its building nearest in height (the lower of two as near), then the building, for
+  a whole the whole or the container it is in. Elements are contained there and spatial elements aggregated, where IFC allows it (as
+  `create_spatial` has it); a target it does not allow, or a storey name the building has already, is refused before anything moves.
+  Without `contents` a spatial element that holds something is refused, where its contents were left without a container before; a
+  wall's or a stair's parts and a space's coverings go along as before, and so do components nested in an element, and a call that
+  names the contents too needs no choice. A relationship left without what IFC requires it to relate goes with what was deleted.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

@@ -1526,6 +1526,12 @@ class _ChangeSet:
         set_site {..., crs, ...} in IFC2X3
             writes the map conversion as bSI's property sets ePSet_MapConversion and ePSet_ProjectedCRS on the IfcProject (or where
             the model has them), with TrueNorth in agreement, where it left it out before (conversion_sets).
+    and new fields:
+        delete_elements {ids, confirm, contents, container}
+            contents: delete, what a site, a building, a storey, a space or the like holds goes with it, or move, it is put in
+            container (a spatial element) or the nearest container that may hold it, where it stands, and so are the parts of a
+            whole (move_contents). Without it a spatial element with contents is refused (check_contents), where its contents were
+            left without a container before; the parts of a whole and a space's coverings go along as before.
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port")
@@ -7559,18 +7565,36 @@ class _ChangeSet:
         """Delete elements; the doors and windows in an element's openings go with it, and so do the parts of a whole (parts_of),
         since 1.32.0 the coverings of a space or an element (coverings_of) and since 1.52.0 the ports on it (ports_of), so nothing is
         left hanging in the air. What goes is all read first and removed after, so that nothing removed is read again (IfcOpenShell
-        0.9.1 refuses that; 1.34.0)."""
+        0.9.1 refuses that; 1.34.0). Since 1.56.0 `contents` says what becomes of what a site, a building, a storey, a space or
+        another spatial element holds (held_by), and of the parts of a whole: "delete", they go with it, all the way down, or "move",
+        they are put in `container` or, without one, in the nearest container that may hold them (move_contents), and keep their
+        place in the world. Without a choice a spatial element that holds something else than what goes anyway (a space its
+        coverings) is refused, where it left its contents without a container before; the parts of a whole go with it as before."""
         import ifcopenshell.api.root
         if op.get("confirm") is not True:
             raise DataspatiumError("deleting needs confirm: true, which the person gives")
-        targets = self.elements(op)
+        targets = list({e.id(): e for e in self.elements(op)}.values())
+        contents = op.get("contents")
+        if contents not in (None,) + self.CONTENTS:
+            raise DataspatiumError("contents is delete (what the deleted holds goes too) or move (it is put in container, or the nearest container that may hold it), or null, not %r" % (contents,))
+        given = None if op.get("container") is None or str(op["container"]).strip() == "" else op["container"]
+        if given is not None and contents != "move":
+            raise DataspatiumError("container goes with contents: move; it names where the contents of what is deleted are put")
         for e in targets:
+            if e.is_a("IfcContext") or e.is_a("IfcProject"):
+                raise DataspatiumError("#%d %r is the project, which every model needs: delete what it holds instead" % (e.id(), _ifc_text(e.Name) or ""))
             if self.is_drawing(e):  # since 1.37.0: its group, labels and documents go with it there
                 raise DataspatiumError("#%d %r is a drawing: remove it with remove_drawing" % (e.id(), _ifc_text(e.Name) or ""))
             if e.is_a("IfcTask") or e.is_a("IfcWorkControl"):  # since 1.39.0: its time, sequences and assignments go with it there
                 raise DataspatiumError("#%d %r is a phase or its schedule: remove a phase with remove_phase" % (e.id(), _ifc_text(e.Name) or ""))
+        self.check_contents(targets, contents)
+        held = {}  # the id of what goes as the contents of a spatial element deleted: the id of that element
+        if contents == "delete":
+            targets, held = self.with_contents(targets)
+        elif contents == "move":
+            self.move_contents(targets, given)
         ids = {e.id() for e in targets}
-        left, holders, going = [], {}, []  # ids of placements and IFC2X3 covering relationships the deleted products used, for afterwards
+        left, holders, going = [], {}, []  # ids of the placements and relationships the deleted products used, for afterwards
         for e in targets:
             eid = e.id()
             fillings = []
@@ -7580,13 +7604,14 @@ class _ChangeSet:
                     if f.RelatedBuildingElement.id() not in ids:
                         fillings.append(f.RelatedBuildingElement)
             ids |= {f.id() for f in fillings}
-            parts = list({p.id(): p for p in self.parts_of(e) + self.coverings_of(e) + self.ports_of(e) if p.id() not in ids}.values())
+            parts = list({p.id(): p for p in self.parts_of(e) + self.nested_of(e) + ([] if contents == "move" else self.coverings_of(e)) + self.ports_of(e)
+                          if p.id() not in ids}.values())
             ids |= {p.id() for p in parts}
             for f in fillings + parts + [e]:
                 fid = f.id()
                 rec = self.record(f, self.container(f))
-                if fid != eid:
-                    rec["with"] = eid
+                if fid != eid or fid in held:
+                    rec["with"] = eid if fid != eid else held[fid]
                 self.deleted.append(rec)
                 self.changed.pop(fid, None)
                 self.unbounded.update(b.RelatingSpace.id() for b in (getattr(f, "ProvidesBoundaries", None) or ()) if b.RelatingSpace is not None)
@@ -7594,7 +7619,7 @@ class _ChangeSet:
                     if v.RelatingBuildingElement.id() not in ids:
                         self.touch(v.RelatingBuildingElement)  # the host's net quantities without the opening (1.33.0)
                 left += [x.id() for x in [getattr(f, "ObjectPlacement", None)] + list(self.m.get_inverse(f))
-                         if x is not None and (x.is_a("IfcObjectPlacement") or x.is_a("IfcRelCoversBldgElements") or x.is_a("IfcRelCoversSpaces"))]
+                         if x is not None and (x.is_a("IfcObjectPlacement") or x.is_a("IfcRelationship"))]
                 holder = self.container(f)
                 if holder is not None and holder.is_a("IfcBuilding"):
                     holders[holder.id()] = (holder, eid)
@@ -7620,8 +7645,9 @@ class _ChangeSet:
 
     def sweep_left(self, ids):
         """After delete_elements (1.33.0): a placement a deleted product had that nothing uses any more (one that a deleted opening
-        or covering was placed relative to when IfcOpenShell removed the product), and an IFC2X3 IfcRelCoversBldgElements or
-        IfcRelCoversSpaces left without its element, space or coverings, go, so that the file holds no orphan."""
+        or covering was placed relative to when IfcOpenShell removed the product), and a relationship left without something IFC
+        requires it to relate (an IFC2X3 IfcRelCoversBldgElements or IfcRelCoversSpaces without its element, space or coverings;
+        since 1.56.0 any, such as the IfcRelReferencedInSpatialStructure of a storey), go, so that the file holds no orphan."""
         for i in dict.fromkeys(ids):
             try:
                 x = self.m.by_id(i)
@@ -7629,9 +7655,219 @@ class _ChangeSet:
                 continue  # removed with its product
             if x.is_a("IfcObjectPlacement"):
                 self.drop(x)
-            elif not x.RelatedCoverings or getattr(x, "RelatingBuildingElement" if x.is_a("IfcRelCoversBldgElements") else
-                                                   ("RelatedSpace" if self.m.schema == "IFC2X3" else "RelatingSpace"), None) is None:
-                self.m.remove(x)
+            elif any(not a.optional() and getattr(x, a.name()) in (None, ()) for a in self.check_class(x.is_a()).all_attributes() if a.name() != "OwnerHistory"):
+                self.remove_relation(x)
+
+    # -- the contents of what is deleted (1.56.0)
+    CONTENTS = ("delete", "move")
+
+    @staticmethod
+    def held_by(e):
+        """What a spatial element holds itself: (the elements contained in it by IfcRelContainedInSpatialStructure, the spatial
+        elements aggregated in it by IfcRelAggregates); what they hold in turn is theirs. Two empty lists for anything else. What it
+        only references (IfcRelReferencedInSpatialStructure) is contained elsewhere."""
+        return ([x for r in (getattr(e, "ContainsElements", None) or ()) for x in (r.RelatedElements or ())],
+                [x for r in (getattr(e, "IsDecomposedBy", None) or ()) if r.is_a("IfcRelAggregates") and not e.is_a("IfcElement") for x in (r.RelatedObjects or ())])
+
+    @staticmethod
+    def nested_of(e):
+        """The components nested in an element (IfcRelNests, such as the fasteners of a connection) and theirs in turn, without
+        ports (ports_of)."""
+        out = []
+        for r in (getattr(e, "IsNestedBy", None) or ()) if e.is_a("IfcElement") else ():
+            for p in r.RelatedObjects or ():
+                if p.is_a("IfcElement"):
+                    out += [p] + _ChangeSet.parts_of(p) + _ChangeSet.nested_of(p)
+        return out
+
+    def goes_with(self, e):
+        """The ids of what goes with an element or a space deleted without a choice for its contents."""
+        out = {r.RelatedOpeningElement.id() for r in (getattr(e, "HasOpenings", None) or ())}
+        out |= {f.RelatedBuildingElement.id() for r in (getattr(e, "HasOpenings", None) or ()) for f in (getattr(r.RelatedOpeningElement, "HasFillings", None) or ())}
+        return out | {x.id() for x in self.parts_of(e) + self.nested_of(e) + self.coverings_of(e) + self.ports_of(e)}
+
+    @staticmethod
+    def counted(items):
+        """What a list of elements is, for a person: '12 IfcWall, 3 IfcSpace', the most first."""
+        n = {}
+        for x in items:
+            n[x.is_a()] = n.get(x.is_a(), 0) + 1
+        found = sorted(n.items(), key=lambda kv: (-kv[1], kv[0]))
+        return ", ".join("%d %s" % (k, c) for c, k in found[:8]) + (" and %d more classes" % (len(found) - 8) if len(found) > 8 else "")
+
+    def check_contents(self, targets, contents):
+        """The refusal of a spatial element deleted without a choice for contents that would be left without a container."""
+        if contents is not None:
+            return
+        going = {e.id() for e in targets}
+        for e in targets:
+            going |= self.goes_with(e)
+        for e in targets:
+            inside, below = self.held_by(e)
+            rest = [x for x in inside + below if x.id() not in going]
+            if rest:
+                raise DataspatiumError("%s #%d %r holds %s, which would be left without a container; give contents: delete, and they go with it, or contents: move, "
+                                       "and they are put in container, or in the nearest container that may hold them" % (e.is_a(), e.id(), _ifc_text(e.Name) or "", self.counted(rest)))
+
+    def with_contents(self, targets):
+        """contents: delete: the targets with everything the spatial elements among them hold, all the way down, each before what
+        holds it, and {the id of what is held: the id of its holder}. A drawing among it goes as remove_drawing takes it."""
+        out, held = {}, {}
+
+        def take(e, holder=None):
+            if e.id() in out:
+                return
+            inside, below = self.held_by(e)
+            for x in inside + below:
+                take(x, e)
+            out[e.id()] = e
+            if holder is not None:
+                held[e.id()] = holder.id()
+        for e in targets:
+            take(e)
+        drawings = [e.id() for e in out.values() if self.is_drawing(e)]
+        for i in drawings:
+            before = len(self.deleted)
+            self.op_remove_drawing({"id": i, "confirm": True})
+            for rec in self.deleted[before:]:
+                rec["with"] = held.get(i)
+                out.pop(rec["id"], None)
+        named = {e.id() for e in targets}
+        for e in targets:
+            below = [x for i, x in out.items() if i not in named and self.held_under(i, e.id(), held)]
+            if below:
+                self.notes.append("%s %r was deleted with its contents: %s" % (e.is_a(), _ifc_text(e.Name) or "", self.counted(below)))
+        return list(out.values()), held
+
+    @staticmethod
+    def held_under(i, top, held):
+        while i in held:
+            i = held[i]
+            if i == top:
+                return True
+        return False
+
+    def nearest_container(self, e, gone):
+        """Where the contents of e, or the parts of a whole e, go when no container is named: for an element the whole it is a part
+        of, else its container; for a storey the storey of its building nearest in height (the lower of two as near), or the storey
+        it is a part of, else what it is aggregated in; for any other spatial element what it is aggregated in. One that is deleted
+        too (`gone`) hands over to its own. None when only the project is left."""
+        up = self.whole_of(e)
+        if e.is_a("IfcElement"):
+            up = up if up is not None else self.container(e)
+        elif e.is_a("IfcBuildingStorey") and not (up is not None and up.is_a("IfcBuildingStorey")):
+            here = _topo_elevation(e, self.scale)
+            beside = [s for s in self.storeys_beside(e) if s.id() not in gone and s.id() != e.id()]
+            if beside:
+                return min(beside, key=lambda s: (round(abs(_topo_elevation(s, self.scale) - here), 6), _topo_elevation(s, self.scale)))
+        if up is None or up.is_a("IfcProject"):
+            return None
+        return self.nearest_container(up, gone) if up.id() in gone else up
+
+    def move_contents(self, targets, given):
+        """contents: move: what each target holds, or the parts it aggregates or nests, put in the container `given` (a spatial
+        element by its name, a storey also as building/storey, GlobalId, id or ref) or in nearest_container, each keeping its place in
+        the world: elements are contained in it, spatial elements aggregated in it where IFC allows that (spatial_children), and the
+        parts of a part of a whole become that whole's. Everything is checked before anything moves."""
+        gone = {e.id() for e in targets}
+        for e in targets:
+            gone |= {i for i in self.goes_with(e) if self.m.by_id(i).is_a("IfcFeatureElement") or self.m.by_id(i).is_a("IfcPort") or getattr(self.m.by_id(i), "FillsVoids", None)}
+        named = None
+        if given is not None:
+            named = self.spatial_parent(given)
+            up = named
+            while up is not None:
+                if up.id() in gone:
+                    raise DataspatiumError("container %s #%d %r is deleted in the same step%s; name one that stays" % (named.is_a(), named.id(), _ifc_text(named.Name) or "",
+                                           "" if up.id() == named.id() else ", or lies in what is"))
+                up = self.whole_of(up)
+        plan = []
+        for e in targets:
+            label = "%s #%d %r" % (e.is_a(), e.id(), _ifc_text(getattr(e, "Name", None)) or "")
+            inside, below = self.held_by(e)
+            if e.is_a("IfcElement"):
+                inside = [p for a in ("IsDecomposedBy", "IsNestedBy") for r in (getattr(e, a, None) or ()) for p in (r.RelatedObjects or ()) if p.is_a("IfcElement")]
+            inside, below = [x for x in inside if x.id() not in gone], [x for x in below if x.id() not in gone]
+            if not inside and not below:
+                continue
+            to = named if named is not None else self.nearest_container(e, gone)
+            if to is None:
+                raise DataspatiumError("%s lies in no container that could take its contents (%s); name one in container, or give contents: delete" % (label, self.counted(inside + below)))
+            where = "%s #%d %r" % (to.is_a(), to.id(), _ifc_text(to.Name) or "")
+            if inside and (to.is_a("IfcProject") or to.is_a("IfcSpatialZone")):
+                raise DataspatiumError("IFC contains no elements in %s, so it cannot take the contents of %s (%s); name a site, a building, a storey or a space" % (where, label, self.counted(inside)))
+            allowed = self.spatial_children(to.is_a())
+            wrong = [x for x in below if x.is_a() not in allowed]
+            if wrong:
+                raise DataspatiumError("IFC does not put %s under %s in %s, so it cannot take the contents of %s; name another container, or give contents: delete"
+                                       % (wrong[0].is_a(), where, self.schema_def().name(), label))
+            storeys = [x for x in below if x.is_a("IfcBuildingStorey")]
+            if storeys:
+                building = to if to.is_a("IfcBuilding") else self.building_of(to)
+                taken = {str(s.Name or "").strip().lower() for s in (self.storeys_of(building) if building is not None else ()) if s.id() not in gone and s not in storeys}
+                twice = next((s for s in storeys if str(s.Name or "").strip().lower() in taken), None)
+                if twice is not None:
+                    raise DataspatiumError("%s has a storey named %r already, so storey #%d of %s cannot move there; rename it first" % (where, _ifc_text(twice.Name) or "", twice.id(), label))
+            follow = self.placed_on(e, gone)
+            if follow and (_cs_placement(to.ObjectPlacement) is None or any(_cs_placement(p) is None or not p.RelativePlacement.is_a("IfcAxis2Placement3D") for p in follow)):
+                raise DataspatiumError("the contents of %s cannot be placed in %s without moving: a placement there is not a local placement the core can follow" % (label, where))
+            plan.append((e, to, inside, below, follow))
+        for e, to, inside, below, follow in plan:
+            for p in follow:
+                world = _cs_placement(p)
+                p.PlacementRelTo = to.ObjectPlacement
+                self.set_local(p, _cs_compose(_cs_invert(_cs_placement(to.ObjectPlacement)), world))
+            self.take_in(to, inside, to.is_a("IfcElement"))
+            self.take_in(to, below, True)
+            for x in below:
+                self.fit_spatial(x, to)
+            for x in inside + below:
+                self.touch(x)
+            self.notes.append("what %s %r held went to %s %r, where it stands: %s" % (e.is_a(), _ifc_text(getattr(e, "Name", None)) or "", to.is_a(), _ifc_text(to.Name) or "", self.counted(inside + below)))
+
+    def placed_on(self, e, gone):
+        """The placements relative to e's own that something that stays has, which must follow when e goes."""
+        own = getattr(e, "ObjectPlacement", None)
+        if own is None or any(x.id() not in gone for x in (own.PlacesObject or ())):
+            return []
+        return [p for p in self.m.get_inverse(own) if p.is_a("IfcLocalPlacement") and p.PlacementRelTo is not None and p.PlacementRelTo.id() == own.id()
+                and (not p.PlacesObject or any(x.id() not in gone for x in p.PlacesObject))]
+
+    def take_in(self, holder, items, aggregate):
+        """Items taken out of the relationship that holds them and put in the holder's: aggregated in it (IfcRelAggregates) or
+        contained in it (IfcRelContainedInSpatialStructure), one relationship a holder."""
+        import ifcopenshell.guid
+        if not items:
+            return
+        moved, old = {x.id() for x in items}, {}
+        for x in items:
+            for r in list(getattr(x, "ContainedInStructure", None) or ()) + list(getattr(x, "Decomposes", None) or ()) + list(getattr(x, "Nests", None) or ()):
+                old[r.id()] = r
+        for r in old.values():
+            attribute = "RelatedElements" if r.is_a("IfcRelContainedInSpatialStructure") else "RelatedObjects"
+            rest = [x for x in getattr(r, attribute) if x.id() not in moved]
+            if rest:
+                setattr(r, attribute, rest)
+            else:
+                self.remove_relation(r)
+        cls, inverse, relating, related = (("IfcRelAggregates", "IsDecomposedBy", "RelatingObject", "RelatedObjects") if aggregate else
+                                           ("IfcRelContainedInSpatialStructure", "ContainsElements", "RelatingStructure", "RelatedElements"))
+        rel = next((r for r in (getattr(holder, inverse, None) or ()) if r.is_a(cls)), None)
+        if rel is None:
+            self.m.create_entity(cls, GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, **{relating: holder, related: items})
+        else:
+            setattr(rel, related, list(getattr(rel, related)) + items)
+
+    def fit_spatial(self, x, holder):
+        """A spatial element moved under another holder: CompositionType as create_spatial gives it (PARTIAL in one of its own
+        class), and a storey's Elevation above its new building's origin (not in IFC 4.3)."""
+        if getattr(x, "CompositionType", None) in ("PARTIAL", "ELEMENT"):
+            x.CompositionType = "PARTIAL" if x.is_a() == holder.is_a() else "ELEMENT"
+        if x.is_a("IfcBuildingStorey") and self.m.schema != "IFC4X3" and x.Elevation is not None:
+            building = self.building_of(x)
+            base, own = (_cs_placement(building.ObjectPlacement) if building is not None else None), _cs_placement(x.ObjectPlacement)
+            if own is not None and x.ObjectPlacement is not None:
+                x.Elevation = round(own[3][2] - (base[3][2] if base is not None else 0.0), 9) + 0.0
 
     def op_set_site(self, op):
         """The model's place on earth: the site's WGS 84 position (compound plane angles, every part signed), its height above the sea
