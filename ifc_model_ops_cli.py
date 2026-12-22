@@ -8,10 +8,12 @@
     ifc-model-ops check <steps.json>                   the steps against the catalogue's schemas and limits, without a model
     ifc-model-ops apply <in.ifc> <steps.json> -o <out.ifc> [--changeset-id ID] [--dry-run]
                                                        a change set applied, with what each step created, changed and deleted
+    ifc-model-ops merge <base.ifc> <other.ifc>... -o <out.ifc> [--guid-conflict new|base|other]
+                                                       models merged into one file (merge_models), with its report
 
 A steps file is a JSON list of steps (each {"tool": <operation>, ...its arguments}), or an object with that list as "steps" and
 optionally "changeset_id". Results and errors are JSON on standard output. Exit codes: 0 ok, 1 steps refused (by the catalogue's
-schemas or by the core), 2 usage or file errors.
+schemas or by the core) or models the core does not merge, 2 usage or file errors.
 
 Errors are objects {code, message, step, field, hint}: code a stable text (ERROR_CODES), step the step's number counted from 1
 (as the core counts them) or null, field the JSON path of the argument at fault when it is known (``steps[2].start``: the index
@@ -430,6 +432,33 @@ def run_changeset(model, steps, changeset_id=None, findings_limit=50, cat=None):
             "global_ids": cs.global_ids() if changeset_id is not None else None}
 
 
+def merge_files(base, others, output, guid_conflict="new"):
+    """Merge IFC files into one with the core's merge_models and write it: ({ok, output, base, others, ...the report}, exit code),
+    or ({ok: false, errors}, 1) when the core refuses the models and ({ok: false, errors}, 2) for a file error."""
+    _, err = ifc_path(output, False)
+    if err:
+        err["field"] = "output"
+        return {"ok": False, "errors": [err]}, 2
+    models = []
+    for field, path in [("base", base)] + [("others[%d]" % n, p) for n, p in enumerate(others)]:
+        model, err = open_model(path)
+        if err:
+            err["field"] = field
+            return {"ok": False, "errors": [err]}, 2
+        models.append(model)
+    try:
+        merged, report = core.merge_models(models[0], models[1:], guid_conflict=guid_conflict)
+    except core.ModelOpsError as exc:
+        found = getattr(exc, "report", None) or {}
+        return {"ok": False, "errors": [error("model_error", str(exc), hint="Convert the models to the base's schema and units first, "
+                                              "or choose another --guid-conflict.")], "issues": found.get("issues")}, 1
+    err = save_model(merged, output)
+    if err:
+        err["field"] = "output"
+        return {"ok": False, "errors": [err]}, 2
+    return {"ok": True, "output": output, "base": base, "others": list(others), **report}, 0
+
+
 # ---- the command line ------------------------------------------------------------------------------------------------------
 def _print(obj):
     print(json.dumps(obj, ensure_ascii=False, indent=2))
@@ -469,11 +498,18 @@ def parser():
     a.add_argument("-o", "--output", help="the IFC file to write (required unless --dry-run)")
     a.add_argument("--changeset-id", help="derive the new GlobalIds from this id, so that a replay gives the same ones")
     a.add_argument("--dry-run", action="store_true", help="apply in memory and report, without writing")
+    m = sub.add_parser("merge", help="merge IFC models into one file", epilog=ATTRIBUTION)
+    m.add_argument("base", help="the IFC file whose project, units and contexts the merged file keeps")
+    m.add_argument("others", nargs="+", help="the IFC files merged into it, in this order")
+    m.add_argument("-o", "--output", required=True, help="the IFC file to write")
+    m.add_argument("--guid-conflict", choices=core.MERGE_CHOICES, default="new",
+                   help="a GlobalId both have with other content: new gives the other's a new GlobalId (the default), base keeps "
+                        "the base's, other puts the other's in its place")
     return p
 
 
 def main(argv=None):
-    """The command line; returns the exit code (0 ok, 1 steps refused, 2 usage or file errors)."""
+    """The command line; returns the exit code (0 ok, 1 steps refused or models not merged, 2 usage or file errors)."""
     try:
         sys.stdout.reconfigure(encoding="utf-8")
     except Exception:
@@ -495,6 +531,10 @@ def main(argv=None):
             return 2
         _print(found)
         return 0
+    if args.command == "merge":
+        result, code = merge_files(args.base, args.others, args.output, args.guid_conflict)
+        _print(result)
+        return code
     data, err = _read_json(args.steps)
     if err:
         _print({"ok": False, "errors": [err]})

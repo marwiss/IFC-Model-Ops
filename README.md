@@ -471,6 +471,23 @@ for every program that models through them: buttons and the mouse, code and AI, 
   as parts. In IFC 4.3 `set_group` now makes an IfcBuiltSystem and serves the buildings by IfcRelReferencedInSpatialStructure, and a
   distribution system takes ports; `delete_elements` deletes the ports on what it deletes. A stair's flights as parts of their own,
   nested components other than ports, and the copying of ports are not made yet.
+- **Merging models** (not an operation of the catalogue, so a server that applies change sets is not concerned):
+  `merge_models(base, others, guid_conflict="new")` makes one IFC file of a model and its linked models, such as architecture,
+  structure and building services, each its own file, and returns it with a report; the inputs are not changed. The result keeps
+  the base's STEP ids, IfcProject, units and representation contexts. Each other model's project is the base's, so its sites (or the
+  buildings and facilities right under its project) come under the base's project with what they contain; its shapes use the base's
+  contexts of the same type, identifier and view (one the base lacks comes along), and its placements and owner histories stay as
+  they are, as the models of a federation share their coordinates. Identity is by GlobalId: an object both have with the same
+  content is kept once, and so is a site, building or storey of the same class whatever its content, so that a federation that
+  shares its spatial structure gets one building with both models' contents. A GlobalId both have with other content is decided
+  by `guid_conflict`: `new` gives the other's a new GlobalId, `base` keeps the base's (the other's relationships relate it instead)
+  and `other` puts the other's in its place. A relationship relates nothing twice that IFC relates once (an element stays in one
+  storey, of one type), and a type both have takes both models' occurrences. The schemas and the units of length, area, volume and
+  plane angle must be the same; a model that differs is refused. The result is checked with IfcOpenShell (the schema, and the
+  EXPRESS WHERE, global and UNIQUE rules on what the merge made or changed) and refused when it has anything the inputs do not. The
+  report gives per model the products and objects added, the objects merged by GlobalId, the GlobalIds renewed, the base's kept or
+  replaced and the relationships re-pointed, joined and dropped, and lists the GlobalId conflicts with how each was decided. The
+  approach follows IFC-DB's merge. Materials, classification systems and the like are not merged by name: a model brings its own.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
@@ -493,6 +510,7 @@ The command line, `ifc-model-ops` (or `python -m ifc_model_ops_cli`):
     ifc-model-ops describe create_wall               an operation's schema, limits and examples, as JSON
     ifc-model-ops check steps.json                   the steps against the catalogue's schemas and limits, without a model
     ifc-model-ops apply in.ifc steps.json -o out.ifc [--changeset-id ID] [--dry-run]
+    ifc-model-ops merge base.ifc other.ifc... -o out.ifc [--guid-conflict new|base|other]
 
 A steps file is a JSON list of steps, each `{"tool": <operation>, ...its arguments}` as in a change set, or an object with that
 list as `steps` and optionally a `changeset_id`. `apply` checks the steps against the catalogue, applies them with the core and
@@ -500,8 +518,10 @@ prints JSON: per step what it created (with the ref and the GlobalId), changed a
 findings on its elements; `after_steps` for the work after the steps (joins, quantities); `refs`, each ref's GlobalId; `summary`,
 the classes and counts created, changed and deleted; the core's `notes`; and the findings of the schema check of the whole model.
 `--dry-run` applies in memory and writes nothing. With `--changeset-id` the new GlobalIds are derived from the id, so that a
-replay gives the same ones and a change set applied once is refused the second time. The exit code is 0 when all went well, 1
-when the catalogue or the core refused a step, and 2 for a usage or file error. `--version` and `--help` show the attribution.
+replay gives the same ones and a change set applied once is refused the second time. `merge` merges the files with
+`merge_models` (above), the first as the base and the others in their order, writes the result and prints the report as JSON with
+`ok` and `output`. The exit code is 0 when all went well, 1 when the catalogue or the core refused a step or the models, and 2 for
+a usage or file error. `--version` and `--help` show the attribution.
 
 The MCP server, `ifc-model-ops-mcp` (or `python -m ifc_model_ops_mcp`), speaks JSON-RPC 2.0 over standard input and output, one
 message per line (initialize, notifications/initialized, ping, tools/list, tools/call), and is written with the standard library

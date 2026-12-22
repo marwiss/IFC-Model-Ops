@@ -22,6 +22,8 @@ and writes it. The one file the module reads is the catalogue, and only when ``c
   steps give the same GlobalIds wherever they run; a derived GlobalId the model holds already is refused.
 - ``new_model()`` is a new model as a client starts one, and ``facts(model)`` the facts of a model that the conformance cases
   compare (conformance/README.md): what every copy of the core must give for the same steps, on any version of IfcOpenShell.
+- ``merge_models(base, others)`` makes one model of a model and its linked models (B-199): identity by GlobalId, the base's
+  project, units and contexts kept. It is not an operation of the catalogue.
 
 The names keep those of the code they came from (Dataspatium's ``python/dataspatium.py``, where the core was written, and
 Dataregium's copy ``opencde/ifcgraph/ops.py``), so that each copy is a diff away from the others; ``ChangeSet``, ``topology``,
@@ -18121,9 +18123,618 @@ def catalogue():
     raise FileNotFoundError("ifc-model-ops: the catalogue is neither ifc_model_ops.json nor model-ops.json in " + here)
 
 
+# ---- merging models (B-199) --------------------------------------------------------------------------------------------------
+# A model and its linked models (architecture, structure, building services ...) made one IFC file. This is not an operation of
+# the catalogue: a change set changes one model, and the servers that apply change sets are not concerned. The approach follows
+# IFC-DB's merge (ifc_db/merge.py), done on IfcOpenShell's files instead of a graph: identity by GlobalId, the same content kept
+# once, a choice where the content differs, and the base's project, units and representation contexts kept.
+MERGE_CHOICES = ("new", "base", "other")
+MERGE_UNITS = ("LENGTHUNIT", "AREAUNIT", "VOLUMEUNIT", "PLANEANGLEUNIT")  # the units every model merged must share with the base
+_MERGE_SKIP = ("GlobalId", "OwnerHistory")  # what does not count in an instance's content
+_MERGE_NAMES = {}
+_MERGE_ROLES = {}
+
+
+def _merge_names(e):
+    """[(index, name)] of an instance's explicit attributes; the derived ones are left out."""
+    key = tuple(str(e.is_a(True)).split(".", 1))
+    found = _MERGE_NAMES.get(key)
+    if found is None:
+        decl = _ifc_schema(key[0]).declaration_by_name(key[1])
+        found = [(k, a.name()) for k, (a, derived) in enumerate(zip(decl.all_attributes(), decl.derived())) if not derived]
+        _MERGE_NAMES[key] = found
+    return found
+
+
+def _merge_context_key(e):
+    """What makes two geometric representation contexts the same, as IFC-DB's merge has it: the kind, the identifier, the
+    dimension of a root context, and a sub-context's view and parent; None for any other instance."""
+    if not e.is_a("IfcGeometricRepresentationContext"):
+        return None
+    if e.is_a("IfcGeometricRepresentationSubContext"):
+        return ("sub", e.ContextType, e.ContextIdentifier, e.TargetView, _merge_context_key(e.ParentContext) if e.ParentContext else None)
+    return ("root", e.ContextType, e.ContextIdentifier, e.CoordinateSpaceDimension)
+
+
+def _merge_roles(schema, target, referrer, attribute):
+    """The inverse attributes of the class ``target`` that hold at most one ``referrer`` by its ``attribute`` (ContainedInStructure,
+    Decomposes, IsTypedBy ...), by name."""
+    key = (schema, target, referrer, attribute)
+    found = _MERGE_ROLES.get(key)
+    if found is None:
+        s = _ifc_schema(schema)
+        chain, d = set(), s.declaration_by_name(referrer)
+        while d is not None:
+            chain.add(d.name())
+            d = d.supertype()
+        found = [inv.name() for inv in s.declaration_by_name(target).all_inverse_attributes()
+                 if inv.attribute_reference().name() == attribute and inv.entity_reference().name() in chain
+                 and (not inv.type_of_aggregation_string() or inv.bound2() == 1)]
+        _MERGE_ROLES[key] = found
+    return found
+
+
+def _merge_unit(model, kind):
+    """(scale to SI, name) of a model's unit of a kind; (None, None) for a model without one."""
+    import ifcopenshell.util.unit
+    unit = ifcopenshell.util.unit.get_project_unit(model, kind)
+    if unit is None:
+        return None, None
+    name = ("%s%s" % (unit.Prefix or "", unit.Name)) if unit.is_a("IfcSIUnit") else str(unit.Name)
+    try:
+        return float(ifcopenshell.util.unit.calculate_unit_scale(model, kind)), name.lower()
+    except Exception:
+        return None, name.lower()
+
+
+class _MergeContent:
+    """The content of the instances of one file, as merge_models compares them: an instance with a GlobalId by its GlobalId (or the
+    text ``fixed`` gives it), a geometric representation context by its key, and every other instance by its class and its
+    attributes, the GlobalId and the owner history left out."""
+
+    def __init__(self, fixed=None):
+        import ifcopenshell
+        self.fixed, self.memo, self.instance = fixed or {}, {}, ifcopenshell.entity_instance
+
+    def ref(self, e):
+        i = e.id()
+        if i in self.fixed:
+            return self.fixed[i]
+        if e.is_a("IfcRoot"):
+            return "G" + str(e.GlobalId)
+        key = _merge_context_key(e)
+        return ("C",) + key if key is not None else self.of(e)
+
+    def value(self, v):
+        if isinstance(v, self.instance):
+            return self.ref(v) if v.id() else (v.is_a(), self.value(v.wrappedValue))
+        if isinstance(v, (tuple, list)):
+            return tuple(self.value(x) for x in v)
+        return repr(v)
+
+    def of(self, e, skip=()):
+        """The content of an instance as a SHA-256; ``skip`` leaves out more attributes by name."""
+        import hashlib
+        i = e.id()
+        if not skip and i in self.memo:
+            return self.memo[i]
+        if not skip:
+            self.memo[i] = "cycle"
+        body = (e.is_a(), tuple(None if n in _MERGE_SKIP or n in skip else self.value(e[k]) for k, n in _merge_names(e)))
+        h = hashlib.sha256(repr(body).encode("utf-8", "surrogatepass")).hexdigest()
+        if not skip:
+            self.memo[i] = h
+        return h
+
+
+def _merge_pairs(u, v):
+    """The instances that lie in the same place of two values of the same form."""
+    import ifcopenshell
+    if isinstance(u, ifcopenshell.entity_instance) and isinstance(v, ifcopenshell.entity_instance):
+        if u.id() and v.id():
+            yield u, v
+    elif isinstance(u, (tuple, list)) and isinstance(v, (tuple, list)) and len(u) == len(v):
+        for a, b in zip(u, v):
+            yield from _merge_pairs(a, b)
+
+
+def _merge_refs(model, e):
+    """The instances an instance refers to directly (typed values left out)."""
+    return [x for x in model.traverse(e, max_levels=1)[1:] if x.id()]
+
+
+class _Merger:
+    """The merged model as it grows: merge_models copies the base and adds the other models one after the other."""
+
+    def __init__(self, result, base, choice):
+        self.r, self.base, self.choice = result, base, choice
+        self.schema = str(result.schema_identifier).upper()
+        self.created = set()  # the result's STEP ids that the merge made
+        self.sources = {}  # the result's STEP id -> (the input file, its STEP id there), for what the merge made or changed
+        self.conflicts = []
+
+    def source(self, i):
+        return self.sources.get(i, (self.base, i))
+
+    def occupants(self, target, referrer, attribute, me):
+        """What already holds ``target`` in a role it can have once (by ``referrer``'s ``attribute``), other than ``me``."""
+        out = []
+        for name in _merge_roles(self.schema, target.is_a(), referrer, attribute):
+            v = getattr(target, name, None)
+            for x in (v if isinstance(v, (tuple, list)) else () if v is None else (v,)):
+                if x.id() != me.id():
+                    out.append(x)
+        return out
+
+    def add(self, o, index):
+        import ifcopenshell
+        import ifcopenshell.guid
+        import ifcopenshell.util.element
+        r, choice = self.r, self.choice
+        rep = {"input": index, "instances_added": 0, "products_added": 0, "objects_added": 0, "relationships_added": 0,
+               "objects_merged": 0, "global_ids_renewed": 0, "kept_base": 0, "replaced_base": 0, "relationships_repointed": 0,
+               "relationships_joined": 0, "relationships_dropped": 0, "links_dropped": 0, "base_links_removed": 0, "contexts_added": 0}
+        mapped = {}  # the other's STEP id -> the result's instance that stands for it
+        mine, theirs = _MergeContent(), _MergeContent()  # the other's content, and the result's
+
+        def walk(x, y):
+            """Map what two instances hold alike, attribute by attribute: the placement of a storey both have, the shape of a
+            wall both have, so that what refers to them in the other model refers to the result's; never what an object of the
+            other model that comes over itself refers to (its placement is its own: IFC2X3 places one object by a placement)."""
+            stack = [(x, y)]
+            while stack:
+                a, b = stack.pop()
+                for k, n in _merge_names(a):
+                    if n in _MERGE_SKIP:
+                        continue
+                    for p, q in _merge_pairs(a[k], b[k]):
+                        if p.id() in mapped or p.is_a("IfcRoot") or p.is_a() != q.is_a() or mine.value(p) != theirs.value(q):
+                            continue
+                        if any(u.is_a("IfcRoot") and (u.id() not in mapped or u.id() in own) for u in o.get_inverse(p)):
+                            continue
+                        mapped[p.id()] = q
+                        stack.append((p, q))
+
+        # The project, the contexts, the units and the applications are the base's.
+        projects = r.by_type("IfcProject")
+        if not projects:
+            raise ModelOpsError("the base model has no IfcProject")
+        project = projects[0]
+        for p in o.by_type("IfcProject"):
+            mapped[p.id()] = project
+        contexts = {}
+        for c in r.by_type("IfcGeometricRepresentationContext"):
+            contexts.setdefault(_merge_context_key(c), c)
+        for c in o.by_type("IfcGeometricRepresentationContext"):
+            if _merge_context_key(c) in contexts:
+                mapped[c.id()] = contexts[_merge_context_key(c)]
+        for cls in ("IfcNamedUnit", "IfcDerivedUnit", "IfcMonetaryUnit", "IfcUnitAssignment"):
+            known = {}
+            for u in r.by_type(cls):
+                known.setdefault(theirs.of(u), u)
+            for u in o.by_type(cls):
+                if u.id() not in mapped and mine.of(u) in known:
+                    mapped[u.id()] = known[mine.of(u)]
+        for entity, _label, names in UNIQUE_RULES.get(_ifc_family(r), []):
+            try:
+                ours, others = r.by_type(entity), o.by_type(entity)
+            except Exception:
+                continue
+            keys = {}
+            for u in ours:
+                if not u.is_a("IfcRoot"):
+                    keys.setdefault(tuple(_ifc_value_key(getattr(u, n)) for n in names), u)
+            for u in others:
+                b = keys.get(tuple(_ifc_value_key(getattr(u, n)) for n in names))
+                if b is not None and u.id() not in mapped and (entity == "IfcApplication" or mine.of(u) == theirs.of(b)):
+                    mapped[u.id()] = b  # one application of an identifier, as the schema has it
+
+        # Identity by GlobalId.
+        spatial = ("IfcSpatialStructureElement",) if self.schema == "IFC2X3" else ("IfcSpatialElement",)
+        renewed, replaced, joins, walks = {}, [], {}, []
+        for x in o.by_type("IfcRoot"):
+            if x.id() in mapped:
+                continue
+            try:
+                b = r.by_guid(x.GlobalId)
+            except Exception:
+                b = None
+            if b is None:
+                continue
+            alike = x.is_a() == b.is_a()
+            conflict = {"input": index, "global_id": x.GlobalId, "ifc_class": x.is_a(), "base_class": b.is_a()}
+            if alike and mine.of(x) == theirs.of(b):
+                mapped[x.id()] = b
+                rep["objects_merged"] += 1
+                walks.append((x, b))
+                continue
+            if alike and any(x.is_a(s) for s in spatial) and not b.is_a("IfcProject"):
+                mapped[x.id()] = b  # one site, building or storey, both models' contents under it
+                rep["objects_merged"] += 1
+                walks.append((x, b))
+                conflict["resolution"] = "merged"
+            elif choice == "base" or b.is_a("IfcProject"):
+                rep["kept_base"] += 1
+                conflict["resolution"] = "base"
+                if alike and x.is_a("IfcRelationship") and not b.is_a("IfcProject"):
+                    joins[x.id()] = b  # the base's relationship keeps its own and takes in what the other's relates more
+                else:
+                    mapped[x.id()] = b
+                    if alike:
+                        walks.append((x, b))
+            elif choice == "other":
+                replaced.append((x, b))
+                mapped[x.id()] = b  # until its own instance is made
+                rep["replaced_base"] += 1
+                conflict["resolution"] = "other"
+            else:
+                renewed[x.id()] = ifcopenshell.guid.new()
+                rep["global_ids_renewed"] += 1
+                conflict["resolution"] = "new"
+                conflict["new_global_id"] = renewed[x.id()]
+            self.conflicts.append(conflict)
+        own = {x.id() for x, _b in replaced}
+        for x, b in walks:
+            walk(x, b)
+
+        # What comes over: every rooted instance that stands for none of the result's, what it refers to, and the loose instances
+        # that belong to what comes (styles, layers), never the other's STEP id guard.
+        taken = set()
+
+        def close(starts):
+            stack = list(starts)
+            while stack:
+                for q in _merge_refs(o, stack.pop()):
+                    if q.id() not in mapped and q.id() not in taken:
+                        taken.add(q.id())
+                        stack.append(q)
+
+        roots = [x for x in o.by_type("IfcRoot") if x.id() not in mapped]
+        taken.update(x.id() for x in roots)
+        close(roots)
+        close([x for x, _b in replaced])
+        guards = {g.id() for g, _n in _ifc_guards(o)}
+        loose = [e for e in o if e.id() not in taken and e.id() not in mapped and e.id() not in guards and not e.is_a("IfcRoot")
+                 and not o.get_total_inverses(e)]
+        looseness = set()
+        grew = True
+        while grew:
+            grew = False
+            for e in loose:
+                if e.id() not in taken and any(q.id() in taken for q in _merge_refs(o, e)):
+                    taken.add(e.id())
+                    looseness.add(e.id())
+                    close([e])
+                    grew = True
+
+        # The instances made, empty, in the other's order; a replaced instance keeps its STEP id where its class stays.
+        copies, old = {}, []
+        for i in sorted(taken):
+            c = r.create_entity(o.by_id(i).is_a())
+            copies[i] = c
+            self.created.add(c.id())
+            self.sources[c.id()] = (o, i)
+        others_ids = set()
+        for x, b in replaced:
+            old.extend(q for q in _merge_refs(r, b) if not q.is_a("IfcRoot"))
+            if x.is_a() == b.is_a():
+                t = b
+            else:
+                t = r.create_entity(x.is_a())
+                self.created.add(t.id())
+                ifcopenshell.util.element.replace_element(b, t)
+                r.remove(b)
+            self.sources[t.id()] = (o, x.id())
+            mapped[x.id()] = copies[x.id()] = t
+            others_ids.add(t.id())
+
+        def target(v):
+            i = v.id()
+            if i in mapped:
+                return mapped[i]
+            if i in copies:
+                return copies[i]
+            raise ModelOpsError("merge: #%d of model %d has nothing in the merged model" % (i, index))
+
+        def conv(v):
+            if isinstance(v, ifcopenshell.entity_instance):
+                return target(v) if v.id() else r.create_entity(v.is_a(), conv(v.wrappedValue))
+            if isinstance(v, (tuple, list)):
+                return tuple(conv(x) for x in v)
+            return v
+
+        fresh = {c.id() for c in copies.values()} - others_ids  # what this model brings
+
+        def existing(t):
+            return t.id() not in fresh
+
+        fixed = {i: "G" + g for i, g in renewed.items()}
+        same_rel = {}
+
+        def duplicate(x, name, t, me):
+            """Whether the result already has a relationship of x's class that relates t as x does, with the same other side."""
+            cands = [q for q in r.get_inverse(t) if q.is_a() == x.is_a() and q.id() != me.id() and t in (getattr(q, name, None) or ())]
+            if not cands:
+                return False
+            if "mine" not in same_rel:
+                same_rel["mine"], same_rel["theirs"] = _MergeContent(fixed), _MergeContent()
+            skip = (name, "Name", "Description")
+            here = same_rel["mine"].of(x, skip)
+            return any(same_rel["theirs"].of(q, skip) == here for q in cands)
+
+        dropped = []
+
+        def settle(x, t):
+            """Give t the other's attributes of x, with what the result has standing in; a relationship relates nothing twice that
+            IFC relates once, and joins the result's where IFC allows one (the occurrences of a type both have)."""
+            rel, droppable = x.is_a("IfcRelationship"), x.id() in looseness or x.is_a("IfcRelationship")
+            values, join, repointed = {}, joins.get(x.id()), False
+            for k, n in _merge_names(x):
+                v = x[k]
+                if n == "GlobalId":
+                    values[k] = renewed.get(x.id(), v)
+                    continue
+                if isinstance(v, ifcopenshell.entity_instance) and v.id():
+                    tv = target(v)
+                    if existing(tv) and tv.id() != t.id():
+                        repointed = True
+                        held = self.occupants(tv, x.is_a(), n, t) if droppable else []
+                        if held:
+                            if rel and len(held) == 1 and held[0].is_a() == x.is_a():
+                                join = join or held[0]
+                            else:
+                                return "dropped"
+                    values[k] = tv
+                elif droppable and isinstance(v, tuple) and v and all(isinstance(m, ifcopenshell.entity_instance) and m.id() for m in v):
+                    keep = []
+                    for m in v:
+                        tm = target(m)
+                        if existing(tm):
+                            repointed = True
+                            held = self.occupants(tm, x.is_a(), n, t)
+                            if held and tm.id() in others_ids and all(h.id() not in fresh and h.is_a("IfcRelationship") for h in held):
+                                for h in held:  # the other's replaces the base's: the base's relationship lets it go
+                                    left = tuple(e for e in (getattr(h, n, None) or ()) if e.id() != tm.id())
+                                    rep["base_links_removed"] += 1
+                                    if left:
+                                        setattr(h, n, left)
+                                        self.sources.setdefault(h.id(), self.source(h.id()))
+                                    elif not r.get_total_inverses(h):
+                                        self.sources.pop(h.id(), None)
+                                        r.remove(h)
+                            elif held or (rel and duplicate(x, n, tm, t)):
+                                rep["links_dropped"] += 1
+                                continue
+                        if tm not in keep:
+                            keep.append(tm)
+                    if not keep:
+                        return "dropped"
+                    values[k] = tuple(keep)
+                else:
+                    values[k] = conv(v)
+            if join is not None:
+                grown = False
+                for k, n in _merge_names(x):
+                    old_v = getattr(join, n, None)
+                    if isinstance(values.get(k), tuple) and isinstance(old_v, tuple):
+                        more = tuple(m for m in values[k] if m not in old_v)
+                        if more:
+                            join[k] = old_v + more
+                            grown = True
+                if not grown:
+                    return "dropped"
+                self.sources.setdefault(join.id(), self.source(join.id()))
+                return "joined"
+            for k, value in values.items():
+                t[k] = value
+            if rel and repointed:
+                rep["relationships_repointed"] += 1
+            return "set"
+
+        order = sorted(copies, key=lambda i: (o.by_id(i).is_a("IfcRelationship"), i))
+        for i in order:
+            x, t = o.by_id(i), copies[i]
+            done = settle(x, t)
+            if done != "set":
+                if x.id() in looseness or x.is_a("IfcRelationship"):
+                    dropped.append(t)
+                    rep["relationships_joined" if done == "joined" else "relationships_dropped"] += 1 if x.is_a("IfcRelationship") else 0
+                else:
+                    raise ModelOpsError("merge: #%d %s of model %d cannot be carried over" % (i, x.is_a(), index))
+        gone = set()
+        for t in dropped:
+            if not r.get_total_inverses(t):
+                gone.add(t.id())
+                self.sources.pop(t.id(), None)
+                r.remove(t)
+
+        # Root contexts the base has none of join the base's project.
+        for i, c in copies.items():
+            if c.id() not in gone and c.is_a("IfcGeometricRepresentationContext") and not c.is_a("IfcGeometricRepresentationSubContext"):
+                project.RepresentationContexts = tuple(project.RepresentationContexts or ()) + (c,)
+                self.sources.setdefault(project.id(), self.source(project.id()))
+                rep["contexts_added"] += 1
+
+        # What nothing refers to any more goes: the parts of what was dropped, and the old shape and placement of a replaced
+        # instance; never a rooted instance or a representation context.
+        work = [c for i, c in copies.items() if c.id() not in gone and i not in looseness and not c.is_a("IfcRoot")] + old
+        while work:
+            e = work.pop()
+            if e.id() in gone or e.is_a("IfcRoot") or e.is_a("IfcRepresentationContext") or r.get_total_inverses(e):
+                continue
+            refs = [q for q in _merge_refs(r, e) if not q.is_a("IfcRoot")]
+            gone.add(e.id())
+            self.sources.pop(e.id(), None)
+            r.remove(e)
+            work.extend(refs)
+
+        for i, c in copies.items():
+            if c.id() in gone or c.id() in others_ids:
+                continue
+            rep["instances_added"] += 1
+            if c.is_a("IfcProduct"):
+                rep["products_added"] += 1
+            if c.is_a("IfcObjectDefinition"):
+                rep["objects_added"] += 1
+            elif c.is_a("IfcRelationship"):
+                rep["relationships_added"] += 1
+        return rep
+
+
+def _merge_findings(model):
+    """IfcOpenShell's schema check of a model, as {(level, class, attribute, message without STEP ids): count}."""
+    import ifcopenshell.validate
+    logger = ifcopenshell.validate.json_logger()
+    try:
+        ifcopenshell.validate.validate(model, logger, express_rules=False)
+    except Exception as exc:
+        return {("error", None, None, "validation failed: %s" % exc): 1}
+    out = {}
+    for s in logger.statements:
+        if isinstance(s, dict):
+            inst = s.get("instance")
+            key = (str(s.get("level", "")).lower(), inst.is_a() if inst is not None else None, _ifc_text(s.get("attribute")),
+                   re.sub(r"#\d+", "#", str(s.get("message", ""))))
+            out[key] = out.get(key, 0) + 1
+    return out
+
+
+def _merge_issues(result, inputs, sources):
+    """What the merged model has wrong that its inputs do not: IfcOpenShell's schema check, the EXPRESS WHERE and global rules
+    (on what the merge made or changed, against what it came from), the UNIQUE rules and the GlobalIds."""
+    issues = []
+    before = {}
+    for model in inputs:
+        for key, n in _merge_findings(model).items():
+            before[key] = before.get(key, 0) + n
+    for key, n in sorted(_merge_findings(result).items(), key=lambda kv: tuple(str(x) for x in kv[0])):
+        if n > before.get(key, 0):
+            issues.append({"check": "schema", "level": key[0], "ifc_class": key[1], "attribute": key[2], "message": key[3],
+                           "count": n - before.get(key, 0)})
+    touched = []
+    for i in sorted(sources):
+        try:
+            touched.append(result.by_id(i))
+        except Exception:
+            continue
+    rules = _ifc_where_rules(result.schema_identifier)
+    if rules:
+        def count(model, instances, out):
+            for rule, _i in _ifc_rules_broken(model, rules, instances, values_of=instances):
+                out[rule] = out.get(rule, 0) + 1
+            return out
+        now, was, by_file = count(result, touched, {}), {}, {}
+        for i in sorted(sources):
+            f, j = sources[i]
+            by_file.setdefault(id(f), (f, []))[1].append(j)
+        for f, ids in by_file.values():
+            got = []
+            for j in ids:
+                try:
+                    got.append(f.by_id(j))
+                except Exception:
+                    continue
+            count(f, got, was)
+        for rule, n in sorted(now.items()):
+            if n > was.get(rule, 0):
+                issues.append({"check": "rule", "level": "error", "ifc_class": None, "attribute": None, "message": rule, "count": n - was.get(rule, 0)})
+        held = set()
+        for model in inputs:
+            held |= {rule for rule, _i in _ifc_rules_broken(model, rules, [], files=True)}
+        for rule, _i in sorted(_ifc_rules_broken(result, rules, [], files=True)):
+            if rule not in held:
+                issues.append({"check": "rule", "level": "error", "ifc_class": None, "attribute": None, "message": rule, "count": 1})
+    family = _ifc_family(result)
+    unique = tuple(entity for entity, _l, _n in UNIQUE_RULES.get(family, []))
+    for e in touched:
+        if unique and any(e.is_a(u) for u in unique):
+            for rule, twins in _ifc_unique_twins(result, e, family).items():
+                issues.append({"check": "unique", "level": "error", "ifc_class": e.is_a(), "attribute": None,
+                               "message": "%s: #%d shares its values with %s" % (rule, e.id(), ", ".join("#%d" % t for t in twins)), "count": 1})
+    seen = {}
+    for e in result.by_type("IfcRoot"):
+        seen[e.GlobalId] = seen.get(e.GlobalId, 0) + 1
+    for g, n in sorted(seen.items(), key=lambda kv: str(kv[0])):
+        if n > 1:
+            issues.append({"check": "global_id", "level": "error", "ifc_class": None, "attribute": "GlobalId",
+                           "message": "%d instances have the GlobalId %s" % (n, g), "count": n - 1})
+    return issues
+
+
+def merge_models(base, others, *, guid_conflict="new", check=True):
+    """Merge IFC models into one: a model and its linked models (architecture, structure, building services, each its own file)
+    become one file. Returns ``(merged, report)``; ``base`` and ``others`` are not changed. Not an operation of the catalogue.
+
+    The merged model is a copy of ``base`` with its STEP ids, its IfcProject, units and representation contexts, to which each of
+    ``others`` is added in turn. Each other model's project is the base's, so its sites (or the buildings and facilities right under
+    its project) come under the base's project, with what they contain below them; its shapes use the base's contexts of the same
+    type, identifier, dimension and view (a context the base lacks comes along and joins the base's project); its placements stay
+    as they are, as the models of a federation share their coordinates; its owner histories come along as they are, and its
+    applications, units and the like are the base's where the base has the same (IFC makes an application's identifier unique).
+
+    Identity is by GlobalId. An object of another model with a GlobalId the merged model has is the same object when its content is
+    the same (its attributes, with what it refers to, the owner history left out), and so is a site, a building, a storey or another
+    spatial element of the same class whatever its content, so that a federation that shares its spatial structure gets one
+    building with both models' contents in it. Otherwise ``guid_conflict`` decides: ``"new"`` gives the other's object a new
+    GlobalId and keeps both, ``"base"`` keeps the base's and drops the other's (its relationships relate the base's instead), and
+    ``"other"`` puts the other's in the place of the base's, keeping the GlobalId (and the STEP id where the class stays). A
+    relationship relates nothing twice that IFC relates once: an object both have stays in the base's storey, of the base's type
+    and in the base's whole (under ``"other"`` the other's), and a relationship that IFC allows once, such as a type's, takes the
+    other's occurrences in.
+
+    The schemas must be the same (``schema_identifier``), and the units of length, area, volume and plane angle; a model that
+    differs is refused with a ModelOpsError. With ``check`` the merged model is checked with IfcOpenShell (the schema, and the EXPRESS
+    WHERE, global and UNIQUE rules on what the merge made or changed) and refused when it has anything its inputs do not.
+
+    The report: ``inputs``, one record per other model (``input`` counted from 1): ``instances_added``, ``products_added``,
+    ``objects_added``, ``relationships_added``, ``objects_merged`` (by GlobalId), ``global_ids_renewed``, ``kept_base``,
+    ``replaced_base``, ``relationships_repointed`` (that relate the base's objects), ``relationships_joined``,
+    ``relationships_dropped`` (that relate nothing new), ``links_dropped``, ``base_links_removed`` and ``contexts_added``;
+    ``conflicts``, each GlobalId both had with other content: ``{input, global_id, ifc_class, base_class, resolution}``
+    (``merged``, ``new`` with ``new_global_id``, ``base`` or ``other``); and ``issues``, what the check found new (empty), or None
+    without the check."""
+    import ifcopenshell
+    if guid_conflict not in MERGE_CHOICES:
+        raise ModelOpsError("guid_conflict is one of %s, not %r" % (", ".join(MERGE_CHOICES), guid_conflict))
+    others = list(others)
+    if not others:
+        raise ModelOpsError("give at least one model to merge into the base")
+    schema = str(base.schema_identifier).upper()
+    for n, o in enumerate(others, 1):
+        if str(o.schema_identifier).upper() != schema:
+            raise ModelOpsError("model %d is %s and the base %s: only models of the same schema are merged; convert it first"
+                                % (n, o.schema_identifier, base.schema_identifier))
+    units = {kind: _merge_unit(base, kind) for kind in MERGE_UNITS}
+    for n, o in enumerate(others, 1):
+        for kind in MERGE_UNITS:
+            (a, a_name), (b, b_name) = units[kind], _merge_unit(o, kind)
+            if (a is None) != (b is None) or (a is not None and abs(a - b) > 1e-9 * max(abs(a), abs(b))):
+                raise ModelOpsError("model %d has its %s in %s and the base in %s: only models of the same units are merged; convert "
+                                    "it first" % (n, kind[:-4].lower().replace("planeangle", "plane angle"), b_name, a_name))
+    limit = sys.getrecursionlimit()
+    sys.setrecursionlimit(max(limit, 20000))
+    try:
+        result = ifcopenshell.file.from_string(base.to_string())
+        _ifc_hold_ids(result, known=(_ifc_ids.get(id(base)) or {}).get("high", 0))
+        merger = _Merger(result, base, guid_conflict)
+        inputs = [merger.add(o, n) for n, o in enumerate(others, 1)]
+        report = {"schema": result.schema_identifier, "guid_conflict": guid_conflict, "inputs": inputs, "conflicts": merger.conflicts,
+                  "issues": None}
+        if check:
+            report["issues"] = _merge_issues(result, [base] + others, merger.sources)
+            if report["issues"]:
+                exc = ModelOpsError("the merged model has %d issues that its inputs do not have, the first: %s"
+                                    % (len(report["issues"]), report["issues"][0]["message"]))
+                exc.report = report
+                raise exc
+    finally:
+        sys.setrecursionlimit(limit)
+    return result, report
+
+
 # ---- the public names --------------------------------------------------------------------------------------------------------
 # The names above keep the wheel's, so that each copy of the core is a diff away from the others. These are the ones to use.
 ChangeSet = _ChangeSet
 topology = _ifc_topology
 __all__ = ["FORM", "__version__", "ModelOpsError", "DataspatiumError", "ChangeSet", "topology", "new_model", "facts", "read_properties", "FACT_CLASSES",
-           "derived_global_id", "catalogue", "entity_attributes"]
+           "derived_global_id", "catalogue", "entity_attributes", "merge_models", "MERGE_CHOICES"]
