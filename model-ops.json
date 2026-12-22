@@ -1077,8 +1077,6 @@
         "description": "start and end are at least min_wall_length apart. thickness is null only with a type of the model; partition and load_bearing true do not go together.",
         "properties": {
           "tool": {"const": "create_wall"},
-          "through": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
-          "slant": {"type": "number", "minimum": -45, "maximum": 45},
           "storey": {
             "type": ["string", "null"],
             "maxLength": 200
@@ -1116,7 +1114,9 @@
             "type": "string",
             "enum": ["NEW", "EXISTING", "DEMOLISH", "TEMPORARY"],
             "x-enum": "statuses"
-          }
+          },
+          "slant": {"type": "number", "minimum": -45, "maximum": 45},
+          "through": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}
         },
         "required": ["tool", "storey", "start", "end", "thickness", "height", "name"],
         "additionalProperties": false
@@ -1124,8 +1124,6 @@
       "tool": {
         "type": "object",
         "properties": {
-          "through": {"type": ["array", "null"], "items": {"type": "number"}},
-          "slant": {"type": ["number", "null"]},
           "storey": {
             "type": ["string", "null"]
           },
@@ -1160,7 +1158,9 @@
           },
           "status": {
             "type": ["string", "null"]
-          }
+          },
+          "slant": {"type": ["number", "null"]},
+          "through": {"type": ["array", "null"], "items": {"type": "number"}}
         }
       },
       "limits": ["text_length", "min_wall_length", "type_tolerance", "wall_max_slant", "wall_max_arc_radius"],
@@ -1232,8 +1232,6 @@
         "description": "thickness is null only with a type of the model.",
         "properties": {
           "tool": {"const": "create_slab"},
-          "top": {"type": ["number", "null"]},
-          "falls": {"type": ["object", "null"], "description": "catalogue 1.48.0. Of fall and depth one is null; not with slope.", "properties": {"drains": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "minItems": 1, "maxItems": 50}, "fall": {"type": ["number", "null"], "exclusiveMinimum": 0}, "depth": {"type": ["number", "null"], "exclusiveMinimum": 0}, "underside": {"type": ["string", "null"], "enum": ["level", "parallel", null]}}, "required": ["drains", "fall", "depth", "underside"], "additionalProperties": false},
           "storey": {
             "type": ["string", "null"],
             "maxLength": 200
@@ -1295,7 +1293,9 @@
             },
             "required": ["direction", "angle", "rise", "at"],
             "additionalProperties": false
-          }
+          },
+          "falls": {"type": ["object", "null"], "description": "catalogue 1.48.0. Of fall and depth one is null; not with slope.", "properties": {"drains": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "minItems": 1, "maxItems": 50}, "fall": {"type": ["number", "null"], "exclusiveMinimum": 0}, "depth": {"type": ["number", "null"], "exclusiveMinimum": 0}, "underside": {"type": ["string", "null"], "enum": ["level", "parallel", null]}}, "required": ["drains", "fall", "depth", "underside"], "additionalProperties": false},
+          "top": {"type": ["number", "null"]}
         },
         "required": ["tool", "storey", "outline", "thickness", "name"],
         "additionalProperties": false
@@ -1303,8 +1303,6 @@
       "tool": {
         "type": "object",
         "properties": {
-          "top": {"type": ["number", "null"]},
-          "falls": {"type": ["object", "null"], "properties": {"drains": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}}}, "fall": {"type": ["number", "null"]}, "depth": {"type": ["number", "null"]}, "underside": {"type": ["string", "null"]}}, "required": ["drains", "fall", "depth", "underside"], "additionalProperties": false},
           "storey": {
             "type": ["string", "null"]
           },
@@ -1352,7 +1350,9 @@
             },
             "required": ["direction", "angle", "rise", "at"],
             "additionalProperties": false
-          }
+          },
+          "falls": {"type": ["object", "null"], "properties": {"drains": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}}}, "fall": {"type": ["number", "null"]}, "depth": {"type": ["number", "null"]}, "underside": {"type": ["string", "null"]}}, "required": ["drains", "fall", "depth", "underside"], "additionalProperties": false},
+          "top": {"type": ["number", "null"]}
         }
       },
       "limits": ["text_length", "min_outline_corners", "type_tolerance", "slab_max_slope", "slab_max_drains"],
@@ -1436,7 +1436,6 @@
         "description": "pitch is 0 for a flat roof and more than 0 otherwise; ridge is null unless the shape is gable, shed or gambrel; direction (catalogue 1.34.0) is null unless the shape is gable or shed, and then ridge is null; only gambrel and mansard carry lower_pitch, steeper than pitch, and break (catalogue 1.14.0), which leaves at least 0.05 m to the middle; the outline's bounding box spans at least roof_min_span along x and y. thickness is null only with a type of the model.",
         "properties": {
           "tool": {"const": "create_roof"},
-          "pitches": {"type": ["array", "null"], "items": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 75}, "minItems": 3, "maxItems": 100},
           "storey": {
             "type": ["string", "null"],
             "maxLength": 200
@@ -1487,7 +1486,8 @@
           "break": {"type": "number", "exclusiveMinimum": 0},
           "direction": {
             "type": ["number", "null"]
-          }
+          },
+          "pitches": {"type": ["array", "null"], "items": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 75}, "minItems": 3, "maxItems": 100}
         },
         "required": ["tool", "storey", "shape", "outline", "pitch", "overhang", "thickness", "ridge", "base", "name"],
         "additionalProperties": false
@@ -1495,7 +1495,6 @@
       "tool": {
         "type": "object",
         "properties": {
-          "pitches": {"type": ["array", "null"], "items": {"type": ["number", "null"]}},
           "storey": {
             "type": ["string", "null"]
           },
@@ -1539,7 +1538,8 @@
           },
           "direction": {
             "type": ["number", "null"]
-          }
+          },
+          "pitches": {"type": ["array", "null"], "items": {"type": ["number", "null"]}}
         }
       },
       "limits": ["text_length", "min_outline_corners", "roof_max_pitch", "roof_min_span", "type_tolerance", "roof_max_sides"],
@@ -3615,14 +3615,6 @@
         "description": "At least one field besides id; besides name, the fields of one kind of element: a wall start, end, through (a curved one), thickness, height, slant (a straight one) and type; a slab outline, thickness, slope, top and type; an opening, door or window offset, width, height and sill; a recess in a wall depth too; an opening in a slab outline and, a recess, depth; a roof outline, pitch or pitches, overhang and base; a stair start, end, width, base and stair; a terrain heights.",
         "properties": {
           "tool": {"const": "edit_element"},
-          "top": {"type": "number"},
-          "heights": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, "minItems": 1, "maxItems": 100},
-          "stair": {"type": "object", "properties": {"risers": {"type": ["integer", "null"], "minimum": 2, "maximum": 60}, "riser_height": {"type": ["number", "null"], "exclusiveMinimum": 0}, "tread_length": {"type": ["number", "null"], "exclusiveMinimum": 0}, "thickness": {"type": "number", "exclusiveMinimum": 0}, "landing": {"type": ["number", "null"], "minimum": 0}, "turn": {"type": ["string", "null"], "enum": ["left", "right", "straight", null]}, "first": {"type": ["integer", "null"], "minimum": 2}, "angle": {"type": ["integer", "null"], "enum": [90, 180, null]}, "rise": {"type": ["number", "null"], "exclusiveMinimum": 0}, "max_riser": {"type": ["number", "null"], "exclusiveMinimum": 0}}, "additionalProperties": false},
-          "depth": {"type": "number", "exclusiveMinimum": 0},
-          "slope": {"type": "object", "properties": {"direction": {"type": "number"}, "angle": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 60}, "rise": {"type": ["number", "null"], "exclusiveMinimum": 0}, "at": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 2, "maxItems": 2}}, "required": ["direction", "angle", "rise", "at"], "additionalProperties": false},
-          "pitches": {"type": "array", "items": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 75}, "minItems": 3, "maxItems": 100},
-          "through": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
-          "slant": {"type": "number", "minimum": -45, "maximum": 45},
           "id": {
             "type": ["integer", "string"],
             "minimum": 1,
@@ -3663,7 +3655,15 @@
             "type": ["integer", "string"],
             "minimum": 1,
             "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"
-          }
+          },
+          "slant": {"type": "number", "minimum": -45, "maximum": 45},
+          "through": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+          "pitches": {"type": "array", "items": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 75}, "minItems": 3, "maxItems": 100},
+          "slope": {"type": "object", "properties": {"direction": {"type": "number"}, "angle": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 60}, "rise": {"type": ["number", "null"], "exclusiveMinimum": 0}, "at": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 2, "maxItems": 2}}, "required": ["direction", "angle", "rise", "at"], "additionalProperties": false},
+          "depth": {"type": "number", "exclusiveMinimum": 0},
+          "stair": {"type": "object", "properties": {"risers": {"type": ["integer", "null"], "minimum": 2, "maximum": 60}, "riser_height": {"type": ["number", "null"], "exclusiveMinimum": 0}, "tread_length": {"type": ["number", "null"], "exclusiveMinimum": 0}, "thickness": {"type": "number", "exclusiveMinimum": 0}, "landing": {"type": ["number", "null"], "minimum": 0}, "turn": {"type": ["string", "null"], "enum": ["left", "right", "straight", null]}, "first": {"type": ["integer", "null"], "minimum": 2}, "angle": {"type": ["integer", "null"], "enum": [90, 180, null]}, "rise": {"type": ["number", "null"], "exclusiveMinimum": 0}, "max_riser": {"type": ["number", "null"], "exclusiveMinimum": 0}}, "additionalProperties": false},
+          "heights": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, "minItems": 1, "maxItems": 100},
+          "top": {"type": "number"}
         },
         "required": ["tool", "id"],
         "additionalProperties": false
@@ -3671,14 +3671,6 @@
       "tool": {
         "type": "object",
         "properties": {
-          "top": {"type": ["number", "null"]},
-          "heights": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}}},
-          "stair": {"type": ["object", "null"], "properties": {"risers": {"type": ["integer", "null"]}, "riser_height": {"type": ["number", "null"]}, "tread_length": {"type": ["number", "null"]}, "thickness": {"type": ["number", "null"]}, "landing": {"type": ["number", "null"]}, "turn": {"type": ["string", "null"]}, "first": {"type": ["integer", "null"]}, "angle": {"type": ["integer", "null"]}, "rise": {"type": ["number", "null"]}, "max_riser": {"type": ["number", "null"]}}, "additionalProperties": false},
-          "depth": {"type": ["number", "null"]},
-          "slope": {"type": ["object", "null"], "properties": {"direction": {"type": ["number", "null"]}, "angle": {"type": ["number", "null"]}, "rise": {"type": ["number", "null"]}, "at": {"type": ["array", "null"], "items": {"type": "number"}}}, "required": ["direction", "angle", "rise", "at"], "additionalProperties": false},
-          "pitches": {"type": ["array", "null"], "items": {"type": ["number", "null"]}},
-          "through": {"type": ["array", "null"], "items": {"type": "number"}},
-          "slant": {"type": ["number", "null"]},
           "id": {
             "type": ["integer", "string"]
           },
@@ -3726,7 +3718,15 @@
           },
           "base": {
             "type": ["number", "null"]
-          }
+          },
+          "slant": {"type": ["number", "null"]},
+          "through": {"type": ["array", "null"], "items": {"type": "number"}},
+          "pitches": {"type": ["array", "null"], "items": {"type": ["number", "null"]}},
+          "slope": {"type": ["object", "null"], "properties": {"direction": {"type": ["number", "null"]}, "angle": {"type": ["number", "null"]}, "rise": {"type": ["number", "null"]}, "at": {"type": ["array", "null"], "items": {"type": "number"}}}, "required": ["direction", "angle", "rise", "at"], "additionalProperties": false},
+          "depth": {"type": ["number", "null"]},
+          "stair": {"type": ["object", "null"], "properties": {"risers": {"type": ["integer", "null"]}, "riser_height": {"type": ["number", "null"]}, "tread_length": {"type": ["number", "null"]}, "thickness": {"type": ["number", "null"]}, "landing": {"type": ["number", "null"]}, "turn": {"type": ["string", "null"]}, "first": {"type": ["integer", "null"]}, "angle": {"type": ["integer", "null"]}, "rise": {"type": ["number", "null"]}, "max_riser": {"type": ["number", "null"]}}, "additionalProperties": false},
+          "heights": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}}},
+          "top": {"type": ["number", "null"]}
         }
       },
       "limits": ["text_length", "min_outline_corners", "min_wall_length", "roof_max_pitch", "type_tolerance", "wall_max_slant", "wall_max_arc_radius", "roof_max_sides", "slab_max_slope", "max_outline", "terrain_max_heights"],
