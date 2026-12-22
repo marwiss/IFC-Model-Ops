@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.43.0",
+  "catalogue": "1.44.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -49,7 +49,7 @@
       "value": 255,
       "unit": "characters",
       "applies": "both",
-      "where": "set_attributes: name, description, long_name, object_type and tag, as IFC's IfcLabel"
+      "where": "set_attributes: name, description, long_name, object_type and tag, as IFC's IfcLabel; set_entity_attributes: a text of an IfcLabel or an IfcIdentifier, also in a list or a typed value"
     },
     "template_properties": {
       "value": 100,
@@ -293,7 +293,9 @@
     "max_drawing_extent": {"value": 10000, "unit": "m", "applies": "both", "where": "create_drawing and update_drawing: the view volume's width, height and far, and a label's extent"},
     "max_labels": {"value": 500, "unit": "count", "applies": "both", "where": "create_drawing and update_drawing: labels"},
     "max_dimension_points": {"value": 100, "unit": "count", "applies": "both", "where": "create_dimension: points, at least 2"},
-    "max_property_values": {"value": 250, "unit": "count", "applies": "both", "where": "set_properties: the values of a list value ({\"list\": [...]}), of each of a table's two lists (defining, defined) and of an enumeration's values given as a list"}
+    "max_property_values": {"value": 250, "unit": "count", "applies": "both", "where": "set_properties: the values of a list value ({\"list\": [...]}), of each of a table's two lists (defining, defined) and of an enumeration's values given as a list"},
+    "entity_text_length": {"value": 10000, "unit": "characters", "applies": "both", "where": "set_entity_attributes: a text of a STRING other than an IfcLabel or an IfcIdentifier (attribute_length), such as an IfcText, also in a list or a typed value, and a BINARY's bits (catalogue 1.44.0)"},
+    "max_entity_values": {"value": 10000, "unit": "count", "applies": "both", "where": "set_entity_attributes: the values of one step, each attribute's value that is not null, each list and each item of a list counted, a typed value as its value (catalogue 1.44.0)"}
   },
   "enums": {
     "roof_shapes": {
@@ -7439,6 +7441,64 @@
         {
           "tool": {"ifc_class": "IfcRoadPart", "parent": "new-60", "name": "Carriageway", "long_name": null, "description": null, "predefined_type": "CARRIAGEWAY", "object_type": null, "usage_type": "LONGITUDINAL", "at": null, "elevation": null, "rotation": null},
           "operation": {"tool": "create_spatial", "ifc_class": "IfcRoadPart", "parent": "new-60", "name": "Carriageway", "predefined_type": "CARRIAGEWAY", "usage_type": "LONGITUDINAL"}
+        }
+      ]
+    },
+    {
+      "name": "set_entity_attributes",
+      "since": "1.44.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Set explicit attributes of any instance, rooted or not, to values its schema allows, as the file's records hold them.",
+      "description": "Set 1 or more explicit attributes of one instance of any class (an element, a relationship, a placement, a point, a profile, a property ...), named by id (its STEP id, GlobalId or a ref), in place, as an editor of the file's records does. attributes gives each attribute by its name in the model's schema with its value in the JSON form of a STEP value: a number (an integer for an INTEGER, any number for a REAL or NUMBER), a text, true or false for a BOOLEAN and also \"UNKNOWN\" for a LOGICAL, {\"enum\": \"VALUE\"} for an enumeration, {\"ref\": id} for an instance (a STEP id, GlobalId or ref), a list [...] for an aggregate (a list of lists for a nested one), {\"type\": \"IfcLabel\", \"value\": ...} for a value of a defined type where the attribute is a select (IfcValue, IfcMeasureValue ...), and null for $. Each value is checked against the attribute's type: the right simple type, a text of at most attribute_length characters for an IfcLabel or IfcIdentifier and entity_text_length for any other, an enumeration's own items, a reference only to an instance of a class the type allows (or a subclass), an aggregate within its bounds and a SET without repeats, a typed value only in a select that holds its type, and null only where the attribute is OPTIONAL. Refused, with what is allowed: an attribute the class lacks (the message lists those it has), an inverse or a derived one, the GlobalId (any IfcGloballyUniqueId), a change of class (change_class gives a building element another class), a reference to the instance itself or to one the model lacks, the STEP id guard, and more than max_entity_values values. Every value is checked before any is written, and a failure leaves the instance as it was. No instance is made or removed, so every STEP id stays; an instance others share (a point, a placement) changes for all of them. The entity's WHERE rules and the rules between instances are tried at the preview (the schema check, buildingSMART's rules and the EXPRESS rules at approval), not by this step.",
+      "operation": {
+        "type": "object",
+        "description": "attributes names 1 or more explicit attributes of the class of the instance id in the model's schema, each with a value in the JSON form of a STEP value; the core checks the values against the schema.",
+        "properties": {
+          "tool": {"const": "set_entity_attributes"},
+          "id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "attributes": {"type": "object", "minProperties": 1, "propertyNames": {"maxLength": 64, "pattern": "^[A-Z][A-Za-z0-9_]*$"}}
+        },
+        "required": ["tool", "id", "attributes"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {"type": ["integer", "string"]},
+          "attributes": {"type": "object"}
+        }
+      },
+      "limits": ["attribute_length", "entity_text_length", "max_entity_values"],
+      "examples": [
+        {
+          "tool": {"id": "new-57", "attributes": {"LongName": "Mezzanine over the hall and the stair", "Elevation": 1.6}},
+          "operation": {"tool": "set_entity_attributes", "id": "new-57", "attributes": {"LongName": "Mezzanine over the hall and the stair", "Elevation": 1.6}}
+        },
+        {
+          "tool": {"id": "new-12", "attributes": {"PredefinedType": {"enum": "COLUMN"}, "Tag": "C-01", "Description": null}},
+          "operation": {"tool": "set_entity_attributes", "id": "new-12", "attributes": {"PredefinedType": {"enum": "COLUMN"}, "Tag": "C-01", "Description": null}}
+        },
+        {
+          "tool": {"id": 2187, "attributes": {"Coordinates": [4.2, 0, 0]}},
+          "operation": {"tool": "set_entity_attributes", "id": 2187, "attributes": {"Coordinates": [4.2, 0, 0]}}
+        },
+        {
+          "tool": {"id": 418, "attributes": {"PlacementRelTo": {"ref": 77}, "RelativePlacement": {"ref": 419}}},
+          "operation": {"tool": "set_entity_attributes", "id": 418, "attributes": {"PlacementRelTo": {"ref": 77}, "RelativePlacement": {"ref": 419}}}
+        },
+        {
+          "tool": {"id": 5120, "attributes": {"NominalValue": {"type": "IfcLabel", "value": "EI 60"}}},
+          "operation": {"tool": "set_entity_attributes", "id": 5120, "attributes": {"NominalValue": {"type": "IfcLabel", "value": "EI 60"}}}
+        },
+        {
+          "tool": {"id": "2vNYtA1Kb0zBdS2JcHqYcE", "attributes": {"Name": "Main stair", "ObjectType": null, "PredefinedType": {"enum": "STRAIGHT_RUN_STAIR"}}},
+          "operation": {"tool": "set_entity_attributes", "id": "2vNYtA1Kb0zBdS2JcHqYcE", "attributes": {"Name": "Main stair", "ObjectType": null, "PredefinedType": {"enum": "STRAIGHT_RUN_STAIR"}}}
+        },
+        {
+          "tool": {"id": 6310, "attributes": {"CoordList": [[0, 0, 0], [4, 0, 0], [4, 3, 0]]}},
+          "operation": {"tool": "set_entity_attributes", "id": 6310, "attributes": {"CoordList": [[0, 0, 0], [4, 0, 0], [4, 3, 0]]}}
         }
       ]
     }

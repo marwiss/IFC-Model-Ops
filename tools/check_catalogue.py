@@ -275,6 +275,8 @@ TAKES_BY_OPERATION = {("cut_terrain", "id"): ("terrain",), ("copy_building", "id
                       ("create_dimension", "container"): ("site", "building", "spatial"),
                       ("create_spatial", "parent"): ("site", "building", "spatial")}
 ELEMENTS = ("element", "terrain")
+# The operations whose refs may name anything a ref names: set_entity_attributes changes any instance and refers to any.
+TAKES_ANY = ("set_entity_attributes",)
 
 
 GUID = re.compile(r"^[0-9A-Za-z_$]{22}$")
@@ -329,6 +331,8 @@ def check_refs(ops):
             for field, ref in refs_named(o):
                 n = int(REF.match(ref).group(1))
                 takes = TAKES_BY_OPERATION.get((op.get("name"), field), TAKES.get(field, ELEMENTS))  # () takes no ref at all
+                if op.get("name") in TAKES_ANY:
+                    takes = tuple(sorted(set(MAKES.values()) | set(ELEMENTS)))
                 if n > len(made):
                     out.append("%s: %s %s names nothing; the examples before it give new-1 to new-%d" % (at, field, ref, len(made)))
                 elif ref in deleted:

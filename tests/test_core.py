@@ -36,7 +36,8 @@ CONSTANTS = {"max_ids": CS.MAX_IDS, "max_parents": CS.MAX_PARENTS, "max_rooms": 
              "max_terrain_points": CS.MAX_TERRAIN_POINTS, "max_terrain_triangles": CS.MAX_TERRAIN_TRIANGLES, "max_psets": CS.MAX_PSETS, "max_properties": CS.MAX_PROPERTIES, "max_quantities": CS.MAX_QUANTITIES,
              "max_drawing_scale": CS.MAX_DRAWING_SCALE, "max_drawing_extent": CS.MAX_DRAWING_EXTENT, "max_labels": CS.MAX_LABELS,
              "slab_max_slope": CS.MAX_SLAB_SLOPE, "grid_max_bays": CS.MAX_GRID_BAYS, "max_grid_axes": CS.MAX_GRID_AXES,
-             "max_dimension_points": CS.MAX_DIMENSION_POINTS, "max_property_values": CS.MAX_PROPERTY_VALUES}
+             "max_dimension_points": CS.MAX_DIMENSION_POINTS, "max_property_values": CS.MAX_PROPERTY_VALUES,
+             "entity_text_length": core.ENTITY_TEXT, "max_entity_values": core.ENTITY_VALUES}
 # The value lists the core keeps, by the catalogue's name.
 VALUE_LISTS = {"roof_shapes": list(CS.ROOF_TYPES), "material_categories": list(CS.MATERIAL_CATEGORIES),
                "layer_roles": list(CS.LAYER_ROLES), "statuses": list(CS.STATUSES), "door_operations": list(CS.DOOR_OPERATIONS),
@@ -6567,6 +6568,195 @@ class OutlineTest(unittest.TestCase):
         self.assertEqual(len(self.corners([(0, 0), (1e-4, 0), (1, 1), (0, 1)])), 4)
         with self.assertRaises(core.ModelOpsError):
             self.corners([(0, 0), (1, 0), (1e-6, 0)])
+
+
+
+@unittest.skipUnless(HAS_IFCOPENSHELL, "IfcOpenShell is not installed")
+class EntityAttributesTest(unittest.TestCase):
+    """set_entity_attributes (1.51.0, catalogue 1.44.0): explicit attributes of any instance in place, checked against the schema, and
+    entity_attributes, which reads them in the same JSON form; in IFC2X3, IFC4 and IFC 4.3."""
+
+    SCHEMAS = ("IFC2X3", "IFC4", "IFC4X3_ADD2")
+
+    @staticmethod
+    def setx(model, ref, attributes):
+        cs = core.ChangeSet(model)
+        cs.apply([{"tool": "set_entity_attributes", "id": ref, "attributes": attributes}])
+        return cs
+
+    def refused(self, model, ref, attributes, *words):
+        """The step is refused with every word in its message, and the model is as it was."""
+        before = sorted(str(e) for e in model)
+        with self.assertRaises(core.ModelOpsError) as caught:
+            self.setx(model, ref, attributes)
+        for w in words:
+            self.assertIn(w, str(caught.exception))
+        self.assertEqual(sorted(str(e) for e in model), before, "a refused step changes nothing")
+        return str(caught.exception)
+
+    @staticmethod
+    def site_parts(model):
+        site = model.by_type("IfcSite")[0]
+        return site, site.ObjectPlacement, site.ObjectPlacement.RelativePlacement, site.ObjectPlacement.RelativePlacement.Location
+
+    @staticmethod
+    def place(model):
+        """An IfcLocalPlacement of its own (the base's sites have none)."""
+        point = model.create_entity("IfcCartesianPoint", Coordinates=(0.0, 0.0, 0.0))
+        return model.create_entity("IfcLocalPlacement", RelativePlacement=model.create_entity("IfcAxis2Placement3D", Location=point))
+
+    def model(self, schema):
+        model = base_model(schema)
+        site = model.by_type("IfcSite")[0]
+        site.ObjectPlacement = self.place(model)
+        model.by_type("IfcBuilding")[0].ObjectPlacement = model.create_entity("IfcLocalPlacement", PlacementRelTo=site.ObjectPlacement,
+                                                                               RelativePlacement=self.place(model).RelativePlacement)
+        return model
+
+    def test_each_value_form(self):
+        """A number (an integer given for a real), a text, null, an enumeration, a reference, a reference in a select, a list, a
+        list of lists, and typed values of a select: a text, an integer, a boolean, a logical UNKNOWN and a list."""
+        for schema in self.SCHEMAS:
+            with self.subTest(schema=schema):
+                model = self.model(schema)
+                site, placement, axis, point = self.site_parts(model)
+                self.setx(model, site.GlobalId, {"Name": "Tomt 1", "Description": None, "CompositionType": {"enum": "PARTIAL"}, "RefElevation": 12})
+                self.assertEqual((site.Name, site.Description, site.CompositionType, site.RefElevation), ("Tomt 1", None, "PARTIAL", 12.0))
+                self.setx(model, point.id(), {"Coordinates": [1, 2.5, -3]})
+                self.assertEqual(point.Coordinates, (1.0, 2.5, -3.0))
+                building = model.by_type("IfcBuilding")[0]
+                other = self.place(model)
+                self.setx(model, building.ObjectPlacement.id(), {"PlacementRelTo": {"ref": other.id()}, "RelativePlacement": {"ref": axis.id()}})
+                self.assertEqual((building.ObjectPlacement.PlacementRelTo, building.ObjectPlacement.RelativePlacement), (other, axis))
+                p1, p2 = (model.create_entity("IfcCartesianPoint", Coordinates=(float(i), 0.0)) for i in (0, 1))
+                line = model.create_entity("IfcPolyline", Points=(p1, p1))
+                self.setx(model, line.id(), {"Points": [{"ref": p1.id()}, {"ref": p2.id()}]})
+                self.assertEqual(line.Points, (p1, p2))
+                prop = model.create_entity("IfcPropertySingleValue", Name="P")
+                for cls, given, value in (("IfcLabel", "Röd", "Röd"), ("IfcInteger", 7, 7), ("IfcBoolean", True, True), ("IfcLogical", "UNKNOWN", "UNKNOWN"),
+                                          ("IfcCompoundPlaneAngleMeasure", [55, 40, 10], (55, 40, 10))):
+                    self.setx(model, prop.id(), {"NominalValue": {"type": cls, "value": given}})
+                    self.assertEqual((prop.NominalValue.is_a(), prop.NominalValue.wrappedValue), (cls, value))
+                self.setx(model, prop.id(), {"NominalValue": None, "Name": "Färg"})
+                self.assertEqual((prop.NominalValue, prop.Name), (None, "Färg"))
+                if schema != "IFC2X3":
+                    points = model.create_entity("IfcCartesianPointList3D", CoordList=((0.0, 0.0, 0.0),))
+                    self.setx(model, points.id(), {"CoordList": [[0, 0, 0], [4, 0, 0], [4, 3, 1.5]]})
+                    self.assertEqual(points.CoordList, ((0.0, 0.0, 0.0), (4.0, 0.0, 0.0), (4.0, 3.0, 1.5)))
+                self.assertEqual(model.by_type("IfcSite")[0].GlobalId, site.GlobalId)
+
+    def test_refusals(self):
+        """Each thing the schema does not allow is refused with what it takes, and the model is left as it was."""
+        for schema in self.SCHEMAS:
+            with self.subTest(schema=schema):
+                model = self.model(schema)
+                site, placement, axis, point = self.site_parts(model)
+                g = site.GlobalId
+                said = self.refused(model, g, {"Colour": "red"}, "has no attribute Colour", "Name", "RefElevation")
+                self.assertNotIn("IsDecomposedBy", said)
+                self.refused(model, g, {"IsDecomposedBy": []}, "inverse attribute")
+                self.refused(model, g, {"GlobalId": "0" * 22}, "never changes")
+                self.refused(model, g, {"ifc_class": "IfcBuilding"}, "keeps its class", "change_class")
+                self.refused(model, g, {"ObjectPlacement": {"ref": 99999}}, "no instance #99999")
+                self.refused(model, g, {"ObjectPlacement": {"ref": point.id()}}, "is an IfcCartesianPoint", "IfcObjectPlacement")
+                self.refused(model, g, {"ObjectPlacement": point.id()}, '{"ref": id}')
+                self.refused(model, g, {"RefElevation": "12"}, "a number")
+                self.refused(model, g, {"RefElevation": True}, "a number")
+                self.refused(model, g, {"Name": 5}, "a text")
+                self.refused(model, g, {"Name": "x" * 256}, "at most 255")
+                self.refused(model, g, {"CompositionType": "ELEMENT"}, '{"enum": one of', "PARTIAL")
+                self.refused(model, g, {"CompositionType": {"enum": "WHOLE"}}, "IfcElementCompositionEnum")
+                self.refused(model, point.id(), {"Coordinates": [1, 2, 3, 4]}, "1 to 3 items, not 4")
+                self.refused(model, point.id(), {"Coordinates": []}, "not 0")
+                self.refused(model, point.id(), {"Coordinates": [1, None]}, "no $")
+                self.refused(model, point.id(), {"Coordinates": 1}, "a list")
+                self.refused(model, point.id(), {"Coordinates": None}, "not optional")
+                self.refused(model, axis.id(), {"Location": None}, "not optional")
+                self.refused(model, placement.id(), {"PlacementRelTo": {"ref": placement.id()}}, "cannot refer to itself")
+                self.refused(model, placement.id(), {"RelativePlacement": {"ref": point.id()}}, "IfcAxis2Placement2D", "IfcAxis2Placement3D")
+                prop = model.create_entity("IfcPropertySingleValue", Name="P")
+                self.refused(model, prop.id(), {"NominalValue": "x"}, "select IfcValue", '"type"')
+                self.refused(model, prop.id(), {"NominalValue": {"type": "IfcWall", "value": 1}}, "not a type of IfcValue")
+                self.refused(model, prop.id(), {"NominalValue": {"type": "IfcInteger", "value": 1.5}}, "a whole number")
+                self.refused(model, prop.id(), {"NominalValue": {"type": "IfcLogical", "value": "MAYBE"}}, '"UNKNOWN"')
+                unit = next(u for u in model.by_type("IfcSIUnit"))
+                self.refused(model, unit.id(), {"Dimensions": {"ref": point.id()}}, "derived")
+                self.refused(model, 123456, {"Name": "x"}, "no element with id")
+                self.refused(model, g, {}, "1 or more")
+                guard = model.create_entity("IfcDocumentReference", None, "500", core.STEP_ID_GUARD)
+                self.refused(model, guard.id(), {"Location": "x"}, "STEP id guard")
+                doc = model.create_entity("IfcDocumentReference", None, "7", "Plan")
+                self.refused(model, doc.id(), {"Name": core.STEP_ID_GUARD}, "STEP id guard")
+
+    def test_new_entities_of_the_change_set(self):
+        """id and a reference may name what an earlier step of the change set made, by its ref."""
+        for schema in self.SCHEMAS:
+            with self.subTest(schema=schema):
+                model = self.model(schema)
+                rel = next(r for r in model.by_type("IfcRelAggregates") if r.RelatingObject.is_a("IfcSite"))
+                cs = core.ChangeSet(model)
+                cs.apply([{"tool": "create_building", "name": "Garage", "long_name": None, "description": None, "at": [20, 2], "elevation": None, "rotation": None},
+                          {"tool": "set_entity_attributes", "id": "new-1", "attributes": {"LongName": "Garage and store"}},
+                          {"tool": "set_entity_attributes", "id": rel.id(), "attributes": {"RelatingObject": {"ref": "new-1"}}}])
+                garage = cs.refs["new-1"]
+                self.assertEqual((garage.LongName, rel.RelatingObject), ("Garage and store", garage))
+                self.assertEqual(next(r for r in cs.created if r["id"] == garage.id())["name"], "Garage")
+                self.assertIn(rel.id(), cs.changed)
+
+    def test_geometry_keeps_every_step_id(self):
+        """A point, a profile and an extrusion changed in place: no instance is made or removed, and every STEP id stays."""
+        for schema in self.SCHEMAS:
+            with self.subTest(schema=schema):
+                model = self.model(schema)
+                cs = core.ChangeSet(model)
+                cs.apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}], "grid": None},
+                          {"tool": "create_wall", "storey": "Plan 1", "start": [0, 0], "end": [6, 0], "thickness": 0.2, "height": 3}])
+                wall = cs.refs["new-1"]
+                solid = next(i for r in wall.Representation.Representations for i in r.Items if i.is_a("IfcExtrudedAreaSolid"))
+                profile = solid.SweptArea
+                before = {e.id(): e.is_a() for e in model}
+                top = model.get_max_id()
+                cs = core.ChangeSet(model)
+                cs.apply([{"tool": "set_entity_attributes", "id": solid.id(), "attributes": {"Depth": 2.7}},
+                          {"tool": "set_entity_attributes", "id": profile.id(), "attributes": {"ProfileName": "Wall 200", "YDim": 0.25}},
+                          {"tool": "set_entity_attributes", "id": solid.Position.Location.id(), "attributes": {"Coordinates": [0, 0, 0.1]}}])
+                self.assertEqual((solid.Depth, profile.ProfileName, profile.YDim, solid.Position.Location.Coordinates), (2.7, "Wall 200", 0.25, (0.0, 0.0, 0.1)))
+                after = {e.id(): e.is_a() for e in model}
+                self.assertEqual({i: c for i, c in after.items() if i in before}, before, "every instance keeps its id and class")
+                self.assertTrue(all(i > top for i in set(after) - set(before)), "what the change set adds (its quantities) lies above the ids there were")
+                self.assertTrue({solid.id(), profile.id(), solid.Position.Location.id()} <= set(cs.changed))
+
+    def test_read_and_write_back(self):
+        """entity_attributes gives each attribute with its type and value; every value written back as it was read leaves the
+        records as they were."""
+        for schema in self.SCHEMAS:
+            with self.subTest(schema=schema):
+                model = self.model(schema)
+                site, placement, axis, point = self.site_parts(model)
+                prop = model.create_entity("IfcPropertySingleValue", Name="P", NominalValue=model.create_entity("IfcLengthMeasure", 2.5))
+                unit = model.by_type("IfcSIUnit")[0]
+                read = core.entity_attributes(model, site.GlobalId)
+                by = {a["name"]: a for a in read["attributes"]}
+                self.assertEqual((read["id"], read["ifc_class"]), (site.id(), "IfcSite"))
+                self.assertTrue(by["GlobalId"]["locked"] and not by["Name"]["locked"])
+                self.assertEqual(by["CompositionType"]["type"]["kind"], "enum")
+                self.assertIn("PARTIAL", by["CompositionType"]["type"]["items"])
+                self.assertEqual(by["ObjectPlacement"]["type"], {"kind": "entity", "name": "IfcObjectPlacement"})
+                self.assertEqual(by["ObjectPlacement"]["value"], {"ref": placement.id()})
+                self.assertEqual(by["Name"]["type"], {"kind": "simple", "simple": "STRING", "name": "IfcLabel"})
+                self.assertEqual(core.entity_attributes(model, point.id())["attributes"][0]["type"]["min"], 1)
+                rel = core.entity_attributes(model, placement.id())["attributes"][1]["type"]
+                self.assertEqual((rel["kind"], rel["classes"]), ("select", ["IfcAxis2Placement2D", "IfcAxis2Placement3D"]))
+                self.assertEqual(core.entity_attributes(model, prop.id())["attributes"][2]["value"], {"type": "IfcLengthMeasure", "value": 2.5})
+                dims = next(a for a in core.entity_attributes(model, unit.id())["attributes"] if a["name"] == "Dimensions")
+                self.assertTrue(dims["derived"])
+                for e in (site, placement, axis, point, prop, unit):
+                    text = str(e)
+                    attrs = {a["name"]: a["value"] for a in core.entity_attributes(model, e.id())["attributes"] if not a["derived"] and not a["locked"]}
+                    self.setx(model, e.id(), attrs)
+                    self.assertEqual(str(e), text)
+                with self.assertRaises(core.ModelOpsError):
+                    core.entity_attributes(model, 987654)
 
 
 if __name__ == "__main__":

@@ -35,7 +35,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.50.0"
+__version__ = "1.51.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1466,6 +1466,17 @@ class _ChangeSet:
             sets and properties taken off materials and profiles, named as set_properties names them (property_holders,
             resource_set); remove_properties takes out properties of every kind (take_properties).
     and a slab that follows the grids (grid_outline) takes in their circular axes too (grid_curve_points).
+
+    Since 1.51.0 (catalogue 1.44.0; Dataspatium's STEP-kod made editable attribute by attribute, decision F612 a), a new operation
+    and a reader:
+
+        set_entity_attributes {id, attributes}
+            explicit attributes of one instance of any class, rooted or not, in place, each value in a JSON form of a STEP value
+            (a number, a text, a logical, {enum}, {ref}, a list, {type, value} in a select, null for $) checked against the schema
+            (entity_value, simple_value, entity_target): never the GlobalId, an inverse or derived attribute, the class, the STEP
+            id guard or a reference to the instance itself; no instance made or removed, so the STEP ids stay
+            (op_set_entity_attributes). The WHERE rules are the preview's.
+    and entity_attributes(model, id), the attributes of an instance with their types and values in the same form, for an editor.
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial")
@@ -4232,6 +4243,195 @@ class _ChangeSet:
                     if rec["id"] == e.id():
                         rec["name"] = _ifc_text(text)
             self.touch(e)
+
+    # -- any attribute of any instance (1.51.0, catalogue 1.44.0)
+    NOT_ATTRIBUTES = ("ifc_class", "class", "is_a", "entity", "type")  # keys that would change the class, which no step here does
+
+    def op_set_entity_attributes(self, op):
+        """Explicit attributes of one instance of any class, rooted or not (a placement, a point, a property, a profile ...), in place
+        and as the schema allows them: id names it (a STEP id, a GlobalId or a ref), attributes gives 1 or more of its explicit
+        attributes by name, each a value in the JSON form of entity_attributes (_ifc_type_chain's comment above the module's end:
+        a number, a text, a logical, {"enum"}, {"ref"}, a list, {"type", "value"} in a select, null for $). Each value is checked
+        against the attribute's type in the file's schema (entity_value): the right simple type, an enumeration's items, a reference
+        to an instance of a class the type allows, an aggregate within its bounds (a SET without repeats), a typed value only in a
+        select and of a type it holds, and null only where the attribute is OPTIONAL. Refused: an attribute the class lacks (the
+        message lists those it has), an inverse or derived one, the GlobalId (and any IfcGloballyUniqueId), a change of class, a
+        reference to the instance itself or to an instance the model lacks, the STEP id guard and making another one. Every value
+        is checked before any is written, and IfcOpenShell's own check of the value (ifcopenshell.validate.assert_valid) follows each
+        write; a failure puts every value back. No instance is made or removed, so no STEP id changes. The WHERE rules of the
+        entity and its types, and the rules between instances, are the preview's (the schema check, buildingSMART's rules and, at
+        approval, the EXPRESS rules), not this step's."""
+        import ifcopenshell.validate
+        ref = op.get("id")
+        if ref is None or isinstance(ref, bool) or not isinstance(ref, (int, str)):
+            raise DataspatiumError("id is required: the STEP id, GlobalId or ref of the instance")
+        e = self.entity(ref)
+        attributes = op.get("attributes")
+        if not isinstance(attributes, dict) or not attributes:
+            raise DataspatiumError("attributes is an object of 1 or more of the instance's explicit attributes by name, each with its value")
+        label = "%s #%d" % (e.is_a(), e.id())
+        if _ifc_is_guard(e):
+            raise DataspatiumError("%s is the STEP id guard, which keeps the file's ids and is never changed" % label)
+        schema = self.schema_def()
+        decl = schema.declaration_by_name(e.is_a())
+        attrs = list(decl.all_attributes())
+        derived = decl.derived()
+        index = {a.name(): i for i, a in enumerate(attrs)}
+        explicit = [a.name() for i, a in enumerate(attrs) if not derived[i]]
+        inverse = {a.name() for a in decl.all_inverse_attributes()}
+        plan, count = [], [0]
+        for name, value in attributes.items():
+            i = index.get(name)
+            if i is None:
+                if name in inverse:
+                    raise DataspatiumError("%s: %s is an inverse attribute, which the instances that refer to it give; change those" % (label, name))
+                if str(name).lower() in self.NOT_ATTRIBUTES:
+                    raise DataspatiumError("%s: an instance keeps its class here; change_class gives a building element another class" % label)
+                raise DataspatiumError("%s has no attribute %s; its attributes are %s" % (label, name, ", ".join(explicit)))
+            if derived[i]:
+                raise DataspatiumError("%s: %s is derived (* in the file) and has no value of its own" % (label, name))
+            a = attrs[i]
+            t = a.type_of_attribute()
+            if name == "GlobalId" or any(n in LOCKED_TYPES for n in _ifc_type_chain(t)[1]):
+                raise DataspatiumError("%s: %s is the GlobalId, which never changes" % (label, name))
+            if value is None:
+                if not a.optional():
+                    raise DataspatiumError("%s: %s is not optional and cannot be $ (null)" % (label, name))
+                plan.append((i, name, None))
+                continue
+            plan.append((i, name, self.entity_value(t, value, "%s %s" % (label, name), count)))
+        if any(x == e for _, _, v in plan for x in _ifc_instances_in(v)):
+            raise DataspatiumError("%s cannot refer to itself" % label)
+        after = {i: v for i, _, v in plan}
+        if e.is_a("IfcDocumentReference") and after.get(2, e[2]) == STEP_ID_GUARD and str(after.get(1, e[1])).strip().isdigit():
+            raise DataspatiumError("%s: %s is the STEP id guard's name, which no other document reference takes" % (label, STEP_ID_GUARD))
+        old = [(i, e[i]) for i, _, _ in plan]
+        try:
+            for i, name, v in plan:
+                e[i] = v
+                if v is None:
+                    continue
+                try:
+                    ok = ifcopenshell.validate.assert_valid(attrs[i].type_of_attribute(), e[i], schema, no_throw=True)
+                except Exception:
+                    ok = True  # a type IfcOpenShell's check does not know: the value has passed entity_value already
+                if not ok:
+                    raise DataspatiumError("%s: IfcOpenShell finds the value of %s not valid for %s" % (label, name, _ifc_type_json(attrs[i].type_of_attribute()).get("name") or name))
+        except Exception as exc:
+            for i, v in reversed(old):
+                try:
+                    e[i] = v
+                except Exception:
+                    pass
+            if isinstance(exc, DataspatiumError):
+                raise
+            raise DataspatiumError("%s: the values could not be written: %s" % (label, exc))
+        if "Name" in attributes and e.is_a("IfcRoot"):
+            for rec in self.created:
+                if rec["id"] == e.id():
+                    rec["name"] = _ifc_text(e.Name)
+        self.touch(e)
+
+    def entity_value(self, t, v, where, count):
+        """A value of set_entity_attributes' JSON form made into what IfcOpenShell writes for an attribute of type t (a list item's
+        type for a list's items), or a DataspatiumError that says where and what the type takes. count holds how many values the
+        step has given (at most ENTITY_VALUES)."""
+        import ifcopenshell.ifcopenshell_wrapper as w
+        count[0] += 1
+        if count[0] > ENTITY_VALUES:
+            raise DataspatiumError("at most %d values in one step, every item of every list counted" % ENTITY_VALUES)
+        base, names = _ifc_type_chain(t)
+        if v is None:
+            raise DataspatiumError("%s: a list holds no $ (null)" % where)
+        if isinstance(base, w.aggregation_type):
+            low, high = max(0, base.bound1()), base.bound2()
+            kind = base.type_of_aggregation_string().upper()
+            bounds = "%d to %s" % (low, high if high >= 0 else "any number of")
+            if not isinstance(v, list):
+                raise DataspatiumError("%s is a %s of %s items: a list [...]" % (where, kind, bounds))
+            if len(v) < low or (high >= 0 and len(v) > high):
+                raise DataspatiumError("%s is a %s of %s items, not %d" % (where, kind, bounds, len(v)))
+            items = tuple(self.entity_value(base.type_of_element(), x, "%s[%d]" % (where, k), count) for k, x in enumerate(v))
+            refs = [x.id() for x in items if hasattr(x, "id") and callable(x.id) and x.id()]
+            if kind == "SET" and len(set(refs)) != len(refs):
+                raise DataspatiumError("%s is a SET: each instance once" % where)
+            return items
+        if isinstance(base, w.simple_type):
+            return self.simple_value(str(base.declared_type()).lower(), names, v, where)
+        if isinstance(base, w.enumeration_type):
+            items = list(base.enumeration_items())
+            if not isinstance(v, dict) or set(v) != {"enum"} or v["enum"] not in items:
+                raise DataspatiumError('%s is a value of %s: {"enum": one of %s}' % (where, base.name(), ", ".join(items)))
+            return v["enum"]
+        if isinstance(base, w.entity):
+            return self.entity_target(v, [base.name()], where)
+        if isinstance(base, w.select_type):
+            classes, types = _ifc_select_leaves(base)
+            if isinstance(v, dict) and set(v) == {"ref"} and classes:
+                return self.entity_target(v, classes, where)
+            if isinstance(v, dict) and set(v) == {"type", "value"} and types:
+                name = v["type"]
+                if name not in types:
+                    raise DataspatiumError("%s: %s is not a type of %s, which holds %s" % (where, name, base.name(), _ifc_list(types)))
+                decl = _ifc_declaration(self.schema_def(), name)
+                leaf, _ = _ifc_type_chain(decl)
+                while isinstance(leaf, w.aggregation_type):
+                    leaf, _ = _ifc_type_chain(leaf.type_of_element())
+                if isinstance(leaf, (w.entity, w.select_type)):
+                    raise DataspatiumError("%s: a %s of instances is not written here" % (where, name))  # IfcOpenShell cannot make one
+                return self.m.create_entity(name, self.entity_value(decl, v["value"], "%s (%s)" % (where, name), count))
+            said = (['{"ref": id} to %s' % _ifc_list(classes)] if classes else []) + (['{"type": one of %s, "value": ...}' % _ifc_list(types)] if types else [])
+            raise DataspatiumError("%s is a value of the select %s: %s" % (where, base.name(), " or ".join(said)))
+        raise DataspatiumError("%s: a value of this type is not written here" % where)
+
+    def simple_value(self, kind, names, v, where):
+        """A value of a simple type (integer, real, number, string, boolean, logical or binary), checked; a text of an IfcLabel or an
+        IfcIdentifier is at most IFC_TEXT characters, any other at most ENTITY_TEXT."""
+        def wrong(what):
+            return DataspatiumError("%s is %s%s" % (where, what, " (%s)" % names[0] if names else ""))
+        if kind == "integer":
+            if isinstance(v, bool) or not isinstance(v, int) or abs(v) >= 2 ** 31:
+                raise wrong("a whole number")
+            return v
+        if kind in ("real", "number"):
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+                raise wrong("a number")
+            return float(v) if kind == "real" else v
+        if kind == "boolean":
+            if not isinstance(v, bool):
+                raise wrong("true or false")
+            return v
+        if kind == "logical":
+            if not isinstance(v, bool) and v != "UNKNOWN":
+                raise wrong('true, false or "UNKNOWN"')
+            return v
+        if kind == "string":
+            most = self.IFC_TEXT if any(n in SHORT_TEXTS for n in names) else ENTITY_TEXT
+            if not isinstance(v, str) or len(v) > most:
+                raise wrong("a text of at most %d characters" % most)
+            return v
+        if kind == "binary":
+            if not isinstance(v, str) or not v or len(v) > ENTITY_TEXT or set(v) - {"0", "1"}:
+                raise wrong("a text of the bits, 0 and 1")
+            return v
+        raise wrong("of a kind that is not written here")
+
+    def entity_target(self, v, classes, where):
+        """The instance a {"ref": id} names (a STEP id, a GlobalId or a ref of the change set), of one of the classes or a subclass."""
+        if not isinstance(v, dict) or set(v) != {"ref"}:
+            raise DataspatiumError('%s is a reference {"ref": id} to %s' % (where, _ifc_list(classes)))
+        r = v["ref"]
+        if r is None or isinstance(r, bool) or not isinstance(r, (int, str)):
+            raise DataspatiumError("%s: ref is a STEP id, a GlobalId or a ref new-n" % where)
+        try:
+            target = self.entity(r)
+        except DataspatiumError:
+            raise DataspatiumError("%s: the model has no instance %s" % (where, ("#%d" % r) if isinstance(r, int) else repr(r)))
+        if _ifc_is_guard(target):
+            raise DataspatiumError("%s: #%d is the STEP id guard, which nothing refers to" % (where, target.id()))
+        if not any(target.is_a(c) for c in classes):
+            raise DataspatiumError("%s: #%d is an %s; it takes %s" % (where, target.id(), target.is_a(), _ifc_list(classes)))
+        return target
 
     def op_set_classification(self, op):
         """A reference to a class of the system the person names, on the elements. A reference is reused only when its system, its
@@ -16669,6 +16869,145 @@ def _ifc_concrete(decl):
     return sorted(out)
 
 
+# ---- any attribute of any instance (1.51.0, catalogue 1.44.0) -----------------------------------------------------------------
+# set_entity_attributes and entity_attributes give a STEP value in one JSON form: a number, a text, true or false ("UNKNOWN" too for
+# a LOGICAL), {"enum": "VALUE"} for an enumeration, {"ref": id} for an instance (its STEP id, its GlobalId or a ref of the change
+# set), a list [...] for an aggregate (nested for a list of lists), {"type": "IfcLabel", "value": ...} for a value of a defined type
+# where the attribute is a select, and null for $ where the attribute is optional.
+ENTITY_TEXT = 10000  # the longest text of a STRING other than an IfcLabel's or an IfcIdentifier's (IFC_TEXT, 255)
+ENTITY_VALUES = 10000  # the most values one step gives, every item of every list counted
+LOCKED_TYPES = ("IfcGloballyUniqueId",)  # a GlobalId never changes (set_entity_attributes refuses it)
+SHORT_TEXTS = ("IfcLabel", "IfcIdentifier")
+
+
+def _ifc_list(names, most=12):
+    """Names joined for a message, the first `most` and how many more."""
+    names = list(names)
+    return ", ".join(names[:most]) + (" and %d more" % (len(names) - most) if len(names) > most else "")
+
+
+def _ifc_type_chain(t):
+    """The type behind an attribute's type, through its named types and defined types: (the type, the defined types passed, outer
+    first). The type is an entity, a select, an enumeration, an aggregation or a simple type of IfcOpenShell's schema wrapper."""
+    import ifcopenshell.ifcopenshell_wrapper as w
+    names = []
+    while True:
+        if isinstance(t, w.named_type):
+            t = t.declared_type()
+        elif isinstance(t, w.type_declaration):
+            names.append(t.name())
+            t = t.declared_type()
+        else:
+            return t, names
+
+
+def _ifc_select_leaves(select):
+    """A select's members, its selects flattened: (the entities, the defined types and enumerations), by name, in order."""
+    import ifcopenshell.ifcopenshell_wrapper as w
+    classes, types, stack = [], [], list(reversed(select.select_list()))
+    while stack:
+        d = stack.pop()
+        if isinstance(d, w.select_type):
+            stack.extend(reversed(d.select_list()))
+        elif isinstance(d, w.entity):
+            if d.name() not in classes:
+                classes.append(d.name())
+        elif d.name() not in types:
+            types.append(d.name())
+    return classes, types
+
+
+def _ifc_type_json(t):
+    """An attribute's type as entity_attributes describes it: {"kind": "simple", "simple": INTEGER, REAL, NUMBER, STRING, BOOLEAN,
+    LOGICAL or BINARY, "name": its defined type or null}, {"kind": "enum", "name", "items"}, {"kind": "entity", "name"} (the class
+    or a subclass), {"kind": "select", "name", "classes", "types"} or {"kind": "list", "name", "aggregate": LIST, SET, ARRAY or BAG,
+    "min", "max" (null for no limit), "of"}."""
+    import ifcopenshell.ifcopenshell_wrapper as w
+    base, names = _ifc_type_chain(t)
+    name = names[0] if names else None
+    if isinstance(base, w.simple_type):
+        return {"kind": "simple", "simple": str(base.declared_type()).upper(), "name": name}
+    if isinstance(base, w.enumeration_type):
+        return {"kind": "enum", "name": base.name(), "items": list(base.enumeration_items())}
+    if isinstance(base, w.entity):
+        return {"kind": "entity", "name": base.name()}
+    if isinstance(base, w.select_type):
+        classes, types = _ifc_select_leaves(base)
+        return {"kind": "select", "name": base.name(), "classes": classes, "types": types}
+    if isinstance(base, w.aggregation_type):
+        high = base.bound2()
+        return {"kind": "list", "name": name, "aggregate": base.type_of_aggregation_string().upper(), "min": max(0, base.bound1()),
+                "max": None if high < 0 else high, "of": _ifc_type_json(base.type_of_element())}
+    return {"kind": "unknown", "name": name}
+
+
+def _ifc_value_json(schema, t, v):
+    """A value of an attribute of type t in the JSON form of set_entity_attributes (above)."""
+    import ifcopenshell
+    import ifcopenshell.ifcopenshell_wrapper as w
+    if v is None:
+        return None
+    if isinstance(v, ifcopenshell.entity_instance):
+        if v.id() == 0:  # a typed value of a select
+            decl = _ifc_declaration(schema, v.is_a())
+            if decl is not None and not isinstance(decl, w.entity):
+                return {"type": v.is_a(), "value": _ifc_value_json(schema, decl, v.wrappedValue)}
+        return {"ref": v.id()}
+    base, _ = _ifc_type_chain(t) if t is not None else (None, [])
+    if isinstance(v, (tuple, list)):
+        inner = base.type_of_element() if isinstance(base, w.aggregation_type) else None
+        return [_ifc_value_json(schema, inner, x) for x in v]
+    if isinstance(base, w.enumeration_type):
+        return {"enum": v}
+    return v
+
+
+def _ifc_instances_in(v):
+    """The instances a value refers to, in lists too."""
+    import ifcopenshell
+    if isinstance(v, ifcopenshell.entity_instance):
+        if v.id():
+            yield v
+        else:
+            yield from _ifc_instances_in(v.wrappedValue)
+    elif isinstance(v, (tuple, list)):
+        for x in v:
+            yield from _ifc_instances_in(x)
+
+
+def entity_attributes(model, ref):
+    """The attributes of any instance of a model (1.51.0), named by its STEP id or its GlobalId, as an editor of the file's records
+    shows them and set_entity_attributes takes them: {"id", "ifc_class", "schema", "attributes": [{"name", "position" (0-based, the
+    record's order), "optional", "derived" (* in the file, never set), "locked" (the GlobalId), "type" (_ifc_type_json), "value" (the
+    JSON form of set_entity_attributes)}]}. A ModelOpsError for an id or GlobalId the model lacks."""
+    e = None
+    try:
+        if isinstance(ref, str) and len(ref) == 22 and not ref.isdigit():
+            e = model.by_guid(ref)
+        elif not isinstance(ref, bool):
+            e = model.by_id(int(ref))
+    except Exception:
+        e = None
+    if e is None:
+        raise ModelOpsError("no instance with id or GlobalId %r" % (ref,))
+    schema = _ifc_schema(getattr(model, "schema_identifier", None) or model.schema)
+    decl = schema.declaration_by_name(e.is_a())
+    derived = decl.derived()
+    out = []
+    for i, a in enumerate(decl.all_attributes()):
+        t = a.type_of_attribute()
+        _, names = _ifc_type_chain(t)
+        value = None
+        if not derived[i]:
+            try:
+                value = _ifc_value_json(schema, t, e[i])
+            except Exception:
+                value = None
+        out.append({"name": a.name(), "position": i, "optional": bool(a.optional()), "derived": bool(derived[i]),
+                    "locked": any(n in LOCKED_TYPES for n in names), "type": _ifc_type_json(t), "value": value})
+    return {"id": e.id(), "ifc_class": e.is_a(), "schema": schema.name(), "attributes": out}
+
+
 # The schemas a new model can be written in (OB-06): the newest first, which is the default.
 IFC_NEW_SCHEMAS = ("IFC4X3_ADD2", "IFC4", "IFC2X3")
 
@@ -17026,4 +17365,4 @@ def catalogue():
 ChangeSet = _ChangeSet
 topology = _ifc_topology
 __all__ = ["FORM", "__version__", "ModelOpsError", "DataspatiumError", "ChangeSet", "topology", "new_model", "facts", "read_properties", "FACT_CLASSES",
-           "derived_global_id", "catalogue"]
+           "derived_global_id", "catalogue", "entity_attributes"]
