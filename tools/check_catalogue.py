@@ -268,7 +268,7 @@ OTHER_MODEL = ("attach_fill", "rebase_coordinates", "merge_storeys", "edit_store
 MAKES = {"define_type": "type", "append_type": "type", "lift_type": "type", "define_type_from_element": "type", "create_building": "building", "copy_building": "building",
          "create_terrain": "terrain", "create_property_line": "annotation", "create_drawing": "annotation", "create_phase": "phase",
          "create_site": "site", "create_grid": "grid", "create_dimension": "annotation", "create_spatial": "spatial",
-         "create_group": "group", "create_port": "port"}
+         "create_group": "group", "create_port": "port", "create_work_schedule": "schedule", "create_task": "phase"}
 # The kinds a ref may name, by field, and by operation and field where the operation takes fewer or more.
 TAKES = {"type": ("type",)}
 TAKES_BY_OPERATION = {("cut_terrain", "id"): ("terrain",), ("copy_building", "id"): ("building",), ("create_existing_building", "building"): ("building",), ("set_reference_designation", "designations.id"): ("type", "element", "terrain", "building"),
@@ -282,7 +282,9 @@ TAKES_BY_OPERATION = {("cut_terrain", "id"): ("terrain",), ("copy_building", "id
                       ("create_group", "ids"): ("element", "terrain", "spatial", "group", "port"), ("create_group", "parent"): ("group",),
                       ("create_group", "spatial"): ("site", "building", "spatial"), ("create_group", "origin_port"): ("port",),
                       ("create_port", "element"): ("element",), ("connect_ports", "port"): ("port",), ("connect_ports", "other"): ("port",),
-                      ("connect_ports", "realizing_element"): ("element",)}
+                      ("connect_ports", "realizing_element"): ("element",),
+                      ("create_task", "schedule"): ("schedule",), ("create_task", "parent"): ("phase",), ("create_task", "after"): ("phase",),
+                      ("set_task_time", "task"): ("phase",), ("link_tasks", "from"): ("phase",), ("link_tasks", "to"): ("phase",)}
 ELEMENTS = ("element", "terrain")
 # The operations whose refs may name anything a ref names: set_entity_attributes changes any instance and refers to any.
 TAKES_ANY = ("set_entity_attributes",)

@@ -37,7 +37,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.57.0"
+__version__ = "1.58.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -925,6 +925,10 @@ OPERATION_FIELDS = {
     "move_spatial": "id parent keep_place",
     "join_walls": "ids join ends",
     "clip_elements": "ids by keep remove",
+    "create_work_schedule": "name:200 identification:200 description:200 predefined_type start finish plan",
+    "create_task": "schedule parent name:200 identification:200 description:200 predefined_type milestone start finish duration after",
+    "set_task_time": "task start finish duration completion actual_start actual_finish",
+    "link_tasks": "from to type lag remove",
 }
 # ---- the operations' fields: end ----
 
@@ -3497,7 +3501,591 @@ class _SolidForms:
 # ---- end of roofs, falls, bends, clipping and form changes ----------------------------------------------------------------------------
 
 
-class _ChangeSet(_WallForms, _SolidForms):
+# ---- the work's schedule (1.58.0, catalogue 1.49.0; Dataspatium's P-674) --------------------------------------------------------------
+
+
+def _iso_days(text):
+    """An IfcDuration's length in days (P31D, P2W, PT8H, -P1DT12H); None for one with years or months, whose length varies, or that is
+    no duration."""
+    n = r"(\d+(?:\.\d+)?)"
+    m = re.fullmatch(r"([-+]?)P(?:%sW)?(?:%sD)?(?:T(?:%sH)?(?:%sM)?(?:%sS)?)?" % (n, n, n, n, n), str(text or "").strip())
+    if not m or not any(m.groups()[1:]):
+        return None
+    w, d, h, mi, s = (float(x or 0) for x in m.groups()[1:])
+    return _whole((w * 7 + d + h / 24 + mi / 1440 + s / 86400) * (-1 if m.group(1) == "-" else 1))
+
+
+def _whole(days):
+    """A number of days without rounding noise, a whole one as an integer; None for None."""
+    if days is None:
+        return None
+    days = round(float(days), 6)
+    return int(days) if days == int(days) else days
+
+
+def _upgrade_date(value, kind):
+    """An IFC2X3 date or time as the ISO 8601 text of the IFC4 type `kind` (IfcDate, IfcTime, IfcDateTime); None when it lacks a part."""
+    day = value.DateComponent if value.is_a("IfcDateAndTime") else value if value.is_a("IfcCalendarDate") else None
+    clock = value.TimeComponent if value.is_a("IfcDateAndTime") else value if value.is_a("IfcLocalTime") else None
+    date = "%04d-%02d-%02d" % (day.YearComponent, day.MonthComponent, day.DayComponent) if day is not None else None
+    time = "%02d:%02d:%02d" % (clock.HourComponent, clock.MinuteComponent or 0, int(clock.SecondComponent or 0)) if clock is not None else None
+    if kind == "IfcDate":
+        return date
+    if kind == "IfcTime":
+        return time
+    return "%sT%s" % (date, time or "00:00:00") if date else None
+
+
+class _Schedules:
+    """The operations of the work's schedule: work schedules, tasks in tasks, milestones, their times and their sequences. IFC4 and
+    later hold a task's times in an IfcTaskTime and IFC2X3 in an IfcScheduleTimeControl of its IfcRelAssignsTasks; both are written."""
+    SEQUENCE_TYPES = ("FINISH_START", "START_START", "FINISH_FINISH", "START_FINISH")
+    SCHEDULE_TYPES = ("ACTUAL", "BASELINE", "PLANNED", "NOTDEFINED")  # IfcWorkScheduleTypeEnum without USERDEFINED
+    MAX_DAYS = 36500
+
+    # -- what both the schedule's and the costs' operations read
+    def one_named(self, given, key, cls, what):
+        """An object of the class by its GlobalId, STEP id or ref, or by its name when it is the model's only one of the name."""
+        if given is None or (isinstance(given, str) and not given.strip()):
+            raise DataspatiumError("%s is required: the %s's GlobalId, id, ref or name" % (key, what))
+        text = str(given).strip()
+        if isinstance(given, int) or text in self.refs or text.isdigit() or (len(text) == 22 and self.GUID_CHARS.issuperset(text)):
+            e = self.entity(given)
+            if not e.is_a(cls):
+                raise DataspatiumError("%s names %s #%d, not a %s (an %s)" % (key, e.is_a(), e.id(), what, cls))
+            return e
+        every = self.m.by_type(cls)
+        for exact in (True, False):
+            found = [e for e in every if (_ifc_text(e.Name) or "") == text or (not exact and (_ifc_text(e.Name) or "").lower() == text.lower())]
+            if len(found) > 1:
+                raise DataspatiumError("%s: %d are named %r; name the one meant by its GlobalId (%s)" % (key, len(found), text, _ifc_list([e.GlobalId for e in found], 5)))
+            if found:
+                return found[0]
+        raise DataspatiumError("%s: no %s named %r; the model has %s" % (key, what, text, _ifc_list([repr(_ifc_text(e.Name) or "") for e in every]) or "none"))
+
+    def own_name(self, op, what):
+        name = str(op.get("name") or "").strip()
+        if not name or len(name) > self.IFC_TEXT:
+            raise DataspatiumError("name is the %s's name, 1 to %d characters" % (what, self.IFC_TEXT))
+        return name
+
+    def own_texts(self, op, *keys):
+        """The texts of a step, None for what is null or blank."""
+        out = []
+        for key in keys:
+            text = str(op.get(key) or "").strip() or None
+            if text is not None and len(text) > self.IFC_TEXT:
+                raise DataspatiumError("%s is at most %d characters" % (key, self.IFC_TEXT))
+            out.append(text)
+        return out
+
+    @staticmethod
+    def one_of(op, key, values, where):
+        """A value of a list, or None for null."""
+        value = str(op.get(key) or "").strip().upper() or None
+        if value is not None and value not in values:
+            raise DataspatiumError("%s must be one of %s (%s), or null" % (key, ", ".join(values), where))
+        return value
+
+    def relate(self, cls, one, one_key, many_key, more):
+        """Objects put last in the relationship of a class that `one` has as its one side, or in a new one."""
+        import ifcopenshell.guid
+        rel = next((r for r in self.m.get_inverse(one) if r.is_a() == cls and getattr(r, one_key) == one), None)
+        if rel is None:
+            return self.m.create_entity(cls, **{"GlobalId": ifcopenshell.guid.new(), "OwnerHistory": self.owner, many_key: list(more), one_key: one})
+        have = {o.id() for o in getattr(rel, many_key)}
+        setattr(rel, many_key, list(getattr(rel, many_key)) + [o for o in more if o.id() not in have])
+        return rel
+
+    def declare(self, thing):
+        """An object declared to the project (IfcRelDeclares), as IFC4 and later do; IFC2X3 has no such relationship."""
+        import ifcopenshell.api.project
+        projects = self.m.by_type("IfcProject")
+        if self.m.schema != "IFC2X3" and projects:
+            ifcopenshell.api.project.assign_declaration(self.m, definitions=[thing], relating_context=projects[0])
+
+    def touch_old(self, e):
+        """An object the model had before the change set marked as changed (one the change set made is created already)."""
+        if e is not None and all(c["id"] != e.id() for c in self.created):
+            self.touch(e)
+
+    @staticmethod
+    def nested_in(e):
+        """The object an object is nested in (IfcRelNests), or None."""
+        rels = list(getattr(e, "Nests", None) or ()) + list(getattr(e, "Decomposes", None) or ())
+        return next((r.RelatingObject for r in rels if r.is_a("IfcRelNests")), None)
+
+    @staticmethod
+    def nested_under(e, cls):
+        """The objects of a class nested in an object, in order."""
+        rels = list(getattr(e, "IsNestedBy", None) or ()) + list(getattr(e, "IsDecomposedBy", None) or ())
+        return list(dict.fromkeys(o for r in rels if r.is_a("IfcRelNests") for o in r.RelatedObjects if o.is_a(cls)))
+
+    def project_unit(self, kind):
+        """The project's unit of a kind (LENGTHUNIT, TIMEUNIT ...), or None."""
+        for project in self.m.by_type("IfcProject"):
+            for unit in (project.UnitsInContext.Units or ()) if project.UnitsInContext is not None else ():
+                if getattr(unit, "UnitType", None) == kind:
+                    return unit
+        return None
+
+    def assign_units(self, made, gone=()):
+        """Units put in the project's IfcUnitAssignment, made when it has none, and others taken out of it."""
+        project = self.m.by_type("IfcProject")[0]
+        held = project.UnitsInContext
+        if held is None:
+            project.UnitsInContext = self.m.create_entity("IfcUnitAssignment", Units=list(made))
+        else:
+            held.Units = [u for u in held.Units if u not in gone] + list(made)
+
+    def seconds_per_time(self, make=True):
+        """How many seconds one of the project's time unit is, in which IFC2X3 counts a duration: a project without one gets the
+        second when a duration is written (make), and is read as if it had it."""
+        import ifcopenshell.util.unit
+        if make and self.project_unit("TIMEUNIT") is None:
+            self.assign_units([self.m.create_entity("IfcSIUnit", UnitType="TIMEUNIT", Name="SECOND")])
+            self.note_once("the project had no time unit, which IFC2X3's durations count in: it is set to seconds")
+        return float(ifcopenshell.util.unit.calculate_unit_scale(self.m, "TIMEUNIT") or 1.0)
+
+    # -- times, in both forms
+    @staticmethod
+    def old_time(task):
+        """IFC2X3: (the IfcRelAssignsTasks of a task, its IfcScheduleTimeControl), either None."""
+        rel = next((r for r in (task.HasAssignments or ()) if r.is_a("IfcRelAssignsTasks")), None)
+        return rel, (rel.TimeForTask if rel is not None else None)
+
+    @staticmethod
+    def when(value):
+        """A date or a time of either schema as ISO 8601 text, or None."""
+        return (value or None) if value is None or isinstance(value, str) else _upgrade_date(value, "IfcDateTime")
+
+    TIME_NAMES = {"start": "ScheduleStart", "finish": "ScheduleFinish", "actual_start": "ActualStart", "actual_finish": "ActualFinish"}
+    NO_TIMES = {"start": None, "finish": None, "actual_start": None, "actual_finish": None, "duration": None, "worktime": False, "completion": None, "critical": None}
+
+    def times(self, task):
+        """What a task's time says: {start, finish, actual_start, actual_finish: ISO 8601 texts, duration: days, worktime: whether the
+        duration counts working time, completion: 0 to 1, critical}, each None where the file says nothing."""
+        old = self.m.schema == "IFC2X3"
+        tt = self.old_time(task)[1] if old else getattr(task, "TaskTime", None)
+        if tt is None:
+            return dict(self.NO_TIMES)
+        if old:
+            days = _whole(None if tt.ScheduleDuration is None else float(tt.ScheduleDuration) * self.seconds_per_time(make=False) / 86400.0)
+        else:
+            days = _iso_days(tt.ScheduleDuration)
+        return {**{k: self.when(getattr(tt, a)) for k, a in self.TIME_NAMES.items()}, "duration": days, "worktime": getattr(tt, "DurationType", None) == "WORKTIME",
+                "completion": tt.Completion, "critical": tt.IsCritical}
+
+    def write_times(self, task, values):
+        """A task's times written: the keys of TIME_NAMES (ISO texts), duration (days) and completion, None taking one off. The
+        IfcTaskTime, or IFC2X3's IfcScheduleTimeControl, is made when the task has none; an IfcTaskTime several tasks share is made
+        the task's own."""
+        import ifcopenshell.guid
+        old = self.m.schema == "IFC2X3"
+        if old:
+            rel, tt = self.old_time(task)
+            if rel is None:
+                schedule = self.schedule_of(task)
+                if schedule is None:
+                    raise DataspatiumError("task %r is in no work schedule, and IFC2X3 gives a task its times through its schedule (IfcRelAssignsTasks)" % (_ifc_text(task.Name) or ""))
+                rel = self.assign_task(schedule, task)
+            if tt is None:
+                tt = self.m.create_entity("IfcScheduleTimeControl", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner)
+                rel.TimeForTask = tt
+        else:
+            tt = task.TaskTime
+            if tt is None:
+                tt = task.TaskTime = self.m.create_entity("IfcTaskTime")
+            elif self.m.get_total_inverses(tt) > 1:
+                tt = task.TaskTime = self.m.create_entity(tt.is_a(), *list(tt))
+        for key, value in values.items():
+            if key in self.TIME_NAMES:
+                was = getattr(tt, self.TIME_NAMES[key])
+                setattr(tt, self.TIME_NAMES[key], self.calendar_date(value[:10]) if old and value else value)
+                if old:
+                    self.drop_when(was)
+            elif key == "duration" and old:
+                tt.ScheduleDuration = None if value is None else value * 86400.0 / self.seconds_per_time()
+            elif key == "duration":
+                tt.ScheduleDuration = None if value is None else "P%dD" % value
+                tt.DurationType = "ELAPSEDTIME" if value is not None else tt.DurationType
+            else:
+                tt.Completion = value
+
+    def drop_when(self, old):
+        """An IFC2X3 date, or a date and time, that nothing names any more removed."""
+        if old is not None and old.is_a("IfcDateAndTime"):
+            self.drop(old)
+        else:
+            self.drop_date(old)
+
+    def day_count(self, value, key="duration"):
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value != int(value) or not 0 <= value <= self.MAX_DAYS:
+            raise DataspatiumError("%s is a whole number of days, at most %d, not %r" % (key, self.MAX_DAYS, value))
+        return int(value)
+
+    def planned(self, op, was, milestone):
+        """The times a step gives a task over what it had (times), only the keys that change. A day keeps the time of day the task had; a
+        new start is the day's beginning and a new finish its end. With a duration the end not given is counted, both days
+        included; a milestone is one point in time, its start and finish the same and its duration none."""
+        import datetime
+        date, days = datetime.date.fromisoformat, {}
+        for key in self.TIME_NAMES:
+            given = op.get(key)
+            if given is None:
+                continue
+            days[key] = None if str(given).strip() == "" else self.phase_date(given)
+            if days[key] is None and str(given).strip() != "":
+                raise DataspatiumError("%s must be a date YYYY-MM-DD, such as 2027-03-01, an empty text to take it off, or null" % key)
+        duration = self.day_count(op.get("duration"))
+        start, finish, first, last = (days[k] if k in days else (was[k] or "")[:10] or None for k in self.TIME_NAMES)
+        out = {}
+        if milestone:
+            if duration:
+                raise DataspatiumError("a milestone is a point in time and has no duration; give its day in start or finish")
+            if days.get("start") and days.get("finish") and start != finish:
+                raise DataspatiumError("a milestone is a point in time: give one day, not %s to %s" % (start, finish))
+            if "start" in days or "finish" in days:
+                day = days.get("start") or days.get("finish")
+                hour = (was["start"] or was["finish"] or "")[10:] or ("T00:00:00" if days.get("start") else "T23:59:59")
+                out["start"] = out["finish"] = day + hour if day else None
+                out["duration"] = 0 if day else None
+        else:
+            if duration == 0:
+                raise DataspatiumError("duration is at least one day; a milestone (create_task's milestone) has none")
+            if duration is not None:
+                more = datetime.timedelta(days=duration - 1)
+                if days.get("start") and days.get("finish"):
+                    if date(finish) - date(start) != more:
+                        raise DataspatiumError("start %s to finish %s is %d days, not %d; give two of the three" % (start, finish, (date(finish) - date(start)).days + 1, duration))
+                elif finish and (days.get("finish") or not start):
+                    start = days["start"] = (date(finish) - more).isoformat()
+                elif start:
+                    finish = days["finish"] = (date(start) + more).isoformat()
+            if start and finish and finish < start:
+                raise DataspatiumError("finish %s is before start %s; give both when the task moves" % (finish, start))
+            for key, hour in (("start", "T00:00:00"), ("finish", "T23:59:59")):
+                if key in days:
+                    out[key] = days[key] + ((was[key] or "")[10:] or hour) if days[key] else None
+            if duration is not None:
+                out["duration"] = duration
+            elif "start" in days or "finish" in days:
+                if start and finish and not was["worktime"]:
+                    out["duration"] = (date(finish) - date(start)).days + 1
+                elif was["duration"] is not None and was["worktime"]:
+                    out["duration"] = None
+                    self.note_once("the task's duration, %s days of working time, does not follow its new days and is taken off; give duration to set one" % was["duration"])
+        if first and last and last < first:
+            raise DataspatiumError("actual_finish %s is before actual_start %s" % (last, first))
+        for key, hour in (("actual_start", "T00:00:00"), ("actual_finish", "T23:59:59")):
+            if key in days:
+                out[key] = days[key] + ((was[key] or "")[10:] or hour) if days[key] else None
+        return out
+
+    def assign_task(self, schedule, task):
+        """A task put under the control of a schedule: in its IfcRelAssignsToControl, or by an IfcRelAssignsTasks of its own in IFC2X3,
+        which takes one task and carries its time; a plain assignment another program gave the task there is replaced by it."""
+        import ifcopenshell.guid
+        if self.m.schema != "IFC2X3":
+            return self.relate("IfcRelAssignsToControl", schedule, "RelatingControl", "RelatedObjects", [task])
+        for r in list(task.HasAssignments or ()):
+            if r.is_a() == "IfcRelAssignsToControl" and r.RelatingControl == schedule:
+                rest = [o for o in r.RelatedObjects if o != task]
+                if rest:
+                    r.RelatedObjects = rest
+                else:
+                    self.remove_relation(r)
+        return self.m.create_entity("IfcRelAssignsTasks", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=[task], RelatingControl=schedule)
+
+    def root_tasks(self, schedule):
+        """The tasks a schedule controls that are nested in no other, in order."""
+        return list(dict.fromkeys(t for t in self.phase_tasks(schedule) if self.nested_in(t) is None))
+
+    def span_schedule(self, schedule):
+        """phase_span, in IFC2X3 too: a schedule's start and finish made to span its root tasks', where they have dates."""
+        if schedule is None or not schedule.is_a("IfcWorkSchedule"):
+            return
+        if self.m.schema != "IFC2X3":
+            self.phase_span(schedule)
+            return
+        found = [self.times(t) for t in self.root_tasks(schedule)]
+        for name, day in (("StartTime", min((t["start"][:10] for t in found if t["start"]), default=None)), ("FinishTime", max((t["finish"][:10] for t in found if t["finish"]), default=None))):
+            was = getattr(schedule, name)
+            if day and (self.when(was) or "")[:10] != day:
+                setattr(schedule, name, self.calendar_date(day))
+                self.drop_when(was)
+
+    # -- the operations
+    def op_create_work_schedule(self, op):
+        """A work schedule (1.58.0) with a ref: an IfcWorkSchedule of the name, its Identification, Description, PredefinedType (ACTUAL,
+        BASELINE, PLANNED or NOTDEFINED) and its days. IFC requires a StartTime: without a start it is the time the schedule is made,
+        until its tasks have dates, which it then spans (span_schedule). It is declared to the project, or a part of the IfcWorkPlan
+        named, made when the model has none of the name (IfcRelAggregates). IFC2X3 requires an identification."""
+        name = self.own_name(op, "work schedule")
+        identification, description = self.own_texts(op, "identification", "description")
+        kind = self.one_of(op, "predefined_type", self.SCHEDULE_TYPES, "IFC's IfcWorkScheduleTypeEnum")
+        start, finish = self.phase_dates(op)
+        if any((_ifc_text(s.Name) or "").lower() == name.lower() for s in self.schedules()):
+            raise DataspatiumError("the model has a work schedule named %r already" % name)
+        old = self.m.schema == "IFC2X3"
+        if old and not identification:
+            raise DataspatiumError("IFC2X3 requires an identification of every work schedule (its Identifier); give identification")
+        plan, given = None, str(op.get("plan") or "").strip()
+        if given and (given in self.refs or given.isdigit() or (len(given) == 22 and self.GUID_CHARS.issuperset(given))
+                      or any((_ifc_text(p.Name) or "").lower() == given.lower() for p in self.m.by_type("IfcWorkPlan"))):
+            plan = self.one_named(op.get("plan"), "plan", "IfcWorkPlan", "work plan")
+        elif given and old:
+            raise DataspatiumError("the model has no work plan named %r, and IFC2X3 requires an identification of a new one: leave plan out" % given)
+        now = self.phase_now()
+        s = self.root("IfcWorkSchedule", name)
+        s.Description = description
+        if old:
+            s.Identifier, s.CreationDate, s.StartTime = identification, self.calendar_date(now[:10]), self.calendar_date(start or now[:10])
+            s.FinishTime, s.WorkControlType = self.calendar_date(finish) if finish else None, kind
+        else:
+            s.Identification, s.CreationDate, s.StartTime = identification, now, start + "T00:00:00" if start else now
+            s.FinishTime, s.PredefinedType = finish + "T23:59:59" if finish else None, kind
+        if given and plan is None:
+            plan = self.root("IfcWorkPlan", given)
+            plan.CreationDate, plan.StartTime = now, s.StartTime
+            self.declare(plan)
+            self.register(plan, ref=False)
+        if plan is not None:
+            self.relate("IfcRelAggregates", plan, "RelatingObject", "RelatedObjects", [s])
+            self.touch_old(plan)
+        else:
+            self.declare(s)
+        self.register(s)
+
+    def op_create_task(self, op):
+        """A task of a work schedule (1.58.0) with a ref: an IfcTask of the name, its Identification, Description and PredefinedType, a
+        milestone or not, with its scheduled days (planned). It is a root task of the schedule (IfcRelAssignsToControl; without one
+        named the model's only schedule) or nested last in the task `parent` (IfcRelNests), and follows the tasks of `after`, each by an
+        IfcRelSequence FINISH_START. IFC2X3 requires an identification (its TaskId), has no PredefinedType and holds the days in an
+        IfcScheduleTimeControl."""
+        name = self.own_name(op, "task")
+        identification, description = self.own_texts(op, "identification", "description")
+        kind = self.one_of(op, "predefined_type", self.TASK_TYPES, "IFC's IfcTaskTypeEnum")
+        if op.get("milestone") not in (None, True, False):
+            raise DataspatiumError("milestone is true, false or null")
+        old = self.m.schema == "IFC2X3"
+        if old and kind is not None:
+            raise DataspatiumError("IFC2X3's IfcTask has no predefined_type; leave it out, or upgrade the model to IFC4 or IFC 4.3")
+        if old and not identification:
+            raise DataspatiumError("IFC2X3 requires an identification of every task (its TaskId); give identification")
+        parent = self.one_named(op.get("parent"), "parent", "IfcTask", "task") if op.get("parent") is not None else None
+        named = self.one_named(op.get("schedule"), "schedule", "IfcWorkSchedule", "work schedule") if op.get("schedule") is not None else None
+        if parent is not None:
+            schedule = self.schedule_of(parent)
+            if named is not None and named != schedule:
+                raise DataspatiumError("parent %r is in %s, and a task is in its parent's schedule; leave schedule out"
+                                       % (_ifc_text(parent.Name) or "", "the schedule %r" % (_ifc_text(schedule.Name) or "") if schedule is not None else "no schedule"))
+        elif named is not None:
+            schedule = named
+        else:
+            every = self.schedules()
+            if len(every) != 1:
+                raise DataspatiumError("the model has %d work schedules: name one in schedule" % len(every) if every else "the model has no work schedule: make one with create_work_schedule")
+            schedule = every[0]
+        given = op.get("after")
+        given = [] if given is None else list(given) if isinstance(given, (list, tuple)) else [given]
+        if len(given) > self.MAX_IDS:
+            raise DataspatiumError("at most %d tasks in after" % self.MAX_IDS)
+        after = list(dict.fromkeys(self.one_named(x, "after[%d]" % i, "IfcTask", "task") for i, x in enumerate(given)))
+        above = parent
+        while above is not None:
+            if above in after:
+                raise DataspatiumError("the task cannot follow %r, which it is nested in" % (_ifc_text(above.Name) or ""))
+            above = self.nested_in(above)
+        times = self.planned({k: op.get(k) for k in ("start", "finish", "duration")}, self.NO_TIMES, op.get("milestone") is True)
+        task = self.root("IfcTask", name)
+        task.Description, task.IsMilestone = description, op.get("milestone") is True
+        if old:
+            task.TaskId = identification
+        else:
+            task.Identification = identification
+            if kind is not None:
+                self.predefined(task, kind)
+        if parent is not None:
+            self.relate("IfcRelNests", parent, "RelatingObject", "RelatedObjects", [task])
+            self.touch_old(parent)
+        else:
+            self.assign_task(schedule, task)
+        if times:
+            self.write_times(task, times)
+        for t in after:
+            self.note_sequence(self.sequence(t, task, "FINISH_START", 0))
+        self.note_inside(task)
+        self.span_schedule(schedule)
+        self.touch_old(schedule)
+        self.register(task)
+
+    def op_set_task_time(self, op):
+        """A task's times (1.58.0): the scheduled start and finish and the duration in whole days, two of which give the third; the
+        actual start and finish; and how much is done, 0 to 1. What is null stays and an empty text takes a date off; completion 0
+        takes it off, since IFC's Completion is above zero. The IfcTaskTime (IFC2X3's IfcScheduleTimeControl) is made when the task
+        has none. The schedule spans its tasks' new days, and a sequence the days break is noted, not moved."""
+        task = self.one_named(op.get("task"), "task", "IfcTask", "task")
+        done = op.get("completion")
+        if done is not None and (isinstance(done, bool) or not isinstance(done, (int, float)) or not 0 <= done <= 1):
+            raise DataspatiumError("completion is how much of the task is done, 0 to 1 (0.5 is half), not %r" % (done,))
+        values = self.planned(op, self.times(task), bool(task.IsMilestone))
+        if done is not None:
+            values["completion"] = float(done) or None
+        if not values:
+            raise DataspatiumError("give start, finish, duration, completion, actual_start or actual_finish")
+        self.write_times(task, values)
+        for r in list(task.IsSuccessorFrom or ()) + list(task.IsPredecessorTo or ()):
+            self.note_sequence(r)
+        self.note_inside(task)
+        for t in self.nested_under(task, "IfcTask"):
+            self.note_inside(t)
+        schedule = self.schedule_of(task)
+        self.span_schedule(schedule)
+        self.touch(task)
+        self.touch_old(schedule)
+
+    def note_inside(self, task):
+        """A note when a task's days lie outside those of the task it is nested in."""
+        parent = self.nested_in(task)
+        if parent is None or not parent.is_a("IfcTask"):
+            return
+        (a, b), (c, d) = (((t["start"] or "")[:10], (t["finish"] or "")[:10]) for t in (self.times(task), self.times(parent)))
+        if (a and c and a < c) or (b and d and b > d):
+            self.note_once("task %r (%s to %s) lies outside %r (%s to %s), which it is a part of" % (_ifc_text(task.Name) or "", a or "?", b or "?", _ifc_text(parent.Name) or "", c or "?", d or "?"))
+
+    # -- sequences
+    def lag_of(self, rel):
+        """A sequence's lag in days, 0 without one; None for one that is no number of days (a share, or months)."""
+        lag = rel.TimeLag
+        if lag is None:
+            return 0
+        if self.m.schema == "IFC2X3":
+            return _whole(float(lag) * self.seconds_per_time(make=False) / 86400.0)
+        return _iso_days(lag.LagValue.wrappedValue) if lag.LagValue.is_a("IfcDuration") else None
+
+    def write_lag(self, rel, days):
+        if self.m.schema == "IFC2X3":  # required there: a number in the project's time unit
+            rel.TimeLag = days * 86400.0 / self.seconds_per_time() if days else 0.0
+            return
+        was, rel.TimeLag = rel.TimeLag, None
+        if was is not None and not self.m.get_total_inverses(was):
+            self.m.remove(was)
+        if days:
+            rel.TimeLag = self.m.create_entity("IfcLagTime", LagValue=self.m.create_entity("IfcDuration", "%sP%dD" % ("-" if days < 0 else "", abs(days))), DurationType="ELAPSEDTIME")
+
+    def sequence(self, before, after, kind, lag):
+        """An IfcRelSequence from one task to another; refused when the second already comes before the first, on any way."""
+        import ifcopenshell.guid
+        seen, todo = set(), [after]
+        while todo:
+            t = todo.pop()
+            if t == before:
+                raise DataspatiumError("task %r already comes before %r, so the sequence would go in a circle" % (_ifc_text(after.Name) or "", _ifc_text(before.Name) or ""))
+            if t.id() not in seen:
+                seen.add(t.id())
+                todo += [r.RelatedProcess for r in (t.IsPredecessorTo or ())]
+        rel = self.m.create_entity("IfcRelSequence", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingProcess=before, RelatedProcess=after, SequenceType=kind,
+                                   **({"TimeLag": 0.0} if self.m.schema == "IFC2X3" else {}))
+        if lag:
+            self.write_lag(rel, lag)
+        return rel
+
+    def note_sequence(self, rel):
+        """A note when the scheduled days of two tasks break their sequence. The tasks are not moved."""
+        import datetime
+        a, b, kind, lag = rel.RelatingProcess, rel.RelatedProcess, rel.SequenceType, self.lag_of(rel)
+        if kind not in self.SEQUENCE_TYPES or lag is None or not (a.is_a("IfcTask") and b.is_a("IfcTask")):
+            return
+        first, then = kind.lower().split("_")
+        one, two = self.times(a)[first], self.times(b)[then]
+        if not one or not two:
+            return
+        days = (datetime.date.fromisoformat(two[:10]) - datetime.date.fromisoformat(one[:10])).days
+        # What follows a task that ends with a day starts the next day; a milestone, and two starts or two finishes, may share the day.
+        if days < lag + (1 if kind == "FINISH_START" and not (a.IsMilestone or b.IsMilestone) else 0):
+            self.note_once("task %r %s %s breaks its sequence %s%s after %r, whose %s is %s" % (
+                _ifc_text(b.Name) or "", then, two[:10], kind, " with %s days' lag" % lag if lag else "", _ifc_text(a.Name) or "", first, one[:10]))
+
+    def op_link_tasks(self, op):
+        """The order of two tasks (1.58.0): an IfcRelSequence from `from` to `to` of a type (FINISH_START without one) with a lag in whole
+        days (elapsed time, negative for a lead), or the one they have changed in place, keeping its GlobalId; null leaves its type and
+        its lag, and a lag of 0 takes the lag off. With remove true the sequence goes. A circle, and a task and one it is nested in,
+        are refused; the tasks' days are not moved, and days that break the sequence are noted."""
+        a, b = (self.one_named(op.get(k), k, "IfcTask", "task") for k in ("from", "to"))
+        if a == b:
+            raise DataspatiumError("from and to are the same task, %r" % (_ifc_text(a.Name) or ""))
+        kind = self.one_of(op, "type", self.SEQUENCE_TYPES, "IFC's IfcSequenceEnum")
+        lag = op.get("lag")
+        if lag is not None:
+            lag = -self.day_count(-lag, "lag") if isinstance(lag, (int, float)) and not isinstance(lag, bool) and lag < 0 else self.day_count(lag, "lag")
+        rels = [r for r in (a.IsPredecessorTo or ()) if r.RelatedProcess == b]
+        if op.get("remove") is True:
+            if not rels:
+                raise DataspatiumError("no sequence goes from %r to %r" % (_ifc_text(a.Name) or "", _ifc_text(b.Name) or ""))
+            for r in rels:
+                was = r.TimeLag
+                self.remove_relation(r)
+                if hasattr(was, "is_a") and not self.m.get_total_inverses(was):
+                    self.m.remove(was)
+        else:
+            for x, y in ((a, b), (b, a)):
+                above = self.nested_in(x)
+                while above is not None:
+                    if above == y:
+                        raise DataspatiumError("%r is nested in %r, and a task has no order against its own whole" % (_ifc_text(x.Name) or "", _ifc_text(y.Name) or ""))
+                    above = self.nested_in(above)
+            if rels:
+                rel = rels[0]
+                if kind is not None:
+                    rel.SequenceType = kind
+                    if getattr(rel, "UserDefinedSequenceType", None):
+                        rel.UserDefinedSequenceType = None
+                if lag is not None:
+                    self.write_lag(rel, lag)
+            else:
+                rel = self.sequence(a, b, kind or "FINISH_START", lag or 0)
+            self.note_sequence(rel)
+        self.touch(a)
+        self.touch(b)
+
+    def schedule_facts(self):
+        """The model's schedules and tasks as the operations take them (1.58.0), so that an editor reads back what it can change:
+        {plans: [{id, name, schedules}], schedules: [{id, name, identification, description, predefined_type, start, finish, plan,
+        tasks: its root tasks}], tasks: [{id, name, identification, description, predefined_type, milestone, schedule, parent, start,
+        finish, duration, worktime, completion, actual_start, actual_finish, critical, after: [{task, type, lag}], elements}]}. The
+        ids are GlobalIds, the days YYYY-MM-DD, durations and lags days (null for one that is no number of days), and elements those
+        a task builds or takes down (phase_facts). Read in all three schemas."""
+        old = self.m.schema == "IFC2X3"
+        day = lambda v: (self.when(v) or "")[:10] or None  # noqa: E731
+        guid = lambda e: e.GlobalId if e is not None else None  # noqa: E731
+        phases = {p["id"]: p for p in self.phase_facts()["phases"]}
+        plans = {}
+        for p in self.m.by_type("IfcWorkPlan"):
+            for r in p.IsDecomposedBy or ():
+                for s in r.RelatedObjects if r.is_a("IfcRelAggregates") else ():
+                    plans.setdefault(s.id(), p)
+        tasks = []
+        for t in self.m.by_type("IfcTask"):
+            got, p = self.times(t), phases[t.GlobalId]
+            tasks.append({"id": t.GlobalId, "name": _ifc_text(t.Name), "identification": p["identification"], "description": _ifc_text(t.Description), "predefined_type": p["predefined_type"],
+                          "milestone": bool(t.IsMilestone), "schedule": guid(self.schedule_of(t)), "parent": guid(self.nested_in(t)), "start": day(got["start"]), "finish": day(got["finish"]),
+                          "duration": got["duration"], "worktime": got["worktime"], "completion": got["completion"], "actual_start": day(got["actual_start"]),
+                          "actual_finish": day(got["actual_finish"]), "critical": got["critical"],
+                          "after": [{"task": r.RelatingProcess.GlobalId, "type": r.SequenceType, "lag": self.lag_of(r)} for r in (t.IsSuccessorFrom or ())], "elements": p["elements"]})
+        schedules = [{"id": s.GlobalId, "name": _ifc_text(s.Name), "identification": _ifc_text(s.Identifier if old else s.Identification), "description": _ifc_text(s.Description),
+                      "predefined_type": s.WorkControlType if old else s.PredefinedType, "start": day(s.StartTime), "finish": day(s.FinishTime),
+                      "plan": guid(plans.get(s.id())), "tasks": [t.GlobalId for t in self.root_tasks(s)]} for s in self.schedules()]
+        return {"plans": [{"id": p.GlobalId, "name": _ifc_text(p.Name), "schedules": [s.GlobalId for s in self.schedules() if plans.get(s.id()) == p]} for p in self.m.by_type("IfcWorkPlan")],
+                "schedules": schedules, "tasks": tasks}
+
+
+# ---- end of the work's schedule ------------------------------------------------------------------------------------------------------
+
+
+class _ChangeSet(_WallForms, _SolidForms, _Schedules):
     """Applies a change set to an IfcOpenShell model and reports what it created, changed and deleted.
 
     The operations are the form "dataspatium-tools/1", which Dataregium takes in a change proposal as well; new operations and fields
@@ -4246,7 +4834,7 @@ class _ChangeSet(_WallForms, _SolidForms):
         repair_geometry {ids, tolerance}: repeated points, empty faces and representations without items taken away.
     """
 
-    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port")
+    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "create_task")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
@@ -10611,8 +11199,8 @@ class _ChangeSet(_WallForms, _SolidForms):
                 raise DataspatiumError("#%d %r is the project, which every model needs: delete what it holds instead" % (e.id(), _ifc_text(e.Name) or ""))
             if self.is_drawing(e):  # since 1.37.0: its group, labels and documents go with it there
                 raise DataspatiumError("#%d %r is a drawing: remove it with remove_drawing" % (e.id(), _ifc_text(e.Name) or ""))
-            if e.is_a("IfcTask") or e.is_a("IfcWorkControl"):  # since 1.39.0: its time, sequences and assignments go with it there
-                raise DataspatiumError("#%d %r is a phase or its schedule: remove a phase with remove_phase" % (e.id(), _ifc_text(e.Name) or ""))
+            if e.is_a("IfcTask") or (e.is_a("IfcWorkControl") and (self.phase_tasks(e) or e.IsDecomposedBy)):  # since 1.39.0: its time, sequences and assignments go with it there; one without tasks goes here (1.58.0)
+                raise DataspatiumError("#%d %r is a phase or its schedule: remove a phase with remove_phase, and a schedule once its tasks are gone" % (e.id(), _ifc_text(e.Name) or ""))
         self.check_contents(targets, contents)
         if resources:
             self.delete_resources(resources)
@@ -15513,7 +16101,7 @@ class _ChangeSet(_WallForms, _SolidForms):
             for r in getattr(task, "HasAssignments", None) or ():
                 if r.is_a("IfcRelAssignsToControl") and r.RelatingControl.is_a("IfcWorkControl"):
                     return r.RelatingControl
-            task = next((r.RelatingObject for r in (getattr(task, "Nests", None) or ()) if r.is_a("IfcRelNests")), None)
+            task = self.nested_in(task)  # IFC2X3's, whose inverse is Decomposes, too (1.58.0)
         return None
 
     def phase_span(self, schedule):
@@ -15655,8 +16243,8 @@ class _ChangeSet(_WallForms, _SolidForms):
     def op_remove_phase(self, op):
         """A phase removed (1.39.0) with its task time, its sequences, its place in its schedule and its assignment of elements, and
         the tasks nested in it (IfcRelNests), as another program may have made; the elements stay, with their status. A schedule left
-        without tasks goes too, when nothing but its declaration refers to it."""
-        self.phase_schema()
+        without tasks goes too, when nothing but its declaration refers to it. In IFC2X3 too since 1.58.0, with the task's
+        IfcScheduleTimeControl and its dates."""
         if op.get("confirm") is not True:
             raise DataspatiumError("confirm must be true: remove a phase only when the person asked for it")
         task = self.phase_of(op.get("id"), "id")
@@ -15665,29 +16253,31 @@ class _ChangeSet(_WallForms, _SolidForms):
         while todo:
             t = todo.pop()
             going.append(t)
-            todo += [o for r in (getattr(t, "IsNestedBy", None) or ()) for o in r.RelatedObjects if o.is_a("IfcTask") and o not in going]
+            todo += [o for o in self.nested_under(t, "IfcTask") if o not in going]
         for t in going:
             for e in [o for r in (getattr(t, "OperatesOn", None) or ()) for o in r.RelatedObjects]:
                 self.touch(e)
-            time_ = getattr(t, "TaskTime", None)
+            time_ = self.old_time(t)[1] if self.m.schema == "IFC2X3" else t.TaskTime
             history = t.OwnerHistory
             self.detach(t)
             self.deleted.append(self.record(t))
             self.changed.pop(t.id(), None)
             self.m.remove(t)
             self.drop_history(history)
-            if time_ is not None and not self.m.get_total_inverses(time_):
-                self.m.remove(time_)
+            self.drop(time_, keep=(self.owner,) if self.owner is not None else ())
         if schedule is not None and not self.phase_tasks(schedule) and all(r.is_a("IfcRelDeclares") or (r.is_a("IfcRelAssignsToControl") and not r.RelatedObjects)
                                                                             for r in self.m.get_inverse(schedule)):
             history = schedule.OwnerHistory
+            dates = [d for d in (schedule.CreationDate, schedule.StartTime, schedule.FinishTime) if hasattr(d, "is_a")]
             self.detach(schedule)
             self.deleted.append(self.record(schedule))
             self.changed.pop(schedule.id(), None)
             self.m.remove(schedule)
+            for d in dict.fromkeys(dates):  # IFC2X3's
+                self.drop_when(d)
             self.drop_history(history)
         elif schedule is not None:
-            self.phase_span(schedule)
+            self.span_schedule(schedule)
             self.touch(schedule)
 
     def phase_facts(self):
