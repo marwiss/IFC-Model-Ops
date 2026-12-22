@@ -260,7 +260,7 @@ def check_operation(op, i, limits, enums):
 
 REF = re.compile(r"^new-([1-9][0-9]*)$")
 # The fields that name an element, as the examples use them.
-NAMING = ("id", "ids", "wall_id", "slab_id", "to", "part_of", "whole", "element", "port", "other", "origin_port", "realizing_element")
+NAMING = ("id", "ids", "wall_id", "slab_id", "to", "by", "part_of", "whole", "element", "port", "other", "origin_port", "realizing_element")
 # What a ref names, by the operation that made it; every other operation that gives refs makes elements.
 MAKES = {"define_type": "type", "append_type": "type", "lift_type": "type", "define_type_from_element": "type", "create_building": "building", "copy_building": "building",
          "create_terrain": "terrain", "create_property_line": "annotation", "create_drawing": "annotation", "create_phase": "phase",

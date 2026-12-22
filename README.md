@@ -593,6 +593,10 @@ for every program that models through them: buttons and the mouse, code and AI, 
   or more, level or up and down, open or closed. Each stretch is the profile extruded and clipped by the plane halfway to the next
   (`IfcBooleanClippingResult`), so that they meet in mitres; the path is its Axis, a type's profile gets its
   `IfcMaterialProfileSetUsage`, and mirroring gives the exact mirror image. A bend both sideways and in height is refused.
+- **Clipping between elements** (1.57.0, catalogue 1.48.0): `clip_elements` takes away what lies inside another element's body
+  (`IfcBooleanResult`), or keeps what lies `below` a slab's or a roof's underside or `above` a slab's top (`IfcBooleanClippingResult` with an
+  `IfcHalfSpaceSolid`), with an `IfcRelConnectsElements` named `Clipping`; `remove` gives the bodies back. The gross quantities stay the
+  unclipped body's and `NetVolume` is the clipped one's.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

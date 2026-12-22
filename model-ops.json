@@ -7905,6 +7905,96 @@
           }
         }
       ]
+    },
+    {
+      "name": "clip_elements",
+      "since": "1.48.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Clip elements by another one: take away what lies inside it, or keep what lies below or above a slab or a roof.",
+      "description": "Clip elements where they overlap another one, as a wall round a column that passes through it, a beam under a roof or a column up to a sloping slab. ids are the elements that lose a part, by the element that clips them (ids, GlobalIds or refs). keep null takes away what lies inside by's body (its parts' too, its openings not taken into account); below keeps what lies below the underside of by, a slab or a roof, and above what lies above the top of by, a slab: the plane goes on past the slab's edges. The clipping is made of the bodies as they stand: it moves with the element, but does not follow by when that changes, and the element's measures change only once it is taken off. remove true, with by and keep null, takes all such clipping off the elements of ids. Extend walls under a roof with extend_walls instead, which also gives them their height. Elements that do not overlap by, doors, windows and openings, and elements whose shape is mapped from a type are refused.",
+      "operation": {
+        "type": "object",
+        "description": "by is given unless remove is true, and then keep is null too.",
+        "properties": {
+          "tool": {"const": "clip_elements"},
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": ["integer", "string"],
+              "minimum": 1,
+              "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"
+            },
+            "minItems": 1,
+            "maxItems": 500
+          },
+          "by": {
+            "type": ["integer", "string", "null"],
+            "minimum": 1,
+            "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"
+          },
+          "keep": {
+            "type": ["string", "null"],
+            "enum": ["below", "above", null]
+          },
+          "remove": {
+            "type": ["boolean", "null"]
+          }
+        },
+        "required": ["tool", "ids", "by"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": ["integer", "string"]
+            }
+          },
+          "by": {
+            "type": ["integer", "string", "null"]
+          },
+          "keep": {
+            "type": ["string", "null"]
+          },
+          "remove": {
+            "type": ["boolean", "null"]
+          }
+        }
+      },
+      "limits": ["max_ids"],
+      "examples": [
+        {
+          "tool": {
+            "ids": ["2O2Fr$t4X7Zf8NOew3FLOH"],
+            "by": "1kTvXnbbzCWw8lcMd1dR4o",
+            "keep": null,
+            "remove": null
+          },
+          "operation": {
+            "tool": "clip_elements",
+            "ids": ["2O2Fr$t4X7Zf8NOew3FLOH"],
+            "by": "1kTvXnbbzCWw8lcMd1dR4o"
+          }
+        },
+        {
+          "tool": {
+            "ids": ["2O2Fr$t4X7Zf8NOew3FLOH"],
+            "by": null,
+            "keep": null,
+            "remove": true
+          },
+          "operation": {
+            "tool": "clip_elements",
+            "ids": ["2O2Fr$t4X7Zf8NOew3FLOH"],
+            "by": null,
+            "remove": true
+          }
+        }
+      ]
     }
   ],
   "tools": [

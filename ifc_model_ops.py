@@ -1021,6 +1021,8 @@ class _WallForms:
     def wall_form(self, wall):
         """A wall's body as _cs_wall_solid reads it, with its representation, its item and the half spaces round it (rep, item, outer,
         roofs, ends); None when it is of another form. A curved wall's arc is read against its Axis (arc_form)."""
+        if self.clip_rels(wall):
+            return None  # clip_elements' clipping is no part of the wall's form: it is taken off before the wall changes
         rep, outer = self.body_item(wall)
         base, roofs, ends = _cs_wall_chain(outer) if outer is not None else (None, [], [])
         form = _cs_wall_solid(base)
@@ -2549,6 +2551,263 @@ class _SolidForms:
         if not (getattr(e, "HasOpenings", None) or ()):
             values.update({"NetSurfaceArea": ("area", side + ends), "NetVolume": ("volume", area * length)})
         return values
+
+
+    # -- clipping between elements (P-293)
+    CLIPPING = "Clipping"  # the Name of the IfcRelConnectsElements from a clipped element to what clips it; Description OUTSIDE, BELOW or ABOVE
+
+    def op_clip_elements(self, op):
+        """Clip elements by another one: ids lose what lies inside `by` (keep null), above its underside (below) or below its top (above, a
+        slab), or with remove get their bodies back. Inside is an IfcBooleanResult DIFFERENCE of the body and a copy of by's, below and
+        above an IfcBooleanClippingResult with an IfcHalfSpaceSolid in by's plane, which goes on past its edges. Each clipped element
+        gets an IfcRelConnectsElements named Clipping to what clips it. The clipping is of the bodies as they stand: it moves with the
+        element and does not follow `by`; its measures change once it is taken off. Gross quantities are the unclipped body's, and
+        NetVolume is measured on the clipped one by IfcOpenShell's geometry kernel."""
+        import ifcopenshell.guid
+        self.join_now()
+        elements = self.elements(op)
+        if len({e.id() for e in elements}) != len(elements):
+            raise DataspatiumError("ids must not name an element twice")
+        if op.get("remove"):
+            if op.get("by") is not None or op.get("keep") is not None:
+                raise DataspatiumError("remove takes all clipping off the elements of ids; leave by and keep null")
+            for e in elements:
+                if not self.clip_rels(e):
+                    raise DataspatiumError("%s is not clipped by clip_elements" % self.element_label(e))
+            for e in elements:
+                rep, bare = self.unclipped(e)
+                for old, new in bare:
+                    self.replace_item(rep, old, new)
+                rep.RepresentationType = self.body_type(rep.Items)
+                for r in self.clip_rels(e):
+                    self.m.remove(r)
+                self.touch(e)
+            return
+        if op.get("by") is None:
+            raise DataspatiumError("by is the element that clips those of ids; only remove goes without it")
+        by, keep = self.entity(op["by"]), op.get("keep")
+        if keep not in (None, "below", "above"):
+            raise DataspatiumError("keep must be below or above the element by, or null to take away what lies inside it")
+        if any(e.id() == by.id() for e in elements):
+            raise DataspatiumError("an element cannot clip itself: by must not be among ids")
+        plan = []
+        for e in elements:
+            rep = self.clippable(e)
+            if any(r.RelatedElement.id() == by.id() or r.RelatedElement in self.parts_of(by) for r in self.clip_rels(e)):
+                raise DataspatiumError("%s is clipped by %s already; take it off first with remove" % (self.element_label(e), self.element_label(by)))
+            plan.append((e, rep, self.clip_planes(e, by, keep) if keep else [(by, s) for s in self.clip_solids(e, by)]))
+        for e, rep, cuts in plan:
+            before = self.solid_volume(e)
+            old_items = list(rep.Items)
+            for old in old_items:
+                item = old
+                for n, (_, cut) in enumerate(cuts):
+                    if keep:
+                        q, normal, x = cut
+                        plane = self.m.createIfcPlane(self.m.createIfcAxis2Placement3D(self.point(*[round(c, 9) + 0.0 for c in q]), self.direction(*[round(c, 12) + 0.0 for c in normal]),
+                                                                                       self.direction(*[round(c, 12) + 0.0 for c in x])))
+                        item = self.m.createIfcBooleanClippingResult("DIFFERENCE", item, self.m.createIfcHalfSpaceSolid(plane, False))
+                    else:
+                        item = self.m.createIfcBooleanResult("DIFFERENCE", item, cut)
+                self.replace_item(rep, old, item)
+            rep.RepresentationType = self.body_type(rep.Items)
+            after = self.solid_volume(e)
+            if before is None:
+                raise DataspatiumError("the geometry kernel makes no solid of %s, so it cannot be clipped" % self.element_label(e))
+            if after is None or after < 1e-9:
+                raise DataspatiumError("nothing would be left of %s: it lies wholly %s %s" % (self.element_label(e), {"below": "above the underside of", "above": "below the top of"}.get(keep, "inside"), self.element_label(by)))
+            if before - after < 1e-9 * max(1.0, before):
+                raise DataspatiumError("%s takes nothing from %s: they do not overlap" % (self.element_label(by), self.element_label(e)))
+            for clipper in {c.id(): c for c, _ in cuts}.values():
+                self.m.create_entity("IfcRelConnectsElements", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, Name=self.CLIPPING, Description=(keep or "outside").upper(),
+                                     RelatingElement=e, RelatedElement=clipper)
+            self.touch(e)
+
+    def clip_rels(self, e):
+        """The relationships from an element to what clip_elements clipped it by, oldest first."""
+        return sorted((r for r in (getattr(e, "ConnectedTo", None) or ()) if r.is_a() == "IfcRelConnectsElements" and r.Name == self.CLIPPING), key=lambda r: r.id())
+
+    def clippable(self, e):
+        """The Body representation of an element clip_elements may clip; else a refusal."""
+        rep = getattr(e, "Representation", None)
+        bodies = [r for r in (rep.Representations if rep is not None else ()) if (r.RepresentationIdentifier or "") == "Body"]
+        why = None
+        if not e.is_a("IfcElement") or e.is_a("IfcFeatureElement") or e.is_a("IfcDoor") or e.is_a("IfcWindow"):
+            why = "clip_elements clips building elements, not openings, doors, windows or spaces"
+        elif len(bodies) != 1 or not bodies[0].Items:
+            why = "it has no body of its own" + ("; name its parts" if self.parts_of(e) else "")
+        elif len(getattr(rep, "ShapeOfProduct", None) or ()) > 1:
+            why = "it shares its shape with other elements"
+        elif any(not (i.is_a("IfcSolidModel") or i.is_a("IfcBooleanResult") or i.is_a("IfcTessellatedFaceSet") and self.m.schema != "IFC2X3") for i in bodies[0].Items):
+            why = "its body is a mapped shape or a surface, not a solid of its own"
+        if why:
+            raise DataspatiumError("%s %s cannot be clipped: %s" % (e.is_a(), self.element_label(e), why))
+        return bodies[0]
+
+    @staticmethod
+    def body_type(items):
+        """The RepresentationType of a body with these solids."""
+        items = list(items)
+        if all(i.is_a("IfcBooleanClippingResult") for i in items):
+            return "Clipping"
+        if any(i.is_a("IfcBooleanResult") for i in items):
+            return "CSG" if all(i.is_a("IfcBooleanResult") for i in items) else "SolidModel"
+        if all(i.is_a("IfcSweptAreaSolid") for i in items):
+            return "SweptSolid"
+        return "Brep" if all(i.is_a("IfcFacetedBrep") for i in items) else "Tessellation" if all(i.is_a("IfcTessellatedFaceSet") for i in items) else "SolidModel"
+
+    def unclipped(self, e):
+        """An element's Body and, for each of its items, (the item, what it is without clip_elements' clipping): the outermost Boolean
+        results with a solid, and as many with a half space as its relationships say (one for each face that clips it)."""
+        rep = self.clippable(e)
+        halves = sum(r.Description in ("BELOW", "ABOVE") for r in self.clip_rels(e))
+        out = []
+        for item in rep.Items:
+            bare, left = item, halves
+            while bare.is_a("IfcBooleanResult"):
+                if bare.SecondOperand.is_a("IfcHalfSpaceSolid"):
+                    if not left:
+                        break
+                    left -= 1
+                bare = bare.FirstOperand
+            out.append((item, bare))
+        return rep, out
+
+    def clip_planes(self, e, by, keep):
+        """[(the slab, (point, normal out of what is kept, x))] in e's coordinates (file units) that keep it below or above by."""
+        E, foot = _cs_invert(_cs_placement(e.ObjectPlacement)), [tuple(c / self.scale for c in p) for p in self.world_points(e)]
+        if by.is_a("IfcRoof"):
+            slabs = [o for r in (getattr(by, "IsDecomposedBy", None) or ()) for o in r.RelatedObjects if o.is_a("IfcSlab")]
+            faces = self.roof_faces(by)
+            if keep == "above":
+                raise DataspatiumError("keep above is for one slab: name the roof's slab, not the whole roof")
+            kept = self.lowest_faces(by, faces, foot)
+            planes = [(slabs[i], faces[i][0]) for i in kept]
+        elif by.is_a("IfcSlab"):
+            f = self.slab_plane(by)
+            if f.get("falls") and (keep == "above" or abs(f["faces"][0]) > self.falls_body(by)["thickness"] + 1e-9):
+                raise DataspatiumError("slab %s falls toward drains, so that face of it is not one plane; leave keep null" % self.element_label(by))
+            W, up = f["world"], 1.0 if f["world"][2][2] > 0 else -1.0
+            z = f["faces"][0 if keep == "below" else 1]
+            planes = [(by, [W[0], None, [up * c for c in W[2]], _cs_at(W, (0.0, 0.0, z))])]
+        else:
+            raise DataspatiumError("keep below and above go with a slab or a roof, not %s %s; leave keep null to take away what lies inside it" % (by.is_a(), self.element_label(by)))
+        out = []
+        for slab, A in planes:
+            sign = 1.0 if keep == "below" else -1.0
+            q, n, x = _cs_at(E, A[3]), [sign * c for c in _cs_turn(E, A[2])], _cs_turn(E, A[0])
+            if not foot or any(_cs_dot([_cs_at(E, p)[k] - q[k] for k in range(3)], n) > self.u(1e-6) for p in foot):
+                out.append((slab, (q, n, x)))
+        if not out:
+            raise DataspatiumError("%s %s lies wholly %s %s already" % (e.is_a(), self.element_label(e), keep, self.element_label(by)))
+        return out
+
+    def lowest_faces(self, roof, faces, points):
+        """The indices of a roof's faces whose planes, the lowest of them everywhere, are its underside over the points' hull in the plan."""
+        from shapely.geometry import MultiPoint, Polygon
+        hull = MultiPoint([p[:2] for p in points]).convex_hull if points else None
+        over = []
+        for i, (_, outline) in enumerate(faces):
+            part = Polygon(outline).buffer(0)
+            part = part.intersection(hull) if hull is not None and hull.area > 0 else part
+            for g in getattr(part, "geoms", [part]):
+                if g.geom_type == "Polygon" and g.area > self.u(0.001) ** 2:
+                    over.append((i, list(g.exterior.coords)))
+        z = lambda i, p: _cs_plane_z(faces[i][0][3], faces[i][0][2], p[0], p[1])
+        for among in (range(len(faces)), sorted({i for i, _ in over})):
+            if over and all(z(i, p) <= min(z(j, p) for j in among) + self.u(0.002) for i, ring in over for p in ring):
+                return list(among)
+        raise DataspatiumError("the elements stand under a valley of roof %s, or beside it, so no planes that all hold keep them below it; clip them by its slabs one at a time" % self.element_label(roof))
+
+    def clip_solids(self, e, by):
+        """The solids of by, its parts' too, copied to e's coordinates."""
+        out = []
+        E = _cs_invert(_cs_placement(e.ObjectPlacement))
+        for x in [by] + self.parts_of(by):
+            P, rep = _cs_placement(getattr(x, "ObjectPlacement", None)), getattr(x, "Representation", None)
+            for r in rep.Representations if rep is not None and P is not None else ():
+                if (r.RepresentationIdentifier or "") == "Body":
+                    for i in r.Items:
+                        out += self.moved_solid(i, _cs_compose(E, P), x)
+        if not out:
+            raise DataspatiumError("%s %s has no body to clip by" % (by.is_a(), self.element_label(by)))
+        return out
+
+    def moved_solid(self, item, M, of):
+        """A solid copied into other coordinates by the rigid matrix M (file units), with nothing shared: [the copy], or for a mapped
+        item its solids'."""
+        import ifcopenshell.util.element as el
+        frame = lambda A: self.placement_of(_cs_compose(M, A), False)
+        if item.is_a("IfcMappedItem"):
+            T, k = _cs_operator(item.MappingTarget)
+            if abs(k - 1.0) < 1e-9 and _cs_dot(_cs_cross(T[0], T[1]), T[2]) > 0:
+                inner = _cs_compose(M, _cs_compose(T, _cs_axes(item.MappingSource.MappingOrigin)))
+                return [s for i in item.MappingSource.MappedRepresentation.Items for s in self.moved_solid(i, inner, of)]
+        elif item.is_a("IfcSweptAreaSolid"):
+            new = el.copy(self.m, item)
+            new.SweptArea, new.Position = el.copy_deep(self.m, item.SweptArea), frame(_cs_axes(item.Position))
+            return [new]
+        elif item.is_a("IfcBooleanResult"):
+            first, second = self.moved_solid(item.FirstOperand, M, of), self.moved_solid(item.SecondOperand, M, of)
+            if len(first) == len(second) == 1:
+                return [self.m.create_entity(item.is_a(), item.Operator, first[0], second[0])]
+        elif item.is_a() in ("IfcHalfSpaceSolid", "IfcPolygonalBoundedHalfSpace") and item.BaseSurface.is_a("IfcPlane"):
+            new = el.copy(self.m, item)
+            new.BaseSurface = self.m.createIfcPlane(frame(_cs_axes(item.BaseSurface.Position)))
+            if item.is_a("IfcPolygonalBoundedHalfSpace"):
+                new.Position, new.PolygonalBoundary = frame(_cs_axes(item.Position)), el.copy_deep(self.m, item.PolygonalBoundary)
+            return [new]
+        elif item.is_a("IfcManifoldSolidBrep") and item.is_a("IfcFacetedBrep") or item.is_a("IfcTessellatedFaceSet"):
+            new = el.copy_deep(self.m, item)
+            if item.is_a("IfcTessellatedFaceSet"):
+                new.Coordinates.CoordList = [[round(c, 9) + 0.0 for c in _cs_at(M, [float(v) for v in p])] for p in new.Coordinates.CoordList]
+            else:
+                points = {p.id(): p for f in new.Outer.CfsFaces for b in f.Bounds for p in b.Bound.Polygon}
+                for p in points.values():
+                    p.Coordinates = [round(c, 9) + 0.0 for c in _cs_at(M, [float(v) for v in p.Coordinates])]
+            return [new]
+        raise DataspatiumError("the body of %s %s holds an %s, which the app does not cut by" % (of.is_a(), self.element_label(of), item.is_a()))
+
+    @staticmethod
+    def solid_volume(e):
+        """The volume in m³ of an element's body less its openings, as IfcOpenShell's geometry kernel makes it; None when it makes none."""
+        import ifcopenshell.geom
+        settings = ifcopenshell.geom.settings()
+        try:
+            shape = ifcopenshell.geom.create_shape(settings, e).geometry
+        except Exception:
+            return None
+        v, t = shape.verts, shape.faces
+        total = 0.0
+        for i in range(0, len(t), 3):
+            a, b, c = (v[3 * k:3 * k + 3] for k in t[i:i + 3])
+            total += _cs_dot(a, _cs_cross(b, c))
+        return abs(total) / 6.0
+
+    def clipped_quantities(self, e, name, method):
+        """base_quantities for a clipped element: the gross ones its unclipped body's, of the net ones only NetVolume, measured on the
+        clipped body, and the others it may have had taken out, since they no longer hold."""
+        rep, bare = self.unclipped(e)
+        held, kind = list(rep.Items), rep.RepresentationType
+        rels = [(r, r.Name) for r in self.clip_rels(e)]
+        try:
+            rep.Items = [b for _, b in bare]
+            for r, _ in rels:
+                r.Name = None
+            values = getattr(self, method)(e) or {}
+        finally:
+            rep.Items, rep.RepresentationType = held, kind
+            for r, n in rels:
+                r.Name = n
+        values = {k: v for k, v in values.items() if not k.startswith("Net")}
+        volume = self.solid_volume(e)
+        if volume is not None:
+            values["NetVolume"] = ("volume", volume)
+        qto = self.write_qto(e, name, values) if values else None
+        if qto is not None:
+            for q in [q for q in qto.Quantities if q.Name.startswith("Net") and q.Name != "NetVolume"]:
+                qto.Quantities = [x for x in qto.Quantities if x != q]
+                self.drop(q)
 
 
 # ---- end of roofs, falls, bends, clipping and form changes ----------------------------------------------------------------------------
@@ -7629,6 +7888,9 @@ class _ChangeSet(_WallForms, _SolidForms):
             raise DataspatiumError(self.edit_refusal(e, kind, wrong))
         if "name" in fields and not e.is_a("IfcRoot"):
             raise DataspatiumError("%s #%d has no name to change" % (e.is_a(), e.id()))
+        if measures and self.clip_rels(e):
+            raise DataspatiumError("%s is clipped by %s: take the clipping off with clip_elements (remove) before its measures change, and clip it again"
+                                   % (self.element_label(e), ", ".join(self.element_label(r.RelatedElement) for r in self.clip_rels(e))))
         if measures:
             hosts = [e] if kind == "slab" else [p for p in self.parts_of(e) if p.is_a("IfcSlab")] if kind == "roof" else []
             holes = [(x, self.slab_holes(x)) for x in hosts if getattr(x, "HasOpenings", None)]
@@ -7750,7 +8012,7 @@ class _ChangeSet(_WallForms, _SolidForms):
         elif not line or len(line) != 2 or abs(line[0][1] - line[1][1]) > self.u(AXIS_SKEW) or abs(line[1][0] - line[0][0]) < self.u(0.01):
             why = "it has no straight Axis of two points along its x"
         elif form is None:
-            why = "its body is not one extruded rectangle along its axis"
+            why = "its body is not one extruded rectangle along its axis" if not self.clip_rels(wall) else "clip_elements clipped it: take the clipping off with its remove, change it, and clip it again"
         elif len(getattr(rep, "ShapeOfProduct", None) or ()) > 1:
             why = "it shares its shape with other elements"
         elif abs(rel[2][2] - 1.0) > 1e-6:
@@ -8595,7 +8857,7 @@ class _ChangeSet(_WallForms, _SolidForms):
     def reached_roof(self, wall):
         """The roof a wall is connected to by extend_walls (connect_to), or None."""
         return next((r.RelatedElement for r in (getattr(wall, "ConnectedTo", None) or ())
-                     if r.is_a() == "IfcRelConnectsElements" and r.RelatedElement is not None and r.RelatedElement.is_a("IfcRoof")), None)
+                     if r.is_a() == "IfcRelConnectsElements" and r.RelatedElement is not None and r.RelatedElement.is_a("IfcRoof") and r.Name != self.CLIPPING), None)
 
     @staticmethod
     def body_item(element):
@@ -17716,6 +17978,9 @@ class _ChangeSet(_WallForms, _SolidForms):
                 continue  # deleted later in the change set
             for ifc_class, name, method in self.QUANTITIES:
                 if e.is_a(ifc_class):
+                    if self.clip_rels(e):  # catalogue 1.48.0
+                        self.clipped_quantities(e, name, method)
+                        break
                     values = getattr(self, method)(e)
                     if values:
                         self.write_qto(e, name, values)

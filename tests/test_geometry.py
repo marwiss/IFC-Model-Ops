@@ -622,5 +622,79 @@ class PathBeamTest(GeometryTest):
         self.refused([dict(self.beam([[0, 0], [3, 0]]), at=[1, 1])], "leave at")
 
 
+class ClipTest(GeometryTest):
+    """clip_elements (P-293)."""
+    COLUMN = {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcColumn", "predefined_type": "COLUMN", "object_type": None, "name": "C", "at": [2, 0], "z": 0, "rotation": 0,
+              "shape": {"profile": "rectangle", "x": 0.4, "y": 0.4, "radius": None, "outline": None, "depth": 3, "along": "z"}, "stair": None, "part_of": None, "host": None}
+
+    def test_wall_round_a_column(self):
+        """The wall loses the column's place and gets it back; its gross volume stays and its net one is the kernel's."""
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs = made([wall([0, 0], [4, 0]), self.COLUMN, opening("new-1", offset=0.3), {"tool": "clip_elements", "ids": ["new-1"], "by": "new-2"}], schema)
+                e = cs.refs["new-1"]
+                self.assertAlmostEqual(measure(e)[0], 0.2 * (4 * 3 - 0.4 * 3 - 2), 6)
+                self.assertEqual((quantities(e)["GrossVolume"], quantities(e)["NetVolume"], quantities(e)["Length"]), (2.4, round(0.2 * 8.8, 9), 4.0))
+                self.assertNotIn("NetSideArea", quantities(e))
+                self.assertEqual(e.Representation.Representations[0].RepresentationType, "CSG")
+                rel = next(r for r in e.ConnectedTo if r.is_a() == "IfcRelConnectsElements")
+                self.assertEqual((rel.Name, rel.Description, rel.RelatedElement), ("Clipping", "OUTSIDE", cs.refs["new-2"]))
+                self.sound(model, e)
+                cs.apply([{"tool": "clip_elements", "ids": [e.GlobalId], "by": None, "remove": True}, {"tool": "edit_element", "id": e.GlobalId, "height": 2.8}])
+                self.assertAlmostEqual(measure(e)[0], 0.2 * (4 * 2.8 - 2), 6)
+                self.assertEqual(quantities(e)["NetSideArea"], round(4 * 2.8 - 2, 9))
+                self.assertFalse(e.ConnectedTo)
+                self.sound(model, e)
+
+    def test_below_a_roof_and_above_a_slab(self):
+        """A column is cut to a gable's two faces and to a sloping slab's top."""
+        roof = {"tool": "create_roof", "storey": "Plan 1", "shape": "gable", "outline": [[0, -3], [6, -3], [6, 3], [0, 3]], "pitch": 45, "base": 1, "ridge": "x", "overhang": 0, "thickness": 0.2, "name": None}
+        tall = dict(self.COLUMN, shape=dict(self.COLUMN["shape"], depth=6))
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs = made([tall, roof, {"tool": "clip_elements", "ids": ["new-1"], "by": "new-2", "keep": "below"}], schema)
+                e = cs.refs["new-1"]
+                self.assertAlmostEqual(measure(e)[0], 0.16 * (4 - 0.1), 6)
+                self.assertEqual(max(p[2] for p in measure(e)[1]), 4.0)
+                self.assertEqual((e.Representation.Representations[0].RepresentationType, len(self.rels(e))), ("Clipping", 2))
+                self.sound(model, e)
+                cs.apply([{"tool": "clip_elements", "ids": [e.GlobalId], "by": None, "remove": True}])
+                self.assertAlmostEqual(measure(e)[0], 0.16 * 6, 6)
+        slab = {"tool": "create_slab", "storey": "Plan 1", "outline": [[0, -2], [6, -2], [6, 2], [0, 2]], "thickness": 0.2, "name": None, "slope": {"direction": 0, "angle": None, "rise": 1.2, "at": None}}
+        model, cs = made([self.COLUMN, slab, {"tool": "clip_elements", "ids": ["new-1"], "by": "new-2", "keep": "above"}])
+        self.assertAlmostEqual(measure(cs.refs["new-1"])[0], 0.16 * (3 - 0.4), 6)
+        self.sound(model, cs.refs["new-1"])
+
+    @staticmethod
+    def rels(e):
+        return [r for r in e.ConnectedTo if r.is_a() == "IfcRelConnectsElements"]
+
+    def test_wall_under_a_roof_and_a_beam(self):
+        """A wall fitted under a roof and then cut by a beam keeps the roof's clipping when the beam's is taken off."""
+        steps = [wall([3, 0.5], [3, 5.5]), {"tool": "create_roof", "storey": "Plan 1", "shape": "gable", "outline": [[0, 0], [6, 0], [6, 6], [0, 6]], "pitch": 30, "base": 3, "ridge": "x"},
+                 {"tool": "extend_walls", "ids": ["new-1"], "to": "new-2"}]
+        beam = dict(self.COLUMN, ifc_class="IfcBeam", predefined_type="BEAM", at=[0, 3], z=3.5, shape=dict(self.COLUMN["shape"], x=0.2, y=0.3, depth=6, along="x"))
+        model, cs = made(steps)
+        fitted = measure(cs.refs["new-1"])[0]
+        cs.apply([beam, {"tool": "clip_elements", "ids": ["new-1"], "by": "new-3"}])
+        e = cs.refs["new-1"]
+        self.assertAlmostEqual(measure(e)[0], fitted - 0.2 * 0.2 * 0.3, 6)
+        self.sound(model, e)
+        self.refused(steps + [beam, {"tool": "clip_elements", "ids": ["new-1"], "by": "new-3"}, {"tool": "edit_element", "id": "new-1", "height": 2}], "take the clipping off")
+        cs.apply([{"tool": "clip_elements", "ids": ["new-1"], "by": None, "remove": True}])
+        self.assertAlmostEqual(measure(e)[0], fitted, 6)
+        self.assertEqual(e.Representation.Representations[0].RepresentationType, "Clipping")
+
+    def test_refusals(self):
+        far = dict(self.COLUMN, at=[2, 5])
+        clip = {"tool": "clip_elements", "ids": ["new-1"], "by": "new-2"}
+        self.refused([wall([0, 0], [4, 0]), far, clip], "do not overlap")
+        self.refused([wall([0, 0], [4, 0]), self.COLUMN, dict(clip, ids=["new-2"], by="new-2")], "clip itself")
+        self.refused([wall([0, 0], [4, 0]), self.COLUMN, dict(clip, keep="below")], "a slab or a roof")
+        self.refused([wall([1.9, 0], [2.1, 0]), self.COLUMN, clip], "nothing would be left")
+        self.refused([wall([0, 0], [4, 0]), self.COLUMN, clip, clip], "already")
+        self.refused([wall([0, 0], [4, 0]), self.COLUMN, dict(clip, by=None, remove=True)], "not clipped")
+
+
 if __name__ == "__main__":
     unittest.main()
