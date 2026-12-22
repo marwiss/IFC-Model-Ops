@@ -929,6 +929,9 @@ OPERATION_FIELDS = {
     "create_task": "schedule parent name:200 identification:200 description:200 predefined_type milestone start finish duration after",
     "set_task_time": "task start finish duration completion actual_start actual_finish",
     "link_tasks": "from to type lag remove",
+    "create_cost_schedule": "name:200 identification:200 description:200 predefined_type status:200 currency",
+    "create_cost_item": "schedule parent name:200 identification:200 description:200 values(amount category unit_basis(value unit)) quantities(name:200 value unit)",
+    "assign_cost": "item ids quantity_name remove",
 }
 # ---- the operations' fields: end ----
 
@@ -4085,7 +4088,377 @@ class _Schedules:
 # ---- end of the work's schedule ------------------------------------------------------------------------------------------------------
 
 
-class _ChangeSet(_WallForms, _SolidForms, _Schedules):
+# ---- the costs (1.58.0, catalogue 1.49.0; Dataspatium's P-674) ------------------------------------------------------------------------
+
+
+class _Costs:
+    """The operations of the costs: cost schedules, cost items in cost items with their values and quantities, and the elements they
+    cover. IFC4 and later hold an item's values and quantities on the item; IFC2X3 gives it its values by an
+    IfcRelAssociatesAppliedValue each and has no quantities of an item."""
+    COST_SCHEDULE_TYPES = ("BUDGET", "COSTPLAN", "ESTIMATE", "TENDER", "PRICEDBILLOFQUANTITIES", "UNPRICEDBILLOFQUANTITIES", "SCHEDULEOFRATES", "NOTDEFINED")
+    # The units a quantity and a price's basis are given in: (the kind of measure, how many of the SI unit one is, as an SI unit
+    # (prefix, name) or a conversion of its own by name).
+    COST_UNITS = {"m": ("length", 1.0, (None, "METRE")), "m2": ("area", 1.0, (None, "SQUARE_METRE")), "m3": ("volume", 1.0, (None, "CUBIC_METRE")),
+                  "kg": ("weight", 1000.0, ("KILO", "GRAM")), "t": ("weight", 1e6, ("MEGA", "GRAM")), "h": ("time", 3600.0, "hour"), "d": ("time", 86400.0, "day"), "pcs": ("count", 1.0, None)}
+    COST_KINDS = {"length": ("LENGTHUNIT", "IfcLengthMeasure", "IfcQuantityLength", "LengthValue"), "area": ("AREAUNIT", "IfcAreaMeasure", "IfcQuantityArea", "AreaValue"),
+                  "volume": ("VOLUMEUNIT", "IfcVolumeMeasure", "IfcQuantityVolume", "VolumeValue"), "weight": ("MASSUNIT", "IfcMassMeasure", "IfcQuantityWeight", "WeightValue"),
+                  "time": ("TIMEUNIT", "IfcTimeMeasure", "IfcQuantityTime", "TimeValue"), "count": (None, "IfcCountMeasure", "IfcQuantityCount", "CountValue")}
+    MAX_COST_VALUES = 50
+
+    def currency_set(self, given=None):
+        """The project's currency for the amounts of a step (money), with the way to set one when it has none."""
+        if given is None and self.project_currency() is None:
+            raise DataspatiumError("the model has no currency for the amounts: give it with create_cost_schedule's currency or set_units, such as SEK")
+        items = _ifc_enum_items(self.check_class("IfcMonetaryUnit"), "Currency") if self.m.schema == "IFC2X3" else None
+        if given is not None and items and str(given).strip().upper() not in items:
+            raise DataspatiumError("IFC2X3 has no currency %r; it knows %s" % (given, ", ".join(items)))
+        self.money(given)
+
+    def project_currency(self):
+        for project in self.m.by_type("IfcProject"):
+            for u in (project.UnitsInContext.Units or ()) if project.UnitsInContext is not None else ():
+                if u.is_a("IfcMonetaryUnit"):
+                    return str(u.Currency)
+        return None
+
+    def unit_named(self, unit):
+        """The IfcUnit of a unit of COST_UNITS: one the file has, or a new one."""
+        kind, _, form = self.COST_UNITS[unit]
+        what = self.COST_KINDS[kind][0]
+        if isinstance(form, tuple):
+            for u in self.m.by_type("IfcSIUnit"):
+                if u.UnitType == what and (u.Prefix, u.Name) == form:
+                    return u
+            return self.m.create_entity("IfcSIUnit", UnitType=what, Prefix=form[0], Name=form[1])
+        for u in self.m.by_type("IfcConversionBasedUnit"):
+            if u.UnitType == what and str(u.Name).lower() == form:
+                return u
+        base = next((u for u in self.m.by_type("IfcSIUnit") if (u.UnitType, u.Prefix, u.Name) == ("TIMEUNIT", None, "SECOND")), None)
+        base = base or self.m.create_entity("IfcSIUnit", UnitType="TIMEUNIT", Name="SECOND")
+        factor = self.m.create_entity("IfcMeasureWithUnit", ValueComponent=self.m.create_entity("IfcTimeMeasure", self.COST_UNITS[unit][1]), UnitComponent=base)
+        return self.m.create_entity("IfcConversionBasedUnit", Dimensions=self.m.create_entity("IfcDimensionalExponents", 0, 0, 1, 0, 0, 0, 0), UnitType=what, Name=form, ConversionFactor=factor)
+
+    def cost_values(self, given):
+        """create_cost_item's values checked: [(amount or None, category, (value, unit) or None)]."""
+        if given is None:
+            return []
+        if not isinstance(given, (list, tuple)) or len(given) > self.MAX_COST_VALUES:
+            raise DataspatiumError("values is a list of at most %d {amount, category, unit_basis}" % self.MAX_COST_VALUES)
+        out = []
+        for i, v in enumerate(given):
+            at = "values[%d]" % i
+            if not isinstance(v, dict):
+                raise DataspatiumError("%s is {amount, category, unit_basis}" % at)
+            amount, [category] = v.get("amount"), self.own_texts({"category": v.get("category")}, "category")
+            if amount is not None and not _terrain_number(amount):
+                raise DataspatiumError("%s.amount is an amount of money, not %r" % (at, amount))
+            if amount is None and not category:
+                raise DataspatiumError("%s needs an amount, or a category alone for the sum of what the items nested in it cost of the category (* for all)" % at)
+            basis = v.get("unit_basis")
+            if basis is not None:
+                unit = basis.get("unit") if isinstance(basis, dict) else None
+                if unit not in self.COST_UNITS or unit == "pcs":
+                    raise DataspatiumError("%s.unit_basis is {value, unit}, what the amount is for, with unit one of %s; an amount per piece needs none" % (at, ", ".join(k for k in self.COST_UNITS if k != "pcs")))
+                size = 1 if basis.get("value") is None else basis["value"]
+                if not _terrain_number(size) or size <= 0:
+                    raise DataspatiumError("%s.unit_basis.value is above zero, not %r" % (at, size))
+                if amount is None:
+                    raise DataspatiumError("%s has a unit_basis without an amount" % at)
+                basis = (float(size), unit)
+            if self.m.schema == "IFC2X3" and (amount is None or not category):
+                raise DataspatiumError("%s: IFC2X3 requires an amount and a category of every cost value (its CostType); give both" % at)
+            out.append((amount, category, basis))
+        return out
+
+    def cost_quantities(self, given):
+        """create_cost_item's quantities checked: [(name, value, unit)], all of one kind, since the item's quantity is their sum."""
+        if given is None or given == []:
+            return []
+        if self.m.schema == "IFC2X3":
+            raise DataspatiumError("an IFC2X3 cost item has no quantities (CostQuantities came with IFC4): leave quantities out, or upgrade the model")
+        if not isinstance(given, (list, tuple)) or len(given) > self.MAX_QUANTITIES:
+            raise DataspatiumError("quantities is a list of at most %d {name, value, unit}" % self.MAX_QUANTITIES)
+        out = []
+        for i, q in enumerate(given):
+            at = "quantities[%d]" % i
+            if not isinstance(q, dict) or q.get("unit") not in self.COST_UNITS:
+                raise DataspatiumError("%s is {name, value, unit}, with unit one of %s" % (at, ", ".join(self.COST_UNITS)))
+            name, value = str(q.get("name") or "").strip(), q.get("value")
+            if not name or len(name) > self.IFC_TEXT:
+                raise DataspatiumError("%s.name is the quantity's name, such as NetSideArea" % at)
+            if not _terrain_number(value) or value < 0:
+                raise DataspatiumError("%s.value is a quantity of zero or more, not %r" % (at, value))
+            if q["unit"] == "pcs" and value != int(value):
+                raise DataspatiumError("%s.value is a count, a whole number, not %r" % (at, value))
+            out.append((name, value, q["unit"]))
+        if len({self.COST_UNITS[u][0] for _, _, u in out}) > 1:
+            raise DataspatiumError("quantities are added up, so they are of one kind, not %s; make a cost item of each" % " and ".join(dict.fromkeys(u for _, _, u in out)))
+        return out
+
+    def cost_value(self, amount, category, basis):
+        """An IfcCostValue: an amount of the project's currency for a unit basis, or a category alone."""
+        v = self.m.create_entity("IfcCostValue")
+        if amount is not None:
+            v.AppliedValue = self.m.create_entity("IfcMonetaryMeasure", float(amount))
+        if basis is not None:
+            measure = self.COST_KINDS[self.COST_UNITS[basis[1]][0]][1]
+            v.UnitBasis = self.m.create_entity("IfcMeasureWithUnit", ValueComponent=self.m.create_entity(measure, basis[0]), UnitComponent=self.unit_named(basis[1]))
+        setattr(v, "CostType" if self.m.schema == "IFC2X3" else "Category", category)
+        return v
+
+    def cost_quantity(self, name, value, unit):
+        """An IfcPhysicalSimpleQuantity of a cost item, in the project's unit of the kind, or with its own unit where the project has
+        none (a weight, a time)."""
+        kind, factor, _ = self.COST_UNITS[unit]
+        what, _, cls, attribute = self.COST_KINDS[kind]
+        q = self.m.create_entity(cls, Name=name)
+        if kind == "count":
+            setattr(q, attribute, int(value) if self.base_type("IfcCountMeasure") == "INT" else float(int(value)))
+        elif self.project_unit(what) is None:
+            q.Unit = self.unit_named(unit)
+            setattr(q, attribute, float(value))
+        else:
+            setattr(q, attribute, round(value * factor / self.unit_size(what), 9))
+        return q
+
+    def unit_size(self, what, unit=None):
+        """How many of the SI unit (metre, square metre, cubic metre, gram, second) the project's unit of a kind, or another, is."""
+        import ifcopenshell.util.unit as uu
+        unit = unit or self.project_unit(what)
+        size = 1.0
+        while unit is not None and unit.is_a("IfcConversionBasedUnit"):
+            size *= float(getattr(unit.ConversionFactor.ValueComponent, "wrappedValue", 1.0))
+            unit = unit.ConversionFactor.UnitComponent
+        if unit is not None and unit.is_a("IfcSIUnit"):
+            size *= uu.get_prefix_multiplier(unit.Prefix) ** {"SQUARE_METRE": 2, "CUBIC_METRE": 3}.get(unit.Name, 1)
+        return size
+
+    def cost_items(self, schedule):
+        """The root cost items of a cost schedule, in order."""
+        return [o for r in (schedule.Controls or ()) if r.is_a("IfcRelAssignsToControl") for o in r.RelatedObjects if o.is_a("IfcCostItem") and self.nested_in(o) is None]
+
+    def cost_schedule_of(self, item):
+        seen = set()
+        while item is not None and item.id() not in seen:
+            seen.add(item.id())
+            for r in item.HasAssignments or ():
+                if r.is_a("IfcRelAssignsToControl") and r.RelatingControl.is_a("IfcCostSchedule"):
+                    return r.RelatingControl
+            item = self.nested_in(item)
+        return None
+
+    # -- the operations
+    def op_create_cost_schedule(self, op):
+        """A cost schedule (1.58.0) with a ref: an IfcCostSchedule of the name, its Identification, Description, Status and
+        PredefinedType, declared to the project, and the project's currency when it has none (money). IFC2X3 requires an
+        identification of its own (ID) and a type."""
+        name = self.own_name(op, "cost schedule")
+        identification, description, status = self.own_texts(op, "identification", "description", "status")
+        kind = self.one_of(op, "predefined_type", self.COST_SCHEDULE_TYPES, "IFC's IfcCostScheduleTypeEnum")
+        every = self.m.by_type("IfcCostSchedule")
+        if any((_ifc_text(s.Name) or "").lower() == name.lower() for s in every):
+            raise DataspatiumError("the model has a cost schedule named %r already" % name)
+        old = self.m.schema == "IFC2X3"
+        if old and (not identification or any(s.ID == identification for s in every)):
+            raise DataspatiumError("IFC2X3 requires an identification of every cost schedule, which no other has (its ID); give identification")
+        if op.get("currency") is not None:
+            self.currency_set(op["currency"])
+        s = self.root("IfcCostSchedule", name)
+        s.Description, s.Status = description, status
+        if old:
+            s.ID, s.PredefinedType = identification, kind or "NOTDEFINED"
+        else:
+            s.Identification, s.PredefinedType = identification, kind
+        self.declare(s)
+        self.register(s)
+
+    def op_create_cost_item(self, op):
+        """A cost item (1.58.0) with a ref: an IfcCostItem of the name, its Identification and Description, last among the root items of
+        a cost schedule (without one named the model's only one) or among those nested in the item `parent`. Its values are
+        IfcCostValues of an amount in the project's currency with a category and a unit basis (IfcMeasureWithUnit), or of a category
+        alone; its quantities IfcPhysicalSimpleQuantities of one kind. Its cost is its values times the sum of its quantities, as IFC
+        has it. IFC2X3 relates each value by an IfcRelAssociatesAppliedValue and has neither an identification nor quantities."""
+        import ifcopenshell.guid
+        name = self.own_name(op, "cost item")
+        identification, description = self.own_texts(op, "identification", "description")
+        old = self.m.schema == "IFC2X3"
+        if old and identification:
+            raise DataspatiumError("an IFC2X3 cost item has no identification; put it in the name, or upgrade the model")
+        parent = self.one_named(op.get("parent"), "parent", "IfcCostItem", "cost item") if op.get("parent") is not None else None
+        named = self.one_named(op.get("schedule"), "schedule", "IfcCostSchedule", "cost schedule") if op.get("schedule") is not None else None
+        if parent is not None:
+            schedule = self.cost_schedule_of(parent)
+            if named is not None and named != schedule:
+                raise DataspatiumError("parent %r is in another cost schedule, and an item is in its parent's; leave schedule out" % (_ifc_text(parent.Name) or ""))
+        elif named is not None:
+            schedule = named
+        else:
+            every = self.m.by_type("IfcCostSchedule")
+            if len(every) != 1:
+                raise DataspatiumError("the model has %d cost schedules: name one in schedule" % len(every) if every else "the model has no cost schedule: make one with create_cost_schedule")
+            schedule = every[0]
+        values, quantities = self.cost_values(op.get("values")), self.cost_quantities(op.get("quantities"))
+        if any(a is not None for a, _, _ in values):
+            self.currency_set()
+        item = self.root("IfcCostItem", name)
+        item.Description = description
+        made = [self.cost_value(*v) for v in values]
+        if old:
+            for v in made:
+                self.m.create_entity("IfcRelAssociatesAppliedValue", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=[item], RelatingAppliedValue=v)
+        else:
+            item.Identification, item.CostValues = identification, made or None
+            item.CostQuantities = [self.cost_quantity(*q) for q in quantities] or None
+        if parent is not None:
+            self.relate("IfcRelNests", parent, "RelatingObject", "RelatedObjects", [item])
+        else:
+            self.relate("IfcRelAssignsToControl", schedule, "RelatingControl", "RelatedObjects", [item])
+        self.touch_old(parent if parent is not None else schedule)
+        self.register(item)
+
+    def quantities_named(self, e, name):
+        """The element's own quantities of a name, or of a set and a name (Qto_WallBaseQuantities.NetSideArea), each with its set."""
+        out = []
+        for r in getattr(e, "IsDefinedBy", None) or ():
+            d = r.RelatingPropertyDefinition if r.is_a("IfcRelDefinesByProperties") else None
+            for s in d if isinstance(d, (list, tuple)) else (d,) if d is not None else ():
+                if s.is_a("IfcElementQuantity"):
+                    out += [(s, q) for q in s.Quantities or () if name in (q.Name, "%s.%s" % (s.Name, q.Name)) and not q.is_a("IfcPhysicalComplexQuantity")]
+        return out
+
+    def element_quantities(self, e):
+        """The ids of all of an element's own quantities."""
+        return {q.id() for r in (getattr(e, "IsDefinedBy", None) or ()) if r.is_a("IfcRelDefinesByProperties")
+                for s in (r.RelatingPropertyDefinition if isinstance(r.RelatingPropertyDefinition, (list, tuple)) else (r.RelatingPropertyDefinition,)) if s.is_a("IfcElementQuantity") for q in s.Quantities or ()}
+
+    def op_assign_cost(self, op):
+        """The elements a cost item covers (1.58.0), by one IfcRelAssignsToControl of the item; tasks and resources may be given too.
+        With quantity_name the elements' own quantities of that name are the item's (CostQuantities names the same instances), so
+        that the item's quantity follows them when they are measured anew. With remove true the elements leave the item, and their
+        quantities with them. IFC2X3 has the elements but no quantities of an item."""
+        item = self.one_named(op.get("item"), "item", "IfcCostItem", "cost item")
+        elements = list(dict.fromkeys(self.elements(op)))
+        wrong = [e for e in elements if not any(e.is_a(c) for c in ("IfcProduct", "IfcProcess", "IfcResource"))]
+        if wrong:
+            raise DataspatiumError("%s: a cost item covers elements, spaces, tasks and resources" % _ifc_list(["#%d %s" % (e.id(), e.is_a()) for e in wrong], 5))
+        rels = [r for r in (item.Controls or ()) if r.is_a("IfcRelAssignsToControl")]
+        held = {o.id() for r in rels for o in r.RelatedObjects}
+        name = str(op.get("quantity_name") or "").strip() or None
+        old = self.m.schema == "IFC2X3"
+        if op.get("remove") is True:
+            if name:
+                raise DataspatiumError("quantity_name goes with giving elements; what leaves takes its quantities with it")
+            outside = [e for e in elements if e.id() not in held]
+            if outside:
+                self.note_once("%s: not covered by the cost item %r" % (_ifc_list(["#%d" % e.id() for e in outside], 5), _ifc_text(item.Name) or ""))
+            gone, theirs = {e.id() for e in elements}, set().union(*(self.element_quantities(e) for e in elements))
+            for r in rels:
+                left = [o for o in r.RelatedObjects if o.id() not in gone]
+                if left:
+                    r.RelatedObjects = left
+                else:
+                    self.remove_relation(r)
+            if not old and item.CostQuantities:
+                item.CostQuantities = [q for q in item.CostQuantities if q.id() not in theirs] or None
+        else:
+            if name:
+                self.take_quantities(item, elements, name)
+            new = [e for e in elements if e.id() not in held]
+            if new:
+                self.relate("IfcRelAssignsToControl", item, "RelatingControl", "RelatedObjects", new)
+        for e in elements:
+            self._step_touched.add(e.id())
+        self.touch(item)
+
+    def take_quantities(self, item, elements, name):
+        """The elements' own quantities of a name put among a cost item's, each once."""
+        if self.m.schema == "IFC2X3":
+            raise DataspatiumError("an IFC2X3 cost item has no quantities (CostQuantities came with IFC4): leave quantity_name out, or upgrade the model")
+        if any(not self.quantities_named(e, name) for e in elements):
+            self.join_now()  # what this change set made is measured at its end, and here already when a step asks for it
+            self.base_quantities()
+        found, without = [], []
+        for e in elements:
+            got = self.quantities_named(e, name)
+            if len(got) > 1:
+                raise DataspatiumError("%s has %d quantities named %s, in %s; name the set too, as %s.%s" % (self.element_label(e), len(got), name, " and ".join(str(s.Name) for s, _ in got), got[0][0].Name, name))
+            found += [q for _, q in got]
+            without += [] if got else [e]
+        if without:
+            raise DataspatiumError("%s %s no quantity named %s: measure them with compute_quantities, or set it with set_quantities, first"
+                                   % (_ifc_list([self.element_label(e) for e in without], 5), "has" if len(without) == 1 else "have", name))
+        now = list(item.CostQuantities or ())
+        loose = [q for q in now if not any(x.is_a("IfcElementQuantity") for x in self.m.get_inverse(q))]
+        if loose:
+            raise DataspatiumError("the cost item %r has a quantity of its own, %s, which the elements' would be added to; take it off first (set_entity_attributes, CostQuantities null)"
+                                   % (_ifc_text(item.Name) or "", _ifc_list([str(q.Name) for q in loose], 5)))
+        kinds = {(q.is_a(), q.Unit.id() if q.Unit is not None else 0) for q in now + found}
+        if len(kinds) > 1:
+            raise DataspatiumError("the quantities of a cost item are added up, so they are of one kind and unit, not %s" % " and ".join(sorted({q.is_a() for q in now + found}) if len({q.is_a() for q in now + found}) > 1 else ["of several units"]))
+        have = {q.id() for q in now}
+        item.CostQuantities = now + [q for q in dict.fromkeys(found) if q.id() not in have]
+
+    def leave_costs(self, elements):
+        """The quantities of elements about to be deleted taken out of the cost items that follow them, so that none counts what is
+        gone (delete_elements)."""
+        if self.m.schema == "IFC2X3":
+            return
+        items = [i for i in self.m.by_type("IfcCostItem") if i.CostQuantities]
+        gone = set().union(*(self.element_quantities(e) for e in elements)) if items and elements else set()
+        for i in items:
+            left = [q for q in i.CostQuantities if q.id() not in gone]
+            if len(left) < len(i.CostQuantities):
+                i.CostQuantities = left or None
+                self.touch(i)
+
+    def cost_facts(self):
+        """The model's cost schedules and items as the operations take them (1.58.0), so that an editor reads back what it can change:
+        {currency, schedules: [{id, name, identification, description, predefined_type, status, items: its root items}], items: [{id,
+        name, identification, description, schedule, parent, items, values: [{id, amount, category, unit_basis: {value, unit}}],
+        quantities: [{id, name, kind, value, unit, element}], elements}]}. The ids of objects are GlobalIds, those of values and
+        quantities STEP ids; a quantity's value is in SI units (metres, square and cubic metres, kilograms, seconds; unit m, m2, m3,
+        kg, s, pcs) and its element the one whose own it is, null for the item's own; a unit basis in the unit the file gives, by
+        COST_UNITS' name or null for another. Read in all three schemas."""
+        old, guid = self.m.schema == "IFC2X3", lambda e: e.GlobalId if e is not None else None
+        si = {"IfcQuantityLength": ("length", "m", 1.0), "IfcQuantityArea": ("area", "m2", 1.0), "IfcQuantityVolume": ("volume", "m3", 1.0), "IfcQuantityWeight": ("weight", "kg", 1000.0),
+              "IfcQuantityTime": ("time", "s", 1.0), "IfcQuantityCount": ("count", "pcs", None)}
+
+        def unit_name(u):
+            for name, (kind, factor, form) in self.COST_UNITS.items():
+                if form is not None and u is not None and getattr(u, "UnitType", None) == self.COST_KINDS[kind][0] and math.isclose(self.unit_size(None, u), factor, rel_tol=1e-9):
+                    return name
+            return None
+
+        def value(v):
+            amount, basis = getattr(v.AppliedValue, "wrappedValue", None), v.UnitBasis
+            return {"id": v.id(), "amount": amount if isinstance(amount, (int, float)) else None, "category": _ifc_text(v.CostType if old else v.Category) if v.is_a("IfcCostValue") else None,
+                    "unit_basis": {"value": getattr(basis.ValueComponent, "wrappedValue", None), "unit": unit_name(basis.UnitComponent)} if basis is not None else None}
+
+        def quantity(q):
+            kind, unit, per = si.get(q.is_a(), (None, None, None))
+            number = q[3] if kind else None
+            if per is not None and number is not None:
+                number = float("%.12g" % (number * self.unit_size(self.COST_KINDS[kind][0], q.Unit) / per))
+            sets = [x for x in self.m.get_inverse(q) if x.is_a("IfcElementQuantity")]
+            owner = next((o for s in sets for r in (getattr(s, "DefinesOccurrence", None) or ()) for o in r.RelatedObjects), None)
+            return {"id": q.id(), "name": _ifc_text(q.Name), "kind": kind, "value": number, "unit": unit, "element": guid(owner)}
+        applied = {}
+        for r in self.m.by_type("IfcRelAssociatesAppliedValue") if old else ():
+            for o in r.RelatedObjects:
+                applied.setdefault(o.id(), []).append(r.RelatingAppliedValue)
+        items = [{"id": i.GlobalId, "name": _ifc_text(i.Name), "identification": None if old else _ifc_text(i.Identification), "description": _ifc_text(i.Description), "schedule": guid(self.cost_schedule_of(i)),
+                  "parent": guid(self.nested_in(i)), "items": [x.GlobalId for x in self.nested_under(i, "IfcCostItem")],
+                  "values": [value(v) for v in (applied.get(i.id(), ()) if old else i.CostValues or ())], "quantities": [quantity(q) for q in (() if old else i.CostQuantities or ())],
+                  "elements": [o.GlobalId for r in (i.Controls or ()) if r.is_a("IfcRelAssignsToControl") for o in r.RelatedObjects]} for i in self.m.by_type("IfcCostItem")]
+        schedules = [{"id": s.GlobalId, "name": _ifc_text(s.Name), "identification": _ifc_text(s.ID if old else s.Identification), "description": _ifc_text(s.Description), "predefined_type": s.PredefinedType,
+                      "status": _ifc_text(s.Status), "items": [x.GlobalId for x in self.cost_items(s)]} for s in self.m.by_type("IfcCostSchedule")]
+        return {"currency": self.project_currency(), "schedules": schedules, "items": items}
+
+
+# ---- end of the costs ------------------------------------------------------------------------------------------------------------------
+
+
+class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs):
     """Applies a change set to an IfcOpenShell model and reports what it created, changed and deleted.
 
     The operations are the form "dataspatium-tools/1", which Dataregium takes in a change proposal as well; new operations and fields
@@ -4834,7 +5207,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules):
         repair_geometry {ids, tolerance}: repeated points, empty faces and representations without items taken away.
     """
 
-    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "create_task")
+    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "create_task", "create_cost_schedule", "create_cost_item")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
@@ -11245,6 +11618,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules):
                 if holder is not None and holder.is_a("IfcBuilding"):
                     holders[holder.id()] = (holder, eid)
                 going.append(fid)
+        self.leave_costs([self.m.by_id(i) for i in going])
         for fid in going:
             try:
                 f = self.m.by_id(fid)
@@ -11283,6 +11657,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules):
             for x in v if isinstance(v, (list, tuple)) else (v,):
                 if hasattr(x, "is_a") and x.id() and not x.is_a("IfcRoot") and not x.is_a("IfcOwnerHistory"):
                     out.append(x.id())
+        out += [r.RelatingAppliedValue.id() for r in (getattr(e, "HasAssociations", None) or ()) if r.is_a() == "IfcRelAssociatesAppliedValue"]  # IFC2X3's values
         return out
 
     def costs_below(self, targets):

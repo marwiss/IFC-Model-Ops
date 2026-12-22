@@ -15,6 +15,7 @@
     "examples": "The examples of all operations, taken in the catalogue's order, are one change set: a ref new-n in an example names what an earlier example created. An example that names an element of another model by its GlobalId or STEP id, takes a type from a library, or makes rooms (create_spaces) is not of that change set, and its refs are not counted."
   },
   "limits": {
+    "max_cost_values": {"value": 50, "unit": "count", "applies": "both", "where": "create_cost_item: values"},
     "max_days": {"value": 36500, "unit": "count", "applies": "both", "where": "create_task and set_task_time: duration, and link_tasks: lag, either way"},
     "terrain_max_heights": {"value": 100, "unit": "count", "applies": "both", "where": "edit_element: the points of heights"},
     "path_max_points": {"value": 100, "unit": "count", "applies": "both", "where": "create_element: the points of shape.path"},
@@ -615,6 +616,17 @@
     "sequence_types": {
       "values": ["FINISH_START", "START_START", "FINISH_FINISH", "START_FINISH"],
       "where": "link_tasks: type, IFC's IfcSequenceEnum; the first is the default"
+    },
+    "cost_schedule_types": {
+      "values": [
+        "BUDGET", "COSTPLAN", "ESTIMATE", "TENDER", "PRICEDBILLOFQUANTITIES", "UNPRICEDBILLOFQUANTITIES",
+        "SCHEDULEOFRATES", "NOTDEFINED"
+      ],
+      "where": "create_cost_schedule: predefined_type, IFC's IfcCostScheduleTypeEnum without USERDEFINED"
+    },
+    "cost_units": {
+      "values": ["m", "m2", "m3", "kg", "t", "h", "d", "pcs"],
+      "where": "create_cost_item: quantities[].unit, and values[].unit_basis.unit, which takes no pcs"
     }
   },
   "operations": [
@@ -8969,6 +8981,324 @@
         {
           "tool": {"from": "new-48", "to": "new-70", "type": "FINISH_START", "lag": 1, "remove": null},
           "operation": {"tool": "link_tasks", "from": "new-48", "to": "new-70", "type": "FINISH_START", "lag": 1}
+        }
+      ]
+    },
+    {
+      "name": "create_cost_schedule",
+      "since": "1.49.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Create a cost schedule, such as an estimate or a bill of quantities, which the cost items belong to.",
+      "description": "A cost schedule (an IfcCostSchedule) named name, with identification, description, status (a text, such as DRAFT or APPROVED) and predefined_type: BUDGET, COSTPLAN, ESTIMATE, TENDER, PRICEDBILLOFQUANTITIES, UNPRICEDBILLOFQUANTITIES, SCHEDULEOFRATES or NOTDEFINED, or null. currency (ISO 4217, such as SEK) sets the project's currency when it has none; another than the project's is refused, since a project has one. The ref is the schedule, declared to the project. Its items are made with create_cost_item. A name the model has is refused, and delete_elements removes a schedule. IFC2X3 requires identification.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "create_cost_schedule"},
+          "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "identification": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 200},
+          "predefined_type": {
+            "type": ["string", "null"],
+            "enum": [
+              "BUDGET", "COSTPLAN", "ESTIMATE", "TENDER", "PRICEDBILLOFQUANTITIES", "UNPRICEDBILLOFQUANTITIES",
+              "SCHEDULEOFRATES", "NOTDEFINED", null
+            ],
+            "x-enum": "cost_schedule_types"
+          },
+          "status": {"type": ["string", "null"], "maxLength": 200},
+          "currency": {"type": ["string", "null"], "pattern": "^[A-Z]{3}$"}
+        },
+        "required": ["tool", "name"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string"},
+          "identification": {"type": ["string", "null"]},
+          "description": {"type": ["string", "null"]},
+          "predefined_type": {
+            "type": ["string", "null"],
+            "enum": [
+              "BUDGET", "COSTPLAN", "ESTIMATE", "TENDER", "PRICEDBILLOFQUANTITIES", "UNPRICEDBILLOFQUANTITIES",
+              "SCHEDULEOFRATES", "NOTDEFINED", null
+            ],
+            "x-enum": "cost_schedule_types"
+          },
+          "status": {"type": ["string", "null"]},
+          "currency": {"type": ["string", "null"]}
+        }
+      },
+      "limits": ["text_length"],
+      "examples": [
+        {
+          "tool": {
+            "name": "Estimate",
+            "identification": "K1",
+            "description": null,
+            "predefined_type": "ESTIMATE",
+            "status": "DRAFT",
+            "currency": "SEK"
+          },
+          "operation": {
+            "tool": "create_cost_schedule",
+            "name": "Estimate",
+            "identification": "K1",
+            "predefined_type": "ESTIMATE",
+            "status": "DRAFT",
+            "currency": "SEK"
+          }
+        }
+      ]
+    },
+    {
+      "name": "create_cost_item",
+      "since": "1.49.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Create a cost item with its unit prices and quantities, in a cost schedule or under another item.",
+      "description": "A cost item (an IfcCostItem) named name, with identification (such as 1.2) and description. schedule names the cost schedule it is a root item of; null is the model's only one. parent names the cost item it is a part of instead (IfcRelNests); it comes last in it. values are its unit prices, each {amount, category, unit_basis}: amount in the project's currency (set by create_cost_schedule's or set_units' currency), category such as Material or Labour, and unit_basis what the amount is for, such as {value 1, unit m2} or {value 100, unit m}, or null for one of the item's quantity. A value of a category without an amount is the sum of what the items nested in it cost of the category (* for all). quantities are {name, value, unit} of one kind, which add up: unit m, m2, m3, kg, t, h, d or pcs. The item's cost is its amounts times its quantity (once when it has none). assign_cost gives it the elements it covers, and their own quantities. Schedules and items are named by GlobalId, id, ref or name. The ref is the item; delete_elements removes it with the items nested in it. IFC2X3 requires an amount and a category of each value and has no identification and no quantities of an item.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "create_cost_item"},
+          "schedule": {"type": ["integer", "string", "null"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "parent": {"type": ["integer", "string", "null"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "identification": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 200},
+          "values": {
+            "type": ["array", "null"],
+            "maxItems": 50,
+            "items": {
+              "type": "object",
+              "properties": {
+                "amount": {"type": ["number", "null"]},
+                "category": {"type": ["string", "null"], "maxLength": 200},
+                "unit_basis": {
+                  "type": ["object", "null"],
+                  "properties": {
+                    "value": {"type": ["number", "null"], "exclusiveMinimum": 0},
+                    "unit": {"type": "string", "enum": ["m", "m2", "m3", "kg", "t", "h", "d"]}
+                  },
+                  "required": ["unit"],
+                  "additionalProperties": false
+                }
+              },
+              "additionalProperties": false,
+              "minProperties": 1
+            }
+          },
+          "quantities": {
+            "type": ["array", "null"],
+            "maxItems": 50,
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+                "value": {"type": "number", "minimum": 0},
+                "unit": {
+                  "type": "string",
+                  "enum": ["m", "m2", "m3", "kg", "t", "h", "d", "pcs"],
+                  "x-enum": "cost_units"
+                }
+              },
+              "required": ["name", "value", "unit"],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["tool", "name"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "schedule": {"type": ["integer", "string", "null"]},
+          "parent": {"type": ["integer", "string", "null"]},
+          "name": {"type": "string"},
+          "identification": {"type": ["string", "null"]},
+          "description": {"type": ["string", "null"]},
+          "values": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "amount": {"type": ["number", "null"]},
+                "category": {"type": ["string", "null"]},
+                "unit_basis": {
+                  "type": ["object", "null"],
+                  "properties": {
+                    "value": {"type": ["number", "null"]},
+                    "unit": {"type": "string", "enum": ["m", "m2", "m3", "kg", "t", "h", "d"]}
+                  }
+                }
+              }
+            }
+          },
+          "quantities": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {"type": "string"},
+                "value": {"type": "number"},
+                "unit": {
+                  "type": "string",
+                  "enum": ["m", "m2", "m3", "kg", "t", "h", "d", "pcs"],
+                  "x-enum": "cost_units"
+                }
+              }
+            }
+          }
+        }
+      },
+      "limits": ["text_length", "max_cost_values", "max_quantities"],
+      "examples": [
+        {
+          "tool": {
+            "schedule": "new-73",
+            "parent": null,
+            "name": "Walls",
+            "identification": "1",
+            "description": null,
+            "values": [
+              {"amount": null, "category": "*", "unit_basis": null}
+            ],
+            "quantities": null
+          },
+          "operation": {
+            "tool": "create_cost_item",
+            "schedule": "new-73",
+            "name": "Walls",
+            "identification": "1",
+            "values": [
+              {"category": "*"}
+            ]
+          }
+        },
+        {
+          "tool": {
+            "schedule": null,
+            "parent": "new-74",
+            "name": "Outer walls",
+            "identification": "1.1",
+            "description": null,
+            "values": [
+              {
+                "amount": 1450,
+                "category": "Material",
+                "unit_basis": {"value": 1, "unit": "m2"}
+              },
+              {
+                "amount": 620,
+                "category": "Labour",
+                "unit_basis": {"value": 1, "unit": "m2"}
+              }
+            ],
+            "quantities": null
+          },
+          "operation": {
+            "tool": "create_cost_item",
+            "parent": "new-74",
+            "name": "Outer walls",
+            "identification": "1.1",
+            "values": [
+              {
+                "amount": 1450,
+                "category": "Material",
+                "unit_basis": {"value": 1, "unit": "m2"}
+              },
+              {
+                "amount": 620,
+                "category": "Labour",
+                "unit_basis": {"value": 1, "unit": "m2"}
+              }
+            ]
+          }
+        },
+        {
+          "tool": {
+            "schedule": null,
+            "parent": "new-74",
+            "name": "Scaffolding",
+            "identification": "1.2",
+            "description": null,
+            "values": [
+              {"amount": 95, "category": null, "unit_basis": null}
+            ],
+            "quantities": [
+              {"name": "Rent", "value": 240, "unit": "m2"}
+            ]
+          },
+          "operation": {
+            "tool": "create_cost_item",
+            "parent": "new-74",
+            "name": "Scaffolding",
+            "identification": "1.2",
+            "values": [
+              {"amount": 95}
+            ],
+            "quantities": [
+              {"name": "Rent", "value": 240, "unit": "m2"}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "assign_cost",
+      "since": "1.49.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Give a cost item the elements it covers, and their quantities, or take them away.",
+      "description": "The elements a cost item covers (item: its GlobalId, id, ref or name; ids: elements, spaces, tasks or resources), by an IfcRelAssignsToControl. quantity_name makes the elements' own quantities of that name the item's quantities, such as NetSideArea, or Qto_WallBaseQuantities.NetSideArea when an element has the name in more than one set: the item then follows the elements, also when they are measured anew. Every element must have the quantity (compute_quantities and set_quantities give one), all of one kind and unit, and an item with a quantity of its own is refused, since the two would be added. null covers the elements without quantities. An element may be covered by several items. remove true takes the elements off the item, with their quantities. IFC2X3 has no quantities of an item, so quantity_name is refused there.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "assign_cost"},
+          "item": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "ids": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 500,
+            "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}
+          },
+          "quantity_name": {"type": ["string", "null"], "maxLength": 200},
+          "remove": {"type": ["boolean", "null"]}
+        },
+        "required": ["tool", "item", "ids"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "item": {"type": ["integer", "string"]},
+          "ids": {
+            "type": "array",
+            "items": {"type": ["integer", "string"]}
+          },
+          "quantity_name": {"type": ["string", "null"]},
+          "remove": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": ["text_length", "max_ids"],
+      "examples": [
+        {
+          "tool": {"item": "new-75", "ids": ["new-4"], "quantity_name": "NetSideArea", "remove": null},
+          "operation": {"tool": "assign_cost", "item": "new-75", "ids": ["new-4"], "quantity_name": "NetSideArea"}
+        },
+        {
+          "tool": {"item": "new-76", "ids": ["new-4", "new-5"], "quantity_name": null, "remove": null},
+          "operation": {"tool": "assign_cost", "item": "new-76", "ids": ["new-4", "new-5"]}
+        },
+        {
+          "tool": {"item": "new-76", "ids": ["new-5"], "quantity_name": null, "remove": true},
+          "operation": {"tool": "assign_cost", "item": "new-76", "ids": ["new-5"], "remove": true}
         }
       ]
     }

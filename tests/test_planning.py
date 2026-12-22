@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The work's schedule and costs (1.58.0, catalogue 1.49.0): create_work_schedule, create_task, set_task_time and link_tasks with
-schedule_facts, in all three schemas."""
+schedule_facts, and create_cost_schedule, create_cost_item and assign_cost with cost_facts, in all three schemas."""
 
 import importlib.util
 import os
@@ -183,6 +183,91 @@ class ScheduleTest(Case):
             self.assertEqual(next(t["elements"] for t in cs.schedule_facts()["tasks"] if t["name"] == "Walls"), [cs.refs["new-6"].GlobalId])
             made.append([x.GlobalId for c in ("IfcControl", "IfcProcess", "IfcRelSequence", "IfcRelNests", "IfcRelAssigns") for x in model.by_type(c)])
         self.assertEqual(made[0], made[1])
+
+
+@unittest.skipUnless(HAS_IFCOPENSHELL, "IfcOpenShell is not installed")
+class CostTest(Case):
+    WALL = {"tool": "create_wall", "storey": "Plan 1", "start": [0, 0], "end": [4, 0], "thickness": 0.2, "height": 3}
+    OPS = [WALL, {**WALL, "start": [0, 5], "end": [6, 5]},
+           {"tool": "create_cost_schedule", "name": "Estimate", "identification": "K1", "predefined_type": "ESTIMATE", "status": "DRAFT", "currency": "SEK"}]
+    ITEMS = [{"tool": "create_cost_item", "name": "Walls", "identification": "1", "values": [{"category": "*"}]},
+             {"tool": "create_cost_item", "parent": "Walls", "name": "Outer walls", "identification": "1.1",
+              "values": [{"amount": 1450, "category": "Material", "unit_basis": {"value": 1, "unit": "m2"}}, {"amount": 620.5, "category": "Labour", "unit_basis": {"unit": "h"}}]},
+             {"tool": "create_cost_item", "parent": "new-4", "name": "Rent", "values": [{"amount": 95}], "quantities": [{"name": "A", "value": 2, "unit": "d"}, {"name": "B", "value": 12, "unit": "h"}]}]
+
+    def test_items(self):
+        for schema in SCHEMAS[:2]:
+            with self.subTest(schema):
+                model, cs = self.start(schema, self.OPS + self.ITEMS)
+                self.assertEqual(rule_errors(model), [])
+                g = lambda ref: cs.refs[ref].GlobalId  # noqa: E731
+                facts = cs.cost_facts()
+                self.assertEqual(facts["currency"], "SEK")
+                [s] = facts["schedules"]
+                self.assertEqual((s["name"], s["identification"], s["predefined_type"], s["status"], s["items"]), ("Estimate", "K1", "ESTIMATE", "DRAFT", [g("new-4")]))
+                walls, outer, rent = facts["items"]
+                self.assertEqual((walls["items"], outer["parent"], outer["schedule"]), ([g("new-5"), g("new-6")], g("new-4"), s["id"]))
+                self.assertEqual([(v["amount"], v["category"], v["unit_basis"]) for v in walls["values"] + outer["values"] + rent["values"]],
+                                 [(None, "*", None), (1450, "Material", {"value": 1, "unit": "m2"}), (620.5, "Labour", {"value": 1, "unit": "h"}), (95, None, None)])
+                self.assertEqual([(q["name"], q["value"], q["unit"], q["element"]) for q in rent["quantities"]], [("A", 172800, "s", None), ("B", 43200, "s", None)])
+                self.assertEqual({q.Unit.Name for q in cs.refs["new-6"].CostQuantities}, {"day", "hour"}, "the project has no time unit")
+                self.assertEqual(len(model.by_type("IfcRelNests")), 1)
+
+    def test_quantities_follow(self):
+        """The elements' own quantities are the item's, follow a change of an element, and leave with it."""
+        model, cs = self.start("IFC4X3_ADD2", self.OPS + self.ITEMS + [{"tool": "assign_cost", "item": "Outer walls", "ids": ["new-1", "new-2"], "quantity_name": "NetSideArea"}])
+        item = cs.refs["new-5"]
+        areas = lambda: sorted(round(q["value"], 3) for i in cs.cost_facts()["items"] if i["id"] == item.GlobalId for q in i["quantities"])  # noqa: E731
+        self.assertEqual(areas(), [12, 18])
+        self.assertEqual({q["element"] for i in cs.cost_facts()["items"] for q in i["quantities"] if q["element"]}, {cs.refs["new-1"].GlobalId, cs.refs["new-2"].GlobalId})
+        cs.apply([{"tool": "edit_element", "id": "new-1", "height": 4}, {"tool": "assign_cost", "item": "new-5", "ids": ["new-1"], "quantity_name": "Qto_WallBaseQuantities.NetSideArea"}])
+        self.assertEqual(areas(), [16, 18], "measured anew, and given twice it counts once")
+        self.refused(cs, {"tool": "assign_cost", "item": "new-5", "ids": ["new-1"], "quantity_name": "Length"}, "of one kind and unit")
+        self.refused(cs, {"tool": "assign_cost", "item": "new-5", "ids": ["new-1"], "quantity_name": "Nothing"}, "has no quantity named Nothing")
+        self.refused(cs, {"tool": "assign_cost", "item": "Rent", "ids": ["new-1"], "quantity_name": "NetSideArea"}, "a quantity of its own, A, B")
+        self.refused(cs, {"tool": "assign_cost", "item": "Rent", "ids": ["new-3"]}, "covers elements, spaces, tasks")
+        self.assertEqual(rule_errors(model), [])
+        cs.apply([{"tool": "delete_elements", "ids": ["new-2"], "confirm": True}])
+        self.assertEqual(areas(), [16], "a deleted wall is not counted")
+        cs.apply([{"tool": "assign_cost", "item": "new-5", "ids": ["new-1"], "remove": True}])
+        self.assertEqual((areas(), item.Controls, item.CostQuantities), ([], (), None))
+        self.assertTrue(cs.quantities_named(cs.refs["new-1"], "NetSideArea"), "the wall keeps its quantity")
+        self.assertEqual(rule_errors(model), [])
+        cs.apply([{"tool": "delete_elements", "ids": ["new-3", "new-4"], "confirm": True}])
+        self.assertEqual([len(model.by_type(c)) for c in ("IfcCostSchedule", "IfcCostItem", "IfcCostValue", "IfcRelNests", "IfcQuantityTime")], [0, 0, 0, 0, 0])
+        self.assertEqual(rule_errors(model), [])
+
+    def test_ifc2x3(self):
+        """IFC2X3 relates the values and has no quantities of an item."""
+        model, cs = self.start("IFC2X3", self.OPS)
+        cs.apply([{"tool": "create_cost_item", "name": "Walls", "values": [{"amount": 100, "category": "Material", "unit_basis": {"unit": "m3"}}, {"amount": 50, "category": "Labour"}]},
+                  {"tool": "assign_cost", "item": "Walls", "ids": ["new-1"]}])
+        [item] = cs.cost_facts()["items"]
+        self.assertEqual([(v["amount"], v["category"], v["unit_basis"]) for v in item["values"]], [(100, "Material", {"value": 1, "unit": "m3"}), (50, "Labour", None)])
+        self.assertEqual((item["elements"], item["schedule"]), ([cs.refs["new-1"].GlobalId], cs.refs["new-3"].GlobalId))
+        self.assertEqual(rule_errors(model), [])
+        for op, words in (({"tool": "create_cost_item", "name": "X", "identification": "1"}, "has no identification"), ({"tool": "create_cost_item", "name": "X", "values": [{"amount": 1}]}, "values[0]: IFC2X3 requires"),
+                          ({"tool": "create_cost_item", "name": "X", "quantities": [{"name": "A", "value": 1, "unit": "m"}]}, "has no quantities"),
+                          ({"tool": "assign_cost", "item": "Walls", "ids": ["new-1"], "quantity_name": "Length"}, "has no quantities"),
+                          ({"tool": "create_cost_schedule", "name": "B"}, "requires an identification"), ({"tool": "create_cost_schedule", "name": "B", "identification": "K1"}, "which no other has")):
+            self.refused(cs, op, words)
+        cs.apply([{"tool": "delete_elements", "ids": [item["id"]], "confirm": True}])
+        self.assertEqual([len(model.by_type(c)) for c in ("IfcCostItem", "IfcRelAssociatesAppliedValue", "IfcCostValue")], [0, 0, 0])
+        self.assertEqual(rule_errors(model), [])
+
+    def test_refusals(self):
+        _, cs = self.start("IFC4", [])
+        self.refused(cs, {"tool": "create_cost_item", "name": "X"}, "no cost schedule: make one")
+        cs.apply([{"tool": "create_cost_schedule", "name": "S"}, {"tool": "create_cost_schedule", "name": "T"}])
+        item = {"tool": "create_cost_item", "name": "X", "schedule": "S"}
+        for op, words in (({"name": "X", "schedule": None}, "2 cost schedules"), ({"values": [{"amount": 1}]}, "has no currency for the amounts"), ({"values": [{}]}, "values[0] needs an amount"),
+                          ({"values": [{"category": "*"}, {"amount": 1, "unit_basis": {"unit": "pcs"}}]}, "values[1].unit_basis"), ({"quantities": [{"name": "A", "value": 1.5, "unit": "pcs"}]}, "whole number"),
+                          ({"quantities": [{"name": "A", "value": 1, "unit": "m"}, {"name": "B", "value": 1, "unit": "m2"}]}, "of one kind, not m and m2"),
+                          ({"quantities": [{"name": "A", "value": -1, "unit": "m"}]}, "quantities[0].value")):
+            self.refused(cs, {**item, **op}, words)
+        self.refused(cs, {"tool": "create_cost_schedule", "name": "s"}, "already")
+        cs.apply([{"tool": "create_cost_schedule", "name": "U", "currency": "EUR"}])
+        self.refused(cs, {"tool": "create_cost_schedule", "name": "V", "currency": "SEK"}, "the model's currency is EUR")
 
 
 if __name__ == "__main__":
