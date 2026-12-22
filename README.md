@@ -309,12 +309,12 @@ for every program that models through them: buttons and the mouse, code and AI, 
   Diameter, and Qto_RailingBaseQuantities its length along the slope. `create_slab`'s `slope` (`direction`, `angle` or `rise`,
   `at`) makes a slab whose top slopes, such as a ramp or a terrace with a fall: drawn in the sloping plane and extruded straight
   down, so that its edges stay plumb and its layers lie down from its top; `mirror_elements` mirrors it exactly with its openings,
-  and `edit_element` changes only its name. `create_roof` follows an outline that is not a rectangle along x and y, which it
+  and `edit_element` changed only its name until 1.57.0. `create_roof` follows an outline that is not a rectangle along x and y, which it
   replaced by its bounding box before: flat and shed roofs over any outline that does not cross itself, gable and hip roofs over a
   convex one (a hip roof's faces where each side is the nearest, the straight skeleton of a convex outline), the overhang widening
   the whole outline; `direction` turns a gable's ridge or a shed's fall any way. A gable or hip roof over an outline that is not
-  convex, and gambrel and mansard roofs, still cover the bounding box, with a note; `edit_element` only lifts a roof over an
-  outline, and `extend_walls` takes walls up under it. IFC4X3, IFC4 and IFC2X3 all take the four, and the examples' handrail of
+  convex, and gambrel and mansard roofs, still cover the bounding box, with a note; `edit_element` only lifted a roof over an
+  outline until 1.57.0, and `extend_walls` takes walls up under it. IFC4X3, IFC4 and IFC2X3 all take the four, and the examples' handrail of
   Stair 1 is now its part, as meant (it named the beam). Curtain walls were there already (`create_element`'s IfcCurtainWall);
   curved walls are left for later, since every tool that reads a wall reads a straight axis.
 - **Renovation: status and phases** (1.39.0, catalogue 1.35.0), what stands, what is built and what is taken down, and when.
@@ -342,10 +342,10 @@ for every program that models through them: buttons and the mouse, code and AI, 
   both change the room merge without a conflict on every face of the space.
 - **Walls drawn by Bonsai** (1.41.0): `edit_element`, `split_wall`, `merge_walls`, `align_walls`, `extend_walls` and
   `mirror_elements` take a wall whose body is one upright extrusion of a closed outline of four corners with its two faces along
-  its axis and square or mitred ends, as Bonsai draws one. The wall they change gets create_wall's body first, a rectangle over
-  its corners' extreme x, so that its mitred ends become square (a note says so), and gets it back should the step fail;
+  its axis and square or mitred ends, as Bonsai draws one. Until 1.57.0 the wall they changed got create_wall's
+  rectangle first, so that its mitred ends became square; since then a mitre stays (below);
   `get_parameters` reads such a wall's measures without changing it, and a wall it aligns others with stays as drawn. A body of
-  another form is refused as before, and `create_footings` and `create_coverings` still want create_wall's body.
+  another form is refused as before.
 - **Openings drawn by Bonsai** (1.42.0): those tools also take such a wall with openings of Bonsai's form (a body of another form
   than create_opening's box, such as an IfcMappedItem of an extrusion or a face set, placed in the wall) and their doors and
   windows: moved with the wall or its ends as create_opening's are, by the bounds of their corners, with their bodies as drawn;
@@ -560,12 +560,108 @@ for every program that models through them: buttons and the mouse, code and AI, 
   Without `contents` a spatial element that holds something is refused, where its contents were left without a container before; a
   wall's or a stair's parts and a space's coverings go along as before, and so do components nested in an element, and a call that
   names the contents too needs no choice. A relationship left without what IFC requires it to relate goes with what was deleted.
+- **Repair of imported files** (catalogue 1.48.0): ten operations for what other programs' exports get wrong. None of them guesses:
+  each says in the notes, and as a record in the change set's `repairs`, what it found, changed and left and why, and what stays keeps
+  its GlobalId and its place in the world. `attach_fill` puts loose doors, windows and openings in the wall, slab or roof they stand in,
+  with an IfcOpeningElement, IfcRelVoidsElement and IfcRelFillsElement; `rebase_coordinates` moves a building far from the project's
+  origin to it, the offset kept in the IfcMapConversion; `merge_storeys` merges storeys that are one, and `edit_storey` changes a
+  storey's name and elevation, its contents going along or staying; `adopt_guids` gives elements the GlobalIds of an earlier version
+  back, by Tag or Name and place, or by given pairs, and `renew_guids` new ones where several objects share one;
+  `remove_representation` takes the shape off a whole whose parts have theirs; `rebuild_as_extrusion` makes BREPs and triangle meshes
+  that are prisms IfcExtrudedAreaSolids, on request with the holes of a wall as openings; `merge_stacked` makes walls and columns
+  split by storey one; `repair_geometry` takes away repeated points, faces without area and representations without items.
+- **Courtyards** (catalogue 1.48.0): the topology no longer takes a courtyard for a room. A closed area inside the building is one when
+  nothing lies above it while every other room of the storey is covered, or when an external space stands in it; it is listed under
+  `courtyards` with why, `create_spaces` makes no room of it, and the walls, doors and windows along it are external (IsExternal and the
+  space boundaries). `create_spaces` makes an outdoor space of a listed room with `external` true. Without slabs or a roof the model
+  does not tell, and the area stays a room as before; an IsExternal that the model had already stays, with a note.
+- **The catalogue's fields and lengths in the core** (catalogue 1.48.0): the core refuses a step with a field its operation does not have,
+  also inside an object of the step, and names the fields it has; before, such a field was passed over. A name or a description longer
+  than the catalogue's 200 characters, and a room number or a vertical datum longer than 60, is shortened to them with a note, where
+  the core used 255. The table the core reads is written from the catalogue by `tools/operation_fields.py --write`.
+- **Copies with their ports** (catalogue 1.48.0): `copy_elements`, `array_elements` and `copy_building` copy an element's ports where they
+  are on the original, in IFC2X3 too (where the copies' ports came loose before), and connect two elements copied together as the
+  originals are (IfcRelConnectsPorts); a port whose other end was not copied stands open, which a note counts.
+- **Groups in groups, and groups by id** (catalogue 1.48.0): `set_group_parent` puts an existing group in another as IFC has it, a zone in a
+  zone and any group in an IfcGroup as a member, a distribution system or a built system in one of its class as a part, or takes it out;
+  never in itself or in one that is in it. `set_group` takes `id`, the group of any class, also an empty one, and the kind `group`, an
+  IfcGroup by its name; its members are checked by the class's rule as `create_group` checks them.
+- **Contained in a building or any other spatial element** (catalogue 1.48.0): `assign` takes `container`, an IfcBuilding, IfcSite, IfcSpace
+  or other spatial element, beside `storey`, for what belongs to no one storey; the elements stay where they stand.
+- **Colour and surface of materials** (catalogue 1.48.0): `set_material_style` takes `surface`, the material's colour, transparency,
+  reflectance and roughness in 3D, an IfcSurfaceStyle in the material's IfcStyledRepresentation, in IFC2X3 too. It stands beside the
+  hatching of drawings, each kept when only the other is given, and `remove_surface` takes it off alone.
+- **Assets and inventories** (catalogue 1.48.0): `create_group` makes an IfcAsset of elements and an IfcInventory of assets, spaces or
+  furniture, and `set_asset` gives them identification, owner and user (organisations, never persons), date and values in the project's
+  currency. IFC2X3, which requires values and persons of them, is refused.
+- **Deleting more than elements** (catalogue 1.48.0): `delete_elements` takes materials, documents, classes, classifications and library
+  references too, with the references under them and the relationships that gave them to something, where it stopped with an error
+  before; a material still used in a layer, a profile or a constituent set is refused. A cost item goes with those nested in it, and the
+  values and organisations that only a deleted cost item, group or actor had go too.
+- **Coordinate systems by what their names stand for**: the merge's placement by the map reads EPSG codes in every form (also URN, URL and
+  the compound codes with RH 2000, NN2000 and DVR90), WKT and the Nordic systems' names, as Dataspatium does; the Finnish N2000 is no
+  longer taken for the Norwegian NN2000, and two names it cannot tell to be the same are refused with that reason.
+- **Nested components and moves in the spatial tree** (catalogue 1.48.0): `nest_elements` attaches elements to a host (IfcRelNests, IFC4
+  and later) or takes them out, and `copy_elements` copies them with the host; `move_spatial` puts a site, building, storey, space or
+  other spatial element under another parent that IFC allows, where it stands or (`keep_place` false) where it lay relative to its parent.
+- **Walls joined as the person says** (1.57.0, catalogue 1.48.0): `join_walls` joins walls with a `mitre` (both ends cut along the
+  corner's diagonal, at any angle), a `butt` (the first runs through, the second stops at its inner face) or a `tee` (the first stops at
+  the second's face), or takes their joint apart (`none`). Two walls are first extended or trimmed along their lines to where they
+  cross, at their nearest ends or those `ends` names; more than two are joined at every corner where two of them meet. A mitred end is
+  the wall's own profile, an IfcArbitraryClosedProfileDef of its four corners, and the joint an IfcRelConnectsPathElements whose
+  Description is MITRE or BUTT, so that a wall edited later is joined the same way again. Walls whose lines meet are still joined as
+  before without it: a corner at right angles butt, one at another angle as drawn.
+- **A mitred end that does not move stays mitred** (1.57.0): `edit_element`, `split_wall`, `merge_walls`, `extend_walls`, `edit_type` and
+  `mirror_elements` keep how a wall's end is cut, Bonsai's too, where the end's point and the wall's direction stay, along the new faces
+  when the thickness changes; an end that moves is cut square, with a note. The base quantities take such a wall by its middle plane.
+- **Leaning walls** (1.57.0, catalogue 1.48.0): `slant` on `create_wall` and `edit_element` leans a straight wall up to 45 degrees toward
+  its left (negative toward its right). The body is an `IfcExtrudedAreaSolid` whose direction leans, the axis stays at the foot, the
+  thickness is measured at right angles to the faces and the height straight up; the layer set's usage and the quantities follow.
+  Openings, doors and windows lean with the wall, joints are cut in the plane where the faces meet, and the wall is taken up to slabs and
+  roofs as an upright one. A footing lies centred under its foot. Refused on it: a recess and a cladding.
+- **Curved walls** (1.57.0, catalogue 1.48.0): `through` on `create_wall` and `edit_element` is a third point of a circular arc between
+  the wall's start and end. The profile is two arcs and two lines in an `IfcIndexedPolyCurve` (IFC2X3: an `IfcCompositeCurve`), the Axis
+  an `IfcTrimmedCurve` of an `IfcCircle`, the layer set's usage as a straight wall's, and the quantities are exact. It is joined with
+  straight and curved walls it meets, holds openings, doors and windows across the arc, bounds rooms (whose edges follow it in chords)
+  and is moved, turned, mirrored and copied. Refused on it: a slant, a recess, a cladding, a footing, and splitting, merging, aligning
+  and extending.
+- **A roof with a slope per edge** (1.57.0, catalogue 1.48.0): `pitches` on `create_roof` gives each side of a hip roof's outline a slope,
+  or none (`null`, a gable), over an outline with inner corners too: the faces are those of the weighted straight skeleton, one `IfcSlab`
+  `ROOF` per side, their undersides meeting exactly in hips, ridges and valleys. The `IfcRoof` is `HIP_ROOF`, or `FREEFORM` where a side is
+  a gable. `extend_walls` fits a wall under the faces above it, and refuses one that crosses a valley.
+- **Falls toward drains** (1.57.0, catalogue 1.48.0): `falls` on `create_slab` makes a roof deck or a wet room's floor whose top falls to its
+  drains: level at the edges and along the ridges midway between drains, by the least `fall` in percent or a `depth`, with a level underside
+  or one parallel to the top. The body is an `IfcFacetedBrep` (all three schemas); area, perimeter and volume are exact, also net of openings
+  through it, and it bounds the rooms over and under it.
+- **A beam along a polyline** (1.57.0, catalogue 1.48.0): `shape.path` on `create_element` runs an `IfcBeam` or `IfcMember` along two points
+  or more, level or up and down, open or closed. Each stretch is the profile extruded and clipped by the plane halfway to the next
+  (`IfcBooleanClippingResult`), so that they meet in mitres; the path is its Axis, a type's profile gets its
+  `IfcMaterialProfileSetUsage`, and mirroring gives the exact mirror image. A bend both sideways and in height is refused.
+- **Clipping between elements** (1.57.0, catalogue 1.48.0): `clip_elements` takes away what lies inside another element's body
+  (`IfcBooleanResult`), or keeps what lies `below` a slab's or a roof's underside or `above` a slab's top (`IfcBooleanClippingResult` with an
+  `IfcHalfSpaceSolid`), with an `IfcRelConnectsElements` named `Clipping`; `remove` gives the bodies back. The gross quantities stay the
+  unclipped body's and `NetVolume` is the clipped one's.
+- **A roof's outline and pitches edited** (1.57.0, catalogue 1.48.0): `edit_element` takes `outline` and `pitches` for a roof, and `pitch`
+  and `overhang` for one over any outline too. The `IfcRoof` keeps its GlobalId and so does every slab that still has a face, the openings
+  move to the slab that is there now, and dormers stay where they stand or stop the change. `parameters` gives the outline and pitches.
+- **Sloping slabs, slab openings and recesses edited** (1.57.0, catalogue 1.48.0): `edit_element` takes `outline`, `thickness`, `slope` and
+  `type` for a slab whose top slopes, and `slope` makes a level one slope; `outline` for an opening in a slab, and `depth` for a recess in a
+  slab or a wall. `parameters` reads them back.
+- **Stairs and terrains edited** (1.57.0, catalogue 1.48.0): `edit_element` takes `start`, `end`, `width`, `base` and `stair` (risers, riser
+  height, tread, waist, landing, turn) for a stair, whose flights and landings keep their GlobalIds, and `heights` for a terrain, points
+  that take a new height or are put into the surface. `parameters` reads a stair's measures back.
+- **A slab at a height of its own** (1.57.0, catalogue 1.48.0): `create_slab` and `edit_element` take `top`, the metres its top lies above
+  the storey, for a landing inside a stair, a split level or a roof deck; with `slope` or `falls` the height they start from.
+- **Types edited further** (1.57.0, catalogue 1.48.0): `edit_type` takes `profile`, `material` and `material_category` for a column, beam or
+  footing type, whose elements follow; a layer's `role` may be a text of its own, is kept when left out of `edit_type`, and a membrane may
+  be 0 m thick (IFC4 and later). A footing swept along a wall gets its Length, Width and Height the right way round.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
 IfcOpenShell and are skipped without it):
 
     python -I tools/check_catalogue.py
+    python -I tools/operation_fields.py
     python -I tools/conformance.py
     python -I -m unittest discover -s tests
 

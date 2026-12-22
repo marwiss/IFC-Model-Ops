@@ -29,7 +29,7 @@ _spec.loader.exec_module(check_catalogue)
 
 # The limits the core holds with a constant of its own, by the catalogue's name.
 CONSTANTS = {"max_ids": CS.MAX_IDS, "max_parents": CS.MAX_PARENTS, "max_rooms": CS.MAX_ROOMS, "max_outline": CS.MAX_OUTLINE, "max_depth": CS.MAX_DEPTH,
-             "curtain_max_height": CS.MAX_DEPTH, "max_layers_thickness": CS.MAX_LAYERS_THICKNESS, "min_wall_length": CS.MIN_WALL,
+             "curtain_max_height": CS.MAX_DEPTH, "max_layers_thickness": CS.MAX_LAYERS_THICKNESS, "min_wall_length": CS.MIN_WALL, "wall_max_slant": CS.MAX_WALL_SLANT, "wall_max_arc_radius": CS.MAX_ARC_RADIUS, "roof_max_sides": CS.MAX_ROOF_SIDES, "slab_max_drains": CS.MAX_DRAINS, "terrain_max_heights": CS.MAX_HEIGHTS, "path_max_points": CS.MAX_PATH_POINTS,
              "max_layers": CS.MAX_LAYERS, "max_risers": CS.MAX_RISERS, "max_ramp_length": CS.MAX_RAMP_LENGTH, "max_railing_height": CS.MAX_RAILING_HEIGHT, "curtain_max_bays": CS.MAX_BAYS,
              "curtain_max_rows": CS.MAX_ROWS, "curtain_max_panels": CS.MAX_PANELS, "attribute_length": CS.IFC_TEXT,
              "template_properties": CS.MAX_TEMPLATE_PROPERTIES, "max_array": CS.MAX_ARRAY,
@@ -765,7 +765,7 @@ class RemoveClassificationTest(unittest.TestCase):
         for bad, words in ((dict(step, parents=[top, top]), "none may repeat"), (dict(step, parents=[{"code": "21.11", "name": None, "uri": None}]), "none may repeat"),
                            (dict(step, parents=[{"code": None, "name": None, "uri": None}]), "parent 1 needs a code or a name"),
                            (dict(step, parents="2"), "parents is a list"), (dict(step, parents=[top] * 17), "at most 16 parents"),
-                           (dict(step, parents=[{"code": "2", "label": "x"}]), "parent 1 is an object")):
+                           (dict(step, parents=[{"code": "2", "label": "x"}]), "parents[0] takes no field label; its fields are code, name, uri")):
             with self.subTest(words):
                 with self.assertRaises(core.ModelOpsError) as caught:
                     cs.apply([bad])
@@ -2372,7 +2372,7 @@ class AttributesTest(unittest.TestCase):
         cs.apply([{"tool": "change_class", "ids": [sink.GlobalId], "ifc_class": "IfcSanitaryTerminal", "object_type": "TROUGH"}])
         for item, words in (({"id": wall.GlobalId, "long_name": "x"}, "has no LongName"),
                             ({"id": kitchen.GlobalId, "tag": "x"}, "has no Tag; give it a property"),
-                            ({"id": wall.GlobalId, "global_id": "x"}, "other attributes are not set here"),
+                            ({"id": wall.GlobalId, "global_id": "x"}, "items[0] takes no field global_id; its fields are id, name"),
                             ({"id": wall.GlobalId, "name": "x" * 256}, "at most 255 characters"),
                             ({"id": wall.GlobalId}, "gives no attribute"),
                             ({"id": sink.GlobalId, "object_type": ""}, "cannot be cleared")):
@@ -3897,7 +3897,7 @@ class SiteGridTest(unittest.TestCase):
         for op, words in (({"rectangular": rect, "radial": radial}, "not both rectangular and radial"),
                           ({"radial": radial, "u_axes": [line], "v_axes": [dict(line, tag="2")]}, "not both radial and u_axes and v_axes"),
                           ({"radial": [4, 8]}, "radial must be an object {center, radii, angles"),
-                          ({"radial": dict(radial, spokes=3)}, "radial must be an object {center, radii, angles"),
+                          ({"radial": dict(radial, spokes=3)}, "radial takes no field spokes; its fields are center, radii, angles"),
                           ({"radial": dict(radial, radii=[])}, "radial radii must be a list of 1 to 101 radii"),
                           ({"radial": dict(radial, angles=list(range(102)))}, "radial angles must be a list of 1 to 101 angles"),
                           ({"radial": dict(radial, radii=["4"])}, "radial: radii must be a number"),
@@ -3916,7 +3916,7 @@ class SiteGridTest(unittest.TestCase):
                           ({"u_axes": [{"tag": "R", "arc": {"radius": 0}}], "v_axes": [line]}, "u_axes[0]: radius must be at least 0.01 m"),
                           ({"u_axes": [{"tag": "R", "arc": {"radius": 2, "start_angle": 0}}], "v_axes": [line]}, "u_axes[0]: give start_angle and end_angle both"),
                           ({"u_axes": [{"tag": "R", "arc": {"radius": 2}, "start": [0, 0]}], "v_axes": [line]}, "u_axes[0] must be an object {tag, start, end}, or {tag, arc}"),
-                          ({"u_axes": [{"tag": "R", "arc": {"radius": 2, "spin": 1}}], "v_axes": [line]}, "u_axes[0] arc must be an object {center, radius, start_angle, end_angle}"),
+                          ({"u_axes": [{"tag": "R", "arc": {"radius": 2, "spin": 1}}], "v_axes": [line]}, "u_axes[0].arc takes no field spin; its fields are center, radius, start_angle, end_angle"),
                           ({"u_axes": [{"tag": "R", "arc": {"radius": 0.01, "start_angle": 0, "end_angle": 1}}], "v_axes": [line]}, "the arc must be at least 0.01 m long")):
             with self.subTest(words):
                 with self.assertRaises(core.ModelOpsError) as caught:
@@ -4809,7 +4809,7 @@ class ExistingRoofMeshTest(unittest.TestCase):
                  ({"roof": {"shape": "gable", "eaves": 6.95}}, "below the top"), ({"roof": {"shape": "gable"}}, "needs eaves"),
                  ({"roof": {"shape": "hip", "eaves": 4, "ridge_along": "short"}}, "runs along the longer side"),
                  ({"roof": {"shape": "flat", "eaves": 4}}, "no eaves"), ({"roof": {"shape": "dome", "eaves": 4}}, "flat, gable or hip"),
-                 ({"roof": {"eaves": 4, "pitch": 30}}, "not pitch"),
+                 ({"roof": {"eaves": 4, "pitch": 30}}, "roof takes no field pitch; its fields are shape, eaves, ridge_along"),
                  ({"outline": None, "base": None, "top": None, "mesh": open_box}, "does not close a volume"),
                  ({"outline": None, "base": None, "top": None, "mesh": flat}, "has no area"),
                  ({"mesh": self.cube(0, 50)}, "a mesh is the whole volume"),
@@ -5815,7 +5815,7 @@ class ShapesTest(unittest.TestCase):
                 usage = [r.RelatingMaterial for r in terrace.HasAssociations if r.is_a("IfcRelAssociatesMaterial")][0]
                 self.assertEqual((usage.is_a(), usage.DirectionSense), ("IfcMaterialLayerSetUsage", "NEGATIVE"))
                 self.assertTrue(any(n.startswith("slab Ramp rises 4.764 degrees (8.333 %) toward 0 degrees") for n in cs.notes))
-                self.assertIn("its top slopes", cs.parameters(ramp)["note"])
+                self.assertEqual(cs.parameters(ramp)["slope"]["direction"], 0, "read back since 1.57.0, so that it can be changed")
                 self.assertEqual(rule_errors(model), [])
                 core.ChangeSet(model).apply([{"tool": "mirror_elements", "ids": [ramp.id()], "start": [0, -1], "end": [6, -1]}])
                 pts, after = _shape(ramp)
@@ -5832,7 +5832,7 @@ class ShapesTest(unittest.TestCase):
 
     def test_roof_over_an_outline(self):
         """create_roof follows an outline that is not a rectangle along x and y: flat and shed over an L, hip over a hexagon and a
-        triangle, a gable turned by direction; a hip over an L still covers its bounding box. edit_element only lifts such a roof, and
+        triangle, a gable turned by direction; a hip over an L still covers its bounding box. edit_element changes such a roof too, and
         walls reach up under it."""
         import ifcopenshell.util.element as el
         L = [[0, 0], [10, 0], [10, 4], [4, 4], [4, 9], [0, 9]]
@@ -5865,7 +5865,7 @@ class ShapesTest(unittest.TestCase):
                     self.assertAlmostEqual(abs(falls[0] * math.cos(a) + falls[1] * math.sin(a)), 0.0, 9, "the ridge along the given direction")
                 self.assertIn("the roof's outline is not a rectangle along x and y (6 corners) nor convex, so the hip roof covers its bounding box; "
                               "give a convex outline, or make one roof for each rectangle of it", cs.notes)
-                self.assertIn("follows an outline", cs.parameters(cs.refs["new-3"])["note"])
+                self.assertEqual((cs.parameters(cs.refs["new-3"])["shape"], len(cs.parameters(cs.refs["new-3"])["outline"])), ("hip", 6))
                 self.assertEqual(rule_errors(model), [])
                 hexa = cs.refs["new-3"]
                 cs.apply([{"tool": "edit_element", "id": hexa.id(), "base": 3.5},
@@ -5875,9 +5875,8 @@ class ShapesTest(unittest.TestCase):
                 wall = _shape(cs.refs["new-7"])[0]
                 self.assertAlmostEqual(max(p[2] for p in wall), 3.5 + 3 * math.cos(a) * math.tan(a), 3, "the wall up to the underside over the middle")
                 self.assertAlmostEqual(max(p[2] for p in wall if p[0] < 1.001), 3.5 + math.sin(math.radians(60)) * math.tan(a), 3, "and clipped by the faces toward its ends")
-                with self.assertRaises(core.ModelOpsError) as caught:
-                    cs.apply([{"tool": "edit_element", "id": hexa.id(), "pitch": 40}])
-                self.assertIn("edit_element only lifts", str(caught.exception))
+                cs.apply([{"tool": "edit_element", "id": hexa.id(), "pitch": 40}])  # since 1.57.0
+                self.assertEqual((cs.parameters(hexa)["pitch"], cs.parameters(hexa)["base"]), (40.0, 3.5))
         for op, words in ((roof("hip", L, "Roof", direction=0), "leave it null for a hip roof"), (roof("gable", L, "Roof", direction=0, ridge="x"), "not both"),
                           (roof("shed", [[0, 0], [6, 0], [0, 4], [3, -1], [6, 4]], "Roof"), "does not cross itself")):
             with self.subTest(words):
@@ -6098,7 +6097,7 @@ class RenovationTest(unittest.TestCase):
 
 @unittest.skipUnless(HAS_IFCOPENSHELL, "IfcOpenShell is not installed")
 class BonsaiWallTest(unittest.TestCase):
-    """The write tools take a wall as Bonsai draws it, its body squared first (square_wall, 1.41.0)."""
+    """The write tools take a wall as Bonsai draws it (1.41.0), and a mitred end stays mitred where it does not move (1.57.0)."""
 
     REFUSED = "its body is not one extruded rectangle along its axis"
     MITRED = [(0.0, 0.0), (0.2, 0.2), (4.8, 0.2), (5.0, 0.0)]  # Bonsai's order, its layers on the axis's left
@@ -6136,6 +6135,12 @@ class BonsaiWallTest(unittest.TestCase):
         item = next(r for r in wall.Representation.Representations if r.RepresentationIdentifier == "Body").Items[0]
         return item.SweptArea
 
+    def corners(self, wall):
+        """The corners of a body with mitred ends, rounded: (x, y) from the start's right face round."""
+        p = self.profile(wall)
+        self.assertEqual(p.is_a(), "IfcArbitraryClosedProfileDef")
+        return [tuple(round(float(v), 6) for v in q) for q in core._cs_profile_points(p)[:4]]
+
     def rectangle(self, wall):
         """The squared body's profile as (centre x, centre y, XDim, YDim), rounded."""
         p = self.profile(wall)
@@ -6154,36 +6159,39 @@ class BonsaiWallTest(unittest.TestCase):
     def test_edit_end_and_thickness(self):
         model, cs, wall = self.model(closing=True)
         cs.apply([{"tool": "edit_element", "id": wall.GlobalId, "end": [4.5, 0]}])
-        self.assertEqual(self.rectangle(wall), (2.25, 0.1, 4.5, 0.2), "square, as long as its axis, its faces where they were")
+        self.assertEqual(self.corners(wall), [(0.0, 0.0), (4.5, 0.0), (4.5, 0.2), (0.2, 0.2)], "the end that moved is square, the start still mitred")
         self.assertEqual(CopyTurnMirrorTest.axis(cs, wall), [(0.0, 0.0), (4.5, 0.0)])
-        self.assertEqual(len(model.by_type("IfcArbitraryClosedProfileDef")), 0, "the old profile is dropped")
+        self.assertEqual(len(model.by_type("IfcArbitraryClosedProfileDef")), 1, "the old profile is dropped")
         self.assertEqual(len(model.by_type("IfcCartesianPointList2D")), 0, "with its points (the Axis is drawn anew too)")
         self.assertEqual(sum("square now" in n for n in cs.notes), 1, cs.notes)
         cs.apply([{"tool": "edit_element", "id": wall.GlobalId, "thickness": 0.3}])
-        self.assertEqual(self.rectangle(wall), (2.25, 0.1, 4.5, 0.3))
+        self.assertEqual(self.corners(wall), [(-0.05, -0.05), (4.5, -0.05), (4.5, 0.25), (0.25, 0.25)], "the mitre runs on along the new faces")
         self.assertEqual(sum("square now" in n for n in cs.notes), 1, "noted once")
         self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
 
     def test_height_keeps_the_footprint(self):
-        """A height alone keeps the length of its corners' extreme x."""
+        """A height alone keeps its corners."""
         model, cs, wall = self.model(corners=[(-0.2, 0.0), (5.2, 0.0), (5.0, 0.2), (0.0, 0.2)])
         cs.apply([{"tool": "edit_element", "id": wall.GlobalId, "height": 2.5}])
-        self.assertEqual(self.rectangle(wall), (2.5, 0.1, 5.4, 0.2))
+        self.assertEqual(self.corners(wall), [(-0.2, 0.0), (5.2, 0.0), (5.0, 0.2), (0.0, 0.2)])
 
     def test_split_and_mirror(self):
         model, cs, wall = self.model()
         cs.apply([{"tool": "split_wall", "id": wall.GlobalId, "at": 2}])
         new = next(w for w in model.by_type("IfcWall") if w.id() != wall.id())
-        self.assertEqual((self.rectangle(wall), self.rectangle(new)), ((1.0, 0.1, 2.0, 0.2), (1.5, 0.1, 3.0, 0.2)))
+        self.assertEqual(self.corners(wall), [(0.0, 0.0), (2.0, 0.0), (2.0, 0.2), (0.2, 0.2)], "square where it is split")
+        self.assertEqual(self.corners(new), [(0.0, 0.0), (3.0, 0.0), (2.8, 0.2), (0.0, 0.2)])
         self.assertEqual(CopyTurnMirrorTest.axis(cs, new), [(2.0, 0.0), (5.0, 0.0)])
-        self.assertEqual(len(model.by_type("IfcArbitraryClosedProfileDef")), 0)
+        self.assertFalse([n for n in cs.notes if "square now" in n], "no end of the wall moved")
+        cs.apply([{"tool": "merge_walls", "ids": [wall.GlobalId, new.GlobalId]}])
+        self.assertEqual(self.corners(wall), [(0.0, 0.0), (5.0, 0.0), (4.8, 0.2), (0.2, 0.2)], "both mitres kept")
         model, cs, wall = self.model()
         cs.apply([{"tool": "mirror_elements", "ids": [wall.GlobalId], "start": [0, 1], "end": [1, 1]}])
         self.assertEqual(CopyTurnMirrorTest.axis(cs, wall), [(5.0, 2.0), (0.0, 2.0)])
-        self.assertEqual(self.rectangle(wall)[2:], (5.0, 0.2))
+        self.assertEqual(self.corners(wall), [(0.0, 0.0), (5.0, 0.0), (4.8, 0.2), (0.2, 0.2)])
 
     def test_align_and_extend(self):
-        """Bonsai's wall as the wall to align with is read and stays as drawn; extended to a slab, it is squared."""
+        """Bonsai's wall as the wall to align with is read and stays as drawn, also extended to a slab."""
         model, cs, wall = self.model()
         profile = self.profile(wall)
         cs.apply([{"tool": "create_wall", "storey": "Plan 1", "start": [0, 2], "end": [5, 2], "thickness": 0.1, "height": 3},
@@ -6194,7 +6202,7 @@ class BonsaiWallTest(unittest.TestCase):
                   {"tool": "create_slab", "storey": "Plan 2", "outline": [[0, 0], [5, 0], [5, 3], [0, 3]], "thickness": 0.2}])
         slab = cs.refs["new-2"]
         cs.apply([{"tool": "extend_walls", "ids": [wall.GlobalId], "to": slab.GlobalId}])
-        self.assertEqual(self.rectangle(wall), (2.5, 0.1, 5.0, 0.2))
+        self.assertEqual(self.corners(wall), self.MITRED)
         self.assertEqual(cs.parameters(wall)["height"], 3.3, "up to the underside of the slab")
 
     def test_other_bodies_refused(self):
@@ -6214,14 +6222,14 @@ class BonsaiWallTest(unittest.TestCase):
         """An Axis whose end lies 3 micrometres off its x, as on Bonsai's walls in the course house, is straight; 0.1 mm is not."""
         model, cs, wall = self.model(tilt=3e-6)
         cs.apply([{"tool": "edit_element", "id": wall.GlobalId, "end": [4.5, 0]}])
-        self.assertEqual(self.rectangle(wall), (2.25, 0.1, 4.5, 0.2))
+        self.assertEqual(self.corners(wall)[1:3], [(4.5, 0.0), (4.5, 0.2)])
         model, cs, wall = self.model(tilt=1e-4)
         with self.assertRaises(core.ModelOpsError) as caught:
             cs.apply([{"tool": "edit_element", "id": wall.GlobalId, "end": [4.5, 0]}])
         self.assertIn("no straight Axis", str(caught.exception))
 
     def test_failed_step_puts_it_back(self):
-        """A step refused once the wall is squared puts its profile back, and its note goes."""
+        """A step refused leaves its profile, and no note."""
         model, cs, wall = self.model()
         profile = self.profile(wall)
         with self.assertRaises(core.ModelOpsError) as caught:
@@ -6314,12 +6322,12 @@ class BonsaiOpeningTest(unittest.TestCase):
         model, cs, wall = BonsaiWallTest.model()
         o, _window = self.opening(model, wall)
         cs.apply([{"tool": "edit_element", "id": wall.GlobalId, "thickness": 0.4}])
-        self.assertEqual(BonsaiWallTest().rectangle(wall), (2.5, 0.1, 5.0, 0.4))
+        self.assertEqual(BonsaiWallTest().corners(wall), [(-0.1, -0.1), (5.1, -0.1), (4.7, 0.3), (0.3, 0.3)])
         self.assertEqual(tuple(round(v, 6) for v in cs.opening_extent(o, wall)[4:]), (-0.3, 0.3), "its body as it was")
         with self.assertRaises(core.ModelOpsError) as caught:
             cs.apply([{"tool": "edit_element", "id": wall.GlobalId, "thickness": 0.6}])
         self.assertIn("does not reach through a wall 0.6 m thick", str(caught.exception))
-        self.assertEqual(BonsaiWallTest().rectangle(wall), (2.5, 0.1, 5.0, 0.4))
+        self.assertEqual(BonsaiWallTest().corners(wall), [(-0.1, -0.1), (5.1, -0.1), (4.7, 0.3), (0.3, 0.3)])
 
     def test_split(self):
         """Each opening goes to the part it lies on, its window with it, where they were; one across the split is refused."""
@@ -6456,7 +6464,7 @@ class EditTypeTest(unittest.TestCase):
         return model, cs, wall, t
 
     def test_bonsai_wall_from_its_face(self):
-        """A wall Bonsai drew from one face keeps that face on its axis, squared first, with Bonsai's opening reaching through."""
+        """A wall Bonsai drew from one face keeps that face on its axis, with Bonsai's opening reaching through."""
         for sense, face in (("POSITIVE", (0.0, 0.25)), ("NEGATIVE", (-0.25, 0.0))):
             with self.subTest(sense):
                 model, cs, wall, t = self.bonsai(sense)
@@ -6466,7 +6474,7 @@ class EditTypeTest(unittest.TestCase):
                 self.assertEqual(self.extent(cs, wall)[1][1], face[1])
                 self.assertEqual(self.usage(wall), (sense, 0.0), "the reference line stays at the face")
                 self.assertEqual(tuple(round(v, 6) for v in cs.opening_extent(o, wall)[4:]), (-0.3, 0.3), "Bonsai's opening as it was")
-                self.assertEqual(sum("square now" in n for n in cs.notes), 1)
+                self.assertEqual(sum("square now" in n for n in cs.notes), 0)
 
     def test_refused_leaves_the_model(self):
         """A wall whose opening does not reach through the new thickness refuses the step, naming it, after another wall of the type

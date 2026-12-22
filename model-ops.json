@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.47.0",
+  "catalogue": "1.48.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -15,6 +15,12 @@
     "examples": "The examples of all operations, taken in the catalogue's order, are one change set: a ref new-n in an example names what an earlier example created. An example that names an element of another model by its GlobalId or STEP id, takes a type from a library, or makes rooms (create_spaces) is not of that change set, and its refs are not counted."
   },
   "limits": {
+    "terrain_max_heights": {"value": 100, "unit": "count", "applies": "both", "where": "edit_element: the points of heights"},
+    "path_max_points": {"value": 100, "unit": "count", "applies": "both", "where": "create_element: the points of shape.path"},
+    "slab_max_drains": {"value": 50, "unit": "count", "applies": "both", "where": "create_slab: falls.drains, each at least 0.05 m inside the outline and 0.1 m from the next"},
+    "roof_max_sides": {"value": 100, "unit": "count", "applies": "both", "where": "create_roof: the sides of an outline with pitches"},
+    "wall_max_arc_radius": {"value": 1000, "unit": "m", "applies": "both", "where": "through of create_wall and edit_element: a flatter arc is a straight wall"},
+    "wall_max_slant": {"value": 45, "unit": "deg", "applies": "both", "where": "slant of create_wall and edit_element, either way from the vertical"},
     "max_steps": {
       "value": 200,
       "unit": "count",
@@ -42,8 +48,8 @@
     "text_length": {
       "value": 200,
       "unit": "characters",
-      "applies": "validator",
-      "where": "the texts the validator cuts to this length: names, descriptions, long names, set_approval's texts, set_reference_designation's designations, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name; define_pset_template's names, ifc_class and predefined_type of change_class, create_assembly's name, predefined_type, object_type and type_name, create_coverings' name, create_slab_opening's name, define_type_from_element's name, create_separation_line's storey and name, create_terrain's name, create_building's name, long_name and description, create_storeys_and_grid's building, create_existing_building's name and building, create_property_line's name and land_id, copy_building's id and name, create_phase's name, identification, description, schedule and sequence_after, assign_phase's phase and remove_phase's id, edit_type's name, create_site's name, long_name and description, create_building's site, create_grid's name, container, storeys and tags, edit_grid's grid and tags, create_dimension's container, name and description, set_properties' materials and profiles, create_spatial's parent, name, long_name, description and object_type, remove_psets' and remove_properties' materials and profiles, delete_elements' container, create_group's name, description, object_type, long_name and spatial, create_port's name and object_type (set_attributes has attribute_length)"
+      "applies": "both",
+      "where": "the texts the validator cuts to this length: names, descriptions, long names, set_approval's texts, set_reference_designation's designations, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name; define_pset_template's names, ifc_class and predefined_type of change_class, create_assembly's name, predefined_type, object_type and type_name, create_coverings' name, create_slab_opening's name, define_type_from_element's name, create_separation_line's storey and name, create_terrain's name, create_building's name, long_name and description, create_storeys_and_grid's building, create_existing_building's name and building, create_property_line's name and land_id, copy_building's id and name, create_phase's name, identification, description, schedule and sequence_after, assign_phase's phase and remove_phase's id, edit_type's name, create_site's name, long_name and description, create_building's site, create_grid's name, container, storeys and tags, edit_grid's grid and tags, create_dimension's container, name and description, set_properties' materials and profiles, create_spatial's parent, name, long_name, description and object_type, remove_psets' and remove_properties' materials and profiles, delete_elements' container, create_group's name, description, object_type, long_name and spatial, create_port's name and object_type (set_attributes has attribute_length); the core shortens to it, with a note, the texts that name or describe what a step makes or changes, and takes a text that names what is there already as it is (since 1.48.0)"
     },
     "attribute_length": {
       "value": 255,
@@ -72,13 +78,13 @@
     "room_number_length": {
       "value": 60,
       "unit": "characters",
-      "applies": "validator",
+      "applies": "both",
       "where": "create_spaces: rooms[].number"
     },
     "vertical_datum_length": {
       "value": 60,
       "unit": "characters",
-      "applies": "validator",
+      "applies": "both",
       "where": "set_site: vertical_datum"
     },
     "part_name_length": {
@@ -296,7 +302,31 @@
     "max_property_values": {"value": 250, "unit": "count", "applies": "both", "where": "set_properties: the values of a list value ({\"list\": [...]}), of each of a table's two lists (defining, defined) and of an enumeration's values given as a list"},
     "entity_text_length": {"value": 10000, "unit": "characters", "applies": "both", "where": "set_entity_attributes: a text of a STRING other than an IfcLabel or an IfcIdentifier (attribute_length), such as an IfcText, also in a list or a typed value, and a BINARY's bits (catalogue 1.44.0)"},
     "max_entity_values": {"value": 10000, "unit": "count", "applies": "both", "where": "set_entity_attributes: the values of one step, each attribute's value that is not null, each list and each item of a list counted, a typed value as its value (catalogue 1.44.0)"},
-    "rule_instances": {"value": 20000, "unit": "count", "applies": "core", "where": "set_entity_attributes: the instances that refer to the instance changed whose WHERE rules the step tries, the first by STEP id (catalogue 1.44.0)"}
+    "rule_instances": {"value": 20000, "unit": "count", "applies": "core", "where": "set_entity_attributes: the instances that refer to the instance changed whose WHERE rules the step tries, the first by STEP id (catalogue 1.44.0)"},
+    "rebase_far": {
+      "value": 1000,
+      "unit": "m",
+      "applies": "core",
+      "where": "rebase_coordinates: how far from the origin the building lies at least when no point is given, and from its placement a shape whose points are moved to it"
+    },
+    "max_prism_tolerance": {
+      "value": 0.05,
+      "unit": "m",
+      "applies": "both",
+      "where": "rebuild_as_extrusion: tolerance, how far a corner may lie from the prism"
+    },
+    "max_prism_triangles": {
+      "value": 50000,
+      "unit": "count",
+      "applies": "core",
+      "where": "rebuild_as_extrusion: the triangles of one shape"
+    },
+    "max_repair_tolerance": {
+      "value": 0.001,
+      "unit": "m",
+      "applies": "both",
+      "where": "repair_geometry: tolerance, how near two points in a row are one"
+    }
   },
   "enums": {
     "roof_shapes": {
@@ -308,7 +338,7 @@
       "where": "delete_elements: contents"
     },
     "group_kinds": {
-      "values": ["zone", "system"],
+      "values": ["zone", "system", "group"],
       "where": "set_group: kind"
     },
     "type_kinds": {
@@ -550,12 +580,32 @@
       "where": "create_spatial: ifc_class, the spatial classes it makes, each in the schemas that have it (IfcSpatialZone and IfcExternalSpatialElement IFC4 and later, the facilities and their parts IFC 4.3) (catalogue 1.42.0)"
     },
     "group_classes": {
-      "values": ["IfcGroup", "IfcSystem", "IfcZone", "IfcDistributionSystem", "IfcDistributionCircuit", "IfcBuildingSystem", "IfcBuiltSystem", "IfcStructuralAnalysisModel"],
+      "values": ["IfcGroup", "IfcSystem", "IfcZone", "IfcDistributionSystem", "IfcDistributionCircuit", "IfcBuildingSystem", "IfcBuiltSystem", "IfcStructuralAnalysisModel", "IfcAsset", "IfcInventory"],
       "where": "create_group: ifc_class, each in the schemas that have it (IfcDistributionSystem, IfcDistributionCircuit and IfcBuildingSystem IFC4 and later, IfcBuildingSystem deprecated in IFC 4.3 for IfcBuiltSystem) (catalogue 1.45.0)"
     },
     "flow_directions": {
       "values": ["SOURCE", "SINK", "SOURCEANDSINK", "NOTDEFINED"],
       "where": "create_port: flow_direction, IfcFlowDirectionEnum (catalogue 1.45.0)"
+    },
+    "rebase_conversions": {
+      "values": ["move", "keep"],
+      "where": "rebase_coordinates: conversion"
+    },
+    "storey_contents": {
+      "values": ["move", "stay"],
+      "where": "edit_storey: contents"
+    },
+    "guid_matches": {
+      "values": ["tag", "name"],
+      "where": "adopt_guids: by"
+    },
+    "first_layers": {
+      "values": ["right", "left", "top", "bottom"],
+      "where": "rebuild_as_extrusion: first_layer"
+    },
+    "reflectance_methods": {
+      "values": ["BLINN", "FLAT", "GLASS", "MATT", "METAL", "MIRROR", "PHONG", "PLASTIC", "STRAUSS"],
+      "where": "set_material_style: surface.reflectance, IfcReflectanceMethodEnum"
     }
   },
   "operations": [
@@ -665,7 +715,7 @@
       "ref": "one",
       "server": true,
       "summary": "Define a wall, slab, roof, covering, column, beam, footing, railing, door, window or curtain wall type.",
-      "description": "Define a type before the elements that use it. kind is wall (an IfcWallType), slab (an IfcSlabType), roof (an IfcSlabType ROOF for the roof slabs of create_roof) or covering (an IfcCoveringType), each with its material layers; or column, beam, footing, railing, door, window or curtain_wall (an IfcColumnType, IfcBeamType, IfcFootingType, IfcRailingType, IfcDoorType, IfcWindowType or IfcCurtainWallType; IfcDoorStyle and IfcWindowStyle in IFC2X3) with layers null and, when known, its material as material and material_category. name is the type's name, such as YV1. layers are its material layers, each {material, thickness in metres, category, role}: for a wall from its right side to its left as seen from its start toward its end (so the outside first when the outer walls run counter-clockwise), for a slab, a roof or a covering from the top down (a cladding from its outer face in). category (and material_category) is the material's IFC category (concrete, steel, aluminium, block, brick, stone, wood, glass, gypsum, plastic or earth) and role the layer's (load_bearing, insulation, inner_finish or outer_finish); give them only when known, else null. predefined_type is the type's PredefinedType from its class's list, such as SOLIDWALL or PARTITIONING for a wall, FLOOR or BASESLAB for a slab, FLOORING, CEILING or CLADDING for a covering, PAD_FOOTING or STRIP_FOOTING for a footing and HANDRAIL or GUARDRAIL for a railing (null: FLOOR for a slab, COLUMN, BEAM, DOOR and WINDOW, NOTDEFINED for the others; a roof type is ROOF). A door type has operation, its OperationType: SINGLE_SWING_LEFT (the default), SINGLE_SWING_RIGHT, DOUBLE_SWING_LEFT, DOUBLE_SWING_RIGHT, DOUBLE_DOOR_SINGLE_SWING, DOUBLE_DOOR_DOUBLE_SWING, SLIDING_TO_LEFT, SLIDING_TO_RIGHT or DOUBLE_DOOR_SLIDING, LEFT with the hinges on the left as seen in the direction it opens. A window type has partitioning, its PartitioningType: SINGLE_PANEL (the default), DOUBLE_PANEL_VERTICAL, DOUBLE_PANEL_HORIZONTAL, TRIPLE_PANEL_VERTICAL, TRIPLE_PANEL_HORIZONTAL, TRIPLE_PANEL_BOTTOM, TRIPLE_PANEL_TOP, TRIPLE_PANEL_LEFT or TRIPLE_PANEL_RIGHT. Both have width and height in metres (null: 0.9 × 2.1 for a door, 1.2 × 1.2 for a window) and lining_depth, the depth of the lining across the wall (at least 0.05 m, the default; the wall's thickness fills the reveal), and get their geometry from these. A curtain wall type's material and material_category are its frame's, the mullions' and transoms' (null: Aluminium), panel_material is its panels' glass (null: Glass), member_width and member_depth the members' width in the façade and depth across it (null: 0.05 and 0.15 m), transom_width and transom_depth the transoms' when they differ from the mullions' (null: member_width and member_depth) and panel_thickness the panels' (null: 0.03 m, less than both depths); predefined_type stays null, and the app gives its panels an IfcPlateType CURTAIN_PANEL and its mullions and transoms an IfcMemberType MULLION of its name, with a second one of ElementType TRANSOM for transoms of their own size. A column or beam type can carry its profile as profile, a rectangle, a circle or a section with the fields of create_element's shape (IFC4 and later; null otherwise); its elements then take it with create_element's shape {profile: type, depth, along}. Answers the ref of the type, which create_wall, create_slab, create_roof, create_element and create_opening take as type; put shared properties on the type with set_properties and its ref.",
+      "description": "Define a type before the elements that use it. kind is wall (an IfcWallType), slab (an IfcSlabType), roof (an IfcSlabType ROOF for the roof slabs of create_roof) or covering (an IfcCoveringType), each with its material layers; or column, beam, footing, railing, door, window or curtain_wall (an IfcColumnType, IfcBeamType, IfcFootingType, IfcRailingType, IfcDoorType, IfcWindowType or IfcCurtainWallType; IfcDoorStyle and IfcWindowStyle in IFC2X3) with layers null and, when known, its material as material and material_category. name is the type's name, such as YV1. layers are its material layers, each {material, thickness in metres, category, role}: for a wall from its right side to its left as seen from its start toward its end (so the outside first when the outer walls run counter-clockwise), for a slab, a roof or a covering from the top down (a cladding from its outer face in). category (and material_category) is the material's IFC category (concrete, steel, aluminium, block, brick, stone, wood, glass, gypsum, plastic or earth) and role the layer's (load_bearing, insulation, inner_finish or outer_finish); give them only when known, else null. predefined_type is the type's PredefinedType from its class's list, such as SOLIDWALL or PARTITIONING for a wall, FLOOR or BASESLAB for a slab, FLOORING, CEILING or CLADDING for a covering, PAD_FOOTING or STRIP_FOOTING for a footing and HANDRAIL or GUARDRAIL for a railing (null: FLOOR for a slab, COLUMN, BEAM, DOOR and WINDOW, NOTDEFINED for the others; a roof type is ROOF). A door type has operation, its OperationType: SINGLE_SWING_LEFT (the default), SINGLE_SWING_RIGHT, DOUBLE_SWING_LEFT, DOUBLE_SWING_RIGHT, DOUBLE_DOOR_SINGLE_SWING, DOUBLE_DOOR_DOUBLE_SWING, SLIDING_TO_LEFT, SLIDING_TO_RIGHT or DOUBLE_DOOR_SLIDING, LEFT with the hinges on the left as seen in the direction it opens. A window type has partitioning, its PartitioningType: SINGLE_PANEL (the default), DOUBLE_PANEL_VERTICAL, DOUBLE_PANEL_HORIZONTAL, TRIPLE_PANEL_VERTICAL, TRIPLE_PANEL_HORIZONTAL, TRIPLE_PANEL_BOTTOM, TRIPLE_PANEL_TOP, TRIPLE_PANEL_LEFT or TRIPLE_PANEL_RIGHT. Both have width and height in metres (null: 0.9 × 2.1 for a door, 1.2 × 1.2 for a window) and lining_depth, the depth of the lining across the wall (at least 0.05 m, the default; the wall's thickness fills the reveal), and get their geometry from these. A curtain wall type's material and material_category are its frame's, the mullions' and transoms' (null: Aluminium), panel_material is its panels' glass (null: Glass), member_width and member_depth the members' width in the façade and depth across it (null: 0.05 and 0.15 m), transom_width and transom_depth the transoms' when they differ from the mullions' (null: member_width and member_depth) and panel_thickness the panels' (null: 0.03 m, less than both depths); predefined_type stays null, and the app gives its panels an IfcPlateType CURTAIN_PANEL and its mullions and transoms an IfcMemberType MULLION of its name, with a second one of ElementType TRANSOM for transoms of their own size. A column or beam type can carry its profile as profile, a rectangle, a circle or a section with the fields of create_element's shape (IFC4 and later; null otherwise); its elements then take it with create_element's shape {profile: type, depth, along}. Answers the ref of the type, which create_wall, create_slab, create_roof, create_element and create_opening take as type; put shared properties on the type with set_properties and its ref. A layer's role may also be a text of the person's own, and a membrane's thickness 0 (IFC4 and later; at least one layer has a thickness) (catalogue 1.48.0).",
       "operation": {
         "type": "object",
         "description": "wall, slab, roof and covering have layers and the rest layers null; a roof type's predefined_type is ROOF or null and a curtain wall type's NOTDEFINED or null. material_category comes with material. A door has operation, width, height and lining_depth, a window partitioning, width, height and lining_depth, and a curtain wall member_width, member_depth, transom_width, transom_depth and panel_thickness (less than member_depth and transom_depth) and may have panel_material; no other kind has these.",
@@ -695,7 +745,7 @@
               "type": "object",
               "properties": {
                 "material": {"type": "string", "maxLength": 200, "pattern": "\\S"},
-                "thickness": {"type": "number", "exclusiveMinimum": 0},
+                "thickness": {"type": "number", "minimum": 0},
                 "category": {
                   "type": ["string", "null"],
                   "enum": [
@@ -714,11 +764,7 @@
                   ],
                   "x-enum": "material_categories"
                 },
-                "role": {
-                  "type": ["string", "null"],
-                  "enum": ["load_bearing", "insulation", "inner_finish", "outer_finish", null],
-                  "x-enum": "layer_roles"
-                }
+                "role": {"type": ["string", "null"], "maxLength": 200, "pattern": "\\S", "description": "load_bearing, insulation, inner_finish or outer_finish (enums.layer_roles), or since catalogue 1.48.0 the layer's role in the person's own words."}
               },
               "required": ["material", "thickness", "category", "role"],
               "additionalProperties": false
@@ -1021,7 +1067,7 @@
       "ref": "one",
       "server": true,
       "summary": "Add a straight wall along an axis on a storey.",
-      "description": "Add a wall on a storey (null: the lowest) from start [x, y] to end [x, y] in metres in the storey's plane, with its thickness centred on that line and its height from its base, base metres above the storey (catalogue 1.25.0; negative below it, as a basement wall that stands on the underside of the slab whose top is the storey; null: 0, at most 20 m either way). Defaults: thickness 0.2, height 3. partition true makes a non-load-bearing interior wall (PredefinedType PARTITIONING) when the wall has no type; otherwise the wall is SOLIDWALL or takes its PredefinedType from the type. With type (the ref of a define_type wall type, or a wall type's GlobalId or id) the wall takes its thickness from the type's layers, so leave thickness null. Walls whose lines meet at a corner, or that end on another wall's line, are joined by the app when the change set is applied: let them meet on their lines, and never lengthen or overlap them to close a corner. load_bearing is true for a wall that bears load and false for one that does not, as the brief or the person says; null when they do not say, never assumed. status is NEW, EXISTING, DEMOLISH or TEMPORARY as the brief says (EXISTING for a wall of an existing building), else null. The app sets IsExternal itself from the storey's topology. Answers the ref of the wall.",
+      "description": "Add a wall on a storey (null: the lowest) from start [x, y] to end [x, y] in metres in the storey's plane, with its thickness centred on that line and its height from its base, base metres above the storey (catalogue 1.25.0; negative below it, as a basement wall that stands on the underside of the slab whose top is the storey; null: 0, at most 20 m either way). Defaults: thickness 0.2, height 3. partition true makes a non-load-bearing interior wall (PredefinedType PARTITIONING) when the wall has no type; otherwise the wall is SOLIDWALL or takes its PredefinedType from the type. With type (the ref of a define_type wall type, or a wall type's GlobalId or id) the wall takes its thickness from the type's layers, so leave thickness null. Walls whose lines meet at a corner, or that end on another wall's line, are joined by the app when the change set is applied: let them meet on their lines, and never lengthen or overlap them to close a corner. load_bearing is true for a wall that bears load and false for one that does not, as the brief or the person says; null when they do not say, never assumed. status is NEW, EXISTING, DEMOLISH or TEMPORARY as the brief says (EXISTING for a wall of an existing building), else null. The app sets IsExternal itself from the storey's topology. Answers the ref of the wall. slant leans the wall (catalogue 1.48.0): degrees from the vertical, at most 45, positive toward its left seen from start to end, negative toward its right, null for an upright wall; start and end are its line at its base, thickness is measured at right angles to its faces and height straight up. Its openings, doors and windows lean with it, sill measured straight up and their height along the lean; a recess is refused. through makes a curved wall (catalogue 1.48.0): a third point [x, y] of its circular arc between start and end, null for a straight one; a wall round more than a half circle is drawn the same way. Its openings, doors and windows lie across the arc, offset and width measured along its middle line; it cannot lean, and recesses, split_wall, merge_walls, align_walls, extend_walls, create_footings and cladding do not take it.",
       "operation": {
         "type": "object",
         "description": "start and end are at least min_wall_length apart. thickness is null only with a type of the model; partition and load_bearing true do not go together.",
@@ -1064,7 +1110,9 @@
             "type": "string",
             "enum": ["NEW", "EXISTING", "DEMOLISH", "TEMPORARY"],
             "x-enum": "statuses"
-          }
+          },
+          "slant": {"type": "number", "minimum": -45, "maximum": 45},
+          "through": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}
         },
         "required": ["tool", "storey", "start", "end", "thickness", "height", "name"],
         "additionalProperties": false
@@ -1106,10 +1154,12 @@
           },
           "status": {
             "type": ["string", "null"]
-          }
+          },
+          "slant": {"type": ["number", "null"]},
+          "through": {"type": ["array", "null"], "items": {"type": "number"}}
         }
       },
-      "limits": ["text_length", "min_wall_length", "type_tolerance"],
+      "limits": ["text_length", "min_wall_length", "type_tolerance", "wall_max_slant", "wall_max_arc_radius"],
       "examples": [
         {
           "tool": {
@@ -1172,7 +1222,7 @@
       "ref": "one",
       "server": true,
       "summary": "Add a floor slab with an outline on a storey.",
-      "description": "Add a floor slab on a storey, with its top at the storey's elevation. outline is a list of [x, y] corners in metres, or null to follow the grid's extent. Default thickness 0.25. With type (the ref of a define_type slab type, or a slab type's GlobalId or id) the slab takes its thickness from the type's layers, so leave thickness null. load_bearing is true for a slab that bears load and false for one that does not, as the brief or the person says; null when they do not say, never assumed. status is NEW, EXISTING, DEMOLISH or TEMPORARY as the brief says, else null. Answers the ref of the slab. Since catalogue 1.34.0 slope makes a slab whose top slopes, such as a ramp or a terrace with a fall to a drain: direction is the way it rises, degrees counter-clockwise from x; angle its slope in degrees (at most slab_max_slope), or rise the metres its top rises across the outline in that direction, one of the two; at the [x, y] point where its top lies at the storey's elevation (null: the outline's lowest corner). The top is drawn in the sloping plane and the slab extruded straight down, so that its edges stay plumb and it is thickness thick at right angles to its top; a note states the slope. edit_element changes only its name; delete it and draw it anew for other measures. slope is null for a level slab. Since catalogue 1.45.0 part_of (a ref, GlobalId or id) makes the slab a part of a whole on the whole's storey, as create_element's part_of does: aggregated in it (IfcRelAggregates) and not contained in the storey itself, so leave storey null; its outline is still in the storey's plane and its top at the storey's elevation, and its placement relative to the whole's. A slab of a roof (IfcRoof, such as create_roof makes) is a ROOF slab, of a stair or a ramp a LANDING, of any other whole a FLOOR. add_to_assembly makes an existing slab a part.",
+      "description": "Add a floor slab on a storey, with its top at the storey's elevation. outline is a list of [x, y] corners in metres, or null to follow the grid's extent. Default thickness 0.25. With type (the ref of a define_type slab type, or a slab type's GlobalId or id) the slab takes its thickness from the type's layers, so leave thickness null. load_bearing is true for a slab that bears load and false for one that does not, as the brief or the person says; null when they do not say, never assumed. status is NEW, EXISTING, DEMOLISH or TEMPORARY as the brief says, else null. Answers the ref of the slab. Since catalogue 1.34.0 slope makes a slab whose top slopes, such as a ramp or a terrace with a fall to a drain: direction is the way it rises, degrees counter-clockwise from x; angle its slope in degrees (at most slab_max_slope), or rise the metres its top rises across the outline in that direction, one of the two; at the [x, y] point where its top lies at the storey's elevation (null: the outline's lowest corner). The top is drawn in the sloping plane and the slab extruded straight down, so that its edges stay plumb and it is thickness thick at right angles to its top; a note states the slope. edit_element changes its outline, thickness and slope. slope is null for a level slab. Since catalogue 1.45.0 part_of (a ref, GlobalId or id) makes the slab a part of a whole on the whole's storey, as create_element's part_of does: aggregated in it (IfcRelAggregates) and not contained in the storey itself, so leave storey null; its outline is still in the storey's plane and its top at the storey's elevation, and its placement relative to the whole's. A slab of a roof (IfcRoof, such as create_roof makes) is a ROOF slab, of a stair or a ramp a LANDING, of any other whole a FLOOR. add_to_assembly makes an existing slab a part. Since catalogue 1.48.0 falls makes a slab whose top falls toward drains, as a roof deck or a wet room's floor: drains are their [x, y] places, fall the least fall in percent (1 is 1:100) along the longest way to each drain, or depth the metres every drain lies below the edges, one of the two; the slab's edges stay level at the storey's elevation, and between two drains runs a level ridge midway. underside level (null too) keeps the underside plain and thickness is that at the edges; parallel lays the underside thickness below the top, as a layer of one thickness, and only then the slab takes a type. A part of the slab whose nearest drain it cannot see past an inner corner is refused: add a drain. Not with slope; edit_element changes only its name, and create_slab_opening makes openings through it but no recess. top, metres the slab's top lies above the storey (negative below it, null 0), places a landing in a stair or a roof deck at a height of its own; with slope it is the height the slope starts from, with falls its edges' (catalogue 1.48.0).",
       "operation": {
         "type": "object",
         "description": "thickness is null only with a type of the model.",
@@ -1239,7 +1289,9 @@
             },
             "required": ["direction", "angle", "rise", "at"],
             "additionalProperties": false
-          }
+          },
+          "falls": {"type": ["object", "null"], "description": "catalogue 1.48.0. Of fall and depth one is null; not with slope.", "properties": {"drains": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "minItems": 1, "maxItems": 50}, "fall": {"type": ["number", "null"], "exclusiveMinimum": 0}, "depth": {"type": ["number", "null"], "exclusiveMinimum": 0}, "underside": {"type": ["string", "null"], "enum": ["level", "parallel", null]}}, "required": ["drains", "fall", "depth", "underside"], "additionalProperties": false},
+          "top": {"type": ["number", "null"]}
         },
         "required": ["tool", "storey", "outline", "thickness", "name"],
         "additionalProperties": false
@@ -1294,10 +1346,12 @@
             },
             "required": ["direction", "angle", "rise", "at"],
             "additionalProperties": false
-          }
+          },
+          "falls": {"type": ["object", "null"], "properties": {"drains": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}}}, "fall": {"type": ["number", "null"]}, "depth": {"type": ["number", "null"]}, "underside": {"type": ["string", "null"]}}, "required": ["drains", "fall", "depth", "underside"], "additionalProperties": false},
+          "top": {"type": ["number", "null"]}
         }
       },
-      "limits": ["text_length", "min_outline_corners", "type_tolerance", "slab_max_slope"],
+      "limits": ["text_length", "min_outline_corners", "type_tolerance", "slab_max_slope", "slab_max_drains"],
       "examples": [
         {
           "tool": {
@@ -1372,7 +1426,7 @@
       "ref": "one",
       "server": true,
       "summary": "Add a gable, hip, shed, flat, gambrel or mansard roof of roof slabs over a rectangle or an outline.",
-      "description": "Add a roof on the walls of a storey (null: the top storey), as an IfcRoof of roof slabs: shape is gable, hip, shed, flat, gambrel or mansard. outline is the [x, y] corners in metres of the rectangle it covers, or null for the bounding box of the storey's walls. Since catalogue 1.34.0 an outline that is not a rectangle along x and y is followed: flat and shed roofs over any outline that does not cross itself, gable and hip roofs over a convex one (hip: a face from every side, the hips where two sides' faces meet); a gable or hip roof over an outline that is not convex, and a gambrel or mansard roof, cover its bounding box, as every such outline did before, with a note: make one roof for each rectangle of it. The eaves lie at base where the outline reaches farthest out, the overhang widens the whole outline, and edit_element only lifts such a roof. direction (degrees counter-clockwise from x, or null) turns a gable's ridge or the way a shed roof falls down to any direction, over the outline or the rectangle (null: as ridge says, a gable's ridge along the outline's longest side); give ridge or direction, not both. pitch is degrees, more than 0 and at most 75 (defaults: 30 for gable and hip, 10 for shed; flat ignores it). overhang is metres beyond the outline at the eaves (default 0.4, for flat 0), thickness metres (default 0.25). ridge is x or y: for gable the direction of the ridge (null: along the longer side), for shed the axis it falls along, down toward negative x or y (null: y, so to the south when y points north); hip and flat ignore it. gambrel (two sides with gable ends, ridge as for gable) and mansard (four sides, hipped) have two pitches on every side: a steep lower face at lower_pitch (default 60 degrees, steeper than pitch, at most 85) from the eaves to the break, break metres in from the eaves (default a third of half the span), and a gentler upper face at pitch (default 25) above it; lower_pitch and break are null for the other shapes. edit_element only lifts a gambrel or mansard roof. base is the eaves height in metres above the storey (null: the top of the storey's walls, else 2.7). With type (the ref of a define_type roof type, or a roof type's GlobalId or id) every roof slab takes its thickness from the type's layers, so leave thickness null. status is NEW, EXISTING, DEMOLISH or TEMPORARY as the brief says, else null; the app marks the roof external itself. Answers the ref of the roof.",
+      "description": "Add a roof on the walls of a storey (null: the top storey), as an IfcRoof of roof slabs: shape is gable, hip, shed, flat, gambrel or mansard. outline is the [x, y] corners in metres of the rectangle it covers, or null for the bounding box of the storey's walls. Since catalogue 1.34.0 an outline that is not a rectangle along x and y is followed: flat and shed roofs over any outline that does not cross itself, gable and hip roofs over a convex one (hip: a face from every side, the hips where two sides' faces meet); a gable or hip roof over an outline that is not convex, and a gambrel or mansard roof, cover its bounding box, as every such outline did before, with a note: make one roof for each rectangle of it. The eaves lie at base where the outline reaches farthest out, the overhang widens the whole outline, and edit_element changes such a roof as one over a rectangle. direction (degrees counter-clockwise from x, or null) turns a gable's ridge or the way a shed roof falls down to any direction, over the outline or the rectangle (null: as ridge says, a gable's ridge along the outline's longest side); give ridge or direction, not both. pitch is degrees, more than 0 and at most 75 (defaults: 30 for gable and hip, 10 for shed; flat ignores it). overhang is metres beyond the outline at the eaves (default 0.4, for flat 0), thickness metres (default 0.25). ridge is x or y: for gable the direction of the ridge (null: along the longer side), for shed the axis it falls along, down toward negative x or y (null: y, so to the south when y points north); hip and flat ignore it. gambrel (two sides with gable ends, ridge as for gable) and mansard (four sides, hipped) have two pitches on every side: a steep lower face at lower_pitch (default 60 degrees, steeper than pitch, at most 85) from the eaves to the break, break metres in from the eaves (default a third of half the span), and a gentler upper face at pitch (default 25) above it; lower_pitch and break are null for the other shapes. edit_element only lifts a gambrel or mansard roof. base is the eaves height in metres above the storey (null: the top of the storey's walls, else 2.7). With type (the ref of a define_type roof type, or a roof type's GlobalId or id) every roof slab takes its thickness from the type's layers, so leave thickness null. status is NEW, EXISTING, DEMOLISH or TEMPORARY as the brief says, else null; the app marks the roof external itself. Answers the ref of the roof. pitches (catalogue 1.48.0) gives a hip roof a slope of its own for each side of its outline, in degrees in the order of the corners: the first for the side from the first corner to the second, null for a side with a gable instead of a slope; pitch is not used then, and shape is hip with an outline given, which may have inner corners (an L, a T or a U, with valleys where the slopes meet). All eaves lie at base, and each face is thickness thick at right angles, so that the tops of two faces of different pitch meet with a small step over the hip while their undersides meet exactly. A roof whose slopes do not close over the outline is refused, and extend_walls refuses a wall that crosses a valley (split it there first).",
       "operation": {
         "type": "object",
         "description": "pitch is 0 for a flat roof and more than 0 otherwise; ridge is null unless the shape is gable, shed or gambrel; direction (catalogue 1.34.0) is null unless the shape is gable or shed, and then ridge is null; only gambrel and mansard carry lower_pitch, steeper than pitch, and break (catalogue 1.14.0), which leaves at least 0.05 m to the middle; the outline's bounding box spans at least roof_min_span along x and y. thickness is null only with a type of the model.",
@@ -1428,7 +1482,8 @@
           "break": {"type": "number", "exclusiveMinimum": 0},
           "direction": {
             "type": ["number", "null"]
-          }
+          },
+          "pitches": {"type": ["array", "null"], "items": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 75}, "minItems": 3, "maxItems": 100}
         },
         "required": ["tool", "storey", "shape", "outline", "pitch", "overhang", "thickness", "ridge", "base", "name"],
         "additionalProperties": false
@@ -1479,10 +1534,11 @@
           },
           "direction": {
             "type": ["number", "null"]
-          }
+          },
+          "pitches": {"type": ["array", "null"], "items": {"type": ["number", "null"]}}
         }
       },
-      "limits": ["text_length", "min_outline_corners", "roof_max_pitch", "roof_min_span", "type_tolerance"],
+      "limits": ["text_length", "min_outline_corners", "roof_max_pitch", "roof_min_span", "type_tolerance", "roof_max_sides"],
       "examples": [
         {
           "tool": {
@@ -1718,7 +1774,7 @@
       "ref": "one",
       "server": true,
       "summary": "Add a building element without a tool of its own, a stair, a straight ramp, a railing or a curtain wall.",
-      "description": "Add a building element that has no tool of its own, of the most specific IFC class: IfcColumn, IfcBeam, IfcMember, IfcFooting, IfcPile, IfcCovering, IfcRailing, IfcChimney, IfcShadingDevice, IfcSanitaryTerminal, IfcFurniture (IfcFurnishingElement in IFC2X3), IfcStair for a straight stair, IfcRamp for a straight ramp or IfcCurtainWall for a glass façade; never IfcBuildingElementProxy. predefined_type is a value of the class's list (search_ifc_class gives them), such as COLUMN; BEAM or LINTEL; STUD or RAFTER; PAD_FOOTING or STRIP_FOOTING; BORED or DRIVEN; FLOORING, CEILING, CLADDING, ROOFING or INSULATION; HANDRAIL, GUARDRAIL or BALUSTRADE; JALOUSIE or AWNING; WASHHANDBASIN or TOILETPAN; TABLE or BED; null for NOTDEFINED or the type's, and USERDEFINED only with object_type. type is the ref of a define_type step of the class's kind (column, beam, footing, covering, railing or curtain_wall) or a type's GlobalId or id. at is [x, y] metres in the storey's plane, z metres above the storey and rotation degrees counter-clockwise from x. shape is the body: profile rectangle (x by y metres), circle (radius) or polygon (outline, [x, y] corners in the storey's plane; at and rotation are then ignored), extruded depth metres. A steel or timber section is IFC's own profile: i (an I or H section: x the flanges' width, y the depth, wall the web's thickness, flange the flanges'), u (a channel, as i), t (a tee, as i with one flange), l (an angle: x and y the legs, wall their thickness), rectangle_hollow (a rectangular tube, x by y, wall its thickness) or circle_hollow (a round tube, radius outside, wall); fillet is the root radius or null, and section the designation, such as HEA 200, IPE 300 or VKR 100x100x5, with its sizes as the standard tables give them in metres (the core looks up no tables); leave wall, flange, fillet and section out or null for the other profiles. With a column or beam type that carries a profile (define_type profile), give shape {profile: type, depth, along} and the element takes the type's profile, IFC's own way. along z (the default) stands the profile in the plan centred on at and extrudes it up from z: a column, footing, pile, covering, chimney, sanitary terminal or furniture (give a footing or a pile a negative z to reach down). along x lays the profile across, centred on a line at height z, and extrudes it from at in the direction of rotation, x its width and y its height: a beam, member or railing. A covering with a type takes its depth from the type's layers, so leave depth null. part_of (a ref, GlobalId or id) makes the element a part of a whole, such as a railing of a stair: aggregated in it and on its storey, not in the storey itself, so leave storey null. host (only for IfcCovering) is the element or space it covers. For IfcStair shape is null and stair is the flight: risers (the number of risers, from 2), riser_height and tread_length in metres, width (default 1), thickness (the waist at right angles to the slope, at least riser_height; default 0.2) and landing (the length in metres of a landing at the top, or null); at is the foot of the first riser's middle and rotation the direction it rises, and the last riser is the front edge of the landing or of the floor above. With turn left or right it is a quarter-turn stair (predefined_type QUARTER_TURN_STAIR or null): its first `first` risers (null: half of them; at least two in each flight) rise to a square landing as wide as the flights, and the rest rise from that landing's left or right side, turned a quarter that way; landing then follows the second flight. With angle 180 as well it is a half-turn stair (predefined_type HALF_TURN_STAIR or null): the landing is as long as the flights are wide and twice as wide, and the rest rise from its near edge back beside the first flight, on its left or right; angle 90 or null is the quarter turn. Since catalogue 1.34.0 risers and riser_height may be null: the stair then rises rise metres (null: to the storey above, from z), with the fewest risers no higher than max_riser (null: 0.18), or with risers or riser_height as given (a riser_height must divide the rise); tread_length null takes 2R + G = 0.63 m (Blondel's step), and end, an [x, y] point for a straight stair, puts its top (the last riser) there: the stair rises from at toward end (rotation null) and, with tread_length null, its treads share the run. A rise given with both risers and riser_height must be their product. The stair gets Pset_StairCommon (risers, treads, riser height, tread length and, in IFC4 and later, waist thickness), its flights Pset_StairFlightCommon, and a note states its measures (risers, treads, rise, run, 2R + G and pitch) for the checks. For IfcRamp shape and stair are null and ramp is the flight: length (metres on the plan, at most max_ramp_length) and rise (metres, less than the length), width (default 1.2), thickness (at right angles to the slope, default 0.2) and landing (the length in metres of a landing at the top, or null); at is the foot of the ramp's middle and rotation the direction it rises; the slope is stated in Pset_RampFlightCommon, and whether it is allowed (such as at most 1:12) is for the checks to say. For an IfcRailing along an edge, such as a slab's, a balcony's or a stair opening's, at, rotation and shape are null and railing is its run: path, [x, y] points in the storey's plane (two or more; end on the first point to close it around), height of the rail's top above z (default 1.1, at most max_railing_height), rail, the top rail's width and depth (default 0.05), spacing, the most between posts (default 1.2), and panel, the thickness of a panel under the rail between the posts (such as 0.01 for glass), or null for none; the app makes the rail, a post at every point and between them, and the panel in one body, with the path as its axis, Pset_RailingCommon.Height and its length in Qto_RailingBaseQuantities. Since catalogue 1.34.0 a railing part_of a stair takes path null to follow the stair: sides is left, right or both (null: both) as the stair rises, inset the metres from the flight's side to the rail's centre (null: 0.05); its rail, round and rail across, runs at height above the nosings' line on the flights and above the landings round their outer edges (straight across the inner corner of a turn), its posts stand on the treads and landings at most spacing apart, and panel fills under the rail as on an edge; Pset_RailingCommon has Height and Diameter, and the length along the slope is in Qto_RailingBaseQuantities. Whether the openings are small enough is for the checks to say. For IfcCurtainWall at, z, rotation, shape and stair are null and curtain is the façade, along its axis as a wall is: start and end [x, y] metres in the storey's plane, height (default 3) and base metres above the storey (default 0), and its even grid: bays, the number of bays along it, or bay_width, the most a bay is wide in metres, and rows or row_height up it the same way (both null: 1.5 m); predefined_type is null. The app makes its mullions and transoms (IfcMember MULLION) and its glass panels (IfcPlate CURTAIN_PANEL) as its parts, with the sizes and materials of its type (define_type curtain_wall; without one 0.05 × 0.15 m aluminium and 0.03 m glass), and sets its IsExternal from the topology, where it counts as a wall: let it meet the walls on their lines, as walls meet. Answers the ref of the element. Since catalogue 1.45.0 also IfcPlate (a flat plate or sheet: SHEET, CURTAIN_PANEL, in IFC 4.3 BASE_PLATE, GUSSET_PLATE and more), IfcBuildingElementPart (a part of a built element, such as a layer of insulation or a precast panel: INSULATION, PRECASTPANEL; no PredefinedType and no type in IFC2X3) and IfcMechanicalFastener (a bolt, screw, dowel, nail plate or anchor bolt: BOLT, SCREW, DOWEL, NAILPLATE, ANCHORBOLT ...; no PredefinedType in IFC2X3), each with a shape as a column's or a beam's, mostly as a part of a whole (part_of), such as an insulation layer of a wall or a bolt of a frame.",
+      "description": "Add a building element that has no tool of its own, of the most specific IFC class: IfcColumn, IfcBeam, IfcMember, IfcFooting, IfcPile, IfcCovering, IfcRailing, IfcChimney, IfcShadingDevice, IfcSanitaryTerminal, IfcFurniture (IfcFurnishingElement in IFC2X3), IfcStair for a straight stair, IfcRamp for a straight ramp or IfcCurtainWall for a glass façade; never IfcBuildingElementProxy. predefined_type is a value of the class's list (search_ifc_class gives them), such as COLUMN; BEAM or LINTEL; STUD or RAFTER; PAD_FOOTING or STRIP_FOOTING; BORED or DRIVEN; FLOORING, CEILING, CLADDING, ROOFING or INSULATION; HANDRAIL, GUARDRAIL or BALUSTRADE; JALOUSIE or AWNING; WASHHANDBASIN or TOILETPAN; TABLE or BED; null for NOTDEFINED or the type's, and USERDEFINED only with object_type. type is the ref of a define_type step of the class's kind (column, beam, footing, covering, railing or curtain_wall) or a type's GlobalId or id. at is [x, y] metres in the storey's plane, z metres above the storey and rotation degrees counter-clockwise from x. shape is the body: profile rectangle (x by y metres), circle (radius) or polygon (outline, [x, y] corners in the storey's plane; at and rotation are then ignored), extruded depth metres. A steel or timber section is IFC's own profile: i (an I or H section: x the flanges' width, y the depth, wall the web's thickness, flange the flanges'), u (a channel, as i), t (a tee, as i with one flange), l (an angle: x and y the legs, wall their thickness), rectangle_hollow (a rectangular tube, x by y, wall its thickness) or circle_hollow (a round tube, radius outside, wall); fillet is the root radius or null, and section the designation, such as HEA 200, IPE 300 or VKR 100x100x5, with its sizes as the standard tables give them in metres (the core looks up no tables); leave wall, flange, fillet and section out or null for the other profiles. With a column or beam type that carries a profile (define_type profile), give shape {profile: type, depth, along} and the element takes the type's profile, IFC's own way. along z (the default) stands the profile in the plan centred on at and extrudes it up from z: a column, footing, pile, covering, chimney, sanitary terminal or furniture (give a footing or a pile a negative z to reach down). along x lays the profile across, centred on a line at height z, and extrudes it from at in the direction of rotation, x its width and y its height: a beam, member or railing. A covering with a type takes its depth from the type's layers, so leave depth null. part_of (a ref, GlobalId or id) makes the element a part of a whole, such as a railing of a stair: aggregated in it and on its storey, not in the storey itself, so leave storey null. host (only for IfcCovering) is the element or space it covers. For IfcStair shape is null and stair is the flight: risers (the number of risers, from 2), riser_height and tread_length in metres, width (default 1), thickness (the waist at right angles to the slope, at least riser_height; default 0.2) and landing (the length in metres of a landing at the top, or null); at is the foot of the first riser's middle and rotation the direction it rises, and the last riser is the front edge of the landing or of the floor above. With turn left or right it is a quarter-turn stair (predefined_type QUARTER_TURN_STAIR or null): its first `first` risers (null: half of them; at least two in each flight) rise to a square landing as wide as the flights, and the rest rise from that landing's left or right side, turned a quarter that way; landing then follows the second flight. With angle 180 as well it is a half-turn stair (predefined_type HALF_TURN_STAIR or null): the landing is as long as the flights are wide and twice as wide, and the rest rise from its near edge back beside the first flight, on its left or right; angle 90 or null is the quarter turn. Since catalogue 1.34.0 risers and riser_height may be null: the stair then rises rise metres (null: to the storey above, from z), with the fewest risers no higher than max_riser (null: 0.18), or with risers or riser_height as given (a riser_height must divide the rise); tread_length null takes 2R + G = 0.63 m (Blondel's step), and end, an [x, y] point for a straight stair, puts its top (the last riser) there: the stair rises from at toward end (rotation null) and, with tread_length null, its treads share the run. A rise given with both risers and riser_height must be their product. The stair gets Pset_StairCommon (risers, treads, riser height, tread length and, in IFC4 and later, waist thickness), its flights Pset_StairFlightCommon, and a note states its measures (risers, treads, rise, run, 2R + G and pitch) for the checks. For IfcRamp shape and stair are null and ramp is the flight: length (metres on the plan, at most max_ramp_length) and rise (metres, less than the length), width (default 1.2), thickness (at right angles to the slope, default 0.2) and landing (the length in metres of a landing at the top, or null); at is the foot of the ramp's middle and rotation the direction it rises; the slope is stated in Pset_RampFlightCommon, and whether it is allowed (such as at most 1:12) is for the checks to say. For an IfcRailing along an edge, such as a slab's, a balcony's or a stair opening's, at, rotation and shape are null and railing is its run: path, [x, y] points in the storey's plane (two or more; end on the first point to close it around), height of the rail's top above z (default 1.1, at most max_railing_height), rail, the top rail's width and depth (default 0.05), spacing, the most between posts (default 1.2), and panel, the thickness of a panel under the rail between the posts (such as 0.01 for glass), or null for none; the app makes the rail, a post at every point and between them, and the panel in one body, with the path as its axis, Pset_RailingCommon.Height and its length in Qto_RailingBaseQuantities. Since catalogue 1.34.0 a railing part_of a stair takes path null to follow the stair: sides is left, right or both (null: both) as the stair rises, inset the metres from the flight's side to the rail's centre (null: 0.05); its rail, round and rail across, runs at height above the nosings' line on the flights and above the landings round their outer edges (straight across the inner corner of a turn), its posts stand on the treads and landings at most spacing apart, and panel fills under the rail as on an edge; Pset_RailingCommon has Height and Diameter, and the length along the slope is in Qto_RailingBaseQuantities. Whether the openings are small enough is for the checks to say. For IfcCurtainWall at, z, rotation, shape and stair are null and curtain is the façade, along its axis as a wall is: start and end [x, y] metres in the storey's plane, height (default 3) and base metres above the storey (default 0), and its even grid: bays, the number of bays along it, or bay_width, the most a bay is wide in metres, and rows or row_height up it the same way (both null: 1.5 m); predefined_type is null. The app makes its mullions and transoms (IfcMember MULLION) and its glass panels (IfcPlate CURTAIN_PANEL) as its parts, with the sizes and materials of its type (define_type curtain_wall; without one 0.05 × 0.15 m aluminium and 0.03 m glass), and sets its IsExternal from the topology, where it counts as a wall: let it meet the walls on their lines, as walls meet. Answers the ref of the element. Since catalogue 1.45.0 also IfcPlate (a flat plate or sheet: SHEET, CURTAIN_PANEL, in IFC 4.3 BASE_PLATE, GUSSET_PLATE and more), IfcBuildingElementPart (a part of a built element, such as a layer of insulation or a precast panel: INSULATION, PRECASTPANEL; no PredefinedType and no type in IFC2X3) and IfcMechanicalFastener (a bolt, screw, dowel, nail plate or anchor bolt: BOLT, SCREW, DOWEL, NAILPLATE, ANCHORBOLT ...; no PredefinedType in IFC2X3), each with a shape as a column's or a beam's, mostly as a part of a whole (part_of), such as an insulation layer of a wall or a bolt of a frame. Since catalogue 1.48.0 an IfcBeam or IfcMember may bend: shape.path is the polyline its profile's centre follows, [x, y] or [x, y, z] metres in the storey's plane and above the storey (z 0 when left out), ending on the first point to close it round; at, z, rotation, shape.depth and shape.along are then null, and the profile stands upright, x across and y up. The stretches meet in mitres, each bend level or in one vertical plane, at most 150 degrees. Its length, and for a profile that is symmetric about the bends its volume and surface, are in its base quantities.",
       "operation": {
         "type": "object",
         "description": "An IfcStair has at and stair (predefined_type STRAIGHT_RUN_STAIR or null); an IfcRamp has at and ramp, with shape and stair null (predefined_type STRAIGHT_RUN_RAMP or null), and only an IfcRamp carries ramp; an IfcCurtainWall has curtain and part_names, with at, z, rotation, shape, stair, part_of and host null (predefined_type NOTDEFINED, USERDEFINED or null); every other class has shape, and at unless the shape is a polygon. host is for an IfcCovering. USERDEFINED needs object_type.",
@@ -1797,6 +1853,7 @@
                 "type": ["number", "null"],
                 "exclusiveMinimum": 0
               },
+              "path": {"type": ["array", "null"], "description": "catalogue 1.48.0. Only for IfcBeam and IfcMember; at, z, rotation, depth and along are then null.", "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 3}, "minItems": 2, "maxItems": 100},
               "outline": {
                 "type": ["array", "null"],
                 "items": {
@@ -2060,6 +2117,7 @@
               "radius": {
                 "type": ["number", "null"]
               },
+              "path": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}}},
               "outline": {
                 "type": ["array", "null"],
                 "items": {
@@ -2241,7 +2299,8 @@
         "curtain_max_rows",
         "curtain_max_panels",
         "curtain_min_panel",
-        "part_name_length"
+        "part_name_length",
+        "path_max_points"
       ],
       "examples": [
         {
@@ -2671,7 +2730,7 @@
       "ref": "per_item",
       "server": true,
       "summary": "Make the rooms the walls enclose into spaces.",
-      "description": "Create the rooms the walls enclose as spaces (IfcSpace), from the topology of the model as it stands at this step, so that walls created earlier in the change set count. Each space gets the room's outline extruded to its height, is aggregated in its storey, gets Qto_SpaceBaseQuantities, and gets space boundaries to the walls along its edge and to the doors and windows in them (a door created later in such a wall joins them). storey is the storey's name; null makes every room on every storey with rooms, and then rooms must be null. rooms lists the rooms: each by at, an [x, y] point inside it in metres in the storey's plane, or by index, its index in get_topology (the other null), with name from the room programme (such as Kitchen) and long_name or null; null makes every room, named Room 1, Room 2 … in the person's language. Give each listed room a number, unique in the building (such as the storey's number and two digits: 101, 102 … on Plan 1): the number becomes the space's Name, the name its LongName and long_name its description; with number null the name is the Name and long_name the LongName. room_type is the room's type when the brief gives one (such as Bedroom), written as ObjectType with PredefinedType USERDEFINED; null when not given. A room that a space covers already is left out. height is metres (null: up to the next storey, or the walls' height on the top storey). Answers one ref per listed room, in order; with rooms null the spaces get no refs. Since catalogue 1.29.0 the space reaches the walls' inner faces, as IFC defines a space and its floor area: its outline is the room the walls' axes enclose less the walls' bodies, so that its body does not overlap them, and its Qto_SpaceBaseQuantities are measured on that outline (GrossFloorArea and NetFloorArea alike, GrossPerimeter along the faces, the volumes of the body); before, the outline and the gross quantities followed the walls' axes. The topology (get_topology) still reads the rooms from the axes. A space follows a wall along it that moves or changes its thickness to its new face, also one drawn to the axes before.",
+      "description": "Create the rooms the walls enclose as spaces (IfcSpace), from the topology of the model as it stands at this step, so that walls created earlier in the change set count. Each space gets the room's outline extruded to its height, is aggregated in its storey, gets Qto_SpaceBaseQuantities, and gets space boundaries to the walls along its edge and to the doors and windows in them (a door created later in such a wall joins them). storey is the storey's name; null makes every room on every storey with rooms, and then rooms must be null. rooms lists the rooms: each by at, an [x, y] point inside it in metres in the storey's plane, or by index, its index in get_topology (the other null), with name from the room programme (such as Kitchen) and long_name or null; null makes every room, named Room 1, Room 2 … in the person's language. Give each listed room a number, unique in the building (such as the storey's number and two digits: 101, 102 … on Plan 1): the number becomes the space's Name, the name its LongName and long_name its description; with number null the name is the Name and long_name the LongName. room_type is the room's type when the brief gives one (such as Bedroom), written as ObjectType with PredefinedType USERDEFINED; null when not given. A room that a space covers already is left out. height is metres (null: up to the next storey, or the walls' height on the top storey). Answers one ref per listed room, in order; with rooms null the spaces get no refs. Since catalogue 1.29.0 the space reaches the walls' inner faces, as IFC defines a space and its floor area: its outline is the room the walls' axes enclose less the walls' bodies, so that its body does not overlap them, and its Qto_SpaceBaseQuantities are measured on that outline (GrossFloorArea and NetFloorArea alike, GrossPerimeter along the faces, the volumes of the body); before, the outline and the gross quantities followed the walls' axes. The topology (get_topology) still reads the rooms from the axes. A space follows a wall along it that moves or changes its thickness to its new face, also one drawn to the axes before. Since catalogue 1.48.0 a courtyard is no room: a closed area that lies inside the building with nothing above it (no slab, roof, covering or plate) while something covers every other room of the storey, or that an external space stands in. It gets no space with rooms null, which a note says, the walls and doors along it are external, and the topology lists it under courtyards. A listed room with external true (null: false) becomes an outdoor space, such as a courtyard or a light well (EXTERNAL, in IFC 4.3 IsExternal in Pset_SpaceCommon), and its area is a courtyard from then on.",
       "operation": {
         "type": "object",
         "description": "rooms needs a storey; a room has at or index, not both; indexes and numbers are not repeated. default_name ({n} for the room's index) is null when rooms are listed.",
@@ -2702,7 +2761,8 @@
                   "maxLength": 200
                 },
                 "number": {"type": "string", "maxLength": 60, "pattern": "\\S"},
-                "room_type": {"type": "string", "maxLength": 200, "pattern": "\\S"}
+                "room_type": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+                "external": {"type": "boolean"}
               },
               "required": ["at", "index", "name", "long_name"],
               "additionalProperties": false
@@ -2748,6 +2808,9 @@
                 },
                 "room_type": {
                   "type": ["string", "null"]
+                },
+                "external": {
+                  "type": ["boolean", "null"]
                 }
               },
               "required": ["at", "index", "name", "long_name", "number", "room_type"],
@@ -2771,7 +2834,8 @@
                 "name": "Living room",
                 "long_name": null,
                 "number": "101",
-                "room_type": "Living room"
+                "room_type": "Living room",
+                "external": null
               },
               {
                 "at": null,
@@ -2779,7 +2843,8 @@
                 "name": "Kitchen",
                 "long_name": "Kitchen and dining",
                 "number": "102",
-                "room_type": null
+                "room_type": null,
+                "external": null
               }
             ],
             "height": null
@@ -3267,10 +3332,10 @@
       "ref": "none",
       "server": true,
       "summary": "Move elements to a storey, give them a material, or both.",
-      "description": "Move elements (ids or refs) to a storey (by name) and/or give them a material (by name, created when missing). Either may be null. category is the material's IFC category (concrete, steel, aluminium, block, brick, stone, wood, glass, gypsum, plastic or earth), given with the material when known, else null.",
+      "description": "Move elements (ids or refs) to a storey (by name) and/or give them a material (by name, created when missing). Either may be null. category is the material's IFC category (concrete, steel, aluminium, block, brick, stone, wood, glass, gypsum, plastic or earth), given with the material when known, else null. Since catalogue 1.48.0 container names any spatial element instead of a storey (storey null then): the building for what belongs to no one storey, such as a lift, the site, a space or a part of a facility, by its name (a storey also as building/storey), GlobalId, id or ref. The elements stay where they stand; a part of a whole and an opening are refused, as they are where their whole or wall is.",
       "operation": {
         "type": "object",
-        "description": "storey or material is not null; category comes with material.",
+        "description": "storey, container or material is not null, and storey and container are not both given; category comes with material.",
         "properties": {
           "tool": {"const": "assign"},
           "ids": {
@@ -3307,7 +3372,8 @@
               "earth"
             ],
             "x-enum": "material_categories"
-          }
+          },
+          "container": {"type": ["string", "integer", "null"], "minimum": 1, "maxLength": 200, "pattern": "\\S"}
         },
         "required": ["tool", "ids", "storey", "material"],
         "additionalProperties": false
@@ -3329,7 +3395,8 @@
           },
           "category": {
             "type": ["string", "null"]
-          }
+          },
+          "container": {"type": ["string", "integer", "null"]}
         }
       },
       "limits": ["max_ids", "text_length"],
@@ -3348,6 +3415,10 @@
             "material": "Steel S355",
             "category": "steel"
           }
+        },
+        {
+          "tool": {"ids": ["2Hf9sLq0D3xRkT7uVbNcWe"], "storey": null, "material": null, "category": null, "container": "Building"},
+          "operation": {"tool": "assign", "ids": ["2Hf9sLq0D3xRkT7uVbNcWe"], "storey": null, "material": null, "container": "Building"}
         }
       ]
     },
@@ -3533,11 +3604,11 @@
       "effect": "change",
       "ref": "none",
       "server": true,
-      "summary": "Change a wall, slab, opening or roof in place, keeping its GlobalId.",
-      "description": "Change an existing element in place, keeping its GlobalId: id is its id, GlobalId or ref, and every other field is null to keep it. A wall takes start and end ([x, y] metres in its storey's plane), thickness, height and type; its openings keep their place along it while its direction stays the same (else their offset from its start), the app joins it anew with the walls it meets, and the spaces along it follow the rooms the walls then enclose (the report names one they no longer enclose). A slab takes outline (its [x, y] corners in metres), thickness and type, its top staying where it is. An opening, or the door or window in it, takes offset (metres from the wall's start), width, height and sill; the opening and its door or window change together and must stay within the wall. A roof takes pitch, overhang and base (the eaves' height above the storey), and its roof slabs follow. Any element takes name. A typed wall or slab takes its thickness from its type, so give another wall or slab type (define_type) to change it. get_parameters reads an element's current measures. Change elements with this instead of deleting and recreating them.",
+      "summary": "Change a wall, slab, opening, roof, stair or terrain in place, keeping its GlobalId.",
+      "description": "Change an existing element in place, keeping its GlobalId: id is its id, GlobalId or ref, and every other field is null to keep it. A wall takes start and end ([x, y] metres in its storey's plane), thickness, height and type; its openings keep their place along it while its direction stays the same (else their offset from its start), the app joins it anew with the walls it meets, and the spaces along it follow the rooms the walls then enclose (the report names one they no longer enclose). A slab takes outline (its [x, y] corners in metres), thickness and type, its top staying where it is. An opening, or the door or window in it, takes offset (metres from the wall's start), width, height and sill; the opening and its door or window change together and must stay within the wall. A roof takes pitch, overhang and base (the eaves' height above the storey), and its roof slabs follow. Any element takes name. A typed wall or slab takes its thickness from its type, so give another wall or slab type (define_type) to change it. get_parameters reads an element's current measures. Change elements with this instead of deleting and recreating them. A mitred end of a wall stays mitred where that end and the wall's direction stay, and is cut square where it moves (catalogue 1.48.0; join_walls mitres it again). A straight wall also takes slant, the degrees it leans toward its left (negative toward its right, 0 upright; catalogue 1.48.0), and its openings, doors and windows lean with it. A curved wall also takes through, a point its arc goes by between start and end (catalogue 1.48.0); an end moved alone keeps how far the arc turns. A straight wall takes no through, nor a curved one slant. Since catalogue 1.48.0 a roof (not gambrel or mansard) also takes outline, its [x, y] corners in metres without the overhang, and pitches, a pitch for each side of its outline in order, null for a gable, as create_roof's; a roof whose sides differ needs pitches with a new outline. The IfcRoof and its slabs keep their GlobalIds, a slab is added or taken away where the faces are more or fewer, roof lights stay where they lie in the plan and dormers where they stand; a change of the face under a dormer is refused. A slab whose top slopes takes outline (over the same plane), thickness and type as a level one, and slope as create_slab's makes any slab's top slope that way (catalogue 1.48.0). An opening in a slab takes outline, its corners in metres in the storey's plane, and a recess, in a slab or a wall, depth, metres from the face it is cut from. A stair of create_element takes start (alone it moves the stair, whose direction stays), end (a straight one's; the run is shared between its treads), width, base (its foot's height above the storey) and stair, its other measures as create_element's, null to keep: risers or riser_height alone keeps the rise, landing 0 takes the top landing away and turn straight the turn. The stair and the flights and landings it still has keep their GlobalIds; a railing along it does not follow. A terrain takes heights, [x, y, z] points in metres in the project's plan and height: a point the ground has there is moved to the height, else one is put in (catalogue 1.48.0). A slab also takes top, its top's height above the storey (catalogue 1.48.0).",
       "operation": {
         "type": "object",
-        "description": "At least one field besides id; besides name, the fields of one kind of element: a wall start, end, thickness, height and type; a slab outline, thickness and type; an opening, door or window offset, width, height and sill; a roof pitch, overhang and base.",
+        "description": "At least one field besides id; besides name, the fields of one kind of element: a wall start, end, through (a curved one), thickness, height, slant (a straight one) and type; a slab outline, thickness, slope, top and type; an opening, door or window offset, width, height and sill; a recess in a wall depth too; an opening in a slab outline and, a recess, depth; a roof outline, pitch or pitches, overhang and base; a stair start, end, width, base and stair; a terrain heights.",
         "properties": {
           "tool": {"const": "edit_element"},
           "id": {
@@ -3580,7 +3651,15 @@
             "type": ["integer", "string"],
             "minimum": 1,
             "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"
-          }
+          },
+          "slant": {"type": "number", "minimum": -45, "maximum": 45},
+          "through": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+          "pitches": {"type": "array", "items": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 75}, "minItems": 3, "maxItems": 100},
+          "slope": {"type": "object", "properties": {"direction": {"type": "number"}, "angle": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 60}, "rise": {"type": ["number", "null"], "exclusiveMinimum": 0}, "at": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 2, "maxItems": 2}}, "required": ["direction", "angle", "rise", "at"], "additionalProperties": false},
+          "depth": {"type": "number", "exclusiveMinimum": 0},
+          "stair": {"type": "object", "properties": {"risers": {"type": ["integer", "null"], "minimum": 2, "maximum": 60}, "riser_height": {"type": ["number", "null"], "exclusiveMinimum": 0}, "tread_length": {"type": ["number", "null"], "exclusiveMinimum": 0}, "thickness": {"type": "number", "exclusiveMinimum": 0}, "landing": {"type": ["number", "null"], "minimum": 0}, "turn": {"type": ["string", "null"], "enum": ["left", "right", "straight", null]}, "first": {"type": ["integer", "null"], "minimum": 2}, "angle": {"type": ["integer", "null"], "enum": [90, 180, null]}, "rise": {"type": ["number", "null"], "exclusiveMinimum": 0}, "max_riser": {"type": ["number", "null"], "exclusiveMinimum": 0}}, "additionalProperties": false},
+          "heights": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, "minItems": 1, "maxItems": 100},
+          "top": {"type": "number"}
         },
         "required": ["tool", "id"],
         "additionalProperties": false
@@ -3635,10 +3714,18 @@
           },
           "base": {
             "type": ["number", "null"]
-          }
+          },
+          "slant": {"type": ["number", "null"]},
+          "through": {"type": ["array", "null"], "items": {"type": "number"}},
+          "pitches": {"type": ["array", "null"], "items": {"type": ["number", "null"]}},
+          "slope": {"type": ["object", "null"], "properties": {"direction": {"type": ["number", "null"]}, "angle": {"type": ["number", "null"]}, "rise": {"type": ["number", "null"]}, "at": {"type": ["array", "null"], "items": {"type": "number"}}}, "required": ["direction", "angle", "rise", "at"], "additionalProperties": false},
+          "depth": {"type": ["number", "null"]},
+          "stair": {"type": ["object", "null"], "properties": {"risers": {"type": ["integer", "null"]}, "riser_height": {"type": ["number", "null"]}, "tread_length": {"type": ["number", "null"]}, "thickness": {"type": ["number", "null"]}, "landing": {"type": ["number", "null"]}, "turn": {"type": ["string", "null"]}, "first": {"type": ["integer", "null"]}, "angle": {"type": ["integer", "null"]}, "rise": {"type": ["number", "null"]}, "max_riser": {"type": ["number", "null"]}}, "additionalProperties": false},
+          "heights": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}}},
+          "top": {"type": ["number", "null"]}
         }
       },
-      "limits": ["text_length", "min_outline_corners", "min_wall_length", "roof_max_pitch", "type_tolerance"],
+      "limits": ["text_length", "min_outline_corners", "min_wall_length", "roof_max_pitch", "type_tolerance", "wall_max_slant", "wall_max_arc_radius", "roof_max_sides", "slab_max_slope", "max_outline", "terrain_max_heights"],
       "examples": [
         {
           "tool": {
@@ -3795,7 +3882,7 @@
       "ref": "none",
       "server": true,
       "summary": "Delete elements with what depends on them.",
-      "description": "Delete elements (ids or refs) with what depends on them. Since catalogue 1.28.0 that includes the coverings of a space or an element (those a space contains, and those an IfcRelCoversSpaces or IfcRelCoversBldgElements relates to it), as it includes the parts of a whole. Only when the person asked for it in this conversation; confirm must be true to say so, and the person confirms again before approval. Since catalogue 1.33.0 a drawing (create_drawing) is refused: remove_drawing removes it with its group, labels and documents; a deleted element leaves the drawings that showed or labelled it. Since catalogue 1.35.0 a phase (create_phase) or its work schedule is refused: remove_phase removes a phase with its dates, sequences and assignments; a deleted element leaves the phases it was in. Since catalogue 1.47.0 contents says what becomes of what a site, a building, a storey, a space or another spatial element holds, and of the parts of a whole: delete, everything goes with it, all the way down, or move, it is put in container and stays where it stands in the world. container (with move only) names a spatial element by its name (a storey also as building/storey), GlobalId, id or ref; null is the nearest that may hold it: for a space its storey, for a storey the storey of the same building nearest in height, for a whole the whole or the container it is in. Where IFC does not allow it (such as a storey under a site) the step is refused. A spatial element that holds something is refused without contents (null), since its contents would be left without a container; the parts of a whole and the coverings of a space then go with it, as before. Ask the person which they want before giving contents.",
+      "description": "Delete elements (ids or refs) with what depends on them. Since catalogue 1.28.0 that includes the coverings of a space or an element (those a space contains, and those an IfcRelCoversSpaces or IfcRelCoversBldgElements relates to it), as it includes the parts of a whole. Only when the person asked for it in this conversation; confirm must be true to say so, and the person confirms again before approval. Since catalogue 1.33.0 a drawing (create_drawing) is refused: remove_drawing removes it with its group, labels and documents; a deleted element leaves the drawings that showed or labelled it. Since catalogue 1.35.0 a phase (create_phase) or its work schedule is refused: remove_phase removes a phase with its dates, sequences and assignments; a deleted element leaves the phases it was in. Since catalogue 1.47.0 contents says what becomes of what a site, a building, a storey, a space or another spatial element holds, and of the parts of a whole: delete, everything goes with it, all the way down, or move, it is put in container and stays where it stands in the world. container (with move only) names a spatial element by its name (a storey also as building/storey), GlobalId, id or ref; null is the nearest that may hold it: for a space its storey, for a storey the storey of the same building nearest in height, for a whole the whole or the container it is in. Where IFC does not allow it (such as a storey under a site) the step is refused. A spatial element that holds something is refused without contents (null), since its contents would be left without a container; the parts of a whole and the coverings of a space then go with it, as before. Ask the person which they want before giving contents. Since catalogue 1.48.0 ids may also name materials, documents and their references, classes, classifications and library references (by STEP id): each goes with the references under it and with what gave it to elements, types and materials, which a note counts, a material with its properties and style; a material in a layer set, a profile set, a constituent set or a list is refused until the type or the element has another, and a drawing's document belongs to its drawing. A cost item goes with the cost items nested in it; the items of a deleted cost schedule stay, and a note names them.",
       "operation": {
         "type": "object",
         "properties": {
@@ -3853,6 +3940,10 @@
         {
           "tool": {"ids": ["2Hf9sLq0D3xRkT7uVbNcWe"], "confirm": true, "contents": "move", "container": "House/Plan 1"},
           "operation": {"tool": "delete_elements", "ids": ["2Hf9sLq0D3xRkT7uVbNcWe"], "confirm": true, "contents": "move", "container": "House/Plan 1"}
+        },
+        {
+          "tool": {"ids": [118], "confirm": true, "contents": null, "container": null},
+          "operation": {"tool": "delete_elements", "ids": [118], "confirm": true}
         }
       ]
     },
@@ -4156,24 +4247,16 @@
       "ref": "none",
       "server": true,
       "summary": "Group spaces into a zone, such as a flat or a fire compartment, or elements into a system, such as a heating system.",
-      "description": "Group elements (ids or refs) under a name: kind zone makes an IfcZone of spaces (IfcSpace, also spatial zones and other zones), such as a flat, a fire compartment or a tenancy; kind system makes a system of elements. predefined_type is the system's type in IFC's words when the brief gives it: a value of IfcDistributionSystemEnum (such as HEATING, VENTILATION, DOMESTICCOLDWATER, DRAINAGE, ELECTRICAL, LIGHTING, FIREPROTECTION) makes an IfcDistributionSystem of distribution elements (ducts, pipes, cables, terminals and the like), a value of IfcBuildingSystemEnum (such as LOADBEARING, OUTERSHELL, FENESTRATION, SHADING) an IfcBuildingSystem of elements; null makes an IfcSystem, and a zone takes null. long_name is the group's long name (LongName; IfcSystem and IFC2X3's zones have none, which a note says), or null. Written in IFC as an IfcRelAssignsToGroup, and for a system an IfcRelServicesBuildings to the buildings its members stand in. The model's zone or system of the same name is changed in place, so a second call adds members and changes the long name or type given. With remove true the members given leave the group, and a group without members is removed with its relations. Since catalogue 1.45.0 a distribution system also takes ports (create_port) as members, each directly in one distribution system at most; in IFC 4.3 a system of LOADBEARING, OUTERSHELL and the like is an IfcBuiltSystem, as IFC 4.3 deprecates IfcBuildingSystem, and the buildings are served by IfcRelReferencedInSpatialStructure, as it deprecates IfcRelServicesBuildings (spatial elements other than buildings that create_group gave the system stay). To make a group of another class, an empty group, a group in a group or one that serves a spatial element, use create_group.",
+      "description": "Group elements (ids or refs) under a name: kind zone makes an IfcZone of spaces (IfcSpace, also spatial zones and other zones), such as a flat, a fire compartment or a tenancy; kind system makes a system of elements. predefined_type is the system's type in IFC's words when the brief gives it: a value of IfcDistributionSystemEnum (such as HEATING, VENTILATION, DOMESTICCOLDWATER, DRAINAGE, ELECTRICAL, LIGHTING, FIREPROTECTION) makes an IfcDistributionSystem of distribution elements (ducts, pipes, cables, terminals and the like), a value of IfcBuildingSystemEnum (such as LOADBEARING, OUTERSHELL, FENESTRATION, SHADING) an IfcBuildingSystem of elements; null makes an IfcSystem, and a zone takes null. long_name is the group's long name (LongName; IfcSystem and IFC2X3's zones have none, which a note says), or null. Written in IFC as an IfcRelAssignsToGroup, and for a system an IfcRelServicesBuildings to the buildings its members stand in. The model's zone or system of the same name is changed in place, so a second call adds members and changes the long name or type given. With remove true the members given leave the group, and a group without members is removed with its relations. Since catalogue 1.45.0 a distribution system also takes ports (create_port) as members, each directly in one distribution system at most; in IFC 4.3 a system of LOADBEARING, OUTERSHELL and the like is an IfcBuiltSystem, as IFC 4.3 deprecates IfcBuildingSystem, and the buildings are served by IfcRelReferencedInSpatialStructure, as it deprecates IfcRelServicesBuildings (spatial elements other than buildings that create_group gave the system stay). To make a group of another class, an empty group, a group in a group or one that serves a spatial element, use create_group. Since catalogue 1.48.0 id names the group instead (kind and name null then): a group of any class, also an empty one or one that shares its name, and kind group is a group of the class IfcGroup by its name, made when the model has none. Each member is checked against what the group's class groups, as create_group does, and such a group stays when its last member leaves, except in IFC2X3, which has no empty group and refuses it. set_group_parent puts a group in a group.",
       "operation": {
         "type": "object",
-        "description": "predefined_type is null for a zone, and never USERDEFINED or NOTDEFINED.",
+        "description": "predefined_type is null for a zone, and never USERDEFINED or NOTDEFINED. kind and name are given, or id is and they are null.",
         "properties": {
           "tool": {
             "const": "set_group"
           },
-          "kind": {
-            "type": "string",
-            "enum": ["zone", "system"],
-            "x-enum": "group_kinds"
-          },
-          "name": {
-            "type": "string",
-            "maxLength": 200,
-            "pattern": "\\S"
-          },
+          "kind": {"type": ["string", "null"], "enum": ["zone", "system", "group", null], "x-enum": "group_kinds"},
+          "name": {"type": ["string", "null"], "maxLength": 200, "pattern": "\\S"},
           "ids": {
             "type": "array",
             "items": {
@@ -4194,7 +4277,8 @@
           },
           "remove": {
             "type": "boolean"
-          }
+          },
+          "id": {"type": ["integer", "string", "null"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}
         },
         "required": ["tool", "kind", "name", "ids", "predefined_type", "long_name"],
         "additionalProperties": false
@@ -4202,12 +4286,8 @@
       "tool": {
         "type": "object",
         "properties": {
-          "kind": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
+          "kind": {"type": ["string", "null"]},
+          "name": {"type": ["string", "null"]},
           "ids": {
             "type": "array",
             "items": {
@@ -4222,7 +4302,8 @@
           },
           "remove": {
             "type": ["boolean", "null"]
-          }
+          },
+          "id": {"type": ["integer", "string", "null"]}
         }
       },
       "limits": ["max_ids", "text_length"],
@@ -4234,6 +4315,10 @@
         {
           "tool": {"kind": "system", "name": "VS1", "ids": [530, 531], "predefined_type": "HEATING", "long_name": "Radiator circuit", "remove": null},
           "operation": {"tool": "set_group", "kind": "system", "name": "VS1", "ids": [530, 531], "predefined_type": "HEATING", "long_name": "Radiator circuit"}
+        },
+        {
+          "tool": {"kind": null, "name": null, "ids": [530], "predefined_type": null, "long_name": null, "remove": null, "id": "2Hf9sLq0D3xRkT7uVbNcWe"},
+          "operation": {"tool": "set_group", "kind": null, "name": null, "ids": [530], "predefined_type": null, "long_name": null, "id": "2Hf9sLq0D3xRkT7uVbNcWe"}
         }
       ]
     },
@@ -4550,7 +4635,7 @@
       "ref": "per_item",
       "server": true,
       "summary": "Copy elements, moved by a displacement in their storey's plane.",
-      "description": "Copy elements (ids or refs) by dx, dy, dz metres in their storey's plane (null: 0), each copy with new GlobalIds, its own placement, shape and property sets and the same type, material, storey, classes and groups. A wall is copied with its openings, doors and windows, a whole (a roof, a stair, a curtain wall) with its parts, and a door or window with its opening in the same wall, where the copy must stay within the wall. Spaces can be copied too. Connections are made anew: copied walls are joined where they meet other walls, and spaces get their boundaries. Each element given gets a ref to its copy, in the order given, for later steps. With dx, dy and dz all 0 the copies lie on the originals, to be mirrored or turned next. The site, the building, the storeys, grids and types are never copied. Since catalogue 1.29.0 the copies can also be turned: angle degrees, counter-clockwise seen from above, about the vertical line through about ([x, y] metres in the storey's plane), as rotate_elements turns, before they are moved by dx, dy and dz, so that a wing, a stair or a bay can be copied to a turned place in one step. Without angle (null or 0, or a whole turn) nothing turns and about may be left out; with a turn about is required. Since catalogue 1.33.0 a copy joins none of the drawings (create_drawing) its original is a member of, and no label names it. Since catalogue 1.35.0 a copy is in the phases (assign_phase) its original is in, as it has its status.",
+      "description": "Copy elements (ids or refs) by dx, dy, dz metres in their storey's plane (null: 0), each copy with new GlobalIds, its own placement, shape and property sets and the same type, material, storey, classes and groups. A wall is copied with its openings, doors and windows, a whole (a roof, a stair, a curtain wall) with its parts, and a door or window with its opening in the same wall, where the copy must stay within the wall. Spaces can be copied too. Connections are made anew: copied walls are joined where they meet other walls, and spaces get their boundaries. Each element given gets a ref to its copy, in the order given, for later steps. With dx, dy and dz all 0 the copies lie on the originals, to be mirrored or turned next. The site, the building, the storeys, grids and types are never copied. Since catalogue 1.29.0 the copies can also be turned: angle degrees, counter-clockwise seen from above, about the vertical line through about ([x, y] metres in the storey's plane), as rotate_elements turns, before they are moved by dx, dy and dz, so that a wing, a stair or a bay can be copied to a turned place in one step. Without angle (null or 0, or a whole turn) nothing turns and about may be left out; with a turn about is required. Since catalogue 1.33.0 a copy joins none of the drawings (create_drawing) its original is a member of, and no label names it. Since catalogue 1.35.0 a copy is in the phases (assign_phase) its original is in, as it has its status. Since catalogue 1.48.0 an element's ports (create_port) are copied with it, and elements copied together are connected as their originals are (connect_ports); a port connected to an element that is not copied stands open, which a note says.",
       "operation": {
         "type": "object",
         "properties": {
@@ -6623,10 +6708,10 @@
       "ref": "none",
       "server": true,
       "summary": "Give a material how a drawing draws it where it is cut: its outline, its hatching and its fill (IfcMaterialDefinitionRepresentation).",
-      "description": "How every material of the name (material) is drawn where a drawing cuts it, kept in the model: an IfcMaterialDefinitionRepresentation of the material whose IfcStyledRepresentation ('Style', 'Material') holds one IfcStyledItem with an IfcCurveStyle for the cut's outline (curve: colour #rrggbb and width in millimetres on the sheet) and an IfcFillAreaStyle for its area: hatching, up to four sets of parallel lines (IfcFillAreaStyleHatching: angle degrees counter-clockwise from the drawing's x axis, spacing between the lines and width in millimetres on the sheet, colour), and fill, a colour behind them. The styles are of draughting (ModelOrDraughting false): their widths and spacings stay the same on the sheet at every scale. With target_view null the style is the material's in every view (the model context); with target_view, and target_scale for one scale, it is the material's in that view's Annotation sub-context, which create_drawing's drawings of that view and scale share, so a material can be drawn otherwise at 1:50 than at 1:100. It replaces the material's style in the same context; remove true takes that style off (curve, hatching and fill null). Give curve, hatching or fill, or remove true. IFC2X3 is refused.",
+      "description": "How every material of the name (material) is drawn where a drawing cuts it, kept in the model: an IfcMaterialDefinitionRepresentation of the material whose IfcStyledRepresentation ('Style', 'Material') holds one IfcStyledItem with an IfcCurveStyle for the cut's outline (curve: colour #rrggbb and width in millimetres on the sheet) and an IfcFillAreaStyle for its area: hatching, up to four sets of parallel lines (IfcFillAreaStyleHatching: angle degrees counter-clockwise from the drawing's x axis, spacing between the lines and width in millimetres on the sheet, colour), and fill, a colour behind them. The styles are of draughting (ModelOrDraughting false): their widths and spacings stay the same on the sheet at every scale. With target_view null the style is the material's in every view (the model context); with target_view, and target_scale for one scale, it is the material's in that view's Annotation sub-context, which create_drawing's drawings of that view and scale share, so a material can be drawn otherwise at 1:50 than at 1:100. It replaces the material's style in the same context; remove true takes that style off (curve, hatching and fill null). Give curve, hatching or fill, or remove true. IFC2X3 is refused. Since catalogue 1.48.0 surface is how the material looks in 3D, in every schema, IFC2X3 too: colour #rrggbb, transparency from 0 (opaque) to 1, reflectance (FLAT, MATT, METAL, GLASS, PLASTIC ...) and roughness from 0 to 1, written as an IfcSurfaceStyle of the material in the model context (target_view null), which the elements of the material get where their shapes have no colour of their own; a note names those that have. The surface and the drawing of the cut are given apart: a step with only one leaves the other as it is, and remove_surface true takes the surface alone off (remove true takes both).",
       "operation": {
         "type": "object",
-        "description": "curve, hatching or fill is given, or remove is true and they are null.",
+        "description": "curve, hatching, fill or surface is given, or remove or remove_surface is true and they are null.",
         "properties": {
           "tool": {"const": "set_material_style"},
           "material": {"type": "string", "maxLength": 200, "pattern": "\\S"},
@@ -6661,7 +6746,9 @@
             "maxItems": 4
           },
           "fill": {"type": ["string", "null"], "pattern": "^#[0-9A-Fa-f]{6}$"},
-          "remove": {"type": ["boolean", "null"]}
+          "remove": {"type": ["boolean", "null"]},
+          "surface": {"type": ["object", "null"], "properties": {"colour": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$"}, "transparency": {"type": ["number", "null"], "minimum": 0, "maximum": 1}, "reflectance": {"type": ["string", "null"], "enum": ["BLINN", "FLAT", "GLASS", "MATT", "METAL", "MIRROR", "PHONG", "PLASTIC", "STRAUSS", null], "x-enum": "reflectance_methods"}, "roughness": {"type": ["number", "null"], "minimum": 0, "maximum": 1}}, "required": ["colour"], "additionalProperties": false},
+          "remove_surface": {"type": "boolean"}
         },
         "required": ["tool", "material"],
         "additionalProperties": false
@@ -6693,7 +6780,9 @@
             }
           },
           "fill": {"type": ["string", "null"]},
-          "remove": {"type": ["boolean", "null"]}
+          "remove": {"type": ["boolean", "null"]},
+          "surface": {"type": ["object", "null"], "properties": {"colour": {"type": "string"}, "transparency": {"type": "number"}, "reflectance": {"type": "string"}, "roughness": {"type": "number"}}},
+          "remove_surface": {"type": ["boolean", "null"]}
         }
       },
       "limits": ["max_drawing_scale", "text_length"],
@@ -6705,6 +6794,14 @@
         {
           "tool": {"material": "Mineral wool", "target_view": "PLAN_VIEW", "target_scale": 100, "curve": {"colour": "#000000", "width": 0.25}, "hatching": null, "fill": "#f2f2f2", "remove": null},
           "operation": {"tool": "set_material_style", "material": "Mineral wool", "target_view": "PLAN_VIEW", "target_scale": 100, "curve": {"colour": "#000000", "width": 0.25}, "fill": "#f2f2f2"}
+        },
+        {
+          "tool": {"material": "Concrete", "target_view": null, "target_scale": null, "curve": null, "hatching": null, "fill": null, "remove": null, "surface": {"colour": "#b5b2ab", "transparency": 0, "reflectance": "MATT", "roughness": 0.8}, "remove_surface": null},
+          "operation": {"tool": "set_material_style", "material": "Concrete", "surface": {"colour": "#b5b2ab", "transparency": 0, "reflectance": "MATT", "roughness": 0.8}}
+        },
+        {
+          "tool": {"material": "Triple glazing", "target_view": null, "target_scale": null, "curve": null, "hatching": null, "fill": null, "remove": null, "surface": {"colour": "#a8c8d8", "transparency": 0.7}, "remove_surface": null},
+          "operation": {"tool": "set_material_style", "material": "Triple glazing", "surface": {"colour": "#a8c8d8", "transparency": 0.7}}
         }
       ]
     },
@@ -6928,8 +7025,8 @@
       "effect": "change",
       "ref": "none",
       "server": true,
-      "summary": "Change a wall, slab, roof or covering type's layers, name or predefined type in place, and its elements with it.",
-      "description": "Change a layered type (id: its GlobalId, id or ref; a wall, slab, roof or covering type, or any type whose material is an IfcMaterialLayerSet) in place, as Bonsai edits one, keeping its GlobalId and its layer set. name renames it (and its layer set when that has its name); predefined_type is its PredefinedType from its class's list (a roof type stays ROOF, a slab type does not become one); layers is the full new list of its layers in define_type's form and order, each {material, thickness in metres, category, role}: for a wall from its right side to its left, for a slab, a roof or a covering from the top down (a cladding from its outer face in). The layers are written into the set in place, materials found or made by name as define_type does; null keeps what the type has. When the layers' thickness changes, every element whose layer set usage uses them is fitted to it, and its usage keeps the layers' place about its reference line or plane (OffsetFromReferenceLine scaled in proportion, DirectionSense as it is: a centred wall stays centred, a wall drawn from one face keeps that face), a covering keeping the face against what it covers instead: walls as edit_element changes their thickness (also walls drawn by Bonsai, squared first, with openings that must reach through the new thickness already; create_opening's openings follow), slabs of create_slab's form as edit_element does, and other elements (roof slabs, coverings, slabs drawn by other programs) by their extrusions, whose openings must reach through the new body already. Every element is checked first: when one cannot take the new thickness the step is refused, naming it and why, and nothing changes. An element of the type without a layer set usage of its layers keeps its body, which a note says. Doors and windows are edit_fill_type's; a type that shares its layer set with another type is refused.",
+      "summary": "Change a type's layers, or a column, beam or footing type's profile and material, its name or predefined type in place, and its elements with it.",
+      "description": "Change a layered type (id: its GlobalId, id or ref; a wall, slab, roof or covering type, or any type whose material is an IfcMaterialLayerSet) in place, as Bonsai edits one, keeping its GlobalId and its layer set. name renames it (and its layer set when that has its name); predefined_type is its PredefinedType from its class's list (a roof type stays ROOF, a slab type does not become one); layers is the full new list of its layers in define_type's form and order, each {material, thickness in metres, category, role}: for a wall from its right side to its left, for a slab, a roof or a covering from the top down (a cladding from its outer face in). The layers are written into the set in place, materials found or made by name as define_type does; null keeps what the type has. When the layers' thickness changes, every element whose layer set usage uses them is fitted to it, and its usage keeps the layers' place about its reference line or plane (OffsetFromReferenceLine scaled in proportion, DirectionSense as it is: a centred wall stays centred, a wall drawn from one face keeps that face), a covering keeping the face against what it covers instead: walls as edit_element changes their thickness (also walls drawn by Bonsai, squared first, with openings that must reach through the new thickness already; create_opening's openings follow), slabs of create_slab's form as edit_element does, and other elements (roof slabs, coverings, slabs drawn by other programs) by their extrusions, whose openings must reach through the new body already. Every element is checked first: when one cannot take the new thickness the step is refused, naming it and why, and nothing changes. An element of the type without a layer set usage of its layers keeps its body, which a note says. Doors and windows are edit_fill_type's; a type that shares its layer set with another type is refused. Since catalogue 1.48.0 a layer whose role is left out keeps the role the set's layer of that material has (null takes it away), and a column, beam or footing type takes name, predefined_type, profile (define_type's, IFC4 and later), material and material_category instead of layers: every element drawn with the type's profile gets the new one, a footing under a wall keeping its top, and an element with a shape of its own keeps it, which a note says.",
       "operation": {
         "type": "object",
         "properties": {
@@ -6943,16 +7040,19 @@
               "type": "object",
               "properties": {
                 "material": {"type": "string", "maxLength": 200, "pattern": "\\S"},
-                "thickness": {"type": "number", "exclusiveMinimum": 0},
+                "thickness": {"type": "number", "minimum": 0},
                 "category": {"type": ["string", "null"], "enum": ["concrete", "steel", "aluminium", "block", "brick", "stone", "wood", "glass", "gypsum", "plastic", "earth", null], "x-enum": "material_categories"},
-                "role": {"type": ["string", "null"], "enum": ["load_bearing", "insulation", "inner_finish", "outer_finish", null], "x-enum": "layer_roles"}
+                "role": {"type": ["string", "null"], "maxLength": 200, "pattern": "\\S", "description": "load_bearing, insulation, inner_finish or outer_finish (enums.layer_roles), or since catalogue 1.48.0 the layer's role in the person's own words."}
               },
-              "required": ["material", "thickness", "category", "role"],
+              "required": ["material", "thickness", "category"],
               "additionalProperties": false
             },
             "minItems": 1,
             "maxItems": 20
-          }
+          },
+          "profile": {"type": "object", "properties": {"profile": {"type": "string", "enum": ["rectangle", "circle", "i", "l", "u", "t", "rectangle_hollow", "circle_hollow"]}, "x": {"type": ["number", "null"], "exclusiveMinimum": 0}, "y": {"type": ["number", "null"], "exclusiveMinimum": 0}, "radius": {"type": ["number", "null"], "exclusiveMinimum": 0}, "wall": {"type": ["number", "null"], "exclusiveMinimum": 0}, "flange": {"type": ["number", "null"], "exclusiveMinimum": 0}, "fillet": {"type": ["number", "null"], "exclusiveMinimum": 0}, "section": {"type": ["string", "null"], "maxLength": 60}}, "required": ["profile"], "additionalProperties": false},
+          "material": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "material_category": {"type": ["string", "null"], "enum": ["concrete", "steel", "aluminium", "block", "brick", "stone", "wood", "glass", "gypsum", "plastic", "earth", null], "x-enum": "material_categories"}
         },
         "required": ["tool", "id"],
         "additionalProperties": false,
@@ -6972,10 +7072,13 @@
                 "material": {"type": "string"},
                 "thickness": {"type": "number"},
                 "category": {"type": ["string", "null"], "enum": ["concrete", "steel", "aluminium", "block", "brick", "stone", "wood", "glass", "gypsum", "plastic", "earth", null], "x-enum": "material_categories"},
-                "role": {"type": ["string", "null"], "enum": ["load_bearing", "insulation", "inner_finish", "outer_finish", null], "x-enum": "layer_roles"}
+                "role": {"type": ["string", "null"]}
               }
             }
-          }
+          },
+          "profile": {"type": ["object", "null"], "properties": {"profile": {"type": ["string", "null"]}, "x": {"type": ["number", "null"]}, "y": {"type": ["number", "null"]}, "radius": {"type": ["number", "null"]}, "wall": {"type": ["number", "null"]}, "flange": {"type": ["number", "null"]}, "fillet": {"type": ["number", "null"]}, "section": {"type": ["string", "null"]}}, "required": ["profile", "x", "y", "radius", "wall", "flange", "fillet", "section"], "additionalProperties": false},
+          "material": {"type": ["string", "null"]},
+          "material_category": {"type": ["string", "null"]}
         }
       },
       "limits": ["text_length", "max_layers", "max_layers_thickness"],
@@ -7602,7 +7705,7 @@
       "ref": "one",
       "server": true,
       "summary": "Make a group, system, zone, distribution system or circuit, or built system, with or without members, where IFC allows it.",
-      "description": "Make a group of the class ifc_class (one of group_classes that the model's schema has; null: IfcGroup) named name, with or without members, as the IFC standards allow it in the model's schema, and answer its ref, which set_group, create_group's parent and set_entity_attributes then take. IfcGroup is any collection; IfcSystem a system of elements; IfcZone a zone of spaces, such as a flat or a fire compartment; IfcDistributionSystem a distribution system (heating, ventilation, drainage, electrical ...) and IfcDistributionCircuit a switched part of one, such as an electrical circuit (IFC4 and IFC 4.3); IfcBuiltSystem a system of built elements (load-bearing, outer shell, fenestration ...) in IFC 4.3, which deprecates IfcBuildingSystem, the class of IFC4; IfcStructuralAnalysisModel a structural analysis model. IFC2X3 has IfcGroup, IfcSystem, IfcZone and IfcStructuralAnalysisModel, and a class the schema lacks or deprecates is refused with the one to make instead. name is unique among the model's zones, systems, structural analysis models or IfcGroups, as the class is one; description, object_type and long_name (optional) are its Description, ObjectType and LongName, refused where the class has no LongName (IfcGroup, IfcSystem, IFC2X3's zone). predefined_type (optional) is a value of the class's PredefinedType enumeration in the model's schema (such as HEATING, VENTILATION or ELECTRICAL for a distribution system, LOADBEARING or OUTERSHELL for a built system, LOADING_3D for an analysis model), USERDEFINED with object_type; a class without one refuses it, and an analysis model gets NOTDEFINED, which IFC requires. ids (optional, null for none) are its members, by id, GlobalId or ref, assigned by one IfcRelAssignsToGroup and checked against what the class groups: a zone spaces, spatial zones and zones (IfcZone's rule WR1); a distribution system or circuit distribution elements and ports (create_port), a port in no other distribution system and an element in no other one of the same type; a built system built elements, furnishing, element assemblies and transport elements; an analysis model structural members and connections; a system elements, never openings; a group any object or type, never the project. IFC2X3 requires a group to have members. parent (optional) is a group the new one goes into: a zone into a zone and any group into a group of the class IfcGroup as a member (IfcRelAssignsToGroup; zones are not hierarchical), a distribution system or circuit into a distribution system or circuit and a built system into one of its class as a part (IfcRelAggregates, IFC's partial systems); anything else is refused with what goes where. spatial (optional) is a spatial element the group serves or belongs to, named as create_spatial's parent is (a name, building/storey, GlobalId, id or ref; never the project): in IFC 4.3 any group by an IfcRelReferencedInSpatialStructure, as IFC 4.3 deprecates IfcRelServicesBuildings; in IFC4 and IFC2X3 a system (in IFC4 a zone too, which is one there) by an IfcRelServicesBuildings, and a group that is no system is refused. origin_port (optional) is the port a distribution system or circuit comes from or is hosted by, such as a boiler's outlet or a distribution board's, assigned to it by an IfcRelAssignsToProduct. No IfcRelDeclares is made: it declares the project's types and libraries, not its groups. Everything is checked before anything is made.",
+      "description": "Make a group of the class ifc_class (one of group_classes that the model's schema has; null: IfcGroup) named name, with or without members, as the IFC standards allow it in the model's schema, and answer its ref, which set_group, create_group's parent and set_entity_attributes then take. IfcGroup is any collection; IfcSystem a system of elements; IfcZone a zone of spaces, such as a flat or a fire compartment; IfcDistributionSystem a distribution system (heating, ventilation, drainage, electrical ...) and IfcDistributionCircuit a switched part of one, such as an electrical circuit (IFC4 and IFC 4.3); IfcBuiltSystem a system of built elements (load-bearing, outer shell, fenestration ...) in IFC 4.3, which deprecates IfcBuildingSystem, the class of IFC4; IfcStructuralAnalysisModel a structural analysis model. IFC2X3 has IfcGroup, IfcSystem, IfcZone and IfcStructuralAnalysisModel, and a class the schema lacks or deprecates is refused with the one to make instead. name is unique among the model's zones, systems, structural analysis models or IfcGroups, as the class is one; description, object_type and long_name (optional) are its Description, ObjectType and LongName, refused where the class has no LongName (IfcGroup, IfcSystem, IFC2X3's zone). predefined_type (optional) is a value of the class's PredefinedType enumeration in the model's schema (such as HEATING, VENTILATION or ELECTRICAL for a distribution system, LOADBEARING or OUTERSHELL for a built system, LOADING_3D for an analysis model), USERDEFINED with object_type; a class without one refuses it, and an analysis model gets NOTDEFINED, which IFC requires. ids (optional, null for none) are its members, by id, GlobalId or ref, assigned by one IfcRelAssignsToGroup and checked against what the class groups: a zone spaces, spatial zones and zones (IfcZone's rule WR1); a distribution system or circuit distribution elements and ports (create_port), a port in no other distribution system and an element in no other one of the same type; a built system built elements, furnishing, element assemblies and transport elements; an analysis model structural members and connections; a system elements, never openings; a group any object or type, never the project. IFC2X3 requires a group to have members. parent (optional) is a group the new one goes into: a zone into a zone and any group into a group of the class IfcGroup as a member (IfcRelAssignsToGroup; zones are not hierarchical), a distribution system or circuit into a distribution system or circuit and a built system into one of its class as a part (IfcRelAggregates, IFC's partial systems); anything else is refused with what goes where. spatial (optional) is a spatial element the group serves or belongs to, named as create_spatial's parent is (a name, building/storey, GlobalId, id or ref; never the project): in IFC 4.3 any group by an IfcRelReferencedInSpatialStructure, as IFC 4.3 deprecates IfcRelServicesBuildings; in IFC4 and IFC2X3 a system (in IFC4 a zone too, which is one there) by an IfcRelServicesBuildings, and a group that is no system is refused. origin_port (optional) is the port a distribution system or circuit comes from or is hosted by, such as a boiler's outlet or a distribution board's, assigned to it by an IfcRelAssignsToProduct. No IfcRelDeclares is made: it declares the project's types and libraries, not its groups. Everything is checked before anything is made. Since catalogue 1.48.0 also IfcAsset, the elements managed as one with a value, and IfcInventory, a list of assets, spaces or furniture (predefined_type ASSETINVENTORY, SPACEINVENTORY or FURNITUREINVENTORY, which says what its members are), in IFC4 and IFC 4.3; an asset goes into an inventory of assets as a member (parent). set_asset gives them their facts. IFC2X3 requires values and persons of them and is refused.",
       "operation": {
         "type": "object",
         "description": "ifc_class is one the model's schema has; predefined_type USERDEFINED needs object_type; parent names a group, spatial a spatial element, origin_port a port.",
@@ -7610,7 +7713,7 @@
           "tool": {"const": "create_group"},
           "ifc_class": {
             "type": ["string", "null"],
-            "enum": ["IfcGroup", "IfcSystem", "IfcZone", "IfcDistributionSystem", "IfcDistributionCircuit", "IfcBuildingSystem", "IfcBuiltSystem", "IfcStructuralAnalysisModel", null],
+            "enum": ["IfcGroup", "IfcSystem", "IfcZone", "IfcDistributionSystem", "IfcDistributionCircuit", "IfcBuildingSystem", "IfcBuiltSystem", "IfcStructuralAnalysisModel", "IfcAsset", "IfcInventory", null],
             "x-enum": "group_classes"
           },
           "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
@@ -7675,6 +7778,10 @@
         {
           "tool": {"ifc_class": "IfcDistributionCircuit", "name": "Circuit 3", "description": null, "object_type": null, "long_name": "Lighting, hall", "predefined_type": "LIGHTING", "ids": ["3vB2YO$MX4xv5uCqZZG05x", "1hqIFTRjfV6AWq_bMtnZwI"], "parent": null, "spatial": null, "origin_port": "0BTBFw6f90Nfh9rP1dlXr2"},
           "operation": {"tool": "create_group", "ifc_class": "IfcDistributionCircuit", "name": "Circuit 3", "long_name": "Lighting, hall", "predefined_type": "LIGHTING", "ids": ["3vB2YO$MX4xv5uCqZZG05x", "1hqIFTRjfV6AWq_bMtnZwI"], "origin_port": "0BTBFw6f90Nfh9rP1dlXr2"}
+        },
+        {
+          "tool": {"ifc_class": "IfcInventory", "name": "Assets of the building", "description": null, "object_type": null, "long_name": null, "predefined_type": "ASSETINVENTORY", "ids": null, "parent": null, "spatial": null, "origin_port": null},
+          "operation": {"tool": "create_group", "ifc_class": "IfcInventory", "name": "Assets of the building", "predefined_type": "ASSETINVENTORY"}
         }
       ]
     },
@@ -7809,6 +7916,726 @@
         {
           "tool": {"crs": null, "eastings": null, "northings": null, "height": null, "rotation": null},
           "operation": {"tool": "normalize_georeference"}
+        }
+      ]
+    },
+    {
+      "name": "attach_fill",
+      "since": "1.48.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Put doors, windows and openings that lie loose into the wall, slab or roof they stand in.",
+      "description": "Repair of an imported file: doors and windows without an opening, and openings without a host, are put in the wall, slab or roof they stand in (IfcOpeningElement, IfcRelVoidsElement, IfcRelFillsElement). ids: the doors, windows and openings. host (null: found by where their bodies lie) names the element they are in, for all of them; an element with no host round it, or more than one, is left and named, never guessed, and when none can be attached the step is refused. An unfilled opening that is there already is used; else one of the door's or window's size is made through the host's thickness. Each keeps its GlobalId, its storey and its place. Where the host's own shape already lacks material there, the opening is made all the same and a note says so: run rebuild_as_extrusion with openings true first, and the wall becomes whole with real openings. The notes say what was found, changed and left.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "attach_fill"},
+          "ids": {"type": "array", "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "minItems": 1, "maxItems": 500},
+          "host": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}
+        },
+        "required": ["tool", "ids"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {"type": "array", "items": {"type": ["integer", "string"]}},
+          "host": {"type": ["integer", "string", "null"]}
+        }
+      },
+      "limits": ["max_ids"],
+      "examples": [
+        {
+          "tool": {"ids": ["2Hf9sLq0D3xRkT7uVbNcWe"], "host": null},
+          "operation": {"tool": "attach_fill", "ids": ["2Hf9sLq0D3xRkT7uVbNcWe"]}
+        },
+        {
+          "tool": {"ids": ["2Hf9sLq0D3xRkT7uVbNcWe", 5012], "host": "1Kb0aVn4X7yOeWq2PzLmRt"},
+          "operation": {"tool": "attach_fill", "ids": ["2Hf9sLq0D3xRkT7uVbNcWe", 5012], "host": "1Kb0aVn4X7yOeWq2PzLmRt"}
+        }
+      ]
+    },
+    {
+      "name": "rebase_coordinates",
+      "since": "1.48.0",
+      "effect": "project",
+      "ref": "none",
+      "server": true,
+      "summary": "Move the model's coordinates near the project's origin, the offset kept in the map conversion.",
+      "description": "Repair of an imported file whose coordinates are far from the project's origin (georeference_report tells): point ([x, y, z] in metres in the project's coordinates; null: the building's south-west corner rounded down to whole hundreds of metres, height 0) becomes the origin. Every element moves by the same offset, and shapes whose own points lie far from their placement get them moved to it; one that cannot be moved whole is left and named. conversion move (null) puts the offset in the map conversion, so the building stays put on the map; keep leaves the conversion as it is, for a model whose coordinates hold the map's offset although the conversion gives it too. A model without a conversion needs crs, the EPSG code its coordinates are in. Other models of the same federation must be moved by the same point. confirm must be true: ask the person first. Refused: a building within 1000 m of the origin when point is null, and placements along an alignment.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "rebase_coordinates"},
+          "point": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+          "conversion": {"type": "string", "enum": ["move", "keep"], "x-enum": "rebase_conversions"},
+          "crs": {"type": ["string", "null"], "maxLength": 200, "pattern": "^EPSG:[0-9]+$"},
+          "confirm": {"const": true}
+        },
+        "required": ["tool", "confirm"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "point": {"type": ["array", "null"], "items": {"type": "number"}},
+          "conversion": {"type": ["string", "null"]},
+          "crs": {"type": ["string", "null"]},
+          "confirm": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": ["text_length", "rebase_far"],
+      "examples": [
+        {
+          "tool": {"point": null, "conversion": null, "crs": "EPSG:3006", "confirm": true},
+          "operation": {"tool": "rebase_coordinates", "crs": "EPSG:3006", "confirm": true}
+        },
+        {
+          "tool": {"point": [674000, 6580000, 0], "conversion": "keep", "crs": null, "confirm": true},
+          "operation": {"tool": "rebase_coordinates", "point": [674000, 6580000, 0], "conversion": "keep", "confirm": true}
+        }
+      ]
+    },
+    {
+      "name": "merge_storeys",
+      "since": "1.48.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Merge storeys that are one into one of them, everything kept where it stands.",
+      "description": "Repair of an imported file with storeys that are no storeys (help levels of the exporting program): the storeys in ids are merged into into, a storey of the same building (its name, building/storey, GlobalId or id). What they hold keeps its GlobalId and its place in the world, and the empty storeys are deleted. The notes give the height between them and what was theirs alone and went with them (property sets, classes, documents). confirm must be true: ask the person first.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "merge_storeys"},
+          "ids": {"type": "array", "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "minItems": 1, "maxItems": 500},
+          "into": {"type": ["string", "integer"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "confirm": {"const": true}
+        },
+        "required": ["tool", "ids", "into", "confirm"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {"type": "array", "items": {"type": ["integer", "string"]}},
+          "into": {"type": ["string", "integer"]},
+          "confirm": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": ["max_ids", "text_length"],
+      "examples": [
+        {
+          "tool": {"ids": ["2Hf9sLq0D3xRkT7uVbNcWe"], "into": "House/Plan 1", "confirm": true},
+          "operation": {"tool": "merge_storeys", "ids": ["2Hf9sLq0D3xRkT7uVbNcWe"], "into": "House/Plan 1", "confirm": true}
+        }
+      ]
+    },
+    {
+      "name": "edit_storey",
+      "since": "1.48.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Change a storey's name, description, long name or elevation in place.",
+      "description": "Change a storey (storey: its name, building/storey, GlobalId, id or ref) in place: name (unique in its building), description, long_name and elevation, metres above its building's origin; null keeps what it has, and an empty description or long_name clears it. The elevation is written in the storey's placement and, except in IFC 4.3, in its Elevation; a storey whose Elevation disagrees with its placement is put right by giving the elevation again. When the storey holds something and would move, contents is needed: move, it goes along, or stay, it keeps its place in the world. Ask the person which.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "edit_storey"},
+          "storey": {"type": ["string", "integer"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "description": {"type": "string", "maxLength": 200},
+          "long_name": {"type": "string", "maxLength": 200},
+          "elevation": {"type": "number"},
+          "contents": {"type": "string", "enum": ["move", "stay"], "x-enum": "storey_contents"}
+        },
+        "required": ["tool", "storey"],
+        "additionalProperties": false,
+        "minProperties": 3
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "storey": {"type": ["string", "integer"]},
+          "name": {"type": ["string", "null"]},
+          "description": {"type": ["string", "null"]},
+          "long_name": {"type": ["string", "null"]},
+          "elevation": {"type": ["number", "null"]},
+          "contents": {"type": ["string", "null"]}
+        }
+      },
+      "limits": ["text_length"],
+      "examples": [
+        {
+          "tool": {"storey": "House/Plan 2", "name": "Plan 2", "description": null, "long_name": null, "elevation": 3.0, "contents": "stay"},
+          "operation": {"tool": "edit_storey", "storey": "House/Plan 2", "name": "Plan 2", "elevation": 3.0, "contents": "stay"}
+        }
+      ]
+    },
+    {
+      "name": "adopt_guids",
+      "since": "1.48.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Give elements back the GlobalIds they had in an earlier version of the model.",
+      "description": "Repair of a file that a program exported with new GlobalIds: the elements that are the same as in an earlier version get their GlobalIds back, so that issues, phases and changes tied to them go on. Give pairs, [{id, global_id}] (the element here and the GlobalId it is to have; two may change places), or library, the name of the earlier version that the host opened. With library an element whose GlobalId the earlier version lacks is paired by by: tag (null; Tag, where programs write their own element id) or name, with the same class, unique in both and no farther away than distance metres (null: 0.5); ids limits it to some elements. What is not certain is left and named, never guessed. Two objects never get the same GlobalId. confirm must be true: ask the person first.",
+      "operation": {
+        "type": "object",
+        "description": "Either pairs, or library with by, distance and ids.",
+        "properties": {
+          "tool": {"const": "adopt_guids"},
+          "pairs": {"type": ["array", "null"], "items": {"type": "object", "properties": {"id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "global_id": {"type": "string", "pattern": "^[0-3][0-9A-Za-z_$]{21}$"}}, "required": ["id", "global_id"], "additionalProperties": false}, "minItems": 1, "maxItems": 500},
+          "library": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "by": {"type": "string", "enum": ["tag", "name"], "x-enum": "guid_matches"},
+          "distance": {"type": ["number", "null"], "exclusiveMinimum": 0},
+          "ids": {"type": ["array", "null"], "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "minItems": 1, "maxItems": 500},
+          "confirm": {"const": true}
+        },
+        "required": ["tool", "confirm"],
+        "additionalProperties": false,
+        "minProperties": 3
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "pairs": {"type": ["array", "null"], "items": {"type": "object", "properties": {"id": {"type": ["integer", "string"]}, "global_id": {"type": "string"}}}},
+          "library": {"type": ["string", "null"]},
+          "by": {"type": ["string", "null"]},
+          "distance": {"type": ["number", "null"]},
+          "ids": {"type": ["array", "null"], "items": {"type": ["integer", "string"]}},
+          "confirm": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": ["max_ids", "text_length"],
+      "examples": [
+        {
+          "tool": {"pairs": null, "library": "House-v3.ifc", "by": "tag", "distance": null, "ids": null, "confirm": true},
+          "operation": {"tool": "adopt_guids", "library": "House-v3.ifc", "by": "tag", "confirm": true}
+        },
+        {
+          "tool": {"pairs": [{"id": 5012, "global_id": "2Hf9sLq0D3xRkT7uVbNcWe"}], "library": null, "by": null, "distance": null, "ids": null, "confirm": true},
+          "operation": {"tool": "adopt_guids", "pairs": [{"id": 5012, "global_id": "2Hf9sLq0D3xRkT7uVbNcWe"}], "confirm": true}
+        }
+      ]
+    },
+    {
+      "name": "renew_guids",
+      "since": "1.48.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Give new GlobalIds to objects that share one, or whose GlobalId is not one.",
+      "description": "Repair of a file that breaks IFC's rule that every GlobalId is unique. ids null: of the objects that share a GlobalId one keeps it (the project and the spatial structure before elements, elements before types, those before groups, property sets and relationships, then the lowest id), and the others, and those whose GlobalId is no valid one, get new ones; a model without the fault is left as it is. ids: these objects get new GlobalIds, such as those of a project that a program gives the same in every file; name duplicates by STEP id. References from outside the model (issues, links) to a changed GlobalId are lost, which is why confirm must be true: ask the person first.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "renew_guids"},
+          "ids": {"type": ["array", "null"], "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "minItems": 1, "maxItems": 500},
+          "confirm": {"const": true}
+        },
+        "required": ["tool", "confirm"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {"type": ["array", "null"], "items": {"type": ["integer", "string"]}},
+          "confirm": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": ["max_ids"],
+      "examples": [
+        {
+          "tool": {"ids": null, "confirm": true},
+          "operation": {"tool": "renew_guids", "confirm": true}
+        },
+        {
+          "tool": {"ids": [1, 31], "confirm": true},
+          "operation": {"tool": "renew_guids", "ids": [1, 31], "confirm": true}
+        }
+      ]
+    },
+    {
+      "name": "remove_representation",
+      "since": "1.48.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Take a shape off elements whose parts have it already, so nothing is drawn and counted twice.",
+      "description": "Repair of a whole (a curtain wall, a roof, a stair, an assembly) that has a shape although its parts have theirs: the representation of the given identifier (null: Body) is taken off the elements in ids. An element that would be left without a shape, itself and in its parts, is left and named unless empty is true. A shape that is the type's goes from the element alone. The element keeps its GlobalId, properties, type and other representations. confirm must be true: ask the person first.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "remove_representation"},
+          "ids": {"type": "array", "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "minItems": 1, "maxItems": 500},
+          "identifier": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "empty": {"type": "boolean"},
+          "confirm": {"const": true}
+        },
+        "required": ["tool", "ids", "confirm"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {"type": "array", "items": {"type": ["integer", "string"]}},
+          "identifier": {"type": ["string", "null"]},
+          "empty": {"type": ["boolean", "null"]},
+          "confirm": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": ["max_ids", "text_length"],
+      "examples": [
+        {
+          "tool": {"ids": ["2Hf9sLq0D3xRkT7uVbNcWe"], "identifier": null, "empty": null, "confirm": true},
+          "operation": {"tool": "remove_representation", "ids": ["2Hf9sLq0D3xRkT7uVbNcWe"], "confirm": true}
+        },
+        {
+          "tool": {"ids": ["2Hf9sLq0D3xRkT7uVbNcWe"], "identifier": "FootPrint", "empty": true, "confirm": true},
+          "operation": {"tool": "remove_representation", "ids": ["2Hf9sLq0D3xRkT7uVbNcWe"], "identifier": "FootPrint", "empty": true, "confirm": true}
+        }
+      ]
+    },
+    {
+      "name": "rebuild_as_extrusion",
+      "since": "1.48.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Make shapes of facets that are prisms into extrusions, which can then be edited.",
+      "description": "Repair of an imported file whose walls, slabs, columns and beams are drawn as facets (BREP, triangulated face sets): a closed shape that is a prism, all its corners on two parallel planes within tolerance metres (null: 0.001), becomes one extrusion (IfcExtrudedAreaSolid) in the same place, which edit_element and the other operations can change. A shape that is no prism, is not closed or has too many triangles is left and named with why. openings true: a wall drawn with its holes is made whole and each hole becomes an IfcOpeningElement, which attach_fill then puts the doors and windows in. first_layer says where the first of the element's material layers lies when they do not read the same both ways: right or left of a wall seen from its start to its end, top or bottom of a slab; without it the layers get no usage and a note says so, since the file does not tell. A shape that comes from the type is rebuilt for all its occurrences. The notes give the volume before and after.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "rebuild_as_extrusion"},
+          "ids": {"type": "array", "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "minItems": 1, "maxItems": 500},
+          "tolerance": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 0.05},
+          "openings": {"type": "boolean"},
+          "first_layer": {"type": "string", "enum": ["right", "left", "top", "bottom"], "x-enum": "first_layers"}
+        },
+        "required": ["tool", "ids"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {"type": "array", "items": {"type": ["integer", "string"]}},
+          "tolerance": {"type": ["number", "null"]},
+          "openings": {"type": ["boolean", "null"]},
+          "first_layer": {"type": ["string", "null"]}
+        }
+      },
+      "limits": ["max_ids", "max_prism_tolerance", "max_prism_triangles"],
+      "examples": [
+        {
+          "tool": {"ids": ["2Hf9sLq0D3xRkT7uVbNcWe", "1Kb0aVn4X7yOeWq2PzLmRt"], "tolerance": null, "openings": null, "first_layer": null},
+          "operation": {"tool": "rebuild_as_extrusion", "ids": ["2Hf9sLq0D3xRkT7uVbNcWe", "1Kb0aVn4X7yOeWq2PzLmRt"]}
+        },
+        {
+          "tool": {"ids": ["2Hf9sLq0D3xRkT7uVbNcWe"], "tolerance": null, "openings": true, "first_layer": "right"},
+          "operation": {"tool": "rebuild_as_extrusion", "ids": ["2Hf9sLq0D3xRkT7uVbNcWe"], "openings": true, "first_layer": "right"}
+        }
+      ]
+    },
+    {
+      "name": "merge_stacked",
+      "since": "1.48.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Merge walls or columns that a program split by storey into one from foot to top.",
+      "description": "Repair of walls, columns or other elements that a program split at every storey: the elements in ids (two or more of the same class and type, each one upright extrusion of the same outline beginning where the one below ends) become one, the lowest, which keeps its GlobalId, storey and properties and reaches over all of them; the other storeys reference it. Openings, doors, windows and coverings go to it with their GlobalIds. The other elements are deleted, and the notes name them and the properties in which they differed. A gap, an overlap or another outline is refused. confirm must be true: ask the person first.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "merge_stacked"},
+          "ids": {"type": "array", "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "minItems": 2, "maxItems": 500},
+          "confirm": {"const": true}
+        },
+        "required": ["tool", "ids", "confirm"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {"type": "array", "items": {"type": ["integer", "string"]}},
+          "confirm": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": ["max_ids"],
+      "examples": [
+        {
+          "tool": {"ids": ["2Hf9sLq0D3xRkT7uVbNcWe", "1Kb0aVn4X7yOeWq2PzLmRt"], "confirm": true},
+          "operation": {"tool": "merge_stacked", "ids": ["2Hf9sLq0D3xRkT7uVbNcWe", "1Kb0aVn4X7yOeWq2PzLmRt"], "confirm": true}
+        }
+      ]
+    },
+    {
+      "name": "repair_geometry",
+      "since": "1.48.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Take away repeated points, empty faces and empty shapes that change nothing of the look.",
+      "description": "Repair of faults in shapes that validation finds and that change nothing of what they look like: a point repeated after itself in a polyline or a face's loop (within tolerance metres; null: 0.000001, at most 0.001), faces and triangles that have fewer than three corners, and representations without items. ids: the elements; null: the whole model. The notes count what was changed and name elements that are left without a shape, which must be drawn again in the program they came from.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "repair_geometry"},
+          "ids": {"type": ["array", "null"], "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "minItems": 1, "maxItems": 500},
+          "tolerance": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 0.001}
+        },
+        "required": ["tool"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {"type": ["array", "null"], "items": {"type": ["integer", "string"]}},
+          "tolerance": {"type": ["number", "null"]}
+        }
+      },
+      "limits": ["max_ids", "max_repair_tolerance"],
+      "examples": [
+        {
+          "tool": {"ids": null, "tolerance": null},
+          "operation": {"tool": "repair_geometry"}
+        },
+        {
+          "tool": {"ids": ["2Hf9sLq0D3xRkT7uVbNcWe"], "tolerance": 0.0001},
+          "operation": {"tool": "repair_geometry", "ids": ["2Hf9sLq0D3xRkT7uVbNcWe"], "tolerance": 0.0001}
+        }
+      ]
+    },
+    {
+      "name": "set_group_parent",
+      "since": "1.48.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Put a group, zone or system that exists into another, or take it out.",
+      "description": "Put an existing group (id) into another (parent) where IFC allows it: a zone into a zone and any group into a group of the class IfcGroup as a member (IfcRelAssignsToGroup), a distribution system or circuit into a distribution system or circuit and a built system into one of its class as a part (IfcRelAggregates, IFC's partial systems); anything else is refused with what goes where. It leaves the groups it was in, which a note names, unless keep is true: a member may be in several groups, a part in one whole only. parent null takes it out of every group it is in. A group never goes into itself or into a group that is in it. In IFC2X3, where a group cannot be empty, the last member of a group does not leave it. create_group's parent does the same for a new group.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "set_group_parent"},
+          "id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "parent": {"type": ["integer", "string", "null"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "keep": {"type": "boolean"}
+        },
+        "required": ["tool", "id", "parent"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {"type": ["integer", "string"]},
+          "parent": {"type": ["integer", "string", "null"]},
+          "keep": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": [],
+      "examples": [
+        {
+          "tool": {"id": "2Hf9sLq0D3xRkT7uVbNcWe", "parent": "1Kb0aVn4X7yOeWq2PzLmRt", "keep": null},
+          "operation": {"tool": "set_group_parent", "id": "2Hf9sLq0D3xRkT7uVbNcWe", "parent": "1Kb0aVn4X7yOeWq2PzLmRt"}
+        },
+        {
+          "tool": {"id": "2Hf9sLq0D3xRkT7uVbNcWe", "parent": null, "keep": null},
+          "operation": {"tool": "set_group_parent", "id": "2Hf9sLq0D3xRkT7uVbNcWe", "parent": null}
+        }
+      ]
+    },
+    {
+      "name": "set_asset",
+      "since": "1.48.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Give an asset or an inventory its identification, owner, user, values and date.",
+      "description": "The facts of an asset (IfcAsset) or an inventory (IfcInventory) that create_group made and set_group gave members, in IFC4 and IFC 4.3. For an asset: identification (its number in the asset register), owner and user (organisations by name, the model's or new ones, never persons), date (the day it was taken into use, YYYY-MM-DD) and the values original_value, current_value, replacement_value and depreciated_value. For an inventory: owner (the organisation responsible for it, its Jurisdiction), date (the day it was last updated), original_value and current_value. The values are in the project's currency; a model without one needs currency (ISO 4217, such as SEK), and another than the model's is refused, since a project has one. null leaves a fact as it is, and an empty text takes it off. A responsible person is never written.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "set_asset"},
+          "id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "identification": {"type": ["string", "null"], "maxLength": 200},
+          "owner": {"type": ["string", "null"], "maxLength": 200},
+          "user": {"type": ["string", "null"], "maxLength": 200},
+          "date": {"type": ["string", "null"], "pattern": "^([0-9]{4}-[0-9]{2}-[0-9]{2})?$"},
+          "original_value": {"type": ["number", "null"], "minimum": 0},
+          "current_value": {"type": ["number", "null"], "minimum": 0},
+          "replacement_value": {"type": ["number", "null"], "minimum": 0},
+          "depreciated_value": {"type": ["number", "null"], "minimum": 0},
+          "currency": {"type": ["string", "null"], "pattern": "^[A-Z]{3}$"}
+        },
+        "required": ["tool", "id"],
+        "additionalProperties": false,
+        "minProperties": 3
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {"type": ["integer", "string"]},
+          "identification": {"type": ["string", "null"]},
+          "owner": {"type": ["string", "null"]},
+          "user": {"type": ["string", "null"]},
+          "date": {"type": ["string", "null"]},
+          "original_value": {"type": ["number", "null"]},
+          "current_value": {"type": ["number", "null"]},
+          "replacement_value": {"type": ["number", "null"]},
+          "depreciated_value": {"type": ["number", "null"]},
+          "currency": {"type": ["string", "null"]}
+        }
+      },
+      "limits": ["text_length"],
+      "examples": [
+        {
+          "tool": {"id": "2Hf9sLq0D3xRkT7uVbNcWe", "identification": "A-1042", "owner": "Example Properties", "user": null, "date": "2026-05-01", "original_value": 125000, "current_value": null, "replacement_value": null, "depreciated_value": null, "currency": "SEK"},
+          "operation": {"tool": "set_asset", "id": "2Hf9sLq0D3xRkT7uVbNcWe", "identification": "A-1042", "owner": "Example Properties", "date": "2026-05-01", "original_value": 125000, "currency": "SEK"}
+        }
+      ]
+    },
+    {
+      "name": "nest_elements",
+      "since": "1.48.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Attach components to an element (IfcRelNests), such as a tap to a basin, or take them out again.",
+      "description": "Nest elements (ids) in another (host): IFC's relation for a component attached to its host, such as a tap on a basin, a sensor on a duct or fasteners on a beam, unlike a part that makes up a whole (create_assembly). They leave their storey or their former host, come after what the host nests already in the order given, and are placed relative to it so that they follow it; nothing moves. host null takes them out: they are then contained where the host is. Openings, doors and windows in them, ports (add_port) and parts of a whole are refused, as is an element that the host belongs to. copy_elements copies an element with what is nested in it, and delete_elements deletes it with it. IFC2X3 nests only objects of one class in each other, so there the operation is refused.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "nest_elements"},
+          "ids": {"type": "array", "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "minItems": 1, "maxItems": 500},
+          "host": {"type": ["integer", "string", "null"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}
+        },
+        "required": ["tool", "ids", "host"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {"type": "array", "items": {"type": ["integer", "string"]}},
+          "host": {"type": ["integer", "string", "null"]}
+        }
+      },
+      "limits": ["max_ids"],
+      "examples": [
+        {
+          "tool": {"ids": ["1Kb0aVn4X7yOeWq2PzLmRt", "3Wd2cTn6Q9sFgHr4VxKjPa"], "host": "2Hf9sLq0D3xRkT7uVbNcWe"},
+          "operation": {"tool": "nest_elements", "ids": ["1Kb0aVn4X7yOeWq2PzLmRt", "3Wd2cTn6Q9sFgHr4VxKjPa"], "host": "2Hf9sLq0D3xRkT7uVbNcWe"}
+        },
+        {
+          "tool": {"ids": ["2Hf9sLq0D3xRkT7uVbNcWe"], "host": null},
+          "operation": {"tool": "nest_elements", "ids": ["2Hf9sLq0D3xRkT7uVbNcWe"], "host": null}
+        }
+      ]
+    },
+    {
+      "name": "move_spatial",
+      "since": "1.48.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Move a site, building, storey, space or other spatial element to another parent.",
+      "description": "Put a spatial element (id: its name, a storey also as building/storey, its GlobalId, id or ref) with everything it holds under another parent (null or \"project\": the project; otherwise named as id), where IFC allows it, as create_spatial says for each class. keep_place true, or null, leaves it and what it holds where they stand in the world; false keeps their place relative to the parent, so that they move as the new parent lies to the old: a storey put wrongly in the neighbouring house of a copy goes to the same place in its own. Its CompositionType, a storey's Elevation and a building's height above the sea follow. Refused: a parent inside it, a name that is taken there, and in IFC2X3 a second site under the project. GlobalIds are kept. Ask the person whether it should move when the two parents lie apart.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "move_spatial"},
+          "id": {"type": ["string", "integer"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "parent": {"type": ["string", "integer", "null"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "keep_place": {"type": "boolean"}
+        },
+        "required": ["tool", "id", "parent"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {"type": ["string", "integer"]},
+          "parent": {"type": ["string", "integer", "null"]},
+          "keep_place": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": [],
+      "examples": [
+        {
+          "tool": {"id": "House B/Plan 2", "parent": "House A", "keep_place": false},
+          "operation": {"tool": "move_spatial", "id": "House B/Plan 2", "parent": "House A", "keep_place": false}
+        },
+        {
+          "tool": {"id": "House A", "parent": "North plot", "keep_place": null},
+          "operation": {"tool": "move_spatial", "id": "House A", "parent": "North plot"}
+        }
+      ]
+    },
+    {
+      "name": "join_walls",
+      "since": "1.48.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Join walls with a mitre, a butt or a tee, extending or trimming them to where they meet.",
+      "description": "Join walls the way the person says; walls whose lines meet are joined by the app anyway, a corner at right angles with the thicker, then the longer, wall running through, so use this for another kind of joint, for a corner at another angle, and to extend or trim two walls to each other. ids names walls of one storey (ids, GlobalIds or refs). With two walls mitre and butt first move the nearest end of each along its line to where the lines cross (ends names the end, start or end, that moves in each instead), and tee the nearest end of the first to the second's line, which must reach there. join is mitre (both ends cut along the corner's diagonal, at any angle), butt (the first runs through to the second's outer face and the second stops at the first's inner face), tee (the first stops at the second's face) or none (their joint is taken apart and their ends are square again). With more than two walls mitre and butt join every corner where two of them meet already. The joint is an IfcRelConnectsPathElements whose Description is MITRE or BUTT, the wall that runs through relating, and a wall edited or moved later is joined the same way again where it still meets the other. Walls in line or side by side are refused. A curved wall is neither extended nor trimmed: its end must lie at the other's already. Openings keep their place.",
+      "operation": {
+        "type": "object",
+        "description": "ids are two walls for tee and with ends.",
+        "properties": {
+          "tool": {"const": "join_walls"},
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": ["integer", "string"],
+              "minimum": 1,
+              "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"
+            },
+            "minItems": 2,
+            "maxItems": 500
+          },
+          "join": {
+            "type": "string",
+            "enum": ["mitre", "butt", "tee", "none"]
+          },
+          "ends": {
+            "type": "array",
+            "items": {
+              "type": ["string", "null"],
+              "enum": ["start", "end", null]
+            },
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "required": ["tool", "ids", "join"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": ["integer", "string"]
+            }
+          },
+          "join": {"type": "string"},
+          "ends": {
+            "type": ["array", "null"],
+            "items": {
+              "type": ["string", "null"]
+            }
+          }
+        }
+      },
+      "limits": ["max_ids", "min_wall_length"],
+      "examples": [
+        {
+          "tool": {
+            "ids": ["2O2Fr$t4X7Zf8NOew3FLOH", "2O2Fr$t4X7Zf8NOew3FLOS"],
+            "join": "mitre",
+            "ends": null
+          },
+          "operation": {
+            "tool": "join_walls",
+            "ids": ["2O2Fr$t4X7Zf8NOew3FLOH", "2O2Fr$t4X7Zf8NOew3FLOS"],
+            "join": "mitre"
+          }
+        }
+      ]
+    },
+    {
+      "name": "clip_elements",
+      "since": "1.48.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Clip elements by another one: take away what lies inside it, or keep what lies below or above a slab or a roof.",
+      "description": "Clip elements where they overlap another one, as a wall round a column that passes through it, a beam under a roof or a column up to a sloping slab. ids are the elements that lose a part, by the element that clips them (ids, GlobalIds or refs). keep null takes away what lies inside by's body (its parts' too, its openings not taken into account); below keeps what lies below the underside of by, a slab or a roof, and above what lies above the top of by, a slab: the plane goes on past the slab's edges. The clipping is made of the bodies as they stand: it moves with the element, but does not follow by when that changes, and the element's measures change only once it is taken off. remove true, with by and keep null, takes all such clipping off the elements of ids. Extend walls under a roof with extend_walls instead, which also gives them their height. Elements that do not overlap by, doors, windows and openings, and elements whose shape is mapped from a type are refused.",
+      "operation": {
+        "type": "object",
+        "description": "by is given unless remove is true, and then keep is null too.",
+        "properties": {
+          "tool": {"const": "clip_elements"},
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": ["integer", "string"],
+              "minimum": 1,
+              "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"
+            },
+            "minItems": 1,
+            "maxItems": 500
+          },
+          "by": {
+            "type": ["integer", "string", "null"],
+            "minimum": 1,
+            "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"
+          },
+          "keep": {
+            "type": ["string", "null"],
+            "enum": ["below", "above", null]
+          },
+          "remove": {
+            "type": ["boolean", "null"]
+          }
+        },
+        "required": ["tool", "ids", "by"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": ["integer", "string"]
+            }
+          },
+          "by": {
+            "type": ["integer", "string", "null"]
+          },
+          "keep": {
+            "type": ["string", "null"]
+          },
+          "remove": {
+            "type": ["boolean", "null"]
+          }
+        }
+      },
+      "limits": ["max_ids"],
+      "examples": [
+        {
+          "tool": {
+            "ids": ["2O2Fr$t4X7Zf8NOew3FLOH"],
+            "by": "1kTvXnbbzCWw8lcMd1dR4o",
+            "keep": null,
+            "remove": null
+          },
+          "operation": {
+            "tool": "clip_elements",
+            "ids": ["2O2Fr$t4X7Zf8NOew3FLOH"],
+            "by": "1kTvXnbbzCWw8lcMd1dR4o"
+          }
+        },
+        {
+          "tool": {
+            "ids": ["2O2Fr$t4X7Zf8NOew3FLOH"],
+            "by": null,
+            "keep": null,
+            "remove": true
+          },
+          "operation": {
+            "tool": "clip_elements",
+            "ids": ["2O2Fr$t4X7Zf8NOew3FLOH"],
+            "by": null,
+            "remove": true
+          }
         }
       ]
     }

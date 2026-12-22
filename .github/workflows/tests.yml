@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The core's whole suite for a branch prov/<name>, with the version of IfcOpenShell on PyPI. The browser's 0.9.1 is
+# tried in Dataspatium's own suite before a release.
+# No secrets are used.
+name: Tests
+on:
+  push:
+    branches: ['prov/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  suite:
+    name: IfcOpenShell ${{ matrix.ifcopenshell }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        ifcopenshell: ['0.9.0.post1']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install IfcOpenShell and pytest
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install -q "ifcopenshell==${{ matrix.ifcopenshell }}" pytest pytest-xdist
+      - name: Catalogue and fields
+        run: |
+          .venv/bin/python tools/check_catalogue.py
+          .venv/bin/python tools/operation_fields.py
+      - name: Suite
+        run: .venv/bin/python -m pytest -q -n auto tests

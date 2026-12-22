@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Tests of the core held to the catalogue's fields and lengths (catalogue 1.48.0, P-403): the core's table is the catalogue's, a
+field an operation does not have is refused, and too long a name is shortened with a note.
+
+    uv run --no-project --with ifcopenshell --with ifc5d --with pytest python -I -m unittest discover -s tests
+"""
+import copy
+import importlib.util
+import json
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path[:0] = [str(ROOT), str(ROOT / "tests"), str(ROOT / "tools")]
+import ifc_model_ops as core  # noqa: E402
+import operation_fields  # noqa: E402
+
+HAS_IFCOPENSHELL = importlib.util.find_spec("ifcopenshell") is not None
+STOREY = {"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}], "grid": None}
+WALL = {"tool": "create_wall", "storey": "Plan 1", "start": [0, 0], "end": [6, 0], "thickness": 0.2, "height": 3, "name": "W"}
+
+
+class FieldsTest(unittest.TestCase):
+    def checked(self, op):
+        cs = core.ChangeSet.__new__(core.ChangeSet)
+        cs.notes = []
+        return cs.checked_fields(op, op["tool"]), cs.notes
+
+    def test_the_table_is_the_catalogues(self):
+        catalogue = json.loads((ROOT / "model-ops.json").read_text(encoding="utf-8"))
+        now = operation_fields.parts((ROOT / "ifc_model_ops.py").read_text(encoding="utf-8"))[1]
+        self.assertEqual(now, operation_fields.table(catalogue), "run python -I tools/operation_fields.py --write")
+        for o in catalogue["operations"]:
+            for e in o["examples"]:
+                self.assertEqual(self.checked(e["operation"]), (e["operation"], []))
+
+    def test_unknown_field(self):
+        for op, why in (({**WALL, "colour": "red"}, "create_wall takes no field colour; its fields are storey, start"),
+                        ({**STOREY, "storeys": [{"name": "A", "elevation": 0, "height": 3}]}, "create_storeys_and_grid: storeys\\[0\\] takes no field height"),
+                        ({**STOREY, "grid": {"x": 1}}, "grid takes no field x")):
+            with self.assertRaisesRegex(core.ModelOpsError, why):
+                self.checked(op)
+        own = {"tool": "set_properties", "ids": [1], "pset": "Own", "properties": {"Any name": 1}}
+        self.assertEqual(self.checked(own), (own, []))  # an object of the model's own names takes any
+
+    def test_lengths(self):
+        op = {**WALL, "name": "n" * 230}
+        was = copy.deepcopy(op)
+        got, notes = self.checked(op)
+        self.assertEqual([len(got["name"]), op == was, len(notes)], [200, True, 1])
+        self.assertIn("name was longer than 200 characters", notes[0])
+        rooms = {"tool": "create_spaces", "storey": "Plan 1", "rooms": [{"at": [1, 1], "index": None, "name": "Hall", "long_name": None, "number": "1" * 80}], "height": None, "default_name": None}
+        self.assertEqual(len(self.checked(rooms)[0]["rooms"][0]["number"]), 60)
+        # what names something in the model is never shortened: it would find nothing, or something else
+        assign = {"tool": "assign", "ids": [1], "storey": None, "material": "m" * 230, "category": None}
+        self.assertEqual(self.checked(assign), (assign, []))
+
+    @unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
+    def test_applied(self):
+        from test_core import base_model
+        model = base_model("IFC4")
+        cs = core.ChangeSet(model)
+        cs.apply([STOREY, {**WALL, "name": "n" * 230}])
+        self.assertEqual([len(model.by_type("IfcWall")[0].Name), sum("shortened" in n for n in cs.notes)], [200, 1])
+        with self.assertRaisesRegex(core.ModelOpsError, r"step 1 \(create_wall\): create_wall takes no field"):
+            core.ChangeSet(model).apply([{**WALL, "lenght": 3}])
+
+
+if __name__ == "__main__":
+    unittest.main()
