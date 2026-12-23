@@ -850,6 +850,10 @@ for every program that models through them: buttons and the mouse, code and AI, 
   parts of one whole makes an assembly inside it, and `remove_assembly` dissolves an inner one in its place. An assembly may go over several
   storeys: it is contained in the lowest, or in `storey`, and each part on another is referenced there, so that it still counts as that
   storey's. An assembly left without parts goes, which a note says. Nothing moves, and every part keeps its GlobalId.
+- **Alike assemblies updated together** (1.71.0, catalogue 1.62.0): `update_alike_assemblies` makes the other assemblies of one's
+  IfcElementAssemblyType like it: parts added, removed, moved and changed, with their openings, doors and windows. Each stays where it
+  stands, and a part with a counterpart keeps its GlobalId and its own data. No property set records the parts: they are paired by where
+  they lie, their class, type and name. `release_assemblies` lets one go of its type, with what the type said of it kept.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

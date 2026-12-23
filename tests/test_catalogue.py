@@ -32,7 +32,7 @@ class CatalogueTest(unittest.TestCase):
 
     def test_every_operation_counted_each_with_an_example(self):
         ops = self.catalogue["operations"]
-        self.assertEqual(len(ops), 157)
+        self.assertEqual(len(ops), 159)
         self.assertTrue(all(o["examples"] for o in ops))
 
     def test_missing_required_key(self):

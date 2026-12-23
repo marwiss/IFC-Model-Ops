@@ -158,5 +158,86 @@ class LevelsTest(Wholes):
         self.assertEqual([[e.Name for e in core._storey_elements(cs.storey(s))] for s in ("Plan 0", "Plan 1")], [["One", "A"], []])
 
 
+class AlikeTest(Wholes):
+    def alike(self, *steps):
+        """Frame (new-5) of A, B, C and the beam R, its copy 10 m north (new-7) and one turned a quarter about [20, 0] (new-8)."""
+        model, cs = self.frame()
+        cs.apply([{"tool": "copy_elements", "ids": ["new-5"], "dx": 0, "dy": 10, "dz": 0},
+                  {"tool": "copy_elements", "ids": ["new-5"], "dx": 0, "dy": 0, "dz": 0, "angle": 90, "about": [20, 0]}] + list(steps))
+        return model, cs, [cs.refs["new-5"], cs.refs["new-7"], cs.refs["new-8"]]
+
+    def guids(self, whole):
+        return {p.GlobalId for p in core._ChangeSet.direct_parts(whole)}
+
+    def spots(self, whole):
+        """Where a whole's parts lie in it, in the first one's plane."""
+        m = core._cs_invert(core._cs_placement(whole.ObjectPlacement))
+        return sorted((p.Name,) + tuple(round(c, 5) + 0.0 for c in core._cs_at(m, core._cs_placement(p.ObjectPlacement)[3])) for p in core._ChangeSet.direct_parts(whole))
+
+    def test_parts_added_removed_moved(self):
+        model, cs, (a, b, c) = self.alike()
+        places, before = [self.world(x) for x in (b, c)], [self.guids(b), self.guids(c)]
+        cs.apply([{"tool": "update_alike_assemblies", "id": "new-5"}])
+        self.assertIn("0 of the 2 other", cs.notes[-1])
+        cs.apply([{"tool": "transform_elements", "ids": ["new-3"], "dx": 1.5, "dy": 0, "dz": 0}, {"tool": "delete_elements", "ids": ["new-2"], "confirm": True},
+                  {"tool": "add_to_assembly", "whole": "new-5", "ids": ["new-6"]}])
+        self.refused(cs, {"tool": "update_alike_assemblies", "id": "new-5"}, "2 parts that")
+        cs.apply([{"tool": "update_alike_assemblies", "id": "new-5", "confirm": True}])
+        self.assertIn("2 of the 2 other assemblies of the type 'F' were made like", cs.notes[-1])
+        self.assertIn("2 parts added, 2 removed, 2 moved and 0 changed", cs.notes[-1])
+        self.assertEqual([self.world(x) for x in (b, c)], places, "each stays where it stands")
+        self.assertEqual([self.spots(b), self.spots(c)], [self.spots(a)] * 2)
+        for whole, had in ((b, before[0]), (c, before[1])):
+            self.assertEqual((len(self.guids(whole) & had), len(self.guids(whole))), (3, 4), "A, C and R keep their GlobalIds")
+        self.assertEqual(len(a.IsDecomposedBy[0].RelatedObjects), 4, "the one they are made like is as it was")
+        self.sound(cs)
+
+    def test_shape_and_one_alone(self):
+        model, cs, (a, b, c) = self.alike()
+        first = cs.refs["new-1"]
+        body = first.Representation.Representations[0].Items[0]
+        body.Depth = 3.1
+        cs.apply([{"tool": "update_alike_assemblies", "id": "new-5", "ids": ["new-7"]}])
+        self.assertIn("0 parts added, 0 removed, 0 moved and 1 changed", cs.notes[-1])
+        depth = lambda w: next(p for p in core._ChangeSet.direct_parts(w) if p.Name == "A").Representation.Representations[0].Items[0].Depth  # noqa: E731
+        self.assertEqual((depth(b), depth(c)), (3.1, 2.5))
+        # Let go of the type, it is left alone, with the kind it had.
+        cs.apply([{"tool": "release_assemblies", "ids": ["new-8"]}])
+        self.assertEqual((c.IsTypedBy, len(a.IsTypedBy[0].RelatedObjects)), ((), 2))
+        self.refused(cs, {"tool": "update_alike_assemblies", "id": "new-8"}, "has no type")
+        self.refused(cs, {"tool": "update_alike_assemblies", "id": "new-5", "ids": ["new-8"]}, "is not another assembly")
+        self.refused(cs, {"tool": "release_assemblies", "ids": ["new-8"]}, "no type to let go of")
+        self.sound(cs)
+
+    def test_made_by_hand_from_another_part(self):
+        """Two rows grouped by themselves, the second with its last column named first: the parts say how they lie, not the placements."""
+        model, cs = self.start(*([column("K", [i, 0]) for i in range(4)] + [column("K", [i, 5]) for i in range(4)] + [beam("R", [0, 0]), beam("R", [0, 5])]
+                                 + [{"tool": "create_assembly", "ids": ["new-1", "new-2", "new-3", "new-4", "new-9"], "name": "One", "type_name": "Row"},
+                                    {"tool": "create_assembly", "ids": ["new-8", "new-5", "new-6", "new-7", "new-10"], "name": "Two", "type_name": "Row"}]))
+        cs.apply([{"tool": "update_alike_assemblies", "id": "new-11"}])
+        self.assertIn("0 of the 1 other", cs.notes[-1])
+        cs.apply([{"tool": "delete_elements", "ids": ["new-3"], "confirm": True}, {"tool": "update_alike_assemblies", "id": "new-11", "confirm": True}])
+        self.assertEqual(sorted(self.world(p)[0] for p in core._ChangeSet.direct_parts(cs.refs["new-12"]) if p.Name == "K"), [0, 1, 3])
+        self.sound(cs)
+
+    def test_a_wall_with_a_door(self):
+        model, cs = self.start({"tool": "create_wall", "storey": "Plan 0", "start": [0, 0], "end": [6, 0], "thickness": 0.2, "height": 2.7, "name": "W"},
+                               {"tool": "create_opening", "wall_id": "new-1", "offset": 1, "width": 0.9, "height": 2.1, "sill": 0, "fill": "door", "name": "D"},
+                               column("P", [3, 1]), {"tool": "create_assembly", "ids": ["new-1", "new-3"], "name": "Unit", "type_name": "U"},
+                               {"tool": "copy_elements", "ids": ["new-4"], "dx": 0, "dy": 8, "dz": 0})
+        other = cs.refs["new-5"]
+        wall = next(p for p in core._ChangeSet.direct_parts(other) if p.is_a("IfcWall"))
+        door = wall.HasOpenings[0].RelatedOpeningElement.HasFillings[0].RelatedBuildingElement
+        cs.apply([{"tool": "edit_element", "id": "new-2", "offset": 2.5}, {"tool": "create_opening", "wall_id": "new-1", "offset": 4.5, "width": 1, "height": 1.2, "sill": 0.9, "fill": "window", "name": "F"},
+                  {"tool": "update_alike_assemblies", "id": "new-4"}])
+        self.assertIn("0 parts added, 0 removed, 0 moved and 1 changed", cs.notes[-1])
+        fills = {o.RelatedOpeningElement.HasFillings[0].RelatedBuildingElement.is_a(): o.RelatedOpeningElement.HasFillings[0].RelatedBuildingElement for o in wall.HasOpenings}
+        self.assertEqual((sorted(fills), fills["IfcDoor"].GlobalId), (["IfcDoor", "IfcWindow"], door.GlobalId))
+        self.assertEqual((self.world(fills["IfcDoor"])[:2], cs.container(fills["IfcWindow"]).Name), ([self.world(cs.refs["new-2"])[0], self.world(cs.refs["new-2"])[1] + 8], "Plan 0"))
+        self.sound(cs)
+        cs.apply([{"tool": "update_alike_assemblies", "id": "new-4"}])
+        self.assertIn("0 of the 1 other", cs.notes[-1], "alike now")
+
+
 if __name__ == "__main__":
     unittest.main()

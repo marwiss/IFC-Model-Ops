@@ -14985,6 +14985,76 @@
           "operation": {"tool": "remove_from_assembly", "ids": ["new-24", "new-25"], "to": "whole"}
         }
       ]
+    },
+    {
+      "name": "update_alike_assemblies",
+      "since": "1.62.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Make the other assemblies of an assembly's type like it, each where it stands.",
+      "description": "Make the other assemblies that share an assembly's type (IfcElementAssemblyType, create_assembly's type_name; copies of an assembly share it) like the one id names, after it was changed: parts that it has and they lack are copied into them, parts that only they have are deleted, and the parts both have get its parts' places, shapes, types and materials, with their openings, doors and windows. ids names some of the others; null is all of them. Each assembly stays where it stands and turned as it is, and a part with a counterpart keeps its GlobalId, name, property sets, classes and groups, which are each one's own. The counterparts are found by where the parts lie in their assemblies, their class, type and name: nothing in the model records them, and no property set of the app's own is written. A mirrored assembly is not known as one: it becomes like the original, not its mirror image, so leave it out. Deleting parts needs confirm: true, which the person gives. A note says how many assemblies were changed and how many parts were added, removed, moved and changed, and how many were alike already. An assembly without a type is refused. release_assemblies lets one go, so that it is left alone.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "update_alike_assemblies"},
+          "id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "ids": {"type": ["array", "null"], "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "minItems": 1, "maxItems": 500},
+          "confirm": {"type": ["boolean", "null"]}
+        },
+        "required": ["tool", "id"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {"type": ["integer", "string"]},
+          "ids": {"type": ["array", "null"], "items": {"type": ["integer", "string"]}},
+          "confirm": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": ["max_ids"],
+      "examples": [
+        {
+          "tool": {"id": "new-4", "ids": null, "confirm": true},
+          "operation": {"tool": "update_alike_assemblies", "id": "new-4", "confirm": true}
+        },
+        {
+          "tool": {"id": "new-4", "ids": ["new-14"], "confirm": null},
+          "operation": {"tool": "update_alike_assemblies", "id": "new-4", "ids": ["new-14"]}
+        }
+      ]
+    },
+    {
+      "name": "release_assemblies",
+      "since": "1.62.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Let assemblies go of their type, so that they are no longer updated with those alike.",
+      "description": "Let assemblies (ids: ids, GlobalIds or refs) go of their type (IfcElementAssemblyType), so that update_alike_assemblies no longer changes them with the others of it. What the type said of them becomes their own: its predefined type (USERDEFINED with its element type as their object type) and its property sets, where they have none of the same name. Their parts and places stay as they are, and the type stays, for the others or for purge_unused. change_type gives an assembly a type again. An assembly without a type is refused.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "release_assemblies"},
+          "ids": {"type": "array", "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "minItems": 1, "maxItems": 500}
+        },
+        "required": ["tool", "ids"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {"type": "array", "items": {"type": ["integer", "string"]}}
+        }
+      },
+      "limits": ["max_ids"],
+      "examples": [
+        {
+          "tool": {"ids": ["new-14"]},
+          "operation": {"tool": "release_assemblies", "ids": ["new-14"]}
+        }
+      ]
     }
   ],
   "tools": [
