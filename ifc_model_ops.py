@@ -33,6 +33,7 @@ Dataregium's copy ``opencde/ifcgraph/ops.py``), so that each copy is a diff away
 and Dataregium names the proposer in the owner histories (``owner_settings``).
 """
 
+import bisect
 import math
 import re
 import sys
@@ -12848,8 +12849,8 @@ class _Grading:
         that the terrain stays closed and is as it was outside. The line is an alignment's (IFC 4.3), or a path [[x, y, z]] in the
         project's coordinates. The volumes are measured between the two surfaces (earth_volumes), those past the ends told by
         themselves, and earthworks writes them as cut_terrain does (note_earth)."""
+        import shapely
         from shapely.geometry import Polygon
-        from shapely.prepared import prep
         e = self.entity(op.get("id"))
         rep, item, points, triangles, flags = self.terrain_of(e)
         frame = _cs_placement(e.ObjectPlacement)
@@ -12874,20 +12875,18 @@ class _Grading:
         for x, y, z, left in places:
             rows.append([tuple(_cs_at(back, [self.u(x + left[0] * a), self.u(y + left[1] * a), self.u(z + b)])) for a, b in section])
             sides.append(turn(left))
-        far = [k for k, f in enumerate(flags) if f != -2]
-        ground = _GroundIndex(points, [triangles[k] for k in far], self.u(1.0))
+        beside = self.grade_beside(points, triangles, rows)
+        ground = _GroundIndex(points, [triangles[k] for k in beside if flags[k] != -2], self.u(1.0))
         spokes = self.grade_spokes(rows, sides, slope, ground, stops)
         ring = [s["toe"] for s in spokes]
         shape = Polygon([p[:2] for p in ring])
         if not shape.is_valid or not shape.exterior.is_ccw:
             raise DataspatiumError("the slopes run into each other, as inside a bend tighter than they are wide; give a steeper slope, or another stretch")
-        near = prep(shape.buffer(self.u(0.001)))
-        x0, y0, x1, y1 = shape.bounds
-        apart, close = [], []
-        for k, t in enumerate(triangles):
-            xs, ys = [points[i][0] for i in t], [points[i][1] for i in t]
-            off = max(xs) < x0 - self.u(0.01) or min(xs) > x1 + self.u(0.01) or max(ys) < y0 - self.u(0.01) or min(ys) > y1 + self.u(0.01)
-            (apart if off or not near.intersects(Polygon(list(zip(xs, ys)))) else close).append(k)
+        near = shape.buffer(self.u(0.001))
+        shapely.prepare(near)
+        close = [k for k, hit in zip(beside, shapely.intersects(near, shapely.polygons([[points[i][:2] for i in triangles[k]] for k in beside]))) if hit] if beside else []
+        chosen = set(close)
+        apart = [k for k in range(len(triangles)) if k not in chosen]
         out, out_flags = [triangles[k] for k in apart], [flags[k] for k in apart]
         points, close, close_flags = self.grade_opened(points, [triangles[k] for k in close], [flags[k] for k in close], shape, rows[0][0])
         points, close, close_flags, inside = self.terrain_split(points, close, close_flags, [p[:2] for p in ring])
@@ -12965,6 +12964,25 @@ class _Grading:
                         stops.append(d)
                 at += legs[n]
         return out, stops
+
+    def grade_beside(self, points, triangles, rows):
+        """The triangles that the road or a slope from it, GRADE_FAR long at most, can reach, by their places in a grid (1.67.0): of a large
+        terrain only a strip along the line is looked at closer. A few beyond it are among them."""
+        size = self.u(self.GRADE_FAR / 4.0)
+        cells = set()
+        for row in rows:
+            for a, b in zip(row, row[1:]):
+                n = max(1, math.ceil(math.dist(a[:2], b[:2]) / size))
+                cells.update((math.floor((a[0] + (b[0] - a[0]) * k / n) / size), math.floor((a[1] + (b[1] - a[1]) * k / n) / size)) for k in range(n + 1))
+        # The slope's reach is four cells and part of one, and a triangle smaller than a cell reaches into the next.
+        wide = range(-6, 7)
+        cells = {(i + di, j + dj) for i, j in cells for di in wide for dj in wide}
+        out = []
+        for k, (i, j, m) in enumerate(triangles):
+            a, b, c = points[i], points[j], points[m]
+            if (a[0] // size, a[1] // size) in cells or max(a[0], b[0], c[0]) - min(a[0], b[0], c[0]) > size or max(a[1], b[1], c[1]) - min(a[1], b[1], c[1]) > size:
+                out.append(k)
+        return out
 
     def grade_spokes(self, rows, sides, slope, ground, stops):
         """Round the section's rows, counter-clockwise seen from above, the slope's lines from its edge to the ground: [{row, col, toe, end}], toe
@@ -13106,10 +13124,16 @@ class _Grading:
         """(cut, fill) in m³ between two surfaces that are not of the same triangles: earth_volumes over their pieces."""
         old = _GroundIndex(points, was, self.u(1.0))
         before, after, pieces, tiny = [], [], [], self.u(1e-4) ** 2
+        boxes = [(min(a[0], b[0], c[0]), min(a[1], b[1], c[1]), max(a[0], b[0], c[0]), max(a[1], b[1], c[1])) for a, b, c in (old.corners(k) for k in range(len(was)))]
         for t in new:
             mine = [points[i] for i in t]
             top = _terrain_plane(*mine)
+            xs, ys = [p[0] for p in mine], [p[1] for p in mine]
+            x0, y0, x1, y1 = min(xs), min(ys), max(xs), max(ys)
             for k in old.beside(mine):
+                box = boxes[k]
+                if box[0] > x1 or box[1] > y1 or box[2] < x0 or box[3] < y0:
+                    continue
                 theirs = old.corners(k)
                 if abs((theirs[1][0] - theirs[0][0]) * (theirs[2][1] - theirs[0][1]) - (theirs[1][1] - theirs[0][1]) * (theirs[2][0] - theirs[0][0])) < tiny:
                     continue
@@ -13144,12 +13168,19 @@ class _GroundIndex:
         xs, ys = [points[i][0] for t in triangles for i in t], [points[i][1] for t in triangles for i in t]
         span = max(max(xs) - min(xs), max(ys) - min(ys)) if xs else metre
         self.size = max(span / max(1.0, min(512.0, math.sqrt(len(triangles) / 2.0))), metre * 0.01)
-        for k, t in enumerate(triangles):
-            for key in self.keys([points[i] for i in t]):
-                self.cells.setdefault(key, []).append(k)
+        size, cells = self.size, self.cells
+        for k, (i, j, m) in enumerate(triangles):
+            a, b, c = points[i], points[j], points[m]
+            ys = range(int(min(a[1], b[1], c[1]) // size), int(max(a[1], b[1], c[1]) // size) + 1)
+            for x in range(int(min(a[0], b[0], c[0]) // size), int(max(a[0], b[0], c[0]) // size) + 1):
+                for y in ys:
+                    if (x, y) in cells:
+                        cells[x, y].append(k)
+                    else:
+                        cells[x, y] = [k]
 
     def keys(self, corners):
-        cell = lambda v: math.floor(v / self.size)
+        cell = lambda v: int(v // self.size)
         xs, ys = [p[0] for p in corners], [p[1] for p in corners]
         return [(i, j) for i in range(cell(min(xs)), cell(max(xs)) + 1) for j in range(cell(min(ys)), cell(max(ys)) + 1)]
 
@@ -13163,7 +13194,7 @@ class _GroundIndex:
     def at(self, x, y):
         """The ground's height, None where there is none."""
         top = None
-        for k in self.cells.get((math.floor(x / self.size), math.floor(y / self.size)), ()):
+        for k in self.cells.get((int(x // self.size), int(y // self.size)), ()):
             a, b, c = self.corners(k)
             d = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
             if not d:
@@ -22421,10 +22452,15 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                         out_flags.append(flags[k] if flags[k] < 0 else 0)
         # A triangle left whole beside a split one may have a new point on its edge: fan it from its centre, on its own plane.
         if added:
-            loose = {i: pts[i] for i in sorted(added)}
+            loose = sorted((pts[i][0], i) for i in added)  # by their x, so that a triangle looks only at those over or under it
+            fine_edge = self.u(1e-9)
             for n in touched + sorted(n for n in inside if all(i < len(points) for i in out_tris[n])):
                 t = out_tris[n]
-                ring = _terrain_ring([pts[i] for i in t], list(t), loose, self.u(1e-9))  # on its edge as the pieces beyond it have it
+                xs = [pts[i][0] for i in t]
+                strip = loose[bisect.bisect_left(loose, (min(xs) - fine_edge, -1)):bisect.bisect_right(loose, (max(xs) + fine_edge, len(pts)))]
+                if not strip:
+                    continue
+                ring = _terrain_ring([pts[i] for i in t], list(t), {i: pts[i] for i in sorted(i for _, i in strip)}, fine_edge)  # on its edge as the pieces beyond it have it
                 if ring is None:
                     continue
                 a, b, c = (pts[i] for i in t)
