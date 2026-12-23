@@ -1191,7 +1191,7 @@ class DocumentTest(unittest.TestCase):
         cs.apply([self.doc(["new-2"], identification="1280-P2020/1", name="Detaljplan for Provby, laga kraft", location=self.PLAN["location"])])
         self.assertEqual([r for r in model.by_type("IfcDocumentReference") if r != guard], [ref], "one reference")
         self.assertEqual(ref.Name, "Detaljplan for Provby, laga kraft")
-        self.assertEqual(ref.Description, None, "the fields as given")
+        self.assertEqual(ref.Description, "Detailed plan", "what is null is kept (1.85.0)")
         self.assertEqual(len(model.by_type("IfcRelAssociatesDocument")), 1, "one relation")
         self.assertEqual(sorted(o.id() for o in rel.RelatedObjects), sorted([site.id(), cs.refs["new-2"].id()]))
         self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])

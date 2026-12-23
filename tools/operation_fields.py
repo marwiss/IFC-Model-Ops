@@ -19,7 +19,7 @@ GIVEN = ("name", "long_name", "description", "object_type", "room_type", "number
          "identification", "text", "revision", "site_name", "type_name", "vertical_datum", "land_id", "edition", "source",
          "panel", "mullion", "transom", "system_description", "mark", "shape_code", "purpose", "role")
 NOT_GIVEN = {("set_group", "name"), ("set_approval", "name"), ("set_approval", "identifier"), ("create_drawing", "sheet"), ("update_drawing", "sheet"),  # found by them
-             ("define_pset_template", "properties"), ("set_document", None), ("set_attributes", None), ("remove_representation", None), ("set_responsible_party", None)}
+             ("define_pset_template", "properties"), ("set_document", None), ("set_library", None), ("set_attributes", None), ("remove_representation", None), ("set_responsible_party", None)}
 ALSO_GIVEN = {("create_cost_item", "category"), ("edit_cost_item", "category"), ("set_constituents", "category"),
               ("create_resource", "category"), ("edit_resource", "category"), ("set_quantities", "method"), ("set_material", "version")}  # elsewhere one of a list of words
 # library_uri is not shortened: a part of an address leads nowhere
