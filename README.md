@@ -993,6 +993,12 @@ for every program that models through them: buttons and the mouse, code and AI, 
   those with openings on their geometry, and compares them with the file's. One that differs by more than 0.1 per cent (0.5 on the geometry)
   gets the reckoned value in the copy, and the report's `quantities` tells of each: element, set, quantity, what it was and what it is now.
   A set of another method of measurement is told of and left, and the model itself is not touched.
+- **Corners in an alignment** (1.91.0, catalogue 1.79.0): a segment in `horizontal` of `create_alignment` and `edit_alignment` takes `turn`, the
+  degrees it goes to the left of the way the segment before ended, so that a path of straight lines is an IfcAlignment without curves put in.
+  IFC joins the two segments with the transition CONTINUOUS, and a note says where the corners are. `alignment_facts` gives `turn` where a
+  line has a corner, whoever drew it. A new `start` or `direction` moves and turns the line as it is; before, it made such a line smooth
+  without a word, up to tens of metres from where it lay. A new `horizontal` without `turn` in its place says which corners went.
+  `grade_terrain` mitres the ground at a corner as at a path's, up to 120 degrees, and a profile swept past a corner is noted.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
