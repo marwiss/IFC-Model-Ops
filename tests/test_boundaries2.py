@@ -136,7 +136,7 @@ class SecondLevelTest(unittest.TestCase):
         before = {b.GlobalId for b in second(model)}
         cs = run(model, {"tool": "edit_element", "id": w.GlobalId, "thickness": 0.3})
         self.assertEqual({b.GlobalId for b in second(model)}, before, "worked out anew, each keeping its GlobalId (1.78.0)")
-        self.assertTrue(any("follow the change" in n for n in cs.notes), cs.notes)
+        self.assertTrue(any("follow the change" in n and " boundaries of " in n for n in cs.notes), cs.notes)
         self.as_computed(model)
         # A second level another program wrote is not touched, which a note says.
         for b in second(model):

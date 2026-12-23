@@ -40,7 +40,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.82.0"
+__version__ = "1.82.1"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -6450,6 +6450,17 @@ class _Shapes:
             if not f["upright"]:
                 raise DataspatiumError("%s lies, so it takes start and end; outline is a standing element's" % label)
             corners = self.shape_outline(op["outline"])
+        held, going, follow = self.ports_held(e, item), [], self.follows(op)
+        if follow and held["ports"]:
+            up = 0.0 if base is None else base - f["base"]
+            if f["upright"]:
+                moves, turned = [[0.0, 0.0, up], [0.0, 0.0, up + depth - f["depth"]]], False
+                moves = moves if f["d"][2] > 0 else moves[::-1]
+            else:
+                a, b = (start, end) if any(laid) else (f["start"], [p + c * (depth - f["depth"]) for p, c in zip(f["end"], f["d"])])
+                moves = [[q[0] - p[0], q[1] - p[1], up] for p, q in ((f["start"], a), (f["end"], b))]
+                turned = abs((b[0] - a[0]) * f["d"][1] - (b[1] - a[1]) * f["d"][0]) > 1e-6 or (b[0] - a[0]) * f["d"][0] + (b[1] - a[1]) * f["d"][1] < 0
+            going = self.shape_follows(e, held, [_cs_turn(f["S"], d) for d in moves], turned)
         # The step is checked; now the element changes.
         if corners is not None:
             back = _cs_invert(f["M"])
@@ -6480,6 +6491,10 @@ class _Shapes:
             self.shift(e, f["S"], (u(start[0] - f["start"][0]), u(start[1] - f["start"][1]), 0.0))
         if base is not None and abs(base - f["base"]) > 1e-9:
             self.shift(e, f["S"], (0.0, 0.0, u(base - f["base"])))
+        if held["ports"]:
+            self.place_held_ports(e, item, held)
+            self.carry_along(going)
+            self.ends_apart(e, held, follow)
         self.touch(e)
 
     def shape_outline(self, outline):
@@ -10471,7 +10486,7 @@ class _SecondBoundaries:
         if asked:
             self.notes.append("%d second-level boundaries of %d spaces" % (count, len(wanted) - len(unread)))
         else:
-            self.notes.append("the second-level boundaries follow the change: %d of %d spaces are worked out anew" % (count, len(wanted) - len(unread)))
+            self.notes.append("the second-level boundaries follow the change: %d boundaries of %d spaces are worked out anew" % (count, len(wanted) - len(unread)))
         if outside:
             self.notes.append("%d spaces on the other side were not among those given, so the boundaries to them have no CorrespondingBoundary; leave spaces null for all" % len(outside))
         if unread:
@@ -12823,15 +12838,16 @@ class _Pipes:
                     out.append((p, q, owner))
         return out
 
-    def flow_following(self, moved, d):
+    def flow_following(self, moved, d, ports=None):
         """What a move by d (metres, in the project's axes) of distribution elements takes along so that the rest of the run stays where it is:
         ([the fittings and valves between, which go along whole], [the segments made longer or shorter, as run_of has them after the move]).
-        A segment follows along its own line only, a drawn path in the last stretches of it that the move lies in."""
+        A segment follows along its own line only, a drawn path in the last stretches of it that the move lies in. With ports (ids) only what
+        is connected to those of the ports of what moves."""
         ids, along, ends, todo = {e.id() for e in moved}, [], {}, list(moved)
         while todo:
             e = todo.pop(0)
-            for _, port, other in self.flow_links(e):
-                if other.id() in ids:
+            for mine, port, other in self.flow_links(e):
+                if other.id() in ids or ports is not None and mine.id() not in ports and any(e.id() == x.id() for x in moved):
                     continue
                 if other.is_a("IfcFlowSegment"):
                     run, held = ends.setdefault(other.id(), (self.runnable(other.id(), "what is connected"), set()))
@@ -12899,13 +12915,105 @@ class _Pipes:
         if along:
             self.note_once("%s went along, connected to what moved" % _ifc_list([self.full_label(x) for x in along], 10))
 
-    def note_apart(self, moved):
-        """Without follow: the connections that the move pulls apart, which IFC's relationship alone does not show."""
+    def note_apart(self, moved, ports=None):
+        """Without follow: the connections that the move pulls apart, which IFC's relationship alone does not show; with ports (ids) only
+        those of the ports of what moves."""
         ids = {e.id() for e in moved}
-        left = {q.id(): other for e in moved if e.is_a("IfcDistributionElement") for _, q, other in self.flow_links(e) if other.id() not in ids}
+        left = {q.id(): other for e in moved if e.is_a("IfcDistributionElement") for p, q, other in self.flow_links(e) if other.id() not in ids and (ports is None or p.id() in ports)}
         if left:
             self.note_once("%s stayed and no longer meets what moved, though they are connected; move with follow true to take the connected ends along" % _ifc_list(
                 list(dict.fromkeys(self.full_label(x) for x in left.values())), 10))
+
+    # -- the ports of an element that edit_element makes longer, shorter or lays elsewhere (P-1576, 1.82.1)
+    def ports_held(self, e, item):
+        """What place_held_ports needs of an element of one extruded profile before it changes: its placed ports with their matrices in its
+        own coordinates, and its body's foot, way and depth there (file units)."""
+        E, ports = _cs_placement(getattr(e, "ObjectPlacement", None)), []
+        for p in self.own_ports(e) if E is not None else ():
+            m = _cs_placement(p.ObjectPlacement) if self.movable(p) else None
+            if m is not None:
+                ports.append((p, _cs_compose(_cs_invert(E), m), m[3]))
+        return {"ports": ports, "body": self.body_line(item)}
+
+    @staticmethod
+    def body_line(item):
+        m = _cs_axes(item.Position)
+        return m[3], _cs_turn(m, _cs_unit([float(c) for c in item.ExtrudedDirection.DirectionRatios])), float(item.Depth)
+
+    def held_end(self, held, local):
+        """0 or 1 for a port in the plane of the body's foot or of its far end, None for one between them or elsewhere."""
+        o, way, depth = held["body"]
+        t = _cs_dot([a - b for a, b in zip(local[3], o)], way)
+        return next((k for k, end in enumerate((0.0, depth)) if abs(t - end) < self.u(0.002)), None)
+
+    def place_held_ports(self, e, item, held):
+        """The ports of ports_held where they belong on the changed body: one at an end goes with that end, one between them stays where it
+        was along the body, and one that the body no longer reaches is told."""
+        o, way, depth = held["body"]
+        o2, way2, depth2 = self.body_line(item)
+        E, beyond = _cs_placement(e.ObjectPlacement), []
+        by = [a - b for a, b in zip(o2, o)]
+        for p, local, _ in held["ports"]:
+            k, t = self.held_end(held, local), _cs_dot([a - b for a, b in zip(local[3], o)], way)
+            if k is None:  # along the body it stays where it is
+                along = _cs_dot(by, way)
+                go = [c - along * w for c, w in zip(by, way)]
+                if 0 < t < depth and not -self.u(0.002) < t - along < depth2 + self.u(0.002):
+                    beyond.append(p)
+            else:
+                go = [c + (b * depth2 - a * depth if k else 0.0) for c, a, b in zip(by, way, way2)]
+            new = local[:3] + [[a + b for a, b in zip(local[3], go)]]
+            above = _cs_placement(p.ObjectPlacement.PlacementRelTo)
+            self.set_local(p.ObjectPlacement, _cs_compose(_cs_invert(above), _cs_compose(E, new)))
+        if beyond:
+            self.note_once("%s of %s lies beyond its new end; move it with transform_elements or remove it" % (_ifc_list(["the port %s" % self.element_label(p) for p in beyond], 5), self.full_label(e)))
+
+    def shape_follows(self, e, held, moves, turned):
+        """What the ends of an element that changes take along (follow of edit_element), checked before anything changes: moves the
+        displacements of its foot and its far end (metres, in the project's axes). [(the displacement, the elements that go along whole,
+        the segments made longer or shorter)] for flow_following's."""
+        at = {k: {p.id() for p, local, _ in held["ports"] if self.held_end(held, local) == k} for k in (0, 1)}
+        going = [(moves[0], at[0] | at[1])] if math.dist(*moves) < 5e-7 else [(moves[k], at[k]) for k in (0, 1)]
+        out, seen = [], set()
+        stiff = [x for _, _, x in self.flow_links(e) if not x.is_a("IfcFlowSegment")] if turned else []
+        if stiff:
+            raise DataspatiumError("%s turns, and %s, connected to it, would no longer lie in its line; leave follow out, or make the fitting anew" % (self.full_label(e), self.full_label(stiff[0])))
+        for d, ports in going:
+            if math.hypot(*d) < 5e-7:
+                continue
+            along, runs = self.flow_following([e], d, ports)
+            both = [x for x in along + [r["e"] for r in runs] if x.id() in seen]
+            if both:
+                raise DataspatiumError("%s is connected to both ends of %s, which do not move alike, so it cannot follow; leave follow out" % (self.full_label(both[0]), self.full_label(e)))
+            seen |= {x.id() for x in along} | {r["e"].id() for r in runs}
+            out.append((d, along, runs))
+        return out
+
+    def carry_along(self, going):
+        """The elements and segments of shape_follows moved and drawn anew."""
+        world = _cs_axes(None)
+        for d, along, runs in going:
+            for x in along:
+                self.seat(x)
+            loose = [p for x in along for p in self.own_ports(x) if self.movable(p) and not self.placed_in(p, x)]
+            by = tuple(self.u(c) for c in d)
+            if along or loose:
+                self.relocate(along + loose, lambda x, plane, by=by: self.shift(x, world, by), "move")
+            for run in runs:
+                self.write_run(run)
+            self.note_flow(along, runs)
+
+    def ends_apart(self, e, held, follow):
+        """After a change: the connections of the element whose ports lay together before and no longer do, noted, or refused with follow."""
+        before, apart = {p.id(): at for p, _, at in held["ports"]}, set()
+        for p, q, other in self.flow_links(e):
+            a, b = _cs_placement(p.ObjectPlacement), _cs_placement(getattr(q, "ObjectPlacement", None))
+            if p.id() in before and a is not None and b is not None and math.dist(a[3], b[3]) > self.u(0.002) and math.dist(before[p.id()], a[3]) > self.u(0.0005):
+                if follow:
+                    raise DataspatiumError("%s would no longer meet %s, though they are connected; leave follow out" % (self.full_label(other), self.full_label(e)))
+                apart.add(p.id())
+        if apart:
+            self.note_apart([e], apart)
 
     # -- the operations
     def op_split_segment(self, op):
@@ -22722,7 +22830,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
     def copy_class(self, e):
         """IfcOpenShell's copy_class of e, with the model's get_inverse giving its relationships in the order of their ids while it
         runs (1.35.0): copy_class copies them as it meets them, and a set's own order is not the same from one run to the next, so
-        the copies' derived GlobalIds would not be either."""
+        the copies' derived GlobalIds would not be either. Its disconnect_port empties FlowDirection on the copies' ports and on those the
+        originals' are connected to, and its unassign_port leaves the originals' ports in a set's order: both are put back (1.82.1)."""
         import ifcopenshell.api.root
         m = self.m
         inverse = m.get_inverse
@@ -22730,11 +22839,24 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         def ordered(*args, **kwargs):
             got = inverse(*args, **kwargs)
             return dict.fromkeys(sorted(got, key=lambda x: x.id())).keys() if isinstance(got, (set, frozenset)) else got
+        ports = [e] if e.is_a("IfcPort") else self.own_ports(e)
+        flows = [(p, p.FlowDirection) for p in ports if p.is_a("IfcDistributionPort")]
+        flows += [(q, q.FlowDirection) for p in ports for r in self.port_links(p) for q in (r.RelatingPort, r.RelatedPort) if q is not None and q.is_a("IfcDistributionPort")]
+        nests = [(r, list(r.RelatedObjects)) for r in (getattr(e, "IsNestedBy", None) or ()) if any(p.is_a("IfcPort") for p in r.RelatedObjects or ())]
         m.get_inverse = ordered
         try:
             copy = ifcopenshell.api.root.copy_class(m, product=e)
         finally:
             del m.get_inverse
+        for r, order in nests:
+            if list(r.RelatedObjects) != order:
+                r.RelatedObjects = order
+        twins = [copy] if e.is_a("IfcPort") else sorted(self.own_ports(copy), key=lambda p: p.id())  # copied one by one in the order of ports
+        was = {p.id(): flow for p, flow in flows}
+        flows += [(q, was[p.id()]) for p, q in zip(ports, twins) if p.id() in was and len(twins) == len(ports)]
+        for p, flow in flows:
+            if p.FlowDirection != flow:
+                p.FlowDirection = flow
         self.unshare_drawings(copy)
         self.share_phases(e, copy)
         return copy
@@ -23335,7 +23457,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         if "name" in fields and not e.is_a("IfcRoot"):
             raise DataspatiumError("%s #%d has no name to change" % (e.is_a(), e.id()))
         ends = []
-        if self.follows(op) and not (kind == "wall" and (op.get("start") is not None or op.get("end") is not None)):
+        if self.follows(op) and not (kind == "wall" and (op.get("start") is not None or op.get("end") is not None)) and not (kind == "shape" and self.flow_links(e)):
             self.note_once("follow takes along the walls joined to a wall whose start or end changes; nothing here does")
         if self.follows(op) and kind == "wall" and (op.get("start") is not None or op.get("end") is not None):
             ends, corner = self.following_ends(e, op)

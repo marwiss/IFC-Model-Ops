@@ -936,6 +936,13 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Where a service life comes from** (1.82.0, catalogue 1.72.0): `set_service_life` takes `source`, and `service_lives` reads both back.
 - **A wall's Axis in Plan/Axis** (1.82.0, catalogue 1.72.0): a new wall's axis is written in the context Plan/Axis/GRAPH_VIEW; a wall that has it
   in Model/Axis is read and changed as before.
+- **Ports go with the ends of a pipe** (1.82.1, catalogue 1.72.1): when `edit_element` changes the length, start, end or base of a pipe, a duct,
+  a cable or another extruded element, the ports at its ends go along; they stayed behind before. `follow` makes the connected segments longer
+  or shorter and takes the fittings along, or is refused; without it a note tells what no longer meets.
+- **Copies and cuts leave the flow directions alone** (1.82.1): `copy_elements`, `split_segment` and a tee emptied `FlowDirection` on the originals'
+  ports and on their neighbours', and could change the order of the originals' ports (IfcOpenShell's `copy_class`). They keep both now, and the
+  copies have the originals' directions.
+- **The note on second-level boundaries** (1.82.1) says how many boundaries of how many spaces were worked out anew.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
