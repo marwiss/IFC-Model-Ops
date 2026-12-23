@@ -15365,7 +15365,8 @@ class _Alike:
         has and they lack are copied into them, parts only they have are deleted (with confirm), and those both have get its parts'
         place, shape, type and material, with their openings, doors and windows. Each assembly stays where it stands, turned as it
         is, and a part that has a counterpart keeps its GlobalId, name, property sets, classes and groups. The counterparts are found
-        by where the parts lie, their class, type and name (pair_up). Everything is read first, and a note says how many are changed."""
+        by where the parts lie, their class, type and name (pair_up). One that is a mirror image of it (reflects, 1.78.0) is made its mirror
+        image again, its shapes mirrored as far as mirror_elements mirrors them. Everything is read first, and a note says how many are changed."""
         a = self.assembly_of(op.get("id"))
         t, others = self.alike_to(a)
         if op.get("ids") is not None:
@@ -15379,28 +15380,120 @@ class _Alike:
         if not self.direct_parts(a):
             raise DataspatiumError("%s has no parts, so the others cannot be made like it" % self.full_label(a))
         plans, memo, total = [], {}, {"added": 0, "removed": 0, "moved": 0, "changed": 0}
-        for o in others:
-            f = self.laid_on(a, o)
-            d = dict(self.difference(a, o, f, memo), top=True, look=False)
-            n = dict.fromkeys(total, 0)
-            rest = self.tally(d, n)
-            if rest or any(n.values()):
-                plans.append((d, f))
-            for k in total:
-                total[k] += n[k]
-        if total["added"] > self.MAX_IDS:
-            raise DataspatiumError("at most %d copies in one step; this makes %d: name some of the assemblies in ids" % (self.MAX_IDS, total["added"]))
-        if total["removed"] and op.get("confirm") is not True:
-            raise DataspatiumError("%d parts that %s does not have would be deleted from the others, which needs confirm: true, which the person gives" % (total["removed"], self.full_label(a)))
-        for d, f in plans:
-            copies = {}
-            self.take_after(d, f, copies)
-            self.copy_connections(copies)
-            self.touch(d["o"])
+        reflected = [o for o in others if self.reflects(a, o)]
+        turned = []
+        try:
+            for o in reflected:  # a mirror image is mirrored where it stands, made like a, and mirrored back (1.78.0)
+                turned.append(o)
+                self.reflect(o)
+            for o in others:
+                f = self.laid_on(a, o)
+                d = dict(self.difference(a, o, f, memo), top=True, look=False)
+                n = dict.fromkeys(total, 0)
+                rest = self.tally(d, n)
+                if rest or any(n.values()):
+                    plans.append((d, f))
+                for k in total:
+                    total[k] += n[k]
+            if total["added"] > self.MAX_IDS:
+                raise DataspatiumError("at most %d copies in one step; this makes %d: name some of the assemblies in ids" % (self.MAX_IDS, total["added"]))
+            if total["removed"] and op.get("confirm") is not True:
+                raise DataspatiumError("%d parts that %s does not have would be deleted from the others, which needs confirm: true, which the person gives" % (total["removed"], self.full_label(a)))
+            for d, f in plans:
+                copies = {}
+                self.take_after(d, f, copies)
+                self.copy_connections(copies)
+                self.touch(d["o"])
+        finally:
+            for o in turned:
+                self.reflect(o)
         alike = len(others) - len(plans)
-        self.notes.append("%d of the %d other assemblies of the type %r %s made like %s: %d parts added, %d removed, %d moved and %d changed%s" % (
+        self.notes.append("%d of the %d other assemblies of the type %r %s made like %s: %d parts added, %d removed, %d moved and %d changed%s%s" % (
             len(plans), len(others), _ifc_text(t.Name) or "", "was" if len(plans) == 1 else "were", self.element_label(a), total["added"], total["removed"], total["moved"], total["changed"],
-            "; %d %s alike already" % (alike, "was" if alike == 1 else "were") if alike else ""))
+            "; %d %s alike already" % (alike, "was" if alike == 1 else "were") if alike else "",
+            "; %d %s mirrored and still %s" % ((len(reflected),) + (("is", "is") if len(reflected) == 1 else ("are", "are"))) if reflected else ""))
+
+    # -- mirror images (1.78.0)
+    def lying_points(self, whole):
+        """{part_key: [(x + iy, z)]} of a whole's parts and what stands in their openings, in metres of the world: the middle of a wall's
+        line, of an element's body, or its origin. A mirror image of an element has its middle where the mirror image of the middle is."""
+        out, world = {}, _cs_axes(None)
+
+        def middle(e):
+            if e.is_a("IfcWall"):
+                try:
+                    f = self.wall_frame(e)
+                    m = _cs_placement(self.container(e).ObjectPlacement)
+                    return _cs_at(m, [self.u((f["start"][0] + f["end"][0]) / 2.0), self.u((f["start"][1] + f["end"][1]) / 2.0), 0.0])
+                except (DataspatiumError, AttributeError, TypeError):
+                    pass
+            pts = self.corners_in(e, world)
+            return [sum(p[k] for p in pts) / len(pts) for k in range(3)] if pts else self.lies(e)[3]
+
+        def walk(e):
+            c = middle(e)
+            out.setdefault(self.part_key(e), []).append((complex(c[0], c[1]) * self.scale, c[2] * self.scale))
+            for held in self.below(e).values():
+                for x in held:
+                    walk(x)
+        for p in self.direct_parts(whole):
+            walk(p)
+        return out
+
+    @staticmethod
+    def most_laid(mine, theirs, mirrored):
+        """The most of the points of `mine` that an upright move of them, mirrored or not, lays on those of the same kind in `theirs`."""
+        near = 0.02
+        shared = sorted((k for k in mine if k in theirs), key=lambda k: (len(mine[k]) * len(theirs[k]), str(k)))
+        a = [(k, p) for k in shared for p in mine[k][:3]][:8]
+        best, tried = 0, set()
+        for i, (k, (p, h)) in enumerate(a):
+            for l, (q, g) in a[i + 1:]:
+                if abs(q - p) < 0.1:
+                    continue
+                for p2, h2 in theirs[k][:12]:
+                    for q2, g2 in theirs[l][:12]:
+                        if abs(abs(q2 - p2) - abs(q - p)) > near or abs((g2 - h2) - (g - h)) > near:
+                            continue
+                        u = (q2 - p2) / ((q - p).conjugate() if mirrored else q - p)
+                        u /= abs(u)
+                        t = p2 - u * (p.conjugate() if mirrored else p)
+                        key = (round(u.real, 3), round(u.imag, 3), round(t.real, 2), round(t.imag, 2), round(h2 - h, 2))
+                        if key in tried:
+                            continue
+                        tried.add(key)
+                        hit = 0
+                        for n in shared:
+                            free = list(theirs[n])
+                            for z, up in mine[n]:
+                                at = u * (z.conjugate() if mirrored else z) + t
+                                got = next((x for x in free if abs(x[0] - at) <= near and abs(x[1] - up - h2 + h) <= near), None)
+                                if got is not None:
+                                    free.remove(got)
+                                    hit += 1
+                        best = max(best, hit)
+        return best
+
+    def reflects(self, a, o):
+        """Whether the assembly o is a mirror image of a: mirrored, more of a's parts and doors lie on its own than any move or turn of a
+        lays there. As many either way, as in an assembly that is its own mirror image, is no mirror image. One with assemblies in it is
+        never read as one."""
+        if any(p.is_a("IfcElementAssembly") for w in (a, o) for p in self.direct_parts(w)):
+            return False
+        mine, theirs = self.lying_points(a), self.lying_points(o)
+        return self.most_laid(mine, theirs, True) > self.most_laid(mine, theirs, False)
+
+    def reflect(self, o):
+        """The parts of the assembly o mirrored in the plane through its origin along its own x axis; twice leaves them as they were."""
+        storey = self.container(o)
+        m = _cs_compose(_cs_invert(_cs_placement(storey.ObjectPlacement)), self.lies(o))
+        at, x = [c * self.scale for c in m[3][:2]], m[0]
+        notes, changed = list(self.notes), dict(self.changed)
+        group = []
+        for p in self.direct_parts(o):
+            group += [x_ for x_ in self.with_fillings(p) if x_ not in group]
+        self.mirror_group(group, at, [at[0] + x[0], at[1] + x[1]])
+        self.notes[:], self.changed = notes, changed
 
     def op_release_assemblies(self, op):
         """Assemblies let go of their type (1.71.0), so that update_alike_assemblies leaves them alone: what the type said of them, its
@@ -21009,6 +21102,18 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             raise DataspatiumError("%s lies in no storey, so it has no place in another storey to be copied to" % what)
         return c
 
+    def storey_by(self, stood, home, storey):
+        """The storey of a copy of what stands in `stood`, when its whole goes from the storey `home` to `storey`: as far from it as
+        `stood` is from home, or the nearest to that height in the building, the lower of two as near (1.78.0)."""
+        if stood is None or home is None or stood == home or not stood.is_a("IfcBuildingStorey"):
+            return storey
+        level = _topo_elevation(storey, self.scale) + _topo_elevation(stood, self.scale) - _topo_elevation(home, self.scale)
+        found = min(self.storeys_beside(storey), key=lambda s: (round(abs(_topo_elevation(s, self.scale) - level), 6), _topo_elevation(s, self.scale)))
+        if abs(_topo_elevation(found, self.scale) - level) > 0.01:
+            self.note_once("no storey lies %.4g m over storey %s, so the copies of what stands in %s stand in %s, the nearest" % (
+                level - _topo_elevation(storey, self.scale), self.storey_label(storey), self.storey_label(stood), self.storey_label(found)))
+        return found
+
     def settle_in(self, e, new, storey, copies):
         """Put new, the copy of e, in a storey: contained there (or in the copy of the space e is in), a space
         aggregated in it, and referenced in none of the storeys e is referenced in."""
@@ -21046,8 +21151,11 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             self.note_once("the copies lie where the elements they were copied from lie: move or mirror them next")
         d = (self.u(dx), self.u(dy), self.u(dz))
         top, copies = int(self.m.get_max_id() or 0), {}
+        homed = {}  # by the id of what is copied: the storey its top one lies in
         for e in tops:
+            had = set(copies)
             self.copy_product(e, copies)
+            homed.update((k, homes[e.id()]) for k in copies if k not in had and storey is not None)
         # What is placed in one of them without being its part (a covering in a space, IFC4 and later): in the copy, where it was.
         for e in sorted((x for x in group if x.id() not in copies), key=lambda x: sum(self.placed_in(x, y) for y in group)):
             if e.id() not in copies:
@@ -21075,8 +21183,12 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                             r.PlacementRelTo = spot
                     new.ObjectPlacement = spot
                     self.drop(old)
+            stood = {k: self.container(self.m.by_id(k)) for k in homed}
             for k, new in copies.items():
-                self.settle_in(self.m.by_id(k), new, storey, copies)
+                self.settle_in(self.m.by_id(k), new, self.storey_by(stood.get(k), homed.get(k), storey), copies)
+            for k, home in stood.items():  # a part of a whole over several storeys (1.78.0): as far from the whole's as the original's is
+                if copies[k].is_a("IfcElement") and self.whole_of(self.m.by_id(k)) is not None:
+                    self.set_home(copies[k], self.storey_by(home, homed[k], storey))
         if dx or dy or dz or turns:
             made = list(copies.values())
             for new in made:
@@ -37773,13 +37885,19 @@ def _storey_bounds(storey, scale):
 
 
 def _topo_elevation(storey, scale):
+    """A storey's height in metres above its building's own zero: its Elevation, or without one (IFC 4.3 deprecates it) its placement's
+    height over its building's placement (1.78.0; before, over the world's zero), or over the world's when it is in no building."""
     if storey.Elevation is not None:
         return float(storey.Elevation) * scale
-    try:
-        import ifcopenshell.util.placement as placement
-        return float((getattr(placement, "get_local_placement", None) or placement.get_placement)(storey.ObjectPlacement)[2][3]) * scale  # get_placement since 0.9.1
-    except Exception:
+    own = _cs_placement(storey.ObjectPlacement) if storey.ObjectPlacement is not None else None
+    if own is None:
         return 0.0
+    up, base = storey, None
+    while up is not None and not up.is_a("IfcBuilding"):
+        up = next((r.RelatingObject for r in (getattr(up, "Decomposes", None) or ()) if r.is_a("IfcRelAggregates")), None)
+    if up is not None and up.ObjectPlacement is not None:
+        base = _cs_placement(up.ObjectPlacement)
+    return (float(own[3][2]) - (float(base[3][2]) if base is not None else 0.0)) * scale
 
 
 def _ifc_topology(model, tolerance=None, storeys=None, shapes=False):

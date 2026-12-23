@@ -238,6 +238,46 @@ class AlikeTest(Wholes):
         cs.apply([{"tool": "update_alike_assemblies", "id": "new-4"}])
         self.assertIn("0 of the 1 other", cs.notes[-1], "alike now")
 
+    def test_mirrored(self):
+        """A copy whose parts were mirrored is made the mirror image again, not a turned copy (1.78.0)."""
+        model, cs = self.start(column("A", [1, 1]), column("B", [4, 1]), column("C", [7, 3], size=0.3),
+                               {"tool": "create_wall", "storey": "Plan 0", "start": [1, 0], "end": [6, 0], "thickness": 0.2, "height": 2.7, "name": "W"},
+                               {"tool": "create_opening", "wall_id": "new-4", "offset": 1, "width": 0.9, "height": 2.1, "sill": 0, "fill": "door", "name": "D"},
+                               {"tool": "create_assembly", "ids": ["new-1", "new-2", "new-3", "new-4"], "name": "F", "type_name": "F"},
+                               {"tool": "copy_elements", "ids": ["new-6"], "dx": 0, "dy": 0, "dz": 0})
+        other = cs.refs["new-7"]
+        cs.apply([{"tool": "mirror_elements", "ids": [p.id() for p in core._ChangeSet.direct_parts(other)], "start": [0, -2], "end": [1, -2]}])
+        lie = lambda: {p.Name: self.world(p) for p in core._ChangeSet.direct_parts(other)}  # noqa: E731
+        was, guids = lie(), self.guids(other)
+        cs.apply([{"tool": "update_alike_assemblies", "id": "new-6"}])
+        self.assertIn("0 of the 1 other", cs.notes[-1])
+        self.assertIn("1 is mirrored", cs.notes[-1])
+        self.assertEqual(lie(), was)
+        cs.apply([{"tool": "transform_elements", "ids": ["new-3"], "dx": 1, "dy": 1, "dz": 0}, column("X", [3, 2]), {"tool": "add_to_assembly", "whole": "new-6", "ids": ["new-8"]},
+                  {"tool": "edit_element", "id": "new-5", "offset": 2}, {"tool": "update_alike_assemblies", "id": "new-6"}])
+        self.assertEqual(lie(), dict(was, C=[8, -8, 0], X=[3, -6, 0]))
+        self.assertTrue(guids < self.guids(other))
+        doors = sorted((d for d in model.by_type("IfcDoor")), key=lambda d: d.id())
+        self.assertEqual([self.world(d)[1] for d in doors], [0, -4])
+        middle = [sum(p[0] for p in cs.corners_in(d, core._cs_axes(None))) / len(cs.corners_in(d, core._cs_axes(None))) for d in doors]
+        self.assertAlmostEqual(middle[0], middle[1], 2)
+        self.sound(cs)
+
+    def test_copy_to_storeys(self):
+        """An assembly over two storeys copied to another: each part stands as far from the whole's storey as the original (1.78.0)."""
+        model, cs = self.start({"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 3", "elevation": 9}], "grid": None}, column("A", [1, 1]), column("B", [1, 1], "Plan 1"),
+                               {"tool": "create_wall", "storey": "Plan 1", "start": [0, 0], "end": [6, 0], "thickness": 0.2, "height": 2.7, "name": "W"},
+                               {"tool": "create_opening", "wall_id": "new-3", "offset": 1, "width": 0.9, "height": 2.1, "sill": 0, "fill": "door", "name": "D"},
+                               {"tool": "create_assembly", "ids": ["new-1", "new-2", "new-3"], "name": "Tower"},
+                               {"tool": "copy_elements", "ids": ["new-5"], "dx": 0, "dy": 0, "dz": 0, "storeys": ["Plan 2", "Plan 3"]})
+        homes = lambda ref: {p.Name: cs.container(p).Name for p in core._ChangeSet.direct_parts(cs.refs[ref])}  # noqa: E731
+        self.assertEqual(homes("new-5"), {"A": "Plan 0", "B": "Plan 1", "W": "Plan 1"})
+        self.assertEqual(homes("new-6"), {"A": "Plan 2", "B": "Plan 3", "W": "Plan 3"})
+        self.assertEqual(homes("new-7"), {"A": "Plan 3", "B": "Plan 3", "W": "Plan 3"})
+        self.assertEqual(sorted(cs.container(d).Name for d in model.by_type("IfcDoor")), ["Plan 1", "Plan 3", "Plan 3"])
+        self.assertTrue(any("no storey lies 3 m over" in n for n in cs.notes), cs.notes)
+        self.sound(cs)
+
 
 if __name__ == "__main__":
     unittest.main()
