@@ -61,9 +61,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   (installed as `ifc_model_ops.json` beside the module), which `ifc_model_ops.catalogue()` reads. It has no dependencies: install
   IfcOpenShell yourself (the core is tested with 0.9.0.post1 and 0.9.1). Lock a tag, for example with uv:
 
-      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.76.0"
+      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.86.0"
 
-  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.76.0"`. The licence's attribution
+  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.86.0"`. The licence's attribution
   (below) applies to every program that installs it.
 - **A material's class** (1.8.0, catalogue 1.4.0): `set_classification` and `remove_classification` take `materials`, the names
   of the model's materials, beside `ids` or instead of them. IfcRelAssociatesClassification relates no resource, and
@@ -974,6 +974,11 @@ for every program that models through them: buttons and the mouse, code and AI, 
   does becomes longer or shorter, and there it stops; before, a segment across the move refused it. The step is refused, with nothing changed,
   when the move reaches equipment, a terminal, something nested in what stays or something another organisation answers for, when a segment would
   be too short, and when a loop would have to go two ways. A note names each pipe whose fall changed.
+- **A wall adds no context to the project** (1.86.1, catalogue 1.75.0): in a file without a Plan context a wall's axis is written in Model/Axis, as
+  before 1.82.0, and in Plan/Axis when the file has one. A Plan context made for the wall changed `IfcProject.RepresentationContexts`, so two
+  people who each drew a wall in the same version got a conflict when their versions were merged. A client gives a new model its Plan
+  context, with Axis and Annotation, from the start with `ChangeSet.new_plan_contexts()`. `create_context`, `create_property_line`, `create_plan_symbols`, `create_dimension` for a level
+  dimension outside a drawing, and `append_type`, `append_element` and `lift_type` of what has a plan representation still make it when it is missing.
 - **Round openings** (1.87.0, catalogue 1.76.0): `create_opening` and `create_slab_opening` take `diameter`, for a round opening or recess
   with an IfcCircleProfileDef. In a wall `offset` and `sill` are where the square around the circle starts, in a slab `at` is its centre;
   in a sloping slab it is drawn in straight pieces. `edit_element` takes `diameter` too, the net quantities lose the circle, and a wall
@@ -1044,7 +1049,7 @@ alone. Its tools:
 example with Claude Code `claude mcp add ifc-model-ops -- ifc-model-ops-mcp` where the package is installed, or without
 installing it:
 
-    uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.76.0" ifc-model-ops-mcp
+    uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.86.0" ifc-model-ops-mcp
 
 Errors, in both, are objects `{code, message, step, field, hint}`. `code` is one of `validation_error`, `unknown_operation`,
 `limit_exceeded` (a limit of the catalogue, named in the hint), `not_found`, `model_error`, `already_applied`, `invalid_path`,

@@ -5699,7 +5699,7 @@ class DrawingTest(unittest.TestCase):
         cs.apply([{"tool": "remove_drawing", "id": "Section A", "confirm": True}])
         self.assertEqual(self.left(model), {})
         self.assertEqual(len(model.by_type("IfcWall")), before)
-        self.assertEqual(sorted(c.ContextIdentifier for c in model.by_type("IfcGeometricRepresentationSubContext")), ["Axis", "Axis", "Body"])  # base_model's Model/Axis, and the walls' Plan/Axis
+        self.assertEqual(sorted(c.ContextIdentifier for c in model.by_type("IfcGeometricRepresentationSubContext")), ["Axis", "Body"])  # base_model's own
         self.assertEqual({r["ifc_class"] for r in cs.deleted}, {"IfcAnnotation", "IfcGroup"})
         self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
         self.assertEqual(rule_errors(model), [])
@@ -5802,7 +5802,7 @@ class MaterialStyleTest(unittest.TestCase):
                 cs.apply([{"tool": "set_material_style", "material": "Concrete", "remove": True},
                           {"tool": "set_material_style", "material": "Concrete", "target_view": "SECTION_VIEW", "target_scale": 50, "remove": True}])
                 self.assertEqual([len(model.by_type(k)) for k in ("IfcMaterialDefinitionRepresentation", "IfcStyledItem", "IfcCurveStyle", "IfcColourRgb")], [0, 0, 0, 0])
-                self.assertEqual(sorted(c.ContextIdentifier for c in model.by_type("IfcGeometricRepresentationSubContext")), ["Axis", "Axis", "Body"])  # base_model's Model/Axis, and the walls' Plan/Axis
+                self.assertEqual(sorted(c.ContextIdentifier for c in model.by_type("IfcGeometricRepresentationSubContext")), ["Axis", "Body"])  # base_model's own
                 self.assertEqual(rule_errors(model), [])
 
     def test_refused(self):

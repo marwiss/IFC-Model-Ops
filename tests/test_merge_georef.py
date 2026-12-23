@@ -139,7 +139,7 @@ class MapPlacementTest(unittest.TestCase):
                     sets = [p.Name for p in merged.by_type("IfcPropertySet") if p.Name.lower().startswith("epset_")]
                     self.assertEqual(sorted(sets), ["ePSet_MapConversion", "ePSet_ProjectedCRS"], "the first file's alone")
                 else:
-                    self.assertEqual(len(merged.by_type("IfcMapConversion")), 2, "the Model's and the Plan's")
+                    self.assertEqual(len(merged.by_type("IfcMapConversion")), len(merged.by_type("IfcGeometricRepresentationContext", False)), "one for each context")
                     self.assertEqual(len(merged.by_type("IfcProjectedCRS")), 1)
                 for c in merged.by_type("IfcGeometricRepresentationContext", include_subtypes=False):
                     self.assertAlmostEqual(core._geo_north_rotation(c), -NORTH, places=3, msg="the site turns nothing, so only the convergence is left")
@@ -243,7 +243,7 @@ class MapPlacementTest(unittest.TestCase):
         core.ChangeSet(base).apply(walls("S")[:1])
         put(base, 674032.418, 6580821.973, 12.4, 5.0)
         house = model_of("IFC4", "H")
-        plan = next(c for c in house.by_type("IfcGeometricRepresentationContext", include_subtypes=False) if c.ContextType == "Plan")
+        plan = core.ChangeSet(house).plan_context()
         line = house.createIfcPolyline([house.createIfcCartesianPoint([0.0, 0.0]), house.createIfcCartesianPoint([12.0, 0.0])])
         shape = house.by_type("IfcWall")[0].Representation
         shape.Representations = shape.Representations + (house.createIfcShapeRepresentation(plan, "FootPrint", "Curve2D", [line]),)

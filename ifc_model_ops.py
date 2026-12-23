@@ -19213,6 +19213,10 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         follow of transform_elements and edit_element goes on through the network: what does not lie along the move goes along whole, and the
         first segment that does takes it up; what keeps its place, or another party answers for, refuses it (flow_following).
 
+    Since 1.86.1 (catalogue 1.75.0), a changed behaviour:
+        a wall's Axis is written in Plan/Axis only when the file has a Plan context, else in Model/Axis (wall_axis_context); a client gives a
+        new model its Plan context from the start with new_plan_contexts.
+
     Since 1.87.0 (catalogue 1.76.0), with no new operation, new fields:
         diameter of create_opening, create_slab_opening and edit_element, a round opening or recess with an IfcCircleProfileDef (hole, bore).
         follow of rotate_elements: what is connected to a pipe that turns meets it still (turn_following, make_joint).
@@ -19844,9 +19848,13 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         return self._axis
 
     def wall_axis_context(self):
-        """The sub-context of the walls' 'Axis' representations (Plan/Axis/GRAPH_VIEW), a line in the plan, where Bonsai looks for it
-        when it splits or rounds walls (P-1456, 1.82.0). A wall drawn before keeps its own; every reader here finds an Axis by its identifier alone."""
+        """The sub-context of the walls' 'Axis' representations: Plan/Axis/GRAPH_VIEW, a line in the plan, where Bonsai looks for it
+        when it splits or rounds walls (P-1456, 1.82.0), in a file that has a Plan context, else Model/Axis (P-1725, 1.86.1): a Plan context
+        made for a wall changes IfcProject.RepresentationContexts, and two people who each draw a wall in the same version would both do that,
+        a conflict in a three-way merge. A wall drawn before keeps its own; every reader here finds an Axis by its identifier alone."""
         if self._wall_axis is None:
+            if self.plan_root() is None:
+                return self.axis_context()
             import ifcopenshell.api.context
             self._wall_axis = next((c for c in self.m.by_type("IfcGeometricRepresentationSubContext") if (c.ContextIdentifier or "") == "Axis" and (c.ContextType or "") == "Plan"), None) or (
                 ifcopenshell.api.context.add_context(self.m, context_type="Plan", context_identifier="Axis", target_view="GRAPH_VIEW", parent=self.plan_context()))
@@ -30316,10 +30324,21 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
             self.keep_to(e, boundary)
         self.register(e, site)
 
+    def plan_root(self):
+        """The Plan context the file has (not a sub-context), or None."""
+        return next((c for c in self.m.by_type("IfcGeometricRepresentationContext", False) if (c.ContextType or "") == "Plan"), None)
+
+    def new_plan_contexts(self):
+        """The contexts of a new model's plan (1.86.1): Plan with its sub-contexts Axis, the walls' lines, and Annotation, what is drawn in the
+        plan. They are there from the start, so that no step has to add one to the project beside its own work (wall_axis_context)."""
+        self.plan_context()
+        self.wall_axis_context()
+        self.plan_annotation_context()
+
     def plan_context(self):
         """The Plan context, made when the file has none; one made here gets the map conversion the model context has, so that every
         context has the same one (buildingSMART's rule GRF001)."""
-        plan = next((c for c in self.parent_contexts() if (c.ContextType or "") == "Plan"), None)
+        plan = self.plan_root()
         if plan is None:
             self.model_context()
             plan = self.root_context("Plan", None)  # with the precision and the true north of the model's own (1.67.0)
@@ -41860,7 +41879,7 @@ IFC_NEW_SCHEMAS = ("IFC4X3_ADD2", "IFC4", "IFC2X3")
 def new_model(schema="IFC4X3_ADD2", project="Project", site="Site", building="Building"):
     """A new model as a client starts one and as the conformance cases start from (conformance/README.md): an IfcProject in metres,
     square metres, cubic metres and radians, the Model context with its Body and Axis sub-contexts, and an IfcSite with an
-    IfcBuilding, each placed at the origin, without a storey. IFC4X3_ADD2 or IFC4; IFC2X3 needs an owner history on every IfcRoot,
+    IfcBuilding, each placed at the origin, without a storey. A client may add the plan's contexts (new_plan_contexts). IFC4X3_ADD2 or IFC4; IFC2X3 needs an owner history on every IfcRoot,
     which names the application, and so is the host's to make."""
     import ifcopenshell.api.aggregate
     import ifcopenshell.api.context
