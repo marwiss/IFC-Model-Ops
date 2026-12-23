@@ -72,6 +72,22 @@ def sections(at, line, side, start, end, step=0.5):
 
 
 class GradeTest(unittest.TestCase):
+    def test_only_the_strip_along_the_line_is_looked_at_closer(self):
+        """Of a large terrain a strip as wide as the slopes may reach is chosen, with every triangle that touches it, large ones too (1.67.0)."""
+        cs = core.ChangeSet(house("IFC4X3_ADD2"))
+        rows = [[(x, y, 0.0) for y in (-4.0, 4.0)] for x in range(0, 201, 2)]
+        for step, most in ((3.0, 0.45), (40.0, 1.0)):
+            n = int(900 / step) + 1
+            points = [(-350.0 + step * i, -450.0 + step * j, 0.0) for j in range(n) for i in range(n)]
+            triangles = [t for j in range(n - 1) for i in range(n - 1) for k in [j * n + i] for t in ((k, k + 1, k + n + 1), (k, k + n + 1, k + n))]
+            kept = set(cs.grade_beside(points, triangles, rows))
+            self.assertLessEqual(len(kept), most * len(triangles))
+            far = cs.GRADE_FAR
+            for k, t in enumerate(triangles):
+                xs, ys = [points[i][0] for i in t], [points[i][1] for i in t]
+                if max(xs) >= -far and min(xs) <= 200 + far and max(ys) >= -4 - far and min(ys) <= 4 + far:
+                    self.assertIn(k, kept)
+
     def closed(self, model, e, was):
         """Every edge has two triangles, or is of the border the terrain had; every triangle faces up; the whole covers what it did."""
         points, triangles, _ = surface(model, e)
