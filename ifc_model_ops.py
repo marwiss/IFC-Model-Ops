@@ -1023,7 +1023,7 @@ OPERATION_FIELDS = {
     "set_asset": "id identification:200 owner user date original_value current_value replacement_value depreciated_value currency",
     "nest_elements": "ids host",
     "move_spatial": "id parent keep_place",
-    "join_walls": "ids join ends",
+    "join_walls": "ids join ends corners(walls join through)",
     "clip_elements": "ids by keep remove",
     "create_work_schedule": "name:200 identification:200 description:200 predefined_type start finish plan",
     "create_task": "schedule parent name:200 identification:200 description:200 predefined_type milestone start finish duration after",
@@ -1823,7 +1823,8 @@ class _WallForms:
         second's line. mitre cuts both ends along the corner's diagonal, butt lets the first run through to the second's outer face and the
         second stop at the first's inner one, tee stops the first at the second's face, none takes their join apart and ends them square,
         and keeps them from being joined when they or others are changed later (keep_apart).
-        More than two walls with mitre or butt are joined at every corner where two of them meet already. ends names which end (start, end)
+        More than two walls with mitre or butt are joined at every corner where two of them meet already, and corners (catalogue 1.55.0)
+        says of single corners which wall runs through, or another joint, or none; the others go as join says. ends names which end (start, end)
         of each wall moves. The join is an IfcRelConnectsPathElements whose Description says MITRE or BUTT, so that a wall edited or moved
         later is joined the same way again (note_kind); a butt's relating wall is the one that runs through."""
         join = str(op.get("join") or "").strip().lower()
@@ -1840,6 +1841,7 @@ class _WallForms:
         homes = {self.container(w).id() if self.container(w) is not None else None for w in walls}
         if None in homes or len(homes) > 1:
             raise DataspatiumError("the walls must stand on one storey")
+        corners = self.asked_corners(op, walls, join)
         ends = op.get("ends")
         if ends is not None and (not isinstance(ends, (list, tuple)) or len(ends) != 2 or len(walls) != 2 or any(e not in (None, "start", "end") for e in ends)):
             raise DataspatiumError("ends names the end (start, end or null) of each of two walls")
@@ -1853,15 +1855,58 @@ class _WallForms:
                 self.keep_apart(a, b)
             return
         if len(walls) == 2:
-            pairs = [self.bring_together(walls[0], walls[1], join, ends or (None, None))]
+            (kind, through) = corners.get(frozenset(w.id() for w in walls), (join, None))
+            if kind == "none":
+                self.part_walls(*walls)
+                self.keep_apart(*walls)
+                return
+            pairs = [self.bring_together(walls[0], walls[1], kind, ends or (None, None))]
         else:
             if join == "tee":
                 raise DataspatiumError("tee joins two walls: the first to the second")
             pairs = self.corners_of(walls)
             if not pairs:
                 raise DataspatiumError("no two of the walls meet end to end")
+        met = {frozenset((a.id(), b.id())) for (a, _), (b, _) in pairs if b is not None}
+        lost = next((c for c in corners if c not in met), None)
+        if lost is not None:
+            raise DataspatiumError("walls %s and %s of corners do not meet end to end" % tuple(self.element_label(w) for w in walls if w.id() in lost))
         for (a, k), (b, m) in pairs:
-            self.join_as(a, k, b, m, join)
+            kind, through = corners.get(frozenset((a.id(), b.id())), (join, None))
+            if kind == "none":
+                self.part_walls(a, b)
+                self.keep_apart(a, b)
+            elif through is not None and through == b.id():
+                self.join_as(b, m, a, k, kind)
+            else:
+                self.join_as(a, k, b, m, kind)
+
+    def asked_corners(self, op, walls, join):
+        """join_walls' corners (catalogue 1.55.0), checked: {the two walls' ids: (join, the id of the wall that runs through or None)}."""
+        given, out = op.get("corners"), {}
+        if given in (None, []):
+            return out
+        if join not in ("mitre", "butt"):
+            raise DataspatiumError("corners goes with join mitre or butt")
+        if not isinstance(given, (list, tuple)):
+            raise DataspatiumError("corners must be a list of {walls, join, through}")
+        mine = {w.id() for w in walls}
+        for c in given:
+            if not isinstance(c, dict) or not isinstance(c.get("walls"), (list, tuple)) or len(c["walls"]) != 2:
+                raise DataspatiumError("each of corners must be {walls: two of ids, join, through}")
+            pair = frozenset(self.entity(x).id() for x in c["walls"])
+            if len(pair) != 2 or not pair <= mine:
+                raise DataspatiumError("walls of a corner must be two of ids")
+            if pair in out:
+                raise DataspatiumError("corners names the corner of two walls twice")
+            through = None if c.get("through") in (None, "") else self.entity(c["through"]).id()
+            kind = str(c.get("join") or "").strip().lower() or ("butt" if through is not None else join)
+            if kind not in ("mitre", "butt", "none"):
+                raise DataspatiumError("join of a corner must be mitre, butt or none, or null for the step's join")
+            if through is not None and (kind != "butt" or through not in pair):
+                raise DataspatiumError("through is the wall that runs through a butt joint, one of the corner's two")
+            out[pair] = (kind, through)
+        return out
 
     def part_walls(self, a, b):
         """Take the join of two walls apart: their relationship goes and the ends it cut are square at their axes' ends; how many went."""
@@ -2726,21 +2771,25 @@ class _SolidForms:
 
 
     # -- a beam along a polyline (P-297)
-    PATH_CLASSES, MAX_PATH_POINTS, MAX_PATH_TURN = ("IfcBeam", "IfcMember", "IfcCovering", "IfcKerb", "IfcRail"), LIMITS["path_max_points"], 150.0
+    MAX_PATH_POINTS, MAX_PATH_TURN = LIMITS["path_max_points"], 150.0
+    # The elements whose body is not a profile swept along a line, and what makes them (1.64.0): any other IfcElement may have one.
+    NO_PATH = {"IfcWall": "create_wall draws a wall along its line", "IfcSlab": "create_slab draws a slab by its outline", "IfcRoof": "create_roof makes a roof", "IfcDoor": "create_opening makes a door",
+               "IfcWindow": "create_opening makes a window", "IfcCurtainWall": "curtain says where it runs", "IfcStair": "stair says how it runs", "IfcStairFlight": "stair says how it runs", "IfcRamp": "ramp says how it runs",
+               "IfcRampFlight": "ramp says how it runs", "IfcElementAssembly": "its parts have the shapes", "IfcVirtualElement": "it has no body", "IfcReinforcingBar": "create_reinforcing_bar bends a bar along a path",
+               "IfcReinforcingMesh": "it is no profile along a line", "IfcTendon": "it is no profile along a line"}
 
     def path_points(self, op, cls, shape):
         """create_element's shape.path, checked: its (x, y, z) points in metres in the storey's plane and above the storey, a last point
         on the first one kept, which closes the beam round."""
         given = shape.get("path")
         decl = _ifc_declaration(self.schema_def(), cls)
-        if cls not in self.PATH_CLASSES and not any(self.kind_of(decl, x) for x in self.RUN_CLASSES):
-            raise DataspatiumError("shape.path is for a beam, a member, a covering, a kerb, a rail, or a pipe, duct or cable segment or fitting, not %s" % cls)
+        why = next((why for x, why in self.NO_PATH.items() if _ifc_declaration(self.schema_def(), x) is not None and self.kind_of(decl, x)), None)
+        if why is not None:
+            raise DataspatiumError("shape.path is not for %s: %s" % (cls, why))
         if op.get("at") is not None or op.get("rotation") not in (None, 0, 0.0) or op.get("z") not in (None, 0, 0.0):
             raise DataspatiumError("shape.path says where the beam runs; leave at, z and rotation null")
         if shape.get("depth") is not None or shape.get("along") not in (None, "x"):
             raise DataspatiumError("with shape.path the beam is as long as its path: leave shape.depth and shape.along null")
-        if shape.get("profile") == "polygon":
-            raise DataspatiumError("a polygon is an outline in the plan; give the beam along shape.path another profile")
         if not isinstance(given, (list, tuple)) or not 2 <= len(given) <= self.MAX_PATH_POINTS:
             raise DataspatiumError("shape.path must be 2 to %d points, [x, y] or [x, y, z] in metres" % self.MAX_PATH_POINTS)
         pts = []
@@ -2751,6 +2800,15 @@ class _SolidForms:
         if min(math.dist(a, b) for a, b in zip(pts, pts[1:])) < 0.01:
             raise DataspatiumError("two points in a row of shape.path are less than 0.01 m apart")
         return pts
+
+    def path_outline(self, outline):
+        """The outline of a polygon along a path (1.64.0), checked and counter-clockwise: x to the left of the path and y up, in metres
+        from the path, which runs through [0, 0]."""
+        from shapely.geometry import Polygon
+        ring = Polygon(outline)
+        if not ring.is_valid or ring.area < 1e-8:
+            raise DataspatiumError("shape.outline crosses itself or encloses nothing; give the profile's corners in order round it")
+        return list(outline) if ring.exterior.is_ccw else list(reversed(outline))
 
     def path_frames(self, pts, twist=False):
         """The stretches of a path: [(direction, the profile's x across it, its y up)], unit vectors. The profile stands upright, its x
@@ -2859,6 +2917,7 @@ class _SolidForms:
         elif profile.is_a() == "IfcRectangleProfileDef":
             param = float(profile.XDim) * float(profile.YDim), 2.0 * (float(profile.XDim) + float(profile.YDim))
         if param is None:
+            values.update(self.qto_drawn_path(e, pts, profile))
             return values
         area, around = param[0] * s * s, param[1] * s
         values["CrossSectionArea"] = ("area", area)
@@ -2874,6 +2933,39 @@ class _SolidForms:
             values.update({"NetSurfaceArea": ("area", side + ends), "NetVolume": ("volume", area * length)})
         return values
 
+
+    def qto_drawn_path(self, e, pts, profile):
+        """qto_path for a profile drawn corner by corner (1.64.0), which may lie on one side of its line: each stretch is a prism between two
+        planes, so its volume is the profile's area times its length at the area's centre, and each of its sides as wide as an edge of
+        the profile and as long as the stretch is at the edge's middle. {} for a profile that is no polygon."""
+        ring = _cs_profile_points(profile) if profile.is_a() == "IfcArbitraryClosedProfileDef" and profile.OuterCurve.is_a("IfcPolyline") else []
+        if len(ring) < 4:
+            return {}
+        from shapely.geometry import Polygon
+        frames, s = [], self.scale
+        for i in next(r for r in e.Representation.Representations if r.RepresentationIdentifier == "Body").Items:
+            while i.is_a("IfcBooleanClippingResult"):
+                i = i.FirstOperand
+            m = _cs_axes(i.Position)
+            frames.append((m[2], m[0], m[1]))
+        n, closed = len(frames), math.dist(pts[0], pts[-1]) * s < 1e-6
+
+        def reach(i, j, p):
+            """How far past their common point the stretch i ends against j at the point p of the profile."""
+            d, x, y = frames[i]
+            m = [d[k] + frames[j][0][k] for k in range(3)]
+            return -(p[0] * _cs_dot(x, m) + p[1] * _cs_dot(y, m)) / _cs_dot(d, m)
+
+        def along(p):
+            return sum(math.dist(pts[i], pts[i + 1]) + (reach(i, (i + 1) % n, p) if closed or i < n - 1 else 0.0) - (reach(i, i - 1, p) if closed or i else 0.0) for i in range(n)) * s
+        face = Polygon(ring)
+        area = face.area * s * s
+        side = sum(math.dist(a, b) * s * along([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]) for a, b in zip(ring, ring[1:]))
+        volume, ends = area * along(face.centroid.coords[0]), 0.0 if closed else 2.0 * area
+        values = {"CrossSectionArea": ("area", area), "OuterSurfaceArea": ("area", side), "GrossSurfaceArea": ("area", side + ends), "GrossVolume": ("volume", volume)}
+        if not (getattr(e, "HasOpenings", None) or ()):
+            values.update({"NetSurfaceArea": ("area", side + ends), "NetVolume": ("volume", volume)})
+        return values
 
     def qto_run(self, e):
         """A kerb's or a rail's Length and Volume (1.62.0) from qto_profile, when it is drawn along a path and so has an Axis: a body
@@ -11790,7 +11882,8 @@ class _Takeovers:
 
     def op_append_element(self, op):
         """An element of a library or another open file of the model's schema copied into a storey with its own body, openings, material,
-        type, property sets, ports and the parts it aggregates (IfcOpenShell's append_asset). It goes by way of a file of its own, where
+        type, property sets, ports, the parts it aggregates (IfcOpenShell's append_asset) and, since 1.64.0, the doors and windows that
+        fill its openings, with their types and parts. It goes by way of a file of its own, where
         everything but the types gets a new GlobalId, so that the same element can be copied more than once, and into a model that
         holds it. A type the model holds (by its GlobalId) is the model's own. The place is `at`, z and rotation in the storey; left out,
         the element's own in its file."""
@@ -11799,9 +11892,16 @@ class _Takeovers:
         lib = self.library(op)
         source = self.library_element(lib, op.get("element"))
         storey = self.storey(op.get("storey"))
-        parts, todo = [(source, None)], [source]  # each element with its whole
+        parts, todo, filled = [(source, None)], [source], {}  # each element with its whole, and the opening a door or a window fills
         while todo:
             whole = todo.pop()
+            for hole in [r.RelatedOpeningElement for r in (getattr(whole, "HasOpenings", None) or ())]:
+                for r in getattr(hole, "HasFillings", None) or ():
+                    x = r.RelatedBuildingElement
+                    if x.id() not in filled and x.id() != source.id():
+                        filled[x.id()] = hole
+                        parts.append((x, None))
+                        todo.append(x)
             for rel in getattr(whole, "IsDecomposedBy", None) or ():
                 for p in rel.RelatedObjects if rel.is_a("IfcRelAggregates") else ():
                     parts.append((p, whole))
@@ -11835,6 +11935,7 @@ class _Takeovers:
         own = ifcopenshell.file(schema=getattr(lib["file"], "schema_identifier", None) or lib["file"].schema)
         own.add(lib["file"].by_type("IfcProject")[0])
         halfway = dict(zip([p.id() for p, _w in parts], self.append_assets(own, lib["file"], [p for p, _w in parts])))
+        holes = {i: own.by_guid(h.GlobalId) for i, h in filled.items()}
         kept = {x.id() for t in own.by_type("IfcTypeObject") for x in [t] + list(t.HasPropertySets or ())} | {x.id() for x in own.by_type("IfcProject")}
         for r in own.by_type("IfcRoot"):
             if r.id() not in kept:
@@ -11842,6 +11943,7 @@ class _Takeovers:
         top = int(self.m.get_max_id() or 0)
         made = dict(zip(halfway, self.append_assets(self.m, own, list(halfway.values()))))
         self.adopt(top)
+        holes = {i: self.m.by_guid(h.GlobalId) for i, h in holes.items()}
         for rel in [r for r in self.m.by_type("IfcRelDefinesByType") if r.id() > top]:
             for other in (getattr(rel.RelatingType, "Types", None) or getattr(rel.RelatingType, "ObjectTypeOf", None) or ()):
                 if other.id() < rel.id():  # one relationship a type
@@ -11851,7 +11953,7 @@ class _Takeovers:
         for p, whole in parts:
             e = made[p.id()]
             m = _cs_compose(move, frames[p.id()])
-            above = storey.ObjectPlacement if whole is None else made[whole.id()].ObjectPlacement
+            above = holes[p.id()].ObjectPlacement if p.id() in holes else storey.ObjectPlacement if whole is None else made[whole.id()].ObjectPlacement
             pl = e.ObjectPlacement
             pl.PlacementRelTo = above
             self.set_local(pl, _cs_compose(_cs_invert(_cs_placement(above)), m[:3] + [[self.u(v) for v in m[3]]]))
@@ -11864,6 +11966,12 @@ class _Takeovers:
         self.register(e, storey)
         by_whole = {}
         for p, whole in parts[1:]:
+            if p.id() in holes:
+                x = made[p.id()]
+                self.m.create_entity("IfcRelFillsElement", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingOpeningElement=holes[p.id()], RelatedBuildingElement=x)
+                self.contain(x, storey)
+                self.register(x, storey, ref=False)
+                continue
             by_whole.setdefault(whole.id(), []).append(made[p.id()])
         for w, children in by_whole.items():
             self.m.create_entity("IfcRelAggregates", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingObject=made[w], RelatedObjects=children)
@@ -14146,6 +14254,15 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             what is aimed at and the values it is measured by (_Objectives); objective_facts reads it.
         delete_elements
             takes a node, a member, a load, a load group, an analysis model with all it holds, and a resource with those nested in it.
+
+    Since 1.64.0 (catalogue 1.55.0):
+
+        create_element {shape: {path, profile: polygon, outline}}
+            an own profile along a line, for any class with a body of its own but those with a form or a tool of their own (NO_PATH).
+        join_walls {corners: [{walls, join, through}]}
+            for single corners the wall that runs through, or another joint than the step's.
+        append_element
+            takes the doors and windows in the element's openings along.
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective")
@@ -28292,8 +28409,10 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         if op.get("stair") is not None:
             raise DataspatiumError("stair is for IfcStair and IfcStairFlight; %s takes shape" % cls)
         path = self.path_points(op, cls, op["shape"]) if isinstance(op.get("shape"), dict) and op["shape"].get("path") is not None else None
-        shape = {"profile": None, "depth": None, "along": "z"} if op.get("shape") is None else self.element_shape(op["shape"] if path is None else dict(op["shape"], along="x"))
+        shape = {"profile": None, "depth": None, "along": "z"} if op.get("shape") is None else self.element_shape(op["shape"] if path is None else dict(op["shape"], along="z" if op["shape"].get("profile") == "polygon" else "x"))
         if path is not None:  # catalogue 1.48.0: a beam along a polyline
+            if shape["profile"] == "polygon":  # catalogue 1.55.0: a profile of one's own
+                shape["outline"] = self.path_outline(shape["outline"])
             run = next(((b[0] - a[0], b[1] - a[1]) for a, b in zip(path, path[1:]) if math.dist(a[:2], b[:2]) > 1e-6), (1.0, 0.0))
             if op["shape"].get("bend") is not None:  # 1.62.0
                 shape["bend"] = _cs_num(op["shape"], "bend", positive=True)
@@ -28361,7 +28480,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         if given is None:
             return None
         decl = _ifc_declaration(self.schema_def(), cls)
-        if not any(self.kind_of(decl, x) for x in self.RUN_CLASSES) or shape["profile"] in (None, "polygon"):
+        if not any(self.kind_of(decl, x) for x in self.RUN_CLASSES) or shape["profile"] is None or shape["profile"] == "polygon" and not shape.get("path"):
             raise DataspatiumError("ports are for a pipe, duct or cable segment or fitting with a shape along a line; create_port makes one on another element")
         if not isinstance(given, dict):
             raise DataspatiumError("ports must be {flow, system_type}")
@@ -30362,8 +30481,10 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
 
     def qto_plate(self, plate):
         """A plate, such as a curtain wall's panel, as a slab (qto_slab): Width its thickness, Perimeter, the area of its face and the
-        volume, without the slab's Length and Depth, which Qto_PlateBaseQuantities lacks."""
+        volume, without the slab's Length and Depth, which Qto_PlateBaseQuantities lacks; along a path (1.64.0) its volumes."""
         values = self.qto_slab(plate)
+        if values is None:
+            return {k: v for k, v in (self.qto_path(plate) or {}).items() if k in ("GrossVolume", "NetVolume")} or None
         return {k: v for k, v in values.items() if k not in ("Length", "Depth")} if values else None
 
     def right_prism(self, e):
@@ -30424,9 +30545,12 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         """A footing of one profile extruded at right angles to it (right_prism): its volumes as a flight's (qto_flight) and, when it
         stands as create_element draws footings (its profile in the plan, extruded up), Height the extrusion's and for a rectangle
         Length and Width its longer and shorter side; one swept along a wall has its Length along it, and its rectangle's
-        Width across and Height up; qto_profile's Length would be a standing footing's height. None for another
-        form."""
+        Width across and Height up; qto_profile's Length would be a standing footing's height. A strip along a path has qto_path's
+        (1.64.0), without the net surface the set lacks. None for another form."""
         face = self.right_prism(footing)
+        if face is None:
+            values = self.qto_path(footing)
+            return {k: v for k, v in values.items() if k != "NetSurfaceArea"} if values else None
         values = self.qto_flight(footing, face) if face is not None else None
         if values and face[4] > 1.0 - 1e-6:
             values["Height"] = ("length", face[5])
