@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.58.0",
+  "catalogue": "1.59.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -7191,7 +7191,7 @@
       "ref": "none",
       "server": true,
       "summary": "Write the revisions of a sheet's or a drawing's document in the model, the earlier ones too.",
-      "description": "The issues of a document (document: the Identification of the IfcDocumentInformation of a sheet, else of a drawing), the oldest first and the one in force last: revision its mark (each once), date the day it was made (YYYY-MM-DD, or null) and description what changed. The last is written on the document itself (Revision, LastRevisionTime and Description). Each earlier one is an IfcDocumentInformation of its own with the same Identification and Name and no Scope, so that it is taken for no sheet and no drawing, and an IfcDocumentInformationRelationship with RelationshipType SupersededBy relates it (RelatingDocument) to the document. The list replaces what this operation wrote before, so give every revision; one of the same mark keeps its record, and [] takes the earlier ones away and leaves the document as it is. The earlier ones follow when update_drawing changes a drawing's identification, and go with a sheet or a drawing that goes. IFC2X3 is refused: upgrade the model first.",
+      "description": "The issues of a document (document: the Identification of the IfcDocumentInformation of a sheet, else of a drawing), the oldest first and the one in force last: revision its mark (each once), date the day it was made (YYYY-MM-DD), description what changed and status its IfcDocumentStatusEnum value (since catalogue 1.59.0); null keeps what the document says. The last is written on the document itself. Each earlier one has an IfcDocumentInformation of its own with the same Identification and no Scope, so that it is taken for no sheet and no drawing, and an IfcDocumentInformationRelationship of RelationshipType Replacement relates it (RelatingDocument, the original) to the document (RelatedDocuments, the replacing one). Since catalogue 1.59.0 what a document says follows its revision: when a new issue is written, the one before keeps its status, owner, times and all else on its own record, and the new one starts without a status and validity unless status is given; and a document of the Identification that is neither sheet nor drawing and has a revision of the list becomes that issue's record. Several sheets with the Identification, as other programs write new issues, are refused unless adopt is true: the latest of them in the list is then in force and takes over the drawings on the others, which keep all they say but their Scope. Then every one of their revisions must be in the list. The list replaces what this operation wrote before, so give every revision; one of the same mark keeps its record, and [] takes the earlier ones away and leaves the document as it is. The earlier ones follow when update_drawing changes a drawing's identification, and go with a sheet or a drawing that goes. IFC2X3 is refused: upgrade the model first.",
       "operation": {
         "type": "object",
         "properties": {
@@ -7204,13 +7204,15 @@
               "properties": {
                 "revision": {"type": "string", "maxLength": 200, "pattern": "\\S"},
                 "date": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
-                "description": {"type": ["string", "null"], "maxLength": 200}
+                "description": {"type": ["string", "null"], "maxLength": 200},
+                "status": {"type": ["string", "null"], "enum": ["DRAFT", "FINALDRAFT", "FINAL", "REVISION", "NOTDEFINED", null], "x-enum": "document_statuses"}
               },
               "required": ["revision"],
               "additionalProperties": false
             },
             "maxItems": 50
-          }
+          },
+          "adopt": {"type": ["boolean", "null"]}
         },
         "required": ["tool", "document", "revisions"],
         "additionalProperties": false
@@ -7223,9 +7225,10 @@
             "type": "array",
             "items": {
               "type": "object",
-              "properties": {"revision": {"type": ["string"]}, "date": {"type": ["string", "null"]}, "description": {"type": ["string", "null"]}}
+              "properties": {"revision": {"type": ["string"]}, "date": {"type": ["string", "null"]}, "description": {"type": ["string", "null"]}, "status": {"type": ["string", "null"], "enum": ["DRAFT", "FINALDRAFT", "FINAL", "REVISION", "NOTDEFINED", null], "x-enum": "document_statuses"}}
             }
-          }
+          },
+          "adopt": {"type": ["boolean", "null"]}
         }
       },
       "limits": ["max_revisions", "text_length"],
