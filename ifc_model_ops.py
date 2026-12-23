@@ -40,7 +40,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.82.1"
+__version__ = "1.83.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1018,7 +1018,7 @@ OPERATION_FIELDS = {
     "create_slab": "storey outline thickness name:200 type load_bearing status part_of slope(direction angle rise at) falls(drains fall depth underside) top",
     "create_roof": "storey shape outline pitch overhang thickness ridge base name:200 type status lower_pitch break direction pitches",
     "create_opening": "wall_id offset width height sill fill name:200 type side depth",
-    "create_element": "storey ifc_class predefined_type object_type:200 name:200 at z rotation shape(profile x y radius path outline wall flange fillet section depth along line outer_fillet edge_radius bend alignment(id from to offset_lateral offset_vertical follow)) stair(risers riser_height tread_length width thickness landing turn first angle rise max_riser end tread_thickness riser_thickness stringers(thickness depth sides) spiral(inner_radius outer_radius angle column) winders) part_of host type curtain(start end height base bays bay_width rows row_height) part_names(panel:60 mullion:60 transom:60) ramp(length rise width thickness landing) railing(path height rail spacing panel sides inset) nested_in ports(flow system_type)",
+    "create_element": "storey ifc_class predefined_type object_type:200 name:200 at z rotation shape(profile x y radius path outline wall flange fillet section depth along line outer_fillet edge_radius bend alignment(id from to offset_lateral offset_vertical follow)) stair(risers riser_height tread_length width thickness landing turn first angle rise max_riser end tread_thickness riser_thickness stringers(thickness depth sides) spiral(inner_radius outer_radius angle column) winders) part_of host type curtain(start end height base bays bay_width rows row_height) part_names(panel:60 mullion:60 transom:60) ramp(length rise width thickness landing) railing(path height rail spacing panel sides inset wall(side distance start end rise)) nested_in ports(flow system_type)",
     "create_spaces": "storey rooms(at index name:200 long_name:200 number:60 room_type:200 external outline) height default_name",
     "split_space": "id rooms(number:60 name:200)",
     "join_spaces": "ids",
@@ -1027,7 +1027,7 @@ OPERATION_FIELDS = {
     "remove_classification": "ids materials profiles system code name",
     "assign": "ids storey material category container",
     "set_material": "material category density resource(library version:200 date library_uri code name:200 uri) rename:200 description:200",
-    "edit_element": "id name:200 start end outline thickness height width offset sill base pitch overhang type slant through pitches slope(direction angle rise at) depth stair(risers riser_height tread_length thickness landing turn first angle rise max_riser tread_thickness riser_thickness stringers(thickness depth sides) spiral(inner_radius outer_radius angle column) winders) heights top shape(profile x y radius wall flange fillet section depth line outer_fillet edge_radius) falls(drains fall depth underside) level follow straight",
+    "edit_element": "id name:200 start end outline thickness height width offset sill base pitch overhang type slant through pitches slope(direction angle rise at) depth stair(risers riser_height tread_length thickness landing turn first angle rise max_riser tread_thickness riser_thickness stringers(thickness depth sides) spiral(inner_radius outer_radius angle column) winders) heights top shape(profile x y radius wall flange fillet section depth line outer_fillet edge_radius) falls(drains fall depth underside) level follow straight railing(path height rail spacing wall(side distance start end rise))",
     "transform_elements": "ids dx dy dz follow",
     "delete_elements": "ids confirm contents container",
     "set_site": "latitude longitude elevation crs eastings northings rotation site_name:200 vertical_datum:60",
@@ -1319,6 +1319,180 @@ def _cs_curve_points(curve):
             if not out or math.dist(out[-1], p) > 1e-9:
                 out.append(p)
     return out
+
+
+# ---- outlines with arcs (P-1521, 1.83.0) ---------------------------------------------------------------------------------------------
+# A corner is (x, y), or (x, y, tx, ty) when the side from it to the next corner is the circular arc by (tx, ty). get_parameters gives
+# the same back, so an outline read can be given again.
+
+
+def _cs_corner(value, key):
+    """A corner of an outline or a path with arcs, in metres: two numbers or four."""
+    if isinstance(value, (list, tuple)) and len(value) == 4:
+        x, y = _cs_xy(value[:2], key)
+        return (x, y) + _cs_xy(value[2:], key)
+    try:
+        return _cs_xy(value, key)
+    except DataspatiumError:
+        raise DataspatiumError("%s must be [x, y] in metres, or [x, y, tx, ty] where an arc by [tx, ty] goes to the next corner" % key)
+
+
+def _cs_sides(corners, closed=True):
+    """The sides of an outline or a path: [(start, end, arc)], arc as _cs_circle gives it or None for a straight one."""
+    n = len(corners)
+    out = []
+    for i in range(n if closed else n - 1):
+        a, b = corners[i], corners[(i + 1) % n]
+        out.append((a[:2], b[:2], _cs_circle(a[:2], a[2:], b[:2]) if len(a) == 4 else None))
+    return out
+
+
+def _cs_curved(corners):
+    return any(len(c) == 4 for c in corners)
+
+
+def _cs_chords(corners, closed=True):
+    """The corners with the arcs as chords (_cs_arc_points): (x, y) only."""
+    if not _cs_curved(corners):
+        return [tuple(c) for c in corners]
+    out = []
+    for a, b, arc in _cs_sides(corners, closed):
+        out += [a] + ([tuple(p) for p in _cs_arc_points(*arc)[1:-1]] if arc is not None else [])
+    return out if closed else out + [tuple(corners[-1][:2])]
+
+
+def _cs_moved(corners, f):
+    """The corners, and the points their arcs go by, through f(x, y) -> (x, y)."""
+    return [tuple(f(*c[:2])) + (tuple(f(*c[2:])) if len(c) == 4 else ()) for c in corners]
+
+
+def _cs_reversed(corners):
+    """A closed outline's corners the other way round, each arc with the corner it now goes from."""
+    n = len(corners)
+    return [tuple(corners[i][:2]) + tuple(corners[(i - 1) % n][2:]) for i in range(n - 1, -1, -1)]
+
+
+def _cs_checked_corners(corners, key, closed=True, most=None):
+    """The corners with an arc of three points on a line made straight; refused when an arc goes round to where it began, or is larger
+    than a curved wall's may be."""
+    if not closed and len(corners[-1]) == 4:
+        raise DataspatiumError("the last point of %s has no next one for an arc to go to; give it as [x, y]" % key)
+    out, n = [], len(corners)
+    for i, c in enumerate(corners):
+        if len(c) == 4:
+            b, t = corners[(i + 1) % n][:2], c[2:]
+            if min(math.dist(c[:2], t), math.dist(t, b), math.dist(c[:2], b)) < 1e-6:
+                raise DataspatiumError("the arc from corner %d of %s needs three different points: its start, one it goes by and its end" % (i + 1, key))
+            arc = _cs_circle(c[:2], t, b)
+            if arc is None or most is not None and arc[1] > most:
+                c = c[:2]
+        out.append(tuple(c))
+    return out
+
+
+def _cs_curve_corners(curve):
+    """An outline's corners, with its arcs, read from its curve (_cs_curve_parts); None for a curve of another kind. A closing corner alike
+    the first is left out."""
+    parts = _cs_curve_parts(curve) if curve is not None else None
+    if not parts:
+        return None
+    out = []
+    for part in parts:
+        if part[0] == "line":
+            pts = [tuple(p) for p in part[1]]
+        else:
+            _, c, r, a0, sweep = part
+            at = [(c[0] + r * math.cos(a), c[1] + r * math.sin(a)) for a in (a0, a0 + sweep / 2.0, a0 + sweep)]
+            pts = [at[0] + at[1], at[2]]
+        if out and math.dist(out[-1][:2], pts[0][:2]) < 1e-6 * max(1.0, abs(pts[0][0]), abs(pts[0][1])):
+            out[-1] = out[-1][:2] + pts[0][2:]
+            pts = pts[1:]
+        out += pts
+    if len(out) > 2 and math.dist(out[0][:2], out[-1][:2]) < 1e-6 * max(1.0, abs(out[0][0]), abs(out[0][1])):
+        out.pop()
+    return out
+
+
+def _cs_outline_sizes(corners):
+    """(area, length round) of an outline with arcs, exactly."""
+    area, length = 0.0, 0.0
+    for a, b, arc in _cs_sides(corners):
+        area += (a[0] * b[1] - a[1] * b[0]) / 2.0
+        if arc is None:
+            length += math.dist(a, b)
+        else:
+            _, r, _, sweep = arc
+            area += r * r * (sweep - math.sin(sweep)) / 2.0
+            length += r * abs(sweep)
+    return abs(area), length
+
+
+def _cs_beside(corners, off, closed=True):
+    """A path, or an outline, laid `off` to its left: each straight side parallel to its own, each arc about its own centre, met where the
+    sides beside each other cross nearest to the corner. A refusal where an arc would vanish or two sides do not meet."""
+    def side(a, b, arc):
+        if arc is None:
+            u = _cs_unit([b[0] - a[0], b[1] - a[1], 0.0])
+            n = (-u[1] * off, u[0] * off)
+            return {"a": (a[0] + n[0], a[1] + n[1]), "b": (b[0] + n[0], b[1] + n[1]), "u": u[:2], "arc": None}
+        c, r, a0, sweep = arc
+        r2 = r - math.copysign(off, off * sweep) if off else r
+        if r2 < 0.01:
+            raise DataspatiumError("the arc of the radius %.3g m is too tight to lay a line %.3g m inside it" % (r, abs(off)))
+        at = lambda t: (c[0] + r2 * math.cos(t), c[1] + r2 * math.sin(t))  # noqa: E731
+        return {"a": at(a0), "b": at(a0 + sweep), "arc": (c, r2, a0, sweep), "m": at(a0 + sweep / 2.0)}
+
+    def crossing(p, q, near):
+        """Where two sides, drawn out, cross nearest to a point."""
+        if p["arc"] is None and q["arc"] is None:
+            (ux, uy), (vx, vy) = p["u"], q["u"]
+            d = ux * vy - uy * vx
+            if abs(d) < 1e-9:
+                return None
+            t = ((q["a"][0] - p["a"][0]) * vy - (q["a"][1] - p["a"][1]) * vx) / d
+            return p["a"][0] + ux * t, p["a"][1] + uy * t
+        if p["arc"] is None or q["arc"] is None:
+            line, (c, r) = (p, q["arc"][:2]) if p["arc"] is None else (q, p["arc"][:2])
+            u, o = line["u"], line["a"]
+        else:  # two circles: the line through where they cross
+            (c, r), (c2, r2) = p["arc"][:2], q["arc"][:2]
+            d = math.dist(c, c2)
+            if d < 1e-9:
+                return None
+            w = ((c2[0] - c[0]) / d, (c2[1] - c[1]) / d)
+            t = (d * d + r * r - r2 * r2) / (2.0 * d)
+            u, o = (-w[1], w[0]), (c[0] + w[0] * t, c[1] + w[1] * t)
+        t = (c[0] - o[0]) * u[0] + (c[1] - o[1]) * u[1]
+        foot = (o[0] + u[0] * t, o[1] + u[1] * t)
+        h = r * r - (foot[0] - c[0]) ** 2 - (foot[1] - c[1]) ** 2
+        if h < 0:
+            return None
+        return min(((foot[0] + s * u[0] * math.sqrt(h), foot[1] + s * u[1] * math.sqrt(h)) for s in (-1.0, 1.0)), key=lambda x: math.dist(x, near))
+    sides = [side(*s) for s in _cs_sides(corners, closed)]
+    n = len(sides)
+    meets = []
+    for i in range(0 if closed else 1, n):
+        p, q = sides[i - 1], sides[i]
+        if math.dist(p["b"], q["a"]) < 1e-7:
+            at = p["b"]
+        else:
+            at = crossing(p, q, ((p["b"][0] + q["a"][0]) / 2.0, (p["b"][1] + q["a"][1]) / 2.0))
+            if at is None:
+                raise DataspatiumError("the sides beside corner %d do not meet %.3g m to the side" % (i + 1, abs(off)))
+        meets.append(at)
+    starts = meets if closed else [sides[0]["a"]] + meets
+    ends = meets[1:] + meets[:1] if closed else meets + [sides[-1]["b"]]
+    out = []
+    for s, a, b in zip(sides, starts, ends):
+        if s["arc"] is None:
+            out.append(tuple(a))
+            continue
+        c, r, _, sweep = s["arc"]
+        a0, a1 = (math.atan2(p[1] - c[1], p[0] - c[0]) for p in (a, b))
+        turn = (a1 - a0) % (2.0 * math.pi)
+        turn = turn if sweep > 0 else turn - 2.0 * math.pi
+        out.append(tuple(a) + (c[0] + r * math.cos(a0 + turn / 2.0), c[1] + r * math.sin(a0 + turn / 2.0)))
+    return out if closed else out + [tuple(ends[-1])]
 
 
 def _cs_wall_chain(item):
@@ -6552,6 +6726,303 @@ class _Shapes:
         if f["outline"] is not None:
             out["outline"] = [[r6(v) for v in p] for p in f["outline"]]
         return out
+
+
+class _Handrails:
+    """A handrail along a wall as one form (P-1523, 1.83.0): create_element's railing with wall, read by get_parameters and changed by
+    edit_element's railing. IFC has the class, IfcRailing HANDRAIL, but no parameters for it, so the measures are read from the shape: the
+    body is the rail and then its brackets, each a swept disk; the 'Axis' is the rail's run in the plan at the height the handrail counts
+    from, without the ends that turn to the wall or the floor."""
+
+    HANDRAIL = {"height": 0.9, "rail": 0.04, "spacing": 1.0, "distance": 0.05}  # metres
+    HANDRAIL_ENDS = ("wall", "floor", "open")
+    BRACKET_IN, BRACKET_DROP, BRACKET_BAR, MAX_BRACKETS = 0.15, 0.05, 0.006, 200  # from the rail's ends, under the rail, the bar's radius
+
+    def handrail_given(self, rl, was=None):
+        """A railing's fields with wall, checked, those left out as they were (handrail_of) or HANDRAIL's."""
+        wall = rl.get("wall") if rl.get("wall") is not None else {}
+        if not isinstance(wall, dict) or any(k not in ("side", "distance", "start", "end", "rise") for k in wall):
+            raise DataspatiumError("railing.wall must be {side, distance, start, end, rise}, with null for what is left to the core")
+        if any(rl.get(k) is not None for k in ("panel", "sides", "inset")):
+            raise DataspatiumError("railing.panel is for a railing along an edge, and railing.sides and railing.inset for one along a stair; a handrail along a wall takes path, height, rail, spacing and wall")
+        was = was or dict(self.HANDRAIL, side="left", start="wall", end="wall", rise=0.0, path=None)
+        out = dict(was)
+        for key in ("height", "rail"):
+            if rl.get(key) is not None:
+                out[key] = _cs_num(rl, key, positive=True)
+        if rl.get("spacing") is not None:
+            out["spacing"] = _cs_num(rl, "spacing")
+            if out["spacing"] < 0:
+                raise DataspatiumError("railing.spacing must be the most metres between two brackets, or 0 for none")
+        if wall.get("distance") is not None:
+            out["distance"] = _cs_num(wall, "distance")
+            if out["distance"] < 0:
+                raise DataspatiumError("railing.wall.distance must be zero or more: the metres of air between the wall and the rail")
+        if wall.get("rise") is not None:
+            out["rise"] = _cs_num(wall, "rise")
+        for key, allowed in (("side", ("left", "right")), ("start", self.HANDRAIL_ENDS), ("end", self.HANDRAIL_ENDS)):
+            if wall.get(key) is not None:
+                out[key] = str(wall[key]).strip().lower()
+                if out[key] not in allowed:
+                    raise DataspatiumError("railing.wall.%s must be %s" % (key, " or ".join(allowed)))
+        if rl.get("path") is not None:
+            path = rl["path"]
+            if not isinstance(path, (list, tuple)) or not 2 <= len(path) <= self.MAX_OUTLINE:
+                raise DataspatiumError("railing.path must be two to %d points along the wall's face, [x, y] in metres in the storey's plane" % self.MAX_OUTLINE)
+            path = [_cs_corner(p, "railing.path") for p in path]
+            for i, (a, b) in enumerate(zip(path, path[1:])):
+                if math.dist(a[:2], b[:2]) < 0.01:
+                    raise DataspatiumError("railing.path's points %d and %d are the same; give each corner once" % (i + 1, i + 2))
+            out["path"] = _cs_checked_corners(path, "railing.path", False, self.MAX_ARC_RADIUS)
+        if out["path"] is None:
+            raise DataspatiumError("a handrail along a wall needs railing.path, the points along the wall's face")
+        if out["height"] > self.MAX_RAILING_HEIGHT:
+            raise DataspatiumError("railing.height is at most %g m, not %g" % (self.MAX_RAILING_HEIGHT, out["height"]))
+        if out["rail"] + self.BRACKET_DROP >= out["height"]:
+            raise DataspatiumError("railing.rail (%g m) leaves no room for the brackets under it at the height %g m" % (out["rail"], out["height"]))
+        return out
+
+    def handrail_shape(self, h, place=None):
+        """The Body and Axis of a handrail (handrail_given) from its path in metres, put through place(x, y) when the element does not stand
+        in the storey's own axes."""
+        u, r = self.u, h["rail"] / 2.0
+        off = (h["distance"] + r) * (1.0 if h["side"] == "left" else -1.0)
+        closed = math.dist(h["path"][0][:2], h["path"][-1][:2]) < 1e-6
+        path = h["path"][:-1] if closed else h["path"]
+        if closed and len(path) < 2:
+            raise DataspatiumError("a closed railing.path needs its first point again at the end, after its corners")
+        if closed and h["rise"]:
+            raise DataspatiumError("a handrail that goes round to where it began cannot rise")
+        run = _cs_beside(path, off, closed)
+        if h["rise"] and _cs_curved(run):  # an arc that rises is a screw line, which IFC's curves of arcs do not have
+            run = _cs_chords(run, closed)
+            self.note_once("the handrail rises round a curve, so its rail is drawn there in straight pieces")
+        if place is not None:
+            run = _cs_moved(run, place)
+        sides = _cs_sides(run, closed)
+        far = [0.0]
+        for a, b, arc in sides:
+            far.append(far[-1] + (math.dist(a, b) if arc is None else arc[1] * abs(arc[3])))
+        long = far[-1]
+
+        def level(d):
+            return h["rise"] * d / long
+
+        def at(d):
+            """The rail's middle d metres along it, and the way to the wall there."""
+            i = min(max(next((k for k in range(1, len(far)) if far[k] >= d - 1e-9), len(far) - 1), 1), len(sides)) - 1
+            a, b, arc = sides[i]
+            t = min(1.0, max(0.0, (d - far[i]) / (far[i + 1] - far[i])))
+            if arc is None:
+                p, w = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t), _cs_unit([b[0] - a[0], b[1] - a[1], 0.0])
+            else:
+                c, rr, a0, sweep = arc
+                p, s = (c[0] + rr * math.cos(a0 + sweep * t), c[1] + rr * math.sin(a0 + sweep * t)), math.copysign(1.0, sweep)
+                w = [-math.sin(a0 + sweep * t) * s, math.cos(a0 + sweep * t) * s]
+            return p, (p[0] + w[1] * off, p[1] - w[0] * off)
+        top = h["height"] - r
+        if closed:
+            line = self.outline_curve([tuple(u(c) for c in p) for p in run], True, [u(top)] * len(run))
+        else:
+            pts = [tuple(p) + ((None, None) if len(p) == 2 else ()) for p in run]
+            corners, z = [], []
+            for way, d in ((h["start"], 0.0),):
+                p, wall = at(d)
+                if way != "open":
+                    corners.append(wall if way == "wall" else p)
+                    z.append(top if way == "wall" else 0.0)
+            for p, d in zip(pts, far):
+                corners.append(p[:2] if p[2] is None else p)
+                z.append(top + level(d))
+            if h["end"] != "open":
+                p, wall = at(long)
+                corners.append(wall if h["end"] == "wall" else p)
+                z.append(level(long) + (top if h["end"] == "wall" else 0.0))
+            line = self.outline_curve([tuple(u(c) for c in p) for p in corners], False, [u(v) for v in z])
+        items = [self.disk_along(line, r)]
+        if h["spacing"]:
+            inset = min(self.BRACKET_IN, long / 4.0)
+            n = int(math.ceil(long / h["spacing"] - 1e-6)) if closed else max(2, int(math.ceil((long - 2.0 * inset) / h["spacing"] - 1e-6)) + 1)
+            if n > self.MAX_BRACKETS:
+                raise DataspatiumError("railing.spacing gives %d brackets; at most %d" % (n, self.MAX_BRACKETS))
+            for i in range(n):
+                d = (i + 0.5) * long / n if closed else inset + i * (long - 2.0 * inset) / (n - 1)
+                p, wall = at(d)
+                z = top + level(d)
+                bar = [wall + (z - r - self.BRACKET_DROP,), tuple(p) + (z - r - self.BRACKET_DROP,), tuple(p) + (z - r,)]
+                items.append(self.disk_along(self.m.createIfcPolyline([self.point(*[round(u(c), 9) + 0.0 for c in q]) for q in bar]), self.BRACKET_BAR))
+        body = self.m.createIfcShapeRepresentation(self.body(), "Body", "AdvancedSweptSolid", items)
+        base = self.outline_curve([tuple(u(c) for c in p) for p in run], closed, [u(level(d)) for d in far[:len(run)]])
+        return [self.m.createIfcShapeRepresentation(self.axis_context(), "Axis", "Curve3D", [base]), body]
+
+    def disk_along(self, line, radius):
+        """A round bar of the radius (metres) along a curve in space."""
+        if self.m.schema != "IFC2X3" and line.is_a("IfcPolyline"):
+            return self.m.create_entity("IfcSweptDiskSolidPolygonal", Directrix=line, Radius=round(self.u(radius), 9))
+        disk = self.m.create_entity("IfcSweptDiskSolid", Directrix=line, Radius=round(self.u(radius), 9))
+        if self.m.schema == "IFC2X3":  # it requires both, by the curve's own parameters
+            disk.StartParam, disk.EndParam = 0.0, float(len(line.Segments) if line.is_a("IfcCompositeCurve") else len(line.Points) - 1)
+        return disk
+
+    def handrail_of(self, e):
+        """A handrail of handrail_shape's form in its own coordinates and metres, as handrail_given has it, with its path along the wall's face;
+        its distance None when neither a bracket nor an end reaches the wall. None for another form."""
+        if not e.is_a("IfcRailing"):
+            return None
+        reps = {r.RepresentationIdentifier: r for r in (e.Representation.Representations if getattr(e, "Representation", None) else ())}
+        body, axis, s = reps.get("Body"), reps.get("Axis"), self.scale
+        items = list(body.Items or ()) if body is not None else []
+        if not items or any(not i.is_a("IfcSweptDiskSolid") for i in items) or axis is None or len(axis.Items or ()) != 1:
+            return None
+        line, rail = (self.space_corners(c) for c in (axis.Items[0], items[0].Directrix))
+        bars = [self.space_corners(i.Directrix) for i in items[1:]]
+        if line is None or rail is None or any(b is None or len(b) != 3 for b in bars):
+            return None
+        flat = lambda c: tuple(c[0][:2]) + (tuple(c[1][:2]) if c[1] is not None else ())  # noqa: E731
+        run, r = [flat(c) for c in line], float(items[0].Radius) * s
+        closed = math.dist(run[0][:2], run[-1][:2]) < 1e-6
+        first = next((i for i in range(min(2, len(rail))) if math.dist(rail[i][0][:2], run[0][:2]) < 1e-5 and rail[i][0][2] - line[0][0][2] > 0.05), None)
+        if first is None or len(rail) - first - len(run) not in (0, 1):
+            return None
+        last = first + len(run) - 1
+        top, base = rail[first][0][2] + r, line[0][0][2]
+        out = {"height": top - base, "rail": 2.0 * r, "rise": line[-1][0][2] - base, "distance": None, "side": "left", "base": base}
+
+        def kind(i, j):
+            if not 0 <= i < len(rail):
+                return "open"
+            return "floor" if math.dist(rail[i][0][:2], rail[j][0][:2]) < 1e-5 else "wall"
+        out["start"], out["end"] = ("open", "open") if closed else (kind(first - 1, first), kind(last + 1, last))
+        sides = _cs_sides(run[:-1] if closed else run, closed)
+        meets = [(rail[first][0], rail[0][0], sides[0], 0)] if out["start"] == "wall" else []
+        meets += [(rail[last][0], rail[-1][0], sides[-1], 1)] if out["end"] == "wall" else []
+        for p, wall, (a, b, arc), end in meets:
+            w = [b[0] - a[0], b[1] - a[1]]
+            if arc is not None:
+                q = (p[0] - arc[0][0], p[1] - arc[0][1])
+                w = [-q[1] * arc[3], q[0] * arc[3]]
+            out["distance"] = math.dist(p[:2], wall[:2]) - r
+            out["side"] = "left" if w[0] * (wall[1] - p[1]) - w[1] * (wall[0] - p[0]) < 0 else "right"
+        if bars and out["distance"] is None:
+            wall, p = bars[0][0][0], bars[0][1][0]
+            out["distance"] = math.dist(p[:2], wall[:2]) - r
+            a, b, arc = min(sides, key=lambda x: self.off_side(p, x))
+            w = [b[0] - a[0], b[1] - a[1]] if arc is None else [-(p[1] - arc[0][1]) * arc[3], (p[0] - arc[0][0]) * arc[3]]
+            out["side"] = "left" if w[0] * (wall[1] - p[1]) - w[1] * (wall[0] - p[0]) < 0 else "right"
+        long = sum(math.dist(a, b) if arc is None else arc[1] * abs(arc[3]) for a, b, arc in sides)
+        n = len(bars)
+        out["spacing"] = 0.0 if not n else long / n if closed else (long - 2.0 * min(self.BRACKET_IN, long / 4.0)) / (n - 1) if n > 1 else long
+        off = ((out["distance"] or 0.0) + r) * (1.0 if out["side"] == "left" else -1.0)
+        path = _cs_beside(run[:-1] if closed else run, -off, closed)
+        out["path"] = path + [path[0][:2]] if closed else path
+        return out
+
+    @staticmethod
+    def off_side(p, side):
+        """How far a point lies from a side of a path (_cs_sides)."""
+        a, b, arc = side
+        if arc is not None:
+            return abs(math.dist(p[:2], arc[0]) - arc[1])
+        length = math.dist(a, b)
+        t = max(0.0, min(1.0, ((p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1])) / (length * length)))
+        return math.dist(p[:2], (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t))
+
+    def space_corners(self, curve):
+        """The points of a curve of straight pieces and level arcs in space, metres: [(point, a point the arc to the next goes by or None)];
+        None for another curve."""
+        s = self.scale
+        if curve.is_a("IfcPolyline"):
+            return [([float(c) * s for c in p.Coordinates], None) for p in curve.Points]
+        out = []
+
+        def put(p, mid=None):
+            if out and math.dist(out[-1][0], p) < 1e-7:
+                out[-1] = (out[-1][0], mid)
+            else:
+                out.append((p, mid))
+        if curve.is_a("IfcIndexedPolyCurve"):
+            pts = [[float(c) * s for c in p] for p in curve.Points.CoordList]
+            if len(pts[0]) != 3:
+                return None
+            for seg in curve.Segments or [None]:
+                at = pts if seg is None else [pts[int(i) - 1] for i in seg.wrappedValue]
+                if seg is not None and seg.is_a("IfcArcIndex"):
+                    put(at[0], at[1])
+                    put(at[2])
+                else:
+                    for p in at:
+                        put(p)
+            return out
+        if curve.is_a("IfcCompositeCurve"):
+            for seg in curve.Segments:
+                c = seg.ParentCurve
+                if c.is_a("IfcPolyline"):
+                    for p in c.Points:
+                        put([float(v) * s for v in p.Coordinates])
+                    continue
+                if not c.is_a("IfcTrimmedCurve") or not c.BasisCurve.is_a("IfcCircle") or not c.BasisCurve.Position.is_a("IfcAxis2Placement3D"):
+                    return None
+                m = _cs_axes(c.BasisCurve.Position)
+                a, b = ([float(v) * s for v in t[0].Coordinates] for t in (c.Trim1, c.Trim2))
+                if abs(m[2][2] - 1.0) > 1e-9:
+                    return None
+                centre, r = [v * s for v in m[3]], float(c.BasisCurve.Radius) * s
+                a0, a1 = (math.atan2(p[1] - centre[1], p[0] - centre[0]) for p in (a, b))
+                turn = (a1 - a0) % (2.0 * math.pi)
+                half = a0 + (turn if c.SenseAgreement else turn - 2.0 * math.pi) / 2.0
+                put(a, [centre[0] + r * math.cos(half), centre[1] + r * math.sin(half), a[2]])
+                put(b)
+            return out
+        return None
+
+    def handrail_frame(self, e):
+        """(handrail_of with its path in its storey's plane, the storey's plane to the element's, the height it counts from above the storey)."""
+        h, storey = self.handrail_of(e), self.container(e)
+        x = e
+        while storey is None:
+            x = self.whole_of(x)
+            if x is None:
+                break
+            storey = self.container(x)
+        S, E = _cs_placement(storey.ObjectPlacement) if storey is not None else None, _cs_placement(getattr(e, "ObjectPlacement", None))
+        if S is None or E is None:
+            raise self.cannot(e, "it is in no storey, or its placement cannot be read", "create_element")
+        s = self.scale
+        rel = _cs_compose(_cs_invert(S), E)
+        if abs(rel[2][2] - 1.0) > 1e-6:
+            raise self.cannot(e, "it does not stand upright in its storey", "create_element")
+        rel = rel[:3] + [[c * s for c in rel[3]]]
+        back = _cs_invert(rel)
+        h["path"] = _cs_moved(h["path"], lambda x, y: _cs_at(rel, (x, y, 0.0))[:2])
+        return h, lambda x, y: _cs_at(back, (x, y, 0.0))[:2], rel[3][2] + h["base"]
+
+    def edit_handrail(self, e, op):
+        """edit_element's railing on a handrail along a wall: the fields given, the others as they are; it is drawn anew and keeps its GlobalId."""
+        rl = op["railing"]
+        if not isinstance(rl, dict) or all(v is None for v in rl.values()):
+            raise DataspatiumError("railing must give what changes of {path, height, rail, spacing, wall}, with null for what stays")
+        import ifcopenshell.api.pset
+        import ifcopenshell.util.element as el
+        now, place, _ = self.handrail_frame(e)
+        if abs(now["base"]) > 1e-6:
+            raise self.cannot(e, "its Axis does not lie at the height it is placed at", "create_element")
+        if now["distance"] is None:  # neither a bracket nor an end shows where the wall is
+            wall = rl["wall"] if isinstance(rl.get("wall"), dict) else {}
+            if rl.get("path") is None and (rl.get("spacing") or any(wall.get(k) is not None for k in ("side", "distance")) or "wall" in (wall.get("start"), wall.get("end"))):
+                raise DataspatiumError("the handrail has neither a bracket nor an end at the wall, so where the wall is is not known; give railing.path too, along the wall's face")
+            now["distance"] = 0.0 if rl.get("path") is None else self.HANDRAIL["distance"]  # the path read lies along the rail's own side
+        h = self.handrail_given(rl, now)
+        self.redraw(e.Representation, self.handrail_shape(h, place))
+        for name, value in (("Height", h["height"]), ("Diameter", h["rail"])):
+            ps = el.get_pset(e, "Pset_RailingCommon")
+            if ps and name in ps:
+                ifcopenshell.api.pset.edit_pset(self.m, pset=self.m.by_id(ps["id"]), properties={name: self.u(value)})
+
+    def handrail_parameters(self, e):
+        r6 = lambda v: round(float(v), 6) + 0.0  # noqa: E731
+        h, _, base = self.handrail_frame(e)
+        return {"base": r6(base), "railing": {"path": [[r6(v) for v in p] for p in h["path"]], "height": r6(h["height"]), "rail": r6(h["rail"]), "spacing": r6(h["spacing"]), "wall": {
+            "side": h["side"] if h["distance"] is not None else None, "distance": None if h["distance"] is None else r6(h["distance"]), "start": h["start"], "end": h["end"], "rise": r6(h["rise"])}}}
 
 
 class _CurtainGrid:
@@ -12642,8 +13113,10 @@ class _Pipes:
     def write_run(self, run):
         """Draw a run anew along its points as they are now (world_run, changed): the element's placement keeps its axes and goes to the
         first point, its Body and Axis are replaced with the looks of the old body, its other representations stay, and its ports stay
-        where they are in the model, those at an end that moved going with it (run["was"], the ends before)."""
+        where they are in the model, those at an end that moved going with it (run["was"], the ends before) and turning with it."""
         e, m = run["e"], run["world"]
+        before, after = self.world_run(e), self.run_frames(run["pts"], run["x"])
+        before = self.run_frames(before["pts"], before["x"])
         rep, pl = e.Representation, e.ObjectPlacement
         ports = [(p, _cs_placement(p.ObjectPlacement)) for p in self.own_ports(e) if getattr(p, "ObjectPlacement", None) is not None and p.ObjectPlacement.is_a("IfcLocalPlacement")]
         frame = [m[0], m[1], m[2], list(run["pts"][0])]
@@ -12656,8 +13129,10 @@ class _Pipes:
             if world is None:
                 continue
             at = [c * self.scale for c in world[3]]
-            for old, new in zip(run["was"], (run["pts"][0], run["pts"][-1])):
+            for k, old, new in zip((0, -1), run["was"], (run["pts"][0], run["pts"][-1])):
                 if math.dist(at, old) < 0.002:
+                    if any(math.dist(a, b) > 1e-6 for a, b in zip(before[k], after[k])):
+                        world = [[sum(_cs_dot(v, a) * b[i] for a, b in zip(before[k], after[k])) for i in range(3)] for v in world[:3]] + [world[3]]
                     world = world[:3] + [[self.u(c) for c in new]]
                     break
             self.set_local(p.ObjectPlacement, _cs_compose(_cs_invert(_cs_placement(p.ObjectPlacement.PlacementRelTo)), world))
@@ -12733,8 +13208,64 @@ class _Pipes:
     def port_kind(self, e):
         return next((v for c, v in self.PORT_KINDS if e.is_a().startswith(c)), "NOTDEFINED")
 
-    def flow_port(self, e, name, point, flow="NOTDEFINED", system=None):
-        """A port of an element at a point of the project's coordinates (metres), as create_port makes one, without a ref."""
+    def port_way(self, e, point):
+        """(the way out of an element at a point of the project's coordinates, metres, and its profile's x there), unit vectors in the
+        project's axes: along its line at an end of a run (run_of), across it at a port on its side, and at a flat face of another body out
+        of the face; None where the shape does not tell."""
+        try:
+            run = self.mapped_run(e) or self.world_run(e)
+        except DataspatiumError:
+            run = None
+        if run is not None:
+            pts, frames = run["pts"], self.run_frames(run["pts"], run["x"])
+            for end, (d, x, _), sign in ((pts[0], frames[0], -1.0), (pts[-1], frames[-1], 1.0)):
+                if math.dist(end, point) < 0.002:
+                    return [sign * c for c in d], x
+            i = min(range(len(frames)), key=lambda k: self.off_stretch(point, pts[k], pts[k + 1])[0])
+            d, x, y = frames[i]
+            off = [a - b for a, b in zip(point, pts[i])]
+            across = [_cs_dot(off, x), _cs_dot(off, y)]
+            t, long = _cs_dot(off, d), math.dist(pts[i], pts[i + 1])
+            if abs(t) < 0.002 or abs(t - long) < 0.002:  # beside the line at an end: a second port in the end face
+                return ([-c for c in d] if t < long / 2.0 else d), x
+            if math.hypot(*across) < 0.002 or not 0.0 < t < long:
+                return None
+            if self.round_profile(run["profile"]) or run["profile"].is_a("IfcCircleHollowProfileDef"):
+                out = [across[0] * a + across[1] * b for a, b in zip(x, y)]
+            else:
+                pts2 = [[c * self.scale for c in p] for p in _cs_profile_points(run["profile"])]
+                half = [max([abs(p[k]) for p in pts2] or [1.0]) or 1.0 for k in (0, 1)]
+                k = 0 if abs(across[0]) / half[0] > abs(across[1]) / half[1] else 1
+                out = [math.copysign(1.0, across[k]) * c for c in (x, y)[k]]
+            return _cs_unit(out), d
+        m = _cs_placement(getattr(e, "ObjectPlacement", None))
+        body = next((r for r in (e.Representation.Representations if getattr(e, "Representation", None) else ()) if (r.RepresentationIdentifier or "") == "Body"), None)
+        corners = [p for i in (body.Items if body is not None else ()) for p in _cs_item_points(i)]
+        if m is None or not corners:
+            return None
+        local = _cs_at(_cs_invert(m), [self.u(c) for c in point])
+        near = [(k, side) for k in range(3) for side, edge in ((-1.0, min(p[k] for p in corners)), (1.0, max(p[k] for p in corners))) if abs(local[k] - edge) < self.u(0.002)]
+        if len(near) != 1:
+            return None
+        k, side = near[0]
+        return [side * c for c in m[k]], m[0] if k else m[1]
+
+    def aim_port(self, port, way):
+        """A port turned as IFC4 and IFC 4.3 have it (IfcDistributionPort, Product Local Placement; 1.83.0): its Axis in the direction of flow, out
+        of the element for SOURCE, SOURCEANDSINK and NOTDEFINED and into it for SINK, and its RefDirection along the profile's x, so that two
+        ports rigidly connected have the same of both. way is port_way's; without one the port keeps its axes."""
+        if way is None or not self.movable(port):
+            return
+        out, x = way
+        z = [-c for c in out] if port.FlowDirection == "SINK" else list(out)
+        x = _cs_unit([a - b * _cs_dot(x, z) for a, b in zip(x, z)])
+        y = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]]
+        pl = port.ObjectPlacement
+        self.set_local(pl, _cs_compose(_cs_invert(_cs_placement(pl.PlacementRelTo)), [x, y, z, _cs_placement(pl)[3]]))
+
+    def flow_port(self, e, name, point, flow="NOTDEFINED", system=None, way=None):
+        """A port of an element at a point of the project's coordinates (metres), as create_port makes one, without a ref, and turned as
+        aim_port turns it, by the way given or the element's own (port_way)."""
         import ifcopenshell.guid
         port = self.root("IfcDistributionPort", name)
         port.FlowDirection = flow
@@ -12746,6 +13277,7 @@ class _Pipes:
         port.ObjectPlacement = self.placement(e.ObjectPlacement, *[round(c, 9) + 0.0 for c in at])
         self.register(port, self.container(e), ref=False)
         self.nest_port(e, port)
+        self.aim_port(port, way or self.port_way(e, point))
         return port
 
     def nest_port(self, e, port):
@@ -12823,7 +13355,9 @@ class _Pipes:
         if port is None:
             flow, system = self.end_flow(run["e"])
             port = self.flow_port(run["e"], self.end_name(run, point), point, flow, system)
-        mine = self.flow_port(fitting, name, point, self.OTHER_WAY.get(port.FlowDirection or "", "NOTDEFINED"), getattr(port, "SystemType", None))
+        way = self.port_way(run["e"], point)
+        self.aim_port(port, way)
+        mine = self.flow_port(fitting, name, point, self.OTHER_WAY.get(port.FlowDirection or "", "NOTDEFINED"), getattr(port, "SystemType", None), ([-c for c in way[0]], way[1]) if way else None)
         self.link_ports(port, mine)
 
     # -- the segments that go with what they are connected to (P-974, 1.82.0)
@@ -13049,6 +13583,8 @@ class _Pipes:
                     first.FlowDirection = self.OTHER_WAY.get(second.FlowDirection, "NOTDEFINED")
                 if first.FlowDirection == second.FlowDirection != "SOURCEANDSINK":
                     first.FlowDirection = second.FlowDirection = "NOTDEFINED"  # its two ends flowed the same way, so what flows here is not told
+                for port, part, point in ((first, run, a), (second, new, b)):
+                    self.aim_port(port, self.port_way(part["e"], point))
                 self.link_ports(first, second)
         self.touch(run["e"])
         self.register(new["e"], self.container(new["e"]))
@@ -17175,7 +17711,7 @@ class _SlabSplits:
             self.touch(other)
 
 
-class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _NestedHeld, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Alignments, _SecondBoundaries, _Structures, _Resources, _Objectives, _Layers, _FaceStyles, _Pipes, _Takeovers, _Framing, _Rebars, _RoomFinishes, _RoomParts, _Earthworks, _Grading, _Leaders, _DrawingAxes, _Pictures, _PlanSymbols, _Arrays, _Wholes, _Alike, _References, _ServiceLives, _SlabSplits):
+class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _NestedHeld, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Alignments, _SecondBoundaries, _Structures, _Resources, _Objectives, _Layers, _FaceStyles, _Pipes, _Takeovers, _Framing, _Rebars, _RoomFinishes, _RoomParts, _Earthworks, _Grading, _Leaders, _DrawingAxes, _Pictures, _PlanSymbols, _Arrays, _Wholes, _Alike, _References, _ServiceLives, _SlabSplits):
     """Applies a change set to an IfcOpenShell model and reports what it created, changed and deleted.
 
     The operations are the form "dataspatium-tools/1", which Dataregium takes in a change proposal as well; new operations and fields
@@ -18883,6 +19419,49 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         position = self.m.createIfcAxis2Placement2D(self.point(x0 + length / 2.0, y0 + width / 2.0), None)
         profile = self.m.createIfcRectangleProfileDef("AREA", None, position, float(length), float(width))
         return self.shape(self.m.createIfcExtrudedAreaSolid(profile, self.axis3(0, 0, z0), self.direction(0, 0, 1), float(height)))
+
+    def outline_curve(self, corners, closed=True, z=None):
+        """An outline or a path with arcs (file units) as a curve: `closed`'s polyline without any; else an IfcIndexedPolyCurve of IfcArcIndex and
+        IfcLineIndex, in IFC2X3 an IfcCompositeCurve of trimmed circles and polylines. With z (a height for each corner, which a side keeps)
+        the curve is in space, level."""
+        if not _cs_curved(corners):
+            if closed and z is None:
+                return self.closed(corners)
+            pts = [self.point(*[round(c, 9) + 0.0 for c in p], *(() if z is None else (round(z[i], 9) + 0.0,))) for i, p in enumerate(corners)]
+            return self.m.createIfcPolyline(pts + pts[:1] if closed else pts)
+        tail = lambda i: () if z is None else (round(z[i], 9) + 0.0,)  # noqa: E731
+        n, flat, parts, runs = len(corners), [], [], []
+        for i, c in enumerate(corners):
+            flat.append(tuple(round(v, 9) + 0.0 for v in c[:2]) + tail(i))
+            here = len(flat)
+            if len(c) == 4:
+                flat.append(tuple(round(v, 9) + 0.0 for v in c[2:]) + tail(i))
+                parts.append([here, here + 1, here + 2])
+            elif closed or i < n - 1:
+                parts.append([here, here + 1])
+        if closed:
+            parts[-1][-1] = 1
+        for p in parts:  # straight sides in a row are one part
+            if len(p) == 2 and runs and not runs[-1][0]:
+                runs[-1][1].append(p[1])
+            else:
+                runs.append((len(p) == 3, list(p)))
+        if self.m.schema != "IFC2X3":
+            points = self.m.createIfcCartesianPointList2D(flat) if z is None else self.m.createIfcCartesianPointList3D(flat)
+            return self.m.createIfcIndexedPolyCurve(points, [self.m.create_entity("IfcArcIndex" if arc else "IfcLineIndex", p) for arc, p in runs], False)
+        out = []
+        for arc, p in runs:
+            if arc:
+                c, r, a0, sweep = _cs_circle(*[flat[k - 1][:2] for k in p])
+                if z is None:
+                    curve = self.arc_curve(c, r, a0, sweep)
+                else:
+                    place = self.m.createIfcAxis2Placement3D(self.point(round(c[0], 9) + 0.0, round(c[1], 9) + 0.0, flat[p[0] - 1][2]), self.direction(0, 0, 1), self.direction(1, 0, 0))
+                    curve = self.m.createIfcTrimmedCurve(self.m.createIfcCircle(place, round(r, 9)), [self.point(*flat[p[0] - 1])], [self.point(*flat[p[2] - 1])], sweep > 0, "CARTESIAN")
+            else:
+                curve = self.m.createIfcPolyline([self.point(*flat[k - 1]) for k in p])
+            out.append(self.m.createIfcCompositeCurveSegment("CONTINUOUS", True, curve))
+        return self.m.createIfcCompositeCurve(out, False)
 
     def closed(self, outline):
         """A closed IfcPolyline through (x, y) corners: a corner within OUTLINE_MERGE of the one before is dropped, as is a repeated
@@ -22434,6 +23013,10 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 for h in holes:  # its openings where their mirror images lie (1.33.0)
                     h["plan"] = [mirrored(p) for p in reversed(h["plan"])]
                 self.refit_slab_holes(e, holes)
+            elif self.edit_kind(e) == "handrail":  # 1.83.0: on the other side of the mirrored path
+                h, place, _ = self.handrail_frame(e)
+                h.update(path=_cs_moved(h["path"], lambda x, y: mirrored((x, y))), side="right" if h["side"] == "left" else "left", distance=h["distance"] or 0.0)
+                self.redraw(e.Representation, self.handrail_shape(h, place))
             elif self.run_of(e) is not None and self.run_of(e)["bend"] is not None and self.movable(e):  # a run with round bends (1.62.0): along the mirrored path
                 self.mirror_bent_run(e, self.plane_of(e), reflection)
             elif self.path_run(e) is not None:  # a beam along a path (1.57.0): its exact mirror image, as a sloping slab's
@@ -23436,9 +24019,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
 
     # -- edit_element (recommendation 7 of the Praxi study, 17 of the native IFC study)
     EDITS = {"wall": ("start", "end", "through", "thickness", "height", "slant", "base", "straight", "type"), "slab": ("outline", "thickness", "slope", "falls", "level", "top", "type"),
-             "opening": ("offset", "width", "height", "sill", "outline", "depth"), "stair": ("start", "end", "width", "base", "stair"), "terrain": ("heights",), "roof": ("outline", "pitch", "pitches", "overhang", "base"),
+             "opening": ("offset", "width", "height", "sill", "outline", "depth"), "stair": ("start", "end", "width", "base", "stair"), "terrain": ("heights",), "roof": ("outline", "pitch", "pitches", "overhang", "base"), "handrail": ("railing",),
              "shape": ("shape", "outline", "start", "end", "base")}
-    EDIT_FIELDS = ("name", "start", "end", "through", "thickness", "height", "slant", "type", "outline", "slope", "top", "offset", "width", "sill", "depth", "stair", "heights", "pitch", "pitches", "overhang", "base", "shape", "straight", "falls", "level")
+    EDIT_FIELDS = ("name", "start", "end", "through", "thickness", "height", "slant", "type", "outline", "slope", "top", "offset", "width", "sill", "depth", "stair", "heights", "pitch", "pitches", "overhang", "base", "shape", "straight", "falls", "level", "railing")
 
     def op_edit_element(self, op):
         """Change an existing element in place and keep its GlobalId. The fields given (not null) must be name or those of the element's
@@ -23502,6 +24085,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             return "roof slab" if self.roof_of(e) is not None else "slab"
         if e.is_a("IfcStair"):  # catalogue 1.48.0
             return "stair"
+        if self.handrail_of(e) is not None:  # catalogue 1.73.0
+            return "handrail"
         if e.is_a("IfcGeographicElement") and str(getattr(e, "PredefinedType", None) or "") == "TERRAIN":
             return "terrain"
         if e.is_a("IfcElement") and not e.is_a("IfcFeatureElement") and self.body_item(e)[1] is not None:  # catalogue 1.50.0
@@ -24286,6 +24871,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 out.update(points=len(points), triangles=len(triangles), low=r6((min(p[2] for p in points) + z) * self.scale), high=r6((max(p[2] for p in points) + z) * self.scale))
             elif kind == "shape":
                 out.update(self.shape_parameters(e), type=typed)
+            elif kind == "handrail":
+                out.update(self.handrail_parameters(e), type=typed)
             elif kind == "roof slab":
                 out["note"] = self.edit_refusal(e, kind, ["pitch"])
             elif e.is_a("IfcCurtainWall"):  # catalogue 1.50.0
@@ -31007,6 +31594,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         if place is not None:
             x, y, z = at if at is not None else (0.0, 0.0, 0.0)
             port.ObjectPlacement = self.placement(place, self.u(x), self.u(y), self.u(z))
+            if at is not None:
+                self.aim_port(port, self.port_way(e, [c * self.scale for c in _cs_placement(port.ObjectPlacement)[3]]))
         self.register(port, self.container(e))
         if self.m.schema == "IFC2X3":
             rel = self.m.create_entity("IfcRelConnectsPortToElement", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingPort=port, RelatedElement=e)
@@ -35044,7 +35633,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             raise DataspatiumError("an IfcRailing along an edge takes railing, not shape or stair; for a straight railing give shape and leave railing null")
         if op.get("host") not in (None, ""):
             raise DataspatiumError("host is for IfcCovering; a railing on a stair or a slab is its part_of")
-        rl = self.element_railing(op.get("railing"))
+        given = op.get("railing")
+        along = self.handrail_given(given) if isinstance(given, dict) and given.get("wall") is not None else None  # 1.83.0
+        rl = {"path": along["path"], "height": along["height"], "rail": along["rail"]} if along is not None else self.element_railing(given)
         whole, storey = self.element_storey(op, True)
         typ = self.element_type(op, "IfcRailing")
         runs = None
@@ -35058,8 +35649,11 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         object_type = str(op.get("object_type") or "").strip()[:255]
         if object_type:
             e.ObjectType = object_type
-        self.element_predefined(e, typ, op.get("predefined_type"))
-        if runs is not None:  # along a stair (catalogue 1.34.0), in the stair's coordinates
+        self.element_predefined(e, typ, op.get("predefined_type") or ("HANDRAIL" if along is not None and (typ is None or str(getattr(typ, "PredefinedType", None) or "NOTDEFINED") == "NOTDEFINED") else None))
+        if along is not None:
+            e.ObjectPlacement = self.local_placement(storey, whole, 0.0, 0.0, _cs_num(op, "z", 0.0), 1.0, 0.0)
+            e.Representation = self.m.createIfcProductDefinitionShape(None, None, self.handrail_shape(along))
+        elif runs is not None:  # along a stair (catalogue 1.34.0), in the stair's coordinates
             e.ObjectPlacement = self.m.createIfcLocalPlacement(whole.ObjectPlacement, self.axis3(0, 0, 0))
             e.Representation = self.stair_railing_shape(runs, rl)
         else:
@@ -35072,7 +35666,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             self.contain(e, storey)
         self.register(e, storey)
         pset = ifcopenshell.api.pset.add_pset(self.m, product=e, name="Pset_RailingCommon")
-        ifcopenshell.api.pset.edit_pset(self.m, pset=pset, properties={"Height": self.u(rl["height"])} if runs is None else {"Height": self.u(rl["height"]), "Diameter": self.u(rl["rail"])})
+        ifcopenshell.api.pset.edit_pset(self.m, pset=pset, properties={"Height": self.u(rl["height"])} if runs is None and along is None else {"Height": self.u(rl["height"]), "Diameter": self.u(rl["rail"])})
         if typ is not None:
             self.relate_type(e, typ)
 
@@ -36516,6 +37110,14 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         along their slope, for a railing along a stair, both sides). None for another form, such as a straight railing of
         create_element's shape."""
         reps = e.Representation.Representations if e.Representation else ()
+        along = self.handrail_of(e)  # a handrail along a wall: its run, round its curves
+        if along is not None:
+            pts = self.space_corners(next(r for r in reps if r.RepresentationIdentifier == "Axis").Items[0])
+            length = 0.0
+            for (a, mid), (b, _) in zip(pts, pts[1:]):
+                arc = _cs_circle(a[:2], mid[:2], b[:2]) if mid is not None else None
+                length += math.dist(a, b) if arc is None else arc[1] * abs(arc[3])
+            return {"Length": ("length", length)}
         axis = [r for r in reps if r.RepresentationIdentifier == "Axis" and r.Items and all(x.is_a("IfcPolyline") for x in r.Items)]
         if not axis:
             return None
