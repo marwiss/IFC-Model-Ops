@@ -2663,14 +2663,14 @@ class _SolidForms:
 
 
     # -- a beam along a polyline (P-297)
-    PATH_CLASSES, MAX_PATH_POINTS, MAX_PATH_TURN = ("IfcBeam", "IfcMember"), LIMITS["path_max_points"], 150.0
+    PATH_CLASSES, MAX_PATH_POINTS, MAX_PATH_TURN = ("IfcBeam", "IfcMember", "IfcCovering", "IfcKerb", "IfcRail"), LIMITS["path_max_points"], 150.0
 
     def path_points(self, op, cls, shape):
         """create_element's shape.path, checked: its (x, y, z) points in metres in the storey's plane and above the storey, a last point
         on the first one kept, which closes the beam round."""
         given = shape.get("path")
         if cls not in self.PATH_CLASSES:
-            raise DataspatiumError("shape.path is for a beam or a member (IfcBeam, IfcMember), not %s" % cls)
+            raise DataspatiumError("shape.path is for a beam, a member, a covering, a kerb or a rail (%s), not %s" % (", ".join(self.PATH_CLASSES), cls))
         if op.get("at") is not None or op.get("rotation") not in (None, 0, 0.0) or op.get("z") not in (None, 0, 0.0):
             raise DataspatiumError("shape.path says where the beam runs; leave at, z and rotation null")
         if shape.get("depth") is not None or shape.get("along") not in (None, "x"):
@@ -2803,6 +2803,15 @@ class _SolidForms:
             values.update({"NetSurfaceArea": ("area", side + ends), "NetVolume": ("volume", area * length)})
         return values
 
+
+    def qto_run(self, e):
+        """A kerb's or a rail's Length and Volume (1.62.0) from qto_profile, when it is drawn along a path and so has an Axis: a body
+        without one does not say which way it runs."""
+        reps = e.Representation.Representations if getattr(e, "Representation", None) else ()
+        values = self.qto_profile(e) if any(r.RepresentationIdentifier == "Axis" for r in reps) else None
+        if not values:
+            return None
+        return dict({"Length": values["Length"]}, **({"Volume": values["NetVolume"]} if "NetVolume" in values else {}))
 
     # -- clipping between elements (P-293)
     CLIPPING = "Clipping"  # the Name of the IfcRelConnectsElements from a clipped element to what clips it; Description OUTSIDE, BELOW or ABOVE
@@ -7042,9 +7051,9 @@ class _StairParts:
             seen.add(up.id())
             up = self.nest_of(up) or self.whole_of(up)
             storey = self.container(up) if up is not None else None
-        if storey is None or not storey.is_a("IfcBuildingStorey"):
+        if storey is None or not (storey.is_a("IfcBuildingStorey") or storey in self.facilities()):
             raise DataspatiumError("%s lies on no storey, so its components cannot be placed" % self.full_label(e))
-        if op.get("storey") not in (None, "") and self.storey(op.get("storey")).id() != storey.id():
+        if op.get("storey") not in (None, "") and self.element_home(op.get("storey")).id() != storey.id():
             raise DataspatiumError("a component lies on its host's storey %r; leave storey null" % _ifc_text(storey.Name))
         n = self.n_created
         self.make_element(dict(op, storey=storey.GlobalId, nested_in=None))
@@ -7055,7 +7064,7 @@ class _StairParts:
         given, contained in the storey at `at` and z."""
         if op.get("part_of") not in (None, "") or op.get("host") not in (None, ""):
             raise DataspatiumError("a %s is not part_of another element and covers nothing, so part_of and host must be null" % cls[3:].lower())
-        storey, typ = self.storey(op.get("storey")), self.element_type(op, cls)
+        storey, typ = self.element_home(op.get("storey")), self.element_type(op, cls)
         e = self.root(cls, str(op.get("name") or "").strip()[:255] or cls[3:])
         if str(op.get("object_type") or "").strip():
             e.ObjectType = str(op["object_type"]).strip()[:255]
@@ -7089,7 +7098,7 @@ class _StairParts:
         wrong = [k for k in ("landing", "turn", "first", "angle") if st.get(k) is not None]
         if wrong:
             raise DataspatiumError("one flight has no %s: make the landing as a slab with part_of (create_slab, predefined_type LANDING), and the next flight by itself" % " or ".join(wrong))
-        whole, storey = self.element_storey(op)
+        whole, storey = self.element_storey(op, True)
         if whole is not None and not whole.is_a("IfcRamp" if ramp else "IfcStair"):
             raise DataspatiumError("an %s is a part of an %s, not of %s" % (cls, "IfcRamp" if ramp else "IfcStair", self.full_label(whole)))
         if whole is not None and sum(p.is_a(cls) for p in self.stair_parts(whole)) >= self.MAX_FLIGHTS:
@@ -10057,6 +10066,51 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                             if same(s.Name, text[k + 1:], exact):
                                 return s
         raise DataspatiumError("no storey named %r; the storeys are %s" % (name, ", ".join(self.storey_label(s) for s in storeys)))
+
+    def facilities(self):
+        """IFC 4.3's facilities beside the building (IfcRoad, IfcBridge ...) and the facilities' parts, in the file's order."""
+        if self.m.schema != "IFC4X3":
+            return []
+        return [e for c in ("IfcFacility", "IfcFacilityPart") for e in self.m.by_type(c) if not e.is_a("IfcBuilding")]
+
+    def element_home(self, given):
+        """create_element's storey (1.62.0): a storey as storey() finds it or by its ref, or in IFC 4.3 a facility or a facility's part
+        by its name, GlobalId or ref, in whose plane the element is then placed and in which it is contained. A storey goes before a
+        facility of the same name, and a name two facilities or parts have is refused. Without one it is the storey storey() gives,
+        or in a model without storeys its only facility that is in no other."""
+        places, text = self.facilities(), "" if given is None else str(given).strip()
+        storeys = self.m.by_type("IfcBuildingStorey")
+        if text in self.refs:
+            e = self.entity(text)
+            if e.is_a("IfcBuildingStorey") or e in places:
+                return e
+            raise DataspatiumError("storey must name a storey%s, not %s" % (", a facility or a facility's part" if self.m.schema == "IFC4X3" else "", self.full_label(e)))
+        if not places:
+            return self.storey(given)
+        if not text:
+            if storeys:
+                return self.storey(None)
+            top = [e for e in places if not any(r.RelatingObject in places for r in (e.Decomposes or ()))]
+            if len(top) == 1:
+                return top[0]
+            raise DataspatiumError("the model has no storey and %d facilities; give one of them, or a part, as storey: %s" % (len(top), self.place_names(places)))
+        if any(str(s.Name or "").strip().lower() == text.lower() for s in storeys):
+            return self.storey(given)
+        for key in (lambda e: e.GlobalId == text, lambda e: str(e.Name or "").strip() == text, lambda e: str(e.Name or "").strip().lower() == text.lower()):
+            found = [e for e in places if key(e)]
+            if len(found) > 1:
+                raise DataspatiumError("%s are all named %r; give the storey by its GlobalId (%s)" % (
+                    ", ".join("%s #%d" % (e.is_a(), e.id()) for e in found), text, ", ".join(e.GlobalId for e in found)))
+            if found:
+                return found[0]
+        try:
+            return self.storey(given)
+        except DataspatiumError:
+            raise DataspatiumError("no storey named %r; the storeys, facilities and facilities' parts are %s" % (text, self.place_names(list(storeys) + places)))
+
+    def place_names(self, places):
+        """Up to thirty spatial elements by name and class, for a message."""
+        return ", ".join("%s (%s)" % (self.storey_label(e) if e.is_a("IfcBuildingStorey") else _ifc_text(e.Name) or e.GlobalId, e.is_a()) for e in places[:30])
 
     def building_of(self, storey):
         """The IfcBuilding a storey (or a part of one) is aggregated in, or None."""
@@ -23778,12 +23832,16 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         if path is not None:  # catalogue 1.48.0: a beam along a polyline
             run = next(((b[0] - a[0], b[1] - a[1]) for a, b in zip(path, path[1:]) if math.dist(a[:2], b[:2]) > 1e-6), (1.0, 0.0))
             shape.update(path=path, heading=(run[0] / math.hypot(*run), run[1] / math.hypot(*run)), depth=sum(math.dist(a, b) for a, b in zip(path, path[1:])))
-        whole, storey = self.element_storey(op)
+        whole, storey = self.element_storey(op, True)
         typ = self.element_type(op, cls)
         depth = shape["depth"]
         layers = self.type_layers(typ) if typ is not None and cls == "IfcCovering" else None
         if layers is not None:
             total = round(sum(float(x.LayerThickness or 0.0) for x in layers.MaterialLayers or ()) * self.scale, 9)
+            if path is not None:  # a skirting: its layers lie across the profile, not along the path
+                if not any(v is not None and abs(v - total) <= 0.0005 for v in (shape.get("x"), shape.get("y"))):
+                    raise DataspatiumError("the layers of type %r are %g m together, which is neither side of the profile along shape.path; give shape.x or shape.y as that, or a type without layers" % (_ifc_text(typ.Name), total))
+                total = depth
             if depth is not None and abs(depth - total) > 0.0005:
                 raise DataspatiumError("depth %g m differs from the %g m of the layers of type %r; leave depth null" % (depth, total, _ifc_text(typ.Name)))
             depth = total
@@ -23967,19 +24025,19 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             raise DataspatiumError("shape.edge_radius %g m does not fit; at most %.4g m, the thickness and what the root radius leaves of the shorter leg" % (edge, min(wall, room - root)))
         return out
 
-    def element_storey(self, op):
-        """(whole, storey): without part_of no whole and the named storey; with part_of the whole, an element that can have parts (a
+    def element_storey(self, op, facility=False):
+        """(whole, storey), the storey with facility also an IFC 4.3 facility or its part (element_home): without part_of no whole and the named storey; with part_of the whole, an element that can have parts (a
         stair, a roof, a railing ...), and its storey, which a storey given must be."""
-        ref = op.get("part_of")
+        ref, find = op.get("part_of"), self.element_home if facility else self.storey
         if ref is None or str(ref).strip() == "":
-            return None, self.storey(op.get("storey"))
+            return None, find(op.get("storey"))
         whole = self.entity(ref)
         if not whole.is_a("IfcElement") or whole.is_a("IfcFeatureElement") or whole.is_a("IfcDoor") or whole.is_a("IfcWindow"):
             raise DataspatiumError("part_of must name an element that has parts, such as a stair or a roof, not the %s %r" % (whole.is_a(), _ifc_text(getattr(whole, "Name", None))))
         storey = self.container(whole)
-        if storey is None or not storey.is_a("IfcBuildingStorey"):
+        if storey is None or not (storey.is_a("IfcBuildingStorey") or facility and storey in self.facilities()):
             raise DataspatiumError("the whole %s %r lies on no storey, so its parts cannot be placed" % (whole.is_a(), _ifc_text(whole.Name)))
-        if op.get("storey") not in (None, "") and self.storey(op.get("storey")).id() != storey.id():
+        if op.get("storey") not in (None, "") and find(op.get("storey")).id() != storey.id():
             raise DataspatiumError("a part lies on its whole's storey %r; leave storey null" % _ifc_text(storey.Name))
         return whole, storey
 
@@ -24156,7 +24214,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         turn = str(st.get("turn") or "").strip().lower() or None
         if turn not in (None, "left", "right"):
             raise DataspatiumError("stair.turn must be left, right or null (straight)")
-        storey = self.storey(op.get("storey"))
+        storey = self.element_home(op.get("storey"))
         spiral, winding = self.spiral_measures(st) if st.get("spiral") is not None else None, st.get("winders") not in (None, 0)
         x, y, a, run = self.stair_way(op, st)
         z = _cs_num(op, "z", 0.0)
@@ -24319,6 +24377,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             if given is not None and abs(given - rise) > 0.001:
                 raise DataspatiumError("stair.rise %g m is not risers × riser_height (%d × %g = %g m); give two of the three" % (given, n, h, rise))
         else:
+            if given is None and not storey.is_a("IfcBuildingStorey"):
+                raise DataspatiumError("the stair stands in %s, which has no storey above; give stair.rise, or risers and riser_height" % self.full_label(storey))
             rise = given if given is not None else self.storey_height(storey) - z
             if rise < 0.1:
                 raise DataspatiumError("the stair has %.3g m to rise to the storey above; give stair.rise" % rise)
@@ -24395,7 +24455,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         value = str(op.get("predefined_type") or "").strip().upper() or "STRAIGHT_RUN_RAMP"
         if value != "STRAIGHT_RUN_RAMP":
             raise DataspatiumError("create_element makes straight ramps of one flight: predefined_type STRAIGHT_RUN_RAMP or null")
-        storey = self.storey(op.get("storey"))
+        storey = self.element_home(op.get("storey"))
         x, y = _cs_xy(op.get("at"), "at")
         z = _cs_num(op, "z", 0.0)
         a = math.radians(_cs_num(op, "rotation", 0.0, unit="degrees"))
@@ -24493,7 +24553,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         if op.get("host") not in (None, ""):
             raise DataspatiumError("host is for IfcCovering; a railing on a stair or a slab is its part_of")
         rl = self.element_railing(op.get("railing"))
-        whole, storey = self.element_storey(op)
+        whole, storey = self.element_storey(op, True)
         typ = self.element_type(op, "IfcRailing")
         runs = None
         if rl["path"] is None:
@@ -24884,7 +24944,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         c = op.get("curtain")
         if not isinstance(c, dict):
             raise DataspatiumError("an IfcCurtainWall needs curtain: {start, end, height, base, bays, bay_width, rows, row_height}")
-        storey = self.storey(op.get("storey"))
+        storey = self.element_home(op.get("storey"))
         x1, y1 = _cs_xy(c.get("start"), "curtain.start")
         x2, y2 = _cs_xy(c.get("end"), "curtain.end")
         length = math.hypot(x2 - x1, y2 - y1)
@@ -25328,6 +25388,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                   ("IfcWindow", "Qto_WindowBaseQuantities", "qto_filling"), ("IfcCurtainWall", "Qto_CurtainWallQuantities", "qto_curtain_wall"),
                   ("IfcColumn", "Qto_ColumnBaseQuantities", "qto_profile"), ("IfcBeam", "Qto_BeamBaseQuantities", "qto_profile"),
                   ("IfcMember", "Qto_MemberBaseQuantities", "qto_profile"), ("IfcPlate", "Qto_PlateBaseQuantities", "qto_plate"),
+                  ("IfcKerb", "Qto_KerbBaseQuantities", "qto_run"), ("IfcRail", "Qto_RailBaseQuantities", "qto_run"),
                   ("IfcFooting", "Qto_FootingBaseQuantities", "qto_footing"), ("IfcStairFlight", "Qto_StairFlightBaseQuantities", "qto_flight"),
                   ("IfcRampFlight", "Qto_RampFlightBaseQuantities", "qto_flight"), ("IfcRailing", "Qto_RailingBaseQuantities", "qto_railing"))
 

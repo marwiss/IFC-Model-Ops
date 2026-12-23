@@ -738,6 +738,10 @@ for every program that models through them: buttons and the mouse, code and AI, 
   refused, not redrawn. `ChangeSet.face_facts` tells a form how many faces there are and which are coloured.
 - **Round corners of tubes and angles** (1.61.0, catalogue 1.52.0): `outer_fillet` (OuterFilletRadius) and `edge_radius` (EdgeRadius) beside
   `fillet`, in shapes and types, and in their areas, volumes and surfaces.
+- **Skirtings, kerbs and rails along a line** (1.62.0, catalogue 1.53.0): `shape.path` also takes `IfcCovering`, `IfcKerb` and `IfcRail`, and a
+  kerb and a rail get their length and volume.
+- **Elements in a road or a bridge** (1.62.0, catalogue 1.53.0): `create_element`'s `storey` may be an IFC 4.3 facility or a part of one, by
+  name, GlobalId or ref, so that a model without storeys takes elements.
 - **The errors in the catalogue** (1.62.0): `errors` gives the form of an error (`code`, `message`, `step`, `field`, `hint`) and every code with
   the hint it gets and where it is raised: by the check of the steps, by the core applying them, by a merge, or by the command line and
   the MCP server. Both read their hints there, and a client chooses its own words by the code.

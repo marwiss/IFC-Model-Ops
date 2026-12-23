@@ -618,7 +618,33 @@ class PathBeamTest(GeometryTest):
         self.refused([self.beam([[0, 0], [3, 0], [0, 0.1]])], "at most 150")
         self.refused([self.beam([[0, 0], [3, 0], [3, 0.05]])], "shorter than the mitres")
         self.refused([self.beam([[0, 0], [3, 0]], depth=2)], "leave shape.depth")
-        self.refused([self.beam([[0, 0], [3, 0]], ifc_class="IfcColumn")], "beam or a member")
+        self.refused([self.beam([[0, 0], [3, 0]], ifc_class="IfcColumn")], "beam, a member")
+        self.refused([self.beam([[0, 0], [3, 0]], ifc_class="IfcKerb")], "IfcKerb", schema="IFC4")
+
+    def test_kerb_rail_and_skirting(self):
+        """A covering, a kerb and a rail along a path; the last two get their length and volume."""
+        path = [[0, 0], [4, 0], [4, 3]]
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs = made([self.beam(path, ifc_class="IfcCovering", x=0.02, y=0.07)], schema)
+                e = cs.refs["new-1"]
+                self.assertAlmostEqual(measure(e)[0], 0.02 * 0.07 * 7, 6)
+                self.assertEqual(rule_errors(model), [])
+        model, cs = made([self.beam(path, ifc_class="IfcKerb", x=0.1, y=0.3), self.beam([[0, 5], [9, 5]], ifc_class="IfcRail", x=0.07, y=0.17)])
+        kerb, rail = cs.refs["new-1"], cs.refs["new-2"]
+        self.assertEqual(rule_errors(model), [])
+        self.assertEqual(el.get_pset(kerb, "Qto_KerbBaseQuantities", "Length"), 7.0)
+        self.assertAlmostEqual(el.get_pset(kerb, "Qto_KerbBaseQuantities", "Volume"), 0.21, 9)
+        self.assertEqual(el.get_pset(rail, "Qto_RailBaseQuantities", "Length"), 9.0)
+        self.assertAlmostEqual(el.get_pset(rail, "Qto_RailBaseQuantities", "Volume"), 9 * 0.07 * 0.17, 9)
+
+    def test_skirting_of_a_type(self):
+        """A covering type's layers lie across the profile, not along the path."""
+        board = {"tool": "define_type", "kind": "covering", "name": "Skirting", "layers": [{"material": "Pine", "thickness": 0.015}], "profile": None, "material": None}
+        model, cs = made([board, self.beam([[0, 0], [4, 0], [4, 3]], ifc_class="IfcCovering", type="new-1", x=0.015, y=0.07)])
+        self.assertAlmostEqual(measure(cs.refs["new-2"])[0], 0.015 * 0.07 * 7, 6)
+        self.assertEqual(rule_errors(model), [])
+        self.refused([board, self.beam([[0, 0], [4, 0]], ifc_class="IfcCovering", type="new-1", x=0.02, y=0.07)], "neither side of the profile")
         self.refused([dict(self.beam([[0, 0], [3, 0]]), at=[1, 1])], "leave at")
 
 
