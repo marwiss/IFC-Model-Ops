@@ -143,6 +143,42 @@ class BoardsTest(unittest.TestCase):
                           ("ends in railing.wall", {"path": [[0, 0], [1, 0]], "wall": {"start": "wall"}, "end": "floor"})):
             refused(self, model, words, element("IfcStair", at=[0, 0], stair=STEPS), element("IfcRailing", storey=None if rl["path"] is None else "Plan 1", part_of="new-1" if rl["path"] is None else None, railing=rl))
 
+    def test_a_railing_read_and_changed(self):
+        """get_parameters reads a railing along a stair as it was made, edit_element changes it, and it follows its stair (P-1774, 1.93.0)."""
+        def shape_of(e):
+            return sorted(tuple(round(c, 4) for c in v) for v in measure(e)[1])
+        full = {"path": None, "height": 1.0, "rail": 0.04, "spacing": 0.9, "panel": None, "sides": "both", "inset": 0.06, "start": "open", "end": "open"}
+        stairs = [{}, {"turn": "left", "first": 4}, {"turn": "right", "angle": 90, "first": 4, "winders": 3}, {"spiral": {"inner_radius": 0.1, "angle": 270, "column": None}, "tread_length": None}]
+        for schema in SCHEMAS:
+            for n, turn in enumerate(stairs):
+                for change in ({"start": "floor", "end": "wall"}, {"sides": "left", "end": "floor", "panel": 0.02}, {"sides": "right", "height": 0.9, "spacing": 0.6}):
+                    with self.subTest(schema, stair=n, change=change):
+                        model = house(schema)
+                        rail = lambda **more: element("IfcRailing", storey=None, part_of="new-1", railing=dict(full, **more))  # noqa: E731
+                        cs = run(model, element("IfcStair", at=[1, 2], stair=dict(STEPS, **turn)), rail(), rail(**change))
+                        stair, a, b = (cs.refs["new-%d" % k] for k in (1, 2, 3))
+                        got = core._ChangeSet(model).parameters(b)
+                        self.assertEqual((got["kind"], got["stair"]), ("stair_railing", stair.id()))
+                        want = dict(full, **change)
+                        self.assertEqual({k: got["railing"][k] for k in want if k not in ("path", "spacing")}, {k: v for k, v in want.items() if k not in ("path", "spacing")})
+                        self.assertLessEqual(got["railing"]["spacing"], want["spacing"] + 1e-4)
+                        edit(model, a, railing=change)
+                        self.assertEqual(shape_of(a), shape_of(b))
+                        self.assertEqual(quantity(a, "Length"), quantity(b, "Length"))
+                        edit(model, b, railing={"sides": "both", "start": "open", "end": "open", "panel": 0, "height": 1.0, "spacing": 0.9})
+                        same = run(model, element("IfcRailing", storey=None, part_of=stair.GlobalId, railing=full)).refs["new-1"]
+                        self.assertEqual(shape_of(b), shape_of(same))
+                        self.assertEqual(rule_errors(model), [])
+        model = house("IFC4")
+        cs = run(model, element("IfcStair", at=[0, 0], stair=STEPS), element("IfcRailing", storey=None, part_of="new-1", railing=dict(full, start="floor", end="wall")))
+        stair, a = cs.refs["new-1"], cs.refs["new-2"]
+        cs = run(model, {"tool": "edit_element", "id": stair.GlobalId, "width": 1.4, "stair": {"risers": 10, "riser_height": 0.18}})
+        self.assertFalse(any("keeps its shape" in n for n in cs.notes), cs.notes)
+        new = run(model, element("IfcRailing", storey=None, part_of=stair.GlobalId, railing=dict(full, start="floor", end="wall"))).refs["new-1"]
+        self.assertEqual(shape_of(a), shape_of(new))
+        for words, rl in (("not path", {"path": [[0, 0], [1, 0]]}), ("what changes", {}), ("wall or floor or open", {"end": "up"}), ("half the flight", {"inset": 0.9})):
+            refused(self, model, words, {"tool": "edit_element", "id": a.GlobalId, "railing": rl})
+
     def test_railing_form_and_refusals(self):
         model = house("IFC4")
         stair = run(model, element("IfcStair", at=[0, 0], stair=dict(STEPS, stringers={"thickness": 0.06, "sides": "left", "depth": 0.3}))).refs["new-1"]

@@ -1027,7 +1027,7 @@ OPERATION_FIELDS = {
     "remove_classification": "ids materials profiles system code name",
     "assign": "ids storey material category container",
     "set_material": "material category density resource(library version:200 date library_uri code name:200 uri) rename:200 description:200",
-    "edit_element": "id name:200 start end outline thickness height width diameter offset sill base pitch overhang lower_pitch break type slant through pitches slope(direction angle rise at) depth stair(risers riser_height tread_length thickness landing turn first angle rise max_riser tread_thickness riser_thickness stringers(thickness depth sides) spiral(inner_radius outer_radius angle column) winders) heights top shape(profile x y radius wall flange fillet section depth line outer_fillet edge_radius) falls(drains fall depth underside) level follow straight railing(path height rail spacing wall(side distance start end rise))",
+    "edit_element": "id name:200 start end outline thickness height width diameter offset sill base pitch overhang lower_pitch break type slant through pitches slope(direction angle rise at) depth stair(risers riser_height tread_length thickness landing turn first angle rise max_riser tread_thickness riser_thickness stringers(thickness depth sides) spiral(inner_radius outer_radius angle column) winders) heights top shape(profile x y radius wall flange fillet section depth line outer_fillet edge_radius) falls(drains fall depth underside) level follow straight railing(path height rail spacing panel sides inset start end wall(side distance start end rise))",
     "transform_elements": "ids dx dy dz follow",
     "delete_elements": "ids confirm contents container",
     "set_site": "latitude longitude elevation crs eastings northings rotation site_name:200 vertical_datum:60",
@@ -4230,6 +4230,7 @@ class _SolidForms:
         import ifcopenshell.api.pset
         import ifcopenshell.util.element as el
         f = self.stair_frame(stair)
+        rails = [(p, self.stair_railing_of(p)) for p in self.parts_of(stair) if p.is_a("IfcRailing")]
         given = op.get("stair")
         if given is not None and not isinstance(given, dict):
             raise DataspatiumError("stair must be the stair fields to change, null for the rest")
@@ -4357,7 +4358,10 @@ class _SolidForms:
             self.remove_object(x)
         if gone:
             self.op_delete_elements({"ids": [p.GlobalId for p in gone], "confirm": True})
-        rails = [p for p in self.parts_of(stair) if p.is_a("IfcRailing")]
+        for p, rl in rails:  # along the stair as it is now (1.93.0)
+            if rl is not None:
+                self.draw_stair_railing(p, stair, rl)
+        rails = [p for p, rl in rails if rl is None]
         if rails:
             self.notes.append("the railing %s of stair %s keeps its shape: draw it anew along the stair" % (", ".join(self.element_label(p) for p in rails), name))
         self.touch(stair)
@@ -7133,6 +7137,111 @@ class _Handrails:
             "side": h["side"] if h["distance"] is not None else None, "distance": None if h["distance"] is None else r6(h["distance"]), "start": h["start"], "end": h["end"], "rise": r6(h["rise"])}}}
 
 
+class _StairRailings:
+    """A railing along a stair as one form (P-1774, 1.93.0): create_element's railing with path null, read by get_parameters, changed by
+    edit_element's railing and drawn along the stair anew when edit_element changes that. What IFC has no attribute for is read from the
+    shape: the walking lines (Axis), the rails and their ends, the posts and the panels."""
+    STAIR_RAILING = ("height", "rail", "spacing", "panel", "sides", "inset", "start", "end")
+
+    def stair_railing_of(self, e):
+        """A railing of stair_railing_shape's form as element_railing gives it; None for another. spacing is the longest way between two of its
+        posts, which gives the same posts; inset is counted from the stair's lowest flight as it is now."""
+        whole = self.whole_of(e) if e.is_a("IfcRailing") else None
+        if whole is None or not whole.is_a("IfcStair"):
+            return None
+        reps = {x.RepresentationIdentifier: x for x in (e.Representation.Representations if getattr(e, "Representation", None) else ())}
+        items, lines = (list(reps[k].Items or ()) if k in reps else [] for k in ("Body", "Axis"))
+        s = self.scale
+        rails, solids = [i for i in items if i.is_a("IfcSweptDiskSolid")], [i for i in items if i.is_a("IfcExtrudedAreaSolid")]
+        if not 1 <= len(lines) <= 2 or len(rails) != len(lines) or len(rails) + len(solids) != len(items) or not all(c.is_a("IfcPolyline") for c in lines + [i.Directrix for i in rails]):
+            return None
+        P, T = (_cs_placement(getattr(x, "ObjectPlacement", None)) for x in (e, whole))
+        if P is None or T is None:
+            return None
+        at = lambda c: [[float(v) * s for v in q.Coordinates] for q in c.Points]  # noqa: E731
+        posts = [[float(v) * s for v in i.Position.Location.Coordinates] for i in solids if i.SweptArea.is_a("IfcRectangleProfileDef")]
+        panels = [i for i in solids if i.SweptArea.is_a("IfcArbitraryClosedProfileDef")]
+        if len(posts) + len(panels) != len(solids):
+            return None
+        rail = 2.0 * float(rails[0].Radius) * s
+        out, longest = {"path": None, "rail": rail, "panel": float(panels[0].Depth) * s if panels else None}, 0.0
+        for n, (line, disk) in enumerate(zip(map(at, lines), (at(i.Directrix) for i in rails))):
+            first = next((i for i in (0, 1) if i < len(disk) and math.dist(disk[i][:2], line[0][:2]) < 1e-5 and disk[i][2] - line[0][2] > rail), None)
+            more = None if first is None else len(disk) - first - len(line)
+            if more not in (0, 1) or len(line) < 2:
+                return None
+            if n == 0:
+                out["height"] = disk[first][2] - line[0][2] + rail / 2.0
+                for key, there, turn, corner in (("start", first == 1, disk[0], line[0]), ("end", more == 1, disk[-1], line[-1])):
+                    out[key] = "open" if not there else "floor" if math.dist(turn[:2], corner[:2]) < 1e-5 else "wall"
+            far = [0.0]
+            for a, b in zip(line, line[1:]):
+                far.append(far[-1] + math.dist(a[:2], b[:2]))
+            stops = {0.0, far[-1]}
+            for q in posts:
+                for i, (a, b) in enumerate(zip(line, line[1:])):
+                    if self.off_side(q, (a[:2], b[:2], None)) < 1e-4 and min(a[2], b[2]) - q[2] < 1.0 and q[2] < max(a[2], b[2]) + 1e-4:
+                        stops.add(far[i] + math.dist(a[:2], q[:2]))
+                        break
+            stops = sorted(stops)
+            longest = max([longest] + [b - a for a, b in zip(stops, stops[1:])])
+        out["spacing"] = max(rail, math.ceil(longest * 1e4 - 1e-3) / 1e4)
+        x, y, _ = _cs_at(_cs_invert(T), _cs_at(P, [c / s for c in at(lines[0])[0]]))
+        turning = self.turning_of(whole)
+        if turning is not None:
+            width = turning["plan"]["width"]
+            a, b = (self.turning_walk(turning["plan"], k)[0][0] for k in (0.0, width / 4.0))
+            off = ((x * s - a[0]) * (b[0] - a[0]) + (y * s - a[1]) * (b[1] - a[1])) / (width / 4.0)
+        else:
+            f = self.stair_layout(whole)[0][0]
+            width = f["width"]
+            off = (y * s - f["o"][1]) * f["d"][0] - (x * s - f["o"][0]) * f["d"][1]
+        out["sides"] = "both" if len(lines) == 2 else "left" if off > 0 else "right"
+        inset = width / 2.0 - abs(off)
+        out["inset"] = max(0.0, round(inset, 6)) if -1e-6 < inset < width / 2.0 - 1e-6 else self.RAILING_INSET
+        return out
+
+    def stair_railing_kind(self, e):
+        """Whether stair_railing_of reads the railing, also where the stair itself is of another form."""
+        try:
+            return self.stair_railing_of(e) is not None
+        except DataspatiumError:
+            return False
+
+    def draw_stair_railing(self, e, stair, rl):
+        """A railing drawn along its stair as it is now, with its measures in Pset_RailingCommon."""
+        import ifcopenshell.api.pset
+        import ifcopenshell.util.element as el
+        rl = self.element_railing(rl)
+        shape = self.stair_railing_shape(self.stair_runs(stair, rl), rl)
+        reps = list(shape.Representations)
+        self.m.remove(shape)
+        self.redraw(e.Representation, reps)
+        if math.dist(*(sum(_cs_placement(x.ObjectPlacement), []) for x in (e, stair))) > 1e-9:
+            self.set_local(e.ObjectPlacement, _cs_compose(_cs_invert(_cs_placement(e.ObjectPlacement.PlacementRelTo)), _cs_placement(stair.ObjectPlacement)))
+        ps = el.get_pset(e, "Pset_RailingCommon") or {}
+        values = {k: self.u(rl[v]) for k, v in (("Height", "height"), ("Diameter", "rail")) if k in ps}
+        if values:
+            ifcopenshell.api.pset.edit_pset(self.m, pset=self.m.by_id(ps["id"]), properties=values)
+        self.touch(e)
+
+    def edit_stair_railing(self, e, op):
+        """edit_element's railing on a railing along a stair: the fields given, the others as they are; panel 0 takes the panels away."""
+        rl = op["railing"]
+        given = {k: v for k, v in rl.items() if v is not None} if isinstance(rl, dict) else {}
+        wrong = [k for k in given if k not in self.STAIR_RAILING]
+        if not given or wrong:
+            raise DataspatiumError("railing of a railing along a stair must give what changes of {%s}, with null for what stays%s" % (", ".join(self.STAIR_RAILING), ", not " + ", ".join(wrong) if wrong else ""))
+        now = dict(self.stair_railing_of(e), **given)
+        if now["panel"] == 0:
+            now["panel"] = None
+        self.draw_stair_railing(e, self.whole_of(e), now)
+
+    def stair_railing_parameters(self, e):
+        got = self.stair_railing_of(e)
+        return {"stair": self.whole_of(e).id(), "railing": {k: round(got[k], 6) + 0.0 if isinstance(got[k], float) else got[k] for k in self.STAIR_RAILING}}
+
+
 class _CurtainGrid:
     """edit_curtain_wall (catalogue 1.50.0): a curtain wall's lines moved, added and removed, and its panels given other types and classes.
     IFC has no grid for a curtain wall, so it is read from its parts: the upright members make the vertical lines, the level ones the
@@ -8333,21 +8442,28 @@ class _FillMoves:
 
 
 class _NestedHeld:
-    """What is nested in a covering or a roof's slab (IfcRelNests: lamps, detectors, sprinklers) kept where it stands in the plan when its host
-    is drawn anew, and moved up or down with the face it sits on (1.82.0). IFC2X3 nests no elements."""
+    """What is nested in a covering or a slab (IfcRelNests: lamps, detectors, sprinklers) kept where it stands in the plan when its host is drawn
+    anew, and moved up or down with the face it sits on (1.82.0; an ordinary slab's too since 1.93.0). What lies along a sloping face turns with
+    it, and so does what is let into a level one that comes to slope; a lamp that hangs plumb stays plumb (1.93.0). IFC2X3 nests no elements."""
 
     @staticmethod
     def nested_elements(host):
         return [x for r in (getattr(host, "IsNestedBy", None) or ()) if r.is_a("IfcRelNests") for x in (r.RelatedObjects or ()) if x.is_a("IfcElement")] if host.is_a("IfcElement") else []
 
     def nest_faces(self, hosts):
-        """The lower and the upper face of each extruded solid of the elements, absolute and in file units: (the element's id, the lower
-        face in the plan (shapely) or None, a point in the plane of the lower face, its normal, how much higher the upper face lies)."""
+        """The lower and the upper face of each extruded solid of the elements, and of the triangles of a slab with falls, absolute and in file
+        units: (the element's id, the face in the plan (shapely) or None, the lower face and the upper as (a point, the normal upward))."""
         from shapely.geometry import Polygon
         out = []
         for e in hosts:
             m = _cs_placement(getattr(e, "ObjectPlacement", None))
-            for i in self.solids_of(e) if m is not None else ():
+            falls = self.falls_body(e) if m is not None and e.is_a("IfcSlab") else None
+            for tri in falls["top"] if falls is not None else ():
+                pts = [_cs_at(m, q) for q in tri]
+                n = _cs_unit(_cs_cross([b - a for a, b in zip(pts[0], pts[1])], [b - a for a, b in zip(pts[0], pts[2])]))
+                down = m[3][2] + falls["z"] - falls["thickness"] if falls["level"] else pts[0][2] - falls["thickness"]
+                out.append((e.id(), Polygon([q[:2] for q in pts]), (pts[0][:2] + [down], [0.0, 0.0, 1.0] if falls["level"] else n), (pts[0], n)))
+            for i in self.solids_of(e) if m is not None and falls is None else ():
                 A = _cs_compose(m, _cs_axes(i.Position))
                 d = [c * float(i.Depth) for c in _cs_unit(_cs_turn(A, [float(c) for c in i.ExtrudedDirection.DirectionRatios]))]
                 if abs(A[2][2]) < 1e-6:
@@ -8356,27 +8472,27 @@ class _NestedHeld:
                 add = d if rise < 0 else (0.0, 0.0, 0.0)
                 pts = [[a + b for a, b in zip(_cs_at(A, (q[0], q[1], 0.0)), add)] for q in _cs_profile_points(i.SweptArea)]
                 poly = Polygon([q[:2] for q in pts]) if len(pts) > 2 else None
-                out.append((e.id(), poly if poly is None or poly.is_valid else poly.buffer(0), [a + b for a, b in zip(A[3], add)], A[2], abs(rise)))
+                o, n = [a + b for a, b in zip(A[3], add)], [c * math.copysign(1.0, A[2][2]) for c in A[2]]
+                out.append((e.id(), poly if poly is None or poly.is_valid else poly.buffer(0), (o, n), (o[:2] + [o[2] + abs(rise)], n)))
         return out
 
     def nest_face_at(self, faces, at):
         """(the id of the element whose face lies at the point of the plan, or nearest it, whether it lies there, the heights of its lower
-        and upper faces there); None without faces."""
+        and upper faces there and their normals); None without faces."""
         from shapely.geometry import Point
         p = Point(at)
         near = [(f[1].distance(p) if f[1] is not None else 0.0, k) for k, f in enumerate(faces)]
         if not near:
             return None
         far, k = min(near)
-        host, _, o, n, rise = faces[k]
-        z = o[2] - (n[0] * (at[0] - o[0]) + n[1] * (at[1] - o[1])) / n[2]
-        return host, far <= self.u(0.001), z, z + rise
+        z = [o[2] - (n[0] * (at[0] - o[0]) + n[1] * (at[1] - o[1])) / n[2] for o, n in faces[k][2:]]
+        return faces[k][0], far <= self.u(0.001), z[0], z[1], faces[k][2][1], faces[k][3][1]
 
     def hold_nested(self, hosts, on=None):
         """What is nested in the elements, read before they change: per nested element itself (e), its host, its absolute matrix (at),
-        where its body stands in the plan (point) and the face there of its host, or of the elements `on`: its height and whether it is
-        the upper one, for what stands on it."""
-        held = []
+        where its body stands in the plan (point) and the face there of its host, or of the elements `on`: its height, whether it is the upper
+        one, for what stands on it or is let into it from above, and its normal when the element turns with it."""
+        held, near = [], self.u(0.002)
         for host in hosts:
             items = self.nested_elements(host)
             faces = self.nest_faces([host] if on is None else on) if items else []
@@ -8387,26 +8503,47 @@ class _NestedHeld:
                     continue
                 pts = [[c / self.scale for c in q] for q in self.world_points(x)]
                 point = [(min(q[k] for q in pts) + max(q[k] for q in pts)) / 2.0 for k in (0, 1)] if pts else at[3][:2]
-                low = min(q[2] for q in pts) if pts else at[3][2]
+                low, high = (min(q[2] for q in pts), max(q[2] for q in pts)) if pts else (at[3][2], at[3][2])
                 face = self.nest_face_at(faces, point)
-                upper = face is not None and low > face[3] - self.u(0.002)
-                held.append({"e": x, "host": host, "at": at, "point": point, "inside": face is not None and face[1], "upper": upper, "z": face[3 if upper else 2] if face is not None else None})
+                upper = face is not None and (low > face[3] - near or high > face[3] - near and low > face[2] + near)
+                normal = None
+                if face is not None:
+                    n = face[5 if upper else 4]
+                    if n[2] > 1.0 - 1e-9:  # let into a level face, not through the host
+                        normal = n if (face[2] + near < low < face[3] - near if upper else low < face[2] + near < high < face[3] - near) else None
+                    elif any(abs(_cs_dot(a, n)) > 1.0 - 1e-6 for a in at[:3]):  # it lies along the slope: where its middle's normal meets the face
+                        normal = n
+                        if pts:
+                            own = [_cs_at(_cs_invert(at), q) for q in pts]
+                            middle = _cs_at(at, [(min(q[k] for q in own) + max(q[k] for q in own)) / 2.0 for k in range(3)])
+                            z = face[3 if upper else 2] - (n[0] * (middle[0] - point[0]) + n[1] * (middle[1] - point[1])) / n[2]
+                            point = [middle[k] - (middle[2] - z) * n[2] * n[k] for k in (0, 1)]
+                            face = self.nest_face_at(faces, point)
+                held.append({"e": x, "host": host, "at": at, "point": point, "inside": face is not None and face[1], "upper": upper, "normal": normal,
+                             "z": face[3 if upper else 2] if face is not None else None})
         return held
 
-    def put_nested(self, h, host, d=(0.0, 0.0, 0.0)):
-        """A held element placed in its host at its old place in the world moved by d (file units), with what belongs to it."""
+    def put_nested(self, h, host, d=(0.0, 0.0, 0.0), normal=None):
+        """A held element placed in its host at its old place in the world moved by d (file units), with what belongs to it; with normal, its
+        face's now, turned about its point on the face the least that brings the old normal there."""
         x = h["e"]
         if h["at"] is None or self.placed_in(host, x):
             return
         self.seat(x)
-        pl, world = x.ObjectPlacement, h["at"][:3] + [[a + b for a, b in zip(h["at"][3], d)]]
+        at = h["at"]
+        turned = normal is not None and h.get("normal") is not None and math.dist(normal, h["normal"]) > 1e-9
+        if turned:
+            v, c, p = _cs_cross(h["normal"], normal), _cs_dot(h["normal"], normal), h["point"] + [h["z"]]
+            turn = lambda a: [k * c + w + q * _cs_dot(v, a) / (1.0 + c) for k, w, q in zip(a, _cs_cross(v, a), v)]  # noqa: E731
+            at = [turn(a) for a in at[:3]] + [[a + b for a, b in zip(p, turn([a - b for a, b in zip(at[3], p)]))]]
+        pl, world = x.ObjectPlacement, at[:3] + [[a + b for a, b in zip(at[3], d)]]
         own = self.placed_in(x, host)
         if not own:
             pl.PlacementRelTo = host.ObjectPlacement
         local, old = _cs_compose(_cs_invert(_cs_placement(pl.PlacementRelTo)), world), _cs_axes(pl.RelativePlacement)
         if not own or any(abs(a - b) > 1e-8 for p, q in zip(local, old) for a, b in zip(p, q)):
             self.set_local(pl, local)
-        if not own or math.dist(world[3], h["at"][3]) > 1e-8:
+        if not own or turned or math.dist(world[3], h["at"][3]) > 1e-8:
             self.touch(x)
 
     def settle_nested(self, held, hosts, gone=()):
@@ -8435,7 +8572,8 @@ class _NestedHeld:
                 self.note_once("%s moved over to %s, for %s" % (self.full_label(x), self.full_label(to), ("%s is gone" if host.id() in lost else "%s does not reach it any more") % self.full_label(host)))
             if h["inside"] and face is not None and not face[1]:
                 self.note_once("%s keeps its place in the plan, where %s does not reach any more" % (self.full_label(x), self.full_label(to)))
-            self.put_nested(h, to, (0.0, 0.0, face[3 if h["upper"] else 2] - h["z"] if face is not None and h["z"] is not None else 0.0))
+            seen = face is not None and h["z"] is not None
+            self.put_nested(h, to, (0.0, 0.0, face[3 if h["upper"] else 2] - h["z"] if seen else 0.0), face[5 if h["upper"] else 4] if seen else None)
 
     def settle_on_cladding(self, held, plan):
         """What is nested in a wall's cladding (lay_cladding's plan) kept in its place along the wall and moved with the cladding's outer
@@ -15879,7 +16017,9 @@ class _Framing:
         without layers). Under a roof (extend_walls) the top plates follow its slopes, meeting upright under a ridge, and the studs are cut
         to them; in a wall that leans the frame leans with it, square in itself (1.78.0). It runs as far as the wall's body does once its
         corners are joined, so that the frames of two walls do not lie in each other, and up to the slanting ends of a wall that leans; in a
-        curved wall the studs stand along the arc and what lies follows it (1.80.0). The wall keeps its shape."""
+        curved wall the studs stand along the arc and what lies follows it (1.80.0). In a mitred corner at a right angle the first wall framed takes
+        the corner, with a stud where the other's frame meets it, which stops there; under a roof a curved wall's frame lies level below the roof's
+        lowest point over it (corner_frames, 1.93.0). The wall keeps its shape."""
         wall = self.entity(op.get("id"))
         if not wall.is_a("IfcWall"):
             raise DataspatiumError("id must name a wall, not the %s %s" % (wall.is_a(), self.element_label(wall)))
@@ -15888,8 +16028,6 @@ class _Framing:
         f = self.arc_frame(wall)
         curve = None if f is None else dict(f["form"]["arc"])
         if curve is not None:  # laid out straight, its lengths those of its inner side, where the studs come nearest each other
-            if f["form"]["roofs"]:
-                raise DataspatiumError("%s curves under a roof, whose slope a frame does not follow there" % self.element_label(wall))
             f = dict(f, line=[[0.0, 0.0], [1.0, 0.0]], off=self.u(f["off"]), width=f["thickness"], base=_cs_axes(f["form"]["item"].Position)[3][2], slant=0.0)
         else:
             f = self.wall_frame(wall)
@@ -15909,8 +16047,14 @@ class _Framing:
             raise DataspatiumError("thickness, a stud's along the wall, must be 0.01 to 0.3 m")
         if spacing < 2.0 * thick or spacing > 5.0:
             raise DataspatiumError("spacing must be from two studs' thickness, %g m, to 5 m, between the studs' middles" % (2.0 * thick))
-        frame, notes, slants, step = None, [], {}, spacing
+        frame, notes, slants, step, backing = None, [], {}, spacing, []
         if curve is not None:
+            lowest = self.arc_under(curve, form["roofs"], self.u(y0), self.u(y0 + width))
+            if lowest is not None and lowest * s < base + height - 1e-6:
+                height = lowest * s - base
+                notes.append("%s curves under a roof, so its frame lies level below the lowest point of the roof over it, %.4g m up; what the wall has above that has no frame" % (self.element_label(wall), height))
+            if any(abs(a - b) * curve["r"] * s > 0.01 for a, b in (curve["from"], curve["to"])):
+                notes.append(self.EMPTY_CORNER % self.element_label(wall))
             curve["face"] = min(curve["r"] * s - curve["sign"] * y for y in (y0, y0 + width))
             curve["middle"] = curve["r"] * s - curve["sign"] * (y0 + width / 2.0)
             if curve["face"] < 4.0 * thick:
@@ -15955,7 +16099,11 @@ class _Framing:
                         del slants[math.copysign(1.0, g)]
                     x0, x1 = (max(x0, x), x1) if g > 0 else (x0, min(x1, x))
             length = x1 - x0
-        elif curve is None:
+        if curve is None and not f["slant"]:
+            x0, x1, backing, told = self.corner_frames(wall, f, y0, width, thick, x0, x1)
+            notes.extend(told)
+            length = x1 - x0
+        if curve is None and frame is None:
             line = sorted(p[0] * s for p in f["line"])
             if max(abs(x0 - line[0]), abs(x1 - line[1])) > 1e-4:
                 notes.append("the frame follows the body of %s as it is joined, from %.4g to %.4g m along the wall; its line runs from %.4g to %.4g m" % (
@@ -16060,6 +16208,10 @@ class _Framing:
                 if sill is not None:
                     stud("Cripple stud", x, low, sill)
             taken.append((a - 2.0 * thick, b + 2.0 * thick))
+        for x in backing:  # where the other wall's frame meets this one in a corner
+            if x > x0 + thick - 1e-6 and x + thick < x1 - thick + 1e-6 and not any(x < b - 1e-6 and x + thick > a + 1e-6 for a, b in taken):
+                stud("Corner stud", x, low)
+                taken.append((x, x + thick))
         for i, x in enumerate(grid):
             last = i == len(grid) - 1
             if any(x < b - 1e-6 and x + thick > a + 1e-6 for a, b in taken) or not last and x + thick > grid[-1] + 1e-6:
@@ -16150,6 +16302,63 @@ class _Framing:
         self.notes.append("%s lies in %s of %s: %d studs %g × %g m, %d parts; it does not follow when the wall changes" % (
             self.element_label(whole), where, self.element_label(wall), sum(1 for p in parts if p[0] == "STUD"), thick, round(width, 6), len(parts)))
         self.notes.extend(notes)
+
+    EMPTY_CORNER = "the frame ends square within the mitred end of %s, which leaves the outside of the corner without a stud"
+
+    def arc_under(self, arc, roofs, y0, y1):
+        """The least height (file units) of the roof planes over a curved wall (wall_form) between the faces y0 and y1; None without a roof."""
+        zs = []
+        for q, n in roofs:
+            if n[2] < 1e-6:
+                continue
+            for r in (arc["r"] - arc["sign"] * y for y in (y0, y1)):
+                a, b = (arc["a0"] + arc["sign"] * v for v in (min(arc["from"]), max(arc["to"])))
+                a, b = min(a, b), max(a, b)
+                low = math.atan2(n[1], n[0])  # where the circle's height in the plane is least
+                spots = [a, b] + ([low] if (low - a) % (2.0 * math.pi) < b - a else [])
+                zs += [q[2] - (n[0] * (arc["c"][0] + r * math.cos(v) - q[0]) + n[1] * (arc["c"][1] + r * math.sin(v) - q[1])) / n[2] for v in spots]
+        return min(zs) if zs else None
+
+    def corner_frames(self, wall, f, y0, width, thick, x0, x1):
+        """How far the frame of an upright straight wall goes at its mitred ends (1.93.0), in metres: (x0, x1, where a stud stands for the frame
+        that meets it, notes). At a right angle the frame takes the corner, out to the outer side of its band, unless the other wall is lower or
+        its frame stands there; it then stops where that begins. At another angle it ends square, with a note."""
+        import ifcopenshell.util.element as el
+        s, backing, notes = self.scale, [], []
+        form, ends, W, forward = f["form"], [x0, x1], _cs_placement(wall.ObjectPlacement), self.forward(f)
+        for k, faces in enumerate((form["lo"], form["hi"])):
+            if abs(faces[0] - faces[1]) * s < 0.01:
+                continue
+            at = [(faces[0] + (faces[1] - faces[0]) * (y / s - form["y0"]) / (form["y1"] - form["y0"])) * s for y in (y0, y0 + width)]
+            inner, outer = (max(at), min(at)) if k == 0 else (min(at), max(at))
+            other = next((o for rels, o_, e_ in (("ConnectedTo", "RelatedElement", "RelatingConnectionType"), ("ConnectedFrom", "RelatingElement", "RelatedConnectionType"))
+                          for r in (getattr(wall, rels, None) or ()) if r.is_a("IfcRelConnectsPathElements") and getattr(r, e_) == ("ATSTART" if (k == 0) == forward else "ATEND") for o in [getattr(r, o_)]
+                          if o.is_a("IfcWall")), None)
+            O = _cs_placement(getattr(other, "ObjectPlacement", None)) if other is not None else None
+            if O is None or abs(_cs_dot(W[0], O[0])) > 0.01 or abs(O[2][2] - 1.0) > 1e-6:
+                notes.append(self.EMPTY_CORNER % self.element_label(wall))
+                continue
+            back, there = _cs_invert(W), []  # the plan of what stands in the other wall's frames, in this wall's coordinates
+            for a in self.m.by_type("IfcElementAssembly"):
+                P = _cs_placement(getattr(a, "ObjectPlacement", None))
+                if P is None or math.dist(P[3], O[3]) * s > 0.001:
+                    continue
+                for p in el.get_parts(a):
+                    pts = [_cs_at(back, [c / s for c in q]) for q in self.world_points(p)]
+                    if pts:
+                        there.append([m(q[i] for q in pts) * s for i in (0, 1) for m in (min, max)])
+            free = lambda a, b: not any(min(b, q[1]) - max(a, q[0]) > 0.002 and min(y0 + width, q[3]) - max(y0, q[2]) > 0.002 for q in there)  # noqa: E731
+            zs, own = ([q[2] for q in self.world_points(x)] for x in (other, wall))
+            tall = bool(zs) and min(zs) < min(own) + 0.01 and max(zs) > max(own) - 0.01
+            if tall and free(min(ends[k], outer), max(ends[k], outer)):
+                ends[k] = outer
+                backing.append(inner if k == 0 else inner - thick)
+                notes.append("the frame takes the corner with %s, whose frame ends against it" % self.element_label(other))
+                continue
+            if free(min(ends[k], inner), max(ends[k], inner)):
+                ends[k] = inner
+            notes.append("the frame leaves the corner to the frame of %s" % self.element_label(other))
+        return ends[0], ends[1], backing, notes
 
     def frame_layer(self, wall, f, given):
         """(y of its right face in the wall's coordinates, its width, what it is called) of the layer a frame lies in, in metres."""
@@ -19286,7 +19495,7 @@ class _SlabSplits:
                 goes.append((p, by_rel))
             else:
                 stays.append((p, by_rel))
-        copies = {}
+        copies, nested = {}, self.hold_nested([slab])
         new = self.copy_product(slab, copies)
         for rel in list(getattr(new, "HasOpenings", None) or ()):  # the copy's openings: the slab's own move over instead
             o = rel.RelatedOpeningElement
@@ -19295,8 +19504,11 @@ class _SlabSplits:
             self.remove_object(o)
         for o in later:
             self.rehost(o, slab, new)
+        for x in self.nested_elements(new):  # the copy's: the slab's own go with the part they lie in
+            self.remove_object(x)
         for x, edit in ((slab, edits[0]), (new, edits[1])):
-            self.edit_slab(x, edit)
+            self.change_slab(x, edit)
+        self.settle_nested(nested, [slab, new])  # with the part it lies in (1.93.0)
         self.register(new, self.container(new))
         for p, by_rel in stays + goes:
             if not by_rel:
@@ -19360,7 +19572,7 @@ class _SlabSplits:
             self.touch(other)
 
 
-class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _NestedHeld, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Alignments, _SecondBoundaries, _Structures, _Resources, _Objectives, _Layers, _FaceStyles, _Pipes, _Networks, _Takeovers, _Framing, _Rebars, _RoomFinishes, _RoomParts, _Earthworks, _Grading, _Leaders, _DrawingAxes, _Pictures, _PlanSymbols, _Arrays, _Wholes, _Alike, _References, _ServiceLives, _SlabSplits):
+class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _NestedHeld, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Alignments, _SecondBoundaries, _Structures, _Resources, _Objectives, _Layers, _FaceStyles, _Pipes, _Networks, _Takeovers, _Framing, _Rebars, _RoomFinishes, _RoomParts, _Earthworks, _Grading, _Leaders, _DrawingAxes, _Pictures, _PlanSymbols, _Arrays, _Wholes, _Alike, _References, _ServiceLives, _SlabSplits):
     """Applies a change set to an IfcOpenShell model and reports what it created, changed and deleted.
 
     The operations are the form "dataspatium-tools/1", which Dataregium takes in a change proposal as well; new operations and fields
@@ -20453,6 +20665,14 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         turn of a segment in horizontal of create_alignment and edit_alignment, a corner in plan where the segment begins.
     and a changed behaviour:
         edit_alignment with a new start or direction moves and turns the line as it is, where it made a line with corners smooth.
+
+    Since 1.93.0 (catalogue 1.81.0), with no new operation, new fields:
+        edit_element's railing on a railing along a stair: height, rail, spacing, panel, sides, inset, start and end (edit_stair_railing); get_parameters
+        gives them, with the kind stair_railing.
+    and changed behaviours:
+        edit_element on a stair draws its railings anew along it, where they kept their shape; edit_element and split_slab on an ordinary slab keep
+        what is nested in it on the face it sits on, and what lies along a slope turns with it (_NestedHeld).
+        create_wall_framing gives a mitred corner at a right angle to the first wall framed (corner_frames), and frames a curved wall under a roof.
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
@@ -25972,7 +26192,7 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
 
     # -- edit_element (recommendation 7 of the Praxi study, 17 of the native IFC study)
     EDITS = {"wall": ("start", "end", "through", "thickness", "height", "slant", "base", "straight", "type"), "slab": ("outline", "thickness", "slope", "falls", "level", "top", "type"),
-             "opening": ("offset", "width", "height", "sill", "outline", "depth", "diameter"), "stair": ("start", "end", "width", "base", "stair"), "terrain": ("heights",), "roof": ("outline", "pitch", "lower_pitch", "break", "pitches", "overhang", "base"), "handrail": ("railing",),
+             "opening": ("offset", "width", "height", "sill", "outline", "depth", "diameter"), "stair": ("start", "end", "width", "base", "stair"), "terrain": ("heights",), "roof": ("outline", "pitch", "lower_pitch", "break", "pitches", "overhang", "base"), "handrail": ("railing",), "stair_railing": ("railing",),
              "shape": ("shape", "outline", "start", "end", "base")}
     EDIT_FIELDS = ("name", "start", "end", "through", "thickness", "height", "slant", "type", "outline", "slope", "top", "offset", "width", "sill", "depth", "stair", "heights", "pitch", "lower_pitch", "break", "pitches", "overhang", "base", "shape", "straight", "falls", "level", "railing", "diameter")
 
@@ -26043,6 +26263,8 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
             return "stair"
         if self.handrail_of(e) is not None:  # catalogue 1.73.0
             return "handrail"
+        if e.is_a("IfcRailing") and self.stair_railing_kind(e):  # catalogue 1.81.0
+            return "stair_railing"
         if e.is_a("IfcGeographicElement") and str(getattr(e, "PredefinedType", None) or "") == "TERRAIN":
             return "terrain"
         if e.is_a("IfcElement") and not e.is_a("IfcFeatureElement") and self.body_item(e)[1] is not None:  # catalogue 1.50.0
@@ -26445,7 +26667,14 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         """edit_element on a slab (slab_frame): outline (corners in metres in the storey's plane) draws its profile anew, closed on its
         first point (GEM111); thickness keeps its top where it is; a new type types it with the layers down from its top as create_slab
         lays them; a typed slab takes its thickness from its layers. fit is edit_type's (thickness, rise) in metres (1.43.0): the new
-        thickness of its layers, and how far its top moves up, as the layers' place about its reference plane asks."""
+        thickness of its layers, and how far its top moves up, as the layers' place about its reference plane asks. What is nested in it follows
+        the face it sits on (settle_nested, 1.93.0)."""
+        held = self.hold_nested([slab])
+        self.change_slab(slab, op, fit)
+        self.settle_nested(held, [slab])
+
+    def change_slab(self, slab, op, fit=None):
+        """edit_slab without what is nested in the slab."""
         self.seat(slab)
         self.own_shapes(slab)
         if fit is None and op.get("top") is not None:  # catalogue 1.48.0
@@ -26838,6 +27067,8 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
                 out.update(self.shape_parameters(e), type=typed)
             elif kind == "handrail":
                 out.update(self.handrail_parameters(e), type=typed)
+            elif kind == "stair_railing":
+                out.update(self.stair_railing_parameters(e), type=typed)
             elif kind == "roof slab":
                 out["note"] = self.edit_refusal(e, kind, ["pitch"])
             elif e.is_a("IfcCurtainWall"):  # catalogue 1.50.0

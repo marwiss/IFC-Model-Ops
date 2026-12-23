@@ -224,6 +224,53 @@ class FramingTest(unittest.TestCase):
         model = house("IFC4")
         self.assertFalse(any("as it is joined" in n for n in run(model, dict(wall((0, 0), (6, 0)), thickness=0.2), {"tool": "create_wall_framing", "id": "new-1"}).notes), "nothing said of a wall that stands alone")
 
+    def test_mitred_corners(self):
+        """The first wall framed takes a mitred corner at a right angle and the other's frame stops against it (P-1452, 1.93.0)."""
+        frame = lambda ref, **more: dict({"tool": "create_wall_framing", "id": ref}, **more)  # noqa: E731
+        mitre = {"tool": "join_walls", "ids": ["new-1", "new-2"], "join": "mitre"}
+        ways = {"end to start": ((0, 0), (6, 0), (6, 0), (6, 5)), "end to end": ((0, 0), (6, 0), (6, 5), (6, 0)), "start to start": ((6, 0), (0, 0), (6, 0), (6, 5))}
+        for schema in SCHEMAS:
+            for name, (a, b, c, d) in ways.items():
+                for order in (("new-1", "new-2"), ("new-2", "new-1")):
+                    for thick in (0.2, 0.3) if name == "end to start" else (0.2,):
+                        with self.subTest(schema, way=name, order=order, thick=thick):
+                            model = house(schema)
+                            cs = run(model, dict(wall(a, b), thickness=0.2, height=2.5), dict(wall(c, d), thickness=thick, height=2.5), mitre, *(frame(o) for o in order))
+                            first, second = ([(p.Name, *box(p)) for p in cs.refs[r].IsDecomposedBy[0].RelatedObjects] for r in ("new-3", "new-4"))
+                            self.assertFalse(overlaps([p[1:] for p in first + second]))
+                            corner = (6 + thick / 2, -0.1)  # the outside of the corner
+                            self.assertTrue(any(n == "Stud" and abs(hi[0] - corner[0]) < 0.002 and abs(lo[1] - corner[1]) < 0.002 for n, lo, hi in first))
+                            self.assertEqual([sum(n == "Corner stud" for n, _, _ in x) for x in (first, second)], [1, 0])
+                            self.assertTrue(any("takes the corner with" in n for n in cs.notes) and any("leaves the corner to" in n for n in cs.notes), cs.notes)
+                            self.assertEqual(rule_errors(model), [])
+        model = house("IFC4")  # a lower wall's corner is not the higher one's to take
+        cs = run(model, dict(wall((0, 0), (6, 0)), thickness=0.2, height=3), dict(wall((6, 0), (6, 5)), thickness=0.2, height=2.5), mitre, frame("new-1"), frame("new-2"))
+        first, second = ([box(p) for p in cs.refs[r].IsDecomposedBy[0].RelatedObjects] for r in ("new-3", "new-4"))
+        self.assertFalse(overlaps(first + second))
+        self.assertAlmostEqual(max(hi[0] for _, hi in first), 5.9, 3)
+        self.assertAlmostEqual(min(lo[1] for lo, _ in second), -0.1, 3)
+        model = house("IFC4")  # another angle
+        cs = run(model, dict(wall((0, 0), (6, 0)), thickness=0.2, height=2.5), dict(wall((6, 0), (9, 4)), thickness=0.2, height=2.5), mitre, frame("new-1"))
+        self.assertTrue(any("without a stud" in n for n in cs.notes), cs.notes)
+
+    def test_curved_under_a_roof(self):
+        """A curved wall's frame lies level below the roof's lowest point over it (P-1452, 1.93.0)."""
+        c = math.cos(math.radians(45)) * 4
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model = house(schema)
+                w = run(model, dict(wall((4, 0), (0, 4)), thickness=0.12, height=2.5, through=[c, c])).refs["new-1"]
+                cut = core.ChangeSet(model)  # a file's own: extend_walls takes straight walls
+                n = [math.sin(math.radians(10)) * k for k in (math.cos(1), math.sin(1))] + [math.cos(math.radians(10))]
+                cut.set_wall_planes(cut.wall_form(w), roofs=[([0.0, 0.0, cut.u(2.9)], n)])
+                least = min(v[2] for v in measure(w)[1] if v[2] > 1)
+                self.assertLess(least, 2.4)
+                cs = run(model, {"tool": "create_wall_framing", "id": w.GlobalId})
+                parts = cs.refs["new-1"].IsDecomposedBy[0].RelatedObjects
+                self.assertAlmostEqual(max(box(p)[1][2] for p in parts), least, 2)
+                self.assertTrue(any("lowest point of the roof" in n for n in cs.notes), cs.notes)
+                self.assertEqual(rule_errors(model), [])
+
     def test_under_a_roof(self):
         """A gable wall's plates follow both slopes and meet under the ridge, and its studs are cut to them; under one slope across it the
         frame stays flat below it (1.78.0)."""
