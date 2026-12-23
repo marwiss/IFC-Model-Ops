@@ -35,7 +35,6 @@ SAME = {
     ("cut_terrain", "keep"): "it lies outside the cut",
     ("remove_psets", "materials"): "the material has no such set",
     ("remove_psets", "ids"): "the element has no such set",
-    ("edit_type", "predefined_type"): "the type has it already",
     ("set_task_time", "start"): "the task has it already",
     ("set_units", "currency"): "the project has it already",
     ("set_units", "angle"): "the project has it already",
