@@ -465,7 +465,7 @@ def _element(model, i, known):
     return {"id": i, "global_id": None, "ifc_class": None, "name": None}
 
 
-def run_changeset(model, steps, changeset_id=None, findings_limit=50, cat=None, libraries=None):
+def run_changeset(model, steps, changeset_id=None, findings_limit=50, cat=None, libraries=None, written=None):
     """Apply steps to a model (in place), with the libraries of open_libraries, and report: {ok, steps: [per step: step, tool, created (with ref and GlobalId),
     changed, deleted, made, instances, findings], after_steps, refs, summary: {created, changed, deleted: {class: count}},
     notes, findings, finding_errors, guid_changes: [{id, guid_was, ifc_class, guid}], the objects of the model that are gone or have
@@ -475,7 +475,7 @@ def run_changeset(model, steps, changeset_id=None, findings_limit=50, cat=None, 
     if problems:
         return {"ok": False, "errors": problems, "steps_done": 0}
     try:
-        cs = core.ChangeSet(model, changeset_id=changeset_id, libraries=libraries or {})
+        cs = core.ChangeSet(model, changeset_id=changeset_id, libraries=libraries or {}, written=written)
     except core.ModelOpsError as exc:
         return {"ok": False, "errors": [error("validation_error", str(exc), field="changeset_id")], "steps_done": 0}
     try:
@@ -512,7 +512,8 @@ def run_changeset(model, steps, changeset_id=None, findings_limit=50, cat=None, 
         refs[k] = _element(model, i, known)["global_id"] if i else None
     return {"ok": True, "steps": [r for r in records if r["step"] != 0], "after_steps": next((r for r in records if r["step"] == 0), None),
             "refs": refs, "summary": summary, "notes": list(cs.notes), "findings": findings, "finding_errors": finding_errors,
-            "guid_changes": list(cs.guid_changes), "global_ids": cs.global_ids() if changeset_id is not None else None}
+            "guid_changes": list(cs.guid_changes), "global_ids": cs.global_ids() if changeset_id is not None else None,
+            "named": cs.named}
 
 
 def merge_files(base, others, output, guid_conflict="new", placement="map", named=False, units="same"):
@@ -674,7 +675,7 @@ def main(argv=None):
         err["field"] = "model"
         _print({"ok": False, "errors": [err]})
         return 2
-    result = run_changeset(model, steps, changeset_id=changeset_id, libraries=libraries)
+    result = run_changeset(model, steps, changeset_id=changeset_id, libraries=libraries, written=data.get("written") if isinstance(data, dict) else None)
     result = {"ok": result.pop("ok"), "dry_run": bool(args.dry_run), "output": None, **result}
     if not result["ok"]:
         _print(result)

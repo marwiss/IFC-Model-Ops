@@ -93,6 +93,82 @@ def _guid_hold():
         ifcopenshell.guid.new = _guid_new
 
 
+def _ifc_guid_derived(guid):
+    """Whether a GlobalId has the version of a UUID (8, RFC 9562) that derived_global_id writes."""
+    import ifcopenshell.guid
+    try:
+        return ifcopenshell.guid.expand(guid)[12] == "8"
+    except Exception:
+        return False
+
+
+def _ifc_name_of(e):
+    """An entity's Name, or a profile's ProfileName, as a text; None without one."""
+    v = getattr(e, "Name", None) or getattr(e, "ProfileName", None)
+    return str(v) if v else None
+
+
+def _ifc_name_record(e, scale):
+    """What tells an entity again in another version of its model (ChangeSet.named, 1.82.0): {"guid" (null for what has none),
+    "ifc_class", "name", "at": its placement's origin in the world in metres, "shape": the middle of the points its shape is drawn by, in
+    metres in its own system}, the last two null without them."""
+    at = shape = None
+    m = _cs_placement(e.ObjectPlacement) if getattr(e, "ObjectPlacement", None) is not None else None
+    if m is not None:
+        at = [round(float(v) * scale, 4) for v in _cs_at(m, (0.0, 0.0, 0.0))]
+        points = []
+        for rep in (e.Representation.Representations or ()) if getattr(e, "Representation", None) is not None else ():
+            if rep.RepresentationIdentifier in ("Body", "Axis", "FootPrint", None):
+                left, seen = [rep], set()
+                while left and len(points) < 400:  # enough to tell a shape by, also a large one
+                    x = left.pop()
+                    if x.id() in seen:
+                        continue
+                    seen.add(x.id())
+                    if x.is_a("IfcCartesianPoint"):
+                        points.append(x.Coordinates)
+                    elif x.is_a("IfcCartesianPointList"):
+                        points.extend(x.CoordList)
+                    elif not x.is_a("IfcRepresentationContext"):
+                        left.extend(_ifc_instances_in(tuple(x)))
+        if points:
+            shape = [round(sum(float(p[k]) if len(p) > k else 0.0 for p in points) * scale / len(points), 4) for k in range(3)]
+    return {"guid": e.GlobalId if e.is_a("IfcRoot") else None, "ifc_class": e.is_a(), "name": _ifc_name_of(e), "at": at, "shape": shape}
+
+
+def named_in(model, steps):
+    """The ``named`` of a change set applied before 1.82.0, which kept none, read from a model that has what the steps name, such as the
+    one the whole chain gave then (1.82.0): a record for each STEP id and GlobalId of the model in the steps, for ``written``'s named.
+    A whole number that is a measure may give a record too, which is never asked for. Places are the model's, so what a later step moved
+    is told where it stands in this model."""
+    import ifcopenshell.util.unit
+    try:
+        scale = float(ifcopenshell.util.unit.calculate_unit_scale(model) or 1.0)
+    except Exception:
+        scale = 1.0
+    out = []
+
+    def through(step, v, seen):
+        if isinstance(v, dict):
+            v = list(v.values())
+        if isinstance(v, (list, tuple)):
+            for x in v:
+                through(step, x, seen)
+            return
+        if isinstance(v, bool) or not isinstance(v, (int, str)) or v in seen:
+            return
+        try:
+            e = model.by_id(v) if isinstance(v, int) else model.by_guid(v) if len(v) == 22 and ChangeSet.GUID_CHARS.issuperset(v) else None
+        except Exception:
+            return
+        if e is not None and any(e.is_a(c) for c in ("IfcRoot", "IfcProfileDef", "IfcMaterial", "IfcMaterialDefinition")):
+            seen.add(v)
+            out.append(dict({"step": step, "given": v}, **_ifc_name_record(e, scale)))
+    for i, op in enumerate(steps, 1):
+        through(i, op, set())
+    return out
+
+
 def _is_na(v):
     if v is None:
         return True
@@ -7743,8 +7819,8 @@ class _Constituents:
         """The IfcMaterialConstituentSet a step names by its STEP id or its name."""
         if not isinstance(given, bool) and (isinstance(given, int) or str(given).strip().isdigit()):
             try:
-                e = self.m.by_id(int(given))
-            except Exception:
+                e = self.as_written(int(given))
+            except (TypeError, ValueError):
                 e = None
             if e is not None and e.is_a("IfcMaterialConstituentSet"):
                 return e
@@ -13018,7 +13094,7 @@ class _Framing:
         wall = self.entity(op.get("id"))
         if not wall.is_a("IfcWall"):
             raise DataspatiumError("id must name a wall, not the %s %s" % (wall.is_a(), self.element_label(wall)))
-        self.join_now("the frame")
+        self.join_now("the frame", early=True)
         s = self.scale
         f = self.arc_frame(wall)
         curve = None if f is None else dict(f["form"]["arc"])
@@ -17494,7 +17570,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
 
     MAX_CHANGESET_ID = 200
 
-    def __init__(self, model, changeset_id=None, history=None, libraries=None):
+    def __init__(self, model, changeset_id=None, history=None, libraries=None, written=None):
         import ifcopenshell.util.unit
         if changeset_id is not None and (not isinstance(changeset_id, str) or not changeset_id.strip()
                                          or len(changeset_id) > self.MAX_CHANGESET_ID):
@@ -17516,6 +17592,11 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         except Exception:
             self.scale = 1.0
         self.refs = {}
+        self.named = []  # what each step named by a STEP id or a GlobalId, which a host keeps with the steps (name_record, 1.82.0)
+        self._found = {}  # (step, given) -> the entity it names, found once per step (as_written)
+        self._now = None  # the number of the step being applied, None outside the steps
+        self.told = self.checked_written(written)  # what the steps named when they were written, for a replay (1.82.0)
+        self._lent = []  # the GlobalIds lent to walls' joins made before their turn (settle_joins, 1.82.0)
         self._own_material = set()  # elements this change set gave a material by name (op_assign, F84 a)
         self.created = []
         self.changed = {}
@@ -17559,21 +17640,143 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         ref of this change set."""
         if isinstance(ref, str) and ref in self.refs:
             return self.refs[ref]
-        if isinstance(ref, str) and len(ref) == 22 and not ref.isdigit() and self.GUID_CHARS.issuperset(ref):
-            try:
-                e = self.m.by_guid(ref)
-            except Exception:
-                e = None
-            if e is None:
-                raise DataspatiumError("no element with GlobalId %r" % (ref,))
+        e = self.as_written(ref)
+        if e is not None:
             return e
+        if isinstance(ref, str) and len(ref) == 22 and not ref.isdigit() and self.GUID_CHARS.issuperset(ref):
+            raise DataspatiumError("no element with GlobalId %r" % (ref,))
+        raise DataspatiumError("no element with id %r" % (ref,))
+
+    # -- what a step names, told again to a newer core (P-1357, 1.82.0)
+    SAME_PLACE = 0.05  # metres: how far from where it stood something may stand and still be the one that a step named
+
+    def checked_written(self, written):
+        """``written``, what a host kept of the steps when they were first applied, for a replay (1.82.0), or None: {"core": the version of
+        the core that wrote every step of the chain, or null when it is not known; "named": the ``named`` of the change set then, or null;
+        "kept": the highest STEP id of the model that the chain of change sets began with, whose ids no step gave, or null}, as
+        {"core", "named": {(step, given): record}, "kept"}."""
+        if written is None:
+            return None
+        if not isinstance(written, dict) or set(written) - {"core", "named", "kept"}:
+            raise DataspatiumError("written is an object {core, named, kept}")
+        core, named, kept = written.get("core"), written.get("named"), written.get("kept")
+        if core is not None and not isinstance(core, str):
+            raise DataspatiumError("written's core is a version of the core, or null")
+        if kept is not None and (isinstance(kept, bool) or not isinstance(kept, int) or kept < 0):
+            raise DataspatiumError("written's kept is a STEP id, or null")
+        if named is not None and (not isinstance(named, (list, tuple)) or any(
+                not isinstance(x, dict) or isinstance(x.get("step"), bool) or not isinstance(x.get("step"), int) or isinstance(x.get("given"), bool)
+                or not isinstance(x.get("given"), (int, str)) or not isinstance(x.get("ifc_class"), str) for x in named)):
+            raise DataspatiumError("written's named is the list that the change set gave as named, or null")
+        return {"core": core, "kept": kept, "named": {(x["step"], str(x["given"])): x for x in named or ()}}
+
+    def as_named(self, op):
+        """A step with each GlobalId in it that ``written`` knows replaced by the GlobalId of what it named (as_written), and every
+        GlobalId of the model in it noted in ``named``. The step as given is not changed."""
+        def through(v):
+            if isinstance(v, dict):
+                return {k: through(x) for k, x in v.items()}
+            if isinstance(v, (list, tuple)):
+                return [through(x) for x in v]
+            if isinstance(v, str) and len(v) == 22 and v not in self.refs and self.GUID_CHARS.issuperset(v) and not v.isdigit():
+                e = self.as_written(v)
+                return v if e is None else e.GlobalId
+            return v
+        return through(op)
+
+    def as_written(self, given):
+        """What a step names by a STEP id or a GlobalId, or None when the model has it not: the entity itself, and in a replay of steps
+        whose ``written`` tells what they named, that one, also where this version of the core gave it another STEP id or GlobalId."""
+        text = str(given).strip()
+        key = (self._now, text)
+        if self._now is not None and key in self._found:
+            try:
+                return self.m.by_id(self._found[key])
+            except Exception:
+                pass  # gone in this step, or written anew under its GlobalId
+        guid = len(text) == 22 and not text.isdigit() and self.GUID_CHARS.issuperset(text)
         try:
-            e = self.m.by_id(int(ref))
+            e = self.m.by_guid(text) if guid else self.m.by_id(int(text))
         except Exception:
-            raise DataspatiumError("no element with id %r" % (ref,))
-        if e is None:
-            raise DataspatiumError("no element with id %r" % (ref,))
+            e = None
+        if self._now is None or key in self._found:
+            return e
+        if self.told is not None:
+            rec = self.told["named"].get(key)
+            if rec is not None:
+                e = self.find_named(rec, e)
+            elif e is not None:
+                self.untold(text, e, guid)
+        if e is not None and e.id():
+            self._found[key] = e.id()
+            self.named.append(dict({"step": self._now, "given": given}, **_ifc_name_record(e, self.scale)))
+            if e.is_a("IfcRoot"):  # named by its new GlobalId from here on in this step
+                self._found[(self._now, e.GlobalId)] = e.id()
         return e
+
+    def untold(self, text, e, guid):
+        """A name in a replayed step of which ``written`` says nothing: refused when it is a STEP id that a step may have given, since
+        another version of the core numbers what it makes otherwise, and noted when it is a GlobalId that a change set derived."""
+        if self.told["core"] == __version__:
+            return
+        kept, derived = self.told["kept"], e.is_a("IfcRoot") and _ifc_guid_derived(e.GlobalId)
+        if guid:
+            if derived:
+                self.note_once("%s is named by a GlobalId that an earlier step gave, and nothing tells what it was when the step was written: check that it is the right one" % self.full_label(e))
+        elif e.id() > kept if kept is not None else derived:
+            raise DataspatiumError("#%s is a STEP id that an earlier step gave, and another version of the core may have given it to something else: it is %s now. "
+                                   "Name it by its GlobalId, or give what the step named then (written)" % (text, self.full_label(e)))
+
+    def find_named(self, rec, by_step_id):
+        """The entity that a record of ``named`` tells of, in the model as this version of the core made it: the one with the record's
+        GlobalId when it is of the class and stands in the place, else the only one of the class and the name that stands there, else the
+        only one of the class and the name. Whatever is not the first way is noted, and what cannot be told is refused."""
+        cls, name, was = rec["ifc_class"], rec.get("name"), "%s %s" % (rec["ifc_class"], repr(rec["name"]) if rec.get("name") else "without a name")
+        given = "#%s" % rec["given"] if str(rec["given"]).isdigit() else str(rec["given"])
+        held = by_step_id
+        if rec.get("guid"):
+            try:
+                held = self.m.by_guid(rec["guid"])
+            except Exception:
+                held = None
+        if held is not None and held.is_a() != cls:
+            held = None
+        placed = rec.get("at") is not None
+
+        def far(e):
+            now = _ifc_name_record(e, self.scale)
+            if now["at"] is None:
+                return math.inf, math.inf
+            d = math.dist(now["at"], rec["at"])
+            return d, max(d, math.dist(now["shape"], rec["shape"]) if now["shape"] and rec.get("shape") else 0.0)
+        if held is not None:
+            if not placed and _ifc_name_of(held) == name:
+                return held
+            if placed and far(held)[1] <= self.SAME_PLACE:
+                return held
+        alike = [e for e in self.m.by_type(cls, include_subtypes=False) if _ifc_name_of(e) == name]
+        found, why = None, "and the model has %s" % ("%d of that class and name" % len(alike) if alike else "none of that class and name")
+        if placed:
+            near = [e for e in alike if far(e)[1] <= self.SAME_PLACE]
+            if len(near) == 1:
+                found = near[0]
+            elif not near and held is not None:
+                nearest = min(alike, key=lambda e: far(e)[0], default=held)
+                if far(held)[0] <= far(nearest)[0] + 1e-6:
+                    if far(held)[0] > self.SAME_PLACE:
+                        self.note_once("%s stands %.2f m from where it stood when the step that names it was written" % (self.full_label(held), far(held)[0]))
+                    return held
+                why = "and what has its GlobalId now stands %.2f m from there, farther than another of that class and name" % far(held)[0]
+        if found is None and len(alike) == 1 and name:
+            found = alike[0]
+        if found is None and held is not None and not alike:
+            found = held  # another name than then
+        if found is None:
+            raise DataspatiumError("%s was %s%s when the step was written, %s: this version of the core made the earlier steps otherwise. Name the right one in the step"
+                                   % (given, was, " at (%.2f, %.2f, %.2f)" % tuple(rec["at"]) if placed else "", why))
+        if found != held:
+            self.note_once("%s was %s when the step was written, which is %s in this model" % (given, was, "#%d%s" % (found.id(), " (%s)" % found.GlobalId if found.is_a("IfcRoot") else "")))
+        return found
 
     def spatial(self, e):
         """Whether an entity is of the spatial structure or the project: a site, a building, a storey, a space, a zone or the context
@@ -19957,7 +20160,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             raise DataspatiumError("name the storey the rooms are on; storey null goes with rooms null")
         storey = self.storey(named) if named else None
         height = None if op.get("height") is None else _cs_num(op, "height", positive=True)
-        self.join_now("the rooms were read")  # the walls as their joints leave them (1.77.0)
+        self.join_now("the rooms were read", early=True)  # the walls as their joints leave them (1.77.0)
         found = [x for x in _ifc_topology(self.m, storeys={_ifc_text(storey.Name)} if storey is not None else None, shapes=True)
                  if (x["rooms"] or (listed and (x["courtyards"] or any(isinstance(r, dict) and r.get("outline") is not None for r in rooms)))) and (storey is None or x["_storey"].id() == storey.id())]
         if not found:
@@ -21269,7 +21472,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         that ends in or against a moved one is drawn or cut along its own line to where the moved one's line then is, and a moved wall's
         own end stays on the line of the wall it is joined to; a corner that a third wall holds stays. One wall moved alone and held at
         both ends moves across itself only."""
-        self.join_now("the walls were moved")
+        self.join_now("the walls were moved", early=True)
         storeys = {s.id(): s for s in (self.container(e) for e in moved if e.is_a("IfcWall")) if s is not None}
         ends, stuck = [], []
         for storey in storeys.values():
@@ -21324,7 +21527,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
     def following_ends(self, wall, op):
         """What new ends of a wall take along: ([(wall, its new ends)] for set_ends once the wall is changed, None) or, for one end drawn out or in
         along the wall's own line to a corner with one wall, (None, (that wall, the move)), which following then moves with the rest."""
-        self.join_now("the wall was changed")
+        self.join_now("the wall was changed", early=True)
         storey = self.container(wall)
         walls = self.plan_walls(storey) if storey is not None else []
         w = next((x for x in walls if x["e"] == wall and x["pts"]), None)
@@ -23600,7 +23803,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         underside of each face that comes below its top, as IFC clips a body: an IfcBooleanClippingResult with an IfcHalfSpaceSolid
         (fit_to_roof). The walls drawn or moved in the change set are joined first (join_now), and two walls that meet end to end under a
         valley are mitred there (valley_fit), so that each lies under its own face (1.77.0)."""
-        self.join_now("the walls were extended")  # what a joint adds to a wall lies under the roof too (1.77.0)
+        self.join_now("the walls were extended", early=True)  # what a joint adds to a wall lies under the roof too (1.77.0)
         slab = self.entity(op.get("to"))
         kind = self.edit_kind(slab)
         if kind in ("roof", "roof slab"):
@@ -34559,7 +34762,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         (check_openings) and the spaces along the walls it moved (fit_spaces), the coverings of update_coverings (fit_coverings), the plan symbols (fit_symbols), then the base quantities of what it created or changed
         (base_quantities) and last the space boundaries near it (space_boundaries), after the spaces have been fitted. A fault in any
         becomes a note in the report, and the operations stand."""
-        for step, what in ((self.join_walls, "the wall joins"), (self.check_openings, "the check of the openings in the joined walls"),
+        for step, what in ((self.settle_joins, "the wall joins"), (self.join_walls, "the wall joins"), (self.check_openings, "the check of the openings in the joined walls"),
                            (self.fit_spaces, "the spaces along the moved walls"),
                            (self.fit_coverings, "the coverings of the rooms"), (self.fit_symbols, "the plan symbols of the doors and windows"),
                            (self.fit_casings, "the casings of the doors"), (self.base_quantities, "the base quantities"),
@@ -34630,18 +34833,45 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             if len(walls) > 1:
                 self.join_storey(walls, max([w["t"] for w in walls if w["t"] <= 1.0] or [0.2]) / 2.0 + 0.05, done)
 
-    def join_now(self, before="the coverings"):
+    def join_now(self, before="the coverings", early=False):
         """Join the walls this change set has created or moved so far (join_walls) before a step reads their bodies, as
         create_coverings does, rather than at the end of apply: a corner of two walls drawn in the same change set is then closed
-        when the step reads it. Walls joined are not joined again at the end; a fault becomes a note, as in finish (1.33.0)."""
+        when the step reads it. Walls joined are not joined again at the end; a fault becomes a note, as in finish (1.33.0).
+        ``early`` (1.82.0) is for the steps that join the walls first only since 1.77.0: the joins' GlobalIds are then lent, and derived
+        where the versions before joined them (settle_joins), so that what the step itself makes keeps the GlobalIds it had."""
         if not any(r.get("ifc_class") == "IfcWall" for r in self.created) and not self.rejoin:
             return
+        take = getattr(_GUIDS, "take", None)
         try:
-            self.join_walls()
+            if early and take is not None:
+                _GUIDS.take = self.lend
+                try:
+                    self.join_walls()
+                finally:
+                    _GUIDS.take = take
+            else:
+                self.settle_joins()
+                self.join_walls()
         except Exception as exc:
             if getattr(exc, "global_id", None):
                 raise
             self.note_once("the wall joins could not be made before %s: %s: %s" % (before, type(exc).__name__, exc))
+
+    def lend(self):
+        """A random GlobalId for a join made before its turn, which settle_joins gives its derived one."""
+        self._lent.append(_guid_new.random())
+        return self._lent[-1]
+
+    def settle_joins(self):
+        """The joins that join_now made early, given the GlobalIds that a change set with an id derives for them now, in the order they
+        were made; one that is gone again gets none, as it would not have been made (1.82.0)."""
+        lent, self._lent = self._lent, []
+        for g in lent:
+            try:
+                e = self.m.by_guid(g)
+            except Exception:
+                continue
+            e.GlobalId = _guid_new()
 
     def join_wall(self, wall, new):
         """A wall as join_walls reads it: its axis in the world's plan in metres, the axis's direction and length, its thickness, its
@@ -35905,9 +36135,12 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
 
     def entity_by_id(self, where, i):
         try:
-            return self.m.by_id(int(i))
-        except Exception:
+            e = self.as_written(int(i))
+        except (TypeError, ValueError):
+            e = None
+        if e is None:
             raise DataspatiumError("%s: the model has no entity #%s" % (where, i))
+        return e
 
     def complex_value(self, pset, prop, value):
         """A complex property (IfcComplexPropertyTemplate, P_COMPLEX) given as {"properties": {name: value}}: each property checked
@@ -37898,7 +38131,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             mark = self.step_mark()
             try:
                 with self.deriving(self.steps_done + 1):
-                    given = self.checked_fields(op, name)
+                    self._now = self.steps_done + 1
+                    given = self.checked_fields(self.as_named(op), name)
                     fn(given)
                     self.unused_fields(given, name)
                     self.owner_copies(mark["top"])
@@ -37907,6 +38141,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 raise
             except Exception as exc:
                 raise DataspatiumError("step %d (%s): %s: %s" % (i + 1, name, type(exc).__name__, exc))
+            finally:
+                self._now = None
             self.steps_done += 1
             self.step_log.append(self.step_record(mark, self.steps_done, name))
 
@@ -41841,6 +42077,6 @@ def _header_anonymise(model):
 # The names above keep the wheel's, so that each copy of the core is a diff away from the others. These are the ones to use.
 ChangeSet = _ChangeSet
 topology = _ifc_topology
-__all__ = ["FORM", "__version__", "ModelOpsError", "DataspatiumError", "ChangeSet", "topology", "new_model", "facts", "read_properties", "FACT_CLASSES",
+__all__ = ["FORM", "__version__", "ModelOpsError", "DataspatiumError", "ChangeSet", "named_in", "topology", "new_model", "facts", "read_properties", "FACT_CLASSES",
            "derived_global_id", "catalogue", "entity_attributes", "merge_models", "MERGE_CHOICES", "MERGE_PLACEMENTS", "MERGE_NAMED", "MERGE_UNIT_CHOICES", "georeference_report", "migrate_schema", "MIGRATE_SCHEMAS",
            "set_header", "header_facts"]
