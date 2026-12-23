@@ -1062,6 +1062,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   `organization` null; personal data that the user types, never an AI's to fill in, and never the actor's own name.
 - **A turn along an alignment** (1.97.0): `place_along` writes `rotation` as an IfcLocalPlacement beneath the IfcLinearPlacement, instead of a RefDirection
   that programs read in the line's directions or the world's. Files written before keep theirs until the element is placed anew.
+- **The time on a large model** (1.98.0): a step takes as long as what it does, not as what the change set has made before it: 34 steps with some
+  thousand ports and connections in a file of 96 MB take 33 s instead of 179 s, with the same model and report. `findings(ids=…)` checks the
+  schema of the instances named alone, GlobalIds against the whole model.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

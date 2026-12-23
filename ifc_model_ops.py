@@ -10,7 +10,7 @@ and writes it. The one file the module reads is the catalogue, and only when ``c
 
 - ``ChangeSet(model).apply(ops)`` (``_ChangeSet``) carries out a list of operations, each a JSON object with its tool's name as
   ``tool`` and its arguments beside it, and keeps what it created, changed and deleted (``created``, ``changed``, ``deleted``);
-  ``findings()`` is the schema check of the whole model after it. An operation that cannot be applied raises ``ModelOpsError``
+  ``findings()`` is the schema check of the whole model after it, or of the instances its ``ids`` name. An operation that cannot be applied raises ``ModelOpsError``
   with the step, the tool and why, in English. The core checks the limits of the catalogue itself, so that a client that skips
   the catalogue's validator is held to them too.
 - ``topology(model)`` (``_ifc_topology``) gives each storey the rooms its walls enclose, with their areas, walls and neighbours,
@@ -40,7 +40,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.97.0"
+__version__ = "1.98.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -108,6 +108,59 @@ def _ifc_name_of(e):
     return str(v) if v else None
 
 
+_SHAPE_READS = {}  # (schema, class) -> how _ifc_shape_points reads an instance of it
+
+
+def _ifc_shape_reads(x, schema):
+    """How _ifc_shape_points reads an instance of x's class: "point", "points", or the indexes of the attributes that can refer to
+    instances (none of a representation context's)."""
+    import ifcopenshell.ifcopenshell_wrapper as w
+    if x.is_a("IfcCartesianPoint"):
+        return "point"
+    if x.is_a("IfcCartesianPointList"):
+        return "points"
+    if x.is_a("IfcRepresentationContext"):
+        return ()
+
+    def refers(t):
+        base, _ = _ifc_type_chain(t)
+        if isinstance(base, w.aggregation_type):
+            return refers(base.type_of_element())
+        return not isinstance(base, (w.simple_type, w.enumeration_type))
+    decl = _ifc_declaration(_ifc_schema(schema), x.is_a())
+    return tuple(range(len(x))) if decl is None else tuple(i for i, a in enumerate(decl.as_entity().all_attributes()) if refers(a.type_of_attribute()))
+
+
+def _ifc_shape_points(rep, points):
+    """The points that a representation is drawn by, added to points until they are 400, which is enough to tell a shape by, also a
+    large one. Every element that a step names is read so, so each instance is asked for as little as can be (1.98.0)."""
+    import ifcopenshell
+    entity, schema = ifcopenshell.entity_instance, rep.is_a(True).split(".")[0]
+    left, seen = [rep], set()
+    while left and len(points) < 400:
+        x = left.pop()
+        i = x.id()
+        if i in seen:
+            continue
+        seen.add(i)
+        key = (schema, x.is_a())
+        reads = _SHAPE_READS.get(key)
+        if reads is None:
+            reads = _SHAPE_READS[key] = _ifc_shape_reads(x, schema)
+        if reads == "point":
+            points.append(x.Coordinates)
+        elif reads == "points":
+            points.extend(x.CoordList)
+        else:
+            for k in reads:
+                v = x[k]
+                for y in v if isinstance(v, tuple) else (v,):
+                    if isinstance(y, entity) and y.id():
+                        left.append(y)
+                    elif y is not None:  # a list of lists, or a value of a select
+                        left.extend(_ifc_instances_in(y))
+
+
 def _ifc_name_record(e, scale):
     """What tells an entity again in another version of its model (ChangeSet.named, 1.82.0): {"guid" (null for what has none),
     "ifc_class", "name", "at": its placement's origin in the world in metres, "shape": the middle of the points its shape is drawn by, in
@@ -119,18 +172,7 @@ def _ifc_name_record(e, scale):
         points = []
         for rep in (e.Representation.Representations or ()) if getattr(e, "Representation", None) is not None else ():
             if rep.RepresentationIdentifier in ("Body", "Axis", "FootPrint", None):
-                left, seen = [rep], set()
-                while left and len(points) < 400:  # enough to tell a shape by, also a large one
-                    x = left.pop()
-                    if x.id() in seen:
-                        continue
-                    seen.add(x.id())
-                    if x.is_a("IfcCartesianPoint"):
-                        points.append(x.Coordinates)
-                    elif x.is_a("IfcCartesianPointList"):
-                        points.extend(x.CoordList)
-                    elif not x.is_a("IfcRepresentationContext"):
-                        left.extend(_ifc_instances_in(tuple(x)))
+                _ifc_shape_points(rep, points)
         if points:
             shape = [round(sum(float(p[k]) if len(p) > k else 0.0 for p in points) * scale / len(points), 4) for k in range(3)]
     return {"guid": e.GlobalId if e.is_a("IfcRoot") else None, "ifc_class": e.is_a(), "name": _ifc_name_of(e), "at": at, "shape": shape}
@@ -4585,7 +4627,7 @@ class _Schedules:
 
     def touch_old(self, e):
         """An object the model had before the change set marked as changed (one the change set made is created already)."""
-        if e is not None and all(c["id"] != e.id() for c in self.created):
+        if e is not None and not self.created.of(e.id()):
             self.touch(e)
 
     @staticmethod
@@ -7530,9 +7572,8 @@ class _CurtainGrid:
             if model is not None:
                 self.register(part, storey, ref=False)
             elif fitted or part.Name != name:
-                for rec in self.created:
-                    if rec["id"] == part.id():
-                        rec["name"] = _ifc_text(part.Name)
+                for rec in self.created.of(part.id()):
+                    rec["name"] = _ifc_text(part.Name)
                 self.touch(part)
             if cell is not None:
                 panels[cell] = part
@@ -17878,6 +17919,11 @@ class _RoomParts:
         the person wants it."""
         from shapely.geometry import LineString
         made, topologies, told = {}, {}, set()
+
+        def topology_of(storey):  # read once: nothing here changes the model
+            if storey.id() not in topologies:
+                topologies[storey.id()] = self.room_topology(storey)
+            return topologies[storey.id()]
         for r in self.created:
             e = self.space_by_id(r["id"]) if r.get("ifc_class") in ("IfcWall", "IfcWallStandardCase", "IfcVirtualElement") else None
             s = self.container(e) if e is not None else None
@@ -17891,9 +17937,7 @@ class _RoomParts:
                 prism = self.prism_of(space) if through else None
                 if prism is None:
                     continue
-                if storey.id() not in topologies:
-                    topologies[storey.id()] = self.room_topology(storey)
-                topo = topologies[storey.id()]
+                topo = topology_of(storey)
                 pieces = self.space_pieces(space, storey, prism, topo, self.bound_context())
                 sides = [(e, [p for p in pieces if self.runs_along(line, p.buffer((self.topo_width(e) or 0.2) / 2.0 + 0.05), 0.3)]) for e, line in walls if e in through]
                 through = [e for e, beside in sides if len(beside) > 1]  # a wall that ends in the room divides nothing
@@ -17903,7 +17947,7 @@ class _RoomParts:
         for ids in self.opened:
             spaces = [s for s in (self.space_by_id(i) for i in sorted(ids)) if s is not None and s.is_a("IfcSpace")]
             storey = self.space_storey(spaces[0]) if len(spaces) > 1 else None
-            topo = self.room_topology(storey) if storey is not None else None
+            topo = topology_of(storey) if storey is not None else None
             for room in (topo["rooms"] + topo["courtyards"] if topo is not None else []):
                 here = [s for s in spaces if self.space_storey(s) == storey and self.lies_in(self.space_outline(s), room)]
                 key = frozenset(s.id() for s in here)
@@ -20408,6 +20452,29 @@ class _SlabSplits:
             self.touch(other)
 
 
+class _Created(list):
+    """The records of what a change set has created, in order, with those of one STEP id at hand (1.98.0): many steps ask it of every
+    element they touch, and a list searched for each of them takes four times as long for twice the elements."""
+
+    def __init__(self, records=()):
+        super().__init__(records)
+        self._of = {}
+        for r in self:
+            self._of.setdefault(r["id"], []).append(r)
+
+    def append(self, rec):
+        super().append(rec)
+        self._of.setdefault(rec["id"], []).append(rec)
+
+    def __delitem__(self, which):
+        super().__delitem__(which)
+        self.__init__(list(self))
+
+    def of(self, i):
+        """The records of the STEP id i, in order; none for one that was not created here."""
+        return self._of.get(i, ())
+
+
 class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _NestedHeld, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Alignments, _SecondBoundaries, _Structures, _Resources, _Objectives, _Layers, _FaceStyles, _Pipes, _Networks, _Insulation, _Takeovers, _Framing, _Rebars, _RoomFinishes, _RoomParts, _Earthworks, _Grading, _Leaders, _DrawingAxes, _Pictures, _PlanSymbols, _Arrays, _Wholes, _Alike, _References, _ServiceLives, _SlabSplits):
     """Applies a change set to an IfcOpenShell model and reports what it created, changed and deleted.
 
@@ -21992,6 +22059,15 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         return {"id": e.id(), "guid": getattr(e, "GlobalId", None), "ifc_class": e.is_a(), "name": _ifc_text(getattr(e, "Name", None)),
                 "storey": _ifc_text(getattr(storey, "Name", None)) if storey is not None else None}
 
+    @property
+    def created(self):
+        """What the change set has created: [{id, guid, ifc_class, name, storey, ref}], in order."""
+        return self._created
+
+    @created.setter
+    def created(self, records):
+        self._created = _Created(records)
+
     def register(self, e, storey=None, ref=True):
         rec = self.record(e, storey)
         if ref:
@@ -22004,7 +22080,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
     def touch(self, e):
         self._step_touched.add(e.id())
         self.measured.discard(e.id())  # changed by a step that is not only measuring
-        if any(c["id"] == e.id() for c in self.created):
+        if self.created.of(e.id()):
             return
         self.changed[e.id()] = self.record(e, self.container(e))
 
@@ -40093,7 +40169,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
 
     def label(self, w):
         """A wall of join_walls as the notes name it: its ref in this change set, else its id, and its name."""
-        ref = next((r["ref"] for r in self.created if r["id"] == w["id"] and r.get("ref")), None)
+        ref = next((r["ref"] for r in self.created.of(w["id"]) if r.get("ref")), None)
         return "%s %r" % (ref or "#%d" % w["id"], _ifc_text(getattr(w["e"], "Name", None)) or "")
 
     def note_join(self, a, b, cos, angled):
@@ -40534,7 +40610,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                         self.edit_qto(qto=written, properties=rest)
             if wrote:
                 done += 1
-                only = e.id() not in self.changed and not any(r["id"] == e.id() for r in self.created)
+                only = e.id() not in self.changed and not self.created.of(e.id())
                 self.touch(e)
                 if only:
                     self.measured.add(e.id())
@@ -40987,7 +41063,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
 
     def element_label(self, e):
         """An element as the notes name it: its ref in this change set, else its id, and its name."""
-        ref = next((r["ref"] for r in self.created if r["id"] == e.id() and r.get("ref")), None)
+        ref = next((r["ref"] for r in self.created.of(e.id()) if r.get("ref")), None)
         return "%s %r" % (ref or "#%d" % e.id(), _ifc_text(getattr(e, "Name", None)) or "")
 
     def property_template(self, name):
@@ -43424,12 +43500,53 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             out.append([step, n, e.is_a() if e is not None else None, g])
         return out
 
-    def findings(self, limit=50):
-        """The schema check of the whole model: (findings, number of errors)."""
+    def checking(self, ids):
+        """While the block runs, going through the model gives the instances of ids alone, in the model's order (findings); all of it
+        with None, or when IfcOpenShell's file cannot be made to."""
+        import contextlib
+        if ids is None:
+            return contextlib.nullcontext()
+        model = self.m
+        chosen = set()
+        for i in ids:
+            try:
+                if model.by_id(int(i)).id():
+                    chosen.add(int(i))
+            except Exception:
+                continue  # removed
+        roots = [(e.id(), e.GlobalId) for e in model.by_type("IfcRoot")]
+        named = {g for i, g in roots if i in chosen}
+        chosen.update(i for i, g in roots if g in named)
+        whole = model.__class__
+
+        class Part(whole):
+            def __iter__(self):
+                return iter([self.by_id(i) for i in sorted(chosen)])
+
+        @contextlib.contextmanager
+        def part():
+            try:
+                model.__class__ = Part
+            except TypeError:
+                pass
+            try:
+                yield
+            finally:
+                if model.__class__ is not whole:
+                    model.__class__ = whole
+        return part()
+
+    def findings(self, limit=50, ids=None):
+        """The schema check of the whole model: (findings, number of errors). With ids, STEP ids, it is that of those instances alone, and
+        of the file's header and applications as ever (1.98.0): the time then follows what was changed, not how large the model is. The
+        host names every instance that was written anew or is new, and those that they refer to now or referred to before, since the
+        number of an instance's inverse attributes changes with them; an id that the model has not is passed over. A GlobalId is held
+        to the whole model all the same: the others that share the GlobalId of one named are checked with it."""
         import ifcopenshell.validate
         logger = ifcopenshell.validate.json_logger()
         try:
-            ifcopenshell.validate.validate(self.m, logger, express_rules=False)
+            with self.checking(ids):
+                ifcopenshell.validate.validate(self.m, logger, express_rules=False)
         except Exception as exc:
             return [{"level": "error", "ifc_class": None, "id": None, "attribute": None, "message": "validation failed: %s" % exc}], 1
         out = []
@@ -43883,25 +44000,36 @@ class _Yards:
                 return True
         return False
 
-    def outlines(self):
-        """[(external, outline (shapely), bottom, top)] of the model's spaces with a body, metres."""
+    def outlines(self, below, above):
+        """[(external, outline (shapely))] of the model's spaces with a body that begins under one height and ends over another, metres.
+        An outline is drawn when a storey first asks for it (1.98.0)."""
         if self.spaces is None:
-            from shapely.geometry import Polygon
-            from shapely.ops import unary_union
             self.spaces = []
             for s in [x for c in (("IfcSpace",) if self.m.schema == "IFC2X3" else ("IfcSpace", "IfcExternalSpatialElement")) for x in self.m.by_type(c)]:
                 t = self.mesh(s)
                 if t is not None:
-                    parts = [p for p in (Polygon([(float(q[0]), float(q[1])) for q in tri]) for tri in t) if p.area > 1e-9]
-                    if parts:
-                        self.spaces.append((_space_external(s), unary_union(parts), float(t[:, :, 2].min()), float(t[:, :, 2].max())))
-        return self.spaces
+                    self.spaces.append([_space_external(s), t, float(t[:, :, 2].min()), float(t[:, :, 2].max())])
+        return [(x[0], o) for x in self.spaces if x[2] < below and x[3] > above for o in [self.outline(x)] if o is not None]
+
+    @staticmethod
+    def outline(space):
+        """The outline of a space of outlines, drawn once from its triangles; None of one that stands on edge."""
+        import shapely
+        t = space[1]
+        if hasattr(t, "shape"):
+            t = t[:, :, :2].astype(float)
+            a, b = t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]
+            t = t[abs(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]) > 1e-9]  # the walls of the body, seen from above, have no area
+            parts = shapely.polygons(t) if len(t) else []
+            parts = [p for p in parts if p.area > 1e-9]
+            space[1] = shapely.unary_union(parts) if parts else None
+        return space[1]
 
     def __call__(self, rooms, union, elevation, meets):
         """{index of the area: why} for the courtyards among a storey's closed areas (shapely polygons)."""
         out, told = {}, set()
         try:
-            here = [(outside, o) for outside, o, low, high in self.outlines() if low < elevation + 1.5 and high > elevation + 0.1]
+            here = self.outlines(elevation + 1.5, elevation + 0.1)
             for i, r in enumerate(rooms):
                 for outside, o in here:
                     if o.intersection(r).area >= 0.5 * r.area or (not outside and r.contains(o.representative_point())):
