@@ -968,6 +968,7 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **An entry of a library** (1.85.0): `set_library` refers objects and types to an entry of a library, such as a product database, by an
   IfcLibraryReference of an IfcLibraryInformation with its name. In it, and since 1.85.0 in `set_document`, a field left out or null keeps what a
   reused reference has, and an empty text takes it off; before, null took it off, so a change set replayed with 1.85.0 keeps more than it did.
+- **The spacing of a handrail's brackets** (1.85.0): given back as `get_parameters` reads it, it adds no bracket.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

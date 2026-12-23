@@ -6887,7 +6887,7 @@ class _Handrails:
         items = [self.disk_along(line, r)]
         if h["spacing"]:
             inset = min(self.BRACKET_IN, long / 4.0)
-            n = int(math.ceil(long / h["spacing"] - 1e-6)) if closed else max(2, int(math.ceil((long - 2.0 * inset) / h["spacing"] - 1e-6)) + 1)
+            n = int(math.ceil(long / h["spacing"] - 1e-4)) if closed else max(2, int(math.ceil((long - 2.0 * inset) / h["spacing"] - 1e-4)) + 1)
             if n > self.MAX_BRACKETS:
                 raise DataspatiumError("railing.spacing gives %d brackets; at most %d" % (n, self.MAX_BRACKETS))
             for i in range(n):

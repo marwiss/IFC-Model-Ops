@@ -116,6 +116,16 @@ class HandrailTest(unittest.TestCase):
                 self.assertEqual((self.read(model, e)["height"], self.read(model, e)["path"]), (1.1, got["path"]))
                 self.assertEqual(rule_errors(model), [])
 
+    def test_the_spacing_read_gives_the_same_brackets(self):
+        """What is read is the space there is, at most what was asked for, and given back it adds no bracket (1.85.0)."""
+        for long in (3.1, 5.69, 6.0, 6.43, 6.8):
+            with self.subTest(long):
+                model = house("IFC4")
+                e = run(model, rail([[0, 0], [long, 0]], spacing=1)).refs["new-1"]
+                was = self.read(model, e)["spacing"]
+                run(model, change(e, spacing=was, height=1.0))
+                self.assertAlmostEqual(self.read(model, e)["spacing"], was, 5)
+
     def test_neither_bracket_nor_end(self):
         model = house("IFC4")
         e = run(model, rail([[0, 0], [4, 0]], {"start": "open", "end": "open"}, spacing=0)).refs["new-1"]
