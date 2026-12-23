@@ -5708,7 +5708,7 @@ class DrawingTest(unittest.TestCase):
         self.assertIn("no drawing named", str(caught.exception))
 
     def test_other_operations(self):
-        """delete_elements refuses a drawing, and a labelled wall deleted leaves its label without an element; a copy of an element
+        """delete_elements refuses a drawing, and a deleted wall takes the label that names it alone along (1.78.0); a copy of an element
         joins none of its drawings, and copy_building copies no drawing (a view of the original) and says so."""
         model, cs = self.model()
         with self.assertRaises(core.ModelOpsError) as caught:
@@ -5723,7 +5723,7 @@ class DrawingTest(unittest.TestCase):
         self.assertTrue(any("drawings and their labels" in n for n in cs.notes), cs.notes)
         cs.apply([{"tool": "delete_elements", "ids": ["new-1"], "confirm": True}])
         facts = cs.drawing_facts("Plan 1, 1:100")
-        self.assertEqual((facts["members"], facts["labels"][0]["element"], len(facts["labels"])), (None, None, 2))
+        self.assertEqual((facts["members"], [x["element"] for x in facts["labels"]]), (None, [None]))
         self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
         self.assertEqual(rule_errors(model), [])
 

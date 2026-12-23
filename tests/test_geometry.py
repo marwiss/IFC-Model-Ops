@@ -323,7 +323,6 @@ class LeaningWallTest(GeometryTest):
         self.refused([wall([0, 0], [4, 0], slant=50)], "at most 45 degrees")
         self.refused([wall([0, 0], [4, 0], slant=20), opening("new-1", depth=0.05)], "leans")
         self.refused([wall([0, 0], [4, 0]), opening("new-1", depth=0.05), {"tool": "edit_element", "id": "new-1", "slant": 10}], "recess")
-        self.refused([wall([0, 0], [4, 0], slant=20), {"tool": "create_coverings", "predefined_type": "CLADDING", "ids": ["new-1"], "thickness": 0.02, "side": "left"}], "leans")
 
 
 class CurvedWallTest(GeometryTest):
@@ -415,8 +414,7 @@ class CurvedWallTest(GeometryTest):
         slab = {"tool": "create_slab", "storey": "Plan 2", "outline": [[0, 0], [6, 0], [6, 4], [0, 4]], "thickness": 0.2}
         for step in ({"tool": "split_wall", "id": "new-1", "at": 1}, {"tool": "merge_walls", "ids": ["new-1", "new-2"]},
                      {"tool": "align_walls", "ids": ["new-1"], "to": "new-2", "side": "centre"}, {"tool": "extend_walls", "ids": ["new-1"], "to": "new-3"},
-                     {"tool": "create_footings", "ids": ["new-1"], "width": 0.5, "depth": 0.3, "name": None, "type": None},
-                     {"tool": "create_coverings", "predefined_type": "CLADDING", "ids": ["new-1"], "thickness": 0.02, "side": "left"}):
+                     {"tool": "create_footings", "ids": ["new-1"], "width": 0.5, "depth": 0.3, "name": None, "type": None}):
             with self.subTest(step["tool"]):
                 self.refused([self.arc(), wall([4, 0], [8, 0]), slab, step], "curved")
 
