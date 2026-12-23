@@ -148,6 +148,20 @@ class SplitTest(Steps):
             self.assertAlmostEqual(cs.solid_volume(first) + cs.solid_volume(new), 12, 6)
             self.sound(cs)
 
+    def test_clipped_by_a_roof(self):
+        """A thick slab clipped below a roof: each part under the faces that take something from it, and one the roof never reached as it was."""
+        for line in ([[0, 3.5], [10, 3.5]], [[0, 0.6], [10, 0.6]], [[0, 3], [10, 3]], [[4, 0], [4, 6]]):
+            _, cs = self.start(slab(thickness=4, top=4), {"tool": "create_roof", "storey": "Plan 2", "shape": "gable", "outline": BOX, "pitch": 30},
+                               {"tool": "clip_elements", "ids": ["new-1"], "by": "new-2", "keep": "below"})
+            whole = cs.solid_volume(cs.refs["new-1"])
+            cs.apply([{"tool": "split_slab", "id": "new-1", "line": line}])
+            both = [cs.refs["new-1"], cs.refs["new-3"]]
+            self.assertAlmostEqual(sum(cs.solid_volume(x) for x in both), whole, 6)
+            self.sound(cs)
+        _, cs = self.start(slab(), slab([[7, 1], [9, 1], [9, 5], [7, 5]], top=0.1, name="Above"), {"tool": "clip_elements", "ids": ["new-1"], "by": "new-2", "keep": "below"})
+        cs.apply([{"tool": "split_slab", "id": "new-1", "line": [[6, 0], [6, 6]]}])
+        self.assertEqual([len(cs.clip_rels(cs.refs[k])) for k in ("new-1", "new-3")], [1, 1], "a plane goes on past what it is of")
+
     def test_parts_across(self):
         """A flat layer across the line is divided, and a beam across it is refused, or kept whole when asked."""
         import ifcopenshell.util.element as el

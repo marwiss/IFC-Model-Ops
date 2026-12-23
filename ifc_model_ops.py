@@ -3180,8 +3180,9 @@ class _SolidForms:
             out.append((item, bare))
         return rep, out
 
-    def clip_planes(self, e, by, keep):
-        """[(the slab, (point, normal out of what is kept, x))] in e's coordinates (file units) that keep it below or above by."""
+    def clip_planes(self, e, by, keep, spare=False):
+        """[(the slab, (point, normal out of what is kept, x))] in e's coordinates (file units) that keep it below or above by; none with
+        spare when it lies there already, which else is refused."""
         E, foot = _cs_invert(_cs_placement(e.ObjectPlacement)), [tuple(c / self.scale for c in p) for p in self.world_points(e)]
         if by.is_a("IfcRoof"):
             slabs = [o for r in (getattr(by, "IsDecomposedBy", None) or ()) for o in r.RelatedObjects if o.is_a("IfcSlab")]
@@ -3205,7 +3206,7 @@ class _SolidForms:
             q, n, x = _cs_at(E, A[3]), [sign * c for c in _cs_turn(E, A[2])], _cs_turn(E, A[0])
             if not foot or any(_cs_dot([_cs_at(E, p)[k] - q[k] for k in range(3)], n) > self.u(1e-6) for p in foot):
                 out.append((slab, (q, n, x)))
-        if not out:
+        if not out and not spare:
             raise DataspatiumError("%s %s lies wholly %s %s already" % (e.is_a(), self.element_label(e), keep, self.element_label(by)))
         return out
 
@@ -16298,8 +16299,9 @@ class _SlabSplits:
         self.split_connections(slab, new, frame, parts)
         for by, keep in clips:
             for x in (slab, new):
-                rep = self.clippable(x)
-                self.clip_one(x, rep, self.clip_planes(x, by, keep) if keep else [(by, s) for s in self.clip_solids(x, by)], by, keep, spare=True)
+                rep, cuts = self.clippable(x), self.clip_planes(x, by, keep, spare=True) if keep else [(by, s) for s in self.clip_solids(x, by)]
+                if cuts:
+                    self.clip_one(x, rep, cuts, by, keep, spare=True)
         if clips:
             self.note_once("the parts of slab %s are clipped again by %s, as it stands now" % (label, ", ".join(dict.fromkeys(self.element_label(by) for by, _ in clips))))
         if kept:
