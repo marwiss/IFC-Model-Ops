@@ -135,10 +135,48 @@ class SecondLevelTest(unittest.TestCase):
         [w] = [e for e in model.by_type("IfcWall") if e.HasOpenings and e.HasOpenings[0].RelatedOpeningElement.HasFillings[0].RelatedBuildingElement.is_a("IfcWindow")]
         before = {b.GlobalId for b in second(model)}
         cs = run(model, {"tool": "edit_element", "id": w.GlobalId, "thickness": 0.3})
-        self.assertEqual({b.GlobalId for b in second(model)}, before, "they stay until they are computed anew")
+        self.assertEqual({b.GlobalId for b in second(model)}, before, "worked out anew, each keeping its GlobalId (1.78.0)")
+        self.assertTrue(any("follow the change" in n for n in cs.notes), cs.notes)
+        self.as_computed(model)
+        # A second level another program wrote is not touched, which a note says.
+        for b in second(model):
+            b.Description = None
+        cs = run(model, {"tool": "edit_element", "id": w.GlobalId, "thickness": 0.35})
         self.assertTrue(any("as they were before the change" in n for n in cs.notes), cs.notes)
         run(model, {"tool": "compute_space_boundaries"})
         self.assertEqual(rule_errors(model), [])
+
+    def said(self, model):
+        """The second level: each boundary's space, element, kind and area, and what it corresponds to."""
+        cs = core._ChangeSet(model)
+        name = lambda b: (b.RelatingSpace.GlobalId, b.RelatedBuildingElement.GlobalId)  # noqa: E731
+        return sorted(name(b) + (b.Description, b.InternalOrExternalBoundary, round(area(cs, b), 3), name(b.CorrespondingBoundary) if getattr(b, "CorrespondingBoundary", None) is not None else ()) for b in second(model))
+
+    def as_computed(self, model):
+        before = self.said(model)
+        run(model, {"tool": "compute_space_boundaries"})
+        self.assertEqual(self.said(model), before)
+
+    def test_follows(self):
+        """A moved party wall, a room taken away and one made anew: as if all were computed again (1.78.0)."""
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model = house(schema)
+                run(model, {"tool": "compute_space_boundaries"})
+                [party] = [e for e in model.by_type("IfcWall") if core._ChangeSet(model).wall_frame(e)["start"] == (4.0, 5.0)] or [None]
+                was = self.said(model)
+                run(model, {"tool": "transform_elements", "ids": [party.GlobalId], "dx": 0, "dy": -1, "dz": 0})
+                self.assertNotEqual(self.said(model), was)
+                self.as_computed(model)
+                room = model.by_type("IfcSpace")[-1]
+                storey = room.Decomposes[0].RelatingObject.Name
+                run(model, {"tool": "delete_elements", "ids": [room.GlobalId], "confirm": True})
+                self.as_computed(model)
+                n = len(second(model))
+                run(model, {"tool": "create_spaces", "storey": storey, "rooms": None, "height": 3})
+                self.assertGreater(len(second(model)), n)
+                self.as_computed(model)
+                self.assertEqual(rule_errors(model), [])
 
     def test_first_level_alone(self):
         model = house("IFC4X3_ADD2")

@@ -9772,8 +9772,9 @@ class _SecondBoundaries:
     MAX_BOUND_THICKNESS = 3.0  # metres: how far behind a face of an element another space's face on it may lie
 
     def second_boundaries(self):
-        """At the end of apply, after the first level: the second level of the spaces compute_space_boundaries named. A space changed
-        otherwise keeps the second level it has, with a note that it is as it was."""
+        """At the end of apply, after the first level: the second level of the spaces compute_space_boundaries named, and since 1.78.0 of
+        those a change reaches that have one as the core writes it (following_seconds). A changed space with another program's
+        second level keeps it, with a note that it is as it was."""
         import ifcopenshell.guid
         wanted = []
         for i in sorted(self.second_level):
@@ -9781,7 +9782,11 @@ class _SecondBoundaries:
                 wanted.append(self.m.by_id(i))
             except RuntimeError:
                 continue  # deleted later in the change set
-        stale = [s for s in (self.space_by_id(i) for i in sorted(self.rebounded - self.second_level)) if s is not None and any(self.is_second(b) for b in s.BoundedBy or ())]
+        follows = self.following_seconds()
+        asked = {s.id() for s in wanted}
+        wanted = sorted(wanted + [s for s in follows if s.id() not in asked], key=lambda s: s.id())
+        ids = {s.id() for s in wanted}
+        stale = [s for s in (self.space_by_id(i) for i in sorted(self.rebounded - ids)) if s is not None and any(self.is_second(b) for b in s.BoundedBy or ())]
         if stale:
             self.notes.append("the second-level boundaries of %d spaces are as they were before the change (%s); write them anew with compute_space_boundaries" % (len(stale), _ifc_list([self.element_label(s) for s in stale])))
         if not wanted:
@@ -9843,11 +9848,50 @@ class _SecondBoundaries:
                     match = next((q for g, q in theirs if self.on_plane(q["poly"], g, f).covers(here)), None)
                     part["rel"].CorrespondingBoundary = match["rel"] if match is not None else None
         count = sum(len(p) for p in parts.values())
-        self.notes.append("%d second-level boundaries of %d spaces" % (count, len(wanted) - len(unread)))
+        if asked:
+            self.notes.append("%d second-level boundaries of %d spaces" % (count, len(wanted) - len(unread)))
+        else:
+            self.notes.append("the second-level boundaries follow the change: %d of %d spaces are worked out anew" % (count, len(wanted) - len(unread)))
         if outside:
             self.notes.append("%d spaces on the other side were not among those given, so the boundaries to them have no CorrespondingBoundary; leave spaces null for all" % len(outside))
         if unread:
             self.notes.append("%s could not be read, so no second-level boundaries were written: the core reads a space in a storey whose body is extruded straight up from a polygon" % _ifc_list([self.element_label(s) for s in unread]))
+
+    def own_second(self, space):
+        """Whether a space has second-level boundaries and all of them are as compute_space_boundaries writes them: named 2ndLevel, 2a or
+        2b, each a part of a plane."""
+        found = [b for b in (space.BoundedBy or ()) if self.is_second(b)]
+        return bool(found) and all(b.Name == "2ndLevel" and b.Description in ("2a", "2b") and b.ConnectionGeometry is not None
+                                   and b.ConnectionGeometry.is_a("IfcConnectionSurfaceGeometry") and b.ConnectionGeometry.SurfaceOnRelatingElement.is_a("IfcCurveBoundedPlane") for b in found)
+
+    def following_seconds(self):
+        """The spaces whose second level follows what the change set did to the first (1.78.0): those of its own form that it wrote anew, and
+        those a wall, a slab or a chain of them joins to these, since one space's face is parted by the next one's; all of that form when a space
+        was deleted. A space without a second level is among them when every other one with a shape has it, such as a new room."""
+        changed = {i for i in self.rebounded if self.space_by_id(i) is not None}
+        gone = any(d["ifc_class"] == "IfcSpace" for d in self.deleted)
+        if not changed and not gone:
+            return []
+        shaped = [s for s in self.m.by_type("IfcSpace") if s.Representation is not None]
+        own = {s.id(): s for s in shaped if self.own_second(s)}
+        if not own:
+            return []
+        if gone:
+            return list(own.values())
+        bare = {s.id(): s for s in shaped if s.id() not in own}
+        if all(i in changed and not any(self.is_second(b) for b in s.BoundedBy or ()) for i, s in bare.items()):
+            own.update(bare)
+        out, todo, seen = {}, [own[i] for i in sorted(changed) if i in own], set()
+        while todo:
+            s = todo.pop()
+            if s.id() in out:
+                continue
+            out[s.id()] = s
+            for e in {b.RelatedBuildingElement for b in s.BoundedBy or () if b.RelatedBuildingElement is not None}:
+                if e.id() not in seen:
+                    seen.add(e.id())
+                    todo += [own[r.RelatingSpace.id()] for r in e.ProvidesBoundaries or () if r.RelatingSpace is not None and r.RelatingSpace.id() in own]
+        return [out[i] for i in sorted(out)]
 
     def space_by_id(self, i):
         try:
@@ -14225,6 +14269,11 @@ class _Leaders:
         """The leader of a label that stood at the matrix was, drawn anew in the coordinates it has now, so that its line stays where it is."""
         rep, pts = self.leader_of(label)
         now = _cs_placement(label.ObjectPlacement)
+        for i in [i for r in label.Representation.Representations for i in r.Items or () if i.is_a("IfcGeometricSet") and all(c.is_a("IfcCartesianPoint") for c in i.Elements)] if rep is None else ():
+            old = i.Elements  # a sign that is a point (1.78.0)
+            i.Elements = [self.point(*[round(c, 9) + 0.0 for c in _cs_at(_cs_invert(now), _cs_at(was, ([float(v) for v in p.Coordinates] + [0.0])[:3]))]) for p in old]
+            for p in old:
+                self.drop(p)
         if rep is None or all(math.dist(a, b) < 1e-9 for a, b in zip(was, now)):
             return
         new = self.leader_shape(rep.ContextOfItems, now, [_cs_at(was, p) for p in pts])
