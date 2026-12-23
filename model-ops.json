@@ -15020,8 +15020,8 @@
           "operation": {"tool": "update_alike_assemblies", "id": "new-4", "confirm": true}
         },
         {
-          "tool": {"id": "new-4", "ids": ["new-14"], "confirm": null},
-          "operation": {"tool": "update_alike_assemblies", "id": "new-4", "ids": ["new-14"]}
+          "tool": {"id": "new-4", "ids": ["1kTvXnbbzCWw8lcMd1dR4o"], "confirm": null},
+          "operation": {"tool": "update_alike_assemblies", "id": "new-4", "ids": ["1kTvXnbbzCWw8lcMd1dR4o"]}
         }
       ]
     },
@@ -15051,8 +15051,8 @@
       "limits": ["max_ids"],
       "examples": [
         {
-          "tool": {"ids": ["new-14"]},
-          "operation": {"tool": "release_assemblies", "ids": ["new-14"]}
+          "tool": {"ids": ["1kTvXnbbzCWw8lcMd1dR4o"]},
+          "operation": {"tool": "release_assemblies", "ids": ["1kTvXnbbzCWw8lcMd1dR4o"]}
         }
       ]
     }
