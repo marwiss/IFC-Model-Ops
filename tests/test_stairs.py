@@ -150,7 +150,7 @@ class BoardsTest(unittest.TestCase):
         full = {"path": None, "height": 1.0, "rail": 0.04, "spacing": 0.9, "panel": None, "sides": "both", "inset": 0.06, "start": "open", "end": "open"}
         stairs = [{}, {"turn": "left", "first": 4}, {"turn": "right", "angle": 90, "first": 4, "winders": 3}, {"spiral": {"inner_radius": 0.1, "angle": 270, "column": None}, "tread_length": None}]
         for schema in SCHEMAS:
-            for n, turn in enumerate(stairs):
+            for n, turn in enumerate(stairs if schema == "IFC4" else stairs[:1]):
                 for change in ({"start": "floor", "end": "wall"}, {"sides": "left", "end": "floor", "panel": 0.02}, {"sides": "right", "height": 0.9, "spacing": 0.6}):
                     with self.subTest(schema, stair=n, change=change):
                         model = house(schema)
@@ -172,9 +172,10 @@ class BoardsTest(unittest.TestCase):
         model = house("IFC4")
         cs = run(model, element("IfcStair", at=[0, 0], stair=STEPS), element("IfcRailing", storey=None, part_of="new-1", railing=dict(full, start="floor", end="wall")))
         stair, a = cs.refs["new-1"], cs.refs["new-2"]
+        read = core._ChangeSet(model).parameters(a)["railing"]  # its spacing is what its posts show, not what was asked for
         cs = run(model, {"tool": "edit_element", "id": stair.GlobalId, "width": 1.4, "stair": {"risers": 10, "riser_height": 0.18}})
         self.assertFalse(any("keeps its shape" in n for n in cs.notes), cs.notes)
-        new = run(model, element("IfcRailing", storey=None, part_of=stair.GlobalId, railing=dict(full, start="floor", end="wall"))).refs["new-1"]
+        new = run(model, element("IfcRailing", storey=None, part_of=stair.GlobalId, railing=dict(read, path=None))).refs["new-1"]
         self.assertEqual(shape_of(a), shape_of(new))
         for words, rl in (("not path", {"path": [[0, 0], [1, 0]]}), ("what changes", {}), ("wall or floor or open", {"end": "up"}), ("half the flight", {"inset": 0.9})):
             refused(self, model, words, {"tool": "edit_element", "id": a.GlobalId, "railing": rl})

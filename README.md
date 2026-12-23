@@ -1017,7 +1017,30 @@ for every program that models through them: buttons and the mouse, code and AI, 
   IFC joins the two segments with the transition CONTINUOUS, and a note says where the corners are. `alignment_facts` gives `turn` where a
   line has a corner, whoever drew it. A new `start` or `direction` moves and turns the line as it is; before, it made such a line smooth
   without a word, up to tens of metres from where it lay. A new `horizontal` without `turn` in its place says which corners went.
-  `grade_terrain` mitres the ground at a corner as at a path's, up to 120 degrees, and a profile swept past a corner is noted.
+  `grade_terrain` mitres the ground at a corner as at a path's, up to 120 degrees.
+- **Insulation and free space** (1.92.0, catalogue 1.80.0):
+  - `create_coverings` with `INSULATION` goes round pipe, duct and cable segments, bends, transitions, tees, crosses and caps, one IfcCovering each, a
+    part of what it goes round (IFC2X3: IfcRelCoversBldgElements). `update_coverings` takes a `thickness` for it, and it is drawn anew with a fitting
+    that is. A transition that `resize_run` puts in at an insulated segment gets some too.
+  - `set_clearance` writes the free space an element needs for its use and care as its shape's `Clearance`, a box in the element's own axes (IFC4 and
+    later).
+- **A copy after Reference View by the view's own schema** (1.92.0): values are written in the project's units, since the view's properties and
+  quantities have no unit of their own, and a measure the view lacks becomes a number whose description says what it was. The attributes the view
+  empties are emptied (a stair flight's steps are written in Pset_StairFlightCommon first), several property sets in one relationship get one each,
+  lines in a footprint become indexed curves, and the free space round equipment stays. The report counts each.
+- **A mitre where a line turns** (1.92.0): what `create_element` sweeps along an alignment (`shape.alignment`) is mitred at the line's corners. IFC 4.3 says that
+  one IfcSectionedSolidHorizontal is, but programs draw it with the corner cut off, so the core writes the corner out: the solid stops square to the
+  line short of the corner and goes on past it, and two IfcFacetedBreps between them meet in the mitre (SolidModel). They are made anew when the
+  line or the type's profile changes. A turn over 120 degrees, or a corner too close to an end or another for the profile's width, is named in a
+  note and left to the solid. Length, areas and volume are reckoned exactly from the profile and the line (beams, members, footings, railings,
+  kerbs, rails, and now courses, pavements, fills and reinforced soil), also round curves and at the mitres.
+- **Studs in a mitred corner** (1.93.0, catalogue 1.81.0): the first of two walls framed (`create_wall_framing`) takes a corner they are mitred in at a
+  right angle, out to its outside, with a stud where the other's frame ends against it. At another angle, and where a curved wall is mitred, a note says
+  that the corner has none. A curved wall under a roof is framed level below the roof's lowest point over it.
+- **What is nested in a slab** (1.93.0): lamps, detectors and boxes in an ordinary slab follow the face they sit on when it gets another thickness, height,
+  slope or falls, and go with their part when it is split. What lies along a slope, in a roof too, turns with it; what hangs plumb stays plumb.
+- **A railing along a stair, read and changed** (1.93.0, catalogue 1.81.0): `get_parameters` gives its measures and how its rails end, `edit_element` takes
+  them as `railing`, and a stair that changes takes its railings along.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
