@@ -18058,6 +18058,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         its plane (plane_of): a wall's joins undone first (unjoin, draw_out), so that join_walls makes them anew, and its spaces fitted
         afterwards (moving_wall, fit_spaces). An opening that moves without its wall must stay within the wall's body."""
         for e in moved:
+            self.seat(e)
+        for e in moved:
             if not any(y.id() != e.id() and self.placed_in(e, y) for y in moved):
                 if e.is_a("IfcWall"):
                     self.moving_wall(e)
@@ -18128,6 +18130,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
     def mirror_group(self, group, a, b):
         """mirror_elements' work on a group of elements with what goes along with them (with_fillings), across the line from a to b
         (metres in the plane of the group's storey)."""
+        for e in group:
+            self.seat(e)
         length = math.dist(a, b)
         ux, uy = (b[0] - a[0]) / length, (b[1] - a[1]) / length
         c2, s2 = ux * ux - uy * uy, 2.0 * ux * uy
@@ -18381,6 +18385,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             if parts:
                 self.m.create_entity("IfcRelAggregates", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingObject=new, RelatedObjects=parts)
         self.copy_nested(e, new, copies, follow)
+        self.seat(new)
         return new
 
     # ---- ports of copies (P-289): begin ----------------------------------------------------------------------------------------
@@ -18488,6 +18493,28 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         pl = getattr(e, "ObjectPlacement", None)
         return (pl is not None and not e.is_a("IfcStructuralItem") and not e.is_a("IfcStructuralActivity") and pl.is_a("IfcLocalPlacement") and pl.RelativePlacement is not None and pl.RelativePlacement.is_a("IfcAxis2Placement3D")
                 and _cs_placement(pl.PlacementRelTo) is not None)
+
+    def seat(self, e):
+        """What belongs to e, and to that in turn, placed in it, where it stands (1.65.0): its openings, an opening's doors and windows,
+        its parts, its components and its ports. IFC places them so and the core writes them so; one that another program placed in
+        the storey or the world would stay behind when e moves, turns or is copied. One without a local placement is left."""
+        held = [r.RelatedOpeningElement for r in (getattr(e, "HasOpenings", None) or ())]
+        held += [r.RelatedBuildingElement for r in (getattr(e, "HasFillings", None) or ())] if e.is_a("IfcOpeningElement") else []
+        held += [p for r in (getattr(e, "IsDecomposedBy", None) or ()) for p in r.RelatedObjects or ()] if e.is_a("IfcElement") else []
+        held += [p for r in (getattr(e, "IsNestedBy", None) or ()) for p in r.RelatedObjects or ()] if e.is_a("IfcElement") else []
+        held += [r.RelatingPort for r in (getattr(e, "HasPorts", None) or ())] if e.is_a("IfcElement") else []
+        for x in held:
+            if x is None or not x.is_a("IfcProduct"):
+                continue
+            if self.movable(e) and self.movable(x) and not self.placed_in(x, e) and not self.placed_in(e, x):
+                local = _cs_compose(_cs_invert(_cs_placement(e.ObjectPlacement)), _cs_placement(x.ObjectPlacement))
+                was, alone = x.ObjectPlacement, len(x.ObjectPlacement.PlacesObject) == 1
+                if alone:
+                    was.PlacementRelTo = e.ObjectPlacement
+                    self.set_local(was, local)
+                else:  # the placement stays what the others that use it are placed by
+                    x.ObjectPlacement = self.m.createIfcLocalPlacement(e.ObjectPlacement, self.matrix_axis(local))
+            self.seat(x)
 
     @staticmethod
     def with_fillings(e):
@@ -19103,6 +19130,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         thickness, and where the wall is moved as it stands or mirrored; one that moves is cut square (bevels). slant leans it toward its
         left (degrees), its openings, doors and windows with it. A curved wall is edit_arc_wall's."""
         s = self.scale
+        if not dry:
+            self.seat(wall)
         curved = self.arc_frame(wall)
         if curved is not None:
             return self.edit_arc_wall(wall, curved, op, mirror, fit, dry)
@@ -19380,6 +19409,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         first point (GEM111); thickness keeps its top where it is; a new type types it with the layers down from its top as create_slab
         lays them; a typed slab takes its thickness from its layers. fit is edit_type's (thickness, rise) in metres (1.43.0): the new
         thickness of its layers, and how far its top moves up, as the layers' place about its reference plane asks."""
+        self.seat(slab)
         if fit is None and op.get("top") is not None:  # catalogue 1.48.0
             self.shift(slab, _cs_placement(self.container(slab).ObjectPlacement), (0.0, 0.0, self.u(_cs_num(op, "top") - self.slab_top(slab))))
             if all(op.get(k) is None for k in ("outline", "thickness", "slope", "falls", "level", "type")):
@@ -19774,6 +19804,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         wall = self.entity(op.get("id"))
         if self.edit_kind(wall) != "wall":
             raise DataspatiumError("%s #%d %r is not a wall: split_wall splits walls" % (wall.is_a(), wall.id(), _ifc_text(getattr(wall, "Name", None)) or ""))
+        self.seat(wall)
         f = self.wall_frame(wall)
         length = math.dist(f["start"], f["end"])
         at = _cs_num(op, "at", positive=True)
@@ -19842,6 +19873,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         for w in (a, b):
             if self.edit_kind(w) != "wall":
                 raise DataspatiumError("%s #%d %r is not a wall: merge_walls merges walls" % (w.is_a(), w.id(), _ifc_text(getattr(w, "Name", None)) or ""))
+            self.seat(w)
         fa, fb = self.wall_frame(a), self.wall_frame(b)
         la = math.dist(fa["start"], fa["end"])
         ua = ((fa["end"][0] - fa["start"][0]) / la, (fa["end"][1] - fa["start"][1]) / la)
