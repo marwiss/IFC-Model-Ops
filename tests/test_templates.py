@@ -531,8 +531,7 @@ class PropertyKindsTest(unittest.TestCase):
                     self.assertEqual([m.by_id(i).is_a() for i in ids], ["IfcMaterial", "IfcClassificationReference", "IfcIrregularTimeSeries"], "what the properties named")
                     self.assertEqual(len(m.by_type("IfcIrregularTimeSeriesValue")), before, "whole")
                     self.assertEqual(len(m.by_type("IfcPropertySet")), 0, "the set is gone")
-                    if way != "element":  # IfcOpenShell's remove_product leaves the properties inside a complex property
-                        self.assertEqual(len(m.by_type("IfcProperty")), 0, "and its properties")
+                    self.assertEqual(len(m.by_type("IfcProperty")), 0, "and its properties")
 
     def test_an_enumeration_with_space_around_its_values(self):
         found = {}

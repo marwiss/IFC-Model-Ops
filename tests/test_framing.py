@@ -81,6 +81,33 @@ class AppendTest(unittest.TestCase):
                     self.assertEqual(len(model.by_type("IfcProject")), 1)
                     self.assertEqual(rule_errors(model), [])
 
+    def test_a_wall_with_its_doors(self):
+        """The doors and windows in a wall's openings come along where they stand in it (1.64.0), each time with new GlobalIds."""
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                lib = house(schema)
+                run(lib, wall((1, 1), (6, 1), name="W"), {"tool": "define_type", "kind": "door", "name": "D9"},
+                    {"tool": "create_opening", "wall_id": "new-1", "offset": 1, "width": 0.9, "height": 2.1, "sill": 0, "fill": "door", "name": "D", "type": "new-2"},
+                    {"tool": "create_opening", "wall_id": "new-1", "offset": 3, "width": 0.5, "height": 1, "sill": 1},
+                    {"tool": "create_opening", "wall_id": "new-1", "offset": 4, "width": 0.6, "height": 1.2, "sill": 0.9, "fill": "window", "name": "F"})
+                was = {x.Name: box(x) for x in lib.by_type("IfcDoor") + lib.by_type("IfcWindow")}
+                model = house(schema)
+                cs = from_library(model, ifcopenshell.util.unit.convert_file_length_units(lib, "MILLIMETRE"), {"tool": "append_element", "library": "Lib", "element": "W", "at": None},
+                                  {"tool": "append_element", "library": "Lib", "element": "W", "at": [0, 5], "rotation": 90})
+                a, b = cs.refs["new-1"], cs.refs["new-2"]
+                self.assertEqual(len(cs.refs), 2, "one ref a step")
+                self.assertEqual([len(w.HasOpenings) for w in (a, b)], [3, 3])
+                fills = [{r.RelatedBuildingElement.Name: r.RelatedBuildingElement for v in w.HasOpenings for r in v.RelatedOpeningElement.HasFillings} for w in (a, b)]
+                near = lambda p, q: [[round(c, 3) + 0.0 for c in x] for x in p] == [[round(c, 3) + 0.0 for c in x] for x in q]  # noqa: E731
+                self.assertTrue(all(near(box(x), was[k]) for k, x in fills[0].items()) and set(fills[0]) == set(was), {k: box(x) for k, x in fills[0].items()})
+                (x0, y0, z0), (x1, y1, z1) = was["D"]
+                self.assertTrue(near(box(fills[1]["D"]), ((1 - y1, 5 + x0 - 1, z0), (1 - y0, 5 + x1 - 1, z1))), box(fills[1]["D"]))
+                storey = el.get_container(a)
+                self.assertTrue(all(el.get_container(x) == storey for f in fills for x in f.values()))
+                self.assertEqual({el.get_type(f["D"]).Name for f in fills}, {"D9"})
+                self.assertEqual(len({x.GlobalId for x in model.by_type("IfcRoot")}), len(model.by_type("IfcRoot")))
+                self.assertEqual(rule_errors(model), [])
+
     def test_an_assembly_and_a_pipe(self):
         lib = house("IFC4")
         cs = run(lib, wall((0, 0), (3, 0), name="W"), {"tool": "create_wall_framing", "id": "new-1", "name": "F"}, pipe([(0, 5), (2, 5)], name="P", ports={"flow": "along"}))

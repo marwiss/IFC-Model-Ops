@@ -670,7 +670,9 @@ class PathBeamTest(GeometryTest):
         self.refused([self.beam([[0, 0], [3, 0], [0, 0.1]])], "at most 150")
         self.refused([self.beam([[0, 0], [3, 0], [3, 0.05]])], "shorter than the mitres")
         self.refused([self.beam([[0, 0], [3, 0]], depth=2)], "leave shape.depth")
-        self.refused([self.beam([[0, 0], [3, 0]], ifc_class="IfcColumn")], "a beam, a member, a covering")
+        self.refused([self.beam([[0, 0], [3, 0]], ifc_class="IfcWall")], "create_wall draws")
+        self.refused([self.beam([[0, 0], [3, 0]], ifc_class="IfcElementAssembly")], "its parts have")
+        self.refused([self.beam([[0, 0], [3, 0]], profile="polygon", outline=[[0, 0], [1, 1], [1, 0], [0, 1]])], "crosses itself")
         self.refused([self.beam([[0, 0], [3, 0]], ifc_class="IfcKerb")], "IfcKerb", schema="IFC4")
         self.refused([dict(self.beam([[0, 0], [3, 0]]), at=[1, 1])], "leave at")
 
@@ -691,6 +693,61 @@ class PathBeamTest(GeometryTest):
         self.assertEqual(el.get_pset(rail, "Qto_RailBaseQuantities", "Length"), 9.0)
         self.assertAlmostEqual(el.get_pset(rail, "Qto_RailBaseQuantities", "Volume"), 9 * 0.07 * 0.17, 9)
 
+    MOULDING = [[0, 0], [0.02, 0], [0.02, 0.05], [0.01, 0.07], [0, 0.07]]  # to the left of the path and up from it
+
+    def test_polygon(self):
+        """A profile drawn corner by corner stands across the path, x to its left and y up, and its volume and surface are the body's, on
+        either side of the bends, closed, in height and with round bends."""
+        import ifcopenshell.util.shape
+        paths = {"left": [[0, 0], [4, 0], [4, 3]], "right": [[0, 0], [4, 0], [4, -3], [6, -4]], "ring": [[0, 0], [4, 0], [4, 3], [0, 3], [0, 0]], "up": [[0, 0, 0], [3, 0, 0], [5, 0, 1.5]]}
+        for schema in SCHEMAS:
+            for name, path in paths.items():
+                with self.subTest(schema, path=name):
+                    model, cs = made([self.beam(path, ifc_class="IfcCovering" if name == "ring" else "IfcMember", profile="polygon", x=None, y=None, outline=list(reversed(self.MOULDING)))], schema)
+                    e = cs.refs["new-1"]
+                    q = cs.qto_path(e)
+                    self.assertAlmostEqual(measure(e)[0], q["GrossVolume"][1], 7)
+                    if name == "ring":
+                        self.assertTrue({(0.0, 0.0, 0.0), (4.0, 0.0, 0.0), (4.0, 3.0, 0.0), (0.02, 0.02, 0.0), (3.98, 2.98, 0.0)} <= measure(e)[1], measure(e)[1])
+                        self.assertAlmostEqual(q["GrossSurfaceArea"][1], q["OuterSurfaceArea"][1], 9)
+                    if name == "ring":
+                        self.assertEqual(rule_errors(model), [])
+                    else:
+                        self.assertAlmostEqual(quantities(e)["NetVolume"], q["GrossVolume"][1], 7)
+                        self.sound(model, e)
+            with self.subTest(schema, path="bends"):
+                model, cs = made([self.beam(paths["left"], ifc_class="IfcMember", profile="polygon", x=None, y=None, outline=self.MOULDING, bend=0.5)], schema)
+                e = cs.refs["new-1"]
+                self.assertEqual((min(p[0] for p in measure(e)[1]), max(p[2] for p in measure(e)[1])), (0.0, 0.07))
+                self.assertEqual(rule_errors(model), [])
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([{"tool": "mirror_elements", "ids": [e.GlobalId], "start": [0, 0], "end": [1, 0]}])
+                self.assertIn("not its own mirror image", str(caught.exception))
+
+    def test_polygon_surface(self):
+        """A square drawn from its corner round one bend: an inner side of 2 × 1.9 m and an outer one of 2 × 2 m, by hand."""
+        _model, cs = made([self.beam([[0, 0], [2, 0], [2, 2]], profile="polygon", x=None, y=None, outline=[[0, 0], [0.1, 0], [0.1, 0.1], [0, 0.1]])])
+        q = quantities(cs.refs["new-1"])
+        self.assertAlmostEqual(q["OuterSurfaceArea"], 0.1 * 4 + 0.1 * 3.8 + 2 * 0.1 * 3.9, 7)
+        self.assertAlmostEqual(q["GrossVolume"], 0.01 * 3.9, 7)
+
+    def test_any_class_along_a_path(self):
+        """Any element with a body of its own, and its quantities where they are known."""
+        path = [[0, 0], [4, 0], [4, 3]]
+        for schema in SCHEMAS:
+            for cls in ("IfcColumn", "IfcFooting", "IfcRailing", "IfcPlate", "IfcBuildingElementPart", "IfcBuildingElementProxy", "IfcFurniture") + (("IfcGeographicElement",) if schema != "IFC2X3" else ()) + (("IfcImpactProtectionDevice",) if schema.startswith("IFC4X3") else ()):
+                with self.subTest(schema, cls=cls):
+                    model, cs = made([self.beam(path, ifc_class=cls)], schema)
+                    e = cs.refs["new-1"]
+                    self.assertAlmostEqual(measure(e)[0], 0.08 * 7, 6)
+                    self.assertTrue(cls not in ("IfcColumn", "IfcFooting", "IfcPlate") or "NetVolume" in quantities(e), quantities(e))
+                    for key, v in quantities(e).items():
+                        if key in ("GrossVolume", "NetVolume"):
+                            self.assertAlmostEqual(v, 0.56, 6, key)
+                        elif key == "Length":
+                            self.assertAlmostEqual(v, 7.0, 6)
+                    self.assertEqual(rule_errors(model), [])
+
     def test_skirting_of_a_type(self):
         """A covering type's layers lie across the profile, not along the path."""
         board = {"tool": "define_type", "kind": "covering", "name": "Skirting", "layers": [{"material": "Pine", "thickness": 0.015}], "profile": None, "material": None}
@@ -698,6 +755,45 @@ class PathBeamTest(GeometryTest):
         self.assertAlmostEqual(measure(cs.refs["new-2"])[0], 0.015 * 0.07 * 7, 6)
         self.assertEqual(rule_errors(model), [])
         self.refused([board, self.beam([[0, 0], [4, 0]], ifc_class="IfcCovering", type="new-1", x=0.02, y=0.07)], "neither side of the profile")
+
+
+class CornersTest(GeometryTest):
+    """join_walls' corners (1.64.0)."""
+    ROOM = [([0, 0], [4, 0]), ([4, 0], [4, 3]), ([4, 3], [0, 3]), ([0, 3], [0, 0])]
+
+    def lengths(self, corners, schema="IFC4", join="butt"):
+        model, cs = made([wall(a, b) for a, b in self.ROOM] + [{"tool": "join_walls", "ids": ["new-1", "new-2", "new-3", "new-4"], "join": join, "corners": corners}], schema)
+        walls = [cs.refs["new-%d" % i] for i in range(1, 5)]
+        self.sound(model, *walls)
+        return [round(measure(w)[0] / 0.6, 3) for w in walls], model, cs, walls  # 0.2 thick and 3 high
+
+    def test_through_per_corner(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                self.assertEqual(self.lengths(None, schema)[0], [4.2, 3.0, 4.0, 2.8])
+                got, model, cs, walls = self.lengths([{"walls": ["new-2", "new-1"], "through": "new-2"}, {"walls": ["new-3", "new-4"], "through": "new-4", "join": "butt"},
+                                                      {"walls": ["new-2", "new-3"], "join": "mitre"}], schema)
+                self.assertEqual(got, [4.0, 3.1, 3.9, 3.0])
+                rel = lambda: {(r.RelatingElement.id(), r.RelatedElement.id()): r.Description for r in model.by_type("IfcRelConnectsPathElements")}  # noqa: E731
+                self.assertEqual((rel()[(walls[1].id(), walls[0].id())], rel()[(walls[3].id(), walls[2].id())]), ("BUTT", "BUTT"))
+                self.assertEqual(sorted(rel().values()), ["BUTT", "BUTT", "BUTT", "MITRE"])
+                cs.apply([{"tool": "edit_element", "id": walls[1].GlobalId, "thickness": 0.3}])  # joined the same way again
+                self.assertEqual(rel()[(walls[1].id(), walls[0].id())], "BUTT")
+                self.sound(model, *walls)
+
+    def test_none_and_two(self):
+        got, model, cs, walls = self.lengths([{"walls": ["new-1", "new-2"], "join": "none"}], join="mitre")
+        self.assertEqual(got, [4.0, 3.0, 4.0, 3.0])
+        self.assertEqual((len(model.by_type("IfcRelConnectsPathElements")), len(cs.apart_of(walls[0], walls[1]))), (3, 1))
+        model, cs = made([wall([0, 0], [4, 0]), wall([4, 0], [4, 3]), {"tool": "join_walls", "ids": ["new-1", "new-2"], "join": "mitre", "corners": [{"walls": ["new-1", "new-2"], "through": "new-2"}]}])
+        self.assertEqual([round(measure(cs.refs["new-%d" % i])[0] / 0.6, 3) for i in (1, 2)], [3.9, 3.1])
+
+    def test_refusals(self):
+        room, step = [wall(a, b) for a, b in self.ROOM], {"tool": "join_walls", "ids": ["new-1", "new-2", "new-3"], "join": "butt"}
+        for corners, why in (([{"walls": ["new-1", "new-4"]}], "two of ids"), ([{"walls": ["new-1", "new-3"]}], "do not meet"), ([{"walls": ["new-1", "new-2"], "through": "new-3"}], "one of the corner's two"),
+                             ([{"walls": ["new-1", "new-2"], "through": "new-1", "join": "mitre"}], "through is"), ([{"walls": ["new-1", "new-2"]}, {"walls": ["new-2", "new-1"]}], "twice")):
+            self.refused(room + [dict(step, corners=corners)], why)
+        self.refused(room + [dict(step, join="none", corners=[{"walls": ["new-1", "new-2"]}])], "mitre or butt")
 
 
 class ClipTest(GeometryTest):
