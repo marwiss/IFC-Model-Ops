@@ -3595,7 +3595,7 @@ class _SolidForms:
         return {"S": S, "rel": rel, "slabs": slabs, "faces": faces, "shape": shape, "outline": ring, "pitches": pitches, "pitch": 0.0 if shape == "flat" else round(faces[0][1], 6),
                 "overhang": overhang, "thickness": thick[0], "direction": direction, "base": rel[3][2] * s}
 
-    def reshape_roof(self, roof, op):
+    def reshape_roof(self, roof, op, held):
         """edit_element on a roof when its outline or its pitches change, or its pitch or overhang over an outline that is no rectangle
         along x and y: its faces are made anew over the outline as create_roof makes them, the IfcRoof keeps its GlobalId and each
         slab that has a new face its own (the one in the same plane, else that falls the same way), further faces become new slabs with
@@ -3685,7 +3685,10 @@ class _SolidForms:
         for o in self.dormers(roof):
             here = _cs_axes(o.ObjectPlacement.RelativePlacement)
             self.set_local(o.ObjectPlacement, here[:3] + [[here[3][0] - d[0], here[3][1] - d[1], here[3][2]]])
+        parts = [(x, slab, _cs_placement(x.ObjectPlacement)) for slab in p["slabs"] for r in (slab.IsDecomposedBy or ()) for x in r.RelatedObjects if self.movable(x) and self.placed_in(x, slab)]
         self.shift(roof, _cs_placement(roof.ObjectPlacement), d)
+        for x, _, was in parts if any(d) else ():  # insulation and other parts of the slabs, until update_coverings fits them
+            self.set_local(x.ObjectPlacement, _cs_compose(_cs_invert(_cs_placement(x.ObjectPlacement.PlacementRelTo)), was))
         now, storey, old = {}, self.container(roof), p["slabs"][0]
         for j, (fall, corners, deg) in enumerate(made):
             solid = self.face_solid(corners, fall, math.radians(deg), p["thickness"])
@@ -3721,7 +3724,14 @@ class _SolidForms:
             if fixed_:
                 self.set_local(o.ObjectPlacement, local_[:3] + [[local_[3][0] - d[0], local_[3][1] - d[1], local_[3][2]]])
         gone = [x for i, x in enumerate(p["slabs"]) if i not in keeps.values()]
-        if gone:
+        if gone:  # what is nested in them, or in their insulation, moves over to the slab that is there now
+            more = {x.id(): (x, g) for g in gone for x in self.parts_of(g) + self.coverings_of(g)}
+            away = [h for h in held if h["host"].id() in {g.id() for g in gone}] + [h for x, _ in more.values() for h in self.hold_nested([x])]
+            under = {g.id(): p["slabs"].index(g) for g in gone}
+            self.settle_nested(away, list(now.values()), gone + [x for x, _ in more.values()])
+            held[:] = [h for h in held if h["host"].id() not in under]
+            for x, g in more.values():
+                self.note_once("%s went with %s, for which the new roof has no face" % (self.full_label(x), self.full_label(g)))
             self.op_delete_elements({"ids": [x.id() for x in gone], "confirm": True})
         kind = self.ROOF_TYPES[shape] if shape != "hip" or None not in pitches else "FREEFORM"
         if self.m.schema == "IFC2X3":
@@ -7533,6 +7543,134 @@ class _FillMoves:
             self.m.create_entity("IfcRelDefinesByType", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=[e], RelatingType=new)
 
 
+class _NestedHeld:
+    """What is nested in a covering or a roof's slab (IfcRelNests: lamps, detectors, sprinklers) kept where it stands in the plan when its host
+    is drawn anew, and moved up or down with the face it sits on (1.82.0). IFC2X3 nests no elements."""
+
+    @staticmethod
+    def nested_elements(host):
+        return [x for r in (getattr(host, "IsNestedBy", None) or ()) if r.is_a("IfcRelNests") for x in (r.RelatedObjects or ()) if x.is_a("IfcElement")] if host.is_a("IfcElement") else []
+
+    def nest_faces(self, hosts):
+        """The lower and the upper face of each extruded solid of the elements, absolute and in file units: (the element's id, the lower
+        face in the plan (shapely) or None, a point in the plane of the lower face, its normal, how much higher the upper face lies)."""
+        from shapely.geometry import Polygon
+        out = []
+        for e in hosts:
+            m = _cs_placement(getattr(e, "ObjectPlacement", None))
+            for i in self.solids_of(e) if m is not None else ():
+                A = _cs_compose(m, _cs_axes(i.Position))
+                d = [c * float(i.Depth) for c in _cs_unit(_cs_turn(A, [float(c) for c in i.ExtrudedDirection.DirectionRatios]))]
+                if abs(A[2][2]) < 1e-6:
+                    continue
+                rise = _cs_dot(A[2], d) / A[2][2]
+                add = d if rise < 0 else (0.0, 0.0, 0.0)
+                pts = [[a + b for a, b in zip(_cs_at(A, (q[0], q[1], 0.0)), add)] for q in _cs_profile_points(i.SweptArea)]
+                poly = Polygon([q[:2] for q in pts]) if len(pts) > 2 else None
+                out.append((e.id(), poly if poly is None or poly.is_valid else poly.buffer(0), [a + b for a, b in zip(A[3], add)], A[2], abs(rise)))
+        return out
+
+    def nest_face_at(self, faces, at):
+        """(the id of the element whose face lies at the point of the plan, or nearest it, whether it lies there, the heights of its lower
+        and upper faces there); None without faces."""
+        from shapely.geometry import Point
+        p = Point(at)
+        near = [(f[1].distance(p) if f[1] is not None else 0.0, k) for k, f in enumerate(faces)]
+        if not near:
+            return None
+        far, k = min(near)
+        host, _, o, n, rise = faces[k]
+        z = o[2] - (n[0] * (at[0] - o[0]) + n[1] * (at[1] - o[1])) / n[2]
+        return host, far <= self.u(0.001), z, z + rise
+
+    def hold_nested(self, hosts, on=None):
+        """What is nested in the elements, read before they change: per nested element itself (e), its host, its absolute matrix (at),
+        where its body stands in the plan (point) and the face there of its host, or of the elements `on`: its height and whether it is
+        the upper one, for what stands on it."""
+        held = []
+        for host in hosts:
+            items = self.nested_elements(host)
+            faces = self.nest_faces([host] if on is None else on) if items else []
+            for x in items:
+                at = _cs_placement(x.ObjectPlacement) if self.movable(x) else None
+                if at is None:
+                    held.append({"e": x, "host": host, "at": None})
+                    continue
+                pts = [[c / self.scale for c in q] for q in self.world_points(x)]
+                point = [(min(q[k] for q in pts) + max(q[k] for q in pts)) / 2.0 for k in (0, 1)] if pts else at[3][:2]
+                low = min(q[2] for q in pts) if pts else at[3][2]
+                face = self.nest_face_at(faces, point)
+                upper = face is not None and low > face[3] - self.u(0.002)
+                held.append({"e": x, "host": host, "at": at, "point": point, "inside": face is not None and face[1], "upper": upper, "z": face[3 if upper else 2] if face is not None else None})
+        return held
+
+    def put_nested(self, h, host, d=(0.0, 0.0, 0.0)):
+        """A held element placed in its host at its old place in the world moved by d (file units), with what belongs to it."""
+        x = h["e"]
+        if h["at"] is None or self.placed_in(host, x):
+            return
+        self.seat(x)
+        pl, world = x.ObjectPlacement, h["at"][:3] + [[a + b for a, b in zip(h["at"][3], d)]]
+        own = self.placed_in(x, host)
+        if not own:
+            pl.PlacementRelTo = host.ObjectPlacement
+        local, old = _cs_compose(_cs_invert(_cs_placement(pl.PlacementRelTo)), world), _cs_axes(pl.RelativePlacement)
+        if not own or any(abs(a - b) > 1e-8 for p, q in zip(local, old) for a, b in zip(p, q)):
+            self.set_local(pl, local)
+        if not own or math.dist(world[3], h["at"][3]) > 1e-8:
+            self.touch(x)
+
+    def settle_nested(self, held, hosts, gone=()):
+        """The held elements put back over or under the faces of their hosts as they are now. hosts: the elements that can hold them; one that
+        stands under another of them now, or whose host is among `gone`, moves over to it, with a note."""
+        if not held:
+            return
+        lost, by = {x.id() for x in gone}, {x.id(): x for x in hosts}
+        faces = self.nest_faces(hosts)
+        for h in held:
+            x, host = h["e"], h["host"]
+            if h["at"] is None:
+                if host.id() in lost:
+                    self.take_in(hosts[0], [x], "nest")
+                    self.note_once("%s moved over to %s, for %s is gone" % (self.full_label(x), self.full_label(hosts[0]), self.full_label(host)))
+                continue
+            face = self.nest_face_at([f for f in faces if f[0] == host.id()], h["point"]) if host.id() in by else None
+            if face is None or not face[1]:
+                other = self.nest_face_at(faces, h["point"])
+                if other is not None and (other[1] or face is None):
+                    face = other
+            to = by[face[0]] if face is not None and (host.id() in by or host.id() in lost) else host if host.id() not in lost else hosts[0]
+            if to.id() != host.id():
+                self.take_in(to, [x], "nest")
+                self.touch(to)
+                self.note_once("%s moved over to %s, for %s" % (self.full_label(x), self.full_label(to), ("%s is gone" if host.id() in lost else "%s does not reach it any more") % self.full_label(host)))
+            if h["inside"] and face is not None and not face[1]:
+                self.note_once("%s keeps its place in the plan, where %s does not reach any more" % (self.full_label(x), self.full_label(to)))
+            self.put_nested(h, to, (0.0, 0.0, face[3 if h["upper"] else 2] - h["z"] if face is not None and h["z"] is not None else 0.0))
+
+    def settle_on_cladding(self, held, plan):
+        """What is nested in a wall's cladding (lay_cladding's plan) kept in its place along the wall and moved with the cladding's outer
+        face; where the wall was turned, bent or leaned otherwise it keeps its place, with a note."""
+        c, wall, right = plan["e"], _cs_placement(plan["host"].ObjectPlacement), plan["side"] == "right"
+        t = self.u(plan["thickness"])
+        for h in held:
+            d = (0.0, 0.0, 0.0)
+            if h["at"] is None:
+                continue
+            if plan["turned"]:
+                self.note_once("%s keeps its place, while %s was turned with its wall; see that it still sits on it" % (self.full_label(h["e"]), self.full_label(c)))
+            elif "rings" in plan:
+                old, new = plan["was"][0][0], plan["rings"][0]["arc"]
+                p = _cs_at(_cs_invert(wall), h["at"][3])
+                out = _cs_unit([p[0] - new["c"][0], p[1] - new["c"][1], 0.0]) or (0.0, 0.0, 0.0)
+                d = _cs_turn(wall, [v * (new[plan["side"]] - old[plan["side"]]) for v in out])
+            else:
+                old = min(x[1] for x in plan["solids"]) if right else max(x[2] for x in plan["solids"])
+                y = (0.0, (plan["face"] - t if right else plan["face"] + t) - old, 0.0)
+                d = _cs_turn(wall, _cs_turn(plan["frame"], y) if "frame" in plan else y)
+            self.put_nested(h, c, d)
+
+
 class _CoveringFits:
     """Floorings and ceilings fitted to their rooms again (1.60.0, catalogue 1.51.0), and claddings to their walls (1.76.0, catalogue
     1.66.0)."""
@@ -7773,6 +7911,7 @@ class _CoveringFits:
         same = (len(old) == len(plan["pieces"]) and None not in old and all(abs(x[1] - z[0]) * s < 1e-6 and abs(x[2] - z[1]) * s < 1e-6 for x in old)
                 and unary_union([x[0] for x in old]).symmetric_difference(unary_union(plan["pieces"])).area * s * s < 1e-5)
         if not same:
+            held = self.hold_nested([c])
             frame, items = self.on_slab(plan, t)
             world = _cs_compose(_cs_placement(slab.ObjectPlacement), frame)
             parent = c.ObjectPlacement.PlacementRelTo
@@ -7782,6 +7921,7 @@ class _CoveringFits:
             else:
                 self.set_local(c.ObjectPlacement, local)
             self.swap_solids(plan["rep"], plan["items"], items)
+            self.settle_nested(held, [c])
             self.touch(c)
         self.write_qto(c, "Qto_CoveringBaseQuantities", {"Width": ("length", plan["thickness"]), "GrossArea": ("area", plan["gross"] * s * s),
                                                          "NetArea": ("area", sum(p.area for p in plan["pieces"]) * s * s)})
@@ -7815,6 +7955,7 @@ class _CoveringFits:
             same = (not plan["turned"] and len(plan["pieces"]) == len(plan["items"]) and was.symmetric_difference(now).area * s * s < 1e-5
                     and all(abs(x[1] - near) * s < 1e-6 and abs(x[2] - near - t) * s < 1e-6 for x in plan["solids"]))
         if not same:
+            held = self.hold_nested([c])
             items, usage = self.clad_solids(plan, plan["thickness"])
             if len(c.ObjectPlacement.PlacesObject) > 1:  # what another shares stays
                 c.ObjectPlacement = self.clad_place(wall, plan["f"])
@@ -7822,6 +7963,7 @@ class _CoveringFits:
                 pl = c.ObjectPlacement
                 self.set_local(pl, _cs_compose(_cs_invert(_cs_placement(pl.PlacementRelTo)), _cs_placement(wall.ObjectPlacement)))
             self.swap_solids(plan["rep"], plan["items"], items)
+            self.settle_on_cladding(held, plan)
             for r in getattr(c, "HasAssociations", None) or ():
                 x = r.RelatingMaterial if r.is_a("IfcRelAssociatesMaterial") else None
                 if x is not None and x.is_a("IfcMaterialLayerSetUsage") and x.LayerSetDirection == "AXIS2" and self.m.get_total_inverses(x) == 1:
@@ -7890,6 +8032,9 @@ class _CoveringFits:
         same = (len(pieces) == len(plan["items"]) and was.symmetric_difference(now).area < 1e-5
                 and all(abs(p[1] - plan["z0"]) < 1e-6 and abs(p[2] - p[1] - t) < 1e-6 for p in plan["prisms"]))
         if not same:
+            held = self.hold_nested([c])
+            if len(c.ObjectPlacement.PlacesObject) > 1:  # what another shares stays
+                c.ObjectPlacement = self.m.createIfcLocalPlacement(c.ObjectPlacement.PlacementRelTo, c.ObjectPlacement.RelativePlacement)
             pl = c.ObjectPlacement
             m = _cs_placement(pl)
             m[3] = [m[3][0], m[3][1], plan["z0"] / s]
@@ -7922,6 +8067,7 @@ class _CoveringFits:
                 usage = r.RelatingMaterial if r.is_a("IfcRelAssociatesMaterial") else None
                 if usage is not None and usage.is_a("IfcMaterialLayerSetUsage") and usage.LayerSetDirection == "AXIS3" and self.m.get_total_inverses(usage) == 1:
                     usage.OffsetFromReferenceLine = round(self.u(t), 9) if usage.DirectionSense == "NEGATIVE" else 0.0
+            self.settle_nested(held, [c])
         self.write_qto(c, "Qto_CoveringBaseQuantities", {"Width": ("length", t), "GrossArea": ("area", sum(Polygon(p.exterior).area for p in pieces)),
                                                          "NetArea": ("area", sum(p.area for p in pieces))})
         if plan["note"]:
@@ -16781,7 +16927,7 @@ class _SlabSplits:
             self.touch(other)
 
 
-class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Alignments, _SecondBoundaries, _Structures, _Resources, _Objectives, _Layers, _FaceStyles, _Pipes, _Takeovers, _Framing, _Rebars, _RoomFinishes, _RoomParts, _Earthworks, _Grading, _Leaders, _DrawingAxes, _Pictures, _PlanSymbols, _Arrays, _Wholes, _Alike, _References, _ServiceLives, _SlabSplits):
+class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _NestedHeld, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Alignments, _SecondBoundaries, _Structures, _Resources, _Objectives, _Layers, _FaceStyles, _Pipes, _Takeovers, _Framing, _Rebars, _RoomFinishes, _RoomParts, _Earthworks, _Grading, _Leaders, _DrawingAxes, _Pictures, _PlanSymbols, _Arrays, _Wholes, _Alike, _References, _ServiceLives, _SlabSplits):
     """Applies a change set to an IfcOpenShell model and reports what it created, changed and deleted.
 
     The operations are the form "dataspatium-tools/1", which Dataregium takes in a change proposal as well; new operations and fields
@@ -17801,6 +17947,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         create_roof follows outlines with inner corners, and draws gambrel and mansard roofs over other outlines than rectangles (outline_faces).
         follow of transform_elements takes along what is connected to a pipe, duct or cable by ports (flow_following).
         a new wall's Axis is written in the context Plan/Axis (wall_axis_context); beams, columns and runs keep Model/Axis.
+        what is nested in a covering or a roof's slab (lamps, detectors) keeps its place in the plan and follows the face it sits on when
+        update_coverings or edit_element draws its host anew, and moves over to the slab there now when its own goes (settle_nested).
         the walls' joins that a step makes before their turn get the GlobalIds they had before 1.77.0 (settle_joins), and ``named`` and
         ``written`` tell a replay with another version of the core what the steps named (as_written).
     """
@@ -23679,6 +23827,14 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 "overhang": overhang, "thickness": thickness, "ridge": ridge, "faces": faces}
 
     def edit_roof(self, roof, op):
+        """edit_element on a roof: redraw_roof, and what is nested in the roof or its slabs keeps its place in the plan and moves up or
+        down with the face it sits on (settle_nested, 1.82.0)."""
+        slabs = [o for r in (getattr(roof, "IsDecomposedBy", None) or ()) for o in r.RelatedObjects if o.is_a("IfcSlab")]
+        held = [h for x in slabs for h in self.hold_nested([x])] + self.hold_nested([roof], slabs)
+        self.redraw_roof(roof, op, held)
+        self.settle_nested(held, [o for r in (roof.IsDecomposedBy or ()) for o in r.RelatedObjects if o.is_a("IfcSlab")])
+
+    def redraw_roof(self, roof, op, held):
         """edit_element on a roof (roof_frame): base (the eaves' height above the storey) lifts it, and pitch and overhang make its faces
         anew over the same rectangle as create_roof does (roof_solid), each slab keeping its GlobalId, its type and its layers with a
         new body; a flat roof has no pitch."""
@@ -23689,7 +23845,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             if op.get("base") is not None:
                 self.lift_roof(roof, {"base": op["base"]})
             if reshaped or op.get("pitch") is not None or op.get("overhang") is not None:
-                self.reshape_roof(roof, op)
+                self.reshape_roof(roof, op, held)
             return
         if self.dormers(roof) and (op.get("pitch") is not None or op.get("overhang") is not None):
             raise DataspatiumError("roof #%d carries %d dormers, which would not follow new faces: edit_element only lifts it (base), dormers and all; for another pitch or overhang delete the dormers first"

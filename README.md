@@ -905,6 +905,19 @@ for every program that models through them: buttons and the mouse, code and AI, 
   the frames of two walls at a corner do not lie in each other. It follows the slanting ends of a leaning wall, and frames a curved wall.
 - **Mirrored assemblies** (1.80.0, catalogue 1.70.0): `mirror_elements` mirrors an assembly part by part, with the assemblies in it, and
   `update_alike_assemblies` keeps such a mirror image mirrored.
+- **Replayed change sets name the same elements** (1.82.0, catalogue 1.72.0): a change set replayed with another version of the core finds
+  the elements its steps named. `ChangeSet.named` says what each step named, and given back as `written` (`core`, `named`, `kept`), or as
+  `written` in the command line's steps file, a step whose GlobalId or STEP id has gone to another element finds its own again or is
+  refused, with a note. `named_in(model, steps)` makes the record from a model made by the older core.
+- **Pipes, ducts and cables that follow** (1.82.0, catalogue 1.72.0): with `follow`, `transform_elements` makes the segments connected to what
+  moves longer or shorter, so that the rest of the run stays; one that cannot be stretched in its own direction is refused.
+- **Roofs over other outlines** (1.82.0, catalogue 1.72.0): `create_roof` makes gable and hip roofs over L, T and U shapes, and gambrel and
+  mansard roofs over other outlines than rectangles; an outline it cannot cover with plane faces that meet is refused.
+- **What is nested in a ceiling or a roof** (1.82.0, catalogue 1.72.0): lamps and detectors keep their place in the plan and follow the
+  underside when `update_coverings` or `edit_element` draws their host anew; none is deleted with a roof slab that goes.
+- **Where a service life comes from** (1.82.0, catalogue 1.72.0): `set_service_life` takes `source`, and `service_lives` reads both back.
+- **A wall's Axis in Plan/Axis** (1.82.0, catalogue 1.72.0): a new wall's axis is written in the context Plan/Axis/GRAPH_VIEW; a wall that has it
+  in Model/Axis is read and changed as before.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
