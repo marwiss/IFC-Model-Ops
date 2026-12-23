@@ -4452,7 +4452,7 @@ class PropertyLineTest(unittest.TestCase):
         for op, words in (({}, "one of them"), ({"outline": self.PLOT, "points": [[0, 0], [1, 0]]}, "one of them"),
                           ({"outline": [[0, 0], [1, 1]]}, "at least three"), ({"points": [[0, 0]]}, "at least two"),
                           ({"outline": [[0, 0], [2, 2], [2, 0], [0, 2]]}, "crosses itself"), ({"points": [[0, 0], [2, 2], [2, 0], [0, 2]]}, "crosses itself"),
-                          ({"points": [[0, 0], [0, 0], [1, 0]]}, "the same"), ({"points": [[0, 0], [1, 0]], "kind": "fence"}, "boundary or setback"),
+                          ({"points": [[0, 0], [0, 0], [1, 0]]}, "the same"), ({"points": [[0, 0], [1, 0]], "kind": "fence"}, "boundary, setback or easement"),
                           ({"points": [[0, 0], [1]]}, "points must be [x, y]")):
             with self.subTest(words):
                 with self.assertRaises(core.ModelOpsError) as caught:

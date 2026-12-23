@@ -872,6 +872,18 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Cladding that follows its wall** (1.76.0, catalogue 1.66.0): `update_coverings` also fits a wall's IfcCovering CLADDING, named itself
   or by its wall: its length along the wall and past the outer corners, its height, its holes for the openings and its place on the wall's
   face, keeping its GlobalId, type, layers and colours. `under_slab` takes it up to the wall's whole height.
+- **Walls that keep their corners** (1.77.0, catalogue 1.67.0): `follow` in `transform_elements` and `edit_element` takes the walls joined to
+  a moved one along, each along its own line. Walls drawn in a change set are joined before `extend_walls` and `create_spaces` read them,
+  and a corner under a roof's valley is mitred. `change_type` gives columns, beams, footings, coverings and roof slabs the new type's shape.
+- **Beams and footings by their edges** (1.77.0, catalogue 1.67.0): `shape.line` lays a lying profile by its top, middle or bottom, written as
+  the CardinalPoint where the profile is a type's, and `below` puts a strip footing's top under the wall's base.
+- **Schedules in working time** (1.77.0, catalogue 1.67.0): `worktime` counts a task's duration or a sequence's lag in the days its work
+  calendar works, and a task keeps it when it moves. `copy_work_schedule` copies a whole schedule in one step, such as a baseline.
+  `edit_cost_item` moves an item to another item, another schedule or before an item.
+- **The plot's lines** (1.77.0, catalogue 1.67.0): `create_property_line` draws an easement too, and works a setback line out of distances to
+  the boundary's sides. `edit_property_line` draws a line anew in place, and the setback lines of a boundary with it.
+- **Merging and upgrading** (1.77.0): `merge_models(..., units="convert")` converts a model with other units to the base's in a copy; the refusal
+  without it has the code `units`. `migrate_schema` turns IFC2X3's ePSet_MapConversion and ePSet_ProjectedCRS into IfcMapConversion.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

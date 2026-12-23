@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.66.0",
+  "catalogue": "1.67.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -6633,15 +6633,17 @@
       "effect": "create",
       "ref": "one",
       "server": true,
-      "summary": "Draw the plot's boundary or a setback line on the site (IfcAnnotation SURVEY).",
-      "description": "Draw a line of the plot on the site, as the cadastral map or the detailed plan gives it: kind boundary (null) is the property boundary, kind setback a line buildings keep behind, such as a building line or the edge of land that may not be built on. outline [[x, y]] is a closed line, such as the boundary round the plot, and points [[x, y]] an open one, such as a setback along one side; give one of them, in metres in the project's plan. It is an IfcAnnotation contained in the IfcSite, placed in the project's coordinates, with ObjectType PROPERTYLINE or SETBACK by kind and, in IFC 4.3, PredefinedType SURVEY (annotation of survey lines and areas); IFC4 and IFC2X3 have no PredefinedType there. Its shape is an 'Annotation' representation of type Curve2D, a polyline in the 'Annotation' sub-context (PLAN_VIEW) of the Plan context, which is made when the model has none, with the model context's map conversion. The IfcSite itself gets no shape, which buildingSMART's rule SPS008 forbids it. land_id (optional), the property's designation in the land register, is written in the site's Pset_LandRegistration.LandID (IFC4 and later; IFC2X3 has no such set, which a note says). name null: Property boundary or Setback line. Answers the ref of the line.",
+      "summary": "Draw the plot's boundary, a setback line or an easement on the site (IfcAnnotation SURVEY).",
+      "description": "Draw a line of the plot on the site, as the cadastral map or the detailed plan gives it: kind boundary (null) is the property boundary, kind setback a line buildings keep behind, such as a building line or the edge of land that may not be built on. outline [[x, y]] is a closed line, such as the boundary round the plot, and points [[x, y]] an open one, such as a setback along one side; give one of them, in metres in the project's plan. It is an IfcAnnotation contained in the IfcSite, placed in the project's coordinates, with ObjectType PROPERTYLINE or SETBACK by kind and, in IFC 4.3, PredefinedType SURVEY (annotation of survey lines and areas); IFC4 and IFC2X3 have no PredefinedType there. Its shape is an 'Annotation' representation of type Curve2D, a polyline in the 'Annotation' sub-context (PLAN_VIEW) of the Plan context, which is made when the model has none, with the model context's map conversion. The IfcSite itself gets no shape, which buildingSMART's rule SPS008 forbids it. land_id (optional), the property's designation in the land register, is written in the site's Pset_LandRegistration.LandID (IFC4 and later; IFC2X3 has no such set, which a note says). name null: Property boundary or Setback line. Answers the ref of the line. Since catalogue 1.67.0 kind easement draws an easement (ObjectType EASEMENT), and a setback line may name the boundary it keeps its distances to (boundary, an id or ref of a closed one): it moves with that boundary and is worked out anew when edit_property_line changes it. With distances, outline and points null, the line itself is worked out: metres from each side of the boundary, one for all sides or one for each, counter-clockwise from the corner drawn first (0 for none).",
       "operation": {
         "type": "object",
         "properties": {
           "tool": {"const": "create_property_line"},
           "outline": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "minItems": 3, "maxItems": 500},
           "points": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "minItems": 2, "maxItems": 500},
-          "kind": {"type": ["string", "null"], "enum": ["boundary", "setback", null]},
+          "boundary": {"type": ["integer", "string", "null"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "distances": {"type": ["array", "null"], "items": {"type": "number", "minimum": 0}, "minItems": 1, "maxItems": 500},
+          "kind": {"type": ["string", "null"], "enum": ["boundary", "setback", "easement", null]},
           "name": {"type": ["string", "null"], "maxLength": 200},
           "land_id": {"type": ["string", "null"], "maxLength": 200}
         },
@@ -6653,7 +6655,9 @@
         "properties": {
           "outline": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}}},
           "points": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}}},
-          "kind": {"type": ["string", "null"], "enum": ["boundary", "setback", null]},
+          "boundary": {"type": ["integer", "string", "null"]},
+          "distances": {"type": ["array", "null"], "items": {"type": "number"}},
+          "kind": {"type": ["string", "null"], "enum": ["boundary", "setback", "easement", null]},
           "name": {"type": ["string", "null"]},
           "land_id": {"type": ["string", "null"]}
         }
@@ -15252,6 +15256,44 @@
         {
           "tool": {"schedule": "new-69", "name": "Baseline 1", "identification": "B1", "description": null, "predefined_type": "BASELINE", "progress": null},
           "operation": {"tool": "copy_work_schedule", "schedule": "new-69", "name": "Baseline 1", "identification": "B1", "predefined_type": "BASELINE"}
+        }
+      ]
+    },
+    {
+      "name": "edit_property_line",
+      "since": "1.67.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Draw a plot's boundary, setback line or easement anew in place.",
+      "description": "Change a line that create_property_line drew (id: its GlobalId, id or ref) and keep its GlobalId: outline (a closed line's corners) or points (an open line's), [x, y] in metres in the project's plan coordinates, the whole line and not only what changes, and name; null leaves what stays. The setback lines that name the boundary (create_property_line's boundary) are worked out anew, each keeping the distance it had to the side of the same number; when the boundary gets another number of sides, only a line with one distance to all of them is, which a note says of the others.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "edit_property_line"},
+          "id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "outline": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "minItems": 3, "maxItems": 500},
+          "points": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "minItems": 2, "maxItems": 500},
+          "name": {"type": ["string", "null"], "maxLength": 200}
+        },
+        "required": ["tool", "id"],
+        "additionalProperties": false,
+        "minProperties": 3
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {"type": ["integer", "string"]},
+          "outline": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}}},
+          "points": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}}},
+          "name": {"type": ["string", "null"]}
+        }
+      },
+      "limits": ["text_length", "max_outline"],
+      "examples": [
+        {
+          "tool": {"id": "new-42", "outline": [[-8, -6], [26, -6], [26, 20], [-8, 20]], "points": null, "name": null},
+          "operation": {"tool": "edit_property_line", "id": "new-42", "outline": [[-8, -6], [26, -6], [26, 20], [-8, 20]]}
         }
       ]
     }
