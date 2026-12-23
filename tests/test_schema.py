@@ -165,6 +165,20 @@ class SchemaTest(unittest.TestCase):
         old.header.file_description.description = ("ViewDefinition [ReferenceView_V1.2]", "Comment [x]")
         self.assertEqual(core.set_header(old)["description"], ["ViewDefinition [ReferenceView_V1.2]", "Comment [x]"])
 
+    def test_no_view_claimed(self):
+        """P-1040: the header claims no view in IFC4; one the core wrote before goes when openings are not cut out, another program's stays."""
+        none, view, app = "ViewDefinition [notYetAssigned]", "ViewDefinition [ReferenceView_V1.2]", {"name": "Viewer", "version": "2.0", "developer": "Example"}
+        for schema, want in (("IFC2X3", "ViewDefinition [CoordinationView_V2.0]"), ("IFC4", none), ("IFC4X3_ADD2", none)):
+            self.assertEqual(core.set_header(base_model(schema), new=True)["description"], [want])
+        steps = [{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}], "grid": None}, {"tool": "create_wall", "storey": "Plan 1", "start": [0, 0], "end": [5, 0], "thickness": 0.2, "height": 3},
+                 {"tool": "create_opening", "wall_id": "new-1", "offset": 1, "width": 1, "height": 1, "sill": 1, "fill": "window"}]
+        for origin, holes, want in (("Example - Viewer - 1.0", True, none), ("Dataspatium - Dataspatium - 0.8.6", True, none), ("Example - Viewer - 1.0", False, view), ("Other CAD", True, view), ("", True, view)):
+            with self.subTest(origin=origin, holes=holes):
+                model = base_model("IFC4")
+                core.ChangeSet(model).apply(steps if holes else steps[:2])
+                model.header.file_description.description, model.header.file_name.originating_system = (view, "Comment [x]"), origin
+                self.assertEqual(core.set_header(model, application=app)["description"], [want, "Comment [x]"])
+
 
 if __name__ == "__main__":
     unittest.main()

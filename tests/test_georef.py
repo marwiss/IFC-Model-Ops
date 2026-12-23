@@ -105,7 +105,7 @@ class NormalizeTest(unittest.TestCase):
                 self.assertAlmostEqual(conv["rotation"], 35.0, places=9)
                 for c in model.by_type("IfcGeometricRepresentationContext"):
                     if not c.is_a("IfcGeometricRepresentationSubContext"):
-                        self.assertAlmostEqual(core._geo_north_rotation(c), 35.0, places=9)
+                        self.assertAlmostEqual(core._geo_north_rotation(c), 35.0 - 2.6313, places=3)  # less the convergence there (test_true_north)
                         self.assertEqual(len(c.TrueNorth.DirectionRatios), 2)
                 report = core.georeference_report(model)
                 self.assertEqual([i["code"] for i in report["issues"] if i["severity"] != "info"], [], report["issues"])
@@ -316,14 +316,14 @@ class SetSiteSetsTest(unittest.TestCase):
 
 class SetSiteNorthTest(unittest.TestCase):
     def test_true_north_follows_the_rotation(self):
-        """set_site's rotation is written to TrueNorth too, so the two never disagree; a rotation of 0 leaves none."""
+        """set_site's rotation is written to TrueNorth too, less the meridian convergence (2.6307 degrees there), so the two never disagree."""
         model = placed_model("IFC4")
         step = {"tool": "set_site", "latitude": 59.3, "longitude": 18.0, "elevation": 10, "crs": "EPSG:3006", "eastings": 674000,
                 "northings": 6580000, "rotation": 0.0, "site_name": None}
         core.ChangeSet(model).apply([step])
-        self.assertIsNone(core._geo_model_context(model).TrueNorth)
+        self.assertAlmostEqual(core._geo_north_rotation(core._geo_model_context(model)), -2.6307, places=3)
         core.ChangeSet(model).apply([dict(step, rotation=-12.5)])
-        self.assertAlmostEqual(core._geo_north_rotation(core._geo_model_context(model)), -12.5, places=9)
+        self.assertAlmostEqual(core._geo_north_rotation(core._geo_model_context(model)), -12.5 - 2.6307, places=3)
         self.assertTrue(core.georeference_report(model)["true_north"]["agrees"])
 
 
@@ -340,7 +340,7 @@ class ReportTest(unittest.TestCase):
         codes = {i["code"]: i["severity"] for i in report["issues"]}
         self.assertEqual(codes.get("double_rotation"), "error")
         self.assertEqual(codes.get("site_rotated"), "warning")
-        self.assertAlmostEqual(report["true_north"]["difference"], -60.0, places=6)
+        self.assertAlmostEqual(report["true_north"]["difference"], -40 - (20 - 2.6307), places=3)
         self.assertFalse(report["true_north"]["agrees"])
         self.assertEqual(report["levels"], [20, 30, 40, 50])
 

@@ -540,7 +540,7 @@ for every program that models through them: buttons and the mouse, code and AI, 
   returns {`schema`, `level` and `levels` (LoGeoRef 10 an address, 20 latitude and longitude, 30 a site placement that is not the
   identity, 40 TrueNorth or a WorldCoordinateSystem, 50 a map conversion), `unit`, `crs`, `conversion` (eastings, northings,
   height, rotation, scale and the scale the units call for), `site` (latitude, longitude, elevation, rotation in degrees, offset
-  in metres, tilted), `true_north` (its turn, the difference from the conversion's, whether they agree within 0.01°),
+  in metres, tilted), `true_north` (its turn, the difference from the conversion's, whether they agree, since 1.82.0 with true north within 0.1°),
   `building_distance` (metres from the project's origin), `issues`}, each issue a `code`, a `severity` and a message: a
   double rotation (TrueNorth and the conversion turning the model apart), TrueNorth repeating the site's turn, a turned or moved
   site beside a conversion, a Scale that does not fit the units (GRF005), contexts with different conversions, a building far
@@ -919,8 +919,20 @@ for every program that models through them: buttons and the mouse, code and AI, 
   moves longer or shorter, so that the rest of the run stays; one that cannot be stretched in its own direction is refused.
 - **Roofs over other outlines** (1.82.0, catalogue 1.72.0): `create_roof` makes gable and hip roofs over L, T and U shapes, and gambrel and
   mansard roofs over other outlines than rectangles; an outline it cannot cover with plane faces that meet is refused.
+- **True north, not the map's** (1.82.0, catalogue 1.72.0): files placed on the map now get true north in TrueNorth, not the map's north: the
+  conversion's turn less the meridian convergence at its origin (`meridian_convergence(crs, eastings, northings)`, for the Nordic systems and
+  UTM). `georeference_report` gives the `expected` turn and tells of a TrueNorth that is the map's north; 0.1 degrees agree.
 - **What is nested in a ceiling or a roof** (1.82.0, catalogue 1.72.0): lamps and detectors keep their place in the plan and follow the
   underside when `update_coverings` or `edit_element` draws their host anew; none is deleted with a roof slab that goes.
+- **Nested elements stay in their storey** (1.82.0, catalogue 1.72.0): `nest_elements` and `nested_in` leave a lamp, a detector or a tap contained
+  in its storey, as buildingSMART's rule SPS007 asks. Earlier versions took it out; `nest_elements` with the same host again puts it back.
+  buildingSMART's validation cannot be satisfied in full here: SPS005 remarks on an element that is both nested and contained, SPS007 on one
+  that is nested and not contained, and their issue 497 is open. The storey is kept, as the standard exempts only aggregated parts.
+- **No model view claimed** (1.82.0): `set_header` writes `ViewDefinition [notYetAssigned]` in IFC4 files too, where it wrote ReferenceView_V1.2,
+  which takes no openings that are not cut out of the bodies. A file that says so only because the core wrote it is put right; another
+  program's own view stays. buildingSMART's validation service remarks in its header check that the entry names none of the views it knows.
+- **A task moved as a whole keeps its duration** (1.82.0, catalogue 1.72.0): `set_task_time` leaves `PT4H` or `P5D` as it is written when start and
+  finish move by as many days and no duration is given.
 - **Where a service life comes from** (1.82.0, catalogue 1.72.0): `set_service_life` takes `source`, and `service_lives` reads both back.
 - **A wall's Axis in Plan/Axis** (1.82.0, catalogue 1.72.0): a new wall's axis is written in the context Plan/Axis/GRAPH_VIEW; a wall that has it
   in Model/Axis is read and changed as before.

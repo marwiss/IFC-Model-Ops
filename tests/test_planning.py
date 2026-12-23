@@ -2,6 +2,7 @@
 """The work's schedule and costs (1.58.0, catalogue 1.49.0): create_work_schedule, create_task, set_task_time and link_tasks with
 schedule_facts, and create_cost_schedule, create_cost_item and assign_cost with cost_facts, in all three schemas."""
 
+import datetime
 import importlib.util
 import os
 import sys
@@ -113,6 +114,25 @@ class ScheduleTest(Case):
         cs.apply([{"tool": "set_task_time", "task": "Slabs", "completion": 1}])
         self.assertIsNone(walls.TaskTime.Completion, "a time two tasks share is made the task's own")
         self.assertEqual([core._iso_days(x) for x in ("P31D", "P2W", "PT12H", "-P1D", "P1M", "", None)], [31, 14, 0.5, -1, None, None, None])
+
+    def test_a_task_moved_as_a_whole(self):
+        """Its duration stays as it is written, in hours too, whether it is working time or not (P-1522, 1.82.0)."""
+        for schema in SCHEMAS[:2]:
+            for written, kind in (("PT4H", "WORKTIME"), ("PT40H", "WORKTIME"), ("PT40H", "ELAPSEDTIME"), ("P1M", "ELAPSEDTIME"), ("P14D", "NOTDEFINED")):
+                with self.subTest("%s %s %s" % (schema, written, kind)):
+                    model, cs = self.start(schema, self.OPS)
+                    walls = next(t for t in model.by_type("IfcTask") if t.Name == "Walls")
+                    tt = walls.TaskTime
+                    first, last = (datetime.date.fromisoformat(d[:10]) for d in (tt.ScheduleStart, tt.ScheduleFinish))
+                    tt.ScheduleDuration, tt.DurationType = written, kind
+                    cs.apply([{"tool": "create_work_calendar", "name": "Week", "work_times": [{"weekdays": [1, 2, 3, 4, 5]}]}])
+                    cs.apply([{"tool": "assign_work_calendar", "calendar": "Week", "ids": [walls.GlobalId]}])
+                    for days in (3, 0):
+                        first, last = first + datetime.timedelta(days), last + datetime.timedelta(days)
+                        cs.apply([{"tool": "set_task_time", "task": "Walls", "start": first.isoformat(), "finish": last.isoformat()}])
+                        self.assertEqual((tt.ScheduleStart[:10], tt.ScheduleDuration, tt.DurationType), (first.isoformat(), written, kind))
+                    cs.apply([{"tool": "set_task_time", "task": "Walls", "finish": (last + datetime.timedelta(1)).isoformat()}])
+                    self.assertNotEqual(tt.ScheduleDuration, written, "it got longer")
 
     def test_working_days(self):
         """A duration and a lag in working time are counted by the task's work calendar, and stay working time when it moves (1.77.0)."""

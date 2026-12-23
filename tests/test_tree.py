@@ -53,13 +53,12 @@ class TreeTest(unittest.TestCase):
                 self.apply(model, nest)
                 rel, = a.IsNestedBy
                 self.assertEqual([x.Name for x in rel.RelatedObjects], ["C", "B"])
-                self.assertEqual([b.ContainedInStructure, b.ObjectPlacement.PlacementRelTo], [(), a.ObjectPlacement])
+                self.assertEqual([b.ContainedInStructure[0].RelatingStructure.Name, b.ObjectPlacement.PlacementRelTo], ["Plan 1", a.ObjectPlacement])
                 self.assertEqual({n: at(self.named(model, n)) for n in "ABCD"}, where)
                 self.assertEqual(rule_errors(model), [])
                 self.refused(model, "nested in IfcWall", nest)
                 self.refused(model, "the host or what the host belongs to", {**nest, "ids": [a.id()], "host": b.id()})
                 self.refused(model, "nested in no element", {**nest, "ids": [d.id()], "host": None})
-                self.refused(model, "take it out with nest_elements", {"tool": "assign", "ids": [b.id()], "storey": None, "container": "Plan 1", "material": None})
                 cs = self.apply(model, {"tool": "copy_elements", "ids": [a.id()], "dx": 0, "dy": 30})
                 twin = next(e for e in model.by_type("IfcWall") if at(e) == [0, 30, 1])
                 self.assertEqual([len(model.by_type("IfcWall")), [x.Name[:1] for x in twin.IsNestedBy[0].RelatedObjects], [at(x)[1] for x in twin.IsNestedBy[0].RelatedObjects]], [7, ["C", "B"], [40, 35]], cs.notes)
@@ -69,6 +68,34 @@ class TreeTest(unittest.TestCase):
                 self.assertEqual(rule_errors(model), [])
                 self.apply(model, {"tool": "delete_elements", "ids": [d.id()], "confirm": True})
                 self.assertNotIn("C", [w.Name for w in model.by_type("IfcWall") if at(w)[1] < 30])
+                self.assertEqual(rule_errors(model), [])
+
+    def test_nested_in_a_storey(self):
+        """An element is in the spatial structure unless it is a part of a whole (SPS007), also when it is nested, moved with its host, copied
+        to another storey, or left when a storey goes; one that an earlier version took out of it is put back."""
+        for schema in SCHEMAS[1:]:
+            with self.subTest(schema=schema):
+                model = base_model(schema)
+                self.apply(model, {"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}, {"name": "Plan 2", "elevation": 3}], "grid": None}, *[wall("Plan 1", n, 5 * i) for i, n in enumerate("ABC")])
+                a, b, c = (self.named(model, n) for n in "ABC")
+                where = lambda *es: [e.ContainedInStructure[0].RelatingStructure.Name if e.ContainedInStructure else None for e in es]  # noqa: E731
+                nest = {"tool": "nest_elements", "ids": [b.id()], "host": a.id()}
+                self.apply(model, nest, {**nest, "ids": [c.id()], "host": b.id()})
+                self.assertEqual(where(a, b, c), ["Plan 1"] * 3)
+                self.apply(model, {"tool": "assign", "ids": [a.id()], "storey": None, "container": "Plan 2", "material": None})
+                self.assertEqual(where(a, b, c), ["Plan 2"] * 3)
+                self.apply(model, {"tool": "copy_elements", "ids": [a.id()], "dx": 0, "dy": 30, "dz": 0, "storeys": ["Plan 1"]})
+                self.assertEqual(sorted(where(*model.by_type("IfcWall"))), ["Plan 1"] * 3 + ["Plan 2"] * 3)
+                self.apply(model, {"tool": "delete_elements", "ids": [next(s for s in model.by_type("IfcBuildingStorey") if s.Name == "Plan 1").id()], "confirm": True, "contents": "move", "container": "Plan 2"})
+                self.assertEqual(where(*model.by_type("IfcWall")), ["Plan 2"] * 6)
+                self.assertEqual(sorted(len(e.Nests) for e in model.by_type("IfcWall")), [0, 0, 1, 1, 1, 1])
+                rel = b.ContainedInStructure[0]
+                rel.RelatedElements = [x for x in rel.RelatedElements if x not in (b, c)]
+                cs = self.apply(model, nest)
+                self.assertEqual((where(a, b, c), sum("was in no storey" in n for n in cs.notes)), (["Plan 2"] * 3, 1), cs.notes)
+                self.refused(model, "nested in IfcWall", nest)
+                self.apply(model, {**nest, "host": None})
+                self.assertEqual((where(b, c), len(b.Nests), len(c.Nests)), (["Plan 2"] * 2, 0, 1))
                 self.assertEqual(rule_errors(model), [])
 
     def test_nest_ifc2x3(self):

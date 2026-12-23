@@ -4496,14 +4496,17 @@ class _Schedules:
                     self.note_once("the task's duration is working time and it has no work calendar that can be counted: every day is counted as a working day")
             elif "start" in days or "finish" in days or changed:
                 moved = [(date(b) - date(a[:10])).days for a, b in ((was["start"], start), (was["finish"], finish)) if a and b]
-                if start and finish and (not worktime or works):
+                if not changed and was.get("written") and len(moved) == 2 and moved[0] == moved[1]:
+                    # Moved as a whole: as long as it was, as it was written, PT4H too (P-1522, 1.82.0).
+                    count = self.count_days(works, date(start), date(finish)) if works else None
+                    if count is not None and isinstance(was["duration"], int) and count != was["duration"]:
+                        self.note_once("the task keeps its working time of %s days, though its work calendar works %d days from %s to %s; give duration to change it" % (was["duration"], count, start, finish))
+                elif start and finish and (not worktime or works):
                     out["duration"] = self.count_days(works, date(start), date(finish))
                     if works and was["worktime"] and was["duration"] not in (None, out["duration"]):
                         self.note_once("the task's working time is %s days from %s to %s; it was %s" % (out["duration"], start, finish, was["duration"]))
                 elif changed and was["duration"] is not None:
                     out["duration"] = was["duration"]
-                elif worktime and len(moved) == 2 and moved[0] == moved[1]:
-                    pass  # moved as a whole, without a calendar to count by: as long as it was
                 elif was["duration"] is not None and worktime:
                     out["duration"] = None
                     self.note_once("the task's duration, %s days of working time, does not follow its new days and is taken off; give duration to set one" % was["duration"])
@@ -4767,12 +4770,14 @@ class _Schedules:
         actual start and finish; and how much is done, 0 to 1. What is null stays and an empty text takes a date off; completion 0
         takes it off, since IFC's Completion is above zero. The IfcTaskTime (IFC2X3's IfcScheduleTimeControl) is made when the task
         has none. The schedule spans its tasks' new days, and a sequence the days break is noted, not moved. A duration in working time
-        (1.77.0) stays one when the task gets other days, counted by its work calendar; worktime makes it one, or elapsed time."""
+        (1.77.0) stays one when the task gets other days, counted by its work calendar; worktime makes it one, or elapsed time. A task moved as
+        a whole, its start and finish by as many days, keeps its duration as it is written (1.82.0)."""
         task = self.one_named(op.get("task"), "task", "IfcTask", "task")
         done = op.get("completion")
         if done is not None and (isinstance(done, bool) or not isinstance(done, (int, float)) or not 0 <= done <= 1):
             raise DataspatiumError("completion is how much of the task is done, 0 to 1 (0.5 is half), not %r" % (done,))
-        values = self.planned(op, self.times(task), bool(task.IsMilestone), self.calendar_for(task))
+        tt = self.old_time(task)[1] if self.m.schema == "IFC2X3" else task.TaskTime
+        values = self.planned(op, dict(self.times(task), written=getattr(tt, "ScheduleDuration", None) is not None), bool(task.IsMilestone), self.calendar_for(task))
         if done is not None:
             values["completion"] = float(done) or None
         if not values:
@@ -5835,7 +5840,8 @@ class _Units:
     def op_set_true_north(self, op):
         """The way to true north (1.58.0): how many degrees it lies clockwise from the model's +y seen from above (as set_site's
         rotation and georeference_report count a turn), in an IfcDirection of its own on every context of the project's own; null
-        takes it off. With a map conversion TrueNorth only informs and must agree with it, so another angle is refused."""
+        takes it off. With a map conversion TrueNorth only informs and must agree with it (its turn less the meridian convergence,
+        within GEOREF_TRUE_NORTH), so another angle is refused."""
         angle = op.get("angle")
         if angle is not None and (not _terrain_number(angle) or not -360 <= angle <= 360):
             raise DataspatiumError("angle is degrees clockwise from the model's +y to true north, -360 to 360, or null, not %r" % (angle,))
@@ -5847,7 +5853,11 @@ class _Units:
             turn = conversion.get("rotation")
             if turn is None:
                 raise DataspatiumError(conversion["refused"])
-            if abs(_geo_wrap(turn - angle)) > GEOREF_ANGLE:
+            expected = _geo_expected_north(conversion)
+            if expected is not None and abs(_geo_wrap(expected - angle)) > GEOREF_TRUE_NORTH:
+                raise DataspatiumError("the model's map conversion turns it %.4f degrees, so true north lies %.4f degrees clockwise from its +y, and TrueNorth must agree with it: "
+                                       "turn the conversion with set_site's rotation" % (turn, expected))
+            if expected is None and abs(_geo_wrap(turn - angle)) > GEOREF_CONVERGENCE:
                 raise DataspatiumError("the model's map conversion turns it %.4f degrees, and TrueNorth must agree with it: turn the conversion with set_site's rotation" % turn)
         x, y = (_geo_clean(f(math.radians(angle))) for f in (math.sin, math.cos)) if angle is not None else (None, None)
         for c in contexts:
@@ -13453,6 +13463,7 @@ class _Takeovers:
             if r.id() not in kept:
                 r.GlobalId = ifcopenshell.guid.new()
         top = int(self.m.get_max_id() or 0)
+        self.plan_along(own.by_type("IfcShapeRepresentation"))
         made = dict(zip(halfway, self.append_assets(self.m, own, list(halfway.values()))))
         for (_h, w), port in zip(loose, self.append_assets(self.m, own, between)):
             self.nest_port(made[w], port)
@@ -18087,8 +18098,13 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         create_roof follows outlines with inner corners, and draws gambrel and mansard roofs over other outlines than rectangles (outline_faces).
         follow of transform_elements takes along what is connected to a pipe, duct or cable by ports (flow_following).
         a new wall's Axis is written in the context Plan/Axis (wall_axis_context); beams, columns and runs keep Model/Axis.
+        TrueNorth beside a map conversion says true north, the conversion's turn less the meridian convergence (meridian_convergence), where it said
+        the map's north before (set_site, normalize_georeference, set_true_north, georeference_report).
         what is nested in a covering or a roof's slab (lamps, detectors) keeps its place in the plan and follows the face it sits on when
         update_coverings or edit_element draws its host anew, and moves over to the slab there now when its own goes (settle_nested).
+        set_header writes no view definition for IFC4 (HEADER_VIEWS), and set_task_time keeps a duration as written when the task moves as a whole.
+        nest_elements, and nested_in of create_element, leave an element contained in its storey, where they took it out before (take_in), and what
+        is nested goes along when its host is contained elsewhere (contain).
         the walls' joins that a step makes before their turn get the GlobalIds they had before 1.77.0 (settle_joins), and ``named`` and
         ``written`` tell a replay with another version of the core what the steps named (as_written).
     """
@@ -18725,8 +18741,14 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         return self._wall_axis
 
     def contain(self, e, storey):
+        """e contained in the storey, or another spatial element, with what is nested in it and lies where e lay, or nowhere (1.82.0)."""
         import ifcopenshell.api.spatial
+        old = next((r.RelatingStructure for r in (getattr(e, "ContainedInStructure", None) or ())), None)
         ifcopenshell.api.spatial.assign_container(self.m, products=[e], relating_structure=storey)
+        for x in self.nested_elements(e):
+            here = next((r.RelatingStructure for r in (getattr(x, "ContainedInStructure", None) or ())), None)
+            if here is None or (old is not None and here == old and old != storey):
+                self.contain(x, storey)
         # 1.74.0: what is contained there is not referenced there too, as a column put in the upper of its two storeys was
         for r in [r for r in (getattr(e, "ReferencedInStructures", None) or ()) if r.RelatingStructure == storey]:
             self.leave_list(r, "RelatedElements", e)
@@ -21698,8 +21720,6 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             whole = self.whole_of(e)
             if whole is not None and e.is_a("IfcElement"):
                 raise DataspatiumError("%s is a part of %s %s and is contained where that is; move the whole" % (self.element_label(e), whole.is_a(), self.element_label(whole)))
-            if self.nest_of(e) is not None:
-                raise DataspatiumError("%s is nested in %s and is contained where that is; take it out with nest_elements (host null) first" % (self.element_label(e), self.element_label(self.nest_of(e))))
             if e.is_a("IfcFeatureElement"):
                 raise DataspatiumError("%s is an opening or another feature: it belongs to its element, and IFC does not contain it" % self.element_label(e))
         return to
@@ -25854,7 +25874,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 world = _cs_placement(p)
                 p.PlacementRelTo = to.ObjectPlacement
                 self.set_local(p, _cs_compose(_cs_invert(_cs_placement(to.ObjectPlacement)), world))
-            self.take_in(to, inside, to.is_a("IfcElement"))
+            self.take_in(to, inside, True if to.is_a("IfcElement") else False if e.is_a("IfcElement") else "contain")
             self.take_in(to, below, True)
             for x in below:
                 self.fit_spatial(x, to)
@@ -25873,14 +25893,17 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
     def take_in(self, holder, items, aggregate):
         """Items taken out of the relationship that holds them and put in the holder's: aggregated in it (IfcRelAggregates),
         contained in it (IfcRelContainedInSpatialStructure) or, for aggregate "nest", nested in it after what it nests already
-        (IfcRelNests, not the one of its ports), one relationship a holder."""
+        (IfcRelNests, not the one of its ports), one relationship a holder. An element that is nested stays contained where it is, or is
+        contained where its holder is: only a part of a whole is left out of the spatial structure (bSI rule SPS007; since 1.82.0). "contain" contains
+        items that stay nested in what they are nested in."""
         import ifcopenshell.guid
         if not items:
             return
         moved, old = {x.id() for x in items}, {}
         for x in items:
-            for r in list(getattr(x, "ContainedInStructure", None) or ()) + list(getattr(x, "Decomposes", None) or ()) + list(getattr(x, "Nests", None) or ()):
-                old[r.id()] = r
+            for name in ("Decomposes", "Nests") if aggregate == "nest" else ("ContainedInStructure", "Decomposes") + (() if aggregate == "contain" else ("Nests",)):
+                for r in getattr(x, name, None) or ():
+                    old[r.id()] = r
         for r in old.values():
             attribute = "RelatedElements" if r.is_a("IfcRelContainedInSpatialStructure") else "RelatedObjects"
             rest = [x for x in getattr(r, attribute) if x.id() not in moved]
@@ -25888,7 +25911,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 setattr(r, attribute, rest)
             else:
                 self.remove_relation(r)
-        cls, inverse, relating, related = (("IfcRelAggregates", "IsDecomposedBy", "RelatingObject", "RelatedObjects") if aggregate else
+        cls, inverse, relating, related = (("IfcRelAggregates", "IsDecomposedBy", "RelatingObject", "RelatedObjects") if aggregate and aggregate != "contain" else
                                            ("IfcRelContainedInSpatialStructure", "ContainsElements", "RelatingStructure", "RelatedElements"))
         if aggregate == "nest":
             cls, inverse = "IfcRelNests", "IsNestedBy"
@@ -25897,6 +25920,10 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             self.m.create_entity(cls, GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, **{relating: holder, related: items})
         else:
             setattr(rel, related, list(getattr(rel, related)) + items)
+        home = self.container(holder) if aggregate == "nest" else None
+        for x in items if home is not None else ():
+            if x.is_a("IfcElement") and not x.ContainedInStructure:
+                self.contain(x, home)
 
     def fit_spatial(self, x, holder):
         """A spatial element moved under another holder: CompositionType as create_spatial gives it (PARTIAL in one of its own
@@ -25946,12 +25973,14 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             if rotation:
                 self.note_once("set_site: rotation given but not used here: it turns the model on the map, which needs a crs")
             return
+        old = (_geo_conversion(self.m) or {}).get("rotation")
+        turned = rotation - old if old is not None else 0.0
         if self.m.schema == "IFC2X3":
             self.conversion_sets({"eastings": eastings, "northings": northings, "height": 0.0 if elevation is None else elevation,
                                   "rotation": rotation, "scale": self.scale}, crs, op.get("vertical_datum"))
-            self.true_north(rotation)
+            self.true_north(rotation, crs, eastings, northings, turned=turned)
             return
-        self.map_conversion(crs, eastings, northings, 0.0 if elevation is None else elevation, rotation, op.get("vertical_datum"))
+        self.map_conversion(crs, eastings, northings, 0.0 if elevation is None else elevation, rotation, op.get("vertical_datum"), turned)
 
     def building_height(self, elevation):
         """The buildings' height above the sea in IfcBuilding.ElevationOfRefHeight (the model origin's elevation plus the building's
@@ -25979,7 +26008,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             return unit
         return next((u for u in self.m.by_type("IfcSIUnit") if plain(u)), None) or self.m.create_entity("IfcSIUnit", UnitType="LENGTHUNIT", Name="METRE")
 
-    def map_conversion(self, crs, eastings, northings, height, rotation, vertical=None):
+    def map_conversion(self, crs, eastings, northings, height, rotation, vertical=None, turned=0.0):
         """One IfcProjectedCRS named by the EPSG code, with its datum, projection and zone, a Description in plain words and the
         VerticalDatum when the code does not give the height system (RH 2000 by default for SWEREF 99), and one IfcMapConversion to it
         from every parent representation context, all with the same values (bSI rule GRF001), made or updated, never doubled. The
@@ -26019,22 +26048,32 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 for key, value in values.items():
                     setattr(conversion, key, value)
                 self.touch(conversion)
-        self.true_north(rotation, contexts)  # 1.54.0: TrueNorth agrees with the conversion, never turns the model a second time
+        self.true_north(rotation, crs, eastings, northings, contexts, turned)
 
-    def true_north(self, rotation, contexts=None):
-        """Every parent context's TrueNorth made to agree with a map conversion that turns the model `rotation` degrees (1.54.0):
-        map north in the model's coordinates, (sin, cos) of the turn, written 2D as IFC4's rule North2D asks (IFC2X3 keeps a 3D one
-        3D). IFC 4.3 makes TrueNorth information only when a map conversion exists, and an app that applied both would turn the
-        model twice, so it is never left to disagree. One that agrees already, and none while the turn is 0 (+y is north then),
-        stays. A new IfcDirection is written, as directions are shared; the old one goes when nothing uses it. The number changed."""
-        a = math.radians(rotation)
-        x, y = _geo_clean(math.sin(a)), _geo_clean(math.cos(a))
+    def true_north(self, rotation, crs, eastings, northings, contexts=None, turned=0.0):
+        """Every parent context's TrueNorth made to say true north for a map conversion that turns the model `rotation` degrees from
+        the map's axes: the turn less the meridian convergence at the conversion's origin (meridian_convergence), as true north is
+        not the map's north. (sin, cos) of the angle, written 2D as IFC4's rule North2D asks (IFC2X3 keeps a 3D one 3D). One that is
+        true north already (within GEOREF_TRUE_NORTH), and none where +y is true north, stays. In a system whose convergence is not
+        known none is written, and one there is turned only as much as the project's axes were (`turned`), with a note. eastings and northings are in metres. A
+        new IfcDirection is written, as directions are shared; the old one goes when nothing uses it. The number changed."""
+        gamma = meridian_convergence(crs, eastings, northings)
+        if gamma is None:
+            self.note_once("the app does not know how far the map's north lies from true north in %s there, so TrueNorth was not reckoned; set_true_north sets it" % (crs or "the model's CRS"))
         n = 0
         for context in contexts if contexts is not None else self.parent_contexts():
             old = context.TrueNorth
             now = _geo_north_rotation(context)
-            if (now is None and old is None and abs(_geo_wrap(rotation)) < 1e-9) or (now is not None and abs(_geo_wrap(now - rotation)) < 1e-9):
-                continue
+            if gamma is None:
+                if now is None or abs(_geo_wrap(turned)) < 1e-9:
+                    continue
+                goal = _geo_wrap(now + turned)
+            else:
+                goal = _geo_wrap(rotation - gamma)
+                if abs(goal) < 1e-9 if now is None and old is None else now is not None and abs(_geo_wrap(now - goal)) <= GEOREF_TRUE_NORTH:
+                    continue
+            a = math.radians(goal)
+            x, y = _geo_clean(math.sin(a)), _geo_clean(math.cos(a))
             three = self.m.schema == "IFC2X3" and old is not None and len(old.DirectionRatios) == 3
             context.TrueNorth = self.direction(x, y, 0.0 if three else None)
             self.touch(context)
@@ -26052,8 +26091,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         GRF001) and a TrueNorth that agrees with it (true_north). IFC2X3 writes ePSet_MapConversion (and ePSet_ProjectedCRS) where
         the model has them, on the IfcProject or the top site, else on the IfcProject as bSI's guide and IfcOpenShell have them.
         Without a conversion, crs, eastings and northings (and height) make one: the map coordinates of the project's origin, the
-        project's axes turned `rotation` degrees from the map's (as IfcMapConversion measures it), else as its TrueNorth says (grid
-        north taken as true north), else east and north; a model whose TrueNorth repeats the site's turn (a known export fault)
+        project's axes turned `rotation` degrees from the map's (as IfcMapConversion measures it), else as its TrueNorth says (true
+        north, so the meridian convergence is added), else east and north; a model whose TrueNorth repeats the site's turn (a known export fault)
         takes rotation 0. With no crs the step is refused, as IfcMapConversion needs a target CRS and a made-up local one would
         mislead. With several top sites the first one's placement goes into the conversion and the others keep their places. A
         tilted site, a site placed relative to another placement, a placement along an alignment and a scaled or other coordinate
@@ -26086,6 +26125,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 north = _cs_num(op, "rotation", unit="degrees")
             else:
                 north = _geo_north_rotation(next((c for c in self.parent_contexts() if (c.ContextType or "Model") == "Model"), self.parent_contexts()[0]))
+                if north is not None:  # the conversion counts from the map's north, TrueNorth from true north
+                    north += meridian_convergence(crs, _cs_num(op, "eastings"), _cs_num(op, "northings")) or 0.0
             before = {"eastings": _cs_num(op, "eastings"), "northings": _cs_num(op, "northings"), "height": _cs_num(op, "height", 0.0),
                       "rotation": north or 0.0, "scale": self.scale, "crs": crs, "new": True}
         elif op.get("height") is not None or op.get("rotation") is not None:
@@ -26124,7 +26165,10 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 self.touch(site)
             for old in {o.id(): o for o in olds}.values():  # each once: IfcOpenShell 0.9.1 refuses a removed instance
                 self.drop(old)
-        norths = self.true_north(after["rotation"])
+        # A rotation given beside a new conversion says that TrueNorth was not to be trusted: it is not turned along.
+        m = before.get("map_unit", 1.0)
+        norths = self.true_north(after["rotation"], before["crs"], after["eastings"] * m, after["northings"] * m,
+                                 turned=0.0 if before.get("new") and op.get("rotation") is not None else turn)
         offset = [round(c * self.scale, 6) for c in t]
         self.notes.append("the site's placement went into the map conversion: it turned the model %.4f degrees and moved it (%.3f, %.3f, %.3f) m; "
                           "the conversion now turns %.4f degrees with eastings %.3f, northings %.3f and height %.3f%s; TrueNorth set to agree in %d contexts"
@@ -26978,8 +27022,10 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
     def op_nest_elements(self, op):
         """Elements (ids) nested in another (host), or taken out of what they are nested in (host null): IfcRelNests, IFC's relation
         for a component that is attached to its host and hidden from no one as a part of it: a tap on a basin, a sensor on a duct,
-        fasteners on a beam. They leave their storey or their former host, are ordered after what the host nests already, and are
-        placed relative to it, so that they follow it; nothing moves. Taken out, they are contained where the host is. IFC2X3 nests
+        fasteners on a beam. They leave their former host, are ordered after what the host nests already, and are placed relative to it, so
+        that they follow it; nothing moves. Since 1.82.0 they stay contained in their storey, or are contained where the host is when they
+        lie in none, as bSI's rule SPS007 asks of every element that is no part of a whole; naming the host they are nested in mends one
+        that earlier versions took out of its storey. Taken out, they stay where they are contained, else where the host is. IFC2X3 nests
         only objects of one class (IfcRelNests WR1), none of them elements, so it is refused there."""
         if self.m.schema == "IFC2X3":
             raise DataspatiumError("IFC2X3 nests only objects of the same class in each other (IfcRelNests), not a component in its host; make an assembly of them (create_assembly) or convert the model to IFC4")
@@ -27003,15 +27049,20 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 raise DataspatiumError("%s is a part of %s and stays one; an element has one whole" % (label, self.full_label(whole)))
             if host is None and now is None:
                 raise DataspatiumError("%s is nested in no element" % label)
-            if host is not None and now is not None and now.id() == host.id():
+            if host is not None and now is not None and now.id() == host.id() and (e.ContainedInStructure or self.container(host) is None):
                 raise DataspatiumError("%s is nested in %s already" % (label, self.full_label(host)))
             if not self.movable(e):
                 raise DataspatiumError("%s has no local placement that can be made relative to another" % label)
-            if host is None and self.container(now) is None:
+            if host is None and self.container(e) is None:
                 raise DataspatiumError("%s, which %s is nested in, lies in no storey or other container that could take it" % (self.full_label(now), label))
         for e in items:
             was = self.nest_of(e)
-            to = host if host is not None else self.container(was)
+            if was is not None and host is not None and was.id() == host.id():  # nested here, in no storey
+                self.contain(e, self.container(host))
+                self.touch(e)
+                self.notes.append("%s was in no storey and is contained in %s now, where %s is" % (self.full_label(e), self.full_label(self.container(host)), self.full_label(host)))
+                continue
+            to = host if host is not None else self.container(e)
             self.take_in(to, [e], "nest" if host is not None else False)
             if to.ObjectPlacement is not None and not (host is None and to.ObjectPlacement.is_a() != "IfcLocalPlacement"):
                 self.reparent(e, to.ObjectPlacement)
@@ -32344,6 +32395,12 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         are removed, so that no personal data of the library comes into the model (owner_copies)."""
         self.owner_copies(top)
 
+    def plan_along(self, representations):
+        """The model's own Plan context made before representations of another file that are in one come along (append_assets), so that they
+        take its precision and map conversion, not those of the other file (IFC's rule IfcRepresentationContextSameWCS; 1.82.0)."""
+        if any(getattr(r.ContextOfItems, "ContextType", None) == "Plan" for r in representations):
+            self.plan_context()
+
     @staticmethod
     def append_assets(target, source, elements):
         """The elements of one file copied into another with what they have (IfcOpenShell's append_asset). append_asset takes any
@@ -32392,6 +32449,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             raise DataspatiumError("the model holds %s %r (#%d) with the GlobalId of the library's type already; update_type takes the library's version of it"
                                    % (held.is_a(), _ifc_text(getattr(held, "Name", None)), held.id()))
         top = int(self.m.get_max_id() or 0)
+        self.plan_along(x for x in lib["file"].traverse(lt) if x.is_a("IfcShapeRepresentation"))
         t = self.append_assets(self.m, lib["file"], [lt])[0]
         self.adopt(top)
         self.taken_units(lib["file"], top)
@@ -32415,6 +32473,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                                    % (held.is_a(), _ifc_text(getattr(held, "Name", None)), held.id()))
         plib = self.project_library()
         top = int(self.m.get_max_id() or 0)
+        self.plan_along(x for x in lib["file"].traverse(lt) if x.is_a("IfcShapeRepresentation"))
         t = self.append_assets(self.m, lib["file"], [lt])[0]
         self.adopt(top)
         self.taken_units(lib["file"], top)
@@ -40199,6 +40258,8 @@ def read_properties(model, obj, quantities=False):
 
 # ---- georeferencing (1.54.0, B-201): normalize_georeference and georeference_report ----------------------------------------
 GEOREF_ANGLE = 0.01  # degrees: two turns closer than this agree
+GEOREF_TRUE_NORTH = 0.1  # degrees: a TrueNorth this near true north says it; another program may reckon the convergence at another point
+GEOREF_CONVERGENCE = 15.0  # degrees: more than the meridian convergence is where the projected systems are used
 GEOREF_OFFSET = 0.001  # metres: a site placed nearer the origin than this is at it
 GEOREF_MAP_UNITS = {"METRE": 1.0, "MILLIMETRE": 0.001, "CENTIMETRE": 0.01, "FOOT": 0.3048, "US SURVEY FOOT": 1200.0 / 3937.0}  # ePSet_ProjectedCRS.MapUnit
 GEOREF_FAR = 1000.0  # metres: a building farther from the project's origin than this loses precision in many apps
@@ -40217,6 +40278,88 @@ def _geo_wrap(degrees):
     """An angle in degrees between -180 (excluded) and 180."""
     d = (float(degrees) + 180.0) % 360.0 - 180.0
     return 180.0 if d == -180.0 else d
+
+
+GEOREF_RT90 = {3019: (1.000006, 1500025.141, -667.282), 3020: (1.0000058, 1500044.695, -667.13), 3021: (1.00000561024, 1500064.274, -667.711),
+               3022: (1.0000054, 1500083.521, -668.844), 3023: (1.0000052, 1500102.765, -670.706), 3024: (1.0000049, 1500121.846, -672.557)}
+GEOREF_LAMBERT = {3057: (500000.0, 500000.0), 5325: (1700000.0, 300000.0), 8088: (2700000.0, 300000.0)}  # Iceland's: 65 N 19 W, parallels 64.25 and 65.75
+
+
+def _geo_epsg(crs):
+    """The projected EPSG code a CRS name says: EPSG:3006 (or EPSG 3006), a compound code's plan, SWEREF 99 TM and its zones by name; else None."""
+    text = str(crs or "").strip()
+    m = re.search(r"EPSG\W*(\d{4,5})\b", text, re.I)
+    if m:
+        return _cs_crs_plan(int(m.group(1)))
+    m = re.match(r"^SWEREF\s*99\s*(TM|\d\d\s*\d\d)\b", text, re.I)
+    if not m:
+        return None
+    zone = re.sub(r"\s", "", m.group(1)).upper()
+    zones = [re.sub(r"\D", "", str(z)) for z in CS_SWEREF_ZONES]
+    return 3006 if zone == "TM" else 3007 + zones.index(zone) if zone in zones else None
+
+
+def meridian_convergence(crs, eastings, northings):
+    """How far the map's north lies from true north at a point of a projected system, in degrees, positive clockwise (east of the
+    central meridian): true north is the map conversion's turn less this. For the transverse Mercators the Nordic countries build in
+    (SWEREF 99 TM and its zones, RT 90, UTM, TM35FIN, GK19 to GK31, NTM 5 to 30, Faroe TM) by Krueger's series on GRS 80, Iceland's
+    Lambert grids and Web Mercator (0). eastings and northings are in metres; None for a system it does not know, and for a point too far off
+    to lie in it, such as one given in millimetres."""
+    code = _geo_epsg(crs)
+    if code is None or eastings is None or northings is None or not (math.isfinite(eastings) and math.isfinite(northings)):
+        return None
+    east = north0 = None
+    k0 = 1.0
+    if code == 3857:
+        return 0.0
+    if code in GEOREF_LAMBERT:
+        e = math.sqrt(0.0066943800229)
+
+        def cone(lat):
+            s = math.sin(math.radians(lat))
+            return math.cos(math.radians(lat)) / math.sqrt(1.0 - (e * s) ** 2), \
+                math.tan(math.pi / 4.0 - math.radians(lat) / 2.0) / ((1.0 - e * s) / (1.0 + e * s)) ** (e / 2.0)
+        (m1, t1), (m2, t2), (_m, t0) = cone(64.25), cone(65.75), cone(65.0)
+        k = (math.log(m1) - math.log(m2)) / (math.log(t1) - math.log(t2))
+        rho = 6378137.0 * m1 / (k * t1 ** k) * t0 ** k
+        east, north0 = GEOREF_LAMBERT[code]
+        return math.degrees(math.atan2(eastings - east, rho - (northings - north0))) if math.hypot(eastings - east, northings - north0) < 1.5e6 else None
+    if code == 3006 or code == 3067 or 25828 <= code <= 25838 or 32601 <= code <= 32660:
+        k0, east, north0 = 0.9996, 500000.0, 0.0
+    elif 32701 <= code <= 32760:
+        k0, east, north0 = 0.9996, 500000.0, 10000000.0
+    elif 3007 <= code <= 3018:
+        east, north0 = 150000.0, 0.0
+    elif code in GEOREF_RT90:
+        k0, east, north0 = GEOREF_RT90[code]
+    elif 3873 <= code <= 3885:
+        east, north0 = (code - 3854) * 1e6 + 500000.0, 0.0
+    elif 5105 <= code <= 5130:
+        east, north0 = 100000.0, -5431282.661  # 1 000 000 m at 58 degrees north
+    elif code == 5316:
+        k0, east, north0 = 0.999997, 200000.0, -6000000.0
+    if east is None:
+        return None
+    f = 1.0 / 298.257222101
+    n = f / (2.0 - f)
+    radius = 6378137.0 / (1.0 + n) * (1.0 + n * n / 4.0 + n ** 4 / 64.0)
+    xi, eta = (northings - north0) / (k0 * radius), (eastings - east) / (k0 * radius)
+    if abs(eta) > 0.2 or abs(xi) > math.pi / 2.0:
+        return None
+    series = (n / 2.0 - 2.0 * n * n / 3.0 + 37.0 * n ** 3 / 96.0, n * n / 48.0 + n ** 3 / 15.0, 17.0 * n ** 3 / 480.0)
+    x, y, p, q = xi, eta, 1.0, 0.0
+    for j, b in enumerate(series, 1):
+        s, c, sh, ch = math.sin(2 * j * xi), math.cos(2 * j * xi), math.sinh(2 * j * eta), math.cosh(2 * j * eta)
+        x, y = x - b * s * ch, y - b * c * sh
+        p, q = p - 2 * j * b * c * ch, q + 2 * j * b * s * sh
+    return math.degrees(math.atan(math.tan(x) * math.tanh(y)) + math.atan2(q, p))
+
+
+def _geo_expected_north(conversion):
+    """The turn TrueNorth has for true north with a map conversion (_geo_conversion), in degrees clockwise from the model's +y; None
+    where the convergence of its system is not known."""
+    gamma = meridian_convergence(conversion["crs"], *(conversion[k] * conversion["map_unit"] for k in ("eastings", "northings")))
+    return None if gamma is None else _geo_wrap(conversion["rotation"] - gamma)
 
 
 def _geo_north_rotation(context):
@@ -40275,7 +40418,7 @@ def _geo_conversion(model):
         b = v.get("XAxisOrdinate")
         return {"source": "ePSet_MapConversion", "eastings": float(v.get("Eastings") or 0.0), "northings": float(v.get("Northings") or 0.0),
                 "height": float(v.get("OrthogonalHeight") or 0.0), "rotation": math.degrees(math.atan2(float(b or 0.0), float(1.0 if a is None else a))),
-                "scale": float(v.get("Scale") or 1.0), "crs": crs.get("Name"), "holder": holder, "pset": model.by_id(v["id"]), "on": holder.is_a()}
+                "scale": float(v.get("Scale") or 1.0), "crs": crs.get("Name"), "map_unit": GEOREF_MAP_UNITS.get(str(crs.get("MapUnit") or "METRE").strip().upper(), 1.0), "holder": holder, "pset": model.by_id(v["id"]), "on": holder.is_a()}
     operations = list(model.by_type("IfcCoordinateOperation"))
     if not operations:
         return None
@@ -40291,7 +40434,7 @@ def _geo_conversion(model):
     b = 0.0 if c.XAxisOrdinate is None else float(c.XAxisOrdinate)
     return {"source": "IfcMapConversion", "eastings": float(c.Eastings or 0.0), "northings": float(c.Northings or 0.0),
             "height": float(c.OrthogonalHeight or 0.0), "rotation": math.degrees(math.atan2(b, a)), "scale": float(c.Scale) if c.Scale is not None else 1.0,
-            "crs": c.TargetCRS.Name if c.TargetCRS is not None else None, "entity": c}
+            "crs": c.TargetCRS.Name if c.TargetCRS is not None else None, "map_unit": _geo_unit_metres(getattr(c.TargetCRS, "MapUnit", None)) or 1.0, "entity": c}
 
 
 def _geo_unit_metres(unit):
@@ -40323,8 +40466,9 @@ def georeference_report(model):
     description, geodetic_datum, vertical_datum, map_projection, map_zone, map_unit} or None), conversion ({source, eastings,
     northings, height, rotation in degrees, scale, expected_scale, contexts with one, of parent contexts, on (IFC2X3: the class
     the sets are on)} or None), site ({name, latitude, longitude, elevation, rotation in degrees, offset in metres, tilted} or
-    None), true_north ({ratios, rotation in degrees as the conversion measures its turn, difference from the conversion's turn,
-    agrees} or None), building_distance (metres from the project's origin to the farthest building's, along the ground; None
+    None), true_north ({ratios, rotation in degrees as the conversion measures its turn, expected (the conversion's turn less the
+    meridian convergence at its origin; None in a system it is not known for), difference from it, agrees (None when it cannot be
+    said)} or None), building_distance (metres from the project's origin to the farthest building's, along the ground; None
     without buildings), issues: [{code, severity (error, warning, info), message}]}.
 
     The levels: 10 a postal address on the site or a building, 20 the site's latitude and longitude, 30 a site placement that is
@@ -40439,18 +40583,23 @@ def georeference_report(model):
     context = _geo_model_context(model)
     north = _geo_north_rotation(context)
     if north is not None:
-        north_out = {"ratios": [float(v) for v in context.TrueNorth.DirectionRatios], "rotation": north, "difference": None, "agrees": None}
+        north_out = {"ratios": [float(v) for v in context.TrueNorth.DirectionRatios], "rotation": north, "expected": None, "difference": None, "agrees": None}
         if conv is not None:
-            difference = _geo_wrap(north - conv["rotation"])
-            north_out.update(difference=difference, agrees=abs(difference) <= GEOREF_ANGLE)
-            if abs(difference) > GEOREF_ANGLE:
-                if abs(north) > GEOREF_ANGLE and abs(conv["rotation"]) > GEOREF_ANGLE:
+            expected = _geo_expected_north(conv)
+            difference = _geo_wrap(north - (conv["rotation"] if expected is None else expected))
+            agrees = abs(difference) <= GEOREF_TRUE_NORTH if expected is not None else None if abs(difference) <= GEOREF_CONVERGENCE else False
+            north_out.update(expected=expected, difference=difference, agrees=agrees)
+            if agrees is False:
+                if expected is not None and abs(_geo_wrap(north - conv["rotation"])) <= GEOREF_ANGLE:
+                    issue("true_north_is_grid", "info", "TrueNorth gives the map's north (%.3f degrees), but true north lies at %.3f degrees here: earlier versions and some other "
+                          "programs write it so. normalize_georeference or set_true_north writes true north." % (north, expected))
+                elif abs(north) > GEOREF_ANGLE and abs(conv["rotation"]) > GEOREF_ANGLE and abs(difference) > 1.0:
                     issue("double_rotation", "error", "TrueNorth turns the model %.3f degrees and the map conversion %.3f degrees: an app that applies both turns it "
-                          "twice. With a map conversion TrueNorth is information only and must agree with it (normalize_georeference or set_site writes it so)."
+                          "twice. With a map conversion TrueNorth is information only and must say true north (normalize_georeference or set_site writes it so)."
                           % (north, conv["rotation"]))
                 else:
-                    issue("true_north_disagrees", "warning", "TrueNorth gives %.3f degrees but the map conversion %.3f; the conversion takes precedence, and apps "
-                          "that read TrueNorth alone point north wrong." % (north, conv["rotation"]))
+                    issue("true_north_disagrees", "warning", "TrueNorth gives %.3f degrees but true north is at %.3f by the map conversion, which takes precedence; apps "
+                          "that read TrueNorth alone point north wrong." % (north, conv["rotation"] if expected is None else expected))
         elif site_out is not None and abs(north) > GEOREF_ANGLE and abs(_geo_wrap(north - site_out["rotation"])) <= GEOREF_ANGLE:
             issue("true_north_repeats_site", "warning", "TrueNorth turns the model %.3f degrees, as much as the IfcSite's placement does: an app that applies "
                   "both turns it twice (a known export fault). Compare with the other models of the federation; when the site's turn alone is right, "
@@ -42637,21 +42786,33 @@ def migrate_schema(model, schema="IFC4X3_ADD2"):
     return result, report
 
 
-# The view definition the header of a written file declares, per schema: the names buildingSMART's validation service accepts are
-# CoordinationView_V2.0 for IFC2X3 and ReferenceView_V1.2 for IFC4, the base views those schemas have. IFC4X3_ADD2 accepts only
-# ReferenceView and Alignment-basedView, and bSI rule IFC430 places IfcExtrudedAreaSolid, IfcMaterialLayerSetUsage,
-# IfcRelConnectsPathElements and IfcRelSpaceBoundary outside the IFC4.3 Reference View, so there the header says 'ViewDefinition
-# [notYetAssigned]', the neutral form of buildingSMART's own example files, rather than claim a view the file does not follow.
-HEADER_VIEWS = {"IFC2X3": "CoordinationView_V2.0", "IFC4": "ReferenceView_V1.2", "IFC4X3": None}
+# The view definition the header of a written file declares, per schema: CoordinationView_V2.0 for IFC2X3, the base view it has, and none for
+# IFC4 and IFC4X3 (P-1040, 1.82.0; IFC4 said ReferenceView_V1.2 before). The Reference View takes no openings that are not cut out of the bodies,
+# and of IFC4X3 bSI rule IFC430 places IfcExtrudedAreaSolid, IfcMaterialLayerSetUsage, IfcRelConnectsPathElements and IfcRelSpaceBoundary
+# outside it. So the header says 'ViewDefinition [notYetAssigned]', the neutral form of buildingSMART's own example files, rather than claim a view
+# the file does not follow. The names in HEADER_VALID are the ones buildingSMART's validation service knows (valid_descriptions.yaml); of
+# any other, notYetAssigned too, its header check remarks that it is not a view of the schema.
+HEADER_VIEWS = {"IFC2X3": "CoordinationView_V2.0", "IFC4": None, "IFC4X3": None}
 HEADER_VALID = {"IFC2X3": ("CoordinationView_V2.0", "SpaceBoundaryAddonView", "BasicFMHandoverView", "StructuralAnalysisView"),
                 "IFC4": ("ReferenceView_V1.2", "IFC4Precast"), "IFC4X3": ("ReferenceView", "Alignment-basedView")}
 # What programs write for a person or an organisation nobody gave.
+HEADER_OWN = ("Dataspatium", "Dataregium", "ifc-model-ops")  # an originating system that begins so wrote the header's view itself
 HEADER_PLACEHOLDERS = ("", "none", "unknown", "undefined", "not defined", "not specified", "nobody", "n/a", "-", "?")
+
+
+def _header_own_view(model, *names):
+    """Whether an IFC4 file says ReferenceView_V1.2 only because this core wrote it, as it did before 1.82.0, and has openings the bodies are not cut
+    for, which that view does not take: its originating system is ours or the host's (`names`: its developer and name)."""
+    origin = str(model.header.file_name.originating_system or "").strip()
+    ours = any(origin.startswith(x) for x in HEADER_OWN + tuple(n for n in names if n))
+    said = [e for e in map(str, model.header.file_description.description or ()) if e.strip().startswith("ViewDefinition")]
+    return (ours and str(model.schema).upper() == "IFC4" and [re.sub(r"\s", "", e) for e in said] == ["ViewDefinition[ReferenceView_V1.2]"]
+            and bool(model.by_type("IfcRelVoidsElement")))
 
 
 def _header_view(entries, schema, new):
     """FILE_DESCRIPTION.description: the entries (Comment, ExchangeRequirement, Option ...) kept, and the ViewDefinition entry the
-    schema's (HEADER_VIEWS) on a new file, or on a file whose own names no view the validation service accepts for its schema; a file's
+    schema's (HEADER_VIEWS) on a new file, one whose view was only ours (_header_own_view), or a file whose own names no view the validation service accepts for its schema; a file's
     valid view stays, since it is its author's statement."""
     entries = [str(e) for e in (entries or ()) if str(e).strip()]
     views = [e for e in entries if e.strip().startswith("ViewDefinition")]
@@ -42700,7 +42861,7 @@ def set_header(model, file_name=None, *, application=None, author=None, organiza
     given = {k: str((application or {}).get(k) or "").strip()[:255] for k in ("name", "version", "developer")}
     if application is not None and not given["name"]:
         raise ModelOpsError("application is {name, version, developer}, and its name is required")
-    header.file_description.description = _header_view(header.file_description.description, schema, new)
+    header.file_description.description = _header_view(header.file_description.description, schema, new or _header_own_view(model, given["developer"], given["name"]))
     header.file_description.implementation_level = "2;1"
     said = str(name.name or "") if file_name is None else str(file_name)
     name.name = said.replace("\\", "/").rsplit("/", 1)[-1] or "model.ifc"
@@ -42749,5 +42910,5 @@ def _header_anonymise(model):
 ChangeSet = _ChangeSet
 topology = _ifc_topology
 __all__ = ["FORM", "__version__", "ModelOpsError", "DataspatiumError", "ChangeSet", "named_in", "service_lives", "topology", "new_model", "facts", "read_properties", "FACT_CLASSES",
-           "derived_global_id", "catalogue", "entity_attributes", "merge_models", "MERGE_CHOICES", "MERGE_PLACEMENTS", "MERGE_NAMED", "MERGE_UNIT_CHOICES", "georeference_report", "migrate_schema", "MIGRATE_SCHEMAS",
+           "derived_global_id", "meridian_convergence", "catalogue", "entity_attributes", "merge_models", "MERGE_CHOICES", "MERGE_PLACEMENTS", "MERGE_NAMED", "MERGE_UNIT_CHOICES", "georeference_report", "migrate_schema", "MIGRATE_SCHEMAS",
            "set_header", "header_facts"]

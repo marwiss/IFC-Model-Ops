@@ -37,6 +37,7 @@ from test_georef import placed_model, turn_site  # noqa: E402
 from test_merge import SCHEMAS, copy, reopened  # noqa: E402
 
 MM = 0.001
+NORTH = 2.63194  # the meridian convergence at SITE in degrees, by the projection of test_true_north
 
 
 def walls(prefix):
@@ -65,9 +66,9 @@ def millimetres(model):
     scale = model.by_type("IfcMapConversion")[0]
     keep = (scale.Eastings, scale.Northings, scale.OrthogonalHeight)
     out = ifcopenshell.util.unit.convert_file_length_units(model, "MILLIMETRE")
-    c = out.by_type("IfcMapConversion")[0]
-    c.Eastings, c.Northings, c.OrthogonalHeight = keep
-    c.Scale = 0.001
+    for c in out.by_type("IfcMapConversion"):  # one a context, since a wall's Axis is in the Plan context (1.82.0)
+        c.Eastings, c.Northings, c.OrthogonalHeight = keep
+        c.Scale = 0.001
     metre = c.TargetCRS.MapUnit
     if metre is None or getattr(metre, "Prefix", None):
         c.TargetCRS.MapUnit = out.create_entity("IfcSIUnit", UnitType="LENGTHUNIT", Name="METRE")
@@ -138,9 +139,10 @@ class MapPlacementTest(unittest.TestCase):
                     sets = [p.Name for p in merged.by_type("IfcPropertySet") if p.Name.lower().startswith("epset_")]
                     self.assertEqual(sorted(sets), ["ePSet_MapConversion", "ePSet_ProjectedCRS"], "the first file's alone")
                 else:
-                    self.assertEqual(len(merged.by_type("IfcMapConversion")), 1)
+                    self.assertEqual(len(merged.by_type("IfcMapConversion")), 2, "the Model's and the Plan's")
                     self.assertEqual(len(merged.by_type("IfcProjectedCRS")), 1)
-                self.assertEqual(sum(1 for c in merged.by_type("IfcGeometricRepresentationContext", include_subtypes=False) if c.TrueNorth is not None), 0, "the site turns nothing")
+                for c in merged.by_type("IfcGeometricRepresentationContext", include_subtypes=False):
+                    self.assertAlmostEqual(core._geo_north_rotation(c), -NORTH, places=3, msg="the site turns nothing, so only the convergence is left")
 
     def test_turned_base_and_turned_site(self):
         """A base that is turned on the map itself, and another model that is turned both in its IfcSite and in its conversion."""
@@ -162,7 +164,7 @@ class MapPlacementTest(unittest.TestCase):
                 self.assertAlmostEqual(report["inputs"][0]["placement"]["rotation"], 145.95, places=6)
                 if schema != "IFC2X3":
                     north = merged.by_type("IfcGeometricRepresentationContext", include_subtypes=False)[0].TrueNorth
-                    self.assertAlmostEqual(core._geo_north_rotation(merged.by_type("IfcGeometricRepresentationContext", include_subtypes=False)[0]), -112.25, places=9)
+                    self.assertAlmostEqual(core._geo_north_rotation(merged.by_type("IfcGeometricRepresentationContext", include_subtypes=False)[0]), -112.25 - NORTH, places=3)
                     self.assertEqual(len(north.DirectionRatios), 2, "the base's own TrueNorth stays")
 
     def test_millimetres_and_grid_scale(self):
@@ -172,15 +174,16 @@ class MapPlacementTest(unittest.TestCase):
         self.assertAlmostEqual(report["inputs"][0]["placement"]["offset"][0], 154.687, places=6, msg="the report is in metres")
         base, house = model_of("IFC4", "S", SITE), model_of("IFC4", "H", HOUSE)
         for m in (base, house):
-            m.by_type("IfcMapConversion")[0].Scale = 0.99962
+            for c in m.by_type("IfcMapConversion"):
+                c.Scale = 0.99962
         _, report = self.check(base, [house])
         self.assertAlmostEqual(report["inputs"][0]["placement"]["offset"][0], 154.687 / 0.99962, places=6)
         base, house = model_of("IFC4X3_ADD2", "S", SITE), model_of("IFC4X3_ADD2", "H", HOUSE)
         for m in (base, house):
-            c = m.by_type("IfcMapConversion")[0]
-            values = {k: getattr(c, k) for k in ("SourceCRS", "TargetCRS", "Eastings", "Northings", "OrthogonalHeight", "XAxisAbscissa", "XAxisOrdinate", "Scale")}
-            m.remove(c)
-            m.create_entity("IfcMapConversionScaled", **values, FactorX=0.99962, FactorY=0.99962, FactorZ=1.0)
+            for c in m.by_type("IfcMapConversion"):
+                values = {k: getattr(c, k) for k in ("SourceCRS", "TargetCRS", "Eastings", "Northings", "OrthogonalHeight", "XAxisAbscissa", "XAxisOrdinate", "Scale")}
+                m.remove(c)
+                m.create_entity("IfcMapConversionScaled", **values, FactorX=0.99962, FactorY=0.99962, FactorZ=1.0)
         self.check(base, [house])
 
     def test_map_coordinates_in_the_geometry(self):
@@ -236,9 +239,11 @@ class MapPlacementTest(unittest.TestCase):
 
     def test_context_that_comes_along(self):
         """A Plan context only the other model has gets the first file's conversion and TrueNorth, not the other's (GRF001)."""
-        base = model_of("IFC4", "S", (674032.418, 6580821.973, 12.4, 5.0))
+        base = placed_model("IFC4")  # without walls, and so without a Plan context
+        core.ChangeSet(base).apply(walls("S")[:1])
+        put(base, 674032.418, 6580821.973, 12.4, 5.0)
         house = model_of("IFC4", "H")
-        plan = ifcopenshell.api.context.add_context(house, context_type="Plan")
+        plan = next(c for c in house.by_type("IfcGeometricRepresentationContext", include_subtypes=False) if c.ContextType == "Plan")
         line = house.createIfcPolyline([house.createIfcCartesianPoint([0.0, 0.0]), house.createIfcCartesianPoint([12.0, 0.0])])
         shape = house.by_type("IfcWall")[0].Representation
         shape.Representations = shape.Representations + (house.createIfcShapeRepresentation(plan, "FootPrint", "Curve2D", [line]),)
@@ -247,7 +252,7 @@ class MapPlacementTest(unittest.TestCase):
         self.assertEqual(report["inputs"][0]["contexts_added"], 1)
         self.assertEqual({c.Eastings for c in merged.by_type("IfcMapConversion")}, {674032.418})
         self.assertEqual(len(merged.by_type("IfcMapConversion")), 2)
-        self.assertEqual({round(core._geo_north_rotation(c), 9) for c in merged.by_type("IfcGeometricRepresentationContext", include_subtypes=False)}, {5.0})
+        self.assertEqual({round(core._geo_north_rotation(c), 3) for c in merged.by_type("IfcGeometricRepresentationContext", include_subtypes=False)}, {round(5.0 - NORTH, 3)})
 
     def refused(self, code, base, others):
         with self.assertRaises(core.ModelOpsError) as caught:

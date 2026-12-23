@@ -52,6 +52,7 @@ class NestedTest(unittest.TestCase):
                 run(model, {"tool": "update_coverings", "ids": [ceiling.GlobalId], "height": 2.6})
                 self.stands(e, 4, 1, 2.6)
                 self.stands(top, 1, 1, 2.663)
+                self.assertEqual([x.ContainedInStructure[0].RelatingStructure.Name for x in (e, top)], ["Plan 1"] * 2)
                 # Another placement than the ceiling's own, as another program may write it, and a placement two share.
                 e.ObjectPlacement.PlacementRelTo = model.by_type("IfcBuildingStorey")[0].ObjectPlacement
                 e.ObjectPlacement.RelativePlacement.Location.Coordinates = (4.0, 1.0, 2.55)
@@ -145,6 +146,7 @@ class NestedTest(unittest.TestCase):
                 self.stands(end, 1, 3, 3 + 3.5 * TAN)
                 self.stands(deep, 1, 2.5, 3 + 3 * TAN)
                 self.assertEqual({host_of(x).is_a() for x in (end, deep)}, {"IfcSlab"})
+                self.assertEqual([x.ContainedInStructure[0].RelatingStructure.Name for x in (e, end, deep)], ["Plan 1"] * 3)
                 self.assertEqual(len([n for n in cs.notes if "moved over to" in n]), 2)
                 self.assertEqual(len([n for n in cs.notes if "for which the new roof has no face" in n]), 1)
                 self.assertEqual(rule_errors(model), [])
