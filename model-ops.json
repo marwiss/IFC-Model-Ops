@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.63.0",
+  "catalogue": "1.64.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -15114,6 +15114,45 @@
         {
           "tool": {"id": "new-6", "line": [[6, 0], [6, 10]]},
           "operation": {"tool": "split_slab", "id": "new-6", "line": [[6, 0], [6, 10]]}
+        }
+      ]
+    },
+    {
+      "name": "reference_elements",
+      "since": "1.64.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Let elements belong to further storeys beside the one that contains them.",
+      "description": "Let elements or spaces (ids or refs) belong to further storeys or other spatial elements beside the one that contains them (IfcRelReferencedInSpatialStructure), such as a column, a shaft or a facade that goes through several storeys. structures names them: names (a storey also as building/storey), GlobalIds, ids or refs. remove true takes the elements out of those named, or with structures null out of all; false or null adds. What contains them stays (assign changes that) and nothing moves. A storey that an element stands in already, or the building or site around it, is refused, as are openings, types and groups. An element that assign puts in a storey it was referenced in is no longer referenced there.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "reference_elements"},
+          "ids": {"type": "array", "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "minItems": 1, "maxItems": 500},
+          "structures": {"type": ["array", "null"], "items": {"type": ["integer", "string"], "minimum": 1}, "minItems": 1, "maxItems": 500},
+          "remove": {"type": "boolean"}
+        },
+        "required": ["tool", "ids", "structures"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {"type": "array", "items": {"type": ["integer", "string"]}},
+          "structures": {"type": ["array", "null"], "items": {"type": ["integer", "string"]}},
+          "remove": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": ["max_ids"],
+      "examples": [
+        {
+          "tool": {"ids": ["1Kb0aVn4X7yOeWq2PzLmRt"], "structures": ["Plan 2", "Plan 3"], "remove": null},
+          "operation": {"tool": "reference_elements", "ids": ["1Kb0aVn4X7yOeWq2PzLmRt"], "structures": ["Plan 2", "Plan 3"]}
+        },
+        {
+          "tool": {"ids": ["1Kb0aVn4X7yOeWq2PzLmRt"], "structures": null, "remove": true},
+          "operation": {"tool": "reference_elements", "ids": ["1Kb0aVn4X7yOeWq2PzLmRt"], "structures": null, "remove": true}
         }
       ]
     }

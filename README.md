@@ -863,6 +863,10 @@ for every program that models through them: buttons and the mouse, code and AI, 
   them as IFC's lining properties of the same names. `get_parameters` gives a roof's `thickness` and `direction` too.
 - **What goes with a moved element is named** (1.73.0): a step that moves or turns an element, or makes assemblies alike, names the
   openings, doors, windows and parts that go with it among what changed. No operation or field is new.
+- **An element in several storeys** (1.74.0, catalogue 1.64.0): `reference_elements` lets a column, a shaft or a space belong to further
+  storeys or other spatial elements beside the one that contains it (IfcRelReferencedInSpatialStructure), or takes it out of them.
+  `references_of` reads them, with the storeys left to choose. An element that is put in a storey it was referenced in leaves that reference.
+  `move_spatial` names what a storey or building took along among what changed, and `rebase_coordinates` what it wrote a new place or shape.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

@@ -52,6 +52,8 @@ class CarriedTest(unittest.TestCase):
             "edit_element": lambda i: [{"tool": "edit_element", "id": i["B"], "start": [1, 6], "end": [8, 6]}],
             "align_walls": lambda i: [{"tool": "align_walls", "ids": [i["B"]], "to": i["A"], "side": "left"}],
             "edit_storey": lambda i: [{"tool": "edit_storey", "storey": "Plan 1", "elevation": 0.5, "contents": "move"}],
+            "move_spatial": lambda i: [{"tool": "create_spatial", "ifc_class": "IfcBuilding", "parent": None, "name": "Other", "at": [50, 0]},
+                                       {"tool": "move_spatial", "id": "Plan 1", "parent": "new-1", "keep_place": False}],
             "a whole": lambda i: [dict(whole, ids=[i["B"]]), {"tool": "transform_elements", "ids": ["new-1"], "dx": 1, "dy": 0, "dz": 0}],
             "a whole mirrored": lambda i: [dict(whole, ids=[i["B"]]), {"tool": "mirror_elements", "ids": ["new-1"], "start": [0, 9], "end": [1, 9]}],
         }
@@ -66,6 +68,27 @@ class CarriedTest(unittest.TestCase):
                     self.assertGreater(len(moved), 2)
                     said = set(cs.changed) | {r["id"] for r in cs.created}
                     self.assertEqual([model.by_id(k).is_a() + " " + str(model.by_id(k).Name) for k in moved - said], [])
+
+    def test_a_storey_put_elsewhere_where_it_stands(self):
+        """move_spatial with keep_place names the storey and its buildings alone, since nothing in it stands elsewhere."""
+        model, _ids = self.house("IFC4")
+        cs, before = core.ChangeSet(model), self.places(model)
+        cs.apply([{"tool": "create_spatial", "ifc_class": "IfcBuilding", "parent": None, "name": "Other", "at": [50, 0]},
+                  {"tool": "move_spatial", "id": "Plan 1", "parent": "new-1", "keep_place": None}])
+        now = self.places(model)
+        self.assertEqual({k for k in before if now[k] != before[k]}, set())
+        self.assertEqual({model.by_id(k).is_a() for k in cs.changed}, {"IfcBuilding", "IfcBuildingStorey"})
+
+    def test_rebased(self):
+        """rebase_coordinates names what has a placement of its own, relative to nothing, and not what follows it."""
+        model, ids = self.house("IFC4")
+        wall = model.by_id(ids["B"])
+        at = core._cs_placement(wall.ObjectPlacement)
+        wall.ObjectPlacement = model.createIfcLocalPlacement(None, model.createIfcAxis2Placement3D(model.createIfcCartesianPoint(at[3]), None, None))
+        cs = core.ChangeSet(model)
+        cs.apply([{"tool": "rebase_coordinates", "point": [100, 200, 3], "conversion": None, "crs": "EPSG:3006", "confirm": True}])
+        self.assertIn(ids["B"], cs.changed)
+        self.assertNotIn(ids["A"], cs.changed)
 
     def test_alike_assemblies(self):
         """update_alike_assemblies names the door in the wall it moves in another assembly."""

@@ -40,7 +40,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.73.0"
+__version__ = "1.74.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1094,6 +1094,7 @@ OPERATION_FIELDS = {
     "update_alike_assemblies": "id ids confirm",
     "release_assemblies": "ids",
     "split_slab": "id line",
+    "reference_elements": "ids structures remove",
 }
 # ---- the operations' fields: end ----
 
@@ -14976,6 +14977,100 @@ class _Alike:
             self.touch(a)
 
 
+class _References:
+    """The further storeys and other spatial elements an element belongs to beside the one it is contained in
+    (IfcRelReferencedInSpatialStructure), 1.74.0, catalogue 1.64.0."""
+
+    def reference_rels(self, e):
+        """The IfcRelReferencedInSpatialStructure relationships of e, in the order of their ids. Before IFC 4.3 a space may be in one
+        but has no inverse attribute for it."""
+        return sorted((r for r in self.m.get_inverse(e) if r.is_a("IfcRelReferencedInSpatialStructure") and e in (r.RelatedElements or ())), key=lambda r: r.id())
+
+    def further_of(self, e):
+        """The spatial elements e is referenced in itself, in the order of their relationships."""
+        return list({r.RelatingStructure.id(): r.RelatingStructure for r in self.reference_rels(e)}.values())
+
+    def stands_in(self, e):
+        """The spatial element e stands in, a space by IfcRelAggregates and an element by IfcRelContainedInSpatialStructure, itself or
+        through its whole, and what that is in in turn, the nearest first."""
+        import ifcopenshell.util.element as el
+        home = self.whole_of(e) if e.is_a("IfcSpace") else self.container(e)
+        if home is None:
+            return []
+        out = [home] + [w for w in self.wholes(home) if not w.is_a("IfcProject")]
+        held = None if e.is_a("IfcSpace") else el.get_container(e)
+        return out + [held] if held is not None and held not in out else out
+
+    def references_of(self, given):
+        """Where an element or a space (an id, a GlobalId or a ref) belongs: {container, structures, offered}, each spatial element
+        as {id, guid, ifc_class, name, building}: the one it stands in (None for none), those it is referenced in, and the storeys it
+        could be referenced in, from the lowest. A part of an assembly over several storeys stands in the one it is referenced in for that
+        (_part_storey), which is its container here. None for anything else."""
+        e = self.entity(given)
+        if not self.referable(e):
+            return None
+
+        def said(x):
+            b = self.building_of(x) if x.is_a("IfcBuildingStorey") else None
+            return {"id": x.id(), "guid": x.GlobalId, "ifc_class": x.is_a(), "name": _ifc_text(x.Name), "building": _ifc_text(b.Name) if b is not None else None}
+        stands, further = self.stands_in(e), self.further_of(e)
+        taken = {x.id() for x in stands + further}
+        free = sorted((x for x in self.m.by_type("IfcBuildingStorey") if x.id() not in taken), key=lambda x: (_topo_elevation(x, self.scale), x.id()))
+        return {"container": said(stands[0]) if stands else None, "structures": [said(x) for x in further if x not in stands[:1]], "offered": [said(x) for x in free]}
+
+    @staticmethod
+    def referable(e):
+        """Whether e is what reference_elements refers: an element that is no opening or other feature, or a space."""
+        return e.is_a("IfcSpace") or (e.is_a("IfcElement") and not e.is_a("IfcFeatureElement"))
+
+    def op_reference_elements(self, op):
+        """Elements and spaces (ids) made to belong to further spatial elements (structures: names, a storey also as building/storey,
+        GlobalIds, ids or refs) beside the one that contains them, such as a column, a shaft or a staircase that goes through several
+        storeys: IfcRelReferencedInSpatialStructure, one relationship for each spatial element. remove true takes them out of those
+        named, or with structures null of every one. What contains them stays and nothing moves. A spatial element that an element
+        stands in already, itself or through its whole or a spatial element inside it, is refused, since IFC has the reference for the
+        others; one it is referenced in already, or not when it is taken out, is passed over with a note."""
+        remove, given = op.get("remove") is True, op.get("structures")
+        if given is not None and (not isinstance(given, (list, tuple)) or not given):
+            raise DataspatiumError("structures must be a list of storeys or other spatial elements%s" % (", or null for all" if remove else ""))
+        if given is None and not remove:
+            raise DataspatiumError("structures must name the storeys or other spatial elements to reference the elements in")
+        items = list({e.id(): e for e in self.elements(op)}.values())
+        for e in items:
+            if not self.referable(e):
+                raise DataspatiumError("%s is not referenced in storeys: elements and spaces are, not openings, types, groups nor the rest of the spatial structure" % self.full_label(e))
+        to = []
+        for g in given or ():
+            if g is None or isinstance(g, bool) or (isinstance(g, str) and not g.strip()):
+                raise DataspatiumError("each of structures names a storey or another spatial element: its name, building/storey, GlobalId, id or ref")
+            s = self.spatial_parent(g)
+            if s.is_a("IfcProject"):
+                raise DataspatiumError("the project holds no elements; name a site, a building, a storey, a space or a zone")
+            if s not in to:
+                to.append(s)
+        done, passed = 0, []
+        for e in items:
+            further, stands = self.further_of(e), [] if remove else self.stands_in(e)
+            for s in to if given is not None else further:
+                if s in stands or s == e:
+                    raise DataspatiumError("%s stands in %s already; a reference is for the others it belongs to" % (self.full_label(e), self.full_label(s)))
+                if (s in further) != remove:
+                    passed.append((e, s))
+                    continue
+                if remove:
+                    for r in [r for r in self.reference_rels(e) if r.RelatingStructure == s]:
+                        self.leave_list(r, "RelatedElements", e)
+                else:
+                    self.refer_to(s, [e])
+                self.touch(e)
+                self.touch(s)
+                done += 1
+        if not done:
+            raise DataspatiumError("nothing changed: %s" % ("none of the elements is referenced there" if remove else "the elements are referenced there already"))
+        for e, s in passed:
+            self.notes.append("%s is %sreferenced in %s%s" % (self.full_label(e), "not " if remove else "", self.full_label(s), "" if remove else " already"))
+
+
 class _SlabSplits:
     """A slab parted along a line (1.72.0, catalogue 1.63.0), with what stands in it, lies on it and is connected to it."""
     MIN_SLAB_PART = 0.01  # square metres: the least part split_slab makes
@@ -15227,7 +15322,7 @@ class _SlabSplits:
             self.touch(other)
 
 
-class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Alignments, _SecondBoundaries, _Structures, _Resources, _Objectives, _Layers, _FaceStyles, _Pipes, _Takeovers, _Framing, _Rebars, _RoomFinishes, _RoomParts, _Earthworks, _Grading, _Leaders, _DrawingAxes, _Pictures, _PlanSymbols, _Arrays, _Wholes, _Alike, _SlabSplits):
+class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Alignments, _SecondBoundaries, _Structures, _Resources, _Objectives, _Layers, _FaceStyles, _Pipes, _Takeovers, _Framing, _Rebars, _RoomFinishes, _RoomParts, _Earthworks, _Grading, _Leaders, _DrawingAxes, _Pictures, _PlanSymbols, _Arrays, _Wholes, _Alike, _References, _SlabSplits):
     """Applies a change set to an IfcOpenShell model and reports what it created, changed and deleted.
 
     The operations are the form "dataspatium-tools/1", which Dataregium takes in a change proposal as well; new operations and fields
@@ -16181,6 +16276,13 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
 
         a step that moves an element (transform_elements, rotate_elements, mirror_elements, update_alike_assemblies, edit_storey with
         contents move) names what goes with it among what changed too: its openings, their doors and windows, and its parts (borne).
+
+    Since 1.74.0 (catalogue 1.64.0):
+
+        reference_elements {ids, structures, remove}
+            elements and spaces belong to further storeys or other spatial elements beside the one that contains them (_References).
+        move_spatial names what the moved element holds among what changed when it stands elsewhere, and rebase_coordinates what has a
+        placement or a shape of its own that it wrote.
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
@@ -16680,6 +16782,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
     def contain(self, e, storey):
         import ifcopenshell.api.spatial
         ifcopenshell.api.spatial.assign_container(self.m, products=[e], relating_structure=storey)
+        # 1.74.0: what is contained there is not referenced there too, as a column put in the upper of its two storeys was
+        for r in [r for r in (getattr(e, "ReferencedInStructures", None) or ()) if r.RelatingStructure == storey]:
+            self.leave_list(r, "RelatedElements", e)
 
     # -- geometry, in file units
     def point(self, x, y, z=None):
@@ -24618,6 +24723,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             for x, world in loose:
                 self.set_local(x.ObjectPlacement, _cs_compose(_cs_invert(_cs_placement(x.ObjectPlacement.PlacementRelTo)), _cs_compose(turn, world)))
             far = math.dist(before[3], after[3]) * self.scale
+            if any(abs(a - b) > 1e-9 for m, n in zip(before, after) for a, b in zip(m, n)):  # 1.74.0: what it holds stands elsewhere too
+                for x in self.held_deep(e, below):
+                    self.touch(x)
         self.take_in(parent, [e], True)
         self.fit_spatial(e, parent)
         for x in below:
@@ -24633,6 +24741,16 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
     def loose_in(self, e, below):
         """What the spatial elements `below` (e among them) hold that is not placed, directly or through others, relative to e, as
         [(object, its absolute matrix)], only the outermost of those placed in each other; a refusal where one cannot be moved."""
+        items = {p.id(): p for p in self.held_deep(e, below)}
+        loose = [p for p in items.values() if getattr(p, "ObjectPlacement", None) is not None and not self.placed_in(p, e)]
+        for p in loose:
+            if not self.movable(p):
+                raise DataspatiumError("%s has a placement that cannot be moved along; give keep_place true" % self.full_label(p))
+        return [(p, _cs_placement(p.ObjectPlacement)) for p in loose if not any(q.id() != p.id() and self.placed_in(p, q) for q in loose)]
+
+    def held_deep(self, e, below):
+        """What the spatial elements `below` (e among them) hold: the others among them, and the elements contained in them with their
+        parts, components, openings, doors and windows."""
         items = {}
         for x in below:
             for p in ([x] if x.id() != e.id() else []) + self.held_by(x)[0]:
@@ -24644,11 +24762,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 o = r.RelatedOpeningElement
                 for q in [o] + [f.RelatedBuildingElement for f in getattr(o, "HasFillings", None) or ()]:
                     items[q.id()] = q
-        loose = [p for p in items.values() if getattr(p, "ObjectPlacement", None) is not None and not self.placed_in(p, e)]
-        for p in loose:
-            if not self.movable(p):
-                raise DataspatiumError("%s has a placement that cannot be moved along; give keep_place true" % self.full_label(p))
-        return [(p, _cs_placement(p.ObjectPlacement)) for p in loose if not any(q.id() != p.id() and self.placed_in(p, q) for q in loose)]
+        return list(items.values())
     # ---- elements nested, and a spatial element moved: end ---------------------------------------------------------------------
 
     def spatial_above(self, e, ifc_class):
@@ -34463,7 +34577,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         too (the double offset of some exports). A model without a conversion gets one to crs (an EPSG code) with the project's axes
         along the map's, that is its coordinates were the map's; without crs it is refused, since the offset would be lost. Without a
         point the south-west corner of the placements, rounded down to whole hundreds of metres, and height 0 are taken, and the
-        step is refused when that is within GEOREF_FAR of the origin already."""
+        step is refused when that is within GEOREF_FAR of the origin already. Named among what changed are the sites and what has a
+        placement or a shape of its own that was written anew (1.74.0); what is placed relative to those follows and is not, since
+        nothing in a building stands otherwise to the rest of it."""
         conversion = str(op.get("conversion") or "move").strip().lower()
         if conversion not in self.CONVERSIONS:
             raise DataspatiumError("conversion must be move (the map conversion takes the point up) or keep (it has the offset already)")
@@ -34500,12 +34616,12 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             olds.append(p.RelativePlacement)
             p.RelativePlacement = self.axis_of(self.rounded(_cs_compose(back, _cs_axes(p.RelativePlacement))))
             for e in getattr(p, "PlacesObject", None) or ():
-                self._step_touched.add(e.id())
+                self.touch(e)
             tops += 1
         for e in self.m.by_type("IfcProduct"):
             if e.ObjectPlacement is None and e.Representation is not None:
                 e.ObjectPlacement = self.m.createIfcLocalPlacement(None, self.axis_of(self.rounded(back)))
-                self._step_touched.add(e.id())
+                self.touch(e)
                 tops += 1
         for old in {o.id(): o for o in olds if o is not None}.values():
             self.drop(old)
@@ -34516,6 +34632,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             base = _cs_invert(_cs_placement(p))
             for c, m in world:
                 self.set_local(c, _cs_compose(base, m))
+            for x in [p] + [c for c, _ in world]:
+                for e in getattr(x, "PlacesObject", None) or ():
+                    self.touch(e)
         if conversion == "move":
             if before is None:
                 self.write_conversion({"new": True, "crs": crs}, {"eastings": point[0], "northings": point[1], "height": point[2], "rotation": 0.0, "scale": self.scale}, [])
@@ -34634,7 +34753,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             base = _cs_invert(_cs_placement(e.ObjectPlacement))
             for p, m in world:
                 self.set_local(p, _cs_compose(base, m))
-            self._step_touched.add(e.id())
+            self.touch(e)
             done.append(e)
         return done, left
 
