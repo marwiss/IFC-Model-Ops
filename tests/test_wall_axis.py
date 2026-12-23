@@ -48,7 +48,7 @@ class WallAxisTest(unittest.TestCase):
 
     def test_a_georeferenced_model(self):
         model = house("IFC4")
-        run(model, {"tool": "set_site", "crs": "EPSG:3006", "eastings": 500000, "northings": 6500000, "elevation": 10}, *walls())
+        run(model, {"tool": "set_site", "latitude": 58.6, "longitude": 15.0, "crs": "EPSG:3006", "eastings": 500000, "northings": 6500000, "elevation": 10}, *walls())
         self.assertEqual(sorted(c.SourceCRS.ContextType for c in model.by_type("IfcMapConversion")), ["Model", "Plan"])
         self.assertEqual(rule_errors(model), [])
 
