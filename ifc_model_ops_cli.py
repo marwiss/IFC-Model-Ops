@@ -455,7 +455,10 @@ def merge_files(base, others, output, guid_conflict="new", placement="map", name
     except core.ModelOpsError as exc:
         found = getattr(exc, "report", None) or {}
         code = getattr(exc, "code", None)
-        hint = None if code else "Convert the models to the base's schema and units first, or choose another --guid-conflict."
+        if code:  # the catalogue's hint, which names no surface's way of saying it, with this one's flag
+            hint = ERROR_CODES[code] + (" Origin to origin is --placement origin." if code.startswith("georef_") else "")
+        else:
+            hint = "Convert the models to the base's schema and units first, or choose another --guid-conflict."
         return {"ok": False, "errors": [error(code or "model_error", str(exc), hint=hint)], "issues": found.get("issues")}, 1
     err = save_model(merged, output)
     if err:
