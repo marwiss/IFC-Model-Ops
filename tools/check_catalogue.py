@@ -274,7 +274,9 @@ MAKES = {"define_type": "type", "append_type": "type", "lift_type": "type", "def
          "create_site": "site", "create_grid": "grid", "create_dimension": "annotation", "create_spatial": "spatial",
          "create_group": "group", "create_port": "port", "create_work_schedule": "schedule", "create_task": "phase",
          "create_cost_schedule": "cost_schedule", "create_cost_item": "cost_item", "create_context": "context",
-         "create_work_calendar": "calendar", "create_alignment": "alignment"}
+         "create_work_calendar": "calendar", "create_alignment": "alignment",
+         "create_structural_model": "structural_model", "create_structural_connection": "node", "create_structural_member": "member",
+         "create_load_group": "load_group", "create_structural_load": "load", "create_resource": "resource", "create_objective": "objective"}
 # The kinds a ref may name, by field, and by operation and field where the operation takes fewer or more.
 TAKES = {"type": ("type",)}
 TAKES_BY_OPERATION = {("cut_terrain", "id"): ("terrain",), ("copy_building", "id"): ("building",), ("create_existing_building", "building"): ("building",), ("set_reference_designation", "designations.id"): ("type", "element", "terrain", "building"),
@@ -297,6 +299,15 @@ TAKES_BY_OPERATION = {("cut_terrain", "id"): ("terrain",), ("copy_building", "id
                       ("edit_alignment", "id"): ("alignment",), ("set_stationing", "id"): ("alignment",), ("place_along", "alignment"): ("alignment",),
                       ("create_element", "shape.alignment.id"): ("alignment",), ("compute_space_boundaries", "spaces"): ("spatial",),
                       ("create_context", "parent"): ("context",),
+                      **{(op, "model"): ("structural_model",) for op in ("create_structural_connection", "create_structural_member", "create_load_group")},
+                      ("create_structural_model", "building"): ("building",), ("create_structural_connection", "members"): ("member",),
+                      ("create_load_group", "groups.id"): ("load_group",), ("edit_structural_item", "groups.id"): ("load_group",),
+                      ("create_structural_load", "on"): ("node", "member"), ("create_structural_load", "group"): ("load_group",),
+                      ("edit_structural_item", "id"): ("structural_model", "node", "member", "load_group", "load"), ("edit_structural_item", "group"): ("load_group",),
+                      ("create_resource", "parent"): ("resource",), ("edit_resource", "resource"): ("resource",), ("assign_resource", "resource"): ("resource",),
+                      **{(op, "tasks"): ("phase",) for op in ("create_resource", "assign_resource")},
+                      **{(op, "objective"): ("objective",) for op in ("edit_objective", "assign_objective", "remove_objective")},
+                      **{(op, "ids"): ("element", "type", "terrain", "phase", "spatial", "group", "building", "site", "storey") for op in ("create_objective", "assign_objective")},
                       ("set_constituents", "ids"): ("element", "type"), ("set_shape_aspect", "id"): ("element", "type"),
                       ("assign_cost", "ids"): ("element", "terrain", "phase", "spatial"), ("assign_actor", "ids"): ("element", "terrain", "phase", "spatial", "group", "building", "site", "storey")}
 ELEMENTS = ("element", "terrain")

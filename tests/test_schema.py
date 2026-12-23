@@ -95,6 +95,34 @@ class SchemaTest(unittest.TestCase):
         was, now = ([e for e in core.facts(m)["elements"] if "Proxy" not in e["element"]] for m in (old, new))
         self.assertEqual(sorted(map(str, now)), sorted(map(str, was)))
 
+    def test_analysis_models_resources_and_objectives(self):
+        """What 1.63.0 makes in IFC2X3 reads the same in both later schemas: supports held and free, not stiffnesses of -1 and 0, a member's
+        element, a resource's quantity and an objective's metric; the Axis IFC4 requires is set, and told (1.63.0)."""
+        from test_analysis import ResourceTest, frame, op
+        from test_shapes import house, run
+        old = house("IFC2X3")
+        run(old, *frame(True), op("create_element", storey="Plan 1", ifc_class="IfcColumn", name="Post", at=[0, 5], shape={"profile": "rectangle", "x": 0.2, "y": 0.2, "depth": 3}),
+            op("edit_structural_item", id="new-4", element="new-15"))
+        run(old, *ResourceTest.PLAN[:4], op("create_resource", name="Crew", kind="crew", tasks=["Frame"], quantity={"value": 8, "unit": "h"}),
+            op("create_resource", name="Studs", kind="material", quantity={"value": 2.5, "unit": "m3"}),
+            op("create_objective", name="Rooms", metrics=[{"name": "Area", "benchmark": "GREATERTHANOREQUALTO", "value": 7, "unit": "m2"}]))
+
+        def said(model):
+            cs = core._ChangeSet(model)
+            got = dict(cs.structural_facts(), resources=cs.resource_facts(), objectives=cs.objective_facts())
+            return {k: sorted(({f: x for f, x in r.items() if f != "axis"} for r in v), key=lambda r: str(r["id"])) for k, v in got.items()}
+        was = said(old)
+        for schema in ("IFC4", "IFC4X3_ADD2"):
+            with self.subTest(schema):
+                new, report = core.migrate_schema(old, schema)
+                self.assertEqual(rule_errors(new), [])
+                self.assertEqual(said(new), was)
+                self.assertEqual((report["dropped"], report["lost"], report["unset"], report["filled"]), ({}, {}, {}, {"IfcStructuralCurveMember.Axis": 3}))
+                self.assertEqual((report["mapped"]["IfcRelConnectsStructuralElement > IfcRelAssignsToProduct"], report["mapped"]["IfcStructuralLoadGroup > IfcStructuralLoadCase"]), (1, 2))
+                self.assertEqual(report["guids"]["missing"], [])
+                beam = next(m for m in new.by_type("IfcStructuralCurveMember") if m.Name == "Beam")
+                self.assertEqual(tuple(beam.Axis.DirectionRatios), (0.0, 0.0, 1.0))
+
     def test_refusals(self):
         for now, asked, words in (("IFC4", "IFC2X3", "not taken back from IFC4 to IFC2X3"), ("IFC4X3_ADD2", "IFC4", "not taken back"), ("IFC4", "IFC4", "is IFC4 already"), ("IFC4", "IFC5", "schema must be"),
                                   ("IFC4X3_ADD2", "IFC4X3", "already")):

@@ -39,7 +39,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.62.0"
+__version__ = "1.63.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -842,6 +842,7 @@ LIMITS = {
     "max_alignment_segments": 500,
     "max_alignment_length": 1000000,
     "min_alignment_radius": 1,
+    "max_metrics": 50,
     "max_referents": 1000,
     "max_faces": 100000,
     "max_winders": 20,
@@ -1066,6 +1067,19 @@ OPERATION_FIELDS = {
     "set_stationing": "id referents(distance station incoming_station name:255 increasing)",
     "place_along": "ids alignment distance station spacing offset_lateral offset_vertical rotation follow",
     "compute_space_boundaries": "spaces level",
+    "create_structural_model": "name:200 description:200 predefined_type building",
+    "create_structural_connection": "model name:200 description:200 at support(x y z rx ry rz) members",
+    "create_structural_member": "model name:200 description:200 start end axis start_release end_release outline thickness predefined_type element",
+    "create_load_group": "model name:200 description:200 type action_type action_source coefficient purpose self_weight groups(id factor)",
+    "create_structural_load": "on group name:200 description:200 force end_force moment distance coordinates projected",
+    "edit_structural_item": "id name:200 description:200 at support(x y z rx ry rz) predefined_type axis start_release end_release thickness element force end_force moment distance coordinates projected group action_type action_source coefficient purpose self_weight groups(id factor)",
+    "create_resource": "name:200 kind identification:200 description:200 predefined_type parent tasks work usage quantity(value unit) costs(amount category unit_basis(value unit))",
+    "edit_resource": "resource name:200 identification:200 description:200 work usage quantity(value unit) costs(amount category unit_basis(value unit))",
+    "assign_resource": "resource tasks remove",
+    "create_objective": "name:200 description:200 source:200 grade qualifier aggregator metrics(name:200 benchmark value unit source:200 property(set name:200)) ids",
+    "edit_objective": "objective name:200 description:200 source:200 grade qualifier aggregator metrics(name:200 benchmark value unit source:200 property(set name:200))",
+    "assign_objective": "objective ids remove",
+    "remove_objective": "objective confirm",
 }
 # ---- the operations' fields: end ----
 
@@ -9160,6 +9174,1422 @@ class _SecondBoundaries:
 # ---- second-level space boundaries: end ------------------------------------------------------------------------------------------
 
 
+# ---- the structure as it is analysed (1.63.0, catalogue 1.54.0; Dataspatium's P-764): begin --------------------------------------
+class _Structures:
+    """The operations of an IfcStructuralAnalysisModel: its members as lines and faces between nodes, the supports of the nodes, the
+    loads on both and the load groups, cases and combinations they are in. The items share vertices, as IFC's topology has them, so
+    that a node that moves takes its members and loads along. Lengths are metres in the building the model is placed in, forces kN."""
+    BY_NODES = "the parts of a structural analysis model share one, and move with their nodes (edit_structural_item, at)"
+    NODE_NEAR = 1e-3  # m: how near a member's end a node is the end's own
+    DOFS = ("x", "y", "z", "rx", "ry", "rz")
+    ANALYSIS_TYPES = ("LOADING_3D", "IN_PLANE_LOADING_2D", "OUT_PLANE_LOADING_2D", "NOTDEFINED")
+    CURVE_TYPES = ("RIGID_JOINED_MEMBER", "PIN_JOINED_MEMBER", "CABLE", "TENSION_MEMBER", "COMPRESSION_MEMBER", "NOTDEFINED")
+    SURFACE_TYPES = ("BENDING_ELEMENT", "MEMBRANE_ELEMENT", "SHELL", "NOTDEFINED")
+    LOAD_GROUP_TYPES = ("LOAD_GROUP", "LOAD_CASE", "LOAD_COMBINATION")
+    ACTION_TYPES = ("PERMANENT_G", "VARIABLE_Q", "EXTRAORDINARY_A", "NOTDEFINED")
+    # By load: the class of its values, their names, and the unit's kind of its forces and moments.
+    LOAD_FORMS = {"point": ("IfcStructuralLoadSingleForce", "Force", "Moment", "FORCEUNIT", "TORQUEUNIT"),
+                  "line": ("IfcStructuralLoadLinearForce", "LinearForce", "LinearMoment", "LINEARFORCEUNIT", "LINEARMOMENTUNIT"),
+                  "area": ("IfcStructuralLoadPlanarForce", "PlanarForce", None, "PLANARFORCEUNIT", None)}
+    # The units IFC derives, in newtons, metres and radians.
+    FORCE_UNITS = {"TORQUEUNIT": (1, 1, 0), "LINEARFORCEUNIT": (1, -1, 0), "PLANARFORCEUNIT": (1, -2, 0), "LINEARMOMENTUNIT": (1, 0, 0),
+                   "LINEARSTIFFNESSUNIT": (1, -1, 0), "ROTATIONALSTIFFNESSUNIT": (1, 1, -1)}
+    STRUCTURAL = ("IfcStructuralItem", "IfcStructuralActivity")
+
+    # -- what is given
+    def triple(self, given, key, unit="metres"):
+        if not isinstance(given, (list, tuple)) or len(given) != 3 or not all(_terrain_number(v) for v in given):
+            raise DataspatiumError("%s is [x, y, z] in %s, not %r" % (key, unit, given))
+        if any(abs(v) > 1e9 for v in given):
+            raise DataspatiumError("%s has a number too large" % key)
+        return tuple(float(v) for v in given)
+
+    def structural_model(self, given):
+        """The analysis model a step names, or the model's only one for null."""
+        if given is not None:
+            return self.one_named(given, "model", "IfcStructuralAnalysisModel", "structural analysis model")
+        every = self.m.by_type("IfcStructuralAnalysisModel")
+        if len(every) != 1:
+            raise DataspatiumError("the file has %d structural analysis models: name one in model" % len(every) if every
+                                   else "the file has no structural analysis model: make one with create_structural_model")
+        return every[0]
+
+    @staticmethod
+    def items_of(model, cls="IfcStructuralItem"):
+        return [o for r in (model.IsGroupedBy or ()) for o in r.RelatedObjects if o.is_a(cls)]
+
+    @staticmethod
+    def model_of(item):
+        return next((r.RelatingGroup for r in (item.HasAssignments or ()) if r.is_a("IfcRelAssignsToGroup") and r.RelatingGroup.is_a("IfcStructuralAnalysisModel")), None)
+
+    def put_in(self, group, item, factor=None):
+        """An item put in a group, by the relationship the group has for its kind (IFC4's IfcRelAssignsToGroupByFactor carries a factor)."""
+        if factor is not None:
+            import ifcopenshell.guid
+            return self.m.create_entity("IfcRelAssignsToGroupByFactor", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=[item], RelatingGroup=group, Factor=float(factor))
+        return self.relate("IfcRelAssignsToGroup", group, "RelatingGroup", "RelatedObjects", [item])
+
+    # -- units: kN in, the project's unit in the file
+    def force_unit(self, kind):
+        """How many newtons (with metres and radians) one of the project's unit of the kind is, the unit made when it has none, so that the
+        file says what its numbers count in."""
+        import ifcopenshell.util.unit
+        if self.project_unit(kind) is None:
+            si = lambda what, name: next((u for u in self.m.by_type("IfcSIUnit") if (u.UnitType, u.Prefix, u.Name) == (what, None, name)), None) \
+                or self.m.create_entity("IfcSIUnit", UnitType=what, Name=name)  # noqa: E731
+            if kind == "FORCEUNIT":
+                self.assign_units([si(kind, "NEWTON")])
+            else:
+                powers = zip((("FORCEUNIT", "NEWTON"), ("LENGTHUNIT", "METRE"), ("PLANEANGLEUNIT", "RADIAN")), self.FORCE_UNITS[kind])
+                parts = [self.m.create_entity("IfcDerivedUnitElement", Unit=si(*u), Exponent=n) for u, n in powers if n]
+                self.assign_units([self.m.create_entity("IfcDerivedUnit", Elements=parts, UnitType=kind)])
+        return float(ifcopenshell.util.unit.calculate_unit_scale(self.m, kind) or 1.0)
+
+    def force_read(self, kind):
+        import ifcopenshell.util.unit
+        return float(ifcopenshell.util.unit.calculate_unit_scale(self.m, kind) or 1.0) if self.project_unit(kind) is not None else 1.0
+
+    # -- supports and releases
+    def dofs_given(self, given, key):
+        """A support as given: {dof: True (held), False (free) or a stiffness in kN/m or kNm/rad}, all six."""
+        if not isinstance(given, dict) or set(given) - set(self.DOFS):
+            raise DataspatiumError("%s is {x, y, z, rx, ry, rz}, each true (held), false (free) or a stiffness in kN/m or kNm/rad" % key)
+        out = {}
+        for d in self.DOFS:
+            v = given.get(d)
+            if v is not None and not isinstance(v, bool) and (not _terrain_number(v) or v <= 0):
+                raise DataspatiumError("%s.%s is true (held), false (free) or a stiffness above zero, not %r" % (key, d, v))
+            out[d] = False if v is None else v if isinstance(v, bool) else float(v)
+        return out
+
+    def released(self, given, key):
+        """The dofs a member's end is free in, as a support has them: None for none."""
+        if given is None or given == []:
+            return None
+        if not isinstance(given, (list, tuple)) or any(d not in self.DOFS for d in given):
+            raise DataspatiumError("%s lists what is free at the end of the member, of %s in its own axes, such as [\"ry\", \"rz\"] for a hinge" % (key, ", ".join(self.DOFS)))
+        if {"x", "y", "z"} <= set(given):
+            raise DataspatiumError("%s frees every movement, so the member would not be joined there" % key)
+        return {d: d not in given for d in self.DOFS}
+
+    def write_condition(self, e, dofs):
+        """The IfcBoundaryNodeCondition of a node or of a member's end, or none when nothing is held; the old one goes."""
+        old, e.AppliedCondition = e.AppliedCondition, None
+        self.drop(old)
+        if dofs is None or not any(dofs.values()):
+            return
+        names = {d: ("Rotational" if d[0] == "r" else "Linear" if self.m.schema == "IFC2X3" else "Translational") + "Stiffness" + d[-1].upper() for d in self.DOFS}
+        values = {}
+        for d, v in dofs.items():
+            kind, measure = ("ROTATIONALSTIFFNESSUNIT", "IfcRotationalStiffnessMeasure") if d[0] == "r" else ("LINEARSTIFFNESSUNIT", "IfcLinearStiffnessMeasure")
+            number = None if isinstance(v, bool) else v * 1000.0 / self.force_unit(kind)
+            if self.m.schema == "IFC2X3":  # there 0 is free and -1 held
+                values[names[d]] = (-1.0 if v else 0.0) if number is None else number
+            else:
+                values[names[d]] = self.m.create_entity("IfcBoolean", v) if number is None else self.m.create_entity(measure, number)
+        e.AppliedCondition = self.m.create_entity("IfcBoundaryNodeCondition", **values)
+
+    def read_condition(self, c):
+        """write_condition's dofs of a condition; None for none or one of another class."""
+        if c is None or not c.is_a("IfcBoundaryNodeCondition"):
+            return None
+        out = {}
+        for d in self.DOFS:
+            v = getattr(c, ("Rotational" if d[0] == "r" else "Linear" if self.m.schema == "IFC2X3" else "Translational") + "Stiffness" + d[-1].upper())
+            v = getattr(v, "wrappedValue", v)
+            if v is None or isinstance(v, bool):
+                out[d] = bool(v)
+            elif self.m.schema == "IFC2X3" and v <= 0:
+                out[d] = v < 0
+            else:
+                out[d] = float("%.9g" % (v * self.force_read("ROTATIONALSTIFFNESSUNIT" if d[0] == "r" else "LINEARSTIFFNESSUNIT") / 1000.0))
+        return out
+
+    # -- shapes: vertices, edges and faces the items share
+    def reference_context(self):
+        subs = [c for c in self.m.by_type("IfcGeometricRepresentationSubContext") if c.ContextIdentifier == "Reference"]
+        if subs:
+            return subs[0]
+        import ifcopenshell.api.context
+        return ifcopenshell.api.context.add_context(self.m, context_type="Model", context_identifier="Reference", target_view="GRAPH_VIEW", parent=self.model_context())
+
+    def model_placement(self, model):
+        """The placement every item of an analysis model shares: its SharedPlacement (IFC4 and later), or the one its items have, or a
+        new one in the building it serves."""
+        if self.m.schema == "IFC2X3":  # there a placement places one product (PlacesObject is [1:1]): each its own, all in the same place
+            own = next((i.ObjectPlacement for i in self.items_of(model) if i.ObjectPlacement is not None and i.ObjectPlacement.is_a("IfcLocalPlacement")), None)
+            if own is not None:
+                return self.m.createIfcLocalPlacement(own.PlacementRelTo, own.RelativePlacement)
+        shared = getattr(model, "SharedPlacement", None)
+        if shared is None:
+            shared = next((i.ObjectPlacement for i in self.items_of(model) if i.ObjectPlacement is not None), None)
+        if shared is None:
+            served = [b for r in list(getattr(model, "ServicesBuildings", None) or ()) for b in r.RelatedBuildings] + [r.RelatingStructure for r in getattr(model, "ReferencedInStructures", None) or ()]
+            shared = self.placement(getattr(served[0], "ObjectPlacement", None) if served else None, 0.0, 0.0, 0.0)
+        if hasattr(model, "SharedPlacement") and model.SharedPlacement is None:
+            model.SharedPlacement = shared
+        return shared
+
+    def topology(self, item, kind, shape):
+        """An item given its place and its shape: a Vertex, an Edge or a Face in the Reference context."""
+        rep = self.m.create_entity("IfcTopologyRepresentation", ContextOfItems=self.reference_context(), RepresentationIdentifier="Reference", RepresentationType=kind, Items=[shape])
+        item.Representation = self.m.create_entity("IfcProductDefinitionShape", Representations=[rep])
+
+    @staticmethod
+    def shape_of(item):
+        """The vertex, edge or face an item is; None for one without a shape this reads."""
+        for r in (item.Representation.Representations if item.Representation is not None else ()):
+            for i in r.Items if r.is_a("IfcTopologyRepresentation") else ():
+                if i.is_a("IfcVertexPoint") or i.is_a("IfcEdge") or i.is_a("IfcFaceSurface"):
+                    return i
+        return None
+
+    def at_vertex(self, v):
+        """A vertex's point in metres, in its model's placement."""
+        g = v.VertexGeometry
+        if not g.is_a("IfcCartesianPoint"):
+            return None
+        return tuple(float("%.12g" % (c * self.scale)) for c in tuple(g.Coordinates) + (0.0,) * (3 - len(g.Coordinates)))
+
+    def ends_of(self, edge):
+        """The vertices an edge goes from and to; an oriented edge's in its own direction."""
+        if edge.is_a("IfcOrientedEdge"):
+            a, b = self.ends_of(edge.EdgeElement)
+            return (a, b) if edge.Orientation else (b, a)
+        return edge.EdgeStart, edge.EdgeEnd
+
+    def round_of(self, face):
+        """The vertices round a face's outer bound."""
+        bound = next((b for b in face.Bounds if b.is_a("IfcFaceOuterBound")), face.Bounds[0]).Bound
+        return [self.ends_of(e)[0] for e in bound.EdgeList] if bound.is_a("IfcEdgeLoop") else []
+
+    def vertex(self, p):
+        return self.m.create_entity("IfcVertexPoint", self.point(*[self.u(c) for c in p]))
+
+    def node_at(self, model, p):
+        """The model's node at a point, or None."""
+        for n in self.items_of(model, "IfcStructuralPointConnection"):
+            v = self.shape_of(n)
+            if v is not None and v.is_a("IfcVertexPoint") and self.at_vertex(v) is not None and math.dist(self.at_vertex(v), p) <= self.NODE_NEAR:
+                return n
+        return None
+
+    def new_node(self, model, p, name, ref):
+        n = self.root("IfcStructuralPointConnection", name)
+        n.ObjectPlacement = self.model_placement(model)
+        self.topology(n, "Vertex", self.vertex(p))
+        self.put_in(model, n)
+        self.register(n, ref=ref)
+        return n
+
+    def join_to_node(self, member, node, free=None):
+        """An IfcRelConnectsStructuralMember of a member and a node, with the end's releases; the one they have is kept."""
+        import ifcopenshell.guid
+        rel = next((r for r in (member.ConnectedBy or ()) if r.RelatedStructuralConnection == node), None)
+        if rel is None:
+            rel = self.m.create_entity("IfcRelConnectsStructuralMember", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingStructuralMember=member, RelatedStructuralConnection=node)
+        if free is not None:
+            self.write_condition(rel, free)
+        return rel
+
+    def off_member(self, member, p):
+        """How far a point lies from a member, in metres; None when its shape cannot be read."""
+        shape = self.shape_of(member)
+        if shape is None or shape.is_a("IfcVertexPoint"):
+            return None
+        if shape.is_a("IfcEdge"):
+            a, b = (self.at_vertex(v) for v in self.ends_of(shape))
+            d = [y - x for x, y in zip(a, b)]
+            t = max(0.0, min(1.0, _cs_dot([y - x for x, y in zip(a, p)], d) / (_cs_dot(d, d) or 1.0)))
+            return math.dist(p, [x + t * k for x, k in zip(a, d)])
+        points = [self.at_vertex(v) for v in self.round_of(shape)]
+        if len(points) < 3:
+            return None
+        from shapely.geometry import Point, Polygon
+        o, x, y, n = self.face_axes(points)
+        flat = lambda q: (_cs_dot([k - c for c, k in zip(o, q)], x), _cs_dot([k - c for c, k in zip(o, q)], y))  # noqa: E731
+        return math.hypot(Polygon([flat(q) for q in points]).distance(Point(flat(p))), _cs_dot([k - c for c, k in zip(o, p)], n))
+
+    @staticmethod
+    def face_axes(points):
+        """(origin, x, y, normal) of the plane of an outline, by Newell's sum."""
+        n = [0.0, 0.0, 0.0]
+        for a, b in zip(points, points[1:] + points[:1]):
+            n[0] += (a[1] - b[1]) * (a[2] + b[2])
+            n[1] += (a[2] - b[2]) * (a[0] + b[0])
+            n[2] += (a[0] - b[0]) * (a[1] + b[1])
+        size = math.hypot(*n)
+        if size < 1e-9:
+            raise DataspatiumError("the outline has no area")
+        n = [c / size for c in n]
+        x = max(([q - p for p, q in zip(points[0], b)] for b in points[1:]), key=lambda d: math.hypot(*d))
+        x = [c - _cs_dot(x, n) * k for c, k in zip(x, n)]
+        x = [c / math.hypot(*x) for c in x]
+        return points[0], x, [n[1] * x[2] - n[2] * x[1], n[2] * x[0] - n[0] * x[2], n[0] * x[1] - n[1] * x[0]], n
+
+    def flat_outline(self, given):
+        """A surface member's outline checked: three corners or more, in one plane, that do not cross."""
+        if not isinstance(given, (list, tuple)) or not 3 <= len(given) <= self.MAX_OUTLINE:
+            raise DataspatiumError("outline is the corners of the member's middle plane, 3 to %d [x, y, z] in metres" % self.MAX_OUTLINE)
+        points = [self.triple(p, "outline[%d]" % i) for i, p in enumerate(given)]
+        if len(points) > 3 and math.dist(points[0], points[-1]) <= self.NODE_NEAR:
+            points.pop()
+        if any(math.dist(a, b) <= self.NODE_NEAR for a, b in zip(points, points[1:] + points[:1])):
+            raise DataspatiumError("two corners of the outline after each other are the same point")
+        self.in_plane(points)
+        return points
+
+    def in_plane(self, points):
+        from shapely.geometry import Polygon
+        o, x, y, n = self.face_axes(points)
+        off = max(abs(_cs_dot([k - c for c, k in zip(o, p)], n)) for p in points)
+        if off > self.NODE_NEAR:
+            raise DataspatiumError("the corners do not lie in one plane: one is %.3g m off" % off)
+        if not Polygon([(_cs_dot([k - c for c, k in zip(o, p)], x), _cs_dot([k - c for c, k in zip(o, p)], y)) for p in points]).is_valid:
+            raise DataspatiumError("the outline crosses itself")
+
+    def plane_of_face(self, points):
+        o, x, _, n = self.face_axes(points)
+        return self.m.create_entity("IfcPlane", self.m.createIfcAxis2Placement3D(self.point(*[self.u(c) for c in o]), self.direction(*n), self.direction(*x)))
+
+    def member_axis_given(self, given, a, b):
+        """IfcStructuralCurveMember.Axis: the way its local z leans; up, or for an upright member along x, when none is given."""
+        d = [y - x for x, y in zip(a, b)]
+        size = math.hypot(*d)
+        if given is None:
+            return (1.0, 0.0, 0.0) if math.hypot(d[0], d[1]) < 1e-3 * size else (0.0, 0.0, 1.0)
+        axis = self.triple(given, "axis", "a direction")
+        length = math.hypot(*axis)
+        if length < 1e-9 or abs(_cs_dot(axis, d)) > (1 - 1e-6) * length * size:
+            raise DataspatiumError("axis is the direction of the member's local z and cannot be along the member")
+        return tuple(c / length for c in axis)
+
+    # -- the element a member stands for
+    def stands_for(self, member, element):
+        """The building element a structural member idealises: an IfcRelAssignsToProduct named Context (IFC4 and later), or IFC2X3's
+        IfcRelConnectsStructuralElement; the member takes the material or the profiles of the element when it has none of its own."""
+        import ifcopenshell.guid
+        import ifcopenshell.util.element as el
+        for r in self.element_rels(member):
+            if r.is_a("IfcRelConnectsStructuralElement") or len(r.RelatedObjects) == 1:
+                self.remove_relation(r)
+            else:
+                r.RelatedObjects = [o for o in r.RelatedObjects if o != member]
+        head = {"GlobalId": ifcopenshell.guid.new(), "OwnerHistory": self.owner}
+        if self.m.schema == "IFC2X3":
+            self.m.create_entity("IfcRelConnectsStructuralElement", **head, RelatingElement=element, RelatedStructuralMember=member)
+        else:
+            self.m.create_entity("IfcRelAssignsToProduct", **head, Name="Context", RelatedObjects=[member], RelatingProduct=element)
+        self.touch_old(element)
+        if any(r.is_a("IfcRelAssociatesMaterial") for r in member.HasAssociations or ()):
+            return
+        found = el.get_material(element)
+        if found is not None and found.is_a("IfcMaterialProfileSetUsage"):
+            found = found.ForProfileSet
+        if found is not None and found.is_a("IfcMaterialProfileSet") and member.is_a("IfcStructuralCurveMember"):
+            found = self.m.create_entity("IfcMaterialProfileSetUsage", ForProfileSet=found)
+        elif found is None or not found.is_a("IfcMaterial"):
+            return
+        self.m.create_entity("IfcRelAssociatesMaterial", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=[member], RelatingMaterial=found)
+
+    def element_rels(self, member):
+        return [r for r in self.m.get_inverse(member) if r.is_a("IfcRelConnectsStructuralElement") or (r.is_a("IfcRelAssignsToProduct") and r.RelatingProduct.is_a("IfcElement"))]
+
+    def element_for(self, given):
+        if given is None:
+            return None
+        e = self.entity(given)
+        if not e.is_a("IfcElement") or e.is_a("IfcFeatureElement"):
+            raise DataspatiumError("element is the beam, column, wall or slab the member stands for, not %s #%d" % (e.is_a(), e.id()))
+        return e
+
+    def layered_thickness(self, e):
+        import ifcopenshell.util.element as el
+        found = el.get_material(e, should_skip_usage=True) if e is not None else None
+        return sum(x.LayerThickness for x in found.MaterialLayers) * self.scale if found is not None and found.is_a("IfcMaterialLayerSet") else None
+
+    def thickness_given(self, value):
+        if not _terrain_number(value) or not 0 < value <= self.MAX_DEPTH:
+            raise DataspatiumError("thickness is above zero and at most %g m, not %r" % (self.MAX_DEPTH, value))
+        return float(value)
+
+    # -- the operations
+    def op_create_structural_model(self, op):
+        """An IfcStructuralAnalysisModel with a ref (1.63.0): the analytical model of a building's structure, which it serves, placed in
+        the building's own coordinates (SharedPlacement in IFC4 and later). Members, nodes and loads are put in it by the steps after."""
+        name, [description] = self.own_name(op, "structural analysis model"), self.own_texts(op, "description")
+        kind = self.one_of(op, "predefined_type", self.ANALYSIS_TYPES, "IFC's IfcAnalysisModelTypeEnum") or "LOADING_3D"
+        building = self.building_named(op.get("building"))
+        if any((_ifc_text(g.Name) or "").lower() == name.lower() for g in self.m.by_type("IfcStructuralAnalysisModel")):
+            raise DataspatiumError("the file has a structural analysis model named %r already" % name)
+        e = self.root("IfcStructuralAnalysisModel", name)
+        e.Description, e.PredefinedType = description, kind
+        self.register(e)
+        self.set_served(e, [building])
+        if hasattr(e, "SharedPlacement"):
+            self.model_placement(e)
+        else:
+            self.note_once("IFC2X3 requires a structural analysis model to have items: add its members")
+
+    def op_create_structural_connection(self, op):
+        """A node (IfcStructuralPointConnection) with a ref (1.63.0) at a point, held as `support` says, and joined to the members given that
+        pass through it. A member made later whose end lies there takes the node as its own."""
+        model = self.structural_model(op.get("model"))
+        p = self.triple(op.get("at"), "at")
+        [name, description] = self.own_texts(op, "name", "description")
+        support = self.dofs_given(op["support"], "support") if op.get("support") is not None else None
+        same = self.node_at(model, p)
+        if same is not None:
+            raise DataspatiumError("the model has a node there already, %r (%s): change it with edit_structural_item" % (_ifc_text(same.Name) or "", same.GlobalId))
+        members = [self.entity(x) for x in op.get("members") or ()]
+        for m in members:
+            if not m.is_a("IfcStructuralMember") or self.model_of(m) != model:
+                raise DataspatiumError("members names %s #%d, not a member of the same structural analysis model" % (m.is_a(), m.id()))
+            off = self.off_member(m, p)
+            if off is None or off > self.NODE_NEAR:
+                raise DataspatiumError("the node is not on the member %r%s" % (_ifc_text(m.Name) or "", "" if off is None else ": it is %.3g m from it" % off))
+        node = self.new_node(model, p, name or self.next_name(model, "IfcStructuralPointConnection", "Node"), True)
+        node.Description = description
+        self.write_condition(node, support)
+        for m in members:
+            self.join_to_node(m, node)
+            self.touch_old(m)
+        self.touch_old(model)
+
+    def next_name(self, model, cls, word):
+        taken = {_ifc_text(i.Name) for i in self.items_of(model, cls)}
+        n = 1
+        while "%s %d" % (word, n) in taken:
+            n += 1
+        return "%s %d" % (word, n)
+
+    def op_create_structural_member(self, op):
+        """A member of an analysis model with a ref (1.63.0): a line from start to end (IfcStructuralCurveMember, with a node at each end, the
+        model's own there or a new one) or the outline of its middle plane (IfcStructuralSurfaceMember, joined to the nodes at its corners).
+        Its ends are fixed to their nodes but for the releases given."""
+        model = self.structural_model(op.get("model"))
+        [name, description] = self.own_texts(op, "name", "description")
+        line = op.get("start") is not None or op.get("end") is not None
+        if line == (op.get("outline") is not None):
+            raise DataspatiumError("give start and end for a line member (a beam, a column, a brace), or outline for a surface member (a slab, a wall)")
+        element = self.element_for(op.get("element"))
+        kind = self.one_of(op, "predefined_type", self.CURVE_TYPES if line else self.SURFACE_TYPES, "IFC's enumeration for %s members" % ("line" if line else "surface"))
+        for key in ("thickness",) if line else ("axis", "start_release", "end_release"):
+            if op.get(key) is not None:
+                raise DataspatiumError("%s is for a %s member" % (key, "surface" if line else "line"))
+        if line:
+            a, b = self.triple(op.get("start"), "start"), self.triple(op.get("end"), "end")
+            if math.dist(a, b) <= 10 * self.NODE_NEAR:
+                raise DataspatiumError("the member has no length: start and end are %.3g m apart" % math.dist(a, b))
+            axis = self.member_axis_given(op.get("axis"), a, b)
+            free = [self.released(op.get(k), k) for k in ("start_release", "end_release")]
+            m = self.root("IfcStructuralCurveMember", name or self.next_name(model, "IfcStructuralCurveMember", "Member"))
+            m.ObjectPlacement, m.PredefinedType = self.model_placement(model), kind or "RIGID_JOINED_MEMBER"
+            if hasattr(m, "Axis"):
+                m.Axis = self.direction(*axis)
+            elif op.get("axis") is not None:
+                self.note_once("IFC2X3's structural members have no Axis, so axis is left out")
+            self.register(m)
+            nodes = [self.node_at(model, p) or self.new_node(model, p, self.next_name(model, "IfcStructuralPointConnection", "Node"), False) for p in (a, b)]
+            self.topology(m, "Edge", self.m.create_entity("IfcEdge", *[self.shape_of(n) for n in nodes]))
+            self.put_in(model, m)
+            for n, f in zip(nodes, free):
+                self.join_to_node(m, n, f)
+                self.touch_old(n)
+        else:
+            points = self.flat_outline(op.get("outline"))
+            thickness = self.thickness_given(op["thickness"]) if op.get("thickness") is not None else self.layered_thickness(element)
+            m = self.root("IfcStructuralSurfaceMember", name or self.next_name(model, "IfcStructuralSurfaceMember", "Surface"))
+            m.ObjectPlacement, m.PredefinedType, m.Thickness = self.model_placement(model), kind or "SHELL", self.u(thickness) if thickness else None
+            self.register(m)
+            nodes = [self.node_at(model, p) for p in points]
+            corners = [self.shape_of(n) if n is not None else self.vertex(p) for n, p in zip(nodes, points)]
+            edges = [self.m.create_entity("IfcOrientedEdge", EdgeElement=self.m.create_entity("IfcEdge", v, w), Orientation=True) for v, w in zip(corners, corners[1:] + corners[:1])]
+            bound = self.m.create_entity("IfcFaceOuterBound", self.m.create_entity("IfcEdgeLoop", edges), True)
+            self.topology(m, "Face", self.m.create_entity("IfcFaceSurface", [bound], self.plane_of_face(points), True))
+            self.put_in(model, m)
+            for n in nodes:
+                if n is not None:
+                    self.join_to_node(m, n)
+                    self.touch_old(n)
+        m.Description = description
+        if element is not None:
+            self.stands_for(m, element)
+        self.touch_old(model)
+
+    # -- load groups
+    def load_group(self, given, key="group"):
+        return self.one_named(given, key, "IfcStructuralLoadGroup", "load group")
+
+    def groups_given(self, given, kind, own=None):
+        """A combination's cases or a case's load groups checked: [(group, factor)]."""
+        if not isinstance(given, (list, tuple)) or len(given) > self.MAX_IDS:
+            raise DataspatiumError("groups is a list of {id, factor}")
+        holds = {"LOAD_COMBINATION": ("LOAD_CASE", "LOAD_GROUP"), "LOAD_CASE": ("LOAD_GROUP",)}.get(kind, ())
+        if given and not holds:
+            raise DataspatiumError("a LOAD_GROUP holds loads alone; a LOAD_CASE holds load groups and a LOAD_COMBINATION load cases")
+        out = []
+        for i, x in enumerate(given):
+            if not isinstance(x, dict) or x.get("id") is None:
+                raise DataspatiumError("groups[%d] is {id, factor}" % i)
+            g, factor = self.load_group(x["id"], "groups[%d].id" % i), x.get("factor")
+            if g.PredefinedType not in holds or g == own:
+                raise DataspatiumError("groups[%d]: a %s holds %s, not the %s %r" % (i, kind, " and ".join(holds), g.PredefinedType, _ifc_text(g.Name) or ""))
+            if factor is not None and not _terrain_number(factor):
+                raise DataspatiumError("groups[%d].factor is a number, not %r" % (i, factor))
+            if factor is not None and kind != "LOAD_COMBINATION":
+                raise DataspatiumError("groups[%d].factor is for a LOAD_COMBINATION" % i)
+            if factor not in (None, 1) and self.m.schema == "IFC2X3":
+                raise DataspatiumError("IFC2X3 has no factor of a load case in a combination (IfcRelAssignsToGroupByFactor came with IFC4): give the case a coefficient, or upgrade the model")
+            if any(g == h for h, _ in out):
+                raise DataspatiumError("groups names %r twice" % (_ifc_text(g.Name) or ""))
+            out.append((g, None if self.m.schema == "IFC2X3" else factor))
+        return out
+
+    def held_groups(self, g):
+        """[(relationship, load group, factor or None)] of what a load group holds of groups."""
+        return [(r, o, getattr(r, "Factor", None)) for r in (g.IsGroupedBy or ()) for o in r.RelatedObjects if o.is_a("IfcStructuralLoadGroup")]
+
+    def hold_groups(self, g, groups):
+        for r, o, _ in self.held_groups(g):
+            rest = [x for x in r.RelatedObjects if x != o]
+            if rest:
+                r.RelatedObjects = rest
+            else:
+                self.remove_relation(r)
+        for o, factor in groups:
+            self.put_in(g, o, factor)
+            self.touch_old(o)
+
+    def self_weight_given(self, given, kind):
+        if kind != "LOAD_CASE":
+            raise DataspatiumError("self_weight is for a LOAD_CASE")
+        if self.m.schema == "IFC2X3":
+            raise DataspatiumError("IFC2X3 has no self weight of a load case (IfcStructuralLoadCase came with IFC4): give the weight as loads, or upgrade the model")
+        return self.triple(given, "self_weight", "parts of the weight, [0, 0, -1] for all of it downwards")
+
+    def action_given(self, op):
+        source = str(op.get("action_source") or "").strip().upper() or None
+        sources = _ifc_enum_items(self.check_class("IfcStructuralLoadGroup"), "ActionSource")
+        if source is not None and (source not in sources or source == "USERDEFINED"):
+            raise DataspatiumError("action_source must be one of %s, or null" % ", ".join(s for s in sources if s != "USERDEFINED"))
+        if op.get("coefficient") is not None and not _terrain_number(op["coefficient"]):
+            raise DataspatiumError("coefficient is a number the loads of the group are multiplied by, not %r" % (op["coefficient"],))
+        return self.one_of(op, "action_type", self.ACTION_TYPES, "IFC's IfcActionTypeEnum"), source
+
+    def op_create_load_group(self, op):
+        """A load group, a load case or a load combination of an analysis model, with a ref (1.63.0): an IfcStructuralLoadGroup, or an
+        IfcStructuralLoadCase in IFC4 and later, among the model's LoadedBy. A combination holds its cases with a factor each."""
+        model, name = self.structural_model(op.get("model")), self.own_name(op, "load group")
+        [description, purpose] = self.own_texts(op, "description", "purpose")
+        kind = self.one_of(op, "type", self.LOAD_GROUP_TYPES, "IFC's IfcLoadGroupTypeEnum") or "LOAD_CASE"
+        action, source = self.action_given(op)
+        weight = self.self_weight_given(op["self_weight"], kind) if op.get("self_weight") is not None else None
+        groups = self.groups_given(op.get("groups") or [], kind)
+        if kind == "LOAD_COMBINATION" and not groups:
+            raise DataspatiumError("a LOAD_COMBINATION needs groups, its load cases with their factors")
+        if any((_ifc_text(g.Name) or "").lower() == name.lower() for g in model.LoadedBy or ()):
+            raise DataspatiumError("the model has a load group named %r already" % name)
+        g = self.root("IfcStructuralLoadCase" if kind == "LOAD_CASE" and self.m.schema != "IFC2X3" else "IfcStructuralLoadGroup", name)
+        g.Description, g.Purpose, g.PredefinedType = description, purpose, kind
+        g.ActionType, g.ActionSource = action or "NOTDEFINED", source or "NOTDEFINED"
+        g.Coefficient = None if op.get("coefficient") is None else float(op["coefficient"])
+        if weight is not None:
+            g.SelfWeightCoefficients = weight
+        self.register(g)
+        self.hold_groups(g, groups)
+        model.LoadedBy = list(model.LoadedBy or ()) + [g]
+        self.touch_old(model)
+        if self.m.schema == "IFC2X3" and not groups:
+            self.note_once("IFC2X3 requires a load group to have loads: add them")
+
+    # -- loads
+    def load_values(self, form, force, moment):
+        cls, f, m, fu, mu = self.LOAD_FORMS[form]
+        values = {}
+        for given, names, unit in ((force, f, fu), (moment, m, mu)):
+            if given is not None and any(given):
+                k = self.force_unit(unit)
+                values.update({names + axis: float("%.15g" % (v * 1000.0 / k)) for axis, v in zip("XYZ", given)})
+        return self.m.create_entity(cls, **values)
+
+    def load_item(self, a):
+        """What a load is on: its node or member, or None."""
+        return next((r.RelatingElement for r in (getattr(a, "AssignedToStructuralItem", None) or ())), None)
+
+    def write_load(self, a, form, force, end_force, moment, length):
+        """The values of an action written; two that differ along a line as an IfcStructuralLoadConfiguration at its ends."""
+        old, new = a.AppliedLoad, self.load_values(form, force, moment)
+        if end_force is not None:
+            last = self.load_values(form, end_force, moment)
+            new = self.m.create_entity("IfcStructuralLoadConfiguration", Values=[new, last], Locations=[[0.0], [self.u(length)]])
+        a.AppliedLoad = new
+        if form == "line" and hasattr(a, "PredefinedType"):
+            a.PredefinedType = "LINEAR" if end_force is not None else "CONST"
+        self.drop(old)
+
+    def read_load(self, a):
+        """{kind, force, end_force, moment} of an action in kN, or None for a load of another kind."""
+        load, end = a.AppliedLoad, None
+        if load is not None and load.is_a("IfcStructuralLoadConfiguration"):
+            if len(load.Values) != 2 or a.PredefinedType != "LINEAR":
+                return None
+            load, end = load.Values
+        form = next((k for k, v in self.LOAD_FORMS.items() if load is not None and load.is_a(v[0])), None)
+        if form is None:
+            return None
+        cls, f, m, fu, mu = self.LOAD_FORMS[form]
+
+        def read(x, names, unit):
+            k = self.force_read(unit)
+            return [float("%.9g" % ((getattr(x, names + axis) or 0.0) * k / 1000.0)) for axis in "XYZ"]
+        moment = read(load, m, mu) if m else None
+        return {"kind": form, "force": read(load, f, fu), "end_force": read(end, f, fu) if end is not None else None, "moment": moment if moment and any(moment) else None}
+
+    def edge_ends(self, member):
+        shape = self.shape_of(member)
+        if shape is None or not shape.is_a("IfcEdge"):
+            raise DataspatiumError("the member %r has no line this can read" % (_ifc_text(member.Name) or ""))
+        return [self.at_vertex(v) for v in self.ends_of(shape)]
+
+    @staticmethod
+    def along_line(a, b, distance):
+        t = distance / math.dist(a, b)
+        return tuple(x + t * (y - x) for x, y in zip(a, b))
+
+    def load_given(self, op, item, was):
+        """The parts of a load over what it was, checked: (form, force, end_force, moment, distance)."""
+        got = {**was, **{k: self.triple(op[k], k, "kN, or kN/m along a line and kN/m2 on a surface" if k != "moment" else "kNm") for k in ("force", "end_force", "moment") if op.get(k) is not None}}
+        if op.get("distance") is not None:
+            if not item.is_a("IfcStructuralCurveMember"):
+                raise DataspatiumError("distance is where a point load lies on a line member, in metres from its start")
+            length = math.dist(*self.edge_ends(item))
+            if not _terrain_number(op["distance"]) or not 0 <= op["distance"] <= length + self.NODE_NEAR:
+                raise DataspatiumError("distance is 0 to the member's length, %.3f m, not %r" % (length, op["distance"]))
+            got["distance"] = min(float(op["distance"]), length)
+        form = "point" if item.is_a("IfcStructuralPointConnection") or got.get("distance") is not None else "line" if item.is_a("IfcStructuralCurveMember") else "area"
+        if form == "area" and got.get("moment") is not None:
+            raise DataspatiumError("a load on a surface has no moment")
+        if got.get("end_force") is not None:
+            if form != "line":
+                raise DataspatiumError("end_force is the load at the far end of a line member, for a load that changes along it")
+            if self.m.schema == "IFC2X3":
+                raise DataspatiumError("a load that changes along a member is written in IFC4 and later alone; upgrade the model, or split the load")
+        if not any(any(got.get(k) or ()) for k in ("force", "end_force", "moment")):
+            raise DataspatiumError("the load is zero: give force or moment")
+        return form, got.get("force"), got.get("end_force"), got.get("moment"), got.get("distance")
+
+    def op_create_structural_load(self, op):
+        """A load with a ref (1.63.0) on a node or a member, in a load group or case: a point force on a node or at a distance along a line
+        member (IfcStructuralPointAction), a force along the whole member (IfcStructuralLinearAction, or an IfcStructuralCurveAction when it
+        changes from force to end_force) or over a surface member (IfcStructuralPlanarAction). In kN, kN/m, kN/m2 and kNm, in the
+        model's axes, or with coordinates local in the member's own."""
+        import ifcopenshell.guid
+        item, group = self.entity(op.get("on")), self.load_group(op.get("group"))
+        if not any(item.is_a(c) for c in ("IfcStructuralPointConnection", "IfcStructuralCurveMember", "IfcStructuralSurfaceMember")):
+            raise DataspatiumError("on is the node or the member the load is on, not %s #%d" % (item.is_a(), item.id()))
+        if group.PredefinedType == "LOAD_COMBINATION":
+            raise DataspatiumError("a load is put in a load case or a load group, not in the combination %r" % (_ifc_text(group.Name) or ""))
+        shape, model = self.shape_of(item), self.model_of(item)
+        if shape is None or model is None:
+            raise DataspatiumError("%s #%d has no shape or is in no structural analysis model" % (item.is_a(), item.id()))
+        if group not in (model.LoadedBy or ()) and any(group in (x.LoadedBy or ()) for x in self.m.by_type("IfcStructuralAnalysisModel")):
+            raise DataspatiumError("the load group %r is another structural analysis model's than the item's" % (_ifc_text(group.Name) or ""))
+        [name, description] = self.own_texts(op, "name", "description")
+        form, force, end_force, moment, distance = self.load_given(op, item, {})
+        system, projected = self.axes_given(op, form, "GLOBAL_COORDS", False)
+        cls = "IfcStructuralPointAction" if form == "point" else "IfcStructuralPlanarAction" if form == "area" else "IfcStructuralCurveAction" if end_force is not None else "IfcStructuralLinearAction"
+        a = self.root(cls, name or "Load %d" % (1 + len(self.m.by_type("IfcStructuralAction"))))
+        a.Description, a.GlobalOrLocal, a.DestabilizingLoad, a.ObjectPlacement = description, system, False, self.model_placement(model)
+        if form == "area" and hasattr(a, "PredefinedType"):
+            a.PredefinedType = "CONST"
+        if form != "point":
+            a.ProjectedOrTrue = "PROJECTED_LENGTH" if projected else "TRUE_LENGTH"
+        if distance is not None:
+            shape = self.vertex(self.along_line(*self.edge_ends(item), distance))
+        self.topology(a, {"point": "Vertex", "line": "Edge", "area": "Face"}[form], shape)
+        self.write_load(a, form, force, end_force, moment, math.dist(*self.edge_ends(item)) if end_force is not None else None)
+        self.register(a)
+        self.m.create_entity("IfcRelConnectsStructuralActivity", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingElement=item, RelatedStructuralActivity=a)
+        self.put_in(group, a)
+        self.touch_old(item)
+        self.touch_old(group)
+
+    def axes_given(self, op, form, system, projected):
+        """(GlobalOrLocal, whether the load counts per projected length) over what they were."""
+        given = op.get("coordinates")
+        if given not in (None, "global", "local"):
+            raise DataspatiumError("coordinates is global (the model's axes) or local (the member's own), or null")
+        system = {"global": "GLOBAL_COORDS", "local": "LOCAL_COORDS"}.get(given, system)
+        if op.get("projected") not in (None, True, False):
+            raise DataspatiumError("projected is true, false or null")
+        projected = projected if op.get("projected") is None else op["projected"]
+        if projected and form == "point":
+            raise DataspatiumError("projected is for a load along a line or over a surface")
+        if projected and system != "GLOBAL_COORDS":
+            raise DataspatiumError("a load per projected length, such as snow, is in the global axes")
+        return system, projected
+
+    # -- changes
+    STRUCTURE_EDITS = {"IfcStructuralPointConnection": ("at", "support"),
+             "IfcStructuralCurveMember": ("predefined_type", "axis", "start_release", "end_release", "element"),
+             "IfcStructuralSurfaceMember": ("predefined_type", "thickness", "element"),
+             "IfcStructuralAction": ("force", "end_force", "moment", "distance", "coordinates", "projected", "group"),
+             "IfcStructuralLoadGroup": ("action_type", "action_source", "coefficient", "purpose", "self_weight", "groups"),
+             "IfcStructuralAnalysisModel": ("predefined_type",)}
+
+    def op_edit_structural_item(self, op):
+        """A node, a member, a load, a load group or an analysis model changed in place (1.63.0), keeping its GlobalId; null keeps what it was.
+        A node that moves takes the ends of its members, and the loads on them, along."""
+        e = self.entity(op.get("id"))
+        cls = next((c for c in self.STRUCTURE_EDITS if e.is_a(c)), None)
+        if cls is None:
+            raise DataspatiumError("id names %s #%d, not a part of a structural analysis model" % (e.is_a(), e.id()))
+        for key in sorted({k for v in self.STRUCTURE_EDITS.values() for k in v} - set(self.STRUCTURE_EDITS[cls])):
+            if op.get(key) is not None:
+                raise DataspatiumError("%s is not for %s; it takes name, description and %s" % (key, e.is_a(), ", ".join(self.STRUCTURE_EDITS[cls])))
+        if all(op.get(k) is None for k in ("name", "description") + self.STRUCTURE_EDITS[cls]):
+            raise DataspatiumError("give what to change: name, description or %s" % ", ".join(self.STRUCTURE_EDITS[cls]))
+        [name, description, purpose] = self.own_texts(op, "name", "description", "purpose")
+        if cls == "IfcStructuralPointConnection":
+            self.edit_node(e, op)
+        elif cls == "IfcStructuralAction":
+            self.edit_load(e, op)
+        elif cls == "IfcStructuralLoadGroup":
+            action, source = self.action_given(op)
+            weight = self.self_weight_given(op["self_weight"], e.PredefinedType) if op.get("self_weight") is not None else None
+            if op.get("groups") is not None:
+                groups = self.groups_given(op["groups"], e.PredefinedType, e)
+                if not groups and e.PredefinedType == "LOAD_COMBINATION":
+                    raise DataspatiumError("a LOAD_COMBINATION needs groups, its load cases with their factors")
+                self.hold_groups(e, groups)
+            e.ActionType, e.ActionSource = action or e.ActionType, source or e.ActionSource
+            if op.get("coefficient") is not None:
+                e.Coefficient = float(op["coefficient"])
+            if weight is not None and not e.is_a("IfcStructuralLoadCase"):
+                raise DataspatiumError("the load case is an IfcStructuralLoadGroup, which has no self weight; make it anew with create_load_group")
+            if weight is not None:
+                e.SelfWeightCoefficients = weight
+            if op.get("purpose") is not None:
+                e.Purpose = purpose
+        elif cls == "IfcStructuralAnalysisModel":
+            e.PredefinedType = self.one_of(op, "predefined_type", self.ANALYSIS_TYPES, "IFC's IfcAnalysisModelTypeEnum") or e.PredefinedType
+        else:
+            self.edit_member(e, op, cls == "IfcStructuralCurveMember")
+        if name is not None:
+            e.Name = name
+        if op.get("description") is not None:
+            e.Description = description
+        self.touch(e)
+
+    def edit_member(self, m, op, line):
+        element = self.element_for(op.get("element"))
+        kind = self.one_of(op, "predefined_type", self.CURVE_TYPES if line else self.SURFACE_TYPES, "IFC's enumeration for %s members" % ("line" if line else "surface"))
+        if line:
+            ends = self.edge_ends(m) if any(op.get(k) is not None for k in ("axis", "start_release", "end_release")) else None
+            if op.get("axis") is not None:
+                if not hasattr(m, "Axis"):
+                    raise DataspatiumError("IFC2X3's structural members have no Axis")
+                old, m.Axis = m.Axis, self.direction(*self.member_axis_given(op["axis"], *ends))
+                self.drop(old)
+            for key, p in (("start_release", 0), ("end_release", 1)):
+                if op.get(key) is None:
+                    continue
+                free, node = self.released(op[key], key), self.node_at(self.model_of(m), ends[p])
+                if node is None:
+                    raise DataspatiumError("the member has no node at its %s" % key.split("_")[0])
+                self.write_condition(self.join_to_node(m, node), free)
+        elif op.get("thickness") is not None:
+            m.Thickness = self.u(self.thickness_given(op["thickness"]))
+        m.PredefinedType = kind or m.PredefinedType
+        if element is not None:
+            self.stands_for(m, element)
+
+    def edit_node(self, node, op):
+        support = self.dofs_given(op["support"], "support") if op.get("support") is not None else None
+        if op.get("at") is not None:
+            self.move_node(node, self.triple(op["at"], "at"))
+        if support is not None:
+            self.write_condition(node, support)
+
+    def move_node(self, node, p):
+        """A node moved, with the ends of the members that share its vertex, their planes and the loads that lie along them."""
+        model, v = self.model_of(node), self.shape_of(node)
+        other = self.node_at(model, p) if model is not None else None
+        if v is None or not v.is_a("IfcVertexPoint"):
+            raise DataspatiumError("the node %r has no point to move" % (_ifc_text(node.Name) or ""))
+        if other is not None and other != node:
+            raise DataspatiumError("the node %r is there already" % (_ifc_text(other.Name) or ""))
+        members = [m for m in self.items_of(model, "IfcStructuralMember") if self.shape_of(m) is not None] if model is not None else []
+        lines, faces, on = [], [], []
+        for m in members:
+            shape = self.shape_of(m)
+            if shape.is_a("IfcEdge") and v in self.ends_of(shape):
+                lines.append((m, self.edge_ends(m)))
+            elif shape.is_a("IfcFaceSurface") and v in self.round_of(shape):
+                faces.append(m)
+            elif any(r.RelatedStructuralConnection == node for r in m.ConnectedBy or ()):
+                on.append(m)
+        old, v.VertexGeometry = v.VertexGeometry, self.point(*[self.u(c) for c in p])
+        self.drop(old)
+        for m, was in lines:
+            now = self.edge_ends(m)
+            if math.dist(*now) <= 10 * self.NODE_NEAR:
+                raise DataspatiumError("the member %r would have no length" % (_ifc_text(m.Name) or ""))
+            axis = getattr(m, "Axis", None)
+            if axis is not None:
+                d = [b - a for a, b in zip(*now)]
+                if abs(_cs_dot(axis.DirectionRatios, d)) > (1 - 1e-6) * math.hypot(*d) * math.hypot(*axis.DirectionRatios):
+                    m.Axis = self.direction(*self.member_axis_given(None, *now))
+                    self.drop(axis)
+                    self.note_once("the member %r turned to lie along its axis, which is set anew" % (_ifc_text(m.Name) or ""))
+            for a in self.loads_on(m):
+                got = self.read_load(a)
+                if got is None:
+                    continue
+                if got["kind"] == "point":
+                    t = math.dist(was[0], self.at_vertex(self.shape_of(a))) / math.dist(*was)
+                    self.place_load(a, self.along_line(*now, t * math.dist(*now)))
+                elif got["end_force"] is not None:
+                    a.AppliedLoad.Locations = [[0.0], [self.u(math.dist(*now))]]
+                self.touch(a)
+            self.touch(m)
+        for m in faces:
+            face = self.shape_of(m)
+            points = [self.at_vertex(c) for c in self.round_of(face)]
+            try:
+                self.in_plane(points)
+            except DataspatiumError as err:
+                raise DataspatiumError("the surface member %r: %s" % (_ifc_text(m.Name) or "", err))
+            old, face.FaceSurface = face.FaceSurface, self.plane_of_face(points)
+            self.drop(old)
+            self.touch(m)
+        for m in on:
+            off = self.off_member(m, p)
+            if off is not None and off > self.NODE_NEAR:
+                raise DataspatiumError("the node would leave the member %r, which passes through it" % (_ifc_text(m.Name) or ""))
+            self.touch(m)
+
+    @staticmethod
+    def loads_on(item):
+        return [r.RelatedStructuralActivity for r in (item.AssignedStructuralActivity or ())]
+
+    def place_load(self, a, p):
+        v = self.shape_of(a)
+        old, v.VertexGeometry = v.VertexGeometry, self.point(*[self.u(c) for c in p])
+        self.drop(old)
+
+    def edit_load(self, a, op):
+        item, was = self.load_item(a), self.read_load(a)
+        group = self.load_group(op["group"]) if op.get("group") is not None else None
+        if group is not None and group.PredefinedType == "LOAD_COMBINATION":
+            raise DataspatiumError("a load is put in a load case or a load group, not in the combination %r" % (_ifc_text(group.Name) or ""))
+        if any(op.get(k) is not None for k in ("force", "end_force", "moment", "distance", "coordinates", "projected")):
+            if item is None or was is None:
+                raise DataspatiumError("the load %r is of a kind this cannot change: remove it and make it anew" % (_ifc_text(a.Name) or ""))
+            on_line = was["kind"] == "point" and item.is_a("IfcStructuralCurveMember")
+            if op.get("distance") is not None and not on_line:
+                raise DataspatiumError("distance is for a point load on a line member; make a new load instead")
+            if op.get("end_force") is not None and a.is_a("IfcStructuralLinearAction"):
+                raise DataspatiumError("the load is even along the member; make a new load with end_force instead")
+            has = {k: was[k] for k in ("force", "end_force", "moment")}
+            if on_line:
+                has["distance"] = math.dist(self.edge_ends(item)[0], self.at_vertex(self.shape_of(a)))
+            form, force, end_force, moment, distance = self.load_given(op, item, has)
+            system, projected = self.axes_given(op, form, a.GlobalOrLocal, getattr(a, "ProjectedOrTrue", None) == "PROJECTED_LENGTH")
+            a.GlobalOrLocal = system
+            if form != "point":
+                a.ProjectedOrTrue = "PROJECTED_LENGTH" if projected else "TRUE_LENGTH"
+            self.write_load(a, form, force, end_force, moment, math.dist(*self.edge_ends(item)) if end_force is not None else None)
+            if op.get("distance") is not None:
+                self.place_load(a, self.along_line(*self.edge_ends(item), distance))
+        if group is not None:
+            for r in [r for r in a.HasAssignments or () if r.is_a("IfcRelAssignsToGroup") and r.RelatingGroup.is_a("IfcStructuralLoadGroup")]:
+                rest = [o for o in r.RelatedObjects if o != a]
+                self.touch(r.RelatingGroup)
+                if rest:
+                    r.RelatedObjects = rest
+                else:
+                    self.remove_relation(r)
+            self.put_in(group, a)
+            self.touch(group)
+
+    # -- deleting, for delete_elements
+    def structure_below(self, e):
+        """What goes with a part of an analysis model that is deleted: the loads on a node or a member, the loads of a load group, and all
+        that is a model's own. A load two groups share stays."""
+        if e.is_a("IfcStructuralItem"):
+            return self.loads_on(e)
+        if e.is_a("IfcStructuralLoadGroup"):
+            return [o for r in (e.IsGroupedBy or ()) for o in r.RelatedObjects if o.is_a("IfcStructuralActivity")
+                    and not any(a.is_a("IfcRelAssignsToGroup") and a.RelatingGroup != e for a in o.HasAssignments or ())]
+        if e.is_a("IfcStructuralAnalysisModel"):
+            others = [x for x in self.m.by_type("IfcStructuralAnalysisModel") if x != e]
+            groups = [g for g in e.LoadedBy or () if not any(g in (x.LoadedBy or ()) for x in others)]
+            items = self.items_of(e)
+            return list(dict.fromkeys(items + groups + [a for x in items + groups for a in self.structure_below(x)]))
+        return []
+
+    def check_structure(self, targets):
+        """A node whose members stay is not deleted, as they would end in nothing."""
+        going = {x.id() for e in targets for x in [e] + self.structure_below(e)}
+        for n in targets:
+            if n.is_a("IfcStructuralConnection"):
+                left = [r.RelatingStructuralMember for r in n.ConnectsStructuralMembers or () if r.RelatingStructuralMember.id() not in going]
+                if left:
+                    raise DataspatiumError("the node %r joins %s: delete the members too, or leave it" % (_ifc_text(n.Name) or "", _ifc_list([repr(_ifc_text(m.Name) or "") for m in left], 5)))
+
+    def leave_structure(self, going):
+        """The relationships of the parts that go, taken before they do, and the load groups taken off their models."""
+        parts = [e for e in going if any(e.is_a(c) for c in self.STRUCTURAL + ("IfcStructuralLoadGroup",))]
+        ids = {e.id() for e in going}
+        for e in parts:
+            for r in list(self.m.get_inverse(e)):
+                if any(r.is_a(c) for c in ("IfcRelConnectsStructuralMember", "IfcRelConnectsStructuralActivity")) or (self.m.schema == "IFC2X3" and r.is_a("IfcRelConnectsStructuralElement")):
+                    condition = getattr(r, "AppliedCondition", None)
+                    self.remove_relation(r)
+                    self.drop(condition)
+                elif r.is_a("IfcStructuralAnalysisModel") and e in (r.LoadedBy or ()):
+                    r.LoadedBy = [g for g in r.LoadedBy if g != e] or None
+                    if r.id() not in ids:
+                        self.touch(r)
+
+    # -- for a form
+    def structural_facts(self):
+        """The analysis models as the operations take them (1.63.0): {models: [{id, name, description, predefined_type, building}], nodes:
+        [{id, name, description, model, at, support}], members: [{id, name, description, model, kind: line or surface, predefined_type, start, end,
+        axis, outline, thickness, start_release, end_release, element, nodes}], load_groups: [{id, name, description, model, type, action_type,
+        action_source, coefficient, purpose, self_weight, groups: [{id, factor}]}], loads: [{id, name, description, group, on, kind: point,
+        line or area, force, end_force, moment, distance, coordinates, projected}]}. Ids are GlobalIds, lengths metres in the model's own
+        placement and forces kN; null for what the file has in a form the operations do not make."""
+        guid = lambda e: e.GlobalId if e is not None else None  # noqa: E731
+        head = lambda e: {"id": e.GlobalId, "name": _ifc_text(e.Name), "description": _ifc_text(e.Description)}  # noqa: E731
+        out = {"models": [], "nodes": [], "members": [], "load_groups": [], "loads": []}
+        homes = {}
+        for x in self.m.by_type("IfcStructuralAnalysisModel"):
+            served = [b for r in getattr(x, "ServicesBuildings", None) or () for b in r.RelatedBuildings] + [r.RelatingStructure for r in getattr(x, "ReferencedInStructures", None) or ()]
+            out["models"].append({**head(x), "predefined_type": x.PredefinedType, "building": guid(served[0]) if served else None})
+            homes.update({g.id(): x for g in x.LoadedBy or ()})
+        for n in self.m.by_type("IfcStructuralPointConnection"):
+            v = self.shape_of(n)
+            at = self.at_vertex(v) if v is not None and v.is_a("IfcVertexPoint") else None
+            out["nodes"].append({**head(n), "model": guid(self.model_of(n)), "at": list(at) if at else None, "support": self.read_condition(n.AppliedCondition)})
+        for m in self.m.by_type("IfcStructuralMember"):
+            shape, line = self.shape_of(m), m.is_a("IfcStructuralCurveMember")
+            ends = [self.at_vertex(v) for v in self.ends_of(shape)] if shape is not None and shape.is_a("IfcEdge") else None
+            corners = [list(self.at_vertex(v) or ()) for v in self.round_of(shape)] if shape is not None and shape.is_a("IfcFaceSurface") else None
+            joined = [(r.RelatedStructuralConnection, self.read_condition(r.AppliedCondition)) for r in m.ConnectedBy or ()]
+
+            def free(p):
+                for node, held in joined:
+                    v = self.shape_of(node)
+                    if p is not None and held and v is not None and v.is_a("IfcVertexPoint") and self.at_vertex(v) is not None and math.dist(self.at_vertex(v), p) <= self.NODE_NEAR:
+                        return [d for d in self.DOFS if held[d] is False]
+                return []
+            element = next(((r.RelatingElement if r.is_a("IfcRelConnectsStructuralElement") else r.RelatingProduct) for r in self.element_rels(m)), None)
+            axis, thickness = getattr(m, "Axis", None), getattr(m, "Thickness", None)
+            out["members"].append({**head(m), "model": guid(self.model_of(m)), "kind": "line" if line else "surface", "predefined_type": m.PredefinedType,
+                                   "start": list(ends[0]) if ends and ends[0] else None, "end": list(ends[1]) if ends and ends[1] else None, "axis": list(axis.DirectionRatios) if axis is not None else None,
+                                   "outline": corners, "thickness": float("%.12g" % (thickness * self.scale)) if thickness else None,
+                                   "start_release": free(ends[0]) if ends else None, "end_release": free(ends[1]) if ends else None,
+                                   "element": guid(element), "nodes": [n.GlobalId for n, _ in joined]})
+        for g in self.m.by_type("IfcStructuralLoadGroup"):
+            weight = getattr(g, "SelfWeightCoefficients", None)
+            out["load_groups"].append({**head(g), "model": guid(homes.get(g.id())), "type": g.PredefinedType, "action_type": g.ActionType, "action_source": g.ActionSource, "coefficient": g.Coefficient,
+                                       "purpose": _ifc_text(g.Purpose), "self_weight": list(weight) if weight else None, "groups": [{"id": o.GlobalId, "factor": f} for _, o, f in self.held_groups(g)]})
+        for a in self.m.by_type("IfcStructuralAction"):
+            item, got, v = self.load_item(a), self.read_load(a) or {"kind": None, "force": None, "end_force": None, "moment": None}, self.shape_of(a)
+            line = item is not None and item.is_a("IfcStructuralCurveMember") and v is not None and v.is_a("IfcVertexPoint")
+            start = self.shape_of(item) if line else None
+            start = self.at_vertex(self.ends_of(start)[0]) if start is not None and start.is_a("IfcEdge") else None
+            out["loads"].append({**head(a), "group": next((r.RelatingGroup.GlobalId for r in a.HasAssignments or () if r.is_a("IfcRelAssignsToGroup")), None),
+                                 "on": guid(item) if item is not None and item.is_a("IfcRoot") else None, **got, "distance": float("%.9g" % math.dist(start, self.at_vertex(v))) if start and self.at_vertex(v) else None,
+                                 "coordinates": "global" if a.GlobalOrLocal == "GLOBAL_COORDS" else "local", "projected": getattr(a, "ProjectedOrTrue", None) == "PROJECTED_LENGTH"})
+        return out
+# ---- the structure as it is analysed: end ------------------------------------------------------------------------------------------
+
+
+# ---- resources, and objectives with metrics (1.63.0, catalogue 1.54.0; Dataspatium's P-765): begin ---------------------------------
+class _Resources:
+    """The operations of what the work takes: labour, equipment, material, products, crews and subcontractors, their work, quantities and
+    unit costs, and the tasks they are assigned to. IFC4 and later alone hold a resource's hours (IfcResourceTime) and costs."""
+    RESOURCE_KINDS = {"labor": "IfcLaborResource", "equipment": "IfcConstructionEquipmentResource", "material": "IfcConstructionMaterialResource",
+                      "product": "IfcConstructionProductResource", "crew": "IfcCrewResource", "subcontract": "IfcSubContractResource"}
+    MAX_WORK_HOURS = 1000000
+
+    def resource_named(self, given, key="resource"):
+        return self.one_named(given, key, "IfcConstructionResource", "resource")
+
+    def tasks_named(self, given):
+        if not isinstance(given, (list, tuple)) or len(given) > self.MAX_IDS:
+            raise DataspatiumError("tasks is a list of at most %d tasks" % self.MAX_IDS)
+        return list(dict.fromkeys(self.one_named(x, "tasks[%d]" % i, "IfcTask", "task") for i, x in enumerate(given)))
+
+    def resource_values(self, op):
+        """The hours, the usage, the quantity and the costs of a step checked: {key: value} of those given."""
+        out, old = {}, self.m.schema == "IFC2X3"
+        for key, most, what in (("work", self.MAX_WORK_HOURS, "the hours of work, such as 40"), ("usage", 100000, "how many are used at a time, such as 3 workers")):
+            v = op.get(key)
+            if v is None:
+                continue
+            if old:
+                raise DataspatiumError("IFC2X3 has no %s of a resource (IfcResourceTime came with IFC4): leave it out, or upgrade the model" % key)
+            if not _terrain_number(v) or not 0 <= v <= most or (key == "usage" and v == 0):
+                raise DataspatiumError("%s is %s, above zero, not %r" % (key, what, v))
+            out[key] = float(v)
+        q = op.get("quantity")
+        if q is not None:
+            if not isinstance(q, dict) or q.get("unit") not in self.COST_UNITS or not _terrain_number(q.get("value")) or q["value"] <= 0:
+                raise DataspatiumError("quantity is {value, unit}, above zero, with unit one of %s" % ", ".join(self.COST_UNITS))
+            if q["unit"] == "pcs" and (old or q["value"] != int(q["value"])):
+                raise DataspatiumError("IFC2X3 counts a resource's quantity in a unit, and pieces have none" if old else "quantity.value is a count, a whole number, not %r" % q["value"])
+            out["quantity"] = (q["value"], q["unit"])
+        if op.get("costs") is not None:
+            if old and op["costs"]:
+                raise DataspatiumError("IFC2X3 has no costs of a resource (BaseCosts came with IFC4): leave costs out, or upgrade the model")
+            out["costs"] = [] if old else self.cost_values(op["costs"])
+            if any(amount is not None for amount, _, _ in out["costs"]):
+                self.currency_set()
+        return out
+
+    @staticmethod
+    def hours_text(hours):
+        """Hours as an ISO 8601 duration, in whole seconds: PT37H30M."""
+        s = int(round(hours * 3600))
+        return "PT" + ("".join("%d%s" % (n, u) for n, u in ((s // 3600, "H"), (s % 3600 // 60, "M"), (s % 60, "S")) if n) or "0H")
+
+    @staticmethod
+    def hours_of(text):
+        """An ISO 8601 duration of weeks, days, hours, minutes and seconds in hours; None for one with years or months."""
+        got = re.fullmatch(r"P(?:([\d.]+)W)?(?:([\d.]+)D)?(?:T(?:([\d.]+)H)?(?:([\d.]+)M)?(?:([\d.]+)S)?)?", str(text or ""))
+        return float("%.12g" % sum(float(n or 0) * k for n, k in zip(got.groups(), (168, 24, 1, 1 / 60, 1 / 3600)))) if got and any(got.groups()) else None
+
+    def write_resource(self, r, values):
+        if "work" in values or "usage" in values:
+            t = r.Usage
+            if t is None or self.m.get_total_inverses(t) > 1:
+                t = r.Usage = self.m.create_entity("IfcResourceTime", *(list(t) if t is not None else ()))
+            if "work" in values:
+                t.ScheduleWork = self.hours_text(values["work"]) if values["work"] else None
+            if "usage" in values:
+                t.ScheduleUsage = values["usage"]
+        if "quantity" in values:
+            old, (value, unit) = r.BaseQuantity, values["quantity"]
+            if self.m.schema == "IFC2X3":
+                measure = self.COST_KINDS[self.COST_UNITS[unit][0]][1]
+                r.BaseQuantity = self.m.create_entity("IfcMeasureWithUnit", ValueComponent=self.m.create_entity(measure, float(value)), UnitComponent=self.unit_named(unit))
+            else:
+                r.BaseQuantity = self.cost_quantity("BaseQuantity", value, unit)
+            self.drop(old)
+        if "costs" in values:
+            old = r.BaseCosts or ()
+            r.BaseCosts = [self.cost_value(*v) for v in values["costs"]] or None
+            for v in old:
+                self.drop(v)
+
+    def resource_rels(self, task):
+        """The assignments of a task that hold resources alone, apart from those of the elements it builds."""
+        return [r for r in (task.OperatesOn or ()) if r.is_a("IfcRelAssignsToProcess") and r.RelatedObjects and all(o.is_a("IfcResource") for o in r.RelatedObjects)]
+
+    def give_tasks(self, r, tasks):
+        import ifcopenshell.guid
+        for t in tasks:
+            if any(r in x.RelatedObjects for x in t.OperatesOn or ()):
+                continue
+            rels = self.resource_rels(t)
+            if rels:
+                rels[0].RelatedObjects = list(rels[0].RelatedObjects) + [r]
+            else:
+                self.m.create_entity("IfcRelAssignsToProcess", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=[r], RelatingProcess=t)
+            self.touch_old(t)
+
+    def op_create_resource(self, op):
+        """A resource with a ref (1.63.0): labour, equipment, material, products, a crew or a subcontractor, with its hours of work, how many are
+        used at a time, its quantity and unit costs, nested in a crew or another resource or declared to the project, and assigned to
+        tasks by an IfcRelAssignsToProcess each."""
+        name, [identification, description] = self.own_name(op, "resource"), self.own_texts(op, "identification", "description")
+        cls = self.RESOURCE_KINDS.get(str(op.get("kind") or ""))
+        if cls is None:
+            raise DataspatiumError("kind must be one of %s" % ", ".join(self.RESOURCE_KINDS))
+        kind = str(op.get("predefined_type") or "").strip().upper() or None
+        kinds = _ifc_enum_items(self.check_class(cls), "PredefinedType") if self.m.schema != "IFC2X3" else None
+        if kind is not None and (kinds is None or kind not in kinds or kind == "USERDEFINED"):
+            raise DataspatiumError("IFC2X3's resources have no predefined_type; leave it out" if kinds is None else "predefined_type of a %s must be one of %s, or null" % (cls, ", ".join(k for k in kinds if k != "USERDEFINED")))
+        parent = self.resource_named(op["parent"], "parent") if op.get("parent") is not None else None
+        if parent is not None and self.m.schema == "IFC2X3" and parent.is_a() != cls:
+            raise DataspatiumError("IFC2X3 nests a resource only in one of its own kind (IfcRelNests), not a %s in a %s: leave parent out, or upgrade the model" % (cls, parent.is_a()))
+        tasks, values = self.tasks_named(op.get("tasks") or []), self.resource_values(op)
+        r = self.root(cls, name)
+        r.Description = description
+        setattr(r, "ResourceIdentifier" if self.m.schema == "IFC2X3" else "Identification", identification)
+        if kind is not None:
+            r.PredefinedType = kind
+        self.write_resource(r, values)
+        if parent is not None:
+            self.relate("IfcRelNests", parent, "RelatingObject", "RelatedObjects", [r])
+            self.touch_old(parent)
+        else:
+            self.declare(r)
+        self.register(r)
+        self.give_tasks(r, tasks)
+
+    def op_edit_resource(self, op):
+        """A resource changed in place (1.63.0): null keeps, an empty text takes a text off, and costs replace those it had."""
+        r, values = self.resource_named(op.get("resource")), self.resource_values(op)
+        given = {k: str(op[k]).strip() for k in ("name", "identification", "description") if op.get(k) is not None}
+        if not given and not values:
+            raise DataspatiumError("give what to change: name, identification, description, work, usage, quantity or costs")
+        self.own_texts(op, *given)
+        if given.get("name") == "":
+            raise DataspatiumError("a resource needs a name")
+        for key, text in given.items():
+            setattr(r, {"name": "Name", "description": "Description"}.get(key, "ResourceIdentifier" if self.m.schema == "IFC2X3" else "Identification"), text or None)
+        self.write_resource(r, values)
+        self.touch(r)
+
+    def op_assign_resource(self, op):
+        """A resource assigned to tasks (1.63.0), or with remove true taken off them."""
+        r, tasks = self.resource_named(op.get("resource")), self.tasks_named(op.get("tasks"))
+        if not tasks:
+            raise DataspatiumError("tasks names the tasks the resource works on")
+        if op.get("remove") is not True:
+            self.give_tasks(r, tasks)
+        else:
+            for t in tasks:
+                rels = [x for x in t.OperatesOn or () if r in x.RelatedObjects]
+                if not rels:
+                    raise DataspatiumError("the resource %r is not assigned to the task %r" % (_ifc_text(r.Name) or "", _ifc_text(t.Name) or ""))
+                for x in rels:
+                    rest = [o for o in x.RelatedObjects if o != r]
+                    if rest:
+                        x.RelatedObjects = rest
+                    else:
+                        self.remove_relation(x)
+                self.touch(t)
+        self.touch(r)
+
+    def resources_nested(self, e):
+        """The resources nested in one, all the way down, which go with it."""
+        return [x for r in (self.nested_under(e, "IfcResource") if e.is_a("IfcResource") else ()) for x in [r] + self.resources_nested(r)]
+
+    def leave_tasks(self, going):
+        """The assignments to tasks of resources that go, taken before they do."""
+        for e in going:
+            for r in list(getattr(e, "HasAssignments", None) or ()) if e.is_a("IfcResource") else ():
+                rest = [o for o in r.RelatedObjects if o != e]
+                if r.is_a("IfcRelAssignsToProcess"):
+                    self.touch(r.RelatingProcess)
+                if rest:
+                    r.RelatedObjects = rest
+                else:
+                    self.remove_relation(r)
+
+    def resource_facts(self):
+        """The resources as the operations take them (1.63.0): [{id, name, identification, description, kind, predefined_type, parent, tasks,
+        work: hours, usage, actual_work, completion, quantity: {value, unit}, costs: [{amount, category, unit_basis}]}]. Ids are GlobalIds; a
+        quantity whose unit is none of cost_units has unit null and its value in the file's own."""
+        old, out = self.m.schema == "IFC2X3", []
+        sizes = {k: (self.COST_KINDS[v[0]][0], v[1]) for k, v in self.COST_UNITS.items()}
+
+        def named(what, size):
+            return next((k for k, (w, s) in sizes.items() if w == what and math.isclose(s, size, rel_tol=1e-9)), None)
+        for r in self.m.by_type("IfcConstructionResource"):
+            t, q, quantity = None if old else r.Usage, r.BaseQuantity, None
+            if q is not None and q.is_a("IfcMeasureWithUnit"):
+                quantity = {"value": q.ValueComponent.wrappedValue, "unit": named(getattr(q.UnitComponent, "UnitType", None), self.unit_size(None, q.UnitComponent))}
+            elif q is not None and q.is_a("IfcQuantityCount"):
+                quantity = {"value": q.CountValue, "unit": "pcs"}
+            elif q is not None and q.is_a("IfcPhysicalSimpleQuantity"):
+                what = next((v for v in self.COST_KINDS.values() if q.is_a(v[2])), None)
+                if what is not None:
+                    unit = next((k for k in ("h", "m", "m2", "m3", "kg") if sizes[k][0] == what[0]), None)
+                    quantity = {"value": float("%.12g" % (getattr(q, what[3]) * self.unit_size(what[0], q.Unit) / sizes[unit][1])), "unit": unit}
+            costs = []
+            for v in () if old else r.BaseCosts or ():
+                basis = v.UnitBasis
+                costs.append({"amount": getattr(v.AppliedValue, "wrappedValue", None), "category": _ifc_text(v.Category),
+                              "unit_basis": None if basis is None else {"value": basis.ValueComponent.wrappedValue, "unit": named(getattr(basis.UnitComponent, "UnitType", None), self.unit_size(None, basis.UnitComponent))}})
+            parent = self.nested_in(r)
+            out.append({"id": r.GlobalId, "name": _ifc_text(r.Name), "identification": _ifc_text(r.ResourceIdentifier if old else r.Identification), "description": _ifc_text(r.Description),
+                        "kind": next((k for k, c in self.RESOURCE_KINDS.items() if r.is_a(c)), None), "predefined_type": getattr(r, "PredefinedType", None),
+                        "parent": parent.GlobalId if parent is not None else None,
+                        "tasks": [x.RelatingProcess.GlobalId for x in r.HasAssignments or () if x.is_a("IfcRelAssignsToProcess") and x.RelatingProcess.is_a("IfcTask")],
+                        "work": self.hours_of(t.ScheduleWork) if t is not None else None, "usage": t.ScheduleUsage if t is not None else None,
+                        "actual_work": self.hours_of(t.ActualWork) if t is not None else None, "completion": t.Completion if t is not None else None, "quantity": quantity, "costs": costs})
+        return out
+
+
+class _Objectives:
+    """The operations of what is aimed at: an IfcObjective, such as a requirement, with the IfcMetric values it is measured by, and the
+    objects it holds for. Constraints are resources in IFC and have no GlobalId; a step names them by name, ref or STEP id."""
+    GRADES = ("HARD", "SOFT", "ADVISORY", "NOTDEFINED")
+    AGGREGATORS = ("LOGICALAND", "LOGICALOR", "LOGICALXOR", "LOGICALNOTAND", "LOGICALNOTOR")
+    MAX_METRICS = LIMITS["max_metrics"]
+
+    def objective_named(self, given):
+        """An IfcObjective by its ref, its STEP id or its name."""
+        text = str(given if given is not None else "").strip()
+        if not text:
+            raise DataspatiumError("objective is required: the objective's name, id or ref")
+        every = self.m.by_type("IfcObjective")
+        if text in self.refs or isinstance(given, int):
+            found = [o for o in every if o == self.entity(given)]
+        else:
+            found = [o for o in every if _ifc_text(o.Name) == text] or [o for o in every if (_ifc_text(o.Name) or "").lower() == text.lower()] or [o for o in every if str(o.id()) == text]
+        if len(found) != 1:
+            raise DataspatiumError("objective: %d are named %r; name the one meant by its id (%s)" % (len(found), text, _ifc_list([str(o.id()) for o in found], 5)) if found
+                                   else "objective: no objective named %r; the model has %s" % (text, _ifc_list([repr(_ifc_text(o.Name) or "") for o in every]) or "none"))
+        return found[0]
+
+    def metrics_given(self, given):
+        if not isinstance(given, (list, tuple)) or len(given) > self.MAX_METRICS:
+            raise DataspatiumError("metrics is a list of at most %d {name, benchmark, value, unit, source, property}" % self.MAX_METRICS)
+        old, out = self.m.schema == "IFC2X3", []
+        if old and len(given) > 1:
+            raise DataspatiumError("IFC2X3's IfcObjective holds one metric; make an objective of each, or upgrade the model")
+        benchmarks = _ifc_enum_items(self.check_class("IfcMetric"), "Benchmark")
+        for i, x in enumerate(given):
+            at = "metrics[%d]" % i
+            if not isinstance(x, dict):
+                raise DataspatiumError("%s is {name, benchmark, value, unit, source, property}" % at)
+            name = str(x.get("name") or "").strip()
+            if not name or len(name) > self.IFC_TEXT:
+                raise DataspatiumError("%s.name says what is measured" % at)
+            benchmark = str(x.get("benchmark") or "").strip().upper()
+            if benchmark not in benchmarks:
+                raise DataspatiumError("%s.benchmark must be one of %s" % (at, ", ".join(benchmarks)))
+            value, unit = x.get("value"), x.get("unit")
+            number = _terrain_number(value)
+            if value is not None and not number and not isinstance(value, (bool, str)):
+                raise DataspatiumError("%s.value is a number, a text, true or false, or null, not %r" % (at, value))
+            if unit is not None and (unit not in self.COST_UNITS or not number):
+                raise DataspatiumError("%s.unit is the unit of a number, one of %s" % (at, ", ".join(self.COST_UNITS)))
+            if unit == "pcs" and value != int(value):
+                raise DataspatiumError("%s.value is a count, a whole number, not %r" % (at, value))
+            if old and (value is None or isinstance(value, bool) or (number and unit in (None, "pcs"))):
+                raise DataspatiumError("%s: IFC2X3 requires a value, a text or a number with a unit of measure" % at)
+            prop = x.get("property")
+            if prop is not None:
+                if not isinstance(prop, dict) or not all(str(prop.get(k) or "").strip() for k in ("set", "name")):
+                    raise DataspatiumError("%s.property is {set, name}, the property that is measured, such as Pset_WallCommon and FireRating" % at)
+                if old:
+                    raise DataspatiumError("%s.property: IFC2X3 has no reference to what a metric measures; leave it out" % at)
+                prop = (str(prop["set"]).strip(), str(prop["name"]).strip())
+            [source] = self.own_texts({"source": x.get("source")}, "source")
+            out.append({"name": name, "benchmark": benchmark, "value": value, "unit": unit, "source": source, "property": prop})
+        return out
+
+    def metric(self, x, grade):
+        """An IfcMetric; what it measures an IfcReference from an object to the property's value (IFC4 and later)."""
+        make, value, unit = self.m.create_entity, x["value"], x["unit"]
+        if unit == "pcs":
+            value = make("IfcCountMeasure", int(value) if self.base_type("IfcCountMeasure") == "INT" else float(value))
+        elif unit is not None:
+            value = make("IfcMeasureWithUnit", ValueComponent=make(self.COST_KINDS[self.COST_UNITS[unit][0]][1], float(value)), UnitComponent=self.unit_named(unit))
+        elif isinstance(value, bool):
+            value = make("IfcBoolean", value)
+        elif isinstance(value, str):
+            value = make("IfcText" if self.m.schema == "IFC2X3" or len(value) > 255 else "IfcLabel", value)
+        elif value is not None:
+            value = make("IfcReal", float(value))
+        m = make("IfcMetric", Name=x["name"], ConstraintGrade=grade, Benchmark=x["benchmark"], ValueSource=x["source"], DataValue=value)
+        if x["property"]:
+            ref = make("IfcReference", TypeIdentifier="IfcPropertySingleValue", AttributeIdentifier="NominalValue")
+            for cls, attribute, name in (("IfcPropertySet", "HasProperties", x["property"][1]), ("IfcRelDefinesByProperties", "RelatingPropertyDefinition", x["property"][0]), ("IfcObject", "IsDefinedBy", None)):
+                ref = make("IfcReference", TypeIdentifier=cls, AttributeIdentifier=attribute, InstanceName=name, InnerReference=ref)
+            m.ReferencePath = ref
+        return m
+
+    def objective_kinds(self, op):
+        qualifier = str(op.get("qualifier") or "").strip().upper() or None
+        kinds = _ifc_enum_items(self.check_class("IfcObjective"), "ObjectiveQualifier")
+        if qualifier is not None and (qualifier not in kinds or qualifier == "USERDEFINED"):
+            raise DataspatiumError("qualifier must be one of %s, or null" % ", ".join(k for k in kinds if k != "USERDEFINED"))
+        aggregator = self.one_of(op, "aggregator", self.AGGREGATORS, "IFC's IfcLogicalOperatorEnum")
+        if aggregator is not None and self.m.schema == "IFC2X3":
+            raise DataspatiumError("IFC2X3's IfcObjective has one metric and no aggregator; leave it out")
+        return self.one_of(op, "grade", self.GRADES, "IFC's IfcConstraintEnum"), qualifier, aggregator
+
+    def write_metrics(self, o, metrics):
+        old = o.BenchmarkValues
+        made = [self.metric(x, o.ConstraintGrade) for x in metrics]
+        if self.m.schema == "IFC2X3":
+            o.BenchmarkValues = made[0] if made else None
+            old = (old,) if old is not None else ()
+        else:
+            o.BenchmarkValues = made or None
+        for x in old or ():
+            self.drop(x)
+
+    def constrained(self, ids):
+        found = []
+        for i, x in enumerate(ids):
+            e = self.entity(x)
+            if not (e.is_a("IfcObjectDefinition") or (self.m.schema != "IFC2X3" and e.is_a("IfcPropertyDefinition"))):
+                raise DataspatiumError("ids[%d] names %s #%d, not an object an objective can hold for" % (i, e.is_a(), e.id()))
+            found.append(e)
+        return list(dict.fromkeys(found))
+
+    def objective_rels(self, o):
+        return [r for r in self.m.get_inverse(o) if r.is_a("IfcRelAssociatesConstraint")]
+
+    def hold_for(self, o, objects):
+        """An objective related to objects by its IfcRelAssociatesConstraint."""
+        import ifcopenshell.guid
+        rels = self.objective_rels(o)
+        have = {x.id() for r in rels for x in r.RelatedObjects}
+        new = [x for x in objects if x.id() not in have]
+        if new and rels:
+            rels[0].RelatedObjects = list(rels[0].RelatedObjects) + new
+        elif new:
+            self.m.create_entity("IfcRelAssociatesConstraint", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=new, RelatingConstraint=o,
+                                 **({"Intent": _ifc_text(o.Name)} if self.m.schema == "IFC2X3" else {}))
+        for x in new:
+            self.touch_old(x)
+
+    def keep_objectives(self, objectives):
+        """Objectives that hold for nothing any more put on the project, so that none lies loose in the file."""
+        for o in objectives:
+            if not any(r.RelatedObjects for r in self.objective_rels(o)):
+                for r in self.objective_rels(o):
+                    self.remove_relation(r)
+                self.hold_for(o, self.m.by_type("IfcProject")[:1])
+                self.note_once("the objective %r holds for no object any more and is kept on the project" % (_ifc_text(o.Name) or ""))
+
+    def op_create_objective(self, op):
+        """An IfcObjective with a ref (1.63.0), such as a requirement, with its metrics (IfcMetric), related to the objects it holds for, or
+        to the project when none are given."""
+        name, [description, source] = self.own_name(op, "objective"), self.own_texts(op, "description", "source")
+        grade, qualifier, aggregator = self.objective_kinds(op)
+        metrics, objects = self.metrics_given(op.get("metrics") or []), self.constrained(op.get("ids") or [])
+        if any((_ifc_text(o.Name) or "").lower() == name.lower() for o in self.m.by_type("IfcObjective")):
+            raise DataspatiumError("the model has an objective named %r already: change it with edit_objective, or give it objects with assign_objective" % name)
+        o = self.m.create_entity("IfcObjective", Name=name, Description=description, ConstraintGrade=grade or "NOTDEFINED", ConstraintSource=source, ObjectiveQualifier=qualifier or "NOTDEFINED")
+        if aggregator is not None:
+            o.LogicalAggregator = aggregator
+        self.write_metrics(o, metrics)
+        self.register(o)
+        self.hold_for(o, objects or self.m.by_type("IfcProject")[:1])
+
+    def op_edit_objective(self, op):
+        """An objective changed in place (1.63.0): null keeps, an empty text takes a text off, and metrics replace those it had."""
+        o = self.objective_named(op.get("objective"))
+        grade, qualifier, aggregator = self.objective_kinds(op)
+        metrics = self.metrics_given(op["metrics"]) if op.get("metrics") is not None else None
+        given = {k: str(op[k]).strip() for k in ("name", "description", "source") if op.get(k) is not None}
+        self.own_texts(op, *given)
+        if given.get("name") == "":
+            raise DataspatiumError("an objective needs a name")
+        if not given and metrics is None and (grade, qualifier, aggregator) == (None, None, None):
+            raise DataspatiumError("give what to change: name, description, source, grade, qualifier, aggregator or metrics")
+        if "name" in given and any(x != o and (_ifc_text(x.Name) or "").lower() == given["name"].lower() for x in self.m.by_type("IfcObjective")):
+            raise DataspatiumError("the model has an objective named %r already" % given["name"])
+        for key, text in given.items():
+            setattr(o, {"name": "Name", "description": "Description", "source": "ConstraintSource"}[key], text or None)
+        o.ConstraintGrade, o.ObjectiveQualifier = grade or o.ConstraintGrade, qualifier or o.ObjectiveQualifier
+        if aggregator is not None:
+            o.LogicalAggregator = aggregator
+        if metrics is not None:
+            self.write_metrics(o, metrics)
+        self.touch(o)
+
+    def op_assign_objective(self, op):
+        """An objective made to hold for objects (1.63.0), or with remove true taken off them; one left without any is kept on the project."""
+        o = self.objective_named(op.get("objective"))
+        if not isinstance(op.get("ids"), (list, tuple)) or not op["ids"] or len(op["ids"]) > self.MAX_IDS:
+            raise DataspatiumError("ids names 1 to %d objects" % self.MAX_IDS)
+        objects = self.constrained(op["ids"])
+        rels = self.objective_rels(o)
+        if op.get("remove") is True:
+            for e in objects:
+                mine = [r for r in rels if e in r.RelatedObjects]
+                if not mine:
+                    raise DataspatiumError("the objective %r does not hold for #%d %r" % (_ifc_text(o.Name) or "", e.id(), _ifc_text(getattr(e, "Name", None)) or ""))
+            gone = {e.id() for e in objects}
+            for r in rels:
+                rest = [x for x in r.RelatedObjects if x.id() not in gone]
+                if rest:
+                    r.RelatedObjects = rest
+                else:
+                    self.remove_relation(r)
+            for e in objects:
+                self.touch(e)
+            self.keep_objectives([o])
+        else:
+            project = self.m.by_type("IfcProject")[0]
+            self.hold_for(o, objects)
+            if project not in objects:
+                for r in self.objective_rels(o):  # it was on the project for want of objects
+                    if project in r.RelatedObjects and len(r.RelatedObjects) > 1:
+                        r.RelatedObjects = [x for x in r.RelatedObjects if x != project]
+        self.touch(o)
+
+    def op_remove_objective(self, op):
+        """An objective removed with its metrics (1.63.0); the objects it held for stay."""
+        self.confirmed(op, "removing an objective")
+        o = self.objective_named(op.get("objective"))
+        for r in self.objective_rels(o):
+            for e in r.RelatedObjects:
+                self.touch(e)
+            self.remove_relation(r)
+        self.deleted.append(self.record(o))
+        self.changed.pop(o.id(), None)
+        self.drop(o)
+
+    def objective_facts(self):
+        """The objectives as the operations take them (1.63.0): [{id: the STEP id, name, description, source, grade, qualifier, aggregator,
+        metrics: [{name, benchmark, value, unit, source, property: {set, name}}], objects: GlobalIds, empty for the whole project}]. A value
+        of a form the operations do not make is null."""
+        out, sizes = [], {k: (self.COST_KINDS[v[0]][0], v[1]) for k, v in self.COST_UNITS.items()}
+        for o in self.m.by_type("IfcObjective"):
+            held, metrics = o.BenchmarkValues or (), []
+            for m in (held,) if hasattr(held, "is_a") else held:
+                if not m.is_a("IfcMetric"):
+                    continue
+                v, unit, ref, names = m.DataValue, None, getattr(m, "ReferencePath", None), {}
+                if hasattr(v, "is_a") and v.is_a("IfcMeasureWithUnit"):
+                    size = self.unit_size(None, v.UnitComponent)
+                    unit = next((k for k, (w, s) in sizes.items() if w == getattr(v.UnitComponent, "UnitType", None) and math.isclose(s, size, rel_tol=1e-9)), None)
+                    v = v.ValueComponent if unit else None
+                elif hasattr(v, "is_a") and v.is_a("IfcCountMeasure"):
+                    unit = "pcs"
+                while ref is not None:
+                    names[ref.TypeIdentifier] = _ifc_text(ref.InstanceName)
+                    ref = ref.InnerReference
+                metrics.append({"name": _ifc_text(m.Name), "benchmark": m.Benchmark, "value": getattr(v, "wrappedValue", None), "unit": unit, "source": _ifc_text(m.ValueSource),
+                                "property": {"set": names["IfcRelDefinesByProperties"], "name": names["IfcPropertySet"]} if names.get("IfcRelDefinesByProperties") and names.get("IfcPropertySet") else None})
+            out.append({"id": o.id(), "name": _ifc_text(o.Name), "description": _ifc_text(o.Description), "source": _ifc_text(o.ConstraintSource), "grade": o.ConstraintGrade, "qualifier": o.ObjectiveQualifier,
+                        "aggregator": getattr(o, "LogicalAggregator", None), "metrics": metrics,
+                        "objects": [x.GlobalId for r in self.objective_rels(o) for x in r.RelatedObjects if not x.is_a("IfcProject")]})
+        return out
+
+
+def _analysis_facts(model):
+    """The conformance facts of the analysis models, the resources and the objectives, names in place of ids; only those there are."""
+    cs = _ChangeSet(model)
+
+    def told(v, key=None):
+        if isinstance(v, dict):
+            return {k: told(x, k) for k, x in v.items() if k != "id" or "factor" in v}
+        if isinstance(v, list):
+            return [told(x, key) for x in v]
+        if isinstance(v, float):
+            return round(v, 3)
+        if isinstance(v, str) and key in ("id", "model", "building", "group", "on", "element", "nodes", "parent", "tasks", "objects"):
+            return "%s %s" % ((lambda e: (e.is_a(), _ifc_text(e.Name)))(model.by_guid(v)))
+        return v
+    ordered = lambda rows: sorted((told(r) for r in rows), key=lambda r: (r["name"] or "", str(r)))  # noqa: E731
+    out = {}
+    if model.by_type("IfcStructuralAnalysisModel"):
+        out["structure"] = {k: ordered(v) for k, v in cs.structural_facts().items()}
+    if model.by_type("IfcConstructionResource"):
+        out["resources"] = ordered(cs.resource_facts())
+    if model.by_type("IfcObjective"):
+        out["objectives"] = ordered(cs.objective_facts())
+    return out
+# ---- resources, and objectives with metrics: end -----------------------------------------------------------------------------------
+
+
 class _Layers:
     """Presentation layers (IfcPresentationLayerAssignment) given to elements, renamed and taken away (1.61.0, catalogue 1.52.0). A layer is
     its name: assignments of the same name are one layer, whose shapes are hung on it as whole representations."""
@@ -11850,7 +13280,7 @@ class _Arrays:
             self._step_touched.add(holder.id())
 
 
-class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Alignments, _SecondBoundaries, _Layers, _FaceStyles, _Pipes, _Takeovers, _Framing, _Rebars, _RoomFinishes, _Earthworks, _Leaders, _Pictures, _PlanSymbols, _Arrays):
+class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Alignments, _SecondBoundaries, _Structures, _Resources, _Objectives, _Layers, _FaceStyles, _Pipes, _Takeovers, _Framing, _Rebars, _RoomFinishes, _Earthworks, _Leaders, _Pictures, _PlanSymbols, _Arrays):
     """Applies a change set to an IfcOpenShell model and reports what it created, changed and deleted.
 
     The operations are the form "dataspatium-tools/1", which Dataregium takes in a change proposal as well; new operations and fields
@@ -12707,9 +14137,26 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             the second level of the space boundaries (_SecondBoundaries).
         join_walls {join: none}
             keeps the walls apart in later change sets too, and takes walls that are not joined yet (keep_apart).
+
+    Since 1.63.0 (catalogue 1.54.0):
+
+        create_structural_model {name, description, predefined_type, building}, create_structural_connection {model, name, description,
+                at, support, members}, create_structural_member {model, name, description, start, end, axis, start_release,
+                end_release, outline, thickness, predefined_type, element}, create_load_group {model, name, description, type,
+                action_type, action_source, coefficient, purpose, self_weight, groups}, create_structural_load {on, group, name,
+                description, force, end_force, moment, distance, coordinates, projected}, edit_structural_item {id, ...}
+            the structure as it is analysed, with its supports and loads (_Structures); structural_facts reads it for a form.
+        create_resource {name, kind, identification, description, predefined_type, parent, tasks, work, usage, quantity, costs},
+                edit_resource {resource, ...}, assign_resource {resource, tasks, remove}
+            what the work takes, assigned to its tasks (_Resources); resource_facts reads it.
+        create_objective {name, description, source, grade, qualifier, aggregator, metrics, ids}, edit_objective {objective, ...},
+                assign_objective {objective, ids, remove}, remove_objective {objective, confirm}
+            what is aimed at and the values it is measured by (_Objectives); objective_facts reads it.
+        delete_elements
+            takes a node, a member, a load, a load group, an analysis model with all it holds, and a resource with those nested in it.
     """
 
-    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment")
+    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
@@ -16388,7 +17835,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         for e in moved:
             if not self.movable(e):
                 along = getattr(e, "ObjectPlacement", None) is not None and e.ObjectPlacement.is_a("IfcLinearPlacement")
-                raise DataspatiumError("element %d has no local placement to %s%s" % (e.id(), verb, "; " + self.PLACED_ALONG if along else ""))
+                raise DataspatiumError("element %d has no local placement to %s%s" % (e.id(), verb, "; " + self.PLACED_ALONG if along else
+                                                                                    "; " + self.BY_NODES if e.is_a("IfcStructuralItem") or e.is_a("IfcStructuralActivity") else ""))
         return moved
 
     def relocate(self, moved, place, verb):
@@ -16816,7 +18264,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
     def movable(e):
         """Whether an element has a local placement of a 3D axis placement relative to one the app can follow."""
         pl = getattr(e, "ObjectPlacement", None)
-        return (pl is not None and pl.is_a("IfcLocalPlacement") and pl.RelativePlacement is not None and pl.RelativePlacement.is_a("IfcAxis2Placement3D")
+        return (pl is not None and not e.is_a("IfcStructuralItem") and not e.is_a("IfcStructuralActivity") and pl.is_a("IfcLocalPlacement") and pl.RelativePlacement is not None and pl.RelativePlacement.is_a("IfcAxis2Placement3D")
                 and _cs_placement(pl.PlacementRelTo) is not None)
 
     @staticmethod
@@ -19239,6 +20687,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 raise DataspatiumError("#%d %r is a drawing: remove it with remove_drawing" % (e.id(), _ifc_text(e.Name) or ""))
             if e.is_a("IfcTask") or (e.is_a("IfcWorkControl") and (self.phase_tasks(e) or e.IsDecomposedBy)):  # since 1.39.0: its time, sequences and assignments go with it there; one without tasks goes here (1.58.0)
                 raise DataspatiumError("#%d %r is a phase or its schedule: remove a phase with remove_phase, and a schedule once its tasks are gone" % (e.id(), _ifc_text(e.Name) or ""))
+        self.check_structure(targets)
         self.check_contents(targets, contents)
         if resources:
             self.delete_resources(resources)
@@ -19260,7 +20709,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                     if f.RelatedBuildingElement.id() not in ids:
                         fillings.append(f.RelatedBuildingElement)
             ids |= {f.id() for f in fillings}
-            parts = list({p.id(): p for p in self.parts_of(e) + self.nested_of(e) + ([] if contents == "move" else self.coverings_of(e)) + self.ports_of(e)
+            parts = list({p.id(): p for p in self.parts_of(e) + self.nested_of(e) + ([] if contents == "move" else self.coverings_of(e)) + self.ports_of(e) + self.structure_below(e) + self.resources_nested(e)
                           if p.id() not in ids}.values())
             ids |= {p.id() for p in parts}
             parts += [p for p in costs.get(eid, ()) if p.id() not in ids]
@@ -19285,6 +20734,10 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 going.append(fid)
         self.leave_costs([self.m.by_id(i) for i in going])
         self.leave_alignments(targets)
+        gone = [self.m.by_id(i) for i in going]
+        self.leave_structure(gone)
+        self.leave_tasks(gone)
+        aims = [o for o in self.m.by_type("IfcObjective") if any(x in gone for r in self.objective_rels(o) for x in r.RelatedObjects)]
         for fid in going:
             try:
                 f = self.m.by_id(fid)
@@ -19308,6 +20761,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 self.drop(self.m.by_id(i))
             except Exception:
                 continue  # removed with what it belonged to
+        self.keep_objectives(aims)
 
     # ---- deleting what is no element: resources, cost items and actors: begin --------------------------------------------------
     DELETED_RESOURCES = ("IfcMaterial", "IfcDocumentReference", "IfcDocumentInformation", "IfcClassificationReference", "IfcClassification", "IfcLibraryReference", "IfcLibraryInformation")
@@ -19315,10 +20769,13 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
     @staticmethod
     def own_facts(e):
         """The ids of the resources an actor, a cost item or a cost schedule names (its organisation, its values), dropped after it
-        when nothing else has them. Another object's go with IfcOpenShell's remove_product."""
-        if not any(e.is_a(c) for c in ("IfcActor", "IfcControl", "IfcGroup")):
-            return []
-        out = []
+        when nothing else has them. Another object's go with IfcOpenShell's remove_product, but for the quantities of an element's sets,
+        which it leaves in IFC2X3 (1.63.0)."""
+        quantities = [q.id() for r in (getattr(e, "IsDefinedBy", None) or ()) if r.is_a("IfcRelDefinesByProperties") and r.RelatingPropertyDefinition.is_a("IfcElementQuantity")
+                      for q in r.RelatingPropertyDefinition.Quantities] if e.file.schema == "IFC2X3" else []
+        if not any(e.is_a(c) for c in ("IfcActor", "IfcControl", "IfcGroup", "IfcStructuralItem", "IfcStructuralActivity", "IfcResource")):
+            return quantities
+        out = quantities
         for v in e.get_info(recursive=False).values():
             for x in v if isinstance(v, (list, tuple)) else (v,):
                 if hasattr(x, "is_a") and x.id() and not x.is_a("IfcRoot") and not x.is_a("IfcOwnerHistory"):
@@ -24275,6 +25732,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                     self.remove_relation(r)
         else:
             new = [e for e in dict.fromkeys(elements) if e.id() not in held]
+            rels = [r for r in rels if not any(o.is_a("IfcResource") for o in r.RelatedObjects)]  # 1.63.0: its resources apart
             if new and rels:
                 rels[0].RelatedObjects = list(rels[0].RelatedObjects) + new
             elif new:
@@ -26166,6 +27624,12 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         return ifcopenshell.api.pset.add_pset(self.m, product=x, name=name)
 
     @staticmethod
+    def enumeration_items(enumerators):
+        """The values of a template's IfcPropertyEnumeration as texts, without space around them: IfcOpenShell's IFC2X3 library ends 15
+        of its enumerations with a line break in the value (Pset_Risk's Unset)."""
+        return [str(getattr(v, "wrappedValue", v)).strip() for v in ((enumerators.EnumerationValues or ()) if enumerators is not None else ())]
+
+    @staticmethod
     def property_fits(prop, template):
         """Whether a property can stand as the template's property of its name: the same kind, and for a single value the template's
         measure, for an enumerated value values of its enumeration."""
@@ -26174,8 +27638,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             value = prop.NominalValue
             return kind == "P_SINGLEVALUE" and (value is None or not template.PrimaryMeasureType or value.is_a() == str(template.PrimaryMeasureType))
         if prop.is_a("IfcPropertyEnumeratedValue"):
-            items = {str(getattr(v, "wrappedValue", v)) for v in ((template.Enumerators.EnumerationValues or ()) if template.Enumerators else ())}
-            return kind == "P_ENUMERATEDVALUE" and all(str(getattr(v, "wrappedValue", v)) in items for v in (prop.EnumerationValues or ()))
+            items = ChangeSet.enumeration_items(template.Enumerators)
+            return kind == "P_ENUMERATEDVALUE" and all(str(getattr(v, "wrappedValue", v)).strip() in items for v in (prop.EnumerationValues or ()))
         return False
 
     def refit_sets(self, x):
@@ -26361,10 +27825,23 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 return True
         return False
 
+    def referred(self, pset):
+        """What the reference properties of a set name (IfcPropertyReferenceValue: a material, a time series, a classification reference
+        ...), also those inside its complex properties: the model's own, which outlives the property."""
+        out, todo = set(), self.set_properties_of(pset)
+        while todo:
+            p = todo.pop()
+            if p.is_a("IfcComplexProperty"):
+                todo.extend(p.HasProperties or ())
+            elif p.is_a("IfcPropertyReferenceValue") and p.PropertyReference is not None:
+                out.add(p.PropertyReference)
+        return out
+
     def drop_pset(self, pset):
         """A property set (or quantity set) nothing has any more removed with its properties (those no other set has), taken out of
         the IfcRelDefinesByTemplate that related it to its template (removed when it relates nothing else), and its owner history
-        when nothing else has it. The template itself stays: it is the project's definition."""
+        when nothing else has it. The template itself stays: it is the project's definition, and so does what a reference property
+        names (referred), as drop_property leaves it."""
         import ifcopenshell.util.element
         for x in list(self.m.get_inverse(pset)):
             if x.is_a("IfcRelDefinesByTemplate"):
@@ -26383,7 +27860,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             elif x.is_a("IfcTypeObject"):
                 x.HasPropertySets = [p for p in (x.HasPropertySets or ()) if p != pset] or None
         if not self.m.get_total_inverses(pset):
-            ifcopenshell.util.element.remove_deep2(self.m, pset, do_not_delete={self.owner} if self.owner is not None else set())
+            ifcopenshell.util.element.remove_deep2(self.m, pset, do_not_delete=self.referred(pset) | ({self.owner} if self.owner is not None else set()))
 
     # -- tidying what another program wrote (1.36.0, catalogue 1.32.0; phase K8: the faults the course's Bonsai files showed)
     MAX_PSETS = LIMITS["max_psets"]  # remove_psets' names in one step
@@ -29121,7 +30598,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             return self.m.create_entity(spelled, round(number / per.get(kind[2:].lower(), 1.0), 9))
         if kind == "P_ENUMERATEDVALUE":
             enumerators = prop.Enumerators
-            items = [str(getattr(v, "wrappedValue", v)) for v in ((enumerators.EnumerationValues or ()) if enumerators is not None else ())]
+            items = self.enumeration_items(enumerators)
             chosen = value if isinstance(value, (list, tuple)) and value else [value]
             if len(chosen) > self.MAX_PROPERTY_VALUES:
                 raise DataspatiumError("%s: at most %d values" % (where, self.MAX_PROPERTY_VALUES))
@@ -33083,7 +34560,7 @@ def facts(model, digits=3):
     lines = _alignment_lines(model, num, label, scale)
     return {"schema": getattr(model, "schema_identifier", None) or model.schema, "counts": dict(sorted(counts.items())), "storeys": storeys, "grid": grid, "elements": elements,
             "types": types, "materials": materials, "spaces": spaces, "openings": openings, "classification": classification, "site": site,
-            "georeferencing": georeferencing, **({"class_parents": dict(sorted(class_parents.items()))} if class_parents else {}), **_work_facts(model, num),
+            "georeferencing": georeferencing, **({"class_parents": dict(sorted(class_parents.items()))} if class_parents else {}), **_work_facts(model, num), **_analysis_facts(model),
             **({"documents": documents} if documents else {}), **({"profiles": profiles} if profiles else {}),
             **({"constituents": dict(sorted(constituents.items()))} if constituents else {}), **({"shape_aspects": {k: sorted(v) for k, v in sorted(aspects.items())}} if aspects else {}), **({"alignments": lines} if lines else {})}
 
@@ -34633,6 +36110,8 @@ def _ifc_migrator(old, new):
             cls = class_of(element.is_a())
             if element.is_a("IfcQuantityCount") and "IfcQuantityNumber" in here and element.CountValue != int(element.CountValue):
                 cls = "IfcQuantityNumber"
+            if cls == "IfcStructuralLoadGroup" and "IfcStructuralLoadCase" in here and element.PredefinedType == "LOAD_CASE":
+                cls = "IfcStructuralLoadCase"  # a class of its own since IFC4
             return new_file.create_entity(cls, id=element.id())
 
         def old_name(self, was, cls, name):
@@ -34673,7 +36152,10 @@ def _ifc_migrator(old, new):
             held = getattr(element, was) if was else None
             kind = attribute.type_of_attribute()
             kind = kind.declared_type() if hasattr(kind, "declared_type") else None
-            if isinstance(held, (int, float, str)) and kind is not None and kind.as_select_type():  # a plain number that is one of several types now
+            if isinstance(held, (int, float, str)) and hasattr(kind, "as_select_type") and kind.as_select_type():  # a plain number that is one of several types now
+                if element.is_a("IfcBoundaryCondition") and held <= 0:  # IFC2X3's -1 is held and its 0 free, which IFC4 says by a truth value
+                    setattr(new_element, name, new_file.create_entity("IfcBoolean", held < 0))
+                    return
                 typed = next(a for a in source.declaration_by_name(element.is_a()).all_attributes() if a.name() == was).type_of_attribute().declared_type().name()
                 try:
                     setattr(new_element, name, new_file.create_entity(typed, held))
@@ -34684,6 +36166,9 @@ def _ifc_migrator(old, new):
                 if value:
                     lag = new_file.create_entity("IfcDuration", _migrate_duration(value * time_unit))
                     new_element.TimeLag = new_file.create_entity("IfcLagTime", LagValue=lag, DurationType="NOTDEFINED")
+                return
+            if name == "BenchmarkValues" and isinstance(value, ifcopenshell.entity_instance):  # one constraint, a list of them since IFC4
+                new_element.BenchmarkValues = [self.migrate(value, new_file)]
                 return
             try:
                 super().migrate_attribute(attribute, element, new_file, new_element, new_element_schema)
@@ -34787,6 +36272,18 @@ def _migrate_step(old, schema):
     migrator, class_of = _ifc_migrator(old, new)
     source = ifcopenshell.schema_by_name(old.schema_identifier)
     times, values, whole = _migrate_carried(old)
+    stand, axes, quantities, filled = [], [], [], {}  # an analysis model's members: the elements they stand for, and the Axis IFC4 requires
+    if old.schema == "IFC2X3":
+        for r in old.by_type("IfcRelConnectsStructuralElement"):
+            stand.append((r.id(), dict(GlobalId=r.GlobalId, Name=r.Name or "Context", Description=r.Description), r.OwnerHistory.id(), r.RelatedStructuralMember.id(), r.RelatingElement.id()))
+            whole[r.id()] = "IfcRelConnectsStructuralElement > IfcRelAssignsToProduct"
+        cs = _ChangeSet(old)
+        for m in old.by_type("IfcStructuralCurveMember"):
+            shape = cs.shape_of(m)
+            ends = [cs.at_vertex(v) for v in cs.ends_of(shape) if v.is_a("IfcVertexPoint")] if shape is not None and shape.is_a("IfcEdge") else []
+            if len(ends) == 2 and None not in ends and ends[0] != ends[1]:
+                axes.append((m.id(), cs.member_axis_given(None, *ends)))
+        quantities = [(r.id(), r.is_a(), q["quantity"]) for r, q in zip(old.by_type("IfcConstructionResource"), cs.resource_facts()) if r.BaseQuantity is not None]
     dropped, mapped = {}, {}
     # What the new schema has no class for goes first, so that nothing refers to it; a relationship or a shape that then holds nothing
     # goes too. A style assignment's styles are in its items, so it goes unsaid.
@@ -34819,9 +36316,29 @@ def _migrate_step(old, schema):
         new.by_id(i).TaskTime = new.create_entity("IfcTaskTime", **got)
     for i, held in values.items():
         new.by_id(i).CostValues = [new.by_id(j) for j in held]
+    for i, said, owner, member, element in stand:
+        new.create_entity("IfcRelAssignsToProduct", id=i, OwnerHistory=new.by_id(owner), RelatedObjects=[new.by_id(member)], RelatingProduct=new.by_id(element), **said)
+    for i, axis in axes:
+        new.by_id(i).Axis = new.create_entity("IfcDirection", axis)
+    if old.schema == "IFC2X3":
+        for a in new.by_type("IfcStructuralLinearAction") + new.by_type("IfcStructuralPlanarAction"):
+            a.PredefinedType = "CONST"  # an even load is what these classes are since IFC4, and their rule
+    late = _ChangeSet(new)
+    for i, cls, q in quantities:  # an IfcMeasureWithUnit in IFC2X3, an IfcPhysicalQuantity since
+        r = new.by_id(i)
+        if q is not None and q["unit"] is not None:
+            late.write_resource(r, {"quantity": (q["value"], q["unit"])})
+        else:
+            had, r.BaseQuantity = r.BaseQuantity, None
+            late.drop(had)
+            migrator.lose(cls, "BaseQuantity")
+    if axes:
+        filled["IfcStructuralCurveMember.Axis"] = len(axes)
+        if migrator.unset.pop("IfcStructuralCurveMember.Axis", 0) > len(axes):
+            migrator.unset["IfcStructuralCurveMember.Axis"] = sum(1 for m in new.by_type("IfcStructuralCurveMember") if m.Axis is None)
     for k, n in migrator.mapped.items():
         mapped[k] = mapped.get(k, 0) + n
-    return new, {"mapped": mapped, "dropped": dropped, "lost": dict(migrator.lost), "unset": dict(migrator.unset)}
+    return new, {"mapped": mapped, "dropped": dropped, "lost": dict(migrator.lost), "unset": dict(migrator.unset), "filled": filled}
 
 
 def migrate_schema(model, schema="IFC4X3_ADD2"):
@@ -34831,11 +36348,13 @@ def migrate_schema(model, schema="IFC4X3_ADD2"):
     Every instance keeps its STEP id and its GlobalId. A class the schema does not have becomes the one it has for it (IfcDoorStyle is
     IfcDoorType, IfcEquipmentElement IfcBuildingElementProxy) or its nearest superclass, a value goes to the attribute that took over,
     IFC2X3's times of a task and values of a cost item go to IfcTaskTime and CostValues, and its material property classes become
-    IfcMaterialProperties. What has no place is left out and told, and nothing is made up: what the new schema requires and the file
+    IfcMaterialProperties. A support's -1 and 0 become held and free, a load case an IfcStructuralLoadCase, and the element an analysis
+    member stands for its IfcRelAssignsToProduct. What has no place is left out and told, and nothing else is made up: what the new schema requires and the file
     does not say stays empty and is told too, for the schema check finds it.
 
     The report: ``from``, ``schema``, ``steps`` (the schemas passed), ``instances``, ``mapped`` ({class > class: count}), ``dropped``
-    ({class: count}, what has no class there), ``lost`` ({Class.Attribute: count}), ``unset`` ({Class.Attribute: count}) and ``guids``
+    ({class: count}, what has no class there), ``lost`` ({Class.Attribute: count}), ``unset`` ({Class.Attribute: count}), ``filled``
+({Class.Attribute: count}: IfcStructuralCurveMember.Axis, set as create_structural_member sets it when none is given) and ``guids``
     ({before, after, missing: the first 50 gone}).
 
     An earlier schema is refused: what the later one can say, such as IFC 4.3's facilities and alignments or IFC4's tessellated and
@@ -34855,7 +36374,7 @@ def migrate_schema(model, schema="IFC4X3_ADD2"):
     if last < first:
         raise ModelOpsError("a model is not taken back from %s to %s: what only the later schema can say has no place there; export it from the program that made it" % (now, asked))
     guids = {r.GlobalId for r in model.by_type("IfcRoot")}
-    report = {"from": now, "schema": asked, "steps": list(MIGRATE_SCHEMAS[first + 1:last + 1]), "instances": 0, "mapped": {}, "dropped": {}, "lost": {}, "unset": {}}
+    report = {"from": now, "schema": asked, "steps": list(MIGRATE_SCHEMAS[first + 1:last + 1]), "instances": 0, "mapped": {}, "dropped": {}, "lost": {}, "unset": {}, "filled": {}}
     limit = sys.getrecursionlimit()
     sys.setrecursionlimit(max(limit, 20000))
     try:

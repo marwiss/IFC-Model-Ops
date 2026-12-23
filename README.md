@@ -778,6 +778,24 @@ for every program that models through them: buttons and the mouse, code and AI, 
   the building is noted, not followed.
 - **Walls kept apart** (1.62.0, catalogue 1.53.0): `join_walls` with none lasts. The file keeps it as an IfcRelConnectsElements named Apart, and
   a later join of the two takes it away.
+- **The structure as it is analysed** (1.63.0, catalogue 1.54.0): `create_structural_model`, `create_structural_connection`,
+  `create_structural_member`, `create_load_group`, `create_structural_load` and `edit_structural_item` write an IfcStructuralAnalysisModel in
+  all three schemas: nodes with supports and springs, line and surface members with releases, load groups, cases and combinations with
+  factors, and point, line and surface loads. The members share the nodes' vertices, so a node that moves takes them and their loads along.
+  Forces are given in kN and written in the file's units, which are declared when it has none. A member can stand for a building element.
+  The core analyses nothing. `ChangeSet.structural_facts` reads it back for a form.
+- **What the work takes** (1.63.0, catalogue 1.54.0): `create_resource`, `edit_resource` and `assign_resource` make labour, equipment, material,
+  products, crews and subcontractors with hours, usage, quantity and unit costs, assigned to tasks. IFC2X3 holds no hours or costs of them.
+  `ChangeSet.resource_facts` reads them.
+- **Objectives and metrics** (1.63.0, catalogue 1.54.0): `create_objective`, `edit_objective`, `assign_objective` and `remove_objective` write an
+  IfcObjective, such as a requirement, with the IfcMetric values it is measured by, for the objects it holds for or the whole project. Nothing
+  is checked by them. `ChangeSet.objective_facts` reads them.
+- **An older analysis model in a later schema** (1.63.0): `migrate_schema` takes IFC2X3's supports (-1 held, 0 free), the element a member stands
+  for, a load case, a resource's quantity and an objective's metric to IFC4's own form, sets the `Axis` IFC4 requires and tells it in the report's
+  `filled`; a file with a derived unit is no longer given up on.
+- **What a property names outlives it** (1.63.0): the material, time series or classification reference a reference property names stays
+  in the model when the set goes, as it does when the property alone goes; and an enumeration's values are read without space around them,
+  which 15 of IfcOpenShell's enumerations for IFC2X3 have.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

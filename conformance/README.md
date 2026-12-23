@@ -20,6 +20,10 @@ The third is **Sträckan** (`stretch.json`, since 1.62.0): a track of line, tran
 jump, a ballast bed and a rail swept along it and two masts placed along it, a road whose line is changed in place, and beside them a
 building of two rooms with their second-level space boundaries and two walls that are kept apart at their corner.
 
+The fourth is **Stommen** (`frame.json`, since 1.63.0): a frame of two columns and a beam with a slab, and the same frame as it is analysed,
+with its supports, a hinge, its load cases, a combination and loads of every kind, one node of it moved, the crew, the carpenters and the
+timber its tasks take, and a requirement on the slab with its metrics.
+
 ## The form of a case
 
 A case is a JSON file in this folder with these keys:
@@ -39,8 +43,8 @@ A case is a JSON file in this folder with these keys:
 The facts are the classes and how many of each, the storeys and the grid, the elements with their storey, type, material, quantities
 and properties, the types, the materials with their category, properties and library references, the rooms with what bounds them,
 the openings and what fills them, the classification, the documents referred to, the schedule with its tasks, the
-costs and the parties (when there are any), the alignments with their parts, stations and what is placed along them (when there are
-any) and the place on earth. Lengths are metres, areas square metres, volumes cubic
+costs and the parties (when there are any), the alignments with their parts, stations and what is placed along them, the analysis
+models, the resources and the objectives (when there are any) and the place on earth. Lengths are metres, areas square metres, volumes cubic
 metres and angles degrees, rounded to thousandths, and every list is sorted. Two numbers are the same when they lie within 0.0015 of
 each other.
 

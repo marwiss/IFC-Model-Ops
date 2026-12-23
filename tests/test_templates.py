@@ -503,6 +503,57 @@ class PropertyKindsTest(unittest.TestCase):
         profile = m.create_entity("IfcRectangleProfileDef", ProfileType="AREA", ProfileName="R1", XDim=0.1, YDim=0.2)
         self.refused(cs, {"tool": "remove_psets", "profiles": [profile.id()], "psets": ["Pset_ProfileMechanical"], "confirm": True}, "IFC2X3 has no property sets on profiles")
 
+    def test_what_a_property_names_stays_when_it_goes(self):
+        import ifcopenshell.api.root
+        from test_core import base_model
+        for schema in SCHEMAS:
+            for way in ("set", "one by one", "element"):
+                with self.subTest("%s, %s" % (schema, way)):
+                    m = base_model(schema)
+                    pump = ifcopenshell.api.root.create_entity(m, ifc_class="IfcBuildingElementProxy", name="P")
+                    at = m.create_entity("IfcLocalTime", HourComponent=10) if schema == "IFC2X3" else "2026-12-22T10:00:00"
+                    at = m.create_entity("IfcDateAndTime", m.create_entity("IfcCalendarDate", 22, 12, 2026), at) if schema == "IFC2X3" else at
+                    named = [m.create_entity("IfcMaterial", Name="Oak"), m.create_entity("IfcClassificationReference", Name="Named"),
+                             m.create_entity("IfcIrregularTimeSeries", Name="Named", StartTime=at, EndTime=at, TimeSeriesDataType="DISCRETE", DataOrigin="MEASURED",
+                                             Values=[m.create_entity("IfcIrregularTimeSeriesValue", at, [m.create_entity("IfcReal", 1.0)])])]
+                    ids = [x.id() for x in named]
+                    cs = core.ChangeSet(m)
+                    cs.apply([{"tool": "set_properties", "ids": [pump.GlobalId], "pset": "SE-ACME-42_Refs",
+                               "properties": {"Material": {"material": "Oak"}, "Class": {"reference": ids[1]}, "Inner": {"properties": {"Series": {"reference": ids[2]}}}}}])
+                    before = len(m.by_type("IfcIrregularTimeSeriesValue"))
+                    if way == "set":
+                        cs.apply([{"tool": "remove_psets", "ids": [pump.GlobalId], "psets": ["SE-ACME-42_Refs"], "confirm": True}])
+                    elif way == "one by one":
+                        for name in ("Class", "Inner", "Material"):  # the last takes the set with it
+                            cs.apply([{"tool": "remove_properties", "ids": [pump.GlobalId], "pset": "SE-ACME-42_Refs", "properties": [name], "confirm": True}])
+                    else:
+                        cs.apply([{"tool": "delete_elements", "ids": [pump.GlobalId], "confirm": True}])
+                    self.assertEqual([m.by_id(i).is_a() for i in ids], ["IfcMaterial", "IfcClassificationReference", "IfcIrregularTimeSeries"], "what the properties named")
+                    self.assertEqual(len(m.by_type("IfcIrregularTimeSeriesValue")), before, "whole")
+                    self.assertEqual(len(m.by_type("IfcPropertySet")), 0, "the set is gone")
+                    if way != "element":  # IfcOpenShell's remove_product leaves the properties inside a complex property
+                        self.assertEqual(len(m.by_type("IfcProperty")), 0, "and its properties")
+
+    def test_an_enumeration_with_space_around_its_values(self):
+        found = {}
+        for schema in SCHEMAS:
+            s = Sweep(schema)
+            for t in templates(schema):
+                for q in t.HasPropertyTemplates or ():
+                    held = [str(v.wrappedValue) for v in ((q.Enumerators.EnumerationValues or ()) if getattr(q, "Enumerators", None) else ())]
+                    odd = [v for v in held if v != v.strip()]
+                    if not odd:
+                        continue
+                    found[schema] = found.get(schema, 0) + 1
+                    x, field = s.target(t)
+                    step = {"tool": "set_properties", field: [x.GlobalId if field == "ids" else x.id()], "pset": str(t.Name)}
+                    for given in (odd[0].strip(), odd[0]):  # as a person chooses it, and as the library has it
+                        s.cs.apply([dict(step, properties={str(q.Name): given})])
+                        self.assertEqual(core.read_properties(s.model, x)[str(t.Name)][str(q.Name)], odd[0].strip(), "%s.%s" % (t.Name, q.Name))
+            for e in s.model.by_type("IfcPropertyEnumeration"):
+                self.assertEqual([v.wrappedValue for v in e.EnumerationValues if v.wrappedValue != v.wrappedValue.strip()], [], "none in the file")
+        self.assertGreaterEqual(found.get("IFC2X3", 0), 1, "IfcOpenShell's IFC2X3 library has some")
+
 
 if __name__ == "__main__":
     unittest.main()
