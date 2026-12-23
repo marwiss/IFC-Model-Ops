@@ -895,7 +895,7 @@ The command line, `ifc-model-ops` (or `python -m ifc_model_ops_cli`):
     ifc-model-ops describe create_wall               an operation's schema, limits and examples, as JSON
     ifc-model-ops check steps.json                   the steps against the catalogue's schemas and limits, without a model
     ifc-model-ops apply in.ifc steps.json -o out.ifc [--changeset-id ID] [--dry-run]
-    ifc-model-ops merge base.ifc other.ifc... -o out.ifc [--guid-conflict new|base|other] [--placement map|origin]
+    ifc-model-ops merge base.ifc other.ifc... -o out.ifc [--guid-conflict new|base|other] [--placement map|origin] [--units same|convert]
                        [--merge-named all|materials,material_sets,types,classifications]
 
 A steps file is a JSON list of steps, each `{"tool": <operation>, ...its arguments}` as in a change set, or an object with that

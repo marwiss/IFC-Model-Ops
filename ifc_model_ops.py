@@ -40023,7 +40023,39 @@ def _merge_party_elements(result, sources, o):
     return out
 
 
-def merge_models(base, others, *, guid_conflict="new", placement="map", named=False, check=True, parties=False):
+MERGE_UNIT_CHOICES = ("same", "convert")  # other units than the base's: refused, or converted in a copy (1.77.0)
+
+
+def _merge_convert(o, base, n):
+    """A copy of another model with its lengths, areas, volumes and angles in the base's units, by set_units' conversion, and what was
+    converted ({"length": ["mm", "m"]}); a ModelOpsError with the code ``units`` for units it cannot convert to or numbers it cannot convert."""
+    import ifcopenshell
+    here, there = _ChangeSet(base), _ChangeSet(ifcopenshell.file.from_string(o.to_string()))
+    done, op = {}, {"tool": "set_units", "convert": True}
+    for name, (kind, _, _) in _ChangeSet.UNIT_KINDS.items():
+        (a, a_name), (b, b_name) = _merge_unit(base, kind), _merge_unit(o, kind)
+        if a is None or b is None or abs(a - b) <= 1e-9 * max(abs(a), abs(b)):
+            continue
+        code = here.unit_code(name, here.project_unit(kind))
+        if code is None:
+            raise _merge_units("model %d cannot be converted to the base's %s unit, %s, which set_units does not have; convert the base first" % (n, name, a_name))
+        op[name] = code
+        done[name] = [there.unit_code(name, there.project_unit(kind)) or b_name, code]
+    if done:
+        try:
+            there.op_set_units(op)
+        except ModelOpsError as exc:
+            raise _merge_units("model %d cannot be converted to the base's units: %s" % (n, exc)) from exc
+    return (there.m if done else o), done
+
+
+def _merge_units(message):
+    exc = ModelOpsError(message)
+    exc.code = "units"
+    return exc
+
+
+def merge_models(base, others, *, guid_conflict="new", placement="map", named=False, check=True, parties=False, units="same"):
     """Merge IFC models into one: a model and its linked models (architecture, structure, building services, each its own file)
     become one file. Returns ``(merged, report)``; ``base`` and ``others`` are not changed. Not an operation of the catalogue.
 
@@ -40073,7 +40105,9 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", named=Fa
     repeated. False, as before, leaves every party on the project.
 
     The schemas must be the same (``schema_identifier``), and the units of length, area, volume and plane angle; a model that
-    differs is refused with a ModelOpsError. With ``check`` the merged model is checked with IfcOpenShell (the schema, and the EXPRESS
+    differs is refused with a ModelOpsError, whose ``code`` is ``units`` for the units. ``units="convert"`` (1.77.0) converts such a
+    model to the base's units instead, in a copy, as set_units does (every number keeps its size), and its record's ``units`` says
+    from what to what; a unit one of the two lacks is still refused. With ``check`` the merged model is checked with IfcOpenShell (the schema, and the EXPRESS
     WHERE, global and UNIQUE rules on what the merge made or changed) and refused when it has anything its inputs do not.
 
     The report: ``inputs``, one record per other model (``input`` counted from 1): ``instances_added``, ``products_added``,
@@ -40081,7 +40115,7 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", named=Fa
     ``replaced_base``, ``relationships_repointed`` (that relate the base's objects), ``relationships_joined``,
     ``relationships_dropped`` (that relate nothing new), ``links_dropped``, ``base_links_removed`` and ``contexts_added``, and for
     each kind of ``named`` its number merged (``materials_merged`` ...);
-    and ``placement``: ``{by, why, rotation, offset, crs, crs_unknown, placements}``, how it was laid (``map`` or ``origin``), why
+    ``units``, what units="convert" converted (``{"length": ["mm", "m"]}``) or None; and ``placement``: ``{by, why, rotation, offset, crs, crs_unknown, placements}``, how it was laid (``map`` or ``origin``), why
     (``moved``, ``same`` already, ``none`` georeferenced or ``chosen``), its turn in degrees and its origin's offset in metres in the
     base's coordinates, the CRS (``crs_unknown`` when one of the two does not name it, which is trusted to be the same) and the
     number of placements recomputed; and ``loads``, None for a model that was not laid anew, else its structural activities in global
@@ -40099,8 +40133,10 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", named=Fa
         raise ModelOpsError("guid_conflict is one of %s, not %r" % (", ".join(MERGE_CHOICES), guid_conflict))
     if placement not in MERGE_PLACEMENTS:
         raise ModelOpsError("placement is one of %s, not %r" % (", ".join(MERGE_PLACEMENTS), placement))
+    if units not in MERGE_UNIT_CHOICES:
+        raise ModelOpsError("units is one of %s, not %r" % (", ".join(MERGE_UNIT_CHOICES), units))
     kinds = _merge_kinds(named)
-    others = list(others)
+    others, converted = list(others), {}
     if not others:
         raise ModelOpsError("give at least one model to merge into the base")
     schema = str(base.schema_identifier).upper()
@@ -40108,14 +40144,17 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", named=Fa
         if str(o.schema_identifier).upper() != schema:
             raise ModelOpsError("model %d is %s and the base %s: only models of the same schema are merged; convert it first"
                                 % (n, o.schema_identifier, base.schema_identifier))
-    units = {kind: _merge_unit(base, kind) for kind in MERGE_UNITS}
+    if units == "convert":
+        for n, o in enumerate(others, 1):
+            others[n - 1], converted[n] = _merge_convert(o, base, n)
+    counted = {kind: _merge_unit(base, kind) for kind in MERGE_UNITS}
     for n, o in enumerate(others, 1):
         for kind in MERGE_UNITS:
-            (a, a_name), (b, b_name) = units[kind], _merge_unit(o, kind)
+            (a, a_name), (b, b_name) = counted[kind], _merge_unit(o, kind)
             if (a is None) != (b is None) or (a is not None and abs(a - b) > 1e-9 * max(abs(a), abs(b))):
-                raise ModelOpsError("model %d has its %s in %s and the base in %s: only models of the same units are merged; convert "
-                                    "it first" % (n, kind[:-4].lower().replace("planeangle", "plane angle"), b_name, a_name))
-    unit = units["LENGTHUNIT"][0] or 1.0
+                raise _merge_units("model %d has its %s in %s and the base in %s: only models of the same units are merged; convert "
+                                   "it first" % (n, kind[:-4].lower().replace("planeangle", "plane angle"), b_name, a_name))
+    unit = counted["LENGTHUNIT"][0] or 1.0
     places = []  # each other model's matrix and record, all known before anything is merged
     for n, o in enumerate(others, 1):
         if placement == "map":
@@ -40141,7 +40180,7 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", named=Fa
             told = []
             if parties:
                 o, told = _merge_party_same(o, base)
-            inputs.append({**merger.add(o, n, unit if matrix is not None else None), "placement": record, "loads": loads})
+            inputs.append({**merger.add(o, n, unit if matrix is not None else None), "placement": record, "loads": loads, "units": converted.get(n) or None})
             if parties:
                 inputs[-1]["parties"] = told + _merge_party_elements(result, merger.sources, o)
         report = {"schema": result.schema_identifier, "guid_conflict": guid_conflict, "placement": placement, "named": list(kinds), "inputs": inputs,
@@ -40700,5 +40739,5 @@ def _header_anonymise(model):
 ChangeSet = _ChangeSet
 topology = _ifc_topology
 __all__ = ["FORM", "__version__", "ModelOpsError", "DataspatiumError", "ChangeSet", "topology", "new_model", "facts", "read_properties", "FACT_CLASSES",
-           "derived_global_id", "catalogue", "entity_attributes", "merge_models", "MERGE_CHOICES", "MERGE_PLACEMENTS", "MERGE_NAMED", "georeference_report", "migrate_schema", "MIGRATE_SCHEMAS",
+           "derived_global_id", "catalogue", "entity_attributes", "merge_models", "MERGE_CHOICES", "MERGE_PLACEMENTS", "MERGE_NAMED", "MERGE_UNIT_CHOICES", "georeference_report", "migrate_schema", "MIGRATE_SCHEMAS",
            "set_header", "header_facts"]

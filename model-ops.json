@@ -706,6 +706,7 @@
       "unknown_session": {"raised": "host", "hint": "Open the model with open_model and use the session it returns."},
       "unknown_tool": {"raised": "host", "hint": "List the tools with tools/list."},
       "internal_error": {"raised": "apply", "hint": "This is a fault of ifc-model-ops; the message says where."},
+      "units": {"raised": "merge", "hint": "Convert the model's units to the base's in the merge, or first with set_units and convert true."},
       "georef_missing": {"raised": "merge", "hint": "Give the model without a map conversion one (set_site), or lay the models origin to origin when they share their coordinates."},
       "georef_operation": {"raised": "merge", "hint": "Georeference the model with an IfcMapConversion (set_site) instead of another coordinate operation, or lay the models origin to origin when they share their coordinates."},
       "georef_crs": {"raised": "merge", "hint": "Export the models in the same projected coordinate system, or lay the models origin to origin when they share their coordinates."},
