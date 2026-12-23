@@ -92,7 +92,7 @@ class PathTest(unittest.TestCase):
         refused(self, model, "too tight", pipe([(0, 0), (3, 0), (3, 3)], dict(TUBE, bend=0.04)))
         refused(self, model, "shorter than", pipe([(0, 0), (3, 0), (3, 0.3)], dict(TUBE, bend=0.5)))
         refused(self, model, "leave it null without a path", {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcBeam", "at": [0, 0], "shape": {"profile": "circle", "radius": 0.1, "depth": 1, "bend": 1}})
-        refused(self, model, "shape.path is for", pipe([(0, 0), (3, 0)], cls="IfcPump"))
+        refused(self, model, "shape.path is not for IfcWall", pipe([(0, 0), (3, 0)], cls="IfcWall"))
         refused(self, model, "ports.system_type must be one of", pipe([(0, 0), (3, 0)], ports={"system_type": "WATER"}))
         refused(self, model, "ports are for", pipe([(0, 0), (3, 0)], cls="IfcBeam", ports={}))
 
