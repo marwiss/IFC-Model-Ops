@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Another schema for a model (migrate_schema) and the file's header (set_header, header_facts), 1.58.0."""
 
+import ast
 import importlib.util
 import os
 import sys
@@ -19,6 +20,16 @@ OPS = [{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "eleva
        {"tool": "create_work_schedule", "name": "Main", "identification": "S1"}, {"tool": "create_task", "schedule": "Main", "name": "Walls", "identification": "1", "start": "2027-02-01", "duration": 5},
        {"tool": "create_task", "schedule": "Main", "name": "Done", "identification": "2", "milestone": True, "start": "2027-02-08", "after": "Walls"}, {"tool": "link_tasks", "from": "Walls", "to": "Done", "type": "FINISH_START", "lag": 2},
        {"tool": "create_cost_schedule", "name": "Budget", "identification": "B1", "currency": "SEK"}, {"tool": "create_cost_item", "schedule": "Budget", "name": "Walls", "values": [{"amount": 1200, "category": "Labor"}]}]
+
+
+class HeldFileTest(unittest.TestCase):
+    def test_header_of_a_held_file(self):
+        """A header belongs to its C++ file and does not hold it: read from a file no name holds, it is freed memory, which is mostly read
+        without a sign and at times stops the program (1.59.0, in WebAssembly). So no header is read straight off a call."""
+        with open(core.__file__, encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+        loose = [n.lineno for n in ast.walk(tree) if isinstance(n, ast.Attribute) and n.attr == "header" and isinstance(n.value, ast.Call)]
+        self.assertEqual(loose, [], "lines that read the header of a file nobody holds")
 
 
 @unittest.skipUnless(HAS_IFCOPENSHELL, "IfcOpenShell is not installed")
