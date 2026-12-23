@@ -3,7 +3,7 @@
  "catalogue": "1.52.0",
  "name": "planering",
  "title": "Planering, the time, cost and basis of a small work",
- "description": "Two walls and a boiler without a shape in a model in millimetres, a plan context with a footprint sub-context and true north, the work schedule with a task in two parts, their order and a milestone, a budget whose items follow the walls' net side area or have a quantity of their own, and the organisations that answer for the model, the walls and the boiler. Since 1.59.0 also two columns made in one step and one of them changed, a glass wall whose grid is changed, the calendar the schedule works by, and a cost item changed. Since 1.60.0 it also has a door moved to another wall, a room whose flooring and ceiling are fitted to it, and a boiler of two constituents. It also has a stair of boards between stringers with a second flight, a row of columns changed in a group, the door's plan symbol, and the finish of the room's walls. Since 1.61.0 a spiral stair with its railing and a stair that winds through its turn stand beside it, its walls lie on a layer, and a square tube has round corners.",
+ "description": "Two walls and a boiler without a shape in a model in millimetres, a plan context with a footprint sub-context and true north, the work schedule with a task in two parts, their order and a milestone, a budget whose items follow the walls' net side area or have a quantity of their own, and the organisations that answer for the model, the walls and the boiler. Since 1.59.0 also two columns made in one step and one of them changed, a glass wall whose grid is changed, the calendar the schedule works by, and a cost item changed. Since 1.60.0 it also has a door moved to another wall, a room whose flooring and ceiling are fitted to it, and a boiler of two constituents. It also has a stair of boards between stringers with a second flight, a row of columns changed in a group, the door's plan symbol, and the finish of the room's walls. Since 1.61.0 a spiral stair with its railing and a stair that winds through its turn stand beside it, its walls lie on a layer, and a square tube has round corners. Since 1.62.0 also a water pipe with a round bend, cut by a tee, a drawn space, the frame of a wall, and a beam with a bent bar and stirrups.",
  "base": {
   "schema": "IFC4X3_ADD2"
  },
@@ -960,6 +960,220 @@
      "along": "z"
     }
    }
+  ],
+  [
+   "create_element",
+   {
+    "predefined_type": null,
+    "object_type": null,
+    "z": null,
+    "rotation": null,
+    "stair": null,
+    "part_of": null,
+    "host": null,
+    "storey": "Plan 1",
+    "ifc_class": "IfcPipeSegment",
+    "name": "KV1",
+    "at": null,
+    "shape": {
+     "profile": "circle_hollow",
+     "x": null,
+     "y": null,
+     "radius": 0.03,
+     "outline": null,
+     "depth": null,
+     "along": "x",
+     "wall": 0.002,
+     "path": [
+      [
+       0,
+       -3,
+       1
+      ],
+      [
+       4,
+       -3,
+       1
+      ],
+      [
+       4,
+       -3,
+       2.4
+      ]
+     ],
+     "bend": 0.1
+    },
+    "ports": {
+     "flow": "along",
+     "system_type": "DOMESTICCOLDWATER"
+    }
+   }
+  ],
+  [
+   "create_element",
+   {
+    "predefined_type": null,
+    "object_type": null,
+    "z": null,
+    "rotation": null,
+    "stair": null,
+    "part_of": null,
+    "host": null,
+    "storey": "Plan 1",
+    "ifc_class": "IfcPipeSegment",
+    "name": "KV2",
+    "at": null,
+    "shape": {
+     "profile": "circle_hollow",
+     "x": null,
+     "y": null,
+     "radius": 0.02,
+     "outline": null,
+     "depth": null,
+     "along": "x",
+     "wall": 0.002,
+     "path": [
+      [
+       2,
+       -4.5,
+       1
+      ],
+      [
+       2,
+       -3.5,
+       1
+      ]
+     ]
+    }
+   }
+  ],
+  [
+   "create_fitting",
+   {
+    "kind": "tee",
+    "segments": [
+     "new-32",
+     "new-33"
+    ],
+    "length": 0.2
+   }
+  ],
+  [
+   "create_spatial",
+   {
+    "ifc_class": "IfcSpace",
+    "parent": "Plan 1",
+    "name": "Shaft",
+    "outline": [
+     [
+      20,
+      0
+     ],
+     [
+      22,
+      0
+     ],
+     [
+      22,
+      1.5
+     ],
+     [
+      20,
+      1.5
+     ]
+    ],
+    "height": 2.4
+   }
+  ],
+  [
+   "create_wall_framing",
+   {
+    "id": "new-3",
+    "spacing": 0.6,
+    "material": "C24",
+    "material_category": "wood"
+   }
+  ],
+  [
+   "create_element",
+   {
+    "predefined_type": null,
+    "object_type": null,
+    "z": 2.5,
+    "rotation": 0,
+    "stair": null,
+    "part_of": null,
+    "host": null,
+    "storey": "Plan 1",
+    "ifc_class": "IfcBeam",
+    "name": "B1",
+    "at": [
+     0,
+     -7
+    ],
+    "shape": {
+     "profile": "rectangle",
+     "x": 0.3,
+     "y": 0.5,
+     "radius": null,
+     "outline": null,
+     "depth": 4,
+     "along": "x"
+    }
+   }
+  ],
+  [
+   "create_stirrups",
+   {
+    "id": "new-37",
+    "spacing": 0.25,
+    "diameter": 0.008,
+    "mark": "S1",
+    "part_of": "new-37"
+   }
+  ],
+  [
+   "create_reinforcing_bar",
+   {
+    "path": [
+     [
+      0.05,
+      -7.1,
+      2.6
+     ],
+     [
+      0.05,
+      -7.1,
+      2.3
+     ],
+     [
+      3.95,
+      -7.1,
+      2.3
+     ],
+     [
+      3.95,
+      -7.1,
+      2.6
+     ]
+    ],
+    "diameter": 0.012,
+    "mark": "A1",
+    "shape_code": "21",
+    "parameters": [
+     0.3,
+     3.9,
+     0.3
+    ],
+    "count": 2,
+    "spacing": 0.2,
+    "direction": [
+     0,
+     1,
+     0
+    ],
+    "part_of": "new-37"
+   }
   ]
  ],
  "steps": [
@@ -1669,46 +1883,253 @@
     "depth": 2.7,
     "along": "z"
    }
+  },
+  {
+   "tool": "create_element",
+   "predefined_type": null,
+   "object_type": null,
+   "z": null,
+   "rotation": null,
+   "stair": null,
+   "part_of": null,
+   "host": null,
+   "storey": "Plan 1",
+   "ifc_class": "IfcPipeSegment",
+   "name": "KV1",
+   "at": null,
+   "shape": {
+    "profile": "circle_hollow",
+    "x": null,
+    "y": null,
+    "radius": 0.03,
+    "outline": null,
+    "depth": null,
+    "along": "x",
+    "wall": 0.002,
+    "path": [
+     [
+      0,
+      -3,
+      1
+     ],
+     [
+      4,
+      -3,
+      1
+     ],
+     [
+      4,
+      -3,
+      2.4
+     ]
+    ],
+    "bend": 0.1
+   },
+   "ports": {
+    "flow": "along",
+    "system_type": "DOMESTICCOLDWATER"
+   }
+  },
+  {
+   "tool": "create_element",
+   "predefined_type": null,
+   "object_type": null,
+   "z": null,
+   "rotation": null,
+   "stair": null,
+   "part_of": null,
+   "host": null,
+   "storey": "Plan 1",
+   "ifc_class": "IfcPipeSegment",
+   "name": "KV2",
+   "at": null,
+   "shape": {
+    "profile": "circle_hollow",
+    "x": null,
+    "y": null,
+    "radius": 0.02,
+    "outline": null,
+    "depth": null,
+    "along": "x",
+    "wall": 0.002,
+    "path": [
+     [
+      2,
+      -4.5,
+      1
+     ],
+     [
+      2,
+      -3.5,
+      1
+     ]
+    ]
+   }
+  },
+  {
+   "tool": "create_fitting",
+   "kind": "tee",
+   "segments": [
+    "new-32",
+    "new-33"
+   ],
+   "length": 0.2
+  },
+  {
+   "tool": "create_spatial",
+   "ifc_class": "IfcSpace",
+   "parent": "Plan 1",
+   "name": "Shaft",
+   "outline": [
+    [
+     20,
+     0
+    ],
+    [
+     22,
+     0
+    ],
+    [
+     22,
+     1.5
+    ],
+    [
+     20,
+     1.5
+    ]
+   ],
+   "height": 2.4
+  },
+  {
+   "tool": "create_wall_framing",
+   "id": "new-3",
+   "spacing": 0.6,
+   "material": "C24",
+   "material_category": "wood"
+  },
+  {
+   "tool": "create_element",
+   "predefined_type": null,
+   "object_type": null,
+   "z": 2.5,
+   "rotation": 0,
+   "stair": null,
+   "part_of": null,
+   "host": null,
+   "storey": "Plan 1",
+   "ifc_class": "IfcBeam",
+   "name": "B1",
+   "at": [
+    0,
+    -7
+   ],
+   "shape": {
+    "profile": "rectangle",
+    "x": 0.3,
+    "y": 0.5,
+    "radius": null,
+    "outline": null,
+    "depth": 4,
+    "along": "x"
+   }
+  },
+  {
+   "tool": "create_stirrups",
+   "id": "new-37",
+   "spacing": 0.25,
+   "diameter": 0.008,
+   "mark": "S1",
+   "part_of": "new-37"
+  },
+  {
+   "tool": "create_reinforcing_bar",
+   "path": [
+    [
+     0.05,
+     -7.1,
+     2.6
+    ],
+    [
+     0.05,
+     -7.1,
+     2.3
+    ],
+    [
+     3.95,
+     -7.1,
+     2.3
+    ],
+    [
+     3.95,
+     -7.1,
+     2.6
+    ]
+   ],
+   "diameter": 0.012,
+   "mark": "A1",
+   "shape_code": "21",
+   "parameters": [
+    0.3,
+    3.9,
+    0.3
+   ],
+   "count": 2,
+   "spacing": 0.2,
+   "direction": [
+    0,
+    1,
+    0
+   ],
+   "part_of": "new-37"
   }
  ],
  "made_with": {
-  "core": "1.61.0",
+  "core": "1.62.0",
   "ifcopenshell": "0.9.0.post1",
   "python": "3.13"
  },
  "facts": {
   "schema": "IFC4X3_ADD2",
   "counts": {
+   "IfcBeam": 1,
    "IfcBoiler": 1,
    "IfcBuilding": 1,
    "IfcBuildingStorey": 1,
    "IfcColumn": 7,
    "IfcCovering": 3,
    "IfcCurtainWall": 1,
+   "IfcDistributionPort": 8,
    "IfcDoor": 1,
-   "IfcElementQuantity": 47,
-   "IfcMaterial": 4,
-   "IfcMember": 18,
+   "IfcElementAssembly": 1,
+   "IfcElementQuantity": 67,
+   "IfcMaterial": 5,
+   "IfcMember": 31,
    "IfcOpeningElement": 1,
+   "IfcPipeFitting": 1,
+   "IfcPipeSegment": 3,
    "IfcPlate": 8,
    "IfcPropertySet": 9,
    "IfcRailing": 1,
-   "IfcRelAggregates": 8,
+   "IfcReinforcingBar": 2,
+   "IfcReinforcingBarType": 2,
+   "IfcRelAggregates": 10,
    "IfcRelAssignsToActor": 3,
    "IfcRelAssignsToControl": 4,
    "IfcRelAssignsToGroup": 1,
-   "IfcRelAssociatesMaterial": 3,
+   "IfcRelAssociatesMaterial": 4,
    "IfcRelConnectsPathElements": 1,
+   "IfcRelConnectsPorts": 3,
    "IfcRelContainedInSpatialStructure": 2,
    "IfcRelDeclares": 1,
-   "IfcRelDefinesByProperties": 56,
+   "IfcRelDefinesByProperties": 76,
+   "IfcRelDefinesByType": 2,
    "IfcRelFillsElement": 1,
-   "IfcRelNests": 1,
+   "IfcRelNests": 5,
    "IfcRelSequence": 2,
    "IfcRelSpaceBoundary1stLevel": 3,
    "IfcRelVoidsElement": 1,
    "IfcSite": 1,
-   "IfcSpace": 1,
+   "IfcSpace": 2,
    "IfcStair": 3,
    "IfcStairFlight": 4,
    "IfcWall": 2,
@@ -1722,6 +2143,23 @@
   ],
   "grid": [],
   "elements": [
+   {
+    "element": "IfcBeam B1",
+    "predefined_type": "NOTDEFINED",
+    "storey": "Plan 1",
+    "type": null,
+    "material": null,
+    "quantities": {
+     "Qto_BeamBaseQuantities.CrossSectionArea": 0.15,
+     "Qto_BeamBaseQuantities.GrossSurfaceArea": 6.7,
+     "Qto_BeamBaseQuantities.GrossVolume": 0.6,
+     "Qto_BeamBaseQuantities.Length": 4.0,
+     "Qto_BeamBaseQuantities.NetSurfaceArea": 6.7,
+     "Qto_BeamBaseQuantities.NetVolume": 0.6,
+     "Qto_BeamBaseQuantities.OuterSurfaceArea": 6.4
+    },
+    "properties": {}
+   },
    {
     "element": "IfcBoiler Boiler",
     "predefined_type": "WATER",
@@ -1915,6 +2353,32 @@
      "Qto_DoorBaseQuantities.Height": 2.1,
      "Qto_DoorBaseQuantities.Perimeter": 6.0,
      "Qto_DoorBaseQuantities.Width": 0.9
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcElementAssembly Frame Wall 1",
+    "predefined_type": "NOTDEFINED",
+    "storey": "Plan 1",
+    "type": null,
+    "material": null,
+    "quantities": {},
+    "properties": {}
+   },
+   {
+    "element": "IfcMember Bottom plate",
+    "predefined_type": "PLATE",
+    "storey": "Plan 1",
+    "type": null,
+    "material": "C24",
+    "quantities": {
+     "Qto_MemberBaseQuantities.CrossSectionArea": 0.009,
+     "Qto_MemberBaseQuantities.GrossSurfaceArea": 2.958,
+     "Qto_MemberBaseQuantities.GrossVolume": 0.054,
+     "Qto_MemberBaseQuantities.Length": 6.0,
+     "Qto_MemberBaseQuantities.NetSurfaceArea": 2.958,
+     "Qto_MemberBaseQuantities.NetVolume": 0.054,
+     "Qto_MemberBaseQuantities.OuterSurfaceArea": 2.94
     },
     "properties": {}
    },
@@ -2217,6 +2681,261 @@
     "properties": {}
    },
    {
+    "element": "IfcMember Stud",
+    "predefined_type": "STUD",
+    "storey": "Plan 1",
+    "type": null,
+    "material": "C24",
+    "quantities": {
+     "Qto_MemberBaseQuantities.CrossSectionArea": 0.009,
+     "Qto_MemberBaseQuantities.GrossSurfaceArea": 1.297,
+     "Qto_MemberBaseQuantities.GrossVolume": 0.023,
+     "Qto_MemberBaseQuantities.Length": 2.61,
+     "Qto_MemberBaseQuantities.NetSurfaceArea": 1.297,
+     "Qto_MemberBaseQuantities.NetVolume": 0.023,
+     "Qto_MemberBaseQuantities.OuterSurfaceArea": 1.279
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcMember Stud",
+    "predefined_type": "STUD",
+    "storey": "Plan 1",
+    "type": null,
+    "material": "C24",
+    "quantities": {
+     "Qto_MemberBaseQuantities.CrossSectionArea": 0.009,
+     "Qto_MemberBaseQuantities.GrossSurfaceArea": 1.297,
+     "Qto_MemberBaseQuantities.GrossVolume": 0.023,
+     "Qto_MemberBaseQuantities.Length": 2.61,
+     "Qto_MemberBaseQuantities.NetSurfaceArea": 1.297,
+     "Qto_MemberBaseQuantities.NetVolume": 0.023,
+     "Qto_MemberBaseQuantities.OuterSurfaceArea": 1.279
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcMember Stud",
+    "predefined_type": "STUD",
+    "storey": "Plan 1",
+    "type": null,
+    "material": "C24",
+    "quantities": {
+     "Qto_MemberBaseQuantities.CrossSectionArea": 0.009,
+     "Qto_MemberBaseQuantities.GrossSurfaceArea": 1.297,
+     "Qto_MemberBaseQuantities.GrossVolume": 0.023,
+     "Qto_MemberBaseQuantities.Length": 2.61,
+     "Qto_MemberBaseQuantities.NetSurfaceArea": 1.297,
+     "Qto_MemberBaseQuantities.NetVolume": 0.023,
+     "Qto_MemberBaseQuantities.OuterSurfaceArea": 1.279
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcMember Stud",
+    "predefined_type": "STUD",
+    "storey": "Plan 1",
+    "type": null,
+    "material": "C24",
+    "quantities": {
+     "Qto_MemberBaseQuantities.CrossSectionArea": 0.009,
+     "Qto_MemberBaseQuantities.GrossSurfaceArea": 1.297,
+     "Qto_MemberBaseQuantities.GrossVolume": 0.023,
+     "Qto_MemberBaseQuantities.Length": 2.61,
+     "Qto_MemberBaseQuantities.NetSurfaceArea": 1.297,
+     "Qto_MemberBaseQuantities.NetVolume": 0.023,
+     "Qto_MemberBaseQuantities.OuterSurfaceArea": 1.279
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcMember Stud",
+    "predefined_type": "STUD",
+    "storey": "Plan 1",
+    "type": null,
+    "material": "C24",
+    "quantities": {
+     "Qto_MemberBaseQuantities.CrossSectionArea": 0.009,
+     "Qto_MemberBaseQuantities.GrossSurfaceArea": 1.297,
+     "Qto_MemberBaseQuantities.GrossVolume": 0.023,
+     "Qto_MemberBaseQuantities.Length": 2.61,
+     "Qto_MemberBaseQuantities.NetSurfaceArea": 1.297,
+     "Qto_MemberBaseQuantities.NetVolume": 0.023,
+     "Qto_MemberBaseQuantities.OuterSurfaceArea": 1.279
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcMember Stud",
+    "predefined_type": "STUD",
+    "storey": "Plan 1",
+    "type": null,
+    "material": "C24",
+    "quantities": {
+     "Qto_MemberBaseQuantities.CrossSectionArea": 0.009,
+     "Qto_MemberBaseQuantities.GrossSurfaceArea": 1.297,
+     "Qto_MemberBaseQuantities.GrossVolume": 0.023,
+     "Qto_MemberBaseQuantities.Length": 2.61,
+     "Qto_MemberBaseQuantities.NetSurfaceArea": 1.297,
+     "Qto_MemberBaseQuantities.NetVolume": 0.023,
+     "Qto_MemberBaseQuantities.OuterSurfaceArea": 1.279
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcMember Stud",
+    "predefined_type": "STUD",
+    "storey": "Plan 1",
+    "type": null,
+    "material": "C24",
+    "quantities": {
+     "Qto_MemberBaseQuantities.CrossSectionArea": 0.009,
+     "Qto_MemberBaseQuantities.GrossSurfaceArea": 1.297,
+     "Qto_MemberBaseQuantities.GrossVolume": 0.023,
+     "Qto_MemberBaseQuantities.Length": 2.61,
+     "Qto_MemberBaseQuantities.NetSurfaceArea": 1.297,
+     "Qto_MemberBaseQuantities.NetVolume": 0.023,
+     "Qto_MemberBaseQuantities.OuterSurfaceArea": 1.279
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcMember Stud",
+    "predefined_type": "STUD",
+    "storey": "Plan 1",
+    "type": null,
+    "material": "C24",
+    "quantities": {
+     "Qto_MemberBaseQuantities.CrossSectionArea": 0.009,
+     "Qto_MemberBaseQuantities.GrossSurfaceArea": 1.297,
+     "Qto_MemberBaseQuantities.GrossVolume": 0.023,
+     "Qto_MemberBaseQuantities.Length": 2.61,
+     "Qto_MemberBaseQuantities.NetSurfaceArea": 1.297,
+     "Qto_MemberBaseQuantities.NetVolume": 0.023,
+     "Qto_MemberBaseQuantities.OuterSurfaceArea": 1.279
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcMember Stud",
+    "predefined_type": "STUD",
+    "storey": "Plan 1",
+    "type": null,
+    "material": "C24",
+    "quantities": {
+     "Qto_MemberBaseQuantities.CrossSectionArea": 0.009,
+     "Qto_MemberBaseQuantities.GrossSurfaceArea": 1.297,
+     "Qto_MemberBaseQuantities.GrossVolume": 0.023,
+     "Qto_MemberBaseQuantities.Length": 2.61,
+     "Qto_MemberBaseQuantities.NetSurfaceArea": 1.297,
+     "Qto_MemberBaseQuantities.NetVolume": 0.023,
+     "Qto_MemberBaseQuantities.OuterSurfaceArea": 1.279
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcMember Stud",
+    "predefined_type": "STUD",
+    "storey": "Plan 1",
+    "type": null,
+    "material": "C24",
+    "quantities": {
+     "Qto_MemberBaseQuantities.CrossSectionArea": 0.009,
+     "Qto_MemberBaseQuantities.GrossSurfaceArea": 1.297,
+     "Qto_MemberBaseQuantities.GrossVolume": 0.023,
+     "Qto_MemberBaseQuantities.Length": 2.61,
+     "Qto_MemberBaseQuantities.NetSurfaceArea": 1.297,
+     "Qto_MemberBaseQuantities.NetVolume": 0.023,
+     "Qto_MemberBaseQuantities.OuterSurfaceArea": 1.279
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcMember Stud",
+    "predefined_type": "STUD",
+    "storey": "Plan 1",
+    "type": null,
+    "material": "C24",
+    "quantities": {
+     "Qto_MemberBaseQuantities.CrossSectionArea": 0.009,
+     "Qto_MemberBaseQuantities.GrossSurfaceArea": 1.297,
+     "Qto_MemberBaseQuantities.GrossVolume": 0.023,
+     "Qto_MemberBaseQuantities.Length": 2.61,
+     "Qto_MemberBaseQuantities.NetSurfaceArea": 1.297,
+     "Qto_MemberBaseQuantities.NetVolume": 0.023,
+     "Qto_MemberBaseQuantities.OuterSurfaceArea": 1.279
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcMember Top plate",
+    "predefined_type": "PLATE",
+    "storey": "Plan 1",
+    "type": null,
+    "material": "C24",
+    "quantities": {
+     "Qto_MemberBaseQuantities.CrossSectionArea": 0.009,
+     "Qto_MemberBaseQuantities.GrossSurfaceArea": 2.958,
+     "Qto_MemberBaseQuantities.GrossVolume": 0.054,
+     "Qto_MemberBaseQuantities.Length": 6.0,
+     "Qto_MemberBaseQuantities.NetSurfaceArea": 2.958,
+     "Qto_MemberBaseQuantities.NetVolume": 0.054,
+     "Qto_MemberBaseQuantities.OuterSurfaceArea": 2.94
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcPipeFitting Tee",
+    "predefined_type": "JUNCTION",
+    "storey": "Plan 1",
+    "type": null,
+    "material": null,
+    "quantities": {},
+    "properties": {}
+   },
+   {
+    "element": "IfcPipeSegment KV1",
+    "predefined_type": "NOTDEFINED",
+    "storey": "Plan 1",
+    "type": null,
+    "material": null,
+    "quantities": {
+     "Qto_PipeSegmentBaseQuantities.GrossCrossSectionArea": 0.003,
+     "Qto_PipeSegmentBaseQuantities.Length": 1.9,
+     "Qto_PipeSegmentBaseQuantities.NetCrossSectionArea": 0.0,
+     "Qto_PipeSegmentBaseQuantities.OuterSurfaceArea": 0.358
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcPipeSegment KV1",
+    "predefined_type": "NOTDEFINED",
+    "storey": "Plan 1",
+    "type": null,
+    "material": null,
+    "quantities": {
+     "Qto_PipeSegmentBaseQuantities.GrossCrossSectionArea": 0.003,
+     "Qto_PipeSegmentBaseQuantities.Length": 3.257,
+     "Qto_PipeSegmentBaseQuantities.NetCrossSectionArea": 0.0,
+     "Qto_PipeSegmentBaseQuantities.OuterSurfaceArea": 0.614
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcPipeSegment KV2",
+    "predefined_type": "NOTDEFINED",
+    "storey": "Plan 1",
+    "type": null,
+    "material": null,
+    "quantities": {
+     "Qto_PipeSegmentBaseQuantities.GrossCrossSectionArea": 0.001,
+     "Qto_PipeSegmentBaseQuantities.Length": 1.39,
+     "Qto_PipeSegmentBaseQuantities.NetCrossSectionArea": 0.0,
+     "Qto_PipeSegmentBaseQuantities.OuterSurfaceArea": 0.175
+    },
+    "properties": {}
+   },
+   {
     "element": "IfcPlate Facade Panel 1.2",
     "predefined_type": "CURTAIN_PANEL",
     "storey": "Plan 1",
@@ -2357,6 +3076,30 @@
      "Pset_RailingCommon.Diameter": 40.0,
      "Pset_RailingCommon.Height": 900.0
     }
+   },
+   {
+    "element": "IfcReinforcingBar A1",
+    "predefined_type": null,
+    "storey": "Plan 1",
+    "type": "IfcReinforcingBarType A1",
+    "material": null,
+    "quantities": {
+     "Qto_ReinforcingElementBaseQuantities.Count": 2.0,
+     "Qto_ReinforcingElementBaseQuantities.Length": 8.948
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcReinforcingBar S1",
+    "predefined_type": null,
+    "storey": "Plan 1",
+    "type": "IfcReinforcingBarType S1",
+    "material": null,
+    "quantities": {
+     "Qto_ReinforcingElementBaseQuantities.Count": 16.0,
+     "Qto_ReinforcingElementBaseQuantities.Length": 23.359
+    },
+    "properties": {}
    },
    {
     "element": "IfcStair Spiral stair",
@@ -2532,11 +3275,32 @@
     "properties": {}
    }
   ],
-  "types": [],
+  "types": [
+   {
+    "type": "IfcReinforcingBarType A1",
+    "predefined_type": "MAIN",
+    "material": null,
+    "properties": {},
+    "quantities": {}
+   },
+   {
+    "type": "IfcReinforcingBarType S1",
+    "predefined_type": "LIGATURE",
+    "material": null,
+    "properties": {},
+    "quantities": {}
+   }
+  ],
   "materials": [
    {
     "material": "Aluminium",
     "category": "aluminium",
+    "properties": {},
+    "references": []
+   },
+   {
+    "material": "C24",
+    "category": "wood",
     "properties": {},
     "references": []
    },
@@ -2580,6 +3344,21 @@
      "IfcWall Wall 1",
      "IfcWall Wall 2"
     ]
+   },
+   {
+    "space": "IfcSpace Shaft",
+    "long_name": null,
+    "storey": "Plan 1",
+    "quantities": {
+     "Qto_SpaceBaseQuantities.GrossFloorArea": 3.0,
+     "Qto_SpaceBaseQuantities.GrossPerimeter": 7.0,
+     "Qto_SpaceBaseQuantities.GrossVolume": 7.2,
+     "Qto_SpaceBaseQuantities.Height": 2.4,
+     "Qto_SpaceBaseQuantities.NetFloorArea": 3.0,
+     "Qto_SpaceBaseQuantities.NetVolume": 7.2
+    },
+    "properties": {},
+    "bounded_by": []
    }
   ],
   "openings": [
@@ -3684,6 +4463,324 @@
     "3S0G_VenM4MfC1hFBd2vo4"
    ],
    [
+    53,
+    1,
+    "IfcPipeSegment",
+    "3VCEZFBZ25VvezypkX_wsA"
+   ],
+   [
+    53,
+    2,
+    "IfcDistributionPort",
+    "1O0VhPQyQ1f9NvN0DO$sQ$"
+   ],
+   [
+    53,
+    3,
+    "IfcRelNests",
+    "0R4j7xJKs2XhmquGhZMumh"
+   ],
+   [
+    53,
+    4,
+    "IfcDistributionPort",
+    "2bDg3Umag4AwwC16YH3qg7"
+   ],
+   [
+    54,
+    1,
+    "IfcPipeSegment",
+    "0sdXm5y6E9reW920mAR5wW"
+   ],
+   [
+    55,
+    1,
+    "IfcPipeFitting",
+    "0fynpfPpUDmOldUj8FHXJ7"
+   ],
+   [
+    55,
+    2,
+    "IfcPipeSegment",
+    "33GCaI0ZEAivqV6kcuFslr"
+   ],
+   [
+    55,
+    3,
+    null,
+    "1eRBXUxNs7kR05qUX52jHs"
+   ],
+   [
+    55,
+    4,
+    null,
+    "0X7ToLP4MDFPdqAYdVGqUl"
+   ],
+   [
+    55,
+    5,
+    null,
+    "0kis6HkocA7wxxiqbhkIFq"
+   ],
+   [
+    55,
+    6,
+    "IfcRelNests",
+    "0kWBEgjK_3DPVo0Pa95lcZ"
+   ],
+   [
+    55,
+    7,
+    "IfcDistributionPort",
+    "1cP05wlJM37ArdnNlYtXHr"
+   ],
+   [
+    55,
+    8,
+    "IfcDistributionPort",
+    "3WOYAhlbYF8vPNRPafqnTy"
+   ],
+   [
+    55,
+    9,
+    "IfcRelNests",
+    "3v3rb8Hr_DzRv9w8Lomf5f"
+   ],
+   [
+    55,
+    10,
+    "IfcRelConnectsPorts",
+    "0biN0LsAUAmfqPkcUn8TEc"
+   ],
+   [
+    55,
+    11,
+    "IfcDistributionPort",
+    "3s4mIk84_489GpL_0DFCNd"
+   ],
+   [
+    55,
+    12,
+    "IfcDistributionPort",
+    "0TSAQXNFU4qAcpQWhigFHw"
+   ],
+   [
+    55,
+    13,
+    "IfcRelConnectsPorts",
+    "2UbJABbTw7cviD_pDV8HoB"
+   ],
+   [
+    55,
+    14,
+    "IfcDistributionPort",
+    "3oACp11UIFpBOk$DZuNPbQ"
+   ],
+   [
+    55,
+    15,
+    "IfcRelNests",
+    "2LVGAWBGs1E8Bo3YYVm_Q_"
+   ],
+   [
+    55,
+    16,
+    "IfcDistributionPort",
+    "3Mt8Iav0I7qO$rZoJVe5GM"
+   ],
+   [
+    55,
+    17,
+    "IfcRelConnectsPorts",
+    "0FCtvv_Qg74wfgh_WLW6uu"
+   ],
+   [
+    56,
+    1,
+    "IfcSpace",
+    "3R$u8zumABh99fnYBvP8tO"
+   ],
+   [
+    56,
+    2,
+    "IfcElementQuantity",
+    "0lhV0DaaI68PSbYQ6xFMc_"
+   ],
+   [
+    56,
+    3,
+    "IfcRelDefinesByProperties",
+    "2vJ7UnyNE7VxerMCsqYjdy"
+   ],
+   [
+    57,
+    1,
+    "IfcElementAssembly",
+    "2NehfOwrM2zBNOre63IvXq"
+   ],
+   [
+    57,
+    2,
+    "IfcMember",
+    "0wrbFxUBk8OvT7yuLIYD_c"
+   ],
+   [
+    57,
+    3,
+    "IfcMember",
+    "1t010XAEI7tf4VxU$Hiqcc"
+   ],
+   [
+    57,
+    4,
+    "IfcMember",
+    "0it_K48wE8Sh5iyDkEShWG"
+   ],
+   [
+    57,
+    5,
+    "IfcMember",
+    "0fy$ZFc2o6jvOK0$AJ52bv"
+   ],
+   [
+    57,
+    6,
+    "IfcMember",
+    "1CV3fr22I8fPpSbzv5LFj3"
+   ],
+   [
+    57,
+    7,
+    "IfcMember",
+    "2nki6XK1gCywoVzeVYlnI5"
+   ],
+   [
+    57,
+    8,
+    "IfcMember",
+    "3j5JbWezc0YfFpY3vPQHH$"
+   ],
+   [
+    57,
+    9,
+    "IfcMember",
+    "0QR1xu7Xo1devkvwjTZtQq"
+   ],
+   [
+    57,
+    10,
+    "IfcMember",
+    "3e69PFfl_DpwMzKk3RvFod"
+   ],
+   [
+    57,
+    11,
+    "IfcMember",
+    "0hhFkQA9QEaQEjOvFuRk_h"
+   ],
+   [
+    57,
+    12,
+    "IfcMember",
+    "1MU5y00F_F6vJMZRyC2MlD"
+   ],
+   [
+    57,
+    13,
+    "IfcMember",
+    "0ymcwx5oU7E9FvEGZUNrmA"
+   ],
+   [
+    57,
+    14,
+    "IfcMember",
+    "2WvhspJe2B0BqGQOrGilpx"
+   ],
+   [
+    57,
+    15,
+    "IfcRelAggregates",
+    "1HMqfkgLQ5Iuichc$73dNT"
+   ],
+   [
+    57,
+    16,
+    "IfcRelAssociatesMaterial",
+    "0s5$8spQkD6AZQUJhV4l6S"
+   ],
+   [
+    58,
+    1,
+    "IfcBeam",
+    "1DL1HO70QE0R_UHsbZjC4A"
+   ],
+   [
+    59,
+    1,
+    "IfcReinforcingBarType",
+    "3JkVcFjt62JxjGtBWxIH3K"
+   ],
+   [
+    59,
+    2,
+    "IfcReinforcingBar",
+    "3KFlQFDac2kB2uwrK3XmFI"
+   ],
+   [
+    59,
+    3,
+    "IfcRelAggregates",
+    "2H0GgGr0EBcu2W81a6hGpU"
+   ],
+   [
+    59,
+    4,
+    "IfcRelDefinesByType",
+    "14PNxSE$s8RhUxl5mAeEBw"
+   ],
+   [
+    59,
+    5,
+    "IfcElementQuantity",
+    "0reP$jIa625vZ6YtgibBKC"
+   ],
+   [
+    59,
+    6,
+    "IfcRelDefinesByProperties",
+    "2dJlP2LWM2IQQIo$VKfD4i"
+   ],
+   [
+    60,
+    1,
+    "IfcReinforcingBarType",
+    "0CwxXZxEs5OQe9ZQABbh$u"
+   ],
+   [
+    60,
+    2,
+    "IfcReinforcingBar",
+    "1sHtB$ebw38ex9LLo9H7cG"
+   ],
+   [
+    60,
+    3,
+    "IfcRelDefinesByType",
+    "34HLLb7GY9zB$2CxFhXDmV"
+   ],
+   [
+    60,
+    4,
+    "IfcElementQuantity",
+    "32Rth8kB6CzOx9WhsdCTZW"
+   ],
+   [
+    60,
+    5,
+    "IfcRelDefinesByProperties",
+    "1rH1C0aXoCNf7t5L6uIX$j"
+   ],
+   [
     0,
     1,
     "IfcElementQuantity",
@@ -4174,6 +5271,210 @@
     82,
     "IfcRelDefinesByProperties",
     "0Oz92FF6o88R98psqsqrpL"
+   ],
+   [
+    0,
+    83,
+    "IfcElementQuantity",
+    "2pp1xwUJUDiQt84CgeIZbA"
+   ],
+   [
+    0,
+    84,
+    "IfcRelDefinesByProperties",
+    "3QiR1jh6I2DRCc_rkusidT"
+   ],
+   [
+    0,
+    85,
+    "IfcElementQuantity",
+    "3s8CKVrJ297vzQNv3O5_9F"
+   ],
+   [
+    0,
+    86,
+    "IfcRelDefinesByProperties",
+    "1I6ZRW2$65hx9XQ3Xx8JEQ"
+   ],
+   [
+    0,
+    87,
+    "IfcElementQuantity",
+    "36xcrU3vAEXBEEhnEqjpkL"
+   ],
+   [
+    0,
+    88,
+    "IfcRelDefinesByProperties",
+    "3_dF4wn72FCA$r59NdFUac"
+   ],
+   [
+    0,
+    89,
+    "IfcElementQuantity",
+    "2twL1H2Z62Wu9$1GC19KmF"
+   ],
+   [
+    0,
+    90,
+    "IfcRelDefinesByProperties",
+    "14YYlgFqMEEPja9awyZaTI"
+   ],
+   [
+    0,
+    91,
+    "IfcElementQuantity",
+    "0k6mlg9xsCgfxubXpgs4Zx"
+   ],
+   [
+    0,
+    92,
+    "IfcRelDefinesByProperties",
+    "2CwVIulTsDKfZlEBuT4B48"
+   ],
+   [
+    0,
+    93,
+    "IfcElementQuantity",
+    "0Vz62iuyI3GPFlrO7Bo93q"
+   ],
+   [
+    0,
+    94,
+    "IfcRelDefinesByProperties",
+    "2BE5zRdhcB7wuO4Kn5ffMG"
+   ],
+   [
+    0,
+    95,
+    "IfcElementQuantity",
+    "1FbRR0nyw6MP4lDI23zAgC"
+   ],
+   [
+    0,
+    96,
+    "IfcRelDefinesByProperties",
+    "3$9WrPDCg1zeZv4bB8RcFc"
+   ],
+   [
+    0,
+    97,
+    "IfcElementQuantity",
+    "1peJ0hh2g5SPyR3$EUf9qA"
+   ],
+   [
+    0,
+    98,
+    "IfcRelDefinesByProperties",
+    "0nDjuU0OI9WfCGNCTe5QlV"
+   ],
+   [
+    0,
+    99,
+    "IfcElementQuantity",
+    "2yhqD35FwFoRRj7kEIJI86"
+   ],
+   [
+    0,
+    100,
+    "IfcRelDefinesByProperties",
+    "2nSuMexLM4G9Fz2DVK7XYq"
+   ],
+   [
+    0,
+    101,
+    "IfcElementQuantity",
+    "2kzf4ejUcEGP00EwLR$yOX"
+   ],
+   [
+    0,
+    102,
+    "IfcRelDefinesByProperties",
+    "19xcEWDWMAZBwEeX31$jO6"
+   ],
+   [
+    0,
+    103,
+    "IfcElementQuantity",
+    "3dp9Pct4s9dx8FCoZ3e_2S"
+   ],
+   [
+    0,
+    104,
+    "IfcRelDefinesByProperties",
+    "34TX7w1vk2tu1JfnPfGd_O"
+   ],
+   [
+    0,
+    105,
+    "IfcElementQuantity",
+    "2pQVqIrIk0sfJnAcHj$JZE"
+   ],
+   [
+    0,
+    106,
+    "IfcRelDefinesByProperties",
+    "1GQDG$vo6CcRHRmpYbn_IB"
+   ],
+   [
+    0,
+    107,
+    "IfcElementQuantity",
+    "3aZYKQF7A0Gh6I38TSMnPx"
+   ],
+   [
+    0,
+    108,
+    "IfcRelDefinesByProperties",
+    "13r1brqfc4a9uSPJddqMV6"
+   ],
+   [
+    0,
+    109,
+    "IfcElementQuantity",
+    "00rF4xLKI17BOrrisvhK9k"
+   ],
+   [
+    0,
+    110,
+    "IfcRelDefinesByProperties",
+    "2zsTZfbLoDogo2DB2m0yMH"
+   ],
+   [
+    0,
+    111,
+    "IfcElementQuantity",
+    "3x_tDkwKADbhagFPOO_KQa"
+   ],
+   [
+    0,
+    112,
+    "IfcRelDefinesByProperties",
+    "3oySpw2uw7AxwX8dcdMDwt"
+   ],
+   [
+    0,
+    113,
+    "IfcElementQuantity",
+    "3ftRvOLqU6tOVzvPZPsIc4"
+   ],
+   [
+    0,
+    114,
+    "IfcRelDefinesByProperties",
+    "3R8iG6OFE1Rhx66s2JidmD"
+   ],
+   [
+    0,
+    115,
+    "IfcElementQuantity",
+    "03Vs3fntEFABJo_z6xI0Op"
+   ],
+   [
+    0,
+    116,
+    "IfcRelDefinesByProperties",
+    "0ha_7PiTc5xQaJwImoM5ZH"
    ]
   ]
  }

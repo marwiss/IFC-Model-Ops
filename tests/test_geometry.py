@@ -618,8 +618,9 @@ class PathBeamTest(GeometryTest):
         self.refused([self.beam([[0, 0], [3, 0], [0, 0.1]])], "at most 150")
         self.refused([self.beam([[0, 0], [3, 0], [3, 0.05]])], "shorter than the mitres")
         self.refused([self.beam([[0, 0], [3, 0]], depth=2)], "leave shape.depth")
-        self.refused([self.beam([[0, 0], [3, 0]], ifc_class="IfcColumn")], "beam, a member")
+        self.refused([self.beam([[0, 0], [3, 0]], ifc_class="IfcColumn")], "a beam, a member, a covering")
         self.refused([self.beam([[0, 0], [3, 0]], ifc_class="IfcKerb")], "IfcKerb", schema="IFC4")
+        self.refused([dict(self.beam([[0, 0], [3, 0]]), at=[1, 1])], "leave at")
 
     def test_kerb_rail_and_skirting(self):
         """A covering, a kerb and a rail along a path; the last two get their length and volume."""
@@ -645,7 +646,6 @@ class PathBeamTest(GeometryTest):
         self.assertAlmostEqual(measure(cs.refs["new-2"])[0], 0.015 * 0.07 * 7, 6)
         self.assertEqual(rule_errors(model), [])
         self.refused([board, self.beam([[0, 0], [4, 0]], ifc_class="IfcCovering", type="new-1", x=0.02, y=0.07)], "neither side of the profile")
-        self.refused([dict(self.beam([[0, 0], [3, 0]]), at=[1, 1])], "leave at")
 
 
 class ClipTest(GeometryTest):
