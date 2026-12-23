@@ -17301,6 +17301,17 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         extend_walls and create_spaces join the walls of the change set first (join_now), and extend_walls mitres a corner under a valley.
         change_type gives what is drawn with its type's profile or layers the new type's shape (fit_to_type).
         a task in working time keeps it when its days change, counted by its work calendar.
+
+    Since 1.78.0 (catalogue 1.68.0), with no new operation, a new field:
+        annotations of create_drawing and update_drawing: a drawing's signs, such as a breakline or a level mark (put_signs).
+    and a changed behaviour:
+        create_coverings clads walls that curve or lean, and update_coverings fits those, and what lies on slabs (refit_on_slab).
+        create_wall_framing takes walls under a roof and walls that lean, and create_stirrups a body drawn by the type.
+        compute_space_boundaries' second level follows later changes (following_seconds).
+        copy_elements gives an assembly's parts in several storeys a storey each (storey_by), and update_alike_assemblies keeps a
+        mirrored assembly mirrored.
+        delete_elements takes the drawings' labels that name only what goes along (labels_of).
+        a storey without Elevation gets its height in the topology from its placement over its building's.
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
