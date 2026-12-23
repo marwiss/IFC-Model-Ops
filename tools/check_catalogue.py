@@ -276,7 +276,8 @@ MAKES = {"define_type": "type", "append_type": "type", "lift_type": "type", "def
          "create_cost_schedule": "cost_schedule", "create_cost_item": "cost_item", "create_context": "context",
          "create_work_calendar": "calendar", "create_alignment": "alignment",
          "create_structural_model": "structural_model", "create_structural_connection": "node", "create_structural_member": "member",
-         "create_load_group": "load_group", "create_structural_load": "load", "create_resource": "resource", "create_objective": "objective"}
+         "create_load_group": "load_group", "create_structural_load": "load", "create_resource": "resource", "create_objective": "objective",
+         "add_classification": "classification"}
 # The kinds a ref may name, by field, and by operation and field where the operation takes fewer or more.
 TAKES = {"type": ("type",)}
 TAKES_BY_OPERATION = {("cut_terrain", "id"): ("terrain",), ("grade_terrain", "id"): ("terrain",), ("grade_terrain", "alignment"): ("alignment",), ("copy_building", "id"): ("building",), ("create_existing_building", "building"): ("building",), ("set_reference_designation", "designations.id"): ("type", "element", "terrain", "building"),
