@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Tests for what copies are to each other (1.65.0): elements copied together keep the relationships the originals have to each other.
+"""Tests for what copies are to each other (1.66.0): elements copied together keep the relationships the originals have to each other.
 
     python tests/test_copies.py -v
 """
@@ -13,9 +13,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 if importlib.util.find_spec("ifcopenshell") is None:
     raise unittest.SkipTest("needs IfcOpenShell")
+import ifcopenshell  # noqa: E402
 import ifcopenshell.util.element as el  # noqa: E402
 import ifcopenshell.util.placement as placement  # noqa: E402
 
+import ifc_model_ops as core  # noqa: E402
 from test_core import rule_errors  # noqa: E402
 from test_shapes import SCHEMAS, house, run  # noqa: E402
 
@@ -104,6 +106,46 @@ class CopiesTest(unittest.TestCase):
                     self.assertAlmostEqual(b[0] - a[0], 20.0, 6)
                     self.assertAlmostEqual(b[1] - a[1], 0.0, 6)
                 self.assertEqual(rule_errors(model), [])
+
+
+def place_absolutely(model, cls):
+    """Every product of the class placed in the world, where it stands, as some programs write openings, doors and parts."""
+    made = []
+    for p in model.by_type(cls):
+        m = placement.get_local_placement(p.ObjectPlacement)
+        origin, z, x = ([float(v) for v in m[:3, k]] for k in (3, 2, 0))
+        made.append((p.ObjectPlacement, model.createIfcAxis2Placement3D(model.createIfcCartesianPoint(origin), model.createIfcDirection(z), model.createIfcDirection(x))))
+    for own, axis in made:
+        own.PlacementRelTo, own.RelativePlacement = None, axis
+
+
+class PlacedApartTest(unittest.TestCase):
+    """Openings, doors and parts that a file places in the world instead of in their wall or whole go along with it (1.66.0)."""
+
+    def test_moves(self):
+        steps = {"move": {"tool": "transform_elements", "dx": 1, "dy": 2, "dz": 0.5}, "turn": {"tool": "rotate_elements", "angle": 30, "about": [1, 1]},
+                 "mirror": {"tool": "mirror_elements", "start": [0, 1], "end": [5, 2]}, "copy": {"tool": "copy_elements", "dx": 0, "dy": 9, "dz": 0},
+                 "split": {"tool": "split_wall", "at": 3.5}, "longer": {"tool": "edit_element", "start": [0, 0], "end": [6, 1]}}
+        for schema in SCHEMAS:
+            model = house(schema)
+            cs = run(model, wall("W", [0, 0], [6, 0]),
+                     {"tool": "create_opening", "wall_id": "new-1", "offset": 1, "width": 1, "height": 2.1, "sill": 0, "fill": "door", "name": "D"},
+                     {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcStair", "name": "S", "at": [2, 3],
+                      "stair": {"risers": 10, "riser_height": 0.17, "tread_length": 0.27, "width": 1, "thickness": 0.2, "landing": 1.2}})
+            ids, text = {"wall": cs.refs["new-1"].GlobalId, "stair": model.by_type("IfcStair")[0].GlobalId}, model.to_string()
+            for name, step in steps.items():
+                for what in ("wall",) if name in ("split", "longer") else ("wall", "stair"):
+                    with self.subTest("%s %s %s" % (schema, name, what)):
+                        found = []
+                        for apart in (False, True):
+                            m = ifcopenshell.file.from_string(text)
+                            if apart:
+                                for cls in ("IfcOpeningElement", "IfcDoor", "IfcStairFlight", "IfcSlab"):
+                                    place_absolutely(m, cls)
+                            core.ChangeSet(m).apply([dict(step, **({"id": ids[what]} if name in ("split", "longer") else {"ids": [ids[what]]}))])
+                            found.append(sorted((p.is_a(), [round(float(v), 5) + 0.0 for v in placement.get_local_placement(p.ObjectPlacement).ravel()])
+                                                for p in m.by_type("IfcElement")))
+                        self.assertEqual(found[1], found[0])
 
 
 if __name__ == "__main__":

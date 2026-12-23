@@ -809,6 +809,10 @@ for every program that models through them: buttons and the mouse, code and AI, 
   `path` in space: its `section` across the line, such as the underside of the lowest layer, and from its edges and past both ends a
   `slope` up or down to the ground there is. The surface stays closed, is as it was outside, and keeps its GlobalId; notes, and `earthworks`
   in IFC 4.3, give the cut and the fill. The road's own layers are swept with `create_element`.
+- **The analysis model in its building's coordinates** (1.66.0, catalogue 1.57.0): nodes, members, axes, supports and global loads are read
+  and written in the coordinates of the building the model serves, also where the file places the model apart from it or turned.
+- **What copies are to each other** (1.66.0): elements copied together keep the joints, the walls kept apart, the coverings and the controls
+  their originals have to each other. Openings, fillings, parts and ports that a file places in the storey go along with their element.
 - **Quantities in sets of any name** (1.65.0): `remove_properties` takes quantities out of a set whatever its name, such as `BaseQuantities`.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 

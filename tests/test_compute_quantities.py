@@ -108,7 +108,7 @@ class ComputeQuantities(unittest.TestCase):
             self.assertTrue(any(n.startswith("quantities measured on ") for n in cs.notes), cs.notes)
 
     def test_beside_a_project_library(self):
-        """A file in millimetres with a project library, of which IfcOpenShell 0.9.0 reads no units, is measured as without it (1.65.0)."""
+        """A file in millimetres with a project library, of which IfcOpenShell 0.9.0 reads no units, is measured as without it (1.66.0)."""
         for schema in ("IFC4", "IFC4X3_ADD2"):
             found = []
             for library in (False, True):
