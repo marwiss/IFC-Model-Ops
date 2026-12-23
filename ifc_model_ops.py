@@ -1039,7 +1039,7 @@ OPERATION_FIELDS = {
     "update_type": "id library",
     "change_type": "ids type",
     "purge_unused": "confirm",
-    "rotate_elements": "ids angle about",
+    "rotate_elements": "ids angle about follow",
     "mirror_elements": "ids start end",
     "copy_elements": "ids dx dy dz angle about storeys",
     "lift_type": "library type",
@@ -6702,7 +6702,7 @@ class _Shapes:
             if not f["upright"]:
                 raise DataspatiumError("%s lies, so it takes start and end; outline is a standing element's" % label)
             corners = self.shape_outline(op["outline"])
-        held, going, follow = self.ports_held(e, item), [], self.follows(op)
+        held, going, joints, follow = self.ports_held(e, item), [], [], self.follows(op)
         if follow and held["ports"]:
             up = 0.0 if base is None else base - f["base"]
             if f["upright"]:
@@ -6712,7 +6712,7 @@ class _Shapes:
                 a, b = (start, end) if any(laid) else (f["start"], [p + c * (depth - f["depth"]) for p, c in zip(f["end"], f["d"])])
                 moves = [[q[0] - p[0], q[1] - p[1], up] for p, q in ((f["start"], a), (f["end"], b))]
                 turned = abs((b[0] - a[0]) * f["d"][1] - (b[1] - a[1]) * f["d"][0]) > 1e-6 or (b[0] - a[0]) * f["d"][0] + (b[1] - a[1]) * f["d"][1] < 0
-            going = self.shape_follows(e, held, [_cs_turn(f["S"], d) for d in moves], turned)
+            going, joints = self.shape_follows(e, held, [_cs_turn(f["S"], d) for d in moves], turned)
         # The step is checked; now the element changes.
         if corners is not None:
             back = _cs_invert(f["M"])
@@ -6746,6 +6746,9 @@ class _Shapes:
         if held["ports"]:
             self.place_held_ports(e, item, held)
             self.carry_along(going)
+            for j in joints:
+                self.make_joint(j)
+            self.note_joints(joints)
             self.ends_apart(e, held, follow)
         self.touch(e)
 
@@ -13538,18 +13541,26 @@ class _Pipes:
                 ids.add(other.id())
                 along.append(other)
                 todo.append(other)
-        for x in along:
-            host = self.nest_of(x)
-            if host is not None and host.id() not in ids or getattr(x, "FillsVoids", None):
-                raise DataspatiumError(self.KEEPS % self.full_label(x))
-        for x in along + [self.m.by_id(i) for i in ends]:
-            theirs = self.answering(x)
-            if theirs and not theirs & parties:
-                raise DataspatiumError("%s is connected to what moves and %s answers for it, so it does not go along; name it in ids too, or leave follow out" % (self.full_label(x), " and ".join(sorted(theirs))))
+        self.may_go_along(along, ids, parties)
+        self.may_change([self.m.by_id(i) for i in ends], parties)
         runs = [self.runnable(i, "what is connected") for i in ends]
         for run, end in zip(runs, ends.values()):
             self.stretch_run(run, end, d)
         return along, runs
+
+    def may_go_along(self, along, ids, parties):
+        """Refuse to take along what is nested in or fills something that stays, or what another party answers for."""
+        for x in along:
+            host = self.nest_of(x)
+            if host is not None and host.id() not in ids or getattr(x, "FillsVoids", None):
+                raise DataspatiumError(self.KEEPS % self.full_label(x))
+        self.may_change(along, parties)
+
+    def may_change(self, elements, parties):
+        for x in elements:
+            theirs = self.answering(x)
+            if theirs and not theirs & parties:
+                raise DataspatiumError("%s is connected to what moves and %s answers for it, so it does not go along; name it in ids too, or leave follow out" % (self.full_label(x), " and ".join(sorted(theirs))))
 
     KEEPS = "%s is connected to what moves and keeps its place, so the connection would come apart; name it in ids too, or leave follow out"
     TWO_WAYS = "%s is connected to both ends of %s, which do not move alike, so it cannot follow; leave follow out"
@@ -13727,28 +13738,225 @@ class _Pipes:
 
     def shape_follows(self, e, held, moves, turned):
         """What the ends of an element that changes take along (follow of edit_element), checked before anything changes: moves the
-        displacements of its foot and its far end (metres, in the project's axes). [(the displacement, the elements that go along whole,
-        the segments made longer or shorter)] for flow_following's."""
+        displacements of its foot and its far end (metres, in the project's axes). ([(the displacement, the elements that go along whole,
+        the segments made longer or shorter)] for flow_following's, the joints where a segment turns (turning_joint))."""
         at = {k: {p.id() for p, local, _ in held["ports"] if self.held_end(held, local) == k} for k in (0, 1)}
         if math.dist(*moves) < 5e-7:
             way = _cs_turn(_cs_placement(e.ObjectPlacement), held["body"][1])  # those on its side go with a move across it (place_held_ports)
             going = [(moves[0], {p.id() for p, _, _ in held["ports"]} if abs(_cs_dot(way, moves[0])) < 5e-7 else at[0] | at[1])]
         else:
             going = [(moves[k], at[k]) for k in (0, 1)]
+        joints = []
+        if turned:
+            E, s = _cs_placement(e.ObjectPlacement), self.scale
+            o, way, depth = held["body"]
+            ends = [[c * s + m for c, m in zip(_cs_at(E, [a + w * t for a, w in zip(o, way)]), by)] for t, by in zip((0.0, depth), moves)]
+            for p, q, other in self.flow_links(e):
+                if other.is_a("IfcFlowSegment") and not (e.is_a("IfcFlowSegment") and self.in_line(e, p, other, q)):
+                    continue  # its end goes with this one's, at whatever angle
+                j = self.turning_joint(e, p, q, other, {e.id()})
+                k = next((k for k in (0, 1) if p.id() in at[k]), None)
+                if k is None:
+                    raise DataspatiumError(self.STIFF % (self.full_label(e), self.full_label(other)))
+                out = _cs_unit([a - b for a, b in zip(ends[k], ends[1 - k])])
+                self.place_joint(j, ends[k], out, math.dist(*ends) if j["bend"] is not None else None)
+                joints.append(j)
+                going = [(d, ports - {p.id()}) for d, ports in going] + [(j["d"], {p.id()})]
+        return self.joints_follow([e], going, joints), joints
+
+    def joints_follow(self, moved, going, joints):
+        """[(d, along, runs)] of flow_following for each (d, ports) of going, refused where two of them, or one and a joint, reach the same."""
         out, seen = [], set()
-        stiff = [x for _, _, x in self.flow_links(e) if not x.is_a("IfcFlowSegment")] if turned else []
-        if stiff:
-            raise DataspatiumError("%s turns, and %s, connected to it, would no longer lie in its line; leave follow out, or make the fitting anew" % (self.full_label(e), self.full_label(stiff[0])))
         for d, ports in going:
-            if math.hypot(*d) < 5e-7:
+            if d is None or not ports or math.hypot(*d) < 5e-7:
                 continue
-            along, runs = self.flow_following([e], d, ports)
+            along, runs = self.flow_following(moved, d, ports)
             both = [x for x in along + [r["e"] for r in runs] if x.id() in seen]
             if both:
-                raise DataspatiumError(self.TWO_WAYS % (self.full_label(both[0]), self.full_label(e)))
+                raise DataspatiumError(self.TWO_WAYS % (self.full_label(both[0]), self.full_label(moved[0])))
             seen |= {x.id() for x in along} | {r["e"].id() for r in runs}
             out.append((d, along, runs))
+        whole = {x.id() for _, along, _ in out for x in along}
+        for j in joints:
+            if j["d"] is None and j["b"].id() in whole:
+                raise DataspatiumError(self.TWO_WAYS % (self.full_label(j["b"]), self.full_label(moved[0])))
         return out
+
+    # -- joints where a segment turns (P-1567, 1.87.0)
+    STIFF = "%s turns, and %s, connected to it, would no longer lie in its line; name it in ids too where there are ids, leave follow out, or make the fitting anew"
+    MEETS = 0.25  # how much of its length what turns may gain or lose at an end to meet a segment that keeps its line
+
+    def port_place(self, p):
+        """Where a port is (project's coordinates, metres), or None."""
+        m = _cs_placement(getattr(p, "ObjectPlacement", None))
+        return None if m is None else [c * self.scale for c in m[3]]
+
+    def port_end(self, run, port):
+        """The end (0 or -1) of a world_run at a port, or None."""
+        at = self.port_place(port)
+        return None if at is None else next((k for k in (0, -1) if math.dist(at, run["pts"][k]) < 0.002), None)
+
+    def round_bend(self, e):
+        """The world_run of a fitting drawn as one round bend, as create_fitting draws it; None for anything else."""
+        if not e.is_a("IfcFlowFitting"):
+            return None
+        try:
+            run = self.world_run(e)
+        except DataspatiumError:
+            return None
+        return run if run["bend"] is not None and len(run["pts"]) == 3 else None
+
+    def in_line(self, a, pa, b, pb):
+        """Whether two segments connected at these ports run on in one line there."""
+        ways = []
+        for e, p in ((a, pa), (b, pb)):
+            try:
+                run = self.world_run(e)
+            except DataspatiumError:
+                return False
+            end = self.port_end(run, p)
+            if end is None:
+                return False
+            ways.append(self.run_outward(run, end))
+        return self.straight_on(*ways)
+
+    @staticmethod
+    def straight_on(da, db):
+        """Whether two outward directions that meet make a turn of less than half a degree, which needs no bend."""
+        return _cs_dot(da, db) < -math.cos(math.radians(0.5))
+
+    def turning_joint(self, e, p, q, other, ids):
+        """Where e, one of those that turn (ids), is connected at its port p to the port q of another that does not turn: the segments a, which
+        turns, and b, which does not, the ends i and j where they meet, the bend between them (None when they meet without one), the corner
+        of their lines, reach (from it to a's end) and straight, whether they run on in one line. Refused for what cannot be bent."""
+        a, pa, b, pb, bend = e, p, other, q, None
+        if e.is_a("IfcFlowSegment") and not other.is_a("IfcFlowSegment"):
+            bend = self.round_bend(other)
+            far = [x for x in self.flow_links(other) if x[2].id() != e.id()] if bend is not None else []
+            b, pb = (far[0][2], far[0][1]) if len(far) == 1 else (None, None)
+        elif other.is_a("IfcFlowSegment") and not e.is_a("IfcFlowSegment"):
+            bend = self.round_bend(e)
+            near = [x for x in self.flow_links(e) if x[2].id() != other.id()] if bend is not None else []
+            a, pa = (near[0][2], near[0][1]) if len(near) == 1 and near[0][2].id() in ids else (None, None)
+        if any(x is None or not x.is_a("IfcFlowSegment") for x in (a, b)):
+            keeps = not (other.is_a("IfcFlowFitting") or other.is_a("IfcFlowController") or other.is_a("IfcFlowSegment"))
+            raise DataspatiumError(self.KEEPS % self.full_label(other) if keeps else self.STIFF % (self.full_label(e), self.full_label(other)))
+        ra, rb = self.runnable(a.id(), "what turns"), self.runnable(b.id(), "what is connected")
+        i, k = self.port_end(ra, pa), self.port_end(rb, pb)
+        if i is None or k is None:
+            raise DataspatiumError(self.STIFF % (self.full_label(e), self.full_label(other)))
+        corner = bend["pts"][1] if bend is not None else ra["pts"][i]
+        return {"a": a, "b": b, "i": i, "j": k, "port": p, "bend": bend, "fitting": None if bend is None else other if a is e else e, "corner": corner, "reach": math.dist(corner, ra["pts"][i]),
+                "straight": bend is None and self.straight_on(self.run_outward(ra, i), self.run_outward(rb, k)), "lengths": (ra["length"], rb["length"]),
+                "first": bend is None or math.dist(bend["pts"][0], ra["pts"][i]) <= math.dist(bend["pts"][-1], ra["pts"][i]), "d": None}
+
+    def place_joint(self, j, end, out, length):
+        """Where a joint comes when a's end goes to `end`, running outward along `out`: b keeps its line where a's new line meets it with no more
+        than MEETS of a's length gained or lost (d None; length None: never), else b goes along by j["d"]."""
+        corner = [c + j["reach"] * w for c, w in zip(end, out)]
+        if length is not None:
+            b = self.world_run(j["b"])
+            far, way = b["pts"][1 if j["j"] == 0 else -2], self.run_outward(b, j["j"])
+            got = self.meeting(end, out, b["pts"][j["j"]], way)
+            if got is not None and got[0] <= self.AXIS_GAP:
+                at = [(x + y) / 2.0 for x, y in zip(got[1], got[2])]
+                turn = math.acos(max(-1.0, min(1.0, -_cs_dot(out, way))))
+                room = (j["bend"]["bend"] if j["bend"] is not None else 0.0) * math.tan(min(turn, math.radians(self.MAX_PATH_TURN)) / 2.0) + self.MIN_RUN
+                if abs(_cs_dot([x - y for x, y in zip(at, corner)], out)) <= self.MEETS * length and _cs_dot([x - y for x, y in zip(at, far)], way) > room:
+                    return
+        d = [x - y for x, y in zip(corner, j["corner"])]
+        j["d"] = d if math.hypot(*d) >= 5e-7 else None
+
+    def make_joint(self, j):
+        """A joint made anew when a has turned and b has gone along or kept its line: their ends meet where their lines do, the bend between them
+        keeps its GlobalId and its radius and gets the new angle, and a bend is put in where they ran on in one line before."""
+        a, b, i, k, fitting = self.runnable(j["a"].id()), self.runnable(j["b"].id()), j["i"], j["j"], j["fitting"]
+        da, db = self.run_outward(a, i), self.run_outward(b, k)
+        la, lb = self.full_label(j["a"]), self.full_label(j["b"])
+        if fitting is None:
+            if self.straight_on(da, db):
+                if math.dist(a["pts"][i], b["pts"][k]) > self.AXIS_GAP:
+                    raise DataspatiumError("%s would no longer meet %s, though they are connected; leave follow out" % (lb, la))
+                return
+            got = self.meeting(a["pts"][i], da, b["pts"][k], db)
+            if got is None or got[0] > self.AXIS_GAP:
+                raise DataspatiumError("%s would no longer meet %s, though they are connected; leave follow out" % (lb, la))
+            corner = [(x + y) / 2.0 for x, y in zip(got[1], got[2])]
+            for run, end in ((a, i), (b, k)):
+                if math.dist(run["pts"][end], corner) > 1e-6:
+                    self.cut_run(run, end, corner)
+                    self.write_run(run)
+            if j["straight"]:
+                e = self.make_fitting({"kind": "bend"}, "bend", [a, b], False)
+                self.note_once("%s was put in between %s and %s, which ran on in one line before" % (self.full_label(e), la, lb))
+        else:
+            runs = [(a, i), (b, k)] if j["first"] else [(b, k), (a, i)]
+            got = self.fit_bend({"radius": j["bend"]["bend"]}, [x for x, _ in runs], [n for _, n in runs], j["bend"]["profile"])
+            before = math.degrees(math.acos(max(-1.0, min(1.0, _cs_dot(*[_cs_unit([y - x for x, y in zip(p, q)]) for p, q in zip(j["bend"]["pts"], j["bend"]["pts"][1:])])))))
+            for run, end, point in got["ends"]:
+                self.cut_run(run, end, point)
+                self.write_run(run)
+            pl = fitting.ObjectPlacement
+            frame = [list(v) for v in got["frame"]] + [[self.u(c) for c in got["at"]]]
+            self.set_local(pl, _cs_compose(_cs_invert(_cs_placement(pl.PlacementRelTo)), frame))
+            back = _cs_invert(frame[:3] + [list(got["at"])])
+            self.redraw(fitting.Representation, got["draw"](lambda p: _cs_at(back, p), lambda v: _cs_turn(back, v)))
+            for p, _, other in self.flow_links(fitting):
+                run, _, point = got["ends"][0 if other.id() == got["ends"][0][0]["e"].id() else 1]
+                if self.movable(p):
+                    self.set_local(p.ObjectPlacement, _cs_compose(_cs_invert(_cs_placement(p.ObjectPlacement.PlacementRelTo)), _cs_placement(p.ObjectPlacement)[:3] + [[self.u(c) for c in point]]))
+                    way = self.port_way(run["e"], point)
+                    self.aim_port(p, ([-c for c in way[0]], way[1]) if way else None)
+            self.touch(fitting)
+            after = math.degrees(got["angle"])
+            if abs(after - before) > 0.01:
+                self.note_once("%s was made anew with its radius and turns %.3g degrees, %.3g before" % (self.full_label(fitting), after, before))
+
+    def note_joints(self, joints):
+        changed = {}
+        for j in joints:
+            for e, was in zip((j["a"], j["b"]), j["lengths"]):
+                if abs(self.world_run(e)["length"] - was) > 0.0005:
+                    changed[e.id()] = self.full_label(e)
+        if changed:
+            self.note_once("%s became longer or shorter to meet what they are connected to" % _ifc_list(list(changed.values()), 10))
+
+    def turning_ports(self, flow, T):
+        """The links (element, port, the port it is connected to, the element that is on) from elements that turn by T (a matrix in metres) to
+        others, where the port does not keep both its place and its direction."""
+        ids, out = {e.id() for e in flow}, []
+        for e in flow:
+            for p, q, other in self.flow_links(e):
+                at = self.port_place(p)
+                way = self.port_way(e, at) if at is not None and other.id() not in ids else None
+                if other.id() not in ids and not (way is not None and math.dist(at, _cs_at(T, at)) < 0.0005 and math.dist(way[0], _cs_turn(T, way[0])) < 1e-6):
+                    out.append((e, p, q, other))
+        return out
+
+    def turn_following(self, flow, T):
+        """What a turn T (a matrix in metres) of distribution elements takes along (follow of rotate_elements): ([the elements that turn with
+        them: fittings and valves connected to nothing else, and segments between them], [(d, along, runs)], the joints). What is connected
+        keeps its line where the turned segment can meet it (place_joint), else goes along through the network (flow_following)."""
+        parties, added, ids, grew = set().union(*(self.answering(e) for e in flow)), [], {e.id() for e in flow}, True
+        while grew:
+            grew = False
+            for _, _, _, other in self.turning_ports(flow + added, T):
+                links = self.flow_links(other)
+                held = other.is_a("IfcFlowFitting") or other.is_a("IfcFlowController") or other.is_a("IfcFlowSegment") and len(links) > 1
+                if held and other.id() not in ids and self.movable(other) and all(x.id() in ids for _, _, x in links):
+                    ids.add(other.id())
+                    added.append(other)
+                    grew = True
+        self.may_go_along(added, ids, parties)
+        joints, going = [], []
+        for e, p, q, other in self.turning_ports(flow + added, T):
+            j = self.turning_joint(e, p, q, other, ids)
+            run = self.world_run(j["a"])
+            self.place_joint(j, _cs_at(T, run["pts"][j["i"]]), _cs_turn(T, self.run_outward(run, j["i"])), math.dist(run["pts"][j["i"]], run["pts"][1 if j["i"] == 0 else -2]))
+            joints.append(j)
+            going.append((j["d"], {p.id()}))
+        self.may_change([x for j in joints for x in (j["b"], j["fitting"]) if x is not None and x.id() not in ids], parties)
+        return added, self.joints_follow(flow + added, going, joints), joints
 
     def carry_along(self, going):
         """The elements and segments of shape_follows moved and drawn anew."""
@@ -13883,6 +14091,10 @@ class _Pipes:
         for key, only in (("radius", ("bend",)), ("length", ("transition", "tee"))):
             if op.get(key) is not None and kind not in only:
                 raise DataspatiumError("%s is for a %s; leave it null for a %s" % (key, " or a ".join(only), kind))
+        self.make_fitting(op, kind, runs)
+
+    def make_fitting(self, op, kind, runs, ref=True):
+        """The fitting of create_fitting between runs (runnable); without a ref when another operation puts it in."""
         first = runs[0]["e"]
         cls = next((v for k, v in self.FITTING_CLASSES.items() if first.is_a(k)), "IfcFlowFitting")
         if self.m.schema != "IFC2X3" and cls == "IfcFlowFitting":
@@ -13913,7 +14125,7 @@ class _Pipes:
         e.Representation = self.m.createIfcProductDefinitionShape(None, None, got["draw"](lambda p: _cs_at(back, p), lambda v: _cs_turn(turned, v)))
         if box is not None:
             self.contain(e, box)
-        self.register(e, box)
+        self.register(e, box, ref=ref)
         if typ is not None:
             self.relate_type(e, typ)
         self.fitting_like(e, first, typ)
@@ -13936,6 +14148,7 @@ class _Pipes:
             ends.append((run, port, point, ("In", "Out", "Branch")[n]))
         for run, port, point, name in ends:
             self.fit_port(e, run, port, point, name)
+        return e
 
     def fitting_like(self, e, segment, typ):
         """The fitting's material (its type's, or the segment's own material when it is one) and its groups and systems, as the segment's."""
@@ -14001,9 +14214,10 @@ class _Pipes:
         a, b = [p[k] + d[k] * s for k in range(3)], [q[k] + e[k] * t for k in range(3)]
         return math.dist(a, b), a, b
 
-    def fit_bend(self, op, runs):
+    def fit_bend(self, op, runs, ends=None, profile=None):
+        """A round bend between two runs, at the ends given or those nearest each other, with a profile of its own or a copy of the first's."""
         a, b = runs
-        i, j = self.near_ends(a, b)
+        i, j = ends or self.near_ends(a, b)
         da, db = self.run_outward(a, i), self.run_outward(b, j)
         got = self.meeting(a["pts"][i], da, b["pts"][j], db)
         labels = "%s and %s" % (self.element_label(a["e"]), self.element_label(b["e"]))
@@ -14033,8 +14247,8 @@ class _Pipes:
         for run, e, p in ((a, i, start), (b, j, end)):
             self.cut_run(dict(run), e, p)
         import ifcopenshell.util.element as el
-        return {"at": start, "frame": (da, xa, y), "ends": [(a, i, start), (b, j, end)],
-                "draw": lambda P, V: self.run_shape([P(start), P(corner), P(end)], V(xa), el.copy_deep(self.m, a["profile"]), radius)}
+        return {"at": start, "frame": (da, xa, y), "ends": [(a, i, start), (b, j, end)], "angle": angle,
+                "draw": lambda P, V: self.run_shape([P(start), P(corner), P(end)], V(xa), profile or el.copy_deep(self.m, a["profile"]), radius)}
 
     def fit_transition(self, op, runs):
         a, b = runs
@@ -19001,7 +19215,9 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
 
     Since 1.87.0 (catalogue 1.76.0), with no new operation, new fields:
         diameter of create_opening, create_slab_opening and edit_element, a round opening or recess with an IfcCircleProfileDef (hole, bore).
-    and a changed behaviour:
+        follow of rotate_elements: what is connected to a pipe that turns meets it still (turn_following, make_joint).
+    and changed behaviours:
+        follow of edit_element, for a pipe that turns, gives a bend its new angle and puts one in where two ran on in one line.
         set_properties writes a bounded value of a set point alone (IFC4 and later).
     """
 
@@ -23263,13 +23479,37 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         their storey's plane), as transform_elements moves them: a door or a window turns with its opening and its wall, what is
         placed in another turned element follows it, the spatial structure is refused, a turned wall is joined anew and the spaces
         along it fitted, and an opening that turns without its wall must stay within it (relocate). The placement is turned, so the
-        shape stays the element's own."""
+        shape stays the element's own. With follow (1.87.0) what is connected to a pipe, duct or cable that turns stays connected: it keeps
+        its line where the turned one can meet it by becoming longer or shorter, else it goes along through the network; bends get their
+        new angle, and a bend is put in where two ran on in one line (turn_following); without follow what no longer meets is noted."""
         angle = _cs_num(op, "angle", unit="degrees")
         if not math.isfinite(angle) or abs(math.remainder(angle, 360.0)) < 1e-9:
             raise DataspatiumError("angle is a whole turn: nothing would turn")
         about = _cs_xy(op.get("about"), "about")
         a, c = math.radians(angle), (self.u(about[0]), self.u(about[1]))
-        self.relocate(self.relocating(op, "turned", "turn"), lambda e, plane: self.turn(e, plane, c, a), "turn")
+        moved, follow = self.relocating(op, "turned", "turn"), self.follows(op)
+        flow = [e for e in moved if e.is_a("IfcDistributionElement") and not e.is_a("IfcPort")]
+        added, going, joints, base = [], [], [], self.plane_of(flow[0]) if flow else None
+        if flow:
+            m = base[:3] + [[x * self.scale for x in base[3]]]
+            T = _cs_compose(m, _cs_compose([[math.cos(a), math.sin(a), 0.0], [-math.sin(a), math.cos(a), 0.0], [0.0, 0.0, 1.0],
+                                            [about[0] - math.cos(a) * about[0] + math.sin(a) * about[1], about[1] - math.sin(a) * about[0] - math.cos(a) * about[1], 0.0]], _cs_invert(m)))
+            if follow:
+                added, going, joints = self.turn_following(flow, T)
+            else:
+                self.note_apart(moved, {p.id() for _, p, _, _ in self.turning_ports(flow, T)})
+        if follow and not any(self.flow_links(e) for e in flow):
+            self.note_once("follow takes along what is connected to a pipe, duct or cable that turns; nothing here does")
+        extra = added + [p for e in flow + added for p in self.own_ports(e) if self.movable(p) and not self.placed_in(p, e)]  # placed in the storey by another program
+        extra = [e for e in extra if all(e.id() != x.id() for x in moved)]
+        own = {e.id() for e in extra}
+        self.relocate(moved + extra, lambda e, plane: self.turn(e, base if e.id() in own else plane, c, a), "turn")
+        if added:
+            self.note_once("%s went along, connected to what turned" % _ifc_list([self.full_label(x) for x in added], 10))
+        self.carry_along(going)
+        for j in joints:
+            self.make_joint(j)
+        self.note_joints(joints)
 
     def turn(self, e, plane, centre, angle):
         """Turn e's placement (movable) by angle (radians, counter-clockwise) about the vertical line through centre, a point (file
