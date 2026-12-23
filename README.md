@@ -1069,6 +1069,12 @@ for every program that models through them: buttons and the mouse, code and AI, 
   a road's layer was a few per cent wrong and, at map coordinates, by a hundred thousand cubic metres (IfcOpenShell's #9820, mended in
   #9821). `compute_quantities` and everything else here that measures on the kernel's triangles takes them away first. `volumes_along(model)`,
   also in the report of `apply`, names the volumes that a file states from before: measure those elements again.
+- **Arcs in rooms, plots and zones** (1.100.0, catalogue 1.86.0): the outlines of `create_spaces`, `create_spatial`, `create_property_line` and
+  `edit_property_line` take corners `[x, y, tx, ty]`, as slabs do; a setback line worked out from a boundary has the arcs parallel to its own.
+- **A nosing on every stair** (1.100.0): on a solid flight the risers lean out from their feet, and on a spiral or winding stair the front edges
+  lie in front of the risers and parallel to them.
+- **A junction box in IFC2X3** (1.100.0): `define_type` takes the kind `junction_box`, an IfcJunctionBoxType, which tells a box from other fittings
+  in a schema that has no class for it.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

@@ -146,9 +146,87 @@ class BoardsTest(unittest.TestCase):
                     self.assertIsNone(core._ChangeSet(model).parameters(stair)["stair"].get("nosing"))
                     self.assertFalse((el.get_pset(flights[0], "Pset_StairFlightCommon") or {}).get("NosingLength"))
                     self.assertFalse((el.get_pset(stair, "Pset_StairCommon") or {}).get("NosingLength"))
-                    refused(self, model, "a solid flight has none", element("IfcStair", at=[6, 6], stair=dict(STEPS, nosing=0.03)))
                     refused(self, model, "less than the tread length", element("IfcStair", at=[6, 6], stair=dict(STEPS, tread_thickness=0.04, nosing=0.3)))
                     self.assertEqual(rule_errors(model), [])
+
+    def nosing_kept(self, model, stair, volume):
+        """The flights' volume is `volume` by the quantities and by the kernel's triangles, and the nosing is read, kept, taken off and put back."""
+        flights = [p for p in el.get_parts(stair) if p.is_a("IfcStairFlight")]
+        self.assertAlmostEqual(sum(quantity(f, "NetVolume") for f in flights), volume, 6)
+        self.assertLess(abs(sum(measure(f)[0] for f in flights) - volume), 0.004 * volume)  # arcs are chords there
+        fields = lambda: core._ChangeSet(model).parameters(stair)["stair"]  # noqa: E731
+        was = fields()
+        self.assertEqual(was["nosing"], 0.03)
+        edit(model, stair, stair={"thickness": 0.25})
+        self.assertEqual(dict(fields(), thickness=0), dict(was, thickness=0))
+        edit(model, stair, stair={"nosing": 0})
+        self.assertIsNone(fields().get("nosing"))
+        self.assertFalse((el.get_pset(flights[0], "Pset_StairFlightCommon") or {}).get("NosingLength"))
+        edit(model, stair, stair={"nosing": 0.03, "thickness": was["thickness"]})
+        self.assertEqual(fields(), was)
+        self.assertAlmostEqual(sum(quantity(f, "NetVolume") for f in flights), volume, 6)
+        self.assertEqual(rule_errors(model), [])
+
+    def test_a_nosing_of_a_solid_flight(self):
+        """The risers of a solid flight lean out from their feet (P-1870, 1.100.0)."""
+        for schema in SCHEMAS:
+            for turn in ({}, {"turn": "right", "angle": 90}, {"turn": "left", "angle": 180}):
+                with self.subTest("%s %s" % (schema, turn)):
+                    model = house(schema)
+                    st = dict(STEPS, risers=10, thickness=0.2, landing=1.0, **turn)
+                    plain, nosed = run(model, element("IfcStair", at=[2, 12], stair=st), element("IfcStair", at=[2, 2], stair=dict(st, nosing=0.03))).refs.values()
+                    flights = lambda e: sorted((p for p in el.get_parts(e) if p.is_a("IfcStairFlight")), key=lambda p: p.Name)  # noqa: E731
+                    volume = sum(quantity(f, "NetVolume") for f in flights(plain)) + (8 if turn else 9) * 0.03 * 0.175 / 2
+                    self.assertAlmostEqual(min(p[0] for p in measure(flights(nosed)[0])[1]), 2 - 0.03, 5)
+                    self.nosing_kept(model, nosed, volume)
+                    self.assertAlmostEqual(measure(run(model, element("IfcStairFlight", at=[8, 2], stair=dict(STEPS, nosing=0.02))).refs["new-1"])[0],
+                                           measure(run(model, element("IfcStairFlight", at=[8, 4], stair=STEPS)).refs["new-1"])[0] + 7 * 0.02 * 0.175 / 2, 6)
+
+    def test_a_nosing_of_a_spiral(self):
+        """A spiral's front edges lie the nosing in front of their rays and parallel to them, as boards and as leaning risers (1.100.0)."""
+        ri, ro, n, h, z = 0.2, 1.1, 13, 0.175, 0.03
+        step = math.radians(270) / (n - 1)
+        # In front of the ray: the strip between the circles (by its length over the nosing), and a triangle beside the ray for a riser.
+        strip = sum(sign * (z * math.sqrt(r * r - z * z) + r * r * math.asin(z / r)) / 2 for sign, r in ((1, ro), (-1, ri)))
+        for schema in SCHEMAS:
+            for turn in ("left", "right"):
+                for boards in (True, False):
+                    with self.subTest("%s %s %s" % (schema, turn, boards)):
+                        model = house(schema)
+                        st = {"risers": n, "riser_height": h, "thickness": 0.2, "turn": turn, "spiral": {"inner_radius": ri, "outer_radius": ro, "angle": 270, "column": 0.1}, "nosing": z}
+                        if boards:
+                            st["tread_thickness"] = 0.05
+                        got = run(model, element("IfcStair", at=[3, 3], stair=dict(st, nosing=None)), element("IfcStair", at=[8, 3], rotation=20, stair=st)).refs
+                        plain = sum(quantity(p, "NetVolume") for p in el.get_parts(got["new-1"]) if p.is_a("IfcStairFlight"))
+                        chord = 2 * ro * math.sin(math.asin(z / ro) / 2)  # from the ray's outer end to the front edge's
+                        lean = z * (ro - ri) * h / 2
+                        self.assertAlmostEqual(plain, (n - 1) * step * (ro ** 2 - ri ** 2) / 2 * 0.05, 6) if boards else self.assertGreater(chord, z)
+                        self.nosing_kept(model, got["new-2"], plain + (n - 1) * (strip * 0.05 if boards else lean))
+
+    def test_a_nosing_of_winding_steps(self):
+        for schema in SCHEMAS:
+            for turn, angle, k in (("left", 90, 3), ("right", 90, 4), ("left", 180, 7), ("right", 180, 6)):
+                for boards in (True, False):
+                    with self.subTest("%s %s %s %s" % (schema, turn, angle, boards)):
+                        model = house(schema)
+                        st = dict(STEPS, risers=14, first=4, winders=k, turn=turn, angle=angle, thickness=0.2, nosing=0.03)
+                        if boards:
+                            st["tread_thickness"] = 0.05
+                        got = run(model, element("IfcStair", at=[3, 3], stair=dict(st, nosing=None)), element("IfcStair", at=[8, 3], rotation=20, stair=st)).refs
+                        plain = sum(quantity(p, "NetVolume") for p in el.get_parts(got["new-1"]) if p.is_a("IfcStairFlight"))
+                        # A straight tread's front is 1 m long, a winding step's as long as its ray from the corner to the square's side; a board
+                        # that has the square's corner just behind its ray gains a triangle there.
+                        rays = [math.radians(angle) * j / k for j in range(k)]
+                        long = 13 - k + sum(1 / max(math.sin(a), abs(math.cos(a))) for a in rays)
+                        self.assertFalse([a for a in rays for c in (math.pi / 4, 3 * math.pi / 4) if 1e-9 < a - c < 0.05])
+                        self.nosing_kept(model, got["new-2"], plain + 0.03 * long * (0.05 if boards else 0.175 / 2))
+
+    def test_what_a_nosing_cannot_be(self):
+        model = house("IFC4")
+        spiral = {"risers": 13, "riser_height": 0.175, "nosing": 0.03, "spiral": {"inner_radius": 0.02, "outer_radius": 1.0, "angle": 270}}
+        refused(self, model, "at most its inner radius", element("IfcStair", at=[6, 6], stair=spiral))
+        refused(self, model, "the winding steps' length", element("IfcStair", at=[6, 6], stair=dict(STEPS, risers=12, turn="left", winders=9, nosing=0.09)))
+        refused(self, model, "less than the tread length", element("IfcStair", at=[6, 6], stair=dict(STEPS, nosing=0.28)))
 
     def test_the_ends_of_the_rails(self):
         """start and end of a railing along a stair: down to the tread or the floor above, out to the flight's side, or open (P-1645)."""
