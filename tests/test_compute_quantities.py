@@ -199,6 +199,79 @@ class ComputeQuantities(unittest.TestCase):
         values, method, _ = own(d, "Qto_DoorBaseQuantities")
         self.assertEqual((round(values["Area"], 6), round(values["Perimeter"], 6), method), (1.8, 5.8, "BaseQuantities"))
 
+    def test_a_slab_swept_along_the_ground(self):
+        """A thickened edge, its section swept along the ground, is as thick as its section, not as its sweep is long."""
+        m = self.house("IFC4")
+        cs = core.ChangeSet(m)
+        cs.apply([{"tool": "create_slab", "storey": "Plan 1", "outline": [[0, 0], [0.6, 0], [0.6, 0.2], [0, 0.2]], "thickness": 4.0, "name": "Edge"}])
+        edge = next(e for e in m.by_type("IfcSlab") if e.Name == "Edge")
+        at = edge.ObjectPlacement.RelativePlacement
+        at.Axis, at.RefDirection = m.createIfcDirection((1.0, 0.0, 0.0)), m.createIfcDirection((0.0, 1.0, 0.0))
+        core.ChangeSet(m).apply([{"tool": "compute_quantities", "ids": [edge.GlobalId]}])
+        values, _, _ = own(edge, "Qto_SlabBaseQuantities")
+        self.assertEqual([round(values[k], 6) for k in ("Length", "Depth", "Width")], [4.0, 0.6, 0.2])
+        profile = edge.Representation.Representations[0].Items[0]
+        profile.SweptArea = m.createIfcArbitraryClosedProfileDef("AREA", None, m.createIfcPolyline(
+            [m.createIfcCartesianPoint(p) for p in ((0.0, 0.0), (0.6, 0.0), (0.4, 0.2), (0.0, 0.2), (0.0, 0.0))]))
+        core.ChangeSet(m).apply([{"tool": "compute_quantities", "ids": [edge.GlobalId]}])
+        self.assertEqual([round(own(edge, "Qto_SlabBaseQuantities")[0][k], 6) for k in ("Length", "Depth", "Width")], [4.0, 0.6, 0.2])
+        lying = m.by_type("IfcSlab")[0]
+        core.ChangeSet(m).apply([{"tool": "compute_quantities", "ids": [lying.GlobalId]}])
+        self.assertEqual(round(own(lying, "Qto_SlabBaseQuantities")[0]["Width"], 6), 0.25)
+
+    def test_the_whole_s_opening_cuts_its_parts(self):
+        """A wall that is a part of an assembly with an opening is measured net of it, and never as gross by its own form."""
+        import ifcopenshell.api.aggregate
+        import ifcopenshell.api.feature
+        m = self.house("IFC4")
+        core.ChangeSet(m).apply([{"tool": "create_wall", "storey": "Plan 1", "start": [0, 6], "end": [5, 6], "thickness": 0.2, "height": 3, "name": "Part"}])
+        wall = next(e for e in m.by_type("IfcWall") if e.Name == "Part")
+        whole = ifcopenshell.api.root.create_entity(m, ifc_class="IfcElementAssembly", name="Whole")
+        ifcopenshell.api.geometry.edit_object_placement(m, product=whole)
+        ifcopenshell.api.aggregate.assign_object(m, products=[wall], relating_object=whole)
+        hole = ifcopenshell.api.root.create_entity(m, ifc_class="IfcOpeningElement", name="Hole")
+        body = rep.get_context(m, "Model", "Body", "MODEL_VIEW")
+        r = ifcopenshell.api.geometry.add_wall_representation(m, context=body, length=1.0, height=2.0, thickness=1.0)
+        ifcopenshell.api.geometry.assign_representation(m, product=hole, representation=r)
+        import numpy as np
+        at = np.eye(4)
+        at[:3, 3] = (2.0, 5.5, 0.5)
+        ifcopenshell.api.geometry.edit_object_placement(m, product=hole, matrix=at)
+        ifcopenshell.api.feature.add_feature(m, feature=hole, element=whole)
+        core.ChangeSet(m).apply([{"tool": "compute_quantities", "ids": [wall.GlobalId]}])
+        values, _, _ = own(wall, "Qto_WallBaseQuantities")
+        self.assertEqual((round(values["GrossVolume"], 6), round(values["NetVolume"], 6)), (3.0, 2.6))
+        self.assertEqual((round(values["GrossSideArea"], 6), round(values["NetSideArea"], 6)), (15.0, 13.0))
+
+    def test_a_board_that_stands(self):
+        """A covering without a layer usage that stands is as thick as its thinnest side, and its area is its face's; one that lies
+        keeps its thickness along Z."""
+        for schema in ("IFC4", "IFC4X3_ADD2"):
+            m = self.house(schema)
+            boards = []
+            for name, (x, y, z) in (("Standing", (0.02, 0.25, 3.6)), ("Sheet", (2.0, 0.02, 3.0)), ("Lying", (3.0, 2.0, 0.02))):
+                e = proxy(m, name, x, z, y)
+                e = ifcopenshell.api.root.reassign_class(m, product=e, ifc_class="IfcCovering")
+                boards.append(e)
+            layers = m.createIfcMaterialLayerSet([m.createIfcMaterialLayer(m.createIfcMaterial("Steel"), 0.02)])
+            m.createIfcRelAssociatesMaterial(ifcopenshell.guid.new(), None, None, None, [boards[1]], m.createIfcMaterialLayerSetUsage(layers, "AXIS2", "POSITIVE", 0.0))
+            core.ChangeSet(m).apply([{"tool": "compute_quantities", "ids": [e.GlobalId for e in boards]}])
+            got = [own(e, "Qto_CoveringBaseQuantities")[0] for e in boards]
+            self.assertEqual([tuple(round(v[k], 6) for k in ("Width", "GrossArea", "NetArea")) for v in got],
+                             [(0.02, 0.9, 0.9), (0.02, 6.0, 6.0), (0.02, 6.0, 6.0)], schema)
+            self.assertFalse(any(k.startswith("(") for v in got for k in v))
+
+    def test_a_door_that_states_no_size_takes_its_opening_s(self):
+        """IFC: an omitted OverallWidth and OverallHeight are taken from the opening the door is inserted in."""
+        m = self.house("IFC4")
+        d = m.by_type("IfcDoor")[0]
+        strip_quantities(m)
+        d.OverallWidth = d.OverallHeight = None
+        core.ChangeSet(m).apply([{"tool": "compute_quantities", "ids": [d.GlobalId]}])
+        values, _, _ = own(d, "Qto_DoorBaseQuantities")
+        self.assertEqual({k: round(v, 6) for k, v in values.items()}, {"Width": 1.0, "Height": 2.1, "Area": 2.1, "Perimeter": 6.2})
+        self.assertIsNone(d.OverallWidth, "measuring writes no attribute")
+
     def test_ifc2x3_rules_only_name_its_classes(self):
         m = ifcopenshell.file(schema="IFC2X3")
         cs = core.ChangeSet(m)

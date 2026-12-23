@@ -30402,9 +30402,35 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                         self.clipped_quantities(e, name, method)
                         break
                     values = getattr(self, method)(e)
+                    if values and self.whole_openings(e):  # cut by its whole too, which its own form does not tell
+                        values = self.cut_with_whole(e, name, values)
                     if values:
                         self.write_qto(e, name, values)
                     break
+
+    def whole_openings(self, e):
+        """Whether an element is a part of a whole (IfcRelAggregates) that has openings, which cut its parts as well: an assembly of a
+        wall and its linings with one opening through them all."""
+        seen = set()
+        while e is not None and e.id() not in seen:
+            seen.add(e.id())
+            e = next((r.RelatingObject for r in (getattr(e, "Decomposes", None) or ()) if r.is_a("IfcRelAggregates")), None)
+            if e is not None and getattr(e, "HasOpenings", None):
+                return True
+        return False
+
+    def cut_with_whole(self, e, name, values):
+        """base_quantities' values of a part whose whole has openings: each net value is its gross one less what the element's set says
+        that the openings take (measured on the geometry by compute_quantities), and is left out when the set does not say."""
+        import ifcopenshell.util.element as el
+        have = el.get_pset(e, name) or {}
+        per = {"length": self.scale, "area": self.unit_scale("AREAUNIT"), "volume": self.unit_scale("VOLUMEUNIT")}
+        out = {k: v for k, v in values.items() if not k.startswith("Net")}
+        for key, (kind, _) in values.items():
+            gross = "Gross" + key[3:]
+            if key.startswith("Net") and gross in values and all(isinstance(have.get(k), (int, float)) for k in (key, gross)):
+                out[key] = (kind, values[gross][1] - max(0.0, have[gross] - have[key]) * per[kind])
+        return out
 
     def unit_scale(self, kind):
         """The file's unit of a kind (AREAUNIT, VOLUMEUNIT) in SI units."""
@@ -30532,6 +30558,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
     # extruded sideways (as Tekla's hollow-core slabs are) but swaps the two of one extruded up (as most programs and the core make).
     SLAB_SIDES = ("Length", "Depth", "Width")
     SIDE_KEYS = {"(x)": "net_get_x", "(y)": "net_get_y", "(z)": "net_get_z"}  # measured beside the slab's quantities, then dropped
+    # ifc5d measures a covering as if it lay down, its thickness along Z, unless Bonsai's own set says AXIS2: a board or a sheet that
+    # stands gets its length as Width and its section as the area. Its volumes are measured beside it (thin_covering).
+    COVERING_KEYS = {**SIDE_KEYS, "(net)": "net_get_volume", "(gross)": "gross_get_volume"}
     # ifc5d's IfcOpenShell rules give formulas for some twenty classes and leave the others' quantities empty (a proxy's, a door's,
     # the distribution elements'). What any shape has whichever way it lies is measured for those too: its volume and its surface.
     QTO_RULE_FILLS = {"GrossVolume": "gross_get_volume", "NetVolume": "net_get_volume", "Volume": "net_get_volume",
@@ -30555,15 +30584,38 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 for name, quantities in sets.items():
                     if name == "Qto_SlabBaseQuantities":
                         quantities.update(self.SIDE_KEYS)
+                    elif name == "Qto_CoveringBaseQuantities":
+                        quantities.update(self.COVERING_KEYS)
                     quantities.update({k: self.QTO_RULE_FILLS[k] for k, v in quantities.items() if not v and k in self.QTO_RULE_FILLS})
                     for k in [k for k, v in quantities.items() if "weight" in str(v or "")]:
                         del quantities[k]  # not written, and ifc5d stops at a profile without a material when it weighs one (1.57.0)
         return rules
 
+    def thin_covering(self, e, values, sides, net, gross):
+        """Width, GrossArea and NetArea of a covering whose thickness is not along its Z (COVERING_KEYS) and has no layers along it:
+        the thinnest of its sides when it is at most a quarter of the next, and its volume by that; else the values as they are.
+        sides go from the longest to the shortest, everything in the file's units."""
+        import ifcopenshell.util.element as el
+        thin, width = sides[-1], values.get("Width") or 0.0
+        if not 0 < thin <= sides[-2] / 4.0 or width <= thin * 1.001 or not net or not gross:
+            return values
+        material = el.get_material(e)
+        if material is not None and material.is_a("IfcMaterialLayerSetUsage") and material.LayerSetDirection == "AXIS3":
+            return values
+        per = self.unit_scale("VOLUMEUNIT") / (self.scale * self.unit_scale("AREAUNIT"))
+        return {**values, "Width": thin, "GrossArea": gross / thin * per, "NetArea": net / thin * per}
+
     def filling_quantities(self, e):
         """A door's or window's Width, Height, Area and Perimeter from its OverallWidth and OverallHeight (in metres), for the fillings
-        ifc5d's rules leave without quantities; None without both."""
+        ifc5d's rules leave without quantities. One that states neither takes both from the opening it fills in a wall, as IFC says of
+        an omitted OverallWidth and OverallHeight; None without both."""
         w, h = getattr(e, "OverallWidth", None), getattr(e, "OverallHeight", None)
+        if w is None and h is None:
+            opening = next((r.RelatingOpeningElement for r in (getattr(e, "FillsVoids", None) or ())), None)
+            wall = next((r.RelatingBuildingElement for r in (getattr(opening, "VoidsElements", None) or ())), None)
+            box = self.opening_extent(opening, wall) if wall is not None and wall.is_a("IfcWall") else None
+            if box is not None:
+                w, h = box[1] - box[0], box[3] - box[2]
         if not w or not h or w <= 0 or h <= 0:
             return None
         w, h = float(w) * self.scale, float(h) * self.scale
@@ -30602,8 +30654,11 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             sets = {}
             for name, values in (measured.get(e) or {}).items():
                 sides = sorted((values.pop(k, None) or 0.0 for k in self.SIDE_KEYS), reverse=True)
+                net, gross = values.pop("(net)", None), values.pop("(gross)", None)
                 if name == "Qto_SlabBaseQuantities" and sides[-1] > 0:
                     values.update({k: v for k, v in zip(self.SLAB_SIDES, sides) if k in values})
+                elif name == "Qto_CoveringBaseQuantities":
+                    values = self.thin_covering(e, values, sides, net, gross)
                 for key, value in values.items():
                     kind = self.MEASURES.get(kinds.get(name, {}).get(key))
                     if kind and isinstance(value, (int, float)) and math.isfinite(value) and value > 0:  # an open shell has no volume
@@ -30815,7 +30870,14 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         area, perimeter, width, rect = face[:4]
         values = {"Width": ("length", width), "Perimeter": ("length", perimeter), "GrossArea": ("area", area), "GrossVolume": ("volume", area * width)}
         if rect is not None:
-            values.update({"Length": ("length", rect[0]), "Depth": ("length", rect[1])})
+            sides = (rect[0], rect[1], width)
+            if face[4] < 0.5 and width > min(rect):  # a section swept along the ground, as a thickened edge: its thinnest side is its Width
+                sides = sorted(sides, reverse=True)
+            values.update({k: ("length", v) for k, v in zip(self.SLAB_SIDES, sides)})
+        elif face[4] < 0.5:  # the same of a section of another form
+            pts = _cs_profile_points(slab.Representation.Representations[[r.RepresentationIdentifier for r in slab.Representation.Representations].index("Body")].Items[0].SweptArea)
+            across = [max(q[k] for q in pts) - min(q[k] for q in pts) for k in (0, 1)] if pts else []
+            values["Width"] = ("length", min([width] + [a * self.scale for a in across]))
         if not (getattr(slab, "HasOpenings", None) or ()):
             values.update({"NetArea": ("area", area), "NetVolume": ("volume", area * width)})
         else:
