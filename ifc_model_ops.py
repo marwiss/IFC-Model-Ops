@@ -16346,7 +16346,7 @@ class _Insulation:
                 try:
                     self.make_insulation(self.insulation_plan(f, t), el.get_type(c), _ifc_text(c.Name) or "Insulation", False)
                 except DataspatiumError as why:
-                    self.note_once(str(why))
+                    self.note_once("%s is not insulated as the segment it joins is: %s" % (self.full_label(f), why))
 
     # -- the free space round an element
     CLEARANCE = "Clearance"
@@ -16680,7 +16680,7 @@ class _Framing:
                 height = lowest * s - base
                 notes.append("%s curves under a roof, so its frame lies level below the lowest point of the roof over it, %.4g m up; what the wall has above that has no frame" % (self.element_label(wall), height))
             if any(abs(a - b) * curve["r"] * s > 0.01 for a, b in (curve["from"], curve["to"])):
-                notes.append(self.EMPTY_CORNER % self.element_label(wall))
+                self.empty_corner(notes, wall)
             curve["face"] = min(curve["r"] * s - curve["sign"] * y for y in (y0, y0 + width))
             curve["middle"] = curve["r"] * s - curve["sign"] * (y0 + width / 2.0)
             if curve["face"] < 4.0 * thick:
@@ -16726,8 +16726,7 @@ class _Framing:
                     x0, x1 = (max(x0, x), x1) if g > 0 else (x0, min(x1, x))
             length = x1 - x0
         if curve is None and not f["slant"]:
-            x0, x1, backing, told = self.corner_frames(wall, f, y0, width, thick, x0, x1)
-            notes.extend(told)
+            x0, x1, backing = self.corner_frames(wall, f, y0, width, thick, x0, x1, notes)
             length = x1 - x0
         if curve is None and frame is None:
             line = sorted(p[0] * s for p in f["line"])
@@ -16929,7 +16928,8 @@ class _Framing:
             self.element_label(whole), where, self.element_label(wall), sum(1 for p in parts if p[0] == "STUD"), thick, round(width, 6), len(parts)))
         self.notes.extend(notes)
 
-    EMPTY_CORNER = "the frame ends square within the mitred end of %s, which leaves the outside of the corner without a stud"
+    def empty_corner(self, notes, wall):
+        notes.append("the frame ends square within the mitred end of %s, which leaves the outside of the corner without a stud" % self.element_label(wall))
 
     def arc_under(self, arc, roofs, y0, y1):
         """The least height (file units) of the roof planes over a curved wall (wall_form) between the faces y0 and y1; None without a roof."""
@@ -16945,12 +16945,12 @@ class _Framing:
                 zs += [q[2] - (n[0] * (arc["c"][0] + r * math.cos(v) - q[0]) + n[1] * (arc["c"][1] + r * math.sin(v) - q[1])) / n[2] for v in spots]
         return min(zs) if zs else None
 
-    def corner_frames(self, wall, f, y0, width, thick, x0, x1):
+    def corner_frames(self, wall, f, y0, width, thick, x0, x1, notes):
         """How far the frame of an upright straight wall goes at its mitred ends (1.93.0), in metres: (x0, x1, where a stud stands for the frame
-        that meets it, notes). At a right angle the frame takes the corner, out to the outer side of its band, unless the other wall is lower or
+        that meets it); what is said goes to notes. At a right angle the frame takes the corner, out to the outer side of its band, unless the other wall is lower or
         its frame stands there; it then stops where that begins. At another angle it ends square, with a note."""
         import ifcopenshell.util.element as el
-        s, backing, notes = self.scale, [], []
+        s, backing = self.scale, []
         form, ends, W, forward = f["form"], [x0, x1], _cs_placement(wall.ObjectPlacement), self.forward(f)
         for k, faces in enumerate((form["lo"], form["hi"])):
             if abs(faces[0] - faces[1]) * s < 0.01:
@@ -16962,7 +16962,7 @@ class _Framing:
                           if o.is_a("IfcWall")), None)
             O = _cs_placement(getattr(other, "ObjectPlacement", None)) if other is not None else None
             if O is None or abs(_cs_dot(W[0], O[0])) > 0.01 or abs(O[2][2] - 1.0) > 1e-6:
-                notes.append(self.EMPTY_CORNER % self.element_label(wall))
+                self.empty_corner(notes, wall)
                 continue
             back, there = _cs_invert(W), []  # the plan of what stands in the other wall's frames, in this wall's coordinates
             for a in self.m.by_type("IfcElementAssembly"):
@@ -16984,7 +16984,7 @@ class _Framing:
             if free(min(ends[k], inner), max(ends[k], inner)):
                 ends[k] = inner
             notes.append("the frame leaves the corner to the frame of %s" % self.element_label(other))
-        return ends[0], ends[1], backing, notes
+        return ends[0], ends[1], backing
 
     def frame_layer(self, wall, f, given):
         """(y of its right face in the wall's coordinates, its width, what it is called) of the layer a frame lies in, in metres."""
