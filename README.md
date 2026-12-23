@@ -738,6 +738,20 @@ for every program that models through them: buttons and the mouse, code and AI, 
   refused, not redrawn. `ChangeSet.face_facts` tells a form how many faces there are and which are coloured.
 - **Round corners of tubes and angles** (1.61.0, catalogue 1.52.0): `outer_fillet` (OuterFilletRadius) and `edge_radius` (EdgeRadius) beside
   `fillet`, in shapes and types, and in their areas, volumes and surfaces.
+- **Pipes and ducts** (1.62.0, catalogue 1.53.0): `shape.path` also for pipe, duct, cable carrier and cable segments and fittings
+  (IfcFlowSegment and IfcFlowFitting in IFC2X3), with `shape.bend`, true round bends (IfcRevolvedAreaSolid) for beams and members too, and
+  `ports` at the ends. `split_segment` cuts a segment, with or without a gap, and `create_fitting` makes a bend, a transition (also round to
+  rectangular and beside each other) or a tee between segments, moves their ends to it and connects the ports. `define_type` takes the
+  segments', the fittings' and the members' types, with a profile in IFC4 and later. Fittings are drawn for round and rectangular
+  sections. Segments and fittings get their base quantities.
+- **An element of another file** (1.62.0, catalogue 1.53.0): `append_element` copies an occurrence with its own body, openings, ports and
+  parts, under new GlobalIds.
+- **Drawn spaces** (1.62.0, catalogue 1.53.0): `outline` and `height` of `create_spatial` for an IfcSpace or an IfcSpatialZone.
+- **Wall framing** (1.62.0, catalogue 1.53.0): `create_wall_framing` makes studs, plates, headers, trimmers and sills as an
+  IfcElementAssembly in a wall or one of its layers. It does not follow a later change of the wall.
+- **Reinforcing bars** (1.62.0, catalogue 1.53.0): `create_reinforcing_bar` bends a bar along a path, one or several at a spacing, and
+  `create_stirrups` puts closed stirrups with hooks along a rectangular beam or column. The bar mark is the Tag and the name of the
+  IfcReinforcingBarType, which keeps the shape code and its measures as given; the core knows no standard's codes.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

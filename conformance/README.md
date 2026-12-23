@@ -13,7 +13,8 @@ glass wall whose grid is changed in place, and the calendar the schedule works b
 has a door moved to another wall and turned, a drawn room whose flooring and ceiling are fitted to it, the boiler's constituents and a
 named part of a shape, and a stair of boards with a second flight, a row of columns changed in a group, the plan symbol of the door
 and the finish of the walls of the room as well. Since 1.61.0 it has a spiral stair with its railing, a stair that winds through its turn, walls
-on a presentation layer and a square tube with round corners.
+on a presentation layer and a square tube with round corners. Since 1.62.0 it has a water pipe with a round bend, cut by a tee, a drawn
+space, the frame of one of its walls, and a beam with a bent bar and stirrups.
 
 ## The form of a case
 

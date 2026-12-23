@@ -15,6 +15,8 @@
     "examples": "The examples of all operations, taken in the catalogue's order, are one change set: a ref new-n in an example names what an earlier example created. An example that names an element of another model by its GlobalId or STEP id, takes a type from a library, or makes rooms (create_spaces) is not of that change set, and its refs are not counted."
   },
   "limits": {
+    "max_bars": {"value": 500, "unit": "count", "applies": "both", "where": "create_reinforcing_bar and create_stirrups: the bars of one step"},
+    "max_frame_parts": {"value": 500, "unit": "count", "applies": "both", "where": "create_wall_framing: the parts of one frame"},
     "max_faces": {"value": 100000, "unit": "count", "applies": "both", "where": "set_face_style: the faces named in one step"},
     "max_winders": {"value": 20, "unit": "count", "applies": "both", "where": "create_element and edit_element: the winding steps of a turn (stair.winders)"},
     "max_spiral": {"value": 1080, "unit": "deg", "applies": "both", "where": "create_element and edit_element: how far a spiral stair turns (stair.spiral.angle)"},
@@ -339,6 +341,7 @@
     }
   },
   "enums": {
+    "bar_surfaces": {"values": ["plain", "textured"], "where": "create_reinforcing_bar and create_stirrups: surface, IfcReinforcingBarSurfaceEnum"},
     "fitting_kinds": {"values": ["bend", "transition", "tee"], "where": "create_fitting kind"},
     "run_flows": {"values": ["along", "against", "both"], "where": "create_element ports.flow"},
     "stringer_sides_edited": {"values": ["left", "right", "both", "none"], "where": "edit_element for an IfcStair: stair.stringers.sides"},
@@ -7891,7 +7894,7 @@
       "ref": "one",
       "server": true,
       "summary": "Add a site, building, storey, space, zone or facility under the project or a spatial element, where IFC allows it.",
-      "description": "Add a spatial element of the class ifc_class (one of spatial_classes that the model's schema has) aggregated (IfcRelAggregates) in parent: the IfcProject (null or \"project\") or a spatial element named by its name (a storey also as building/storey, such as \"House B/Plan 1\"), GlobalId, id or a ref of create_site, create_building or create_spatial; a name that more than one spatial element has is refused, to be given by GlobalId. Only what the IFC standards allow under the parent is made, and anything else is refused with the classes that may go there: under IfcProject IfcSite and IfcBuilding (every schema), IfcSpatialZone (IFC4 only), IfcExternalSpatialElement and IfcSpace (IFC4, IFC 4.3) and the facilities (IFC 4.3), and in IFC2X3 at most one site; under IfcSite IfcSite, IfcBuilding and IfcSpace (every schema), IfcExternalSpatialElement (IFC4, IFC 4.3) and the facilities (IFC 4.3); under IfcBuilding IfcBuilding and IfcBuildingStorey (every schema) and IfcSpace (IFC 4.3); under IfcBuildingStorey IfcBuildingStorey and IfcSpace; under IfcSpace IfcSpace; in IFC 4.3 under a facility the same facility class, its own part class and IfcSpace, under a part IfcSpace, the same part class and the facilities, under IfcExternalSpatialElement IfcExternalSpatialElement and under IfcSpatialZone IfcSpatialZone. The facilities are IfcFacility, IfcBridge, IfcRoad, IfcRailway and IfcMarineFacility, and their part classes IfcFacilityPartCommon (IfcFacilityPart itself is abstract), IfcBridgePart, IfcRoadPart, IfcRailwayPart and IfcMarinePart. An element of its parent's own class (a site in a site, a building in a building, a part storey in a storey, a space in a space, a part in a part) has CompositionType PARTIAL, any other ELEMENT, where its class has the attribute (zones and external elements have none). Its origin lies at at [x, y] and elevation metres in the project's coordinates, its x axis turned rotation degrees counter-clockwise from the project's; each left out (null) is its parent's own origin, height and turn, and 0 under the project. Under the project it is placed relative to no other placement, as IFC places a site, else relative to its parent's. A storey gets Elevation, its height above its building's origin, in IFC4 and IFC2X3 (IFC 4.3 deprecates it), and a building ElevationOfRefHeight from its site's RefElevation, as create_building gives it. name is required: a site's unique among the model's sites, a building's among its buildings and without a slash, a storey's among the storeys of its building, any other's among its parent's children of its class; long_name, description and object_type (optional) are its LongName, Description and ObjectType. predefined_type (optional) is a value of the class's PredefinedType enumeration in the model's schema, checked, USERDEFINED with object_type; a class without one refuses it. usage_type (optional) is a facility part's UsageType (IfcFacilityUsageEnum: LATERAL, LONGITUDINAL, REGION, VERTICAL, USERDEFINED, NOTDEFINED), which IFC requires: NOTDEFINED when left out. A space made here has no shape (create_spaces makes rooms from the walls that enclose them); IFC2X3's space gets InteriorOrExteriorSpace NOTDEFINED. Answers the ref of the element.",
+      "description": "Add a spatial element of the class ifc_class (one of spatial_classes that the model's schema has) aggregated (IfcRelAggregates) in parent: the IfcProject (null or \"project\") or a spatial element named by its name (a storey also as building/storey, such as \"House B/Plan 1\"), GlobalId, id or a ref of create_site, create_building or create_spatial; a name that more than one spatial element has is refused, to be given by GlobalId. Only what the IFC standards allow under the parent is made, and anything else is refused with the classes that may go there: under IfcProject IfcSite and IfcBuilding (every schema), IfcSpatialZone (IFC4 only), IfcExternalSpatialElement and IfcSpace (IFC4, IFC 4.3) and the facilities (IFC 4.3), and in IFC2X3 at most one site; under IfcSite IfcSite, IfcBuilding and IfcSpace (every schema), IfcExternalSpatialElement (IFC4, IFC 4.3) and the facilities (IFC 4.3); under IfcBuilding IfcBuilding and IfcBuildingStorey (every schema) and IfcSpace (IFC 4.3); under IfcBuildingStorey IfcBuildingStorey and IfcSpace; under IfcSpace IfcSpace; in IFC 4.3 under a facility the same facility class, its own part class and IfcSpace, under a part IfcSpace, the same part class and the facilities, under IfcExternalSpatialElement IfcExternalSpatialElement and under IfcSpatialZone IfcSpatialZone. The facilities are IfcFacility, IfcBridge, IfcRoad, IfcRailway and IfcMarineFacility, and their part classes IfcFacilityPartCommon (IfcFacilityPart itself is abstract), IfcBridgePart, IfcRoadPart, IfcRailwayPart and IfcMarinePart. An element of its parent's own class (a site in a site, a building in a building, a part storey in a storey, a space in a space, a part in a part) has CompositionType PARTIAL, any other ELEMENT, where its class has the attribute (zones and external elements have none). Its origin lies at at [x, y] and elevation metres in the project's coordinates, its x axis turned rotation degrees counter-clockwise from the project's; each left out (null) is its parent's own origin, height and turn, and 0 under the project. Under the project it is placed relative to no other placement, as IFC places a site, else relative to its parent's. A storey gets Elevation, its height above its building's origin, in IFC4 and IFC2X3 (IFC 4.3 deprecates it), and a building ElevationOfRefHeight from its site's RefElevation, as create_building gives it. name is required: a site's unique among the model's sites, a building's among its buildings and without a slash, a storey's among the storeys of its building, any other's among its parent's children of its class; long_name, description and object_type (optional) are its LongName, Description and ObjectType. predefined_type (optional) is a value of the class's PredefinedType enumeration in the model's schema, checked, USERDEFINED with object_type; a class without one refuses it. usage_type (optional) is a facility part's UsageType (IfcFacilityUsageEnum: LATERAL, LONGITUDINAL, REGION, VERTICAL, USERDEFINED, NOTDEFINED), which IFC requires: NOTDEFINED when left out. A space made here has no shape (create_spaces makes rooms from the walls that enclose them); IFC2X3's space gets InteriorOrExteriorSpace NOTDEFINED. Answers the ref of the element. Since catalogue 1.53.0 outline draws an IfcSpace or an IfcSpatialZone: 3 to 500 corners [x, y] in metres in the project's coordinates, as at is, without crossing itself, extruded height metres up from elevation (null: up to the next storey, as create_spaces does; 3 m outside a storey). A space gets its Qto_SpaceBaseQuantities and its boundaries to the walls, slabs, doors and windows that touch it, and must not overlap another space of its storey. Without outline it has no shape.",
       "operation": {
         "type": "object",
         "description": "ifc_class is one that parent takes in the model's schema; usage_type is given only for a facility's part; predefined_type USERDEFINED needs object_type.",
@@ -7911,7 +7914,9 @@
           "usage_type": {"type": ["string", "null"], "enum": ["LATERAL", "LONGITUDINAL", "REGION", "VERTICAL", "USERDEFINED", "NOTDEFINED", null]},
           "at": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
           "elevation": {"type": ["number", "null"], "minimum": -200, "maximum": 200},
-          "rotation": {"type": ["number", "null"]}
+          "rotation": {"type": ["number", "null"]},
+          "outline": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "minItems": 3, "maxItems": 500},
+          "height": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 200}
         },
         "required": ["tool", "ifc_class", "name"],
         "additionalProperties": false
@@ -7929,7 +7934,9 @@
           "usage_type": {"type": ["string", "null"]},
           "at": {"type": ["array", "null"], "items": {"type": "number"}},
           "elevation": {"type": ["number", "null"]},
-          "rotation": {"type": ["number", "null"]}
+          "rotation": {"type": ["number", "null"]},
+          "outline": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}}},
+          "height": {"type": ["number", "null"]}
         }
       },
       "limits": ["text_length"],
@@ -11952,6 +11959,398 @@
             "tool": "create_fitting",
             "kind": "tee",
             "segments": ["2O2Fr$t4X7Zf8NOew3FLOH", "3vB2YO$MX4xv5uCqZZG05x"]
+          }
+        }
+      ]
+    },
+    {
+      "name": "append_element",
+      "since": "1.53.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Copy an element of another open file into the model, with its own body.",
+      "description": "Copy one element (element: its GlobalId, or a name only it has) out of a library or another file that is open (library, as in append_type; of the model's schema), into a storey: with its body, openings, material, property sets, ports, type and the parts it aggregates, such as a whole assembly. Use it for an element with a shape of its own; append_type takes a type. The copy and all that comes with it but the type get new GlobalIds, so it can be copied more than once, and an IfcLibraryReference keeps where it came from. A type the model holds already, by its GlobalId, is used as it is in the model. at [x, y], z and rotation (degrees, counter-clockwise) place its origin in the storey, turned from how it lies in its file; at null keeps its place and direction in the project's coordinates, and z null its height above its storey. name renames it. A door or a window that fills an opening is refused: take its type. What it was grouped with, connected to or hosted by stays behind. Lengths are converted when the files' units differ.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "append_element"
+          },
+          "library": {"type": "string", "maxLength": 200},
+          "element": {"type": "string", "maxLength": 200},
+          "storey": {"type": ["string", "null"], "maxLength": 200},
+          "at": {
+            "type": ["array", "null"],
+            "items": {"type": "number"},
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "z": {"type": ["number", "null"]},
+          "rotation": {"type": ["number", "null"]},
+          "name": {"type": ["string", "null"], "maxLength": 200}
+        },
+        "required": ["tool", "library", "element"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "library": {"type": "string"},
+          "element": {"type": "string"},
+          "storey": {"type": ["string", "null"]},
+          "at": {
+            "type": ["array", "null"],
+            "items": {"type": "number"}
+          },
+          "z": {"type": ["number", "null"]},
+          "rotation": {"type": ["number", "null"]},
+          "name": {"type": ["string", "null"]}
+        }
+      },
+      "limits": ["text_length", "max_ids"],
+      "examples": [
+        {
+          "tool": {
+            "library": "Products",
+            "element": "Boiler 24 kW",
+            "storey": "Plan 1",
+            "at": [1.2, 3.4],
+            "z": 0.9,
+            "rotation": 90,
+            "name": null
+          },
+          "operation": {
+            "tool": "append_element",
+            "library": "Products",
+            "element": "Boiler 24 kW",
+            "storey": "Plan 1",
+            "at": [1.2, 3.4],
+            "z": 0.9,
+            "rotation": 90
+          }
+        },
+        {
+          "tool": {
+            "library": "Products",
+            "element": "3kq7BzUQH1u9mT0dYxRw2c",
+            "storey": null,
+            "at": null,
+            "z": null,
+            "rotation": null,
+            "name": "P2"
+          },
+          "operation": {
+            "tool": "append_element",
+            "library": "Products",
+            "element": "3kq7BzUQH1u9mT0dYxRw2c",
+            "name": "P2"
+          }
+        }
+      ]
+    },
+    {
+      "name": "create_wall_framing",
+      "since": "1.53.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "The studs, plates, headers and trimmers of a wall, as an assembly.",
+      "description": "Make the frame of a straight upright wall (id) as an IfcElementAssembly (the answer's ref) in the wall's storey, whose parts are IfcMembers STUD and PLATE and IfcBeams LINTEL with rectangular sections. Studs stand `spacing` metres apart between their middles (null: 0.6), counted from the wall's start, with one at each end; thickness is a stud's along the wall and a plate's height (null: 0.045 m). Their depth across the wall is the layer's they lie in: layer, its number from the wall's right side as seen from its start toward its end; null is the load-bearing layer when the wall's type has one, else the whole wall. There is a plate under them and top_plates (1, or 2) over them. Round each opening come a full stud and a trimmer on each side, a header of `header` metres' height (null: 0.195, less when the top plate is nearer) that rests on the trimmers, a sill under a window, and short studs over and under in step with the rest; the bottom plate stops at a door. material and material_category are the members'. The wall keeps its shape and layers, and the frame does not follow when the wall is changed later: delete it and make it anew. Walls that curve, lean or are cut by a roof, openings of another shape than a box, openings closer to each other or the wall's end than two studs, and more than 500 parts are refused.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "create_wall_framing"
+          },
+          "id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "spacing": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 5},
+          "thickness": {"type": ["number", "null"], "minimum": 0.01, "maximum": 0.3},
+          "layer": {"type": ["integer", "null"], "minimum": 1},
+          "top_plates": {"type": ["integer", "null"], "minimum": 1, "maximum": 2},
+          "header": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 3},
+          "name": {"type": ["string", "null"], "maxLength": 200},
+          "material": {"type": ["string", "null"], "maxLength": 200},
+          "material_category": {"type": ["string", "null"], "enum": ["concrete", "steel", "aluminium", "block", "brick", "stone", "wood", "glass", "gypsum", "plastic", "earth", null], "x-enum": "material_categories"}
+        },
+        "required": ["tool", "id"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {"type": ["integer", "string"]},
+          "spacing": {"type": ["number", "null"]},
+          "thickness": {"type": ["number", "null"]},
+          "layer": {"type": ["integer", "null"]},
+          "top_plates": {"type": ["integer", "null"]},
+          "header": {"type": ["number", "null"]},
+          "name": {"type": ["string", "null"]},
+          "material": {"type": ["string", "null"]},
+          "material_category": {"type": ["string", "null"]}
+        }
+      },
+      "limits": ["max_frame_parts"],
+      "examples": [
+        {
+          "tool": {
+            "id": "3kq7BzUQH1u9mT0dYxRw2c",
+            "spacing": 0.6,
+            "thickness": null,
+            "layer": null,
+            "top_plates": null,
+            "header": null,
+            "name": null,
+            "material": "C24",
+            "material_category": "wood"
+          },
+          "operation": {
+            "tool": "create_wall_framing",
+            "id": "3kq7BzUQH1u9mT0dYxRw2c",
+            "spacing": 0.6,
+            "material": "C24",
+            "material_category": "wood"
+          }
+        },
+        {
+          "tool": {
+            "id": "3kq7BzUQH1u9mT0dYxRw2c",
+            "spacing": 0.45,
+            "thickness": 0.045,
+            "layer": 2,
+            "top_plates": 2,
+            "header": 0.22,
+            "name": "YV1 frame",
+            "material": null,
+            "material_category": null
+          },
+          "operation": {
+            "tool": "create_wall_framing",
+            "id": "3kq7BzUQH1u9mT0dYxRw2c",
+            "spacing": 0.45,
+            "thickness": 0.045,
+            "layer": 2,
+            "top_plates": 2,
+            "header": 0.22,
+            "name": "YV1 frame"
+          }
+        }
+      ]
+    },
+    {
+      "name": "create_reinforcing_bar",
+      "since": "1.53.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "A reinforcing bar bent along a path, one or several at a spacing.",
+      "description": "Make an IfcReinforcingBar with a bar bent along path, 2 to 100 points [x, y] or [x, y, z] metres in the storey's plane at the bar's axis, a swept disk (IfcSweptDiskSolid) with round bends at the points. count (null: 1) bars are repeated `spacing` metres apart along direction [x, y, z] in the same element, as a layer of bars of one mark is, with their number and whole length in Qto_ReinforcingElementBaseQuantities. diameter is the bar's nominal diameter in metres (0.012), and mandrel the diameter it is bent round (null: 4 diameters up to 16 mm, 7 above). mark is the bar mark: it becomes the bar's Tag and, in IFC4 and later, the name of its IfcReinforcingBarType, which keeps the diameter, the cut length along the axis, shape_code (BendingShapeCode, the code of the standard the person uses, such as 21) and parameters (BendingParameters, that code's measures in metres in its order); a mark the model has already must be the same bar. The core does not know the standards' codes, so the shape is drawn from the measures given and the code is only kept. IFC2X3 has no bar types: shape_code and parameters stay null there. surface is plain or textured, material such as B500B. predefined_type is MAIN (the default), SHEAR, LIGATURE, EDGE, RING, PUNCHING or another of the schema's bar roles. part_of makes it a part of an element or an assembly, such as the beam or a reinforcement unit; null puts it in the storey.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "create_reinforcing_bar"
+          },
+          "storey": {"type": ["string", "null"], "maxLength": 200},
+          "path": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {"type": "number"},
+              "minItems": 2,
+              "maxItems": 3
+            },
+            "minItems": 2,
+            "maxItems": 100
+          },
+          "diameter": {"type": "number", "minimum": 0.002, "maximum": 0.1},
+          "mandrel": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 10},
+          "mark": {"type": ["string", "null"], "maxLength": 200},
+          "shape_code": {"type": ["string", "null"], "maxLength": 200},
+          "parameters": {
+            "type": ["array", "null"],
+            "items": {"type": "number", "exclusiveMinimum": 0},
+            "minItems": 1,
+            "maxItems": 20
+          },
+          "count": {"type": ["integer", "null"], "minimum": 1, "maximum": 500},
+          "spacing": {"type": ["number", "null"], "exclusiveMinimum": 0},
+          "direction": {
+            "type": ["array", "null"],
+            "items": {"type": "number"},
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "surface": {"type": ["string", "null"], "enum": ["plain", "textured", null], "x-enum": "bar_surfaces"},
+          "predefined_type": {"type": ["string", "null"], "pattern": "^[A-Z][A-Z0-9_]*$"},
+          "material": {"type": ["string", "null"], "maxLength": 200},
+          "part_of": {"type": ["integer", "string", "null"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "name": {"type": ["string", "null"], "maxLength": 200}
+        },
+        "required": ["tool", "path", "diameter"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "storey": {"type": ["string", "null"]},
+          "path": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {"type": "number"}
+            }
+          },
+          "diameter": {"type": "number"},
+          "mandrel": {"type": ["number", "null"]},
+          "mark": {"type": ["string", "null"]},
+          "shape_code": {"type": ["string", "null"]},
+          "parameters": {
+            "type": ["array", "null"],
+            "items": {"type": "number"}
+          },
+          "count": {"type": ["integer", "null"]},
+          "spacing": {"type": ["number", "null"]},
+          "direction": {
+            "type": ["array", "null"],
+            "items": {"type": "number"}
+          },
+          "surface": {"type": ["string", "null"]},
+          "predefined_type": {"type": ["string", "null"]},
+          "material": {"type": ["string", "null"]},
+          "part_of": {"type": ["integer", "string", "null"]},
+          "name": {"type": ["string", "null"]}
+        }
+      },
+      "limits": ["path_max_points", "max_bars"],
+      "examples": [
+        {
+          "tool": {
+            "storey": null,
+            "path": [[0.05, 0.05, 0.35], [0.05, 0.05, 0.05], [4.95, 0.05, 0.05], [4.95, 0.05, 0.35]],
+            "diameter": 0.016,
+            "mandrel": null,
+            "mark": "A1",
+            "shape_code": "21",
+            "parameters": [0.3, 4.9, 0.3],
+            "count": 3,
+            "spacing": 0.1,
+            "direction": [0, 1, 0],
+            "surface": null,
+            "predefined_type": null,
+            "material": "B500B",
+            "part_of": "2O2Fr$t4X7Zf8NOew3FLOH",
+            "name": null
+          },
+          "operation": {
+            "tool": "create_reinforcing_bar",
+            "part_of": "2O2Fr$t4X7Zf8NOew3FLOH",
+            "path": [[0.05, 0.05, 0.35], [0.05, 0.05, 0.05], [4.95, 0.05, 0.05], [4.95, 0.05, 0.35]],
+            "diameter": 0.016,
+            "mark": "A1",
+            "shape_code": "21",
+            "parameters": [0.3, 4.9, 0.3],
+            "count": 3,
+            "spacing": 0.1,
+            "direction": [0, 1, 0],
+            "material": "B500B"
+          }
+        }
+      ]
+    },
+    {
+      "name": "create_stirrups",
+      "since": "1.53.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Closed stirrups at a spacing along a beam or a column.",
+      "description": "Make the stirrups (links) of a straight element with a rectangular section (id: a beam, column, member or pile that create_element drew) as one IfcReinforcingBar LIGATURE: closed bars round the section with cover metres of concrete outside them (null: 0.03), spacing metres apart from start to end metres along the element (null: the cover and a bar's width from each end), each with its two ends turned in at one corner as hooks of 135 degrees, hook metres straight (null: 10 diameters, at least 0.07). diameter is the bar's nominal diameter in metres (0.012), and mandrel the diameter it is bent round (null: 4 diameters up to 16 mm, 7 above). mark is the bar mark: it becomes the bar's Tag and, in IFC4 and later, the name of its IfcReinforcingBarType, which keeps the diameter, the cut length along the axis, shape_code (BendingShapeCode, the code of the standard the person uses, such as 21) and parameters (BendingParameters, that code's measures in metres in its order); a mark the model has already must be the same bar. The core does not know the standards' codes, so the shape is drawn from the measures given and the code is only kept. IFC2X3 has no bar types: shape_code and parameters stay null there. surface is plain or textured, material such as B500B. part_of makes them a part of an element or an assembly, also the beam itself; null puts them in the element's storey. They do not follow when the element is changed later.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "create_stirrups"
+          },
+          "id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "spacing": {"type": "number", "exclusiveMinimum": 0},
+          "diameter": {"type": "number", "minimum": 0.002, "maximum": 0.1},
+          "mandrel": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 10},
+          "mark": {"type": ["string", "null"], "maxLength": 200},
+          "shape_code": {"type": ["string", "null"], "maxLength": 200},
+          "parameters": {
+            "type": ["array", "null"],
+            "items": {"type": "number", "exclusiveMinimum": 0},
+            "minItems": 1,
+            "maxItems": 20
+          },
+          "cover": {"type": ["number", "null"], "minimum": 0, "maximum": 0.5},
+          "hook": {"type": ["number", "null"], "exclusiveMinimum": 0},
+          "start": {"type": ["number", "null"], "minimum": 0},
+          "end": {"type": ["number", "null"], "exclusiveMinimum": 0},
+          "surface": {"type": ["string", "null"], "enum": ["plain", "textured", null], "x-enum": "bar_surfaces"},
+          "predefined_type": {"type": ["string", "null"], "pattern": "^[A-Z][A-Z0-9_]*$"},
+          "material": {"type": ["string", "null"], "maxLength": 200},
+          "part_of": {"type": ["integer", "string", "null"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "name": {"type": ["string", "null"], "maxLength": 200}
+        },
+        "required": ["tool", "id", "spacing", "diameter"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {"type": ["integer", "string"]},
+          "spacing": {"type": "number"},
+          "diameter": {"type": "number"},
+          "mandrel": {"type": ["number", "null"]},
+          "mark": {"type": ["string", "null"]},
+          "shape_code": {"type": ["string", "null"]},
+          "parameters": {
+            "type": ["array", "null"],
+            "items": {"type": "number"}
+          },
+          "cover": {"type": ["number", "null"]},
+          "hook": {"type": ["number", "null"]},
+          "start": {"type": ["number", "null"]},
+          "end": {"type": ["number", "null"]},
+          "surface": {"type": ["string", "null"]},
+          "predefined_type": {"type": ["string", "null"]},
+          "material": {"type": ["string", "null"]},
+          "part_of": {"type": ["integer", "string", "null"]},
+          "name": {"type": ["string", "null"]}
+        }
+      },
+      "limits": ["max_bars"],
+      "examples": [
+        {
+          "tool": {
+            "id": "2O2Fr$t4X7Zf8NOew3FLOH",
+            "spacing": 0.2,
+            "diameter": 0.008,
+            "mandrel": null,
+            "mark": "B1",
+            "shape_code": null,
+            "parameters": null,
+            "cover": 0.03,
+            "hook": null,
+            "start": null,
+            "end": null,
+            "surface": null,
+            "predefined_type": null,
+            "material": "B500B",
+            "part_of": "2O2Fr$t4X7Zf8NOew3FLOH",
+            "name": null
+          },
+          "operation": {
+            "tool": "create_stirrups",
+            "id": "2O2Fr$t4X7Zf8NOew3FLOH",
+            "spacing": 0.2,
+            "diameter": 0.008,
+            "cover": 0.03,
+            "mark": "B1",
+            "material": "B500B",
+            "part_of": "2O2Fr$t4X7Zf8NOew3FLOH"
           }
         }
       ]

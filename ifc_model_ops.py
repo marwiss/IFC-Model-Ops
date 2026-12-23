@@ -39,7 +39,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.61.0"
+__version__ = "1.62.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -906,7 +906,7 @@ OPERATION_FIELDS = {
     "create_grid": "name:200 container storeys rectangular(x_spacing x_count y_spacing y_count) radial(center radii angles start_angle end_angle inner outer) u_axes(tag start end arc(center radius start_angle end_angle)) v_axes(tag start end arc(center radius start_angle end_angle)) origin rotation",
     "edit_grid": "grid changes(tag move rename:200 add start end arc(center radius start_angle end_angle) remove)",
     "create_dimension": "container points name:200 description:200",
-    "create_spatial": "ifc_class parent name:200 long_name:200 description:200 predefined_type object_type:200 usage_type at elevation rotation",
+    "create_spatial": "ifc_class parent name:200 long_name:200 description:200 predefined_type object_type:200 usage_type at elevation rotation outline height",
     "set_entity_attributes": "id attributes",
     "add_to_assembly": "whole ids",
     "create_group": "ifc_class name:200 description:200 object_type:200 long_name:200 predefined_type ids parent spatial origin_port",
@@ -962,6 +962,10 @@ OPERATION_FIELDS = {
     "set_face_style": "id faces colour transparency remove",
     "split_segment": "id at gap",
     "create_fitting": "kind segments radius length name:200 type predefined_type",
+    "append_element": "library element storey at z rotation name:200",
+    "create_wall_framing": "id spacing thickness layer top_plates header name:200 material material_category",
+    "create_reinforcing_bar": "storey path diameter mandrel mark shape_code parameters count spacing direction surface predefined_type material part_of name:200",
+    "create_stirrups": "id spacing diameter mandrel mark shape_code parameters cover hook start end surface predefined_type material part_of name:200",
 }
 # ---- the operations' fields: end ----
 
@@ -8029,10 +8033,10 @@ class _Pipes:
         position = self.m.createIfcAxis2Placement3D(self.point(*[round(self.u(c), 9) + 0.0 for c in at]), self.direction(*r(d)), self.direction(*r(x)))
         return self.m.createIfcExtrudedAreaSolid(profile, position, self.direction(0, 0, 1), round(self.u(length), 9))
 
-    def bent_items(self, pts, frames, closed, profile, bend):
-        """(solids, bends) of a profile along a path with round bends of the radius `bend` (metres, of the path's own line): an
-        IfcExtrudedAreaSolid for each straight and an IfcRevolvedAreaSolid for each bend, face to face; bends [(the arc's start, middle and
-        end)] by point."""
+    def bends_of(self, pts, frames, closed, reach_of, bend):
+        """(bends, straights) of a path with round bends of the radius `bend` (metres, of the path's own line), checked: each bend by its
+        point, with its angle, start, middle and end, and the metres of straight left of each stretch. reach_of gives how far the profile
+        reaches along a direction in its plane."""
         n, bends = len(frames), {}
         for i in range(0 if closed else 1, n):
             (d, x, y), e = frames[i - 1], frames[i][0]
@@ -8041,19 +8045,29 @@ class _Pipes:
                 continue
             angle, inward = math.acos(c), _cs_unit([e[k] - c * d[k] for k in range(3)])
             side = (_cs_dot(x, inward), _cs_dot(y, inward))
-            reach = self.profile_reach(profile, side)
+            reach = reach_of(side)
             if reach > bend + 1e-9:
                 raise DataspatiumError("a bend of the radius %g m is too tight at point %d of the path: the profile reaches %.4g m inward of its line, so the radius must be at least that" % (bend, i + 1, reach))
             t = bend * math.tan(angle / 2.0)
             bends[i] = {"angle": angle, "t": t, "side": side, "start": [pts[i][k] - t * d[k] for k in range(3)], "end": [pts[i][k] + t * e[k] for k in range(3)],
                         "middle": [pts[i][k] + (inward[k] * bend - d[k] * t) - bend * (inward[k] * math.cos(angle / 2.0) - d[k] * math.sin(angle / 2.0)) for k in range(3)]}
-        items = []
-        for i, (d, x, _y) in enumerate(frames):
+        straights = []
+        for i in range(n):
             before, after = bends.get(i), bends.get(i + 1 if i + 1 < n else 0 if closed else n)
             room = math.dist(pts[i], pts[i + 1])
             left = room - (before["t"] if before else 0.0) - (after["t"] if after else 0.0)
             if left < -1e-6:
                 raise DataspatiumError("the stretch from point %d of the path is %.4g m, shorter than the %.4g m its bends of the radius %g m take; make it longer or the radius less" % (i + 1, room, room - left, bend))
+            straights.append(left)
+        return bends, straights
+
+    def bent_items(self, pts, frames, closed, profile, bend):
+        """(solids, bends) of a profile along a path with round bends (bends_of): an IfcExtrudedAreaSolid for each straight and an
+        IfcRevolvedAreaSolid for each bend, face to face."""
+        bends, straights = self.bends_of(pts, frames, closed, lambda side: self.profile_reach(profile, side), bend)
+        items = []
+        for i, (d, x, _y) in enumerate(frames):
+            before, left = bends.get(i), straights[i]
             if before:
                 p = frames[i - 1]
                 r = lambda v: [round(c, 12) + 0.0 for c in v]  # noqa: E731
@@ -8862,6 +8876,554 @@ class _Pipes:
         if net is not None:
             values["NetCrossSectionArea"] = ("area", net)
         return values
+
+
+class _Takeovers:
+    """An element of another file copied with its own body, and the shape create_spatial gives a space (1.62.0)."""
+
+    def op_append_element(self, op):
+        """An element of a library or another open file of the model's schema copied into a storey with its own body, openings, material,
+        type, property sets, ports and the parts it aggregates (IfcOpenShell's append_asset). It goes by way of a file of its own, where
+        everything but the types gets a new GlobalId, so that the same element can be copied more than once, and into a model that
+        holds it. A type the model holds (by its GlobalId) is the model's own. The place is `at`, z and rotation in the storey; left out,
+        the element's own in its file."""
+        import ifcopenshell
+        import ifcopenshell.api.project
+        import ifcopenshell.guid
+        lib = self.library(op)
+        source = self.library_element(lib, op.get("element"))
+        storey = self.storey(op.get("storey"))
+        parts, todo = [(source, None)], [source]  # each element with its whole
+        while todo:
+            whole = todo.pop()
+            for rel in getattr(whole, "IsDecomposedBy", None) or ():
+                for p in rel.RelatedObjects if rel.is_a("IfcRelAggregates") else ():
+                    parts.append((p, whole))
+                    todo.append(p)
+            if len(parts) > self.MAX_IDS:
+                raise DataspatiumError("%s %r has more than %d parts" % (source.is_a(), _ifc_text(source.Name), self.MAX_IDS))
+        scale = self.length_scale(lib["file"])
+        frames = {}
+        for x, _w in parts:
+            m = _cs_placement(getattr(x, "ObjectPlacement", None))
+            if m is None:
+                raise DataspatiumError("the placement of %s %r in the library cannot be read, so it cannot be placed here" % (x.is_a(), _ifc_text(x.Name)))
+            frames[x.id()] = [m[0], m[1], m[2], [c * scale for c in m[3]]]
+        ground = _cs_placement(storey.ObjectPlacement)
+        here, there = frames[source.id()][3], next((r.RelatingStructure for r in (getattr(source, "ContainedInStructure", None) or ())), None)
+        level = _cs_placement(getattr(there, "ObjectPlacement", None)) if there is not None else None
+        z = _cs_num(op, "z") if op.get("z") is not None else here[2] - (level[3][2] * scale if level is not None else 0.0)
+        angle = math.radians(_cs_num(op, "rotation", 0.0, unit="degrees"))
+        c, s = math.cos(angle), math.sin(angle)
+        turn = [[c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0]]
+        world = [ground[0], ground[1], ground[2], [v * self.scale for v in ground[3]]]
+        if op.get("at") is not None:
+            x, y = _cs_xy(op.get("at"), "at")
+        else:
+            x, y = _cs_at(_cs_invert(world), here)[:2]
+            turn = _cs_compose(_cs_invert(world[:3] + [[0.0, 0.0, 0.0]]), turn)  # it keeps its direction in the project
+        target = _cs_compose(world, _cs_compose([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [x, y, z]], _cs_compose(turn, frames[source.id()][:3] + [[0.0, 0.0, 0.0]])))
+        move = _cs_compose(target, _cs_invert(frames[source.id()]))
+
+        # The element, its parts and what belongs to them in a file of their own, with new GlobalIds.
+        own = ifcopenshell.file(schema=getattr(lib["file"], "schema_identifier", None) or lib["file"].schema)
+        own.add(lib["file"].by_type("IfcProject")[0])
+        memo = {}
+        halfway = {p.id(): ifcopenshell.api.project.append_asset(own, library=lib["file"], element=p, reuse_identities=memo) for p, _w in parts}
+        kept = {x.id() for t in own.by_type("IfcTypeObject") for x in [t] + list(t.HasPropertySets or ())} | {x.id() for x in own.by_type("IfcProject")}
+        for r in own.by_type("IfcRoot"):
+            if r.id() not in kept:
+                r.GlobalId = ifcopenshell.guid.new()
+        top, memo = int(self.m.get_max_id() or 0), {}
+        made = {p.id(): ifcopenshell.api.project.append_asset(self.m, library=own, element=halfway[p.id()], reuse_identities=memo) for p, _w in parts}
+        self.adopt(top)
+        for rel in [r for r in self.m.by_type("IfcRelDefinesByType") if r.id() > top]:
+            for other in (getattr(rel.RelatingType, "Types", None) or getattr(rel.RelatingType, "ObjectTypeOf", None) or ()):
+                if other.id() < rel.id():  # one relationship a type
+                    other.RelatedObjects = list(other.RelatedObjects) + [x for x in rel.RelatedObjects if x not in other.RelatedObjects]
+                    self.remove_relation(rel)
+                    break
+        for p, whole in parts:
+            e = made[p.id()]
+            m = _cs_compose(move, frames[p.id()])
+            above = storey.ObjectPlacement if whole is None else made[whole.id()].ObjectPlacement
+            pl = e.ObjectPlacement
+            pl.PlacementRelTo = above
+            self.set_local(pl, _cs_compose(_cs_invert(_cs_placement(above)), m[:3] + [[self.u(v) for v in m[3]]]))
+        e = made[source.id()]
+        name = str(op.get("name") or "").strip()[:self.IFC_TEXT]
+        if name:
+            e.Name = name
+        self.contain(e, storey)
+        self.library_cite(e, lib, source)
+        self.register(e, storey)
+        by_whole = {}
+        for p, whole in parts[1:]:
+            by_whole.setdefault(whole.id(), []).append(made[p.id()])
+        for w, children in by_whole.items():
+            self.m.create_entity("IfcRelAggregates", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingObject=made[w], RelatedObjects=children)
+            for x in children:
+                self.register(x, storey, ref=False)
+
+    @staticmethod
+    def length_scale(file):
+        import ifcopenshell.util.unit
+        return float(ifcopenshell.util.unit.calculate_unit_scale(file) or 1.0)
+
+    def library_element(self, lib, given):
+        """The element a step names in a library, by its GlobalId or a name only it has."""
+        name = str(given or "").strip()
+        if not name:
+            raise DataspatiumError("element must name an element of the library, by its GlobalId or its name")
+        found = []
+        if len(name) == 22 and self.GUID_CHARS.issuperset(name):
+            try:
+                found = [lib["file"].by_guid(name)]
+            except Exception:
+                found = []
+        if not found:
+            found = [x for x in lib["file"].by_type("IfcElement") if str(x.Name or "") == name and not x.is_a("IfcFeatureElement")]
+        if len(found) > 1:
+            raise DataspatiumError("library %r has %d elements named %r; give the one's GlobalId: %s" % (lib["library"], len(found), name, ", ".join(x.GlobalId for x in found[:10])))
+        if not found:
+            raise DataspatiumError("library %r has no element %r" % (lib["library"], name))
+        e = found[0]
+        if not e.is_a("IfcElement") or e.is_a("IfcFeatureElement"):
+            raise DataspatiumError("%s %r is no element that stands by itself; append_type takes a type, and an opening comes with its wall" % (e.is_a(), _ifc_text(getattr(e, "Name", None))))
+        if getattr(e, "FillsVoids", None):
+            raise DataspatiumError("%s %r fills an opening there; take its type with append_type and place it with create_opening" % (e.is_a(), _ifc_text(e.Name)))
+        return e
+
+    def spatial_outline(self, ifc_class, op, parent):
+        """create_spatial's outline and height for an IfcSpace or an IfcSpatialZone: the outline's corners in the project's coordinates as
+        `at` is, and how many metres it is extruded up from the element's origin (by default as create_spaces does), checked before
+        the element is made: (outline as a shapely polygon, height)."""
+        from shapely.geometry import Polygon
+        given = op.get("outline")
+        if ifc_class not in ("IfcSpace", "IfcSpatialZone"):
+            raise DataspatiumError("outline and height are for an IfcSpace or an IfcSpatialZone, not %s" % ifc_class)
+        if not isinstance(given, (list, tuple)) or not 3 <= len(given) <= self.MAX_OUTLINE:
+            raise DataspatiumError("outline must be 3 to %d [x, y] corners in metres, in the project's coordinates; height goes with it" % self.MAX_OUTLINE)
+        ring = [_cs_xy(p, "outline") for p in given]
+        poly = Polygon(ring)
+        if not poly.is_valid or poly.area < 0.01:
+            raise DataspatiumError("the outline crosses itself or encloses less than 0.01 m²")
+        storey = parent if parent.is_a("IfcBuildingStorey") else None
+        if storey is not None and ifc_class == "IfcSpace":
+            for rel in getattr(storey, "IsDecomposedBy", None) or ():
+                for other in rel.RelatedObjects:
+                    outline = self.space_outline(other) if other.is_a("IfcSpace") else None
+                    if outline is not None and poly.intersection(outline).area > self.ROOM_OVERLAP:
+                        raise DataspatiumError("the outline overlaps the space %r" % _ifc_text(other.Name))
+        if op.get("height") is not None:
+            height = _cs_num(op, "height", positive=True)
+            if height > self.MAX_DEPTH:
+                raise DataspatiumError("height is at most %g m" % self.MAX_DEPTH)
+        else:
+            height = self.storey_height(storey) if storey is not None else 3.0
+        return poly, height
+
+    def draw_spatial(self, e, poly, height):
+        """The body of a space or a zone from its outline (spatial_outline), with a space's quantities."""
+        from shapely.geometry.polygon import orient
+        ring = list(orient(poly).exterior.coords)[:-1]
+        back = _cs_invert(_cs_placement(e.ObjectPlacement))
+        curve = self.closed([_cs_at(back, (self.u(x), self.u(y), 0.0))[:2] for x, y in ring])
+        e.Representation = self.shape(self.m.createIfcExtrudedAreaSolid(self.m.createIfcArbitraryClosedProfileDef("AREA", None, curve), self.axis3(0, 0, 0), self.direction(0, 0, 1), self.u(height)))
+        if e.is_a("IfcSpace"):
+            self.space_quantities(e, {"inside": poly}, height)
+
+
+class _Framing:
+    """The studs of a wall as an assembly (1.62.0)."""
+    MAX_FRAME_PARTS = 500
+
+    def op_create_wall_framing(self, op):
+        """The timber or steel frame of a wall of create_wall's form as an IfcElementAssembly with a ref, whose parts are IfcMembers and
+        IfcBeams with rectangular sections: studs at `spacing` from the wall's start, one at each end, bottom and top plates, and round each
+        opening a full stud and a trimmer on each side, a header, a sill under a window, and short studs above and below in step with the
+        rest. It lies in one of the wall's layers (layer, its number from the wall's right side; null: the load-bearing one, or the whole wall
+        without layers). The wall keeps its shape."""
+        wall = self.entity(op.get("id"))
+        if not wall.is_a("IfcWall"):
+            raise DataspatiumError("id must name a wall, not the %s %s" % (wall.is_a(), self.element_label(wall)))
+        f = self.wall_frame(wall)
+        form = f["form"]
+        if form["roofs"] or f["slant"]:
+            raise DataspatiumError("%s is cut by a roof or leans; its frame has studs of many lengths, which this step does not make" % self.element_label(wall))
+        s = self.scale
+        W = _cs_placement(wall.ObjectPlacement)
+        x0, x1 = sorted((f["line"][0][0] * s, f["line"][1][0] * s))
+        length, base, height = x1 - x0, f["base"] * s, f["height"]
+        thick = _cs_num(op, "thickness", 0.045, positive=True)
+        spacing = _cs_num(op, "spacing", 0.6, positive=True)
+        y0, width, where = self.frame_layer(wall, f, op.get("layer"))
+        header = _cs_num(op, "header", 0.195, positive=True)
+        tops = op.get("top_plates")
+        tops = 1 if tops is None else tops
+        if tops not in (1, 2) or isinstance(tops, bool):
+            raise DataspatiumError("top_plates must be 1, 2 or null for 1")
+        if not 0.01 <= thick <= 0.3:
+            raise DataspatiumError("thickness, a stud's along the wall, must be 0.01 to 0.3 m")
+        if spacing < 2.0 * thick or spacing > 5.0:
+            raise DataspatiumError("spacing must be from two studs' thickness, %g m, to 5 m, between the studs' middles" % (2.0 * thick))
+        low, high = base + thick, base + height - tops * thick
+        if high - low < 0.1 or length < 2.0 * thick:
+            raise DataspatiumError("%s is %.4g m long and %.4g m high, too small for a frame of %g m studs" % (self.element_label(wall), length, height, thick))
+        holes = []
+        for rel in getattr(wall, "HasOpenings", None) or ():
+            o = rel.RelatedOpeningElement
+            box = self.opening_box(o, wall)
+            if box is None:
+                raise DataspatiumError("opening %s in %s is not a box along the wall, so the studs round it cannot be placed" % (self.element_label(o), self.element_label(wall)))
+            a, b, z0, z1 = (v * s for v in box)
+            holes.append((max(a, x0), min(b, x1), max(z0, base), min(z1, base + height), o))
+        holes.sort(key=lambda h: h[:4])
+        for p, q in zip(holes, holes[1:]):
+            if q[0] - p[1] < 2.0 * thick - 1e-6:
+                raise DataspatiumError("openings %s and %s stand %.3g m apart, with no room for the studs between them (%g m)" % (self.element_label(p[4]), self.element_label(q[4]), q[0] - p[1], 2.0 * thick))
+        parts, notes = [], []  # (what, name, x from, x to, z from, z to)
+
+        def stud(name, x, z0, z1):
+            if z1 - z0 > 0.02:
+                parts.append(("STUD", name, x, x + thick, z0, z1))
+        taken = []
+        doors = [(h[0], h[1]) for h in holes if h[2] <= low + 1e-6]
+        at = x0
+        for a, b in doors + [(x1, x1)]:  # the bottom plate stops at a door
+            if a - at > 0.02:
+                parts.append(("PLATE", "Bottom plate", at, a, base, low))
+            at = b
+        for n in range(tops):
+            parts.append(("PLATE", "Top plate", x0, x1, high + n * thick, high + (n + 1) * thick))
+        grid = []
+        at = x0
+        while at < x1 - thick - 1e-6:
+            grid.append(at)
+            at = round(at + spacing if len(grid) > 1 else x0 + spacing - thick / 2.0, 9)
+        grid.append(x1 - thick)
+        for a, b, z0, z1, o in holes:
+            left, right = a - x0 >= 2.0 * thick - 1e-6, x1 - b >= 2.0 * thick - 1e-6
+            if not (left and right):
+                raise DataspatiumError("opening %s lies less than two studs (%g m) from the end of %s, with no room for the studs beside it" % (self.element_label(o), 2.0 * thick, self.element_label(wall)))
+            top = min(z1 + header, high)
+            over = top - z1 >= 0.02
+            for x in (a - 2.0 * thick, b + thick):
+                stud("King stud", x, low, high)
+            for x in (a - thick, b):
+                stud("Trimmer", x, low, z1 if over else high)
+            if over:
+                parts.append(("LINTEL", "Header", a - thick, b + thick, z1, top))
+                if top - z1 < header - 1e-6:
+                    notes.append("the header over %s is %.3g m high, what is left under the top plate" % (self.element_label(o), top - z1))
+            else:
+                notes.append("%s reaches the top plate, so it has no header" % self.element_label(o))
+            window = z0 > low + 1e-6
+            sill = z0 - thick if window and z0 - thick >= low else None
+            if sill is not None:
+                parts.append(("PLATE", "Sill", a, b, sill, z0))
+            for x in grid:
+                if x < a - 1e-6 or x + thick > b + 1e-6:
+                    continue
+                if over:
+                    stud("Cripple stud", x, top, high)
+                if sill is not None:
+                    stud("Cripple stud", x, low, sill)
+            taken.append((a - 2.0 * thick, b + 2.0 * thick))
+        for i, x in enumerate(grid):
+            last = i == len(grid) - 1
+            if any(x < b - 1e-6 and x + thick > a + 1e-6 for a, b in taken) or not last and x + thick > grid[-1] + 1e-6:
+                continue
+            stud("Stud", x, low, high)
+        if len(parts) > self.MAX_FRAME_PARTS:
+            raise DataspatiumError("the frame would have %d parts, at most %d; space the studs wider or split the wall" % (len(parts), self.MAX_FRAME_PARTS))
+
+        import ifcopenshell.api.aggregate
+        name = str(op.get("name") or "").strip()[:self.IFC_TEXT] or "Frame %s" % (_ifc_text(wall.Name) or "")
+        whole = self.root("IfcElementAssembly", name.strip())
+        self.element_predefined(whole, None, None)
+        whole.ObjectPlacement = self.placement(wall.ObjectPlacement.PlacementRelTo, 0, 0, 0)
+        self.set_local(whole.ObjectPlacement, _cs_compose(_cs_invert(_cs_placement(wall.ObjectPlacement.PlacementRelTo)), W))
+        self.contain(whole, f["storey"])
+        self.register(whole, f["storey"])
+        category = str(op.get("material_category") or "").strip().lower() or None
+        if category is not None and category not in self.MATERIAL_CATEGORIES:
+            raise DataspatiumError("material_category must be one of %s, or null" % ", ".join(self.MATERIAL_CATEGORIES))
+        material = str(op.get("material") or "").strip()[:255]
+        profiles, members = {}, []
+        for kind, title, a, b, z0, z1 in parts:
+            standing = kind == "STUD"
+            across = thick if standing else z1 - z0  # a stud's along the wall, a lying part's height
+            key = (round(across, 6), standing)
+            if key not in profiles:
+                centre = self.m.createIfcAxis2Placement2D(self.point(0.0, 0.0), None)
+                dims = (across, width) if standing else (width, across)
+                profiles[key] = self.m.create_entity("IfcRectangleProfileDef", ProfileType="AREA", ProfileName="%gx%g" % tuple(round(v * 1000.0, 3) for v in sorted(dims)), Position=centre,
+                                                     XDim=round(self.u(dims[0]), 9), YDim=round(self.u(dims[1]), 9))
+            cls = "IfcBeam" if kind == "LINTEL" else "IfcMember"
+            e = self.root(cls, title)
+            if self.m.schema == "IFC2X3":
+                e.ObjectType = kind
+            else:
+                self.predefined(e, kind)
+            middle = y0 + width / 2.0
+            origin = ((a + b) / 2.0, middle, z0) if standing else (a, middle, (z0 + z1) / 2.0)
+            e.ObjectPlacement = self.placement(whole.ObjectPlacement, *[self.u(v) for v in origin])
+            if standing:
+                e.Representation = self.shape(self.solid(profiles[key], (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0), z1 - z0))
+            else:
+                e.Representation = self.shape(self.solid(profiles[key], (0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), b - a))
+            self.register(e, f["storey"], ref=False)
+            members.append(e)
+        ifcopenshell.api.aggregate.assign_object(self.m, products=members, relating_object=whole)
+        if material:
+            rel = self.associate(members[0], self.named_material(material, None if self.m.schema == "IFC2X3" else category))
+            rel.RelatedObjects = members
+        self.notes.append("%s lies in %s of %s: %d studs %g × %g m, %d parts; it does not follow when the wall changes" % (
+            self.element_label(whole), where, self.element_label(wall), sum(1 for p in parts if p[0] == "STUD"), thick, round(width, 6), len(parts)))
+        self.notes.extend(notes)
+
+    def frame_layer(self, wall, f, given):
+        """(y of its right face in the wall's coordinates, its width, what it is called) of the layer a frame lies in, in metres."""
+        import ifcopenshell.util.element as el
+        s, form = self.scale, f["form"]
+        y0 = (f["line"][0][1] + f["off"]) * s - f["width"] / 2.0
+        usage = next((r.RelatingMaterial for r in (getattr(wall, "HasAssociations", None) or ()) if r.is_a("IfcRelAssociatesMaterial") and r.RelatingMaterial.is_a("IfcMaterialLayerSetUsage")), None)
+        t = el.get_type(wall)
+        layers = usage.ForLayerSet if usage is not None else self.type_layers(t) if t is not None else None
+        items = list(layers.MaterialLayers or ()) if layers is not None else []
+        if usage is not None and str(usage.DirectionSense or "") == "NEGATIVE":
+            items = items[::-1]
+        if given is not None:
+            if not isinstance(given, int) or isinstance(given, bool) or not 1 <= given <= max(1, len(items)):
+                raise DataspatiumError("layer must be a layer's number from the wall's right side, 1 to %d, or null" % max(1, len(items)))
+            n = given - 1
+        else:
+            bearing = [i for i, x in enumerate(items) if str(getattr(x, "Category", None) or "") == "LoadBearing"]
+            n = bearing[0] if len(bearing) == 1 else 0 if len(items) == 1 else None
+        if n is None or not items:
+            return y0, f["width"], "the whole thickness"
+        widths = [float(x.LayerThickness or 0.0) * s for x in items]
+        if widths[n] < 0.02:
+            raise DataspatiumError("layer %d is %g m thick, too thin for a frame" % (n + 1, widths[n]))
+        name = _ifc_text(items[n].Material.Name) if items[n].Material is not None else ""
+        return y0 + sum(widths[:n]), widths[n], "layer %d (%s)" % (n + 1, name)
+
+
+class _Rebars:
+    """Reinforcing bars bent along a path, and stirrups round a beam or a column (1.62.0)."""
+    MAX_BARS, BAR_SURFACES = 500, ("PLAIN", "TEXTURED")
+
+    def bar_fields(self, op, default):
+        """The fields create_reinforcing_bar and create_stirrups share, checked before anything is made."""
+        d = _cs_num(op, "diameter", positive=True)
+        if not 0.002 <= d <= 0.1:
+            raise DataspatiumError("diameter must be 0.002 to 0.1 m; it is the bar's nominal diameter in metres")
+        mandrel = _cs_num(op, "mandrel", positive=True) if op.get("mandrel") is not None else d * (4.0 if d <= 0.016 + 1e-9 else 7.0)
+        if mandrel > 10.0:
+            raise DataspatiumError("mandrel, the diameter the bar is bent round, is at most 10 m")
+        code = str(op.get("shape_code") or "").strip()[:self.IFC_TEXT] or None
+        mark = str(op.get("mark") or "").strip()[:self.IFC_TEXT] or None
+        legs = op.get("parameters")
+        if legs is not None and (not isinstance(legs, (list, tuple)) or not 1 <= len(legs) <= 20 or not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0 for v in legs)):
+            raise DataspatiumError("parameters must be 1 to 20 lengths in metres, the measures a, b, c ... of the shape code")
+        if self.m.schema == "IFC2X3" and (code or legs):
+            raise DataspatiumError("IFC2X3 has no IfcReinforcingBarType, where a shape code and its measures are kept; leave shape_code and parameters null")
+        if (code or legs) and not mark:
+            raise DataspatiumError("a shape code belongs to a bar mark, whose type keeps it; give mark")
+        if legs and not code:
+            raise DataspatiumError("parameters are the measures of a shape code; give shape_code")
+        surface = str(op.get("surface") or "").strip().upper() or None
+        if surface is not None and surface not in self.BAR_SURFACES:
+            raise DataspatiumError("surface must be plain, textured or null")
+        value = str(op.get("predefined_type") or "").strip().upper() or default
+        allowed = _ifc_enum_items(self.check_class("IfcReinforcingBar"), "BarRole" if self.m.schema == "IFC2X3" else "PredefinedType") or []
+        if value not in allowed or value == "USERDEFINED":
+            raise DataspatiumError("predefined_type must be one of %s in %s" % (", ".join(x for x in allowed if x != "USERDEFINED"), self.m.schema))
+        category = "steel" if self.m.schema != "IFC2X3" else None
+        material = str(op.get("material") or "").strip()[:255] or None
+        clash = self.material_clash(material, category) if material and category else None
+        if clash:
+            raise DataspatiumError(clash)
+        return {"d": d, "bend": (mandrel + d) / 2.0, "code": code, "mark": mark, "legs": legs, "surface": surface, "value": value, "material": material, "category": category}
+
+    def bar_type(self, b, length):
+        """The IfcReinforcingBarType of a bar mark (IFC4 and later): the model's own of that name, which must be the same bar, or a new one."""
+        if b["mark"] is None or self.m.schema == "IFC2X3":
+            return None
+        t = next((x for x in self.m.by_type("IfcReinforcingBarType") if _ifc_text(x.Name) == b["mark"]), None)
+        if t is not None:
+            if abs(float(t.NominalDiameter or 0.0) * self.scale - b["d"]) > 1e-6 or t.BarLength is not None and abs(float(t.BarLength) * self.scale - length) > 0.002 or b["code"] and _ifc_text(t.BendingShapeCode) != b["code"]:
+                raise DataspatiumError("bar mark %r is a bar of another diameter, length or shape code in the model (%g mm, %.4g m, %s); a mark is one bar, so choose another" % (
+                    b["mark"], float(t.NominalDiameter or 0.0) * self.scale * 1000.0, float(t.BarLength or 0.0) * self.scale, _ifc_text(t.BendingShapeCode) or "no code"))
+            return t
+        t = self.root("IfcReinforcingBarType", b["mark"])
+        t.Tag, t.PredefinedType = b["mark"], b["value"]
+        t.NominalDiameter, t.CrossSectionArea = round(self.u(b["d"]), 9), self.area_out(math.pi * b["d"] ** 2 / 4.0)
+        t.BarLength = round(self.u(length), 6)
+        t.BarSurface = b["surface"]
+        t.BendingShapeCode = b["code"]
+        if b["legs"]:
+            t.BendingParameters = [self.m.create_entity("IfcLengthMeasure", round(self.u(v), 9)) for v in b["legs"]]
+        self.register(t, ref=False)
+        return t
+
+    def area_out(self, area):
+        import ifcopenshell.util.unit
+        return area / float(ifcopenshell.util.unit.calculate_unit_scale(self.m, "AREAUNIT") or 1.0)
+
+    def make_bars(self, op, b, storey, whole, frame, pts, steps, default):
+        """One IfcReinforcingBar: a disk swept along pts (metres in the frame's coordinates), or, with more than one step, mapped to each of
+        them. frame is a matrix in the project's coordinates, in metres."""
+        dirs = [_cs_unit([q[k] - p[k] for k in range(3)]) for p, q in zip(pts, pts[1:])]
+        if any(d is None for d in dirs):
+            raise DataspatiumError("two points in a row of path are the same")
+        turning = [i for i in range(1, len(dirs)) if _cs_dot(dirs[i - 1], dirs[i]) < 1.0 - 1e-9]
+        for i in range(1, len(dirs)):
+            turn = math.degrees(math.acos(max(-1.0, min(1.0, _cs_dot(dirs[i - 1], dirs[i])))))
+            if turn > self.MAX_PATH_TURN:
+                raise DataspatiumError("the bar turns %.3g degrees at point %d of path; a bend is at most %g degrees" % (turn, i + 1, self.MAX_PATH_TURN))
+        length = sum(math.dist(p, q) for p, q in zip(pts, pts[1:]))
+        side = (0.0, 0.0, 1.0) if abs(dirs[0][2]) < 0.9 else (1.0, 0.0, 0.0)
+        frames = self.run_frames(pts, _cs_unit(_cs_cross(dirs[0], side)))
+        bends, _straights = self.bends_of(pts, frames, False, lambda side: b["d"] / 2.0, b["bend"])
+        for k in bends.values():
+            length += b["bend"] * k["angle"] - 2.0 * k["t"]
+        t = self.bar_type(b, length)
+        e = self.root("IfcReinforcingBar", str(op.get("name") or "").strip()[:255] or b["mark"] or default)
+        e.Tag = b["mark"]
+        e.NominalDiameter, e.CrossSectionArea = round(self.u(b["d"]), 9), self.area_out(math.pi * b["d"] ** 2 / 4.0)
+        e.BarLength, e.BarSurface = round(self.u(length), 6), b["surface"]
+        if self.m.schema == "IFC2X3":
+            e.BarRole = b["value"]
+        elif t is None:
+            e.PredefinedType = b["value"]
+        above = whole.ObjectPlacement if whole is not None else storey.ObjectPlacement
+        e.ObjectPlacement = self.matrix_placement(above, _cs_compose(_cs_invert(_cs_placement(above)), [frame[0], frame[1], frame[2], [self.u(c) for c in frame[3]]]))
+        line = self.bent_line(pts, bends, False) if turning else self.m.createIfcPolyline([self.point(*[round(self.u(c), 9) + 0.0 for c in p]) for p in pts])
+        swept = self.m.create_entity("IfcSweptDiskSolid", Directrix=line, Radius=round(self.u(b["d"] / 2.0), 9))
+        if self.m.schema == "IFC2X3":  # it requires both, by the curve's own parameters
+            swept.StartParam, swept.EndParam = 0.0, float(len(line.Segments) if line.is_a("IfcCompositeCurve") else len(pts) - 1)
+        rep = self.m.createIfcShapeRepresentation(self.body(), "Body", "AdvancedSweptSolid", [swept])
+        if len(steps) > 1:
+            source = self.m.createIfcRepresentationMap(self.axis3(0, 0, 0), rep)
+            items = [self.m.createIfcMappedItem(source, self.m.createIfcCartesianTransformationOperator3D(None, None, self.point(*[round(self.u(c), 9) + 0.0 for c in p]), 1.0, None)) for p in steps]
+            rep = self.m.createIfcShapeRepresentation(self.body(), "Body", "MappedRepresentation", items)
+        e.Representation = self.m.createIfcProductDefinitionShape(None, None, [rep])
+        if whole is not None:
+            import ifcopenshell.api.aggregate
+            ifcopenshell.api.aggregate.assign_object(self.m, products=[e], relating_object=whole)
+            self.touch(whole)
+        else:
+            self.contain(e, storey)
+        self.register(e, storey)
+        if t is not None:
+            self.relate_type(e, t)
+        if b["material"]:
+            self.associate(e, self.named_material(b["material"], b["category"]))
+        if self.m.schema != "IFC2X3":
+            self.write_count(e, len(steps), length)
+        self.notes.append("%s: %d bar%s %g mm, %.4g m each along the axis" % (self.element_label(e), len(steps), "" if len(steps) == 1 else "s", round(b["d"] * 1000.0, 3), length))
+
+    def write_count(self, e, count, length):
+        """Qto_ReinforcingElementBaseQuantities: Count, and Length of all its bars together."""
+        import ifcopenshell.api.pset
+        qto = ifcopenshell.api.pset.add_qto(self.m, product=e, name="Qto_ReinforcingElementBaseQuantities")
+        ifcopenshell.api.pset.edit_qto(self.m, qto=qto, properties={"Count": count, "Length": round(self.u(length * count), 6)})
+
+    def bar_steps(self, count, spacing, room, way):
+        """The places of repeated bars along the direction way: count of them, spacing apart, or as many as go in room metres."""
+        if count > self.MAX_BARS:
+            raise DataspatiumError("the step would make %d bars, at most %d" % (count, self.MAX_BARS))
+        return [[way[k] * (room + i * spacing) for k in range(3)] for i in range(count)]
+
+    def op_create_reinforcing_bar(self, op):
+        """An IfcReinforcingBar with a ref (1.62.0): a bar of `diameter` along path ([x, y] or [x, y, z] metres in the storey's plane), bent
+        round a mandrel at its points (IfcSweptDiskSolid), repeated count times `spacing` apart along direction. mark is its bar mark
+        (Tag), and in IFC4 and later the name of its IfcReinforcingBarType, which holds the shape code, its measures and the cut length."""
+        b = self.bar_fields(op, "MAIN")
+        given = op.get("path")
+        if not isinstance(given, (list, tuple)) or not 2 <= len(given) <= self.MAX_PATH_POINTS:
+            raise DataspatiumError("path must be 2 to %d points, [x, y] or [x, y, z] in metres" % self.MAX_PATH_POINTS)
+        pts = []
+        for p in given:
+            if not isinstance(p, (list, tuple)) or len(p) not in (2, 3):
+                raise DataspatiumError("each point of path must be [x, y] or [x, y, z] in metres")
+            pts.append(_cs_xy(p[:2], "path") + ((_cs_num({"z": p[2]}, "z"),) if len(p) == 3 else (0.0,)))
+        if min(math.dist(p, q) for p, q in zip(pts, pts[1:])) < 0.005:
+            raise DataspatiumError("two points in a row of path are less than 0.005 m apart")
+        count = 1 if op.get("count") is None else op.get("count")
+        if not isinstance(count, int) or isinstance(count, bool) or count < 1:
+            raise DataspatiumError("count must be a whole number of bars, at least 1")
+        steps = [[0.0, 0.0, 0.0]]
+        if count > 1:
+            spacing = _cs_num(op, "spacing", positive=True)
+            way = op.get("direction")
+            if not isinstance(way, (list, tuple)) or len(way) != 3 or not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in way) or _cs_unit([float(v) for v in way]) is None:
+                raise DataspatiumError("direction must be [x, y, z], the way the bars are repeated, when count is more than 1")
+            if spacing < b["d"]:
+                raise DataspatiumError("spacing %g m is less than the bar's diameter" % spacing)
+            steps = self.bar_steps(count, spacing, 0.0, _cs_unit([float(v) for v in way]))
+        elif op.get("spacing") is not None or op.get("direction") is not None:
+            raise DataspatiumError("spacing and direction go with a count of more than 1")
+        whole, storey = self.element_storey(op)
+        m = _cs_placement(storey.ObjectPlacement)
+        origin = pts[0]
+        frame = _cs_compose([m[0], m[1], m[2], [c * self.scale for c in m[3]]], [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], list(origin)])
+        self.make_bars(op, b, storey, whole, frame, [[p[k] - origin[k] for k in range(3)] for p in pts], steps, "Bar")
+
+    def op_create_stirrups(self, op):
+        """Closed stirrups with hooks round the rectangular section of a beam, a column or another element drawn along a straight line, as one
+        IfcReinforcingBar LIGATURE with a ref (1.62.0): cover metres of concrete outside the bar, spacing apart between start and end along
+        the element (its whole length less the cover), each a bent bar whose two ends turn in at one corner as hooks of 135 degrees."""
+        e = self.entity(op.get("id"))
+        if not e.is_a("IfcElement"):
+            raise DataspatiumError("id must name a beam, a column or another element, not the %s" % e.is_a())
+        run = self.world_run(e)
+        profile = run["profile"]
+        if len(run["pts"]) != 2 or profile.is_a() != "IfcRectangleProfileDef":
+            raise DataspatiumError("%s is not a straight element with a rectangular section, which the stirrups go round" % self.element_label(e))
+        b = self.bar_fields(op, "LIGATURE")
+        cover = _cs_num(op, "cover", 0.03)
+        if not 0.0 <= cover <= 0.5:
+            raise DataspatiumError("cover must be 0 to 0.5 m")
+        s, d, r = self.scale, b["d"], b["bend"]
+        hook = _cs_num(op, "hook", positive=True) if op.get("hook") is not None else max(10.0 * d, 0.07)
+        hx, hy = float(profile.XDim) * s / 2.0 - cover - d / 2.0, float(profile.YDim) * s / 2.0 - cover - d / 2.0
+        tail = r * math.tan(math.radians(67.5)) + hook
+        if min(hx, hy) < r or tail / math.sqrt(2.0) > 2.0 * min(hx, hy):
+            raise DataspatiumError("the stirrups do not fit in the section %g × %g m with %g m cover, %g m bends and hooks of %g m; give a smaller mandrel or hook" % (float(profile.XDim) * s, float(profile.YDim) * s, cover, r, hook))
+        length = math.dist(*run["pts"])
+        spacing = _cs_num(op, "spacing", positive=True)
+        first = _cs_num(op, "start", cover + d)
+        last = _cs_num(op, "end", length - cover - d)
+        if spacing < 2.0 * d or not 0.0 <= first <= last <= length + 1e-9:
+            raise DataspatiumError("spacing must be at least two bars, and start and end lie along the element's %.4g m, start first" % length)
+        count = int(math.floor((last - first) / spacing + 1e-6)) + 1
+        frames = self.run_frames(run["pts"], run["x"])
+        z, x, y = frames[0]
+        centre = _cs_at(_cs_axes(getattr(profile, "Position", None)), (0.0, 0.0, 0.0))
+        o = run["pts"][0]
+        frame = [x, y, z, [o[k] + (x[k] * centre[0] + y[k] * centre[1]) * s for k in range(3)]]
+        c = tail / math.sqrt(2.0)
+        flat = [(hx - c, hy - c), (hx, hy), (-hx, hy), (-hx, -hy), (hx, -hy), (hx, hy), (hx - c, hy - c)]
+        reach = [0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]  # its two ends lie beside each other at the corner
+        pts = [[px, py, d * (n / 4.0 - 0.5)] for (px, py), n in zip(flat, reach)]
+        steps = self.bar_steps(count, spacing, first, (0.0, 0.0, 1.0))
+        whole = None
+        if op.get("part_of") not in (None, ""):
+            whole, storey = self.element_storey({"part_of": op["part_of"]})
+        else:
+            top = e
+            while self.whole_of(top) is not None:
+                top = self.whole_of(top)
+            storey = self.container(top)
+            if storey is None:
+                raise DataspatiumError("%s lies in no storey, so its stirrups have none either" % self.element_label(e))
+        if len(steps) == 1:
+            frame = _cs_compose(frame, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], steps[0]])
+            steps = [[0.0, 0.0, 0.0]]
+        self.make_bars(op, b, storey, whole, frame, pts, steps, "Stirrups")
 
 
 class _RoomFinishes:
@@ -9805,7 +10367,7 @@ class _Arrays:
             self._step_touched.add(holder.id())
 
 
-class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Layers, _FaceStyles, _Pipes, _RoomFinishes, _Earthworks, _Leaders, _Pictures, _PlanSymbols, _Arrays):
+class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Layers, _FaceStyles, _Pipes, _Takeovers, _Framing, _Rebars, _RoomFinishes, _Earthworks, _Leaders, _Pictures, _PlanSymbols, _Arrays):
     """Applies a change set to an IfcOpenShell model and reports what it created, changed and deleted.
 
     The operations are the form "dataspatium-tools/1", which Dataregium takes in a change proposal as well; new operations and fields
@@ -10632,9 +11194,27 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             single faces of a tessellated body or a faceted brep in colours of their own (_FaceStyles); face_facts reads them.
         shape and profile {outer_fillet} of rectangle_hollow and {edge_radius} of l
             the outer corners of a rectangular tube and the leg ends of an angle rounded, as rolled and cold-formed sections are.
+
+    Since 1.62.0 (catalogue 1.53.0):
+
+        create_element {shape.path for pipe, duct and cable segments and fittings, shape.bend, ports {flow, system_type}}
+            a run with true round bends and a port at each end (_Pipes).
+        split_segment {id, at, gap}, create_fitting {kind, segments, radius, length, name, type, predefined_type}
+            a segment cut in two, and a bend, a transition or a tee between segments, connected by ports (_Pipes).
+        define_type {kind: member, pipe_segment, pipe_fitting, duct_segment ...}
+            the types of runs and members, with a profile.
+        append_element {library, element, storey, at, z, rotation, name}
+            an element of another file with its own body (_Takeovers).
+        create_spatial {outline, height}
+            the shape of a drawn space or zone (_Takeovers).
+        create_wall_framing {id, spacing, thickness, layer, top_plates, header, name, material, material_category}
+            a wall's studs, plates, headers and trimmers as an assembly (_Framing).
+        create_reinforcing_bar {path, diameter, mandrel, mark, shape_code, parameters, count, spacing, direction, ...}, create_stirrups {id,
+        spacing, diameter, cover, hook, start, end, ...}
+            bent bars and stirrups (_Rebars).
     """
 
-    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element")
+    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
@@ -18460,8 +19040,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         parent's (project_placement). A storey gets Elevation, its height above its building's origin (not in IFC 4.3, which
         deprecates it, IFC102), a building ElevationOfRefHeight from its site's RefElevation as create_building gives it.
         predefined_type is checked against the class's enumeration (USERDEFINED with object_type, its ObjectType), and a facility's
-        part takes usage_type (IfcFacilityUsageEnum, NOTDEFINED when left out), which IFC requires. An IfcSpace made here has no
-        shape: create_spaces makes rooms from the walls that enclose them. IFC2X3's space gets InteriorOrExteriorSpace NOTDEFINED.
+        part takes usage_type (IfcFacilityUsageEnum, NOTDEFINED when left out), which IFC requires. An IfcSpace or
+        IfcSpatialZone gets a shape when its outline is given (spatial_shape, 1.62.0); create_spaces makes rooms from the walls. IFC2X3's space gets InteriorOrExteriorSpace NOTDEFINED.
         The name is required; a site's is unique among the model's sites, a building's among its buildings (without a slash), a
         storey's among the storeys of its building, and any other among its parent's children of its class."""
         import ifcopenshell.api.aggregate
@@ -18496,6 +19076,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         if usage and "UsageType" not in attributes:
             raise DataspatiumError("usage_type is a facility part's (IfcFacilityUsageEnum); %s has none" % ifc_class)
         partial = ifc_class == parent.is_a()
+        shaped = self.spatial_outline(ifc_class, op, parent) if op.get("outline") is not None or op.get("height") is not None else None  # 1.62.0
         e = self.root(ifc_class, name)
         try:  # the enumerations are checked on the new element, which goes again when one is refused
             if "CompositionType" in attributes:
@@ -18529,11 +19110,15 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             site = self.spatial_above(e, "IfcSite")
             if site is not None and site.RefElevation is not None:
                 e.ElevationOfRefHeight = float(site.RefElevation) + self.u(z)
+        if shaped is not None:
+            self.draw_spatial(e, *shaped)
         self.register(e, None if parent.is_a("IfcProject") else parent)
+        if shaped is not None:
+            self.notes.append("%s %r has the shape of its outline, %.4g m², %g m high" % (ifc_class, name, shaped[0].area, round(shaped[1], 6)))
         self.notes.append("%s %r is in %s %r%s, at (%g, %g), %g m up, turned %g degrees%s" % (
             ifc_class, name, "project" if parent.is_a("IfcProject") else parent.is_a(), _ifc_text(parent.Name) or "",
             " as a part of it (CompositionType PARTIAL)" if partial and "CompositionType" in attributes else "", x, y, z, angle,
-            "; it has no shape: create_spaces makes rooms from the walls" if ifc_class == "IfcSpace" else ""))
+            "; it has no shape: create_spaces makes rooms from the walls, and outline draws one" if ifc_class == "IfcSpace" and shaped is None else ""))
 
     # ---- elements nested in an element, and a spatial element moved in the tree: begin -----------------------------------------
     @staticmethod

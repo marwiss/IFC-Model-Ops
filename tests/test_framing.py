@@ -1,0 +1,213 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Elements of another file, drawn spaces, wall framing and reinforcing bars, 1.62.0, catalogue 1.53.0."""
+import collections
+import importlib.util
+import math
+import os
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+import ifc_model_ops as core  # noqa: E402
+if importlib.util.find_spec("ifcopenshell") is None:
+    raise unittest.SkipTest("needs IfcOpenShell")
+import ifcopenshell.util.element as el  # noqa: E402
+import ifcopenshell.util.unit  # noqa: E402
+from test_core import rule_errors  # noqa: E402
+from test_parts import wall  # noqa: E402
+from test_pipes import pipe, ports  # noqa: E402
+from test_shapes import SCHEMAS, house, quantity, run  # noqa: E402
+from test_stairs import refused  # noqa: E402
+
+
+def measure(e):
+    """(volume, corners) of an element's body in the project, as test_geometry's measure gives them, for bodies of many triangles."""
+    import ifcopenshell.geom
+    settings = ifcopenshell.geom.settings()
+    settings.set("use-world-coords", True)
+    shape = ifcopenshell.geom.create_shape(settings, e).geometry
+    v, f = list(shape.verts), list(shape.faces)
+    v, volume = [v[i:i + 3] for i in range(0, len(v), 3)], 0.0
+    for i in range(0, len(f), 3):
+        a, b, c = (v[k] for k in f[i:i + 3])
+        volume += (a[0] * (b[1] * c[2] - b[2] * c[1]) + a[1] * (b[2] * c[0] - b[0] * c[2]) + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6.0
+    return abs(volume), v
+
+
+def box(e):
+    """(least corner, greatest corner) of an element's body in the project."""
+    corners = measure(e)[1]
+    return tuple(tuple(round(f(p[k] for p in corners), 3) + 0.0 for k in range(3)) for f in (min, max))
+
+
+def from_library(model, lib, *ops):
+    cs = core.ChangeSet(model, libraries={"Lib": {"file": lib, "name": "Lib", "uri": "https://example.com/lib.ifc"}})
+    cs.apply(list(ops))
+    cs.finish()
+    return cs
+
+
+class AppendTest(unittest.TestCase):
+    def test_an_element_with_its_opening_type_and_ports(self):
+        for schema in SCHEMAS:
+            for unit in ("METRE", "MILLIMETRE"):
+                with self.subTest(schema, unit=unit):
+                    lib = house(schema)
+                    cs = run(lib, wall((1, 1), (4, 1), name="W"), {"tool": "create_opening", "wall_id": "new-1", "offset": 1, "width": 0.5, "height": 1, "sill": 1},
+                             {"tool": "define_type", "kind": "beam", "name": "B 100", "material": "Steel"},
+                             {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcBeam", "name": "B", "type": "new-3", "at": [5, 5], "z": 2, "shape": {"profile": "rectangle", "x": 0.1, "y": 0.2, "depth": 3, "along": "x"}},
+                             {"tool": "set_properties", "ids": ["new-4"], "pset": "Pset_BeamCommon", "properties": {"Reference": "B1"}})
+                    beam = cs.refs["new-4"].GlobalId
+                    if unit == "MILLIMETRE":
+                        lib = ifcopenshell.util.unit.convert_file_length_units(lib, "MILLIMETRE")
+                    model = house(schema)
+                    cs = from_library(model, lib, {"tool": "append_element", "library": "Lib", "element": "B", "at": [0, 0], "rotation": 90},
+                                      {"tool": "append_element", "library": "Lib", "element": beam, "name": "B again"},
+                                      {"tool": "append_element", "library": "Lib", "element": "W", "at": [10, 0]})
+                    a, b, w = (cs.refs["new-%d" % i] for i in (1, 2, 3))
+                    self.assertEqual(box(a), ((-0.05, 0, 1.9), (0.05, 3, 2.1)))
+                    self.assertEqual(box(b), ((5, 4.95, 1.9), (8, 5.05, 2.1)))
+                    self.assertEqual(b.Name, "B again")
+                    self.assertEqual(len({a.GlobalId, b.GlobalId, beam}), 3)
+                    self.assertEqual(el.get_type(a), el.get_type(b))
+                    self.assertEqual(len(model.by_type("IfcRelDefinesByType")), 1)
+                    self.assertEqual(el.get_psets(a)["Pset_BeamCommon"]["Reference"], "B1")
+                    self.assertNotEqual(el.get_psets(a)["Pset_BeamCommon"]["id"], el.get_psets(b)["Pset_BeamCommon"]["id"])
+                    self.assertEqual(len(w.HasOpenings), 1)
+                    self.assertAlmostEqual(measure(w)[0], measure(cs_wall(lib))[0], 5)
+                    self.assertEqual(box(w)[0][0], 10)
+                    self.assertEqual(len(model.by_type("IfcProject")), 1)
+                    self.assertEqual(rule_errors(model), [])
+
+    def test_an_assembly_and_a_pipe(self):
+        lib = house("IFC4")
+        cs = run(lib, wall((0, 0), (3, 0), name="W"), {"tool": "create_wall_framing", "id": "new-1", "name": "F"}, pipe([(0, 5), (2, 5)], name="P", ports={"flow": "along"}))
+        count = len(cs.refs["new-2"].IsDecomposedBy[0].RelatedObjects)
+        was = box(cs.refs["new-2"].IsDecomposedBy[0].RelatedObjects[-1])
+        model = house("IFC4")
+        cs = from_library(model, lib, {"tool": "append_element", "library": "Lib", "element": "F", "at": [0, 2]}, {"tool": "append_element", "library": "Lib", "element": "P", "at": [0, 0]})
+        f, p = cs.refs["new-1"], cs.refs["new-2"]
+        parts = f.IsDecomposedBy[0].RelatedObjects
+        self.assertEqual(len(parts), count)
+        now = box(parts[-1])
+        self.assertEqual([round(now[0][k] - was[0][k], 3) for k in range(3)], [0, 2, 0])
+        self.assertEqual({k: v[:2] for k, v in ports(cs, p).items()}, {"Start": ("SINK", [0, 0, 0]), "End": ("SOURCE", [2, 0, 0])})
+        self.assertEqual(rule_errors(model), [])
+        for ops, why in (({"element": "X"}, "has no element 'X'"), ({"element": lib.by_type("IfcMemberType")[0].GlobalId if lib.by_type("IfcMemberType") else "Y"}, "no "), ({"element": "Stud"}, "elements named")):
+            with self.assertRaises(core.ModelOpsError) as got:
+                from_library(model, lib, dict({"tool": "append_element", "library": "Lib"}, **ops))
+            self.assertIn(why, str(got.exception))
+
+
+def cs_wall(model):
+    return model.by_type("IfcWall")[0]
+
+
+class SpaceTest(unittest.TestCase):
+    def test_outline(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model = house(schema)
+                room = {"tool": "create_spatial", "ifc_class": "IfcSpace", "parent": model.by_type("IfcBuildingStorey")[0].GlobalId, "name": "101", "at": [2, 2], "outline": [[2, 2], [2, 5], [6, 5], [6, 2]], "height": 2.5}
+                e = run(model, room).refs["new-1"]
+                self.assertEqual(box(e), ((2, 2, 0), (6, 5, 2.5)))
+                self.assertAlmostEqual(quantity(e, "NetFloorArea"), 12, 6)
+                refused(self, model, "overlaps the space", dict(room, name="102", outline=[[5, 2], [8, 2], [8, 5]]))
+                refused(self, model, "crosses itself", dict(room, name="102", outline=[[8, 2], [10, 5], [10, 2], [8, 5]]))
+                refused(self, model, "outline must be", dict(room, name="102", outline=None))
+                zone = {"tool": "create_spatial", "ifc_class": "IfcBuilding", "name": "B", "outline": [[0, 0], [1, 0], [1, 1]]}
+                refused(self, model, "outline and height are for", zone)
+                self.assertEqual(rule_errors(model), [])
+
+
+class FramingTest(unittest.TestCase):
+    def test_a_wall_with_a_door_and_a_window(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model = house(schema)
+                cs = run(model, dict(wall((0, 0), (6, 0)), thickness=0.12, height=2.5), {"tool": "create_opening", "wall_id": "new-1", "offset": 1, "width": 0.9, "height": 2.1, "sill": 0},
+                         {"tool": "create_opening", "wall_id": "new-1", "offset": 3, "width": 1.2, "height": 1.2, "sill": 0.9},
+                         {"tool": "create_wall_framing", "id": "new-1", "material": "C24", "material_category": "wood"})
+                f = cs.refs["new-4"]
+                parts = f.IsDecomposedBy[0].RelatedObjects
+                self.assertEqual(collections.Counter(p.Name for p in parts), {"Stud": 6, "King stud": 4, "Trimmer": 4, "Header": 2, "Sill": 1, "Bottom plate": 2, "Top plate": 1, "Cripple stud": 4})
+                self.assertEqual(box(next(p for p in parts if p.Name == "Top plate")), ((0, -0.06, 2.455), (6, 0.06, 2.5)))
+                self.assertEqual(box(next(p for p in parts if p.Name == "Sill"))[0][2], 0.855)
+                headers = sorted(box(p) for p in parts if p.Name == "Header")
+                self.assertEqual(headers[0], ((0.955, -0.06, 2.1), (1.945, 0.06, 2.295)))
+                role = "ObjectType" if schema == "IFC2X3" else "PredefinedType"
+                self.assertEqual({(p.is_a(), getattr(p, role)) for p in parts}, {("IfcMember", "STUD"), ("IfcMember", "PLATE"), ("IfcBeam", "LINTEL")})
+                self.assertEqual({el.get_material(p).Name for p in parts}, {"C24"})
+                solid = sum(measure(p)[0] for p in parts)
+                clear = 0.12 * (6 * 2.5 - 0.9 * 2.1 - 1.2 * 1.2)
+                self.assertLess(solid, clear)
+                self.assertFalse(overlaps([box(p) for p in parts]))
+                self.assertEqual(rule_errors(model), [])
+
+    def test_layers_and_refusals(self):
+        model = house("IFC4")
+        layers = [{"material": "Board", "thickness": 0.02}, {"material": "Studs", "thickness": 0.145, "role": "load_bearing"}, {"material": "Gypsum", "thickness": 0.013}]
+        cs = run(model, {"tool": "define_type", "kind": "wall", "name": "Y", "layers": layers}, dict(wall((0, 0), (3, 0)), thickness=0.178, type="new-1"),
+                 {"tool": "create_wall_framing", "id": "new-2", "top_plates": 2}, dict(wall((0, 9), (3, 9)), thickness=0.1), {"tool": "create_opening", "wall_id": "new-4", "offset": 0.05, "width": 0.9, "height": 2, "sill": 0})
+        low, high = box(cs.refs["new-3"].IsDecomposedBy[0].RelatedObjects[0])
+        self.assertEqual((low[1], high[1]), (-0.069, 0.076))
+        refused(self, model, "layer must be", {"tool": "create_wall_framing", "id": cs.refs["new-2"].GlobalId, "layer": 4})
+        refused(self, model, "too thin for a frame", {"tool": "create_wall_framing", "id": cs.refs["new-2"].GlobalId, "layer": 3})
+        refused(self, model, "no room for the studs beside it", {"tool": "create_wall_framing", "id": cs.refs["new-4"].GlobalId})
+        self.assertEqual(rule_errors(model), [])
+
+
+def overlaps(boxes):
+    return [(a, b) for i, a in enumerate(boxes) for b in boxes[:i] if all(min(a[1][k], b[1][k]) - max(a[0][k], b[0][k]) > 0.0015 for k in range(3))]
+
+
+BAR = {"tool": "create_reinforcing_bar", "path": [[0, 0, 0.3], [0, 0, 0], [3, 0, 0], [3, 0, 0.3]], "diameter": 0.016}
+
+
+class RebarTest(unittest.TestCase):
+    def test_a_bent_bar_and_a_layer_of_them(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model = house(schema)
+                coded = {} if schema == "IFC2X3" else {"shape_code": "21", "parameters": [0.3, 3.0, 0.3]}
+                cs = run(model, dict(BAR, mark="A1", material="B500B", surface="textured", **coded), dict(BAR, mark="A1", path=[[x + 5, y, z] for x, y, z in BAR["path"]], count=4, spacing=0.15, direction=[0, 2, 0], **coded))
+                a, b = cs.refs["new-1"], cs.refs["new-2"]
+                length = 3.6 - 4 * 0.04 + 2 * 0.04 * math.pi / 2
+                full = math.pi * 0.008 ** 2 * length
+                self.assertAlmostEqual(measure(a)[0], full, delta=full * 0.06)
+                self.assertAlmostEqual(measure(b)[0], 4 * measure(a)[0], 6)
+                self.assertEqual(box(b), ((4.992, -0.008, -0.008), (8.008, 0.458, 0.3)))
+                self.assertEqual((a.Tag, round(a.BarLength * cs.scale, 4), a.BarSurface), ("A1", round(length, 4), "TEXTURED"))
+                if schema != "IFC2X3":
+                    t = el.get_type(a)
+                    self.assertEqual((t.BendingShapeCode, [v.wrappedValue for v in t.BendingParameters]), ("21", [0.3, 3.0, 0.3]))
+                    self.assertEqual(el.get_type(b), t)
+                    self.assertEqual(quantity(b, "Count"), 4)
+                    refused(self, model, "a mark is one bar", dict(BAR, mark="A1", diameter=0.02))
+                else:
+                    refused(self, model, "IFC2X3 has no IfcReinforcingBarType", dict(BAR, mark="A1", shape_code="21"))
+                refused(self, model, "bends of the radius", dict(BAR, mandrel=1))
+                self.assertEqual(rule_errors(model), [])
+
+    def test_stirrups(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model = house(schema)
+                cs = run(model, {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcBeam", "at": [1, 1], "z": 3, "rotation": 90, "shape": {"profile": "rectangle", "x": 0.3, "y": 0.5, "depth": 4, "along": "x"}},
+                         {"tool": "create_stirrups", "id": "new-1", "spacing": 0.2, "diameter": 0.008, "mark": "B1", "part_of": "new-1"},
+                         {"tool": "create_stirrups", "id": "new-1", "spacing": 0.2, "diameter": 0.008, "start": 1, "end": 1.1})
+                beam, s, one = (cs.refs["new-%d" % i] for i in (1, 2, 3))
+                low, high = box(s)
+                self.assertEqual([round(v, 2) for v in low + high], [0.88, 1.03, 2.78, 1.12, 4.85, 3.22])
+                self.assertEqual(cs.whole_of(s), beam)
+                self.assertEqual(len(s.Representation.Representations[0].Items), 20)
+                self.assertAlmostEqual(box(one)[0][1], 1.992, 2)
+                self.assertEqual(s.BarRole if schema == "IFC2X3" else el.get_type(s).PredefinedType, "LIGATURE")
+                self.assertEqual(rule_errors(model), [])
+        refused(self, model, "do not fit in the section", {"tool": "create_stirrups", "id": beam.GlobalId, "spacing": 0.2, "diameter": 0.02, "cover": 0.1})
+
+
+if __name__ == "__main__":
+    unittest.main()
