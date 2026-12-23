@@ -1003,7 +1003,7 @@ OPERATION_FIELDS = {
     "create_site": "name:200 long_name:200 description:200 at elevation rotation",
     "create_grid": "name:200 container storeys rectangular(x_spacing x_count y_spacing y_count) radial(center radii angles start_angle end_angle inner outer) u_axes(tag start end arc(center radius start_angle end_angle)) v_axes(tag start end arc(center radius start_angle end_angle)) origin rotation",
     "edit_grid": "grid changes(tag move rename:200 add start end arc(center radius start_angle end_angle) remove)",
-    "create_dimension": "container points name:200 description:200",
+    "create_dimension": "container points name:200 description:200 drawing",
     "create_spatial": "ifc_class parent name:200 long_name:200 description:200 predefined_type object_type:200 usage_type at elevation rotation outline height",
     "set_entity_attributes": "id attributes",
     "add_to_assembly": "whole ids",
@@ -14736,6 +14736,15 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             the ground formed under a road along a line, with slopes to the ground beside it (_Grading).
         remove_properties {pset}
             finds quantities in a set of any name.
+
+    Since 1.67.0 (catalogue 1.58.0):
+
+        create_dimension {drawing}
+            a dimension attached to a drawing, in its group and its sub-context.
+        update_drawing, remove_drawing, drawing_facts
+            take a drawing as Bonsai stores it; a change writes it IFC's way.
+        delete_elements
+            takes a broken record that nothing refers to.
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective")
@@ -14782,6 +14791,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         self._base = None  # {STEP id: (GlobalId, class)} of every rooted object before the first apply, for guid_changes
         self.guid_changes = []  # the base's objects that are gone or have another GlobalId after the whole change set (base_changes, 1.59.0)
         self.notes = []  # what an operation could not do in the file's schema, for the report
+        self.copies = []  # copy_building's (the original's GlobalId, its copy's)
         self.n_created = 0
         owners = model.by_type("IfcOwnerHistory")
         self.owner = owners[0] if owners else None
@@ -21496,12 +21506,37 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             out += list(e.DocumentReferences or ())
         return out + [e]
 
+    def broken_record(self, e):
+        """What a record lacks that its class requires, "Name is $" or "Items holds 0, at least 1", or None when it has all of it."""
+        import ifcopenshell.ifcopenshell_wrapper as w
+        decl = self.check_class(e.is_a())
+        for a, derived in zip(decl.all_attributes(), decl.derived()):
+            if a.optional() or derived:
+                continue
+            value = getattr(e, a.name())
+            if value is None:
+                return "%s is $" % a.name()
+            t = a.type_of_attribute()
+            while isinstance(t, w.named_type) and t.declared_type().as_type_declaration() is not None:
+                t = t.declared_type().as_type_declaration().declared_type()
+            if isinstance(t, w.aggregation_type) and isinstance(value, tuple) and len(value) < t.bound1():
+                return "%s holds %d, at least %d" % (a.name(), len(value), t.bound1())
+        return None
+
     def check_resources(self, resources):
         """The resources delete_elements takes (DELETED_RESOURCES), each used by nothing that would be left broken: a material in a
-        layer, a profile or a constituent set, or in a list, is the type's or the element's to change first."""
+        layer, a profile or a constituent set, or in a list, is the type's or the element's to change first. Any other record goes
+        only when it is broken (broken_record) and nothing refers to it, such as an IfcShapeRepresentation of nothing but $."""
         for e in resources:
             if not any(e.is_a(c) for c in self.DELETED_RESOURCES):
-                raise DataspatiumError("#%d is an %s: delete_elements deletes objects, materials, documents, classes and library references, not other resources" % (e.id(), e.is_a()))
+                lacks = self.broken_record(e)
+                if lacks is None:
+                    raise DataspatiumError("#%d is an %s: delete_elements deletes objects, materials, documents, classes and library references, and of other records only one that is broken and that nothing refers to; this one has all its class requires" % (e.id(), e.is_a()))
+                users = sorted(self.m.get_inverse(e), key=lambda u: u.id())
+                if users:
+                    raise DataspatiumError("#%d, an %s that is broken (%s), is referred to by %s%s: delete or mend what refers to it first" % (
+                        e.id(), e.is_a(), lacks, ", ".join("%s #%d" % (u.is_a(), u.id()) for u in users[:3]), " and %d more" % (len(users) - 3) if len(users) > 3 else ""))
+                continue
             for x in self.resources_below(e):
                 for user in self.m.get_inverse(x):
                     if user.is_a("IfcRelAssociatesDocument") and any(self.is_drawing(o) for o in user.RelatedObjects or ()):
@@ -21548,6 +21583,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             self.deleted.append(self.record(x))
             if users:
                 self.notes.append("%s was taken off %s" % (label, self.counted({o.id(): o for o in users}.values())))
+            if not any(x.is_a(c) for c in self.DELETED_RESOURCES):
+                self.notes.append("the broken record #%d (%s), which nothing referred to, was removed" % (x.id(), x.is_a()))
             above = getattr(x, "ReferencedSource", None) or getattr(x, "ReferencedDocument", None) or getattr(x, "ReferencedLibrary", None)
             if above is not None:
                 self.m.remove(x)
@@ -23394,8 +23431,19 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         representation is a polyline through the points (annotation_curve) in an IfcGeometricCurveSet: in plan, 2D in the Plan
         context's Annotation sub-context (Annotation2D), when all the points lie at one height; else 3D in the Model context's
         Annotation sub-context (GeometricSet). Name and Description are the optional name and description. delete_elements removes
-        it as it removes any product."""
+        it as it removes any product. With drawing (its name, GlobalId, id or ref) it is that drawing's: in the drawing's IfcGroup,
+        and drawn in 3D in the sub-context of its view and scale, as the drawing's labels are, so that remove_drawing takes it along."""
         container = self.grid_container(op.get("container"), "dimension")
+        parts = context = None
+        if op.get("drawing") is not None:
+            self.drawing_schema()
+            drawing = self.drawing_of(op["drawing"])
+            parts = self.drawing_parts(drawing)
+            context = parts["context"]
+            if parts["assigns"] is None:
+                raise DataspatiumError("the drawing #%d %r has no group (IfcGroup) for the dimension to be in" % (drawing.id(), _ifc_text(drawing.Name) or ""))
+            if context is None and (parts["view"] not in self.DRAWING_VIEWS or parts["scale"] is None):
+                raise DataspatiumError("the drawing #%d %r states no view and scale to draw the dimension in: give it target_view and target_scale with update_drawing first" % (drawing.id(), _ifc_text(drawing.Name) or ""))
         pts = self.dimension_points(op.get("points"))
         name = str(op.get("name") or "").strip()[:self.IFC_TEXT] or None
         description = str(op.get("description") or "").strip()[:self.IFC_TEXT] or None
@@ -23410,21 +23458,27 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         parent = getattr(container, "ObjectPlacement", None)
         e.ObjectPlacement = (self.project_placement(parent, x0, y0, z0) if _cs_placement(parent) is not None
                              else self.placement(None, self.u(x0), self.u(y0), self.u(z0)))
-        if flat:
+        if parts is not None and context is None:  # another program's drawing: IFC's own place for its view and scale
+            context = self.drawing_context(parts["view"], parts["scale"])
+        if flat and context is None:
             coords = [(self.u(x - x0), self.u(y - y0)) for x, y, _ in pts]
             rep = self.m.createIfcShapeRepresentation(self.plan_annotation_context(), "Annotation", "Annotation2D",
                                                       [self.m.createIfcGeometricCurveSet([self.annotation_curve(coords)])])
         else:
             coords = [(self.u(x - x0), self.u(y - y0), self.u(z - z0)) for x, y, z in pts]
-            rep = self.m.createIfcShapeRepresentation(self.model_annotation_context(), "Annotation", "GeometricSet",
+            rep = self.m.createIfcShapeRepresentation(context or self.model_annotation_context(), "Annotation", "GeometricSet",
                                                       [self.m.createIfcGeometricCurveSet([self.annotation_curve(coords)])])
         e.Representation = self.m.createIfcProductDefinitionShape(None, None, [rep])
         self.contain(e, container)
         self.register(e, container)
+        if parts is not None:
+            parts["assigns"].RelatedObjects = list(parts["assigns"].RelatedObjects) + [e]
+            self.touch(parts["group"])
         length = sum(math.dist(a, b) for a, b in zip(pts, pts[1:]))
         n = len(pts) - 1
         self.notes.append("dimension of %d points, %g m along its %s, in %s (%s)" % (
-            len(pts), round(length, 3), "stretch" if n == 1 else "%d stretches" % n, self.home_label(container), "in plan" if flat else "in 3D"))
+            len(pts), round(length, 3), "stretch" if n == 1 else "%d stretches" % n, self.home_label(container),
+            "on the drawing %r" % (_ifc_text(drawing.Name) or "") if parts is not None else "in plan" if flat else "in 3D"))
 
     def building_place(self, op):
         """create_building's and copy_building's name, at, elevation and rotation, checked: (name, x, y, z, angle) in metres and
@@ -23737,7 +23791,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         its shape mirrored in its own coordinates (mirror_shape), so walls, their layers, openings, doors and windows with or without
         a type, slabs, roofs, spaces, coverings and the parts of assemblies lie where their mirror images lie; a wall runs from the
         mirror image of its end to that of its start, keeping create_wall's form, and a door opens to the other hand. Grids are not copied, nor spatial elements in the building other than
-        storeys, which notes say. A note lists each original's GlobalId with its copy's. Everything is checked before anything is
+        storeys, which notes say. A note counts what was copied, and self.copies holds each original's GlobalId with its copy's,
+        [(original, copy)], for whoever needs to follow an element into the copy. Everything is checked before anything is
         made, and should the copy still fail on the way, what it made is removed again (undo_since)."""
         given = op.get("id")
         if given is None or isinstance(given, bool) or (isinstance(given, str) and not given.strip()):
@@ -23895,9 +23950,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             if e.id() > top and e.id() not in known:
                 self.register(e, self.space_storey(e) if e.is_a("IfcSpace") else self.container(e), ref=False)
         pairs = [(src, nb)] + [(s, twin[s.id()]) for s in plan["storeys"]] + [(self.m.by_id(i), c) for i, c in copies.items()]
-        self.notes.append("copy_building copied building %r as %r%s: %d storeys and %d elements and spaces; GlobalIds, the original's > the copy's: %s"
-                          % (_ifc_text(src.Name), name, " mirrored" if mirror else "", len(plan["storeys"]), len(copies),
-                             ", ".join("%s > %s" % (o.GlobalId, c.GlobalId) for o, c in pairs)))
+        self.copies += [(o.GlobalId, c.GlobalId) for o, c in pairs]
+        self.notes.append("copy_building copied building %r as %r%s: %d storeys and %d elements and spaces"
+                          % (_ifc_text(src.Name), name, " mirrored" if mirror else "", len(plan["storeys"]), len(copies)))
 
     def regroup(self, cls, whole, parts, moves, twin):
         """Move copies out of the relationships (cls, from `whole` to the list `parts`) of their originals' spatial elements, where
@@ -24787,9 +24842,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             raise DataspatiumError("no drawing named %r; the drawings are %s" % (text, ", ".join(str(a.Name) for a in self.drawings()) or "none"))
         return found[0]
 
-    def drawing_context(self, view, scale):
+    def drawing_context(self, view, scale, make=True):
         """The sub-context of a drawing's view volume and labels: Annotation under the model context, its TargetView the view and its
-        TargetScale 1/scale, made once for each view and scale and shared by the drawings of both."""
+        TargetScale 1/scale, made once for each view and scale and shared by the drawings of both; without make, None where the model has none."""
         import ifcopenshell.api.context
         parent = self.model_context()
         ratio = 1.0 / float(scale)
@@ -24797,30 +24852,98 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             if (c.ParentContext == parent and (c.ContextIdentifier or "") == "Annotation" and c.TargetView == view and c.TargetScale is not None
                     and abs(float(c.TargetScale) - ratio) <= 1e-9 * ratio):
                 return c
+        if not make:
+            return None
         c = ifcopenshell.api.context.add_context(self.m, context_type="Model", context_identifier="Annotation", target_view=view, parent=parent)
         c.TargetScale = ratio
         return c
 
+    DRAWING_SET = "EPset_Drawing"  # where Bonsai keeps a drawing's view and scale, which IFC keeps in the sub-context
+
+    @staticmethod
+    def view_volume(rep):
+        """A representation's view volume as (width, height, near, far) in file units: IFC's 'Box', or the block of a CSG solid that
+        Bonsai draws a camera's view with; None for anything else (a pyramid is a view in perspective, which has no such volume)."""
+        items = list(rep.Items or ())
+        item = items[0] if len(items) == 1 else None
+        if item is not None and item.is_a("IfcBoundingBox"):
+            size, corner = (item.XDim, item.YDim, item.ZDim), item.Corner
+        elif item is not None and item.is_a("IfcCsgSolid") and item.TreeRootExpression.is_a("IfcBlock"):
+            block = item.TreeRootExpression
+            size, corner = (block.XLength, block.YLength, block.ZLength), block.Position.Location
+        else:
+            return None
+        z = float(corner.Coordinates[2])
+        return float(size[0]), float(size[1]), max(0.0, -z - float(size[2])), -z
+
+    def drawing_view(self, e, context):
+        """(view, scale's denominator) of a drawing: its sub-context's, else what Bonsai's EPset_Drawing says ("1/48", "1:50"), each
+        None where the file states neither."""
+        import ifcopenshell.util.element as el
+        told = el.get_pset(e, self.DRAWING_SET) or {}
+        view = context.TargetView if context is not None else None
+        if view is None and str(told.get("TargetView") or "").strip():
+            view = str(told["TargetView"]).strip().upper()
+        if context is not None and context.TargetScale:
+            return view, 1.0 / float(context.TargetScale)
+        parts = str(told.get("Scale") or "").replace(":", "/").split("/")
+        try:
+            scale = float(parts[1]) / float(parts[0])
+        except (IndexError, ValueError, ZeroDivisionError):
+            return view, None
+        return view, scale if math.isfinite(scale) and scale > 0 else None
+
+    @staticmethod
+    def literals_of(a):
+        """The IfcTextLiteral instances of an annotation, also those its type's shape has through an IfcMappedItem."""
+        out, items = [], [i for r in (a.Representation.Representations if a.Representation is not None else ()) for i in r.Items or ()]
+        while items:
+            i = items.pop(0)
+            if i.is_a("IfcMappedItem"):
+                items += list(i.MappingSource.MappedRepresentation.Items or ())
+            elif i.is_a("IfcTextLiteral"):
+                out.append(i)
+        return out
+
     def drawing_parts(self, e):
-        """What a drawing holds: {group, assigns (its IfcRelAssignsToGroup), labels, members, context, box (the volume's
-        representation), associates, reference, information, sheets (the IfcDocumentInformationRelationship instances of the sheets
-        it is on)}."""
+        """What a drawing holds: {group, assigns (its IfcRelAssignsToGroup), labels, annotations, members, context, box (the volume's
+        representation), shape (that, or the solid another program draws the view with), volume (view_volume), view, scale,
+        associates, reference, information, sheets (the IfcDocumentInformationRelationship instances of the sheets it is on),
+        placed (another program's references from a sheet to the drawing's file)}. The drawing's own annotations are those in its
+        sub-context, or in no other drawing and no spatial structure (only_drawn, as Bonsai keeps them): labels where they have a
+        text, annotations otherwise (dimensions, markers, lines); the rest of the group are the members it shows."""
         assigns = next((r for r in (e.HasAssignments or ()) if r.is_a("IfcRelAssignsToGroup") and str(r.RelatingGroup.ObjectType or "").upper() == self.DRAWING), None)
         box = next((r for r in (e.Representation.Representations if e.Representation is not None else ()) if r.RepresentationIdentifier == "Box"), None)
         context = box.ContextOfItems if box is not None else None
-        labels, members = [], []
+        shape = box or next((r for r in (e.Representation.Representations if e.Representation is not None else ()) if r.RepresentationType == "CSG"), None)
+        view, scale = self.drawing_view(e, context)
+        if context is None and view is not None and scale is not None:  # another program's drawing: where a dimension attached to it is
+            context = self.drawing_context(view, scale, make=False)
+        labels, annotations, members = [], [], []
         for o in (assigns.RelatedObjects if assigns is not None else ()):
             if o == e:
                 continue
-            ours = o.is_a("IfcAnnotation") and o.Representation is not None and any(r.ContextOfItems == context for r in o.Representation.Representations)
-            (labels if ours else members).append(o)
+            if self.in_context(o, context) or self.only_drawn(o, assigns.RelatingGroup):
+                (labels if self.literals_of(o) else annotations).append(o)
+            else:
+                members.append(o)
         associates = next((r for r in (e.HasAssociations or ()) if r.is_a("IfcRelAssociatesDocument") and r.RelatingDocument.is_a("IfcDocumentReference")), None)
         reference = associates.RelatingDocument if associates is not None else None
         information = reference.ReferencedDocument if reference is not None else None
         sheets = [r for r in (self.m.get_inverse(information) if information is not None else ())
                   if r.is_a("IfcDocumentInformationRelationship") and information in (r.RelatedDocuments or ())]
-        return {"group": assigns.RelatingGroup if assigns is not None else None, "assigns": assigns, "labels": labels, "members": members,
-                "context": context, "box": box, "associates": associates, "reference": reference, "information": information, "sheets": sheets}
+        file = str(getattr(reference, "Location", None) or "").replace("\\", "/")
+        placed = [r for r in (self.m.by_type("IfcDocumentReference") if file else ())
+                  if r != reference and str(r.Location or "").replace("\\", "/") == file and str(getattr(r.ReferencedDocument, "Scope", None) or "").upper() == self.SHEET]
+        return {"group": assigns.RelatingGroup if assigns is not None else None, "assigns": assigns, "labels": labels, "annotations": annotations, "members": members,
+                "context": context, "box": box, "shape": shape, "volume": self.view_volume(shape) if shape is not None else None, "view": view, "scale": scale,
+                "associates": associates, "reference": reference, "information": information, "sheets": sheets, "placed": placed}
+
+    @staticmethod
+    def in_context(a, context):
+        """Whether an IfcAnnotation has a representation in a drawing's sub-context."""
+        return (context is not None and a.is_a("IfcAnnotation") and a.Representation is not None
+                and any(r.ContextOfItems == context for r in a.Representation.Representations))
 
     def frame_of(self, storey):
         """The matrix of the coordinates a drawing's camera and labels are given in (file units): the storey's, or the project's."""
@@ -24896,10 +25019,21 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             self.touch(a)
         return a
 
-    def put_sheet(self, information, sheet):
+    def tell_view(self, e, view, scale):
+        """A drawing's new view and scale said in Bonsai's EPset_Drawing too, where the drawing has that set, so that the file does
+        not say two things: its TargetView, Scale ("1/100") and HumanScale ("1:100"), only those it has."""
+        said = {"TargetView": view, "Scale": "1/%g" % scale, "HumanScale": "1:%g" % scale}
+        for r in e.IsDefinedBy or ():
+            pset = r.RelatingPropertyDefinition if r.is_a("IfcRelDefinesByProperties") else None
+            if pset is not None and pset.is_a("IfcPropertySet") and pset.Name == self.DRAWING_SET:
+                for prop in pset.HasProperties or ():
+                    if prop.Name in said and prop.is_a("IfcPropertySingleValue"):
+                        prop.NominalValue = self.m.create_entity("IfcLabel", said[prop.Name])
+
+    def put_sheet(self, information, sheet, found=None):
         """The drawing's document on the sheet: the sheet's IfcDocumentInformation (Scope SHEET) of the identification, made or
         changed in place, relates the drawings' documents on it by one IfcDocumentInformationRelationship. Returns the sheet."""
-        found = next((x for x in self.m.by_type("IfcDocumentInformation") if str(x.Scope or "").upper() == self.SHEET
+        found = found or next((x for x in self.m.by_type("IfcDocumentInformation") if str(x.Scope or "").upper() == self.SHEET
                       and x.Identification == sheet["identification"]), None)
         s = found or self.m.create_entity("IfcDocumentInformation", Identification=sheet["identification"], Name=sheet["name"], Scope=self.SHEET)
         s.Name = sheet["name"]
@@ -24982,7 +25116,10 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         it where they stand. A new view or scale moves the volume and the labels to that sub-context, and one nothing uses any more
         goes. labels replace the labels in order, the first label given changing the first label the drawing has; [] removes them.
         members replace the elements grouped with it; [] leaves none, so that it shows what lies in its volume. A sheet given moves
-        the drawing's document onto that sheet (off the one it was on)."""
+        the drawing's document onto that sheet (off the one it was on). A drawing another program made is written IFC's way when it is
+        changed: its view volume, such as Bonsai's block, becomes the 'Box' in the sub-context of its view and scale, which are read
+        from its EPset_Drawing (kept in step, tell_view), it is contained in its storey or the site, and its sheet relates its
+        document; its own annotations stay as they are and where they are, but for the labels that labels replaces."""
         import ifcopenshell.guid
         self.drawing_schema()
         e = self.drawing_of(op.get("id"))
@@ -24990,16 +25127,26 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         if all(d[k] is None for k in d):
             raise DataspatiumError("nothing to change: give at least one of name, identification, target_view, target_scale, camera, volume, storey, members, labels and sheet")
         p = self.drawing_parts(e)
-        if p["group"] is None or p["box"] is None or p["information"] is None:
+        if p["group"] is None or p["shape"] is None or p["information"] is None:
             raise DataspatiumError("the drawing #%d is not one create_drawing makes (its group, its volume or its document is missing)" % e.id())
+        volume = d["volume"]
+        if p["box"] is None:
+            if volume is None and p["volume"] is None:
+                raise DataspatiumError("the drawing #%d %r is a view in perspective, which IFC has no view volume for: give volume to make it a parallel view" % (e.id(), _ifc_text(e.Name) or ""))
+            if d["view"] is None and p["view"] not in self.DRAWING_VIEWS:
+                raise DataspatiumError("the drawing #%d %r states no view of %s: give target_view" % (e.id(), _ifc_text(e.Name) or "", ", ".join(self.DRAWING_VIEWS)))
+            if d["scale"] is None and p["scale"] is None:
+                raise DataspatiumError("the drawing #%d %r states no scale: give target_scale" % (e.id(), _ifc_text(e.Name) or ""))
+            volume = volume or tuple(v * self.scale for v in p["volume"])
         was = self.container(e)
         storey = d["storey"] if d["storey"] is not None else (was if was is not None and was.is_a("IfcBuildingStorey") else None)
         parent = storey or self.site()
         context = p["context"]
-        if d["view"] is not None or d["scale"] is not None:
-            view = d["view"] or context.TargetView
-            scale = d["scale"] or (1.0 / float(context.TargetScale) if context.TargetScale else 100.0)
+        if d["view"] is not None or d["scale"] is not None or context is None:
+            view, scale = d["view"] or p["view"], d["scale"] or p["scale"] or 100.0
             context = self.drawing_context(view, scale)
+            if d["view"] is not None or d["scale"] is not None:
+                self.tell_view(e, view, scale)
         if d["name"] is not None:
             for x in (e, p["group"], p["information"]):
                 x.Name = d["name"]
@@ -25013,9 +25160,14 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         if parent != was:
             self.contain(e, parent)
         box = p["box"]
-        box.ContextOfItems = context
-        if d["volume"] is not None:
-            new, old = self.drawing_box(context, d["volume"]), list(box.Items)
+        if box is None:
+            old = p["shape"]
+            e.Representation.Representations = [r for r in e.Representation.Representations if r != old] + [self.drawing_box(context, volume)]
+            self.drop(old, keep=[old.ContextOfItems])
+        else:
+            box.ContextOfItems = context
+        if box is not None and volume is not None:
+            new, old = self.drawing_box(context, volume), list(box.Items)
             box.Items = new.Items
             self.m.remove(new)
             for item in old:
@@ -25029,11 +25181,12 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 self.deleted.append(self.record(a))
                 self.remove_object(a)
             labels = kept
-        else:
-            for a in labels:
+        # What is in the drawing's sub-context follows it; another program's annotations stay in their own.
+        for a in ([] if d["labels"] is not None else labels) + p["annotations"]:
+            if self.in_context(a, p["context"]):
                 for rep in a.Representation.Representations:
                     rep.ContextOfItems = context
-                if d["camera"] is not None or parent != was:
+                if a in labels and (d["camera"] is not None or parent != was):
                     at = _cs_placement(a.ObjectPlacement)
                     self.place_at(a, parent, [m[0], m[1], m[2], at[3]])
                     self.turn_leader(a, at)
@@ -25042,10 +25195,16 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                     self.touch(a)
         members = d["members"] if d["members"] is not None else p["members"]
         assigns = p["assigns"]
-        assigns.RelatedObjects = [e] + labels + list(members)
+        assigns.RelatedObjects = list({o.id(): o for o in [e] + labels + p["annotations"] + list(members)}.values())
         if d["sheet"] is not None:
             sheet = self.put_sheet(p["information"], d["sheet"])
             self.take_off_sheets(p["information"], [r for r in p["sheets"] if r.RelatingDocument != sheet])
+            for r in p["placed"]:
+                if r.ReferencedDocument != sheet and not self.m.get_total_inverses(r):
+                    self.m.remove(r)
+        elif p["placed"] and not p["sheets"]:
+            s = p["placed"][0].ReferencedDocument
+            self.put_sheet(p["information"], {"identification": s.Identification, "name": s.Name, "revision": None, "status": None}, s)
         if context != p["context"]:
             self.drop_context(p["context"])
         self.touch(e)
@@ -25061,13 +25220,16 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         """A drawing removed (1.37.0) with what is its own: its labels and their relationships, its group, its document's
         information, reference and association, its place on a sheet (a sheet without drawings goes, unless something else refers
         to it) and its sub-context when nothing else uses it. The elements it showed stay, but a program's own annotations on it
-        (Bonsai's texts, dimensions and markers), which are in this drawing alone and in no spatial structure, go with it."""
+        (Bonsai's texts, dimensions and markers), which are in this drawing alone and in no spatial structure, go with it, and so
+        does a dimension attached to it (create_dimension's drawing); one that is in another drawing too stays there."""
         self.drawing_schema()
         if op.get("confirm") is not True:
             raise DataspatiumError("confirm must be true: remove a drawing only when the person asked for it")
         e = self.drawing_of(op.get("id"))
         p = self.drawing_parts(e)
-        for a in p["labels"] + [a for a in p["members"] if self.only_drawn(a, p["group"])]:
+        for a in p["labels"] + p["annotations"]:
+            if any(r.is_a("IfcRelAssignsToGroup") and r.RelatingGroup != p["group"] and str(r.RelatingGroup.ObjectType or "").upper() == self.DRAWING for r in (a.HasAssignments or ())):
+                continue
             self.deleted.append(self.record(a))
             self.remove_object(a)
         if p["assigns"] is not None:
@@ -25080,7 +25242,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             self.m.remove(p["associates"])
         if p["information"] is not None:
             self.take_off_sheets(p["information"], p["sheets"])
-        for x in (p["reference"], p["information"]):
+        for x in [p["reference"], p["information"]] + p["placed"]:
             if x is not None and not self.m.get_total_inverses(x):
                 self.m.remove(x)
         self.deleted.append(self.record(e))
@@ -25289,7 +25451,11 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
     def drawing_facts(self, drawing):
         """A drawing as create_drawing takes it, read from the model (any drawing of this form, whatever program wrote it): {name,
         identification, target_view, target_scale, camera, volume, storey, members, labels, sheet}, metres in the coordinates of its
-        storey, or the project's when it is in none; members and a label's element as GlobalIds; members null when it groups none."""
+        storey, or the project's when it is in none; members and a label's element as GlobalIds; members null when it groups none.
+        A drawing of Bonsai's is read as it stores it: the volume its block, the view and the scale its EPset_Drawing's (the view may
+        be MODEL_VIEW, and the volume is null for a view in perspective), the sheet the one that refers to the drawing's file, a
+        label's text the literals', also those of its type, one line each. annotations, only when it has any, are its own annotations
+        without a text (dimensions, markers, lines): [{id (GlobalId), object_type, name}]."""
         e = self.drawing_of(drawing) if not hasattr(drawing, "is_a") else drawing
         p = self.drawing_parts(e)
         at = self.container(e)
@@ -25297,30 +25463,30 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         back = _cs_invert(self.frame_of(storey))
         r = lambda v: round(float(v) * self.scale, 6) + 0.0  # noqa: E731
         local = _cs_compose(back, _cs_placement(e.ObjectPlacement))
-        box = p["box"].Items[0] if p["box"] is not None else None
-        ctx = p["context"]
+        volume = p["volume"]
         labels = []
         for a in p["labels"]:
-            literal = next((i for rep in a.Representation.Representations for i in rep.Items if i.is_a("IfcTextLiteral")), None)
+            literals = self.literals_of(a)
             target = next((x.RelatingProduct for x in (a.HasAssignments or ()) if x.is_a("IfcRelAssignsToProduct")), None)
-            extent = getattr(literal, "Extent", None)
-            labels.append({"element": getattr(target, "GlobalId", None), "text": literal.Literal if literal is not None else None,
+            extent = getattr(literals[0], "Extent", None)
+            labels.append({"element": getattr(target, "GlobalId", None), "text": "\n".join(str(i.Literal) for i in literals),
                            "position": [r(c) for c in _cs_at(back, _cs_placement(a.ObjectPlacement)[3])],
                            "extent": [r(extent.SizeInX), r(extent.SizeInY)] if extent is not None else None})
             line = self.leader_of(a)[1]
             if line is not None:
                 place = _cs_placement(a.ObjectPlacement)
                 labels[-1]["leader"] = [[r(c) for c in _cs_at(back, _cs_at(place, q))] for q in line]
-        sheet = next((x.RelatingDocument for x in p["sheets"]), None)
-        return {"name": e.Name, "identification": p["information"].Identification if p["information"] is not None else None,
-                "target_view": ctx.TargetView if ctx is not None else None,
-                "target_scale": round(1.0 / float(ctx.TargetScale), 6) if ctx is not None and ctx.TargetScale else None,
+        sheet = next((x.RelatingDocument for x in p["sheets"]), None) or next((x.ReferencedDocument for x in p["placed"]), None)
+        facts = {"name": e.Name, "identification": p["information"].Identification if p["information"] is not None else None,
+                "target_view": p["view"], "target_scale": round(p["scale"], 6) if p["scale"] else None,
                 "camera": {"location": [r(c) for c in local[3]], "axis": [round(-c, 9) + 0.0 for c in local[2]], "ref_direction": [round(c, 9) + 0.0 for c in local[0]]},
-                "volume": {"width": r(box.XDim), "height": r(box.YDim), "near": r(-float(box.Corner.Coordinates[2]) - float(box.ZDim)),
-                           "far": r(-float(box.Corner.Coordinates[2]))} if box is not None else None,
+                "volume": dict(zip(("width", "height", "near", "far"), map(r, volume))) if volume is not None else None,
                 "storey": storey.GlobalId if storey is not None else None,
                 "members": [x.GlobalId for x in p["members"]] or None, "labels": labels,
                 "sheet": {"identification": sheet.Identification, "name": sheet.Name, "revision": sheet.Revision, "status": sheet.Status} if sheet is not None else None}
+        if p["annotations"]:
+            facts["annotations"] = [{"id": a.GlobalId, "object_type": a.ObjectType, "name": _ifc_text(a.Name)} for a in p["annotations"]]
+        return facts
 
     def group_class(self, kind, predefined):
         """The class set_group gives a group of `kind` with `predefined`: IfcZone for a zone (which takes no type); for a system
