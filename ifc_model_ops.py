@@ -920,6 +920,7 @@ LIMITS = {
     "max_quantities": 50,
     "max_drawing_scale": 100000,
     "max_drawing_extent": 10000,
+    "max_revisions": 50,
     "max_labels": 500,
     "max_dimension_points": 100,
     "max_property_values": 250,
@@ -994,6 +995,7 @@ OPERATION_FIELDS = {
     "tidy_relations": "confirm",
     "create_drawing": "name:200 identification:200 target_view target_scale camera(location axis ref_direction) volume(width height near far) storey members labels(element text:200 position extent leader) sheet(identification name revision status)",
     "update_drawing": "id name:200 identification:200 target_view target_scale camera(location axis ref_direction) volume(width height near far) storey members labels(element text:200 position extent leader) sheet(identification name revision status)",
+    "set_revisions": "document revisions(revision:200 date description:200)",
     "remove_drawing": "id confirm",
     "set_material_style": "material target_view target_scale curve(colour width) hatching(angle spacing colour width) fill remove surface(colour transparency reflectance roughness) remove_surface",
     "set_status": "ids status",
@@ -14913,6 +14915,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             a copy of each element in each storey named, in the same place in its plane.
         define_type, edit_fill_type {operation: NOTDEFINED}
             a door whose leaf moves in a way that is not known.
+        set_revisions {document, revisions: [{revision, date, description}]}
+            the issues of a sheet's or a drawing's document, the oldest first.
         create_dimension {drawing}
             a dimension attached to a drawing, in its group and its sub-context.
         update_drawing, remove_drawing, drawing_facts
@@ -24949,6 +24953,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
     DRAWING = "DRAWING"  # the ObjectType of a drawing's IfcAnnotation and IfcGroup, and the Scope of its IfcDocumentInformation
     SHEET = "SHEET"  # the Scope of a sheet's IfcDocumentInformation
     LABEL = "TEXT"  # the ObjectType of a drawing's label
+    MAX_REVISIONS = LIMITS["max_revisions"]
+    SUPERSEDED = "SupersededBy"  # the RelationshipType from an earlier issue to the document in force (set_revisions)
     ON_SHEET = "Includes"  # the RelationshipType of a sheet's IfcDocumentInformationRelationship to the drawings on it
 
     def drawing_schema(self):
@@ -25220,7 +25226,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         reference = associates.RelatingDocument if associates is not None else None
         information = reference.ReferencedDocument if reference is not None else None
         sheets = [r for r in (self.m.get_inverse(information) if information is not None else ())
-                  if r.is_a("IfcDocumentInformationRelationship") and information in (r.RelatedDocuments or ())]
+                  if r.is_a("IfcDocumentInformationRelationship") and information in (r.RelatedDocuments or ()) and r.RelationshipType != self.SUPERSEDED]
         file = str(getattr(reference, "Location", None) or "").replace("\\", "/")
         placed = [r for r in (self.m.by_type("IfcDocumentReference") if file else ())
                   if r != reference and str(r.Location or "").replace("\\", "/") == file and str(getattr(r.ReferencedDocument, "Scope", None) or "").upper() == self.SHEET]
@@ -25347,8 +25353,28 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 continue
             sheet = rel.RelatingDocument
             self.m.remove(rel)
-            if not self.m.get_total_inverses(sheet):
-                self.m.remove(sheet)
+            self.drop_issue(sheet)
+
+    def earlier_issues(self, information):
+        """The relationships from the earlier issues of a document that set_revisions wrote, each issue its RelatingDocument."""
+        return sorted((r for r in self.m.get_inverse(information) if r.is_a("IfcDocumentInformationRelationship") and r.RelationshipType == self.SUPERSEDED
+                       and information in (r.RelatedDocuments or ())), key=lambda r: r.id())
+
+    def drop_issue(self, information):
+        """A document that nothing but its own earlier issues refers to, taken away with them."""
+        rels = self.earlier_issues(information)
+        if self.m.get_total_inverses(information) > len(rels):
+            return
+        for r in rels:
+            self.drop_earlier(r)
+        self.m.remove(information)
+
+    def drop_earlier(self, rel):
+        """An earlier issue taken away with its relationship, unless something else refers to it."""
+        x = rel.RelatingDocument
+        self.m.remove(rel)
+        if not self.m.get_total_inverses(x):
+            self.m.remove(x)
 
     def drop_context(self, context):
         """A drawing's sub-context that nothing is represented in any more (one remove_deep2 took already is passed over)."""
@@ -25441,6 +25467,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 x.Name = d["name"]
         if d["identification"] is not None:
             p["reference"].Identification = p["information"].Identification = d["identification"]
+            for r in self.earlier_issues(p["information"]):
+                r.RelatingDocument.Identification = d["identification"]
         m = _cs_placement(e.ObjectPlacement)
         if d["camera"] is not None:
             m = self.drawing_matrix(d["camera"], storey)
@@ -25505,6 +25533,66 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 and not any(r.is_a("IfcRelAssignsToGroup") and r.RelatingGroup != group and str(r.RelatingGroup.ObjectType or "").upper() == self.DRAWING
                             for r in (a.HasAssignments or ())))
 
+    def op_set_revisions(self, op):
+        """The issues of a sheet's or a drawing's document (1.67.0), the oldest first and the document's own last: {revision, date,
+        description}. The last is written on the document itself (Revision, Description and LastRevisionTime), each earlier one as an
+        IfcDocumentInformation of the same Identification and Name without a Scope, so that it is taken for no sheet and no drawing,
+        and an IfcDocumentInformationRelationship "SupersededBy" relates it to the document: a document is the RelatingDocument of one
+        relationship at most (IsPointer), and a sheet is that of the drawings on it. The list replaces what the operation
+        wrote before; an issue of the same revision keeps its record. [] takes the earlier ones away and leaves the document."""
+        import datetime
+        self.drawing_schema()
+        ident = self.drawing_text(op.get("document"), "document", required=True)
+        given = op.get("revisions")
+        if not isinstance(given, (list, tuple)):
+            raise DataspatiumError("revisions must be a list of {revision, date, description}, the oldest first; [] takes the earlier ones away")
+        if len(given) > self.MAX_REVISIONS:
+            raise DataspatiumError("at most %d revisions for a document" % self.MAX_REVISIONS)
+        rows, met = [], set()
+        for i, r in enumerate(given):
+            key = "revisions[%d]" % i
+            if not isinstance(r, dict):
+                raise DataspatiumError("%s must be {revision, date, description}" % key)
+            name = self.drawing_text(r.get("revision"), key + ".revision", required=True)
+            if name.lower() in met:
+                raise DataspatiumError("the revision %r is given twice" % name)
+            met.add(name.lower())
+            date = self.drawing_text(r.get("date"), key + ".date")
+            if date is not None:
+                try:
+                    if len(date) != 10:
+                        raise ValueError
+                    date = datetime.date.fromisoformat(date).isoformat()
+                except ValueError:
+                    raise DataspatiumError("%s.date must be a day as YYYY-MM-DD, or null" % key)
+            rows.append((name, date, self.drawing_text(r.get("description"), key + ".description")))
+        scopes = {self.SHEET: 0, self.DRAWING: 1}
+        named = [x for x in self.m.by_type("IfcDocumentInformation") if str(x.Scope or "").upper() in scopes]
+        found = sorted((x for x in named if x.Identification == ident), key=lambda x: scopes[str(x.Scope).upper()])
+        if not found:
+            raise DataspatiumError("no sheet or drawing has the document %r; the documents are %s" % (ident, ", ".join(sorted({str(x.Identification) for x in named})) or "none"))
+        document = found[0]
+        old = {str(r.RelatingDocument.Revision or "").lower(): r for r in self.earlier_issues(document)}
+        if rows:
+            self.write_issue(document, rows[-1])
+        for row in rows[:-1]:
+            rel = old.pop(row[0].lower(), None)
+            if rel is None:
+                x = self.m.create_entity("IfcDocumentInformation", Identification=ident, Name=document.Name)
+                rel = self.m.create_entity("IfcDocumentInformationRelationship", RelatingDocument=x, RelatedDocuments=[document], RelationshipType=self.SUPERSEDED)
+            self.write_issue(rel.RelatingDocument, row)
+        for rel in old.values():
+            self.drop_earlier(rel)
+        for e in self.drawings():
+            p = self.drawing_parts(e)
+            if p["information"] == document or any(r.RelatingDocument == document for r in p["sheets"]):
+                self.touch(e)
+
+    @staticmethod
+    def write_issue(x, row):
+        """An issue's revision, day and description on its IfcDocumentInformation."""
+        x.Revision, x.LastRevisionTime, x.Description = row[0], row[1] and row[1] + "T00:00:00", row[2]
+
     def op_remove_drawing(self, op):
         """A drawing removed (1.37.0) with what is its own: its labels and their relationships, its group, its document's
         information, reference and association, its place on a sheet (a sheet without drawings goes, unless something else refers
@@ -25531,9 +25619,11 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             self.m.remove(p["associates"])
         if p["information"] is not None:
             self.take_off_sheets(p["information"], p["sheets"])
-        for x in [p["reference"], p["information"]] + p["placed"]:
+        for x in [p["reference"]] + p["placed"]:
             if x is not None and not self.m.get_total_inverses(x):
                 self.m.remove(x)
+        if p["information"] is not None:
+            self.drop_issue(p["information"])
         self.deleted.append(self.record(e))
         self.remove_object(e)
         self.drop_context(p["context"])

@@ -826,6 +826,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   same place in its plane and contained there, a wall with its openings, doors and windows, a room and a whole with its parts.
 - **A door type without a known operation** (1.67.0, catalogue 1.58.0): `define_type` and `edit_fill_type` take `operation` NOTDEFINED,
   and the type and its panel say so; it is drawn closed and gets no swing in plan.
+- **The revisions of a sheet or a drawing** (1.67.0, catalogue 1.58.0): `set_revisions` writes the issues of its document, the oldest
+  first: the last on the document itself, each earlier one as an `IfcDocumentInformation` of its own that an
+  `IfcDocumentInformationRelationship` "SupersededBy" relates to the document. They follow the document and go with it.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

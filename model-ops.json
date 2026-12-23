@@ -315,6 +315,7 @@
     "max_quantities": {"value": 50, "unit": "count", "applies": "both", "where": "set_quantities: quantities, the quantities written in one step"},
     "max_drawing_scale": {"value": 100000, "unit": "ratio", "applies": "both", "where": "create_drawing, update_drawing and set_material_style: target_scale, the denominator of the scale, more than 0 (0.5 for 2:1)"},
     "max_drawing_extent": {"value": 10000, "unit": "m", "applies": "both", "where": "create_drawing and update_drawing: the view volume's width, height and far, and a label's extent"},
+    "max_revisions": {"value": 50, "unit": "count", "applies": "both", "where": "set_revisions: the revisions of one document"},
     "max_labels": {"value": 500, "unit": "count", "applies": "both", "where": "create_drawing and update_drawing: labels"},
     "max_dimension_points": {"value": 100, "unit": "count", "applies": "both", "where": "create_dimension: points, at least 2"},
     "max_property_values": {"value": 250, "unit": "count", "applies": "both", "where": "set_properties: the values of a list value ({\"list\": [...]}), of each of a table's two lists (defining, defined) and of an enumeration's values given as a list"},
@@ -7180,6 +7181,58 @@
         {
           "tool": {"id": "Section A-A", "name": null, "identification": null, "target_view": null, "target_scale": null, "camera": null, "volume": null, "storey": null, "members": [], "labels": [{"element": "new-5", "text": "Wall", "position": [6, 0, 1.5], "extent": [1, 0.25]}], "sheet": null},
           "operation": {"tool": "update_drawing", "id": "Section A-A", "members": [], "labels": [{"element": "new-5", "text": "Wall", "position": [6, 0, 1.5], "extent": [1, 0.25]}]}
+        }
+      ]
+    },
+    {
+      "name": "set_revisions",
+      "since": "1.58.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Write the revisions of a sheet's or a drawing's document in the model, the earlier ones too.",
+      "description": "The issues of a document (document: the Identification of the IfcDocumentInformation of a sheet, else of a drawing), the oldest first and the one in force last: revision its mark (each once), date the day it was made (YYYY-MM-DD, or null) and description what changed. The last is written on the document itself (Revision, LastRevisionTime and Description). Each earlier one is an IfcDocumentInformation of its own with the same Identification and Name and no Scope, so that it is taken for no sheet and no drawing, and an IfcDocumentInformationRelationship with RelationshipType SupersededBy relates it (RelatingDocument) to the document. The list replaces what this operation wrote before, so give every revision; one of the same mark keeps its record, and [] takes the earlier ones away and leaves the document as it is. The earlier ones follow when update_drawing changes a drawing's identification, and go with a sheet or a drawing that goes. IFC2X3 is refused: upgrade the model first.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "set_revisions"},
+          "document": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "revisions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "revision": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+                "date": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+                "description": {"type": ["string", "null"], "maxLength": 200}
+              },
+              "required": ["revision"],
+              "additionalProperties": false
+            },
+            "maxItems": 50
+          }
+        },
+        "required": ["tool", "document", "revisions"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "document": {"type": ["string"]},
+          "revisions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {"revision": {"type": ["string"]}, "date": {"type": ["string", "null"]}, "description": {"type": ["string", "null"]}}
+            }
+          }
+        }
+      },
+      "limits": ["max_revisions", "text_length"],
+      "examples": [
+        {
+          "tool": {"document": "A-40-1-102", "revisions": [{"revision": "A", "date": "2026-10-01", "description": "First issue"}, {"revision": "B", "date": "2026-11-15", "description": "The door in the outer wall moved"}]},
+          "operation": {"tool": "set_revisions", "document": "A-40-1-102", "revisions": [{"revision": "A", "date": "2026-10-01", "description": "First issue"}, {"revision": "B", "date": "2026-11-15", "description": "The door in the outer wall moved"}]}
         }
       ]
     },

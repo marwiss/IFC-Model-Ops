@@ -42,6 +42,7 @@ SAME = {
     ("set_constituents", "name"): "the set has it already",
     ("set_constituents", "ids"): "the elements have the set already",
     ("create_coverings", "top"): "the wall's own top",
+    ("create_dormer", "name"): "Dormer is the default",
     ("create_property_line", "land_id"): "the site has it already",
     ("update_drawing", "sheet"): "the drawing is on it already",
     ("update_drawing", "target_scale"): "the drawing has it already",
