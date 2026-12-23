@@ -3276,7 +3276,7 @@
     {
       "name": "join_spaces",
       "since": "1.60.0",
-      "effect": "delete",
+      "effect": "change",
       "ref": "none",
       "server": true,
       "summary": "Make rooms one space when the wall between them is gone.",
