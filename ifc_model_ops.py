@@ -4616,7 +4616,7 @@ class _Schedules:
         was, before = self.nested_in(task), self.schedule_of(task)
         for r in list(self.m.get_inverse(task)):
             if r.is_a("IfcRelNests") and task in r.RelatedObjects:
-                self.take_out(r, task)
+                self.leave_relation(r, task)
         schedule = home if home.is_a("IfcWorkControl") else self.schedule_of(home)
         self.control_tasks(task, list(moved.values()), schedule, home == schedule)
         if home.is_a("IfcTask"):
@@ -4627,7 +4627,7 @@ class _Schedules:
             one = "RelatingControl" if home == schedule else "RelatingObject"
             mine, rel = (next(r for r in self.m.get_inverse(t) if r.is_a("IfcRelNests" if one == "RelatingObject" else "IfcRelAssignsToControl") and getattr(r, one) == home and t in r.RelatedObjects) for t in (task, beside))
             if mine != rel:
-                self.take_out(mine, task)
+                self.leave_relation(mine, task)
             rel.RelatedObjects = [x for o in rel.RelatedObjects if o != task for x in ((task, o) if o == beside else (o,))]
         for t in moved.values():
             self.note_working(t)
@@ -4640,7 +4640,7 @@ class _Schedules:
         for x in dict.fromkeys(x for x in (was, before, home, schedule) if x is not None):
             self.touch_old(x)
 
-    def take_out(self, rel, thing):
+    def leave_relation(self, rel, thing):
         """An object taken out of a relationship's many side, and the relationship removed when it was the last."""
         left = [o for o in rel.RelatedObjects if o != thing]
         if left:
@@ -4659,7 +4659,7 @@ class _Schedules:
                 if old and r.is_a("IfcRelAssignsTasks") and r.TimeForTask is not None and schedule is not None:
                     r.RelatingControl = schedule
                 elif t == task or r.RelatingControl != schedule:
-                    self.take_out(r, t)
+                    self.leave_relation(r, t)
         if root and not (old and self.old_time(task)[0] is not None):
             self.assign_task(schedule, task)
         elif root:  # last: the relationships of IFC2X3 stand in the file's order
@@ -28066,7 +28066,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         """A setback line made to keep its distances to a boundary, and to no other; None for none."""
         import ifcopenshell.guid
         for r in self.setback_relations(line):
-            self.take_out(r, line)
+            self.leave_relation(r, line)
         if boundary is None:
             return
         rel = next((r for r in self.m.get_inverse(boundary) if r.is_a("IfcRelAssignsToProduct") and r.RelatingProduct == boundary and r.Name == self.SETBACK), None)
