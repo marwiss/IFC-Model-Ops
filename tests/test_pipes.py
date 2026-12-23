@@ -312,14 +312,94 @@ class NetworkTest(unittest.TestCase):
                 boiler = run(model, {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcFlowTerminal" if schema == "IFC2X3" else "IfcBoiler", "at": [7.2, 3], "name": "Boiler", "shape": {"profile": "circle", "radius": 0.2, "depth": 2.5}},
                              {"tool": "create_port", "element": "new-1", "name": "Out", "at": [-0.2, 0, 2]}, {"tool": "connect_ports", "port": "new-2", "other": cs.own_ports(c)[1].GlobalId}).refs["new-1"]
                 was = [self.ends(cs, x) for x in (a, b, c)]
-                refused(self, model, "'Boiler' is connected to what moves and keeps its place", move(a, 0, 1, 0.5))
-                refused(self, model, "'Boiler' is connected to what moves and keeps its place", move(b, 0, 1))
+                refused(self, model, "'Boiler' is connected to what moves and keeps its place", move(a, 0, 0, 0.005))  # no room for two bends
+                refused(self, model, "'Boiler' is connected to what moves and keeps its place", move(c, 0, 1))
                 self.assertEqual([self.ends(cs, x) for x in (a, b, c)], was)
                 run(model, move(a, 1, 0))  # the last pipe takes it up before the boiler
                 self.assertEqual(self.ends(cs, c), [[5, 3, 2], [7, 3, 2]])
                 run(model, move(b, 0, 1, 0, boiler))
                 self.assertEqual([self.ends(cs, x) for x in (a, b, c)], [[[1, 1, 2], [5, 1, 2]], [[5, 1, 2], [5, 4, 2]], [[5, 4, 2], [7, 4, 2]]])
                 self.meet(cs, (a, b, c, boiler))
+                self.assertEqual(rule_errors(model), [])
+
+    def test_an_offset_with_two_bends(self):
+        """The last pipe before what keeps its place stays there and gets an offset (P-1567, 1.96.0)."""
+        for schema in SCHEMAS:
+            for by, angle in (((0, 1, 0), 90), ((0, 1, 0.5), 90), ((0, 0.12, 0), 45), ((-0.5, -0.25, 0), 60)):
+                for back in (False, True):
+                    with self.subTest(schema, by=by, back=back):
+                        last = [(4, 3, 2), (7, 3, 2)]
+                        model, cs, (a, b) = self.chain(schema, [(0, 3, 2), (4, 3, 2)], last)
+                        if back:  # the last pipe drawn the other way
+                            model = house(schema)
+                            cs = run(model, pipe([(0, 3, 2), (4, 3, 2)], TUBE, cls_of(schema), name="P1", ports={"flow": "along"}), pipe(last[::-1], TUBE, cls_of(schema), name="P2", ports={"flow": "against"}))
+                            a, b = cs.refs["new-1"], cs.refs["new-2"]
+                            run(model, {"tool": "connect_ports", "port": cs.own_ports(a)[1].GlobalId, "other": cs.own_ports(b)[1].GlobalId})
+                        boiler = run(model, {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcFlowTerminal" if schema == "IFC2X3" else "IfcBoiler", "at": [7.2, 3], "name": "Boiler", "shape": {"profile": "circle", "radius": 0.2, "depth": 2.5}},
+                                     {"tool": "create_port", "element": "new-1", "name": "Out", "at": [-0.2, 0, 2]}, {"tool": "connect_ports", "port": "new-2", "other": cs.own_ports(b)[0 if back else 1].GlobalId},
+                                     {"tool": "create_coverings", "ids": [b.GlobalId], "predefined_type": "INSULATION", "thickness": 0.03}).refs["new-1"]
+                        old = {x.id() for x in model.by_type("IfcFlowSegment")}
+                        # P1 lies along x: moved across itself it takes P2 along, which the boiler holds
+                        got = run(model, move(a, *by))
+                        new = [x for x in model.by_type("IfcFlowSegment") if x.id() not in old]
+                        bends = list(model.by_type("IfcFlowFitting"))
+                        self.assertEqual((len(new), len(bends)), (2, 2))
+                        self.meet(cs, [a, b, boiler] + new + bends)
+                        parts = [b] + new
+                        ends = [p for x in parts for p in (self.ends(cs, x)[0], self.ends(cs, x)[-1])]
+                        self.assertTrue([7, 3, 2] in ends and [round(4 + by[0], 6), round(3 + by[1], 6), round(2 + by[2], 6)] in ends, ends)
+                        for f in bends:
+                            self.assertEqual(len(cs.flow_links(f)), 2)
+                            line = cs.world_run(f)["pts"]
+                            ways = [core._cs_unit([q - p for p, q in zip(*x)]) for x in (line[:2], line[1:])]
+                            self.assertAlmostEqual(math.degrees(math.acos(core._cs_dot(*ways))), angle, 3)
+                            self.assertEqual(len(cs.insulations(f)), 1)
+                        # one way through, from P1 to the boiler, and every port has its flow
+                        seen, at = [], a
+                        while at is not None and len(seen) < 9:
+                            seen.append(at)
+                            at = next((o for p, _, o in cs.flow_links(at) if p.FlowDirection == "SOURCE"), None)
+                        self.assertEqual((len(seen), seen[-1]), (7, boiler))
+                        self.assertTrue(any("offset with two bends of %g degrees" % angle in n and "'Boiler' keeps its place" in n for n in got.notes), got.notes)
+                        self.assertEqual(rule_errors(model), [])
+
+    def test_the_flow_along_the_run(self):
+        """edit_port's along carries a flow on through the run, to a branch or equipment (P-1466, 1.96.0)."""
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs, pipes = self.chain(schema, [(0, 0, 2), (2, 0, 2)], [(2, 0, 2), (4, 0, 2)], [(4, 0, 2), (9, 0, 2)])
+                tap = run(model, pipe([(7, 2, 2), (7, 0.5, 2)], dict(TUBE, radius=0.03), cls_of(schema), name="Tap"),
+                          {"tool": "create_fitting", "kind": "tee", "segments": [pipes[2].GlobalId, "new-1"], "length": 0.2, "name": "T"}).refs["new-1"]
+                flows = lambda e: [p.FlowDirection for p in cs.own_ports(e)]  # noqa: E731
+                was, axis = [flows(x) for x in pipes], [round(c, 6) for c in core._cs_placement(cs.own_ports(pipes[0])[0].ObjectPlacement)[2]]
+                self.assertEqual(was, [["SINK", "SOURCE"]] * 3)
+                tapped, link = flows(tap), next(r for r in cs.port_links(cs.own_ports(pipes[0])[1]))
+                got = run(model, {"tool": "edit_port", "port": cs.own_ports(pipes[1])[0].GlobalId, "flow_direction": "SOURCE", "along": True})
+                self.assertEqual([flows(x) for x in pipes], [["SOURCE", "SINK"]] * 3)
+                self.assertEqual(flows(tap), tapped)
+                self.assertEqual((link.RelatingPort.FlowDirection, link.RelatedPort.FlowDirection), ("SOURCE", "SINK"))
+                self.assertEqual([round(c, 6) for c in core._cs_placement(cs.own_ports(pipes[0])[0].ObjectPlacement)[2]], [-c for c in axis])  # its Axis is the way the flow goes
+                self.assertTrue(any("not carried on past" in n and "'T'" in n for n in got.notes), got.notes)
+                self.assertTrue(any("carried on to" in n and "'P1'" in n and "'P3'" in n for n in got.notes), got.notes)
+                refused(self, model, "give flow_direction too", {"tool": "edit_port", "port": cs.own_ports(tap)[0].GlobalId, "name": "X", "along": True})
+                self.assertEqual(rule_errors(model), [])
+
+    def test_an_offset_before_a_fitting_that_stays(self):
+        """A bend that sits on the boiler stays with it, and the pipe before the bend gets the offset."""
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, c = house(schema), cls_of(schema)
+                cs = run(model, pipe([(0, 0, 2), (0, 3, 2)], TUBE, c, name="P1", ports={"flow": "along"}), pipe([(0, 3, 2), (4, 3, 2)], TUBE, c, name="P2"), pipe([(4, 3, 2), (4, 3, 1.6)], TUBE, c, name="P3", ports={"flow": "along"}),
+                         {"tool": "create_fitting", "kind": "bend", "segments": ["new-1", "new-2"], "radius": 0.15, "name": "F1"},
+                         {"tool": "create_fitting", "kind": "bend", "segments": ["new-2", "new-3"], "radius": 0.15, "name": "F2"})
+                p1, p2, p3, f1, f2 = (cs.refs["new-%d" % i] for i in range(1, 6))
+                tank = run(model, {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcFlowTerminal" if schema == "IFC2X3" else "IfcTank", "at": [4, 3], "name": "Tank", "shape": {"profile": "circle", "radius": 0.3, "depth": 1.6}},
+                           {"tool": "create_port", "element": "new-1", "name": "In", "at": [0, 0, 1.6]}, {"tool": "connect_ports", "port": "new-2", "other": next(p for p in cs.own_ports(p3) if not cs.port_links(p)).GlobalId}).refs["new-1"]
+                was = self.ends(cs, p3)
+                run(model, move(p1, -0.5, 0.6))  # P3 has no room for one, so P3 and F2 stay with the tank
+                self.assertEqual(len(model.by_type("IfcFlowFitting")), 4)
+                self.assertEqual(self.ends(cs, p3)[1], was[1])
+                self.meet(cs, [*model.by_type("IfcFlowSegment"), *model.by_type("IfcFlowFitting"), tank])
                 self.assertEqual(rule_errors(model), [])
 
     def test_what_another_party_answers_for(self):

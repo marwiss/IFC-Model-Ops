@@ -117,6 +117,39 @@ class BoardsTest(unittest.TestCase):
                     self.assertFalse([p for p in el.get_parts(stair) if p.is_a("IfcMember")])
                     self.assertEqual(rule_errors(model), [])
 
+    def test_a_nosing(self):
+        """How far the treads reach out in front of their risers (P-1466, 1.96.0): drawn, stated, read and changed."""
+        for schema in SCHEMAS:
+            for turn in (None, 90):
+                with self.subTest("%s %s" % (schema, turn)):
+                    model = house(schema)
+                    st = dict(STEPS, risers=10, landing=1.0, thickness=0.05, tread_thickness=0.04, riser_thickness=0.02, stringers={"thickness": 0.05}, nosing=0.03)
+                    if turn:
+                        st.update(turn="left", angle=turn)
+                    stair = run(model, element("IfcStair", at=[2, 2], rotation=0, stair=st, name="Oak")).refs["new-1"]
+                    flights = [p for p in el.get_parts(stair) if p.is_a("IfcStairFlight")]
+                    flights.sort(key=lambda f: f.Name)
+                    n, s = (5 if turn else 10), core._ChangeSet(model).scale
+                    volume = (n - 1) * 0.9 * (0.31 * 0.04 + 0.02 * 0.135)
+                    self.assertAlmostEqual(measure(flights[0])[0], volume, 5)
+                    self.assertAlmostEqual(min(p[0] for p in measure(flights[0])[1]), 2 - 0.03, 5)
+                    for e, name in [(stair, "Pset_StairCommon")] + [(f, "Pset_StairFlightCommon") for f in flights]:
+                        pset = el.get_pset(e, name)
+                        self.assertAlmostEqual(pset["TreadLength"] * s, 0.28, 6)
+                        if schema != "IFC2X3" or name == "Pset_StairFlightCommon":  # IFC2X3 has it for the flights only
+                            self.assertAlmostEqual(pset["NosingLength"] * s, 0.03, 6)
+                    now = core._ChangeSet(model).parameters(stair)["stair"]
+                    self.assertEqual((now["nosing"], now["tread_length"], now["tread_thickness"], now["riser_thickness"]), (0.03, 0.28, 0.04, 0.02))
+                    edit(model, stair, width=1.2)
+                    self.assertEqual(core._ChangeSet(model).parameters(stair)["stair"]["nosing"], 0.03)
+                    edit(model, stair, stair={"nosing": 0})
+                    self.assertIsNone(core._ChangeSet(model).parameters(stair)["stair"].get("nosing"))
+                    self.assertFalse((el.get_pset(flights[0], "Pset_StairFlightCommon") or {}).get("NosingLength"))
+                    self.assertFalse((el.get_pset(stair, "Pset_StairCommon") or {}).get("NosingLength"))
+                    refused(self, model, "a solid flight has none", element("IfcStair", at=[6, 6], stair=dict(STEPS, nosing=0.03)))
+                    refused(self, model, "less than the tread length", element("IfcStair", at=[6, 6], stair=dict(STEPS, tread_thickness=0.04, nosing=0.3)))
+                    self.assertEqual(rule_errors(model), [])
+
     def test_the_ends_of_the_rails(self):
         """start and end of a railing along a stair: down to the tread or the floor above, out to the flight's side, or open (P-1645)."""
         for schema in SCHEMAS:

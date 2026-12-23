@@ -13,6 +13,7 @@ import ifc_model_ops as core  # noqa: E402
 if importlib.util.find_spec("ifcopenshell") is None:
     raise unittest.SkipTest("needs IfcOpenShell")
 from test_core import rule_errors  # noqa: E402
+from test_geometry import measure  # noqa: E402
 from test_shapes import SCHEMAS, house, quantity, run  # noqa: E402
 from test_stairs import refused  # noqa: E402
 
@@ -44,6 +45,28 @@ class ArcTest(unittest.TestCase):
         for p, q in zip(a, b):
             for v, w in zip(p, q):
                 self.assertAlmostEqual(v, w, places)
+
+    def test_an_elements_own_profile(self):
+        """create_element's and edit_element's polygon with arcs (P-1466, 1.96.0)."""
+        make = lambda outline, **more: {"tool": "create_element", "storey": "Plan 1", "ifc_class": more.pop("cls", "IfcPlate"), "name": "P", "shape": dict({"profile": "polygon", "outline": outline, "depth": 0.1}, **more)}  # noqa: E731
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model = house(schema)
+                e = run(model, make(BAY)).refs["new-1"]
+                self.assertTrue(curve(e).is_a("IfcCompositeCurve" if schema == "IFC2X3" else "IfcIndexedPolyCurve"))
+                self.near(self.read(model, e), BAY)
+                self.assertAlmostEqual(quantity(e, "GrossVolume"), BAY_AREA * 0.1, 2)
+                run(model, {"tool": "edit_element", "id": e.GlobalId, "outline": circle(2, 2, 1), "base": 0.5})
+                self.near(self.read(model, e), circle(2, 2, 1))
+                self.assertAlmostEqual(quantity(e, "GrossVolume"), math.pi * 0.1, 2)
+                run(model, {"tool": "edit_element", "id": e.GlobalId, "shape": {"depth": 0.2}})
+                self.near(self.read(model, e), circle(2, 2, 1))
+                # a skirting with a rounded top round a corner, its outline given clockwise
+                s = run(model, make([[0, 0], [0, 0.08, 0.02 * (1 - H), 0.08 + 0.02 * H], [0.02, 0.1], [0.02, 0]], cls="IfcCovering", path=[[0, 0, 0], [3, 0, 0], [3, 2, 0]], depth=None)).refs["new-1"]
+                self.assertEqual(len(s.Representation.Representations[0].Items), 2)
+                self.assertAlmostEqual(measure(s)[0], (0.02 * 0.08 + math.pi * 0.02 ** 2 / 4) * 5, 3)
+                refused(self, model, "crosses itself", make([[0, 0], [4, 0, -0.5, 2], [4, 4], [0, 4]]))
+                self.assertEqual(rule_errors(model), [])
 
     def test_slab(self):
         for schema in SCHEMAS:

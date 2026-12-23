@@ -1051,6 +1051,11 @@ for every program that models through them: buttons and the mouse, code and AI, 
   ducts, also those that follow a turn, and the coverings of slabs and walls.
 - **Sub-contexts** (1.95.0): every step takes the model's own sub-context of a kind and an identifier and makes none beside its equal; a `Body` of the plan
   is no longer taken for the model's.
+- **An offset where a run is held** (1.96.0, catalogue 1.84.0): with `follow`, a move that reaches equipment, a terminal or what is nested in what stays
+  gives the last straight segment before it an offset with two bends, as large as there is room for, instead of being refused.
+- **Arcs in an element's own profile** (1.96.0): `shape.outline` of `create_element` and `outline` of `edit_element` take corners `[x, y, tx, ty]`, as slabs do.
+- **A stair's nosing** (1.96.0): `nosing` in `stair`, for treads of boards; NosingLength is in the stair's and its flights' property sets.
+- **The flow along a whole run** (1.96.0): `along` of `edit_port` carries it on through segments, fittings and valves to the next branch or equipment.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
