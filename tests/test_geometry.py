@@ -562,6 +562,58 @@ class FallsTest(GeometryTest):
         self.refused([self.deck(box, [[3, 4]], fall=1), {"tool": "create_slab_opening", "slab_id": "new-1", "outline": None, "at": [1, 1], "width": 1, "length": 1, "depth": 0.1, "side": None, "name": None}], "recess")
 
 
+class OffAxisTest(GeometryTest):
+    """Openings in a wall whose body lies beside its axis, as other programs draw them (1.62.0)."""
+
+    def off(self, how, y, schema):
+        """A wall of 4 x 3 x 0.2 m whose profile, or whose solid, is moved y metres sideways."""
+        model, cs = made([wall([0, 0], [4, 0]), wall([0, 5], [4, 5])], schema)
+        w = cs.refs["new-1"]
+        solid = next(r for r in w.Representation.Representations if r.RepresentationIdentifier == "Body").Items[0]
+        at = solid.SweptArea.Position if how == "profile" else solid.Position
+        xyz = list(at.Location.Coordinates)
+        at.Location = model.createIfcCartesianPoint([xyz[0], xyz[1] + y / cs.scale] + xyz[2:])
+        return model, cs, w
+
+    def test_through(self):
+        """An opening goes through, its door stands in the wall, and it still goes through when moved along the wall or into the other one."""
+        for schema in SCHEMAS:
+            for how in ("profile", "solid"):
+                for y in (0.1, -0.1, 0.5):
+                    with self.subTest(schema=schema, how=how, y=y):
+                        model, cs, w = self.off(how, y, schema)
+                        cs.apply([opening(w.GlobalId, fill="door")])
+                        self.assertAlmostEqual(measure(w)[0], 0.2 * (12 - 2), 6)
+                        door = cs.refs["new-%d" % cs.n_created]
+                        ys = [p[1] for p in measure(door)[1]]
+                        self.assertAlmostEqual((min(ys) + max(ys)) / 2.0, y, 4)
+                        self.assertEqual(rule_errors(model), [])
+                        if how == "profile":
+                            cs.apply([{"tool": "move_opening", "id": door.GlobalId, "wall_id": w.GlobalId, "offset": 2}])
+                            self.assertAlmostEqual(measure(w)[0], 0.2 * 10, 6)
+                            cs.apply([{"tool": "move_opening", "id": door.GlobalId, "wall_id": cs.refs["new-2"].GlobalId}])
+                            self.assertAlmostEqual(measure(cs.refs["new-2"])[0], 0.2 * 10, 6)
+                            cs.apply([{"tool": "move_opening", "id": door.GlobalId, "wall_id": w.GlobalId}])
+                            self.assertAlmostEqual(measure(w)[0], 0.2 * 10, 6)
+
+    def test_slab(self):
+        """An opening in a slab lies in the plan where it is asked for, wherever the slab's profile is drawn."""
+        slab = {"tool": "create_slab", "storey": "Plan 1", "outline": [[0, 0], [6, 0], [6, 4], [0, 4]], "thickness": 0.2, "name": "S"}
+        for how in ("profile", "solid"):
+            with self.subTest(how):
+                model, cs = made([slab])
+                e = cs.refs["new-1"]
+                solid = e.Representation.Representations[0].Items[0]
+                if how == "profile":
+                    solid.SweptArea = model.createIfcRectangleProfileDef("AREA", None, model.createIfcAxis2Placement2D(model.createIfcCartesianPoint([4 / cs.scale, 3 / cs.scale]), None), 6 / cs.scale, 4 / cs.scale)
+                else:
+                    x, y, z = solid.Position.Location.Coordinates
+                    solid.Position.Location = model.createIfcCartesianPoint([x + 1 / cs.scale, y + 1 / cs.scale, z])
+                cs.apply([{"tool": "create_slab_opening", "slab_id": e.GlobalId, "outline": None, "at": [5.5, 3.5], "width": 1, "length": 1, "depth": None, "side": None, "name": None}])
+                self.assertAlmostEqual(measure(e)[0], 0.2 * (24 - 1), 6)
+                self.assertEqual(max(p[0] for p in measure(e)[1]), 7.0)
+
+
 class PathBeamTest(GeometryTest):
     """create_element's shape.path (P-297)."""
 

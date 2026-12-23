@@ -7942,10 +7942,10 @@ class _Alignments:
     """Alignments of roads and railways written entity by entity: made and changed by their design parameters, stationed, and
     elements placed along them (1.62.0, catalogue 1.53.0). IFC 4.3 alone has them."""
 
-    MAX_ALIGNMENT_SEGMENTS = 500  # in plan, in profile and in the cant each
-    MAX_ALIGNMENT_LENGTH = 1000000.0
-    MAX_REFERENTS = 1000
-    MIN_ALIGNMENT_RADIUS = 1.0
+    MAX_ALIGNMENT_SEGMENTS = LIMITS["max_alignment_segments"]  # in plan, in profile and in the cant each
+    MAX_ALIGNMENT_LENGTH = float(LIMITS["max_alignment_length"])
+    MAX_REFERENTS = LIMITS["max_referents"]
+    MIN_ALIGNMENT_RADIUS = float(LIMITS["min_alignment_radius"])
     # The kinds of a segment as the operations name them, and IFC's.
     ALIGNMENT_PLAN = {"line": "LINE", "arc": "CIRCULARARC", "clothoid": "CLOTHOID", "bloss": "BLOSSCURVE", "cosine": "COSINECURVE", "sine": "SINECURVE",
                       "helmert": "HELMERTCURVE", "viennese": "VIENNESEBEND"}
@@ -8905,6 +8905,8 @@ class _Alignments:
         home = self.element_home(None) if op.get("storey") in (None, "") else self.spatial_parent(op["storey"])
         if home.is_a("IfcProject"):
             raise DataspatiumError("an element lies in a site, a facility or a part of one, or a storey, not in the project itself")
+        if "profile" not in curves:
+            raise DataspatiumError("the alignment %r has no heights, and IFC sweeps a profile along a line in space only (DirectrixIs3D); give it start_height and vertical with edit_alignment" % _ifc_text(a.Name))
         typ = self.element_type(op, cls)
         if shape["profile"] == "type":
             profiles = self.type_material(typ, "IfcMaterialProfileSet") if typ is not None else None
@@ -9195,7 +9197,14 @@ class _Layers:
             if rest:
                 a.AssignedItems = rest
             else:
-                self.m.remove(a)
+                self.drop_layer(a)
+
+    def drop_layer(self, a):
+        """A layer removed with the styles of an IfcPresentationLayerWithStyle that nothing else uses."""
+        styles = list(getattr(a, "LayerStyles", None) or ())
+        self.m.remove(a)
+        for s in styles:
+            self.drop(s)
 
     def op_assign_layer(self, op):
         """Elements' shapes, and those of their parts, on the presentation layer of a name, made when the model has none of it, and off the
@@ -9211,7 +9220,6 @@ class _Layers:
         have = self.layers_named(name) if name else []
         layer = have[0] if have else None
         on = {i.id() for i in reps} | {i.id() for r in reps for i in r.Items or ()}
-        old = [x for x in reps + [i for r in reps for i in r.Items or ()] if not (x.is_a("IfcRepresentation") and layer is not None and x.id() in {y.id() for y in layer.AssignedItems})]
         if layer is not None:  # not removed when it only held what now comes back to it
             layer.AssignedItems = [x for x in layer.AssignedItems if x.id() not in on] + reps
             for a in {a.id(): a for x in reps + [i for r in reps for i in r.Items or ()] for a in self.m.get_inverse(x) if a.is_a("IfcPresentationLayerAssignment") and a.id() != layer.id()}.values():
@@ -9219,9 +9227,9 @@ class _Layers:
                 if rest:
                     a.AssignedItems = rest
                 else:
-                    self.m.remove(a)
+                    self.drop_layer(a)
         else:
-            self.leave_layers(old)
+            self.leave_layers(reps + [i for r in reps for i in r.Items or ()])
             if name:
                 layer = self.m.create_entity("IfcPresentationLayerAssignment", Name=name, AssignedItems=reps)
         for key, attribute in (("description", "Description"), ("identifier", "Identifier")):
@@ -9256,7 +9264,7 @@ class _Layers:
         if other:
             keep, moved = other[0], {x.id(): x for a in found for x in a.AssignedItems}
             for a in found:
-                self.m.remove(a)
+                self.drop_layer(a)
             keep.AssignedItems = [x for x in keep.AssignedItems if x.id() not in moved] + list(moved.values())
             found = other
         for a in found:
@@ -9268,10 +9276,7 @@ class _Layers:
     def op_remove_layer(self, op):
         """A layer taken away; the elements on it stay, on no layer."""
         for a in self.the_layer(op)[1]:
-            styles = list(getattr(a, "LayerStyles", None) or ())
-            self.m.remove(a)
-            for s in styles:
-                self.drop(s)
+            self.drop_layer(a)
 
 
 class _FaceStyles:
@@ -10368,7 +10373,6 @@ class _Takeovers:
         holds it. A type the model holds (by its GlobalId) is the model's own. The place is `at`, z and rotation in the storey; left out,
         the element's own in its file."""
         import ifcopenshell
-        import ifcopenshell.api.project
         import ifcopenshell.guid
         lib = self.library(op)
         source = self.library_element(lib, op.get("element"))
@@ -10408,14 +10412,13 @@ class _Takeovers:
         # The element, its parts and what belongs to them in a file of their own, with new GlobalIds.
         own = ifcopenshell.file(schema=getattr(lib["file"], "schema_identifier", None) or lib["file"].schema)
         own.add(lib["file"].by_type("IfcProject")[0])
-        memo = {}
-        halfway = {p.id(): ifcopenshell.api.project.append_asset(own, library=lib["file"], element=p, reuse_identities=memo) for p, _w in parts}
+        halfway = dict(zip([p.id() for p, _w in parts], self.append_assets(own, lib["file"], [p for p, _w in parts])))
         kept = {x.id() for t in own.by_type("IfcTypeObject") for x in [t] + list(t.HasPropertySets or ())} | {x.id() for x in own.by_type("IfcProject")}
         for r in own.by_type("IfcRoot"):
             if r.id() not in kept:
                 r.GlobalId = ifcopenshell.guid.new()
-        top, memo = int(self.m.get_max_id() or 0), {}
-        made = {p.id(): ifcopenshell.api.project.append_asset(self.m, library=own, element=halfway[p.id()], reuse_identities=memo) for p, _w in parts}
+        top = int(self.m.get_max_id() or 0)
+        made = dict(zip(halfway, self.append_assets(self.m, own, list(halfway.values()))))
         self.adopt(top)
         for rel in [r for r in self.m.by_type("IfcRelDefinesByType") if r.id() > top]:
             for other in (getattr(rel.RelatingType, "Types", None) or getattr(rel.RelatingType, "ObjectTypeOf", None) or ()):
@@ -10516,7 +10519,7 @@ class _Takeovers:
 
 class _Framing:
     """The studs of a wall as an assembly (1.62.0)."""
-    MAX_FRAME_PARTS = 500
+    MAX_FRAME_PARTS = LIMITS["max_frame_parts"]
 
     def op_create_wall_framing(self, op):
         """The timber or steel frame of a wall of create_wall's form as an IfcElementAssembly with a ref, whose parts are IfcMembers and
@@ -10692,7 +10695,7 @@ class _Framing:
 
 class _Rebars:
     """Reinforcing bars bent along a path, and stirrups round a beam or a column (1.62.0)."""
-    MAX_BARS, BAR_SURFACES = 500, ("PLAIN", "TEXTURED")
+    MAX_BARS, BAR_SURFACES = LIMITS["max_bars"], ("PLAIN", "TEXTURED")
 
     def bar_fields(self, op, default):
         """The fields create_reinforcing_bar and create_stirrups share, checked before anything is made."""
@@ -14185,7 +14188,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         storey = self.container(wall)
         form = self.wall_form(wall)
         special = form is not None and (form["arc"] is not None or form["slant"] != 0.0)
-        cy = (form["y0"] + form["y1"]) / 2.0 if form is not None and form["arc"] is None and form["item"].SweptArea.is_a("IfcArbitraryClosedProfileDef") else 0.0
+        cy = self.wall_middle(wall, form, thickness)
         if special and form["arc"] is not None:
             matrix, span = self.arc_opening(form["arc"], offset, width, sill)
         elif special:
@@ -14236,6 +14239,21 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             outline = self.space_outline(b.RelatingSpace) if b.RelatingSpace.is_a("IfcSpace") and not self.is_second(b) else None
             if mid is not None and outline is not None and outline.boundary.distance(_topo_point(mid)) <= thickness * self.scale / 2.0 + 0.05:
                 self.bound(b.RelatingSpace, e, b.InternalOrExternalBoundary == "EXTERNAL")
+
+    def wall_middle(self, wall, form, thickness):
+        """How far off its axis the middle between a straight wall's faces lies, in file units, for an opening through it (1.62.0: also
+        where the profile or the solid is moved off the axis, as other programs draw a wall on its location line); 0 for a wall
+        whose faces cannot be read."""
+        if form is not None:
+            return (form["y0"] + form["y1"]) / 2.0 if form["arc"] is None else 0.0
+        item = _cs_clip_chain(self.body_item(wall)[1])[0] if self.body_item(wall)[1] is not None else None
+        if item is None or not item.is_a("IfcExtrudedAreaSolid"):
+            return 0.0
+        m, points = _cs_axes(item.Position), _cs_profile_points(item.SweptArea)
+        if not points or abs(abs(m[2][2]) - 1.0) > 1e-9:
+            return 0.0
+        across = [_cs_at(m, (p[0], p[1], 0.0))[1] for p in points]
+        return (min(across) + max(across)) / 2.0 if abs(max(across) - min(across) - thickness) <= self.u(0.001) else 0.0
 
     def recess_depth(self, op, wall, fill):
         """create_opening's depth (1.31.0): None for an opening through the wall; for a recess, an IfcOpeningElement RECESS that deep
@@ -25180,9 +25198,44 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         are removed, so that no personal data of the library comes into the model (owner_copies)."""
         self.owner_copies(top)
 
+    @staticmethod
+    def append_assets(target, source, elements):
+        """The elements of one file copied into another with what they have (IfcOpenShell's append_asset). append_asset takes any
+        profile the target has by the same name for the copied one, whatever its measures, so that two profiles of a name
+        (45x200 lying and standing, or another file's own HEA200) would give an element another shape: while it copies, a profile that
+        differs from the first of its name goes under a name of its own, and gets its name back in both files (1.62.0)."""
+        import ifcopenshell.api.project
+        same = lambda p: str(p.get_info(recursive=True, include_identifier=False))
+        groups, first, apart = {}, {}, {}
+        for p in source.by_type("IfcProfileDef"):
+            if p.ProfileName:
+                groups.setdefault(p.ProfileName, []).append(p)
+        for p in target.by_type("IfcProfileDef"):
+            if p.ProfileName in groups:
+                first.setdefault(p.ProfileName, p)
+        for name, profiles in groups.items():
+            kinds = {same(first[name]): name} if name in first else {}
+            for p in profiles if name in first or len(profiles) > 1 else ():
+                key = same(p)
+                if key not in kinds:
+                    kinds[key] = "%s apart %d" % (name, p.id()) if kinds else name
+                if kinds[key] != name:
+                    apart[p.id()] = (p, name, kinds[key])
+        top, memo = int(target.get_max_id() or 0), {}
+        try:
+            for p, _name, other in apart.values():
+                p.ProfileName = other
+            return [ifcopenshell.api.project.append_asset(target, library=source, element=e, reuse_identities=memo) for e in elements]
+        finally:
+            back = {other: name for _p, name, other in apart.values()}
+            for p, name, _other in apart.values():
+                p.ProfileName = name
+            for p in target.by_type("IfcProfileDef") if back else ():
+                if p.id() > top and p.ProfileName in back:
+                    p.ProfileName = back[p.ProfileName]
+
     def op_append_type(self, op):
         """A library's type copied into the model with what it has, keeping its GlobalId, and its origin (library_cite)."""
-        import ifcopenshell.api.project
         lib = self.library(op)
         lt = self.library_type(lib, op.get("type"))
         try:
@@ -25193,7 +25246,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             raise DataspatiumError("the model holds %s %r (#%d) with the GlobalId of the library's type already; update_type takes the library's version of it"
                                    % (held.is_a(), _ifc_text(getattr(held, "Name", None)), held.id()))
         top = int(self.m.get_max_id() or 0)
-        t = ifcopenshell.api.project.append_asset(self.m, library=lib["file"], element=lt)
+        t = self.append_assets(self.m, lib["file"], [lt])[0]
         self.adopt(top)
         self.library_cite(t, lib, lt)
         self.register(t)
@@ -25215,7 +25268,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                                    % (held.is_a(), _ifc_text(getattr(held, "Name", None)), held.id()))
         plib = self.project_library()
         top = int(self.m.get_max_id() or 0)
-        t = ifcopenshell.api.project.append_asset(self.m, library=lib["file"], element=lt)
+        t = self.append_assets(self.m, lib["file"], [lt])[0]
         self.adopt(top)
         for rel in list(getattr(t, "HasAssociations", None) or ()):
             if rel.is_a("IfcRelAssociatesLibrary"):

@@ -72,6 +72,17 @@ class FacilityTest(unittest.TestCase):
         self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
         self.refused(cs, element("Carriageway", "IfcStair", shape=None, stair=dict(stair, risers=None, riser_height=None)), "no storey above; give stair.rise")
 
+    def test_along_an_alignment(self):
+        """A profile swept along an alignment lies, without a storey given, in the model's only facility too."""
+        line = {"tool": "create_alignment", "name": "Line", "start": [0, 0], "direction": 0, "horizontal": [{"type": "line", "length": 30}]}
+        heights = {"start_height": 10, "vertical": [{"type": "gradient", "length": None, "start_gradient": 0.02}]}
+        shape = dict(BOX, depth=None, alignment={"id": "Line", "from": 0, "to": 20})
+        model, cs = self.made(ROAD, dict(line, **heights), element(None, "IfcKerb", at=None, z=None, rotation=None, shape=shape))
+        self.assertEqual(self.home(next(iter(model.by_type("IfcKerb")))), cs.refs["new-1"])
+        self.assertEqual(rule_errors(model), [])
+        _model, cs = self.made(ROAD, line)
+        self.refused(cs, element(None, "IfcKerb", at=None, z=None, rotation=None, shape=shape), "has no heights")
+
     def test_changed_after(self):
         """An element in a road is moved, copied and deleted as one in a storey."""
         model, cs = self.made(ROAD, element("Access road"))

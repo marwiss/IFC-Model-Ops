@@ -85,14 +85,15 @@ class AppendTest(unittest.TestCase):
         lib = house("IFC4")
         cs = run(lib, wall((0, 0), (3, 0), name="W"), {"tool": "create_wall_framing", "id": "new-1", "name": "F"}, pipe([(0, 5), (2, 5)], name="P", ports={"flow": "along"}))
         count = len(cs.refs["new-2"].IsDecomposedBy[0].RelatedObjects)
-        was = box(cs.refs["new-2"].IsDecomposedBy[0].RelatedObjects[-1])
+        was = sorted([round(c, 6) for c in box(x)[0]] for x in cs.refs["new-2"].IsDecomposedBy[0].RelatedObjects)  # a SET, in no order
         model = house("IFC4")
         cs = from_library(model, lib, {"tool": "append_element", "library": "Lib", "element": "F", "at": [0, 2]}, {"tool": "append_element", "library": "Lib", "element": "P", "at": [0, 0]})
         f, p = cs.refs["new-1"], cs.refs["new-2"]
         parts = f.IsDecomposedBy[0].RelatedObjects
         self.assertEqual(len(parts), count)
-        now = box(parts[-1])
-        self.assertEqual([round(now[0][k] - was[0][k], 3) for k in range(3)], [0, 2, 0])
+        now = sorted([round(c, 6) for c in box(x)[0]] for x in parts)
+        self.assertEqual([[round(b[k] - a[k], 3) for k in range(3)] for a, b in zip(was, now)], [[0, 2, 0]] * count)
+        self.assertEqual({p.ProfileName for f in (lib, model) for p in f.by_type("IfcRectangleProfileDef") if p.ProfileName}, {"45x200"}, "the plates' and the studs', each with its own sides")
         self.assertEqual({k: v[:2] for k, v in ports(cs, p).items()}, {"Start": ("SINK", [0, 0, 0]), "End": ("SOURCE", [2, 0, 0])})
         self.assertEqual(rule_errors(model), [])
         for ops, why in (({"element": "X"}, "has no element 'X'"), ({"element": lib.by_type("IfcMemberType")[0].GlobalId if lib.by_type("IfcMemberType") else "Y"}, "no "), ({"element": "Stud"}, "elements named")):
@@ -103,6 +104,23 @@ class AppendTest(unittest.TestCase):
 
 def cs_wall(model):
     return model.by_type("IfcWall")[0]
+
+
+class SameNameTest(unittest.TestCase):
+    def test_a_profile_the_model_has_of_the_name(self):
+        """A type and an element keep their own profile when the model has another one of its name."""
+        def beam(width):
+            return {"tool": "define_type", "kind": "beam", "name": "B%g" % width, "layers": None, "profile": {"profile": "rectangle", "x": width, "y": 0.4, "radius": None}, "material": None}
+        lib, model = house("IFC4"), house("IFC4")
+        run(lib, beam(0.2))
+        run(model, beam(0.3))
+        for f in (lib, model):
+            for p in f.by_type("IfcRectangleProfileDef"):
+                p.ProfileName = "P1"
+        t = from_library(model, lib, {"tool": "append_type", "library": "Lib", "type": "B0.2"}).refs["new-1"]
+        profile = t.HasAssociations[0].RelatingMaterial.MaterialProfiles[0].Profile
+        self.assertEqual((profile.ProfileName, profile.XDim), ("P1", 0.2))
+        self.assertEqual({p.ProfileName for f in (lib, model) for p in f.by_type("IfcRectangleProfileDef")}, {"P1"})
 
 
 class SpaceTest(unittest.TestCase):
