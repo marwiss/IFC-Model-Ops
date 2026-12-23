@@ -1041,7 +1041,7 @@
    "IfcColumn": 2,
    "IfcCourse": 1,
    "IfcDoor": 1,
-   "IfcElementQuantity": 10,
+   "IfcElementQuantity": 12,
    "IfcOpeningElement": 1,
    "IfcPropertySet": 10,
    "IfcRail": 1,
@@ -1051,7 +1051,7 @@
    "IfcRelConnectsElements": 1,
    "IfcRelConnectsPathElements": 5,
    "IfcRelContainedInSpatialStructure": 2,
-   "IfcRelDefinesByProperties": 20,
+   "IfcRelDefinesByProperties": 22,
    "IfcRelFillsElement": 1,
    "IfcRelNests": 8,
    "IfcRelSpaceBoundary1stLevel": 10,
@@ -1109,7 +1109,11 @@
     "storey": "Railway",
     "type": null,
     "material": null,
-    "quantities": {},
+    "quantities": {
+     "Qto_CourseBaseQuantities.GrossVolume": 662.19,
+     "Qto_CourseBaseQuantities.Length": 220.002,
+     "Qto_CourseBaseQuantities.Volume": 662.19
+    },
     "properties": {}
    },
    {
@@ -1134,7 +1138,10 @@
     "storey": "Railway",
     "type": null,
     "material": null,
-    "quantities": {},
+    "quantities": {
+     "Qto_RailBaseQuantities.Length": 220.003,
+     "Qto_RailBaseQuantities.Volume": 2.389
+    },
     "properties": {}
    },
    {
@@ -2207,25 +2214,25 @@
    [
     0,
     22,
-    "IfcRelSpaceBoundary2ndLevel",
+    "IfcElementQuantity",
     "3cW7v0GQ29xPY2oigtunAr"
    ],
    [
     0,
     23,
-    "IfcRelSpaceBoundary2ndLevel",
+    "IfcRelDefinesByProperties",
     "2NrE$HTjY8CQ9QpQPXPOWY"
    ],
    [
     0,
     24,
-    "IfcRelSpaceBoundary2ndLevel",
+    "IfcElementQuantity",
     "1wbsqap7YDeg9a79$Ji7y1"
    ],
    [
     0,
     25,
-    "IfcRelSpaceBoundary2ndLevel",
+    "IfcRelDefinesByProperties",
     "3l0daY8Qw5aPGpWqFX7trh"
    ],
    [
@@ -2267,25 +2274,25 @@
    [
     0,
     32,
-    "IfcPropertySet",
+    "IfcRelSpaceBoundary2ndLevel",
     "1W62s15pkFjwrxI30WlbgW"
    ],
    [
     0,
     33,
-    "IfcRelDefinesByProperties",
+    "IfcRelSpaceBoundary2ndLevel",
     "1UzQUoNJw4jOT5W_Nx4sDZ"
    ],
    [
     0,
     34,
-    "IfcPropertySet",
+    "IfcRelSpaceBoundary2ndLevel",
     "0x2OwPYsI1B8FRgljTV1nN"
    ],
    [
     0,
     35,
-    "IfcRelDefinesByProperties",
+    "IfcRelSpaceBoundary2ndLevel",
     "3yIYjbJ6I7SAS2HN4v8fP7"
    ],
    [
@@ -2335,6 +2342,30 @@
     43,
     "IfcRelDefinesByProperties",
     "255feMCpwFvxY0r1kQmdBh"
+   ],
+   [
+    0,
+    44,
+    "IfcPropertySet",
+    "1QpEGCyaA84A1mnfTV3unm"
+   ],
+   [
+    0,
+    45,
+    "IfcRelDefinesByProperties",
+    "0pBhZDyuMBTfiH5tB9cPi$"
+   ],
+   [
+    0,
+    46,
+    "IfcPropertySet",
+    "3t$IRbYvI5d9n$JGaWLpMh"
+   ],
+   [
+    0,
+    47,
+    "IfcRelDefinesByProperties",
+    "0bTfOzUU_2ehOug8k2Qkc3"
    ]
   ]
  }

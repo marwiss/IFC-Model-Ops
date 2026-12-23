@@ -266,12 +266,187 @@ class CornerTest(Close):
         third.StartDirection = third.StartDirection + 5e-5
         self.assertEqual([t is None for t in self.turns(model)], [True, False, True, False])
 
-    def test_a_profile_swept_past_a_corner(self):
-        model, _, _ = self.line()
-        cs = run(model, {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcCourse", "name": "Course", "shape": {"profile": "rectangle", "x": 4, "y": 1, "alignment": {"id": "Line", "to": 80}}})
-        self.assertTrue(any("past a corner of the line, 50 m along it" in n for n in cs.notes), cs.notes)
-        cs = run(model, {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcCourse", "name": "Next", "shape": {"profile": "rectangle", "x": 4, "y": 1, "alignment": {"id": "Line", "from": 50, "to": 80}}})
-        self.assertFalse(any("corner" in n for n in cs.notes), cs.notes)
+    # -- what is swept along the line past a corner is mitred there
+    BOX = {"profile": "rectangle", "x": 4, "y": 1}
+
+    def bent(self, turn, shape=None, sweep=None, milli=False, plan=None, ifc_class="IfcCourse", grade=0, **fields):
+        model = model_in(milli)
+        plan = plan or [{"type": "line", "length": 50}, {"type": "line", "length": 50, "turn": turn}]
+        run(model, alignment(plan=plan, **dict({"start": [0, 0], "direction": 0, "start_height": 10, "vertical": [{"type": "gradient", "length": None, "start_gradient": grade}]}, **fields)))
+        cs = run(model, {"tool": "create_element", "storey": "Plan 1", "ifc_class": ifc_class, "name": "Course", "shape": dict(shape or self.BOX, alignment=dict({"id": "Line"}, **(sweep or {})))})
+        return model, model.by_type(ifc_class)[0], cs
+
+    def pieces(self, e):
+        [rep] = e.Representation.Representations
+        return rep.RepresentationType, [i.is_a() for i in rep.Items]
+
+    def solid(self, brep):
+        """The volume of a faceted solid in its own points, which must be closed, its faces plane and turned outward."""
+        total, sides = 0.0, {}
+        for f in brep.Outer.CfsFaces:
+            loops = [[p.Coordinates for p in b.Bound.Polygon] for b in f.Bounds]
+            a, b, c = loops[0][:3]
+            n = core._cs_cross([q - p for p, q in zip(a, b)], [q - p for p, q in zip(b, c)])
+            for loop in loops:
+                for p, q in zip(loop, loop[1:] + loop[:1]):
+                    sides[(p, q)] = sides.get((p, q), 0) + 1
+                    self.assertLess(abs(core._cs_dot(n, [y - x for x, y in zip(a, p)])) / math.hypot(*n), 1e-5 * max(1, math.dist(a, p)))
+                for p, q in zip(loop[1:], loop[2:]):
+                    total += core._cs_dot(loop[0], core._cs_cross(p, q)) / 6
+        self.assertTrue(all(v == 1 and (q, p) in sides for (p, q), v in sides.items()))
+        return total
+
+    def quantities(self, e):
+        return next(iter(el.get_psets(e, qtos_only=True).values()))
+
+    def corners_of(self, e):
+        return [[c * core.ChangeSet(e.file).scale for c in p.Coordinates] for i in e.Representation.Representations[0].Items if i.is_a("IfcFacetedBrep")
+                for f in i.Outer.CfsFaces for b in f.Bounds for p in b.Bound.Polygon]
+
+    def test_a_mitre_at_a_corner(self):
+        for milli in (False, True):
+            for turn in (90, -90):
+                model, e, cs = self.bent(turn, milli=milli)
+                s = 1000 if milli else 1
+                self.assertEqual(self.pieces(e), ("SolidModel", ["IfcSectionedSolidHorizontal", "IfcFacetedBrep", "IfcFacetedBrep", "IfcSectionedSolidHorizontal"]))
+                self.assertFalse(any("corner" in n for n in cs.notes), cs.notes)
+                first, before, after, last = e.Representation.Representations[0].Items
+                stops = [p.Location.DistanceAlong.wrappedValue / s for i in (first, last) for p in i.CrossSectionPositions]
+                self.near(stops, (0, 47.95, 52.05, 100))
+                self.near((self.solid(before) / s ** 3, self.solid(after) / s ** 3), (8.2, 8.2), 1e-6)
+                side = math.copysign(1, turn)
+                points = self.corners_of(e)
+                for p in ((52, -2 * side, 9.5), (48, 2 * side, 10.5)):  # the mitre's outer and inner corner
+                    self.assertLess(min(math.dist(p, q) for q in points), 1e-6)
+                self.near([f(p[0] for p in points) for f in (min, max)], (47.95, 52))
+                q = self.quantities(e)
+                self.near([q[k] for k in ("Length", "Width", "Thickness")], (100 * s, 4 * s, s))
+                self.near((q["GrossVolume"], q["Volume"]), (400, 400), 1e-4)
+                self.assertEqual((rule_errors(model), self.unused(model)), ([], []))
+
+    def test_the_pieces_meet_the_swept_solids(self):
+        """IfcOpenShell's own section of the solid where it stops is the end of the mitred piece."""
+        model, e, _ = self.bent(30, sweep={"offset_lateral": 1, "offset_vertical": -0.5}, grade=0.05)
+        rep = e.Representation.Representations[0]
+        items = rep.Items
+        ends = [{tuple(p.Coordinates) for p in b.Outer.CfsFaces[k].Bounds[0].Bound.Polygon} for b, k in ((items[1], 0), (items[2], 1))]
+        settings = ifcopenshell.geom.settings()
+        settings.set("use-world-coords", True)
+        for i, end in ((0, ends[0]), (3, ends[1])):
+            rep.Items = [items[i]]
+            v = ifcopenshell.geom.create_shape(settings, e).geometry.verts
+            drawn = list(zip(v[0::3], v[1::3], v[2::3]))
+            for p in end:
+                self.assertLess(min(math.dist(p, q) for q in drawn), 1e-4)
+        rep.Items = items
+
+    def test_volume_of_a_profile_beside_the_line(self):
+        t = 2 * math.tan(math.radians(30))
+        for lateral, volume in ((3, 4 * (100 - 3 * t)), (-3, 4 * (100 + 3 * t))):
+            model, e, _ = self.bent(60, sweep={"offset_lateral": lateral})
+            self.near([self.quantities(e)["Volume"]], [volume], 1e-5)
+            items = e.Representation.Representations[0].Items
+            pieces = [p.Location.DistanceAlong.wrappedValue for i in (items[0], items[-1]) for p in i.CrossSectionPositions]
+            drawn = 4 * (pieces[1] - pieces[0] + pieces[3] - pieces[2]) + sum(self.solid(i) for i in items[1:3])
+            self.near([drawn], [volume], 1e-5)
+
+    def test_profiles(self):
+        outline = [[0, 0], [2, 0], [2, 0.5], [1, 0.3], [1, 1], [0, 1]]
+        area, tube = 1.4, 0.3 * 0.2 - 0.28 * 0.18 + (4 - math.pi) * (0.01 ** 2 - 0.02 ** 2)
+        way = {"polygon": None, "circle": 100, "rectangle_hollow": 100}
+        for shape, face in (({"profile": "polygon", "outline": outline}, area), ({"profile": "circle", "radius": 0.5}, math.pi / 4),
+                            ({"profile": "rectangle_hollow", "x": 0.3, "y": 0.2, "wall": 0.01, "fillet": 0.01, "outer_fillet": 0.02}, tube)):
+            with self.subTest(shape["profile"]):
+                model, e, _ = self.bent(50, shape, ifc_class="IfcBeam")
+                q, items = self.quantities(e), e.Representation.Representations[0].Items
+                self.near([q["CrossSectionArea"]], [face], 1e-7)
+                self.assertGreater(self.solid(items[1]), 0)
+                if way[shape["profile"]]:
+                    self.near([q["GrossVolume"]], [face * way[shape["profile"]]], 1e-5)
+                else:
+                    drawn = face * (sum(b - a for a, b in [[p.Location.DistanceAlong.wrappedValue for p in i.CrossSectionPositions] for i in (items[0], items[3])])) + self.solid(items[1]) + self.solid(items[2])
+                    self.near([q["GrossVolume"]], [drawn], 1e-5)
+                self.near([q["GrossSurfaceArea"] - q["OuterSurfaceArea"]], [2 * face], 1e-7)
+                self.assertEqual((rule_errors(model), self.unused(model)), ([], []))
+        for name, wide in (("u", 0.1), ("i", 0.1), ("t", 0.1), ("l", 0.1)):
+            model, e, _ = self.bent(45, {"profile": name, "x": wide, "y": 0.2, "wall": 0.01, "flange": 0.015 if name != "l" else None, "fillet": 0.01}, ifc_class="IfcBeam")
+            cs = core.ChangeSet(model)
+            rings = cs.profile_rings(cs.swept_along(e)["profile"])
+            face = abs(sum(a[0] * b[1] - a[1] * b[0] for a, b in zip(rings[0], rings[0][1:] + rings[0][:1]))) / 2
+            self.near([face], [self.quantities(e)["CrossSectionArea"]], 1e-5, name)
+            self.assertGreater(self.solid(e.Representation.Representations[0].Items[1]), 0)
+
+    def test_two_corners_a_curve_and_a_cant(self):
+        plan = [{"type": "line", "length": 50}, {"type": "arc", "length": 30, "start_radius": 20, "turn": 40}, {"type": "line", "length": 40, "turn": -70}]
+        model, e, _ = self.bent(0, plan=plan)
+        self.assertEqual(len(self.pieces(e)[1]), 7)
+        self.near([self.quantities(e)["Volume"]], [480], 1e-2)
+        self.assertEqual(rule_errors(model), [])
+        model, e, _ = self.bent(30, cant=[{"type": "constant", "length": None, "right": [0.1, 0.1]}], rail_head_distance=1.5, sweep={"follow": "cant"})
+        self.assertEqual(len(self.pieces(e)[1]), 4)
+        self.near([self.quantities(e)["Volume"]], [400], 1e-3)
+        for i in e.Representation.Representations[0].Items[1:3]:
+            self.assertGreater(self.solid(i), 2)
+
+    def test_a_type_with_another_profile(self):
+        model = model_in()
+        run(model, alignment(plan=[{"type": "line", "length": 50}, {"type": "line", "length": 50, "turn": 90}], start_height=0, vertical=[{"type": "gradient", "length": None, "start_gradient": 0}]),
+            {"tool": "define_type", "kind": "beam", "name": "B", "profile": {"profile": "rectangle", "x": 0.2, "y": 0.4}, "material": "Steel"},
+            {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcBeam", "name": "Beam", "type": "new-2", "shape": {"profile": "type", "alignment": {"id": "Line"}}})
+        [e] = model.by_type("IfcBeam")
+        self.near([self.quantities(e)["NetVolume"]], [8], 1e-6)
+        run(model, {"tool": "edit_type", "id": model.by_type("IfcBeamType")[0].GlobalId, "profile": {"profile": "rectangle", "x": 0.6, "y": 0.4}})
+        self.assertEqual(len(self.pieces(e)[1]), 4)
+        self.near([self.quantities(e)["NetVolume"]], [24], 1e-6)
+        self.assertEqual((rule_errors(model), self.unused(model)), ([], []))
+
+    @unittest.skipUnless(importlib.util.find_spec("ifc5d"), "needs ifc5d")
+    def test_measured_exactly(self):
+        for shape in (self.BOX, {"profile": "circle", "radius": 0.5}):
+            model, e, _ = self.bent(90, shape)
+            volume = self.quantities(e)["Volume"]
+            run(model, {"tool": "compute_quantities", "ids": [e.GlobalId]})
+            self.near([self.quantities(e)["Volume"], self.quantities(e)["GrossVolume"]], [volume, volume], 1e-9)
+
+    def test_a_kerb(self):
+        model, e, _ = self.bent(90, {"profile": "rectangle", "x": 0.15, "y": 0.3}, ifc_class="IfcKerb", sweep={"offset_lateral": 4})
+        q = self.quantities(e)
+        self.near([q[k] for k in ("Length", "Width", "Height", "Volume")], (100, 0.15, 0.3, 0.045 * 92), 1e-6)
+
+    def test_where_no_mitre_fits(self):
+        near = [{"type": "line", "length": 50}, {"type": "line", "length": 2, "turn": 60}, {"type": "line", "length": 50, "turn": 60}]
+        for words, fields, note, items in (("too sharp", {"turn": 130}, "50 m", 1), ("near the end", {"turn": 90, "sweep": {"to": 51}}, "50 m", 1), ("close together", {"turn": 0, "plan": near}, "52 m", 4)):
+            with self.subTest(words):
+                model, e, cs = self.bent(**fields)
+                self.assertTrue(any("past a corner of the line, %s along it, without a mitre" % note in n for n in cs.notes), cs.notes)
+                self.assertEqual(len(self.pieces(e)[1]), items)
+                self.assertNotIn("Volume", self.quantities(e))
+                self.assertEqual(rule_errors(model), [])
+        model, e, cs = self.bent(90, sweep={"from": 50})
+        self.assertEqual((self.pieces(e), [n for n in cs.notes if "corner" in n]), (("AdvancedSweptSolid", ["IfcSectionedSolidHorizontal"]), []))
+
+    def test_the_mitres_follow_the_line(self):
+        level = [{"type": "gradient", "length": None, "start_gradient": 0.01}]
+        plan = lambda *turns: [{"type": "line", "length": 50}] + [{"type": "line", "length": 50 / len(turns), "turn": t} for t in turns]  # noqa: E731
+        for words, change, items, volume in (("moved", {"start": [10, 20]}, 4, 400), ("another turn", {"horizontal": plan(-30)}, 4, 400), ("one more", {"horizontal": plan(20, 30)}, 7, 400),
+                                             ("smooth", {"horizontal": plan(None)}, 1, 400), ("leaning", {"vertical": level}, 4, 400 * math.hypot(1, 0.01))):
+            with self.subTest(words):
+                model, e, _ = self.bent(90)
+                guid = e.GlobalId
+                run(model, dict({"tool": "edit_alignment", "id": "Line"}, **change))
+                fresh, twin, _ = self.bent(90)
+                run(fresh, {"tool": "delete_elements", "ids": [twin.GlobalId], "confirm": True}, dict({"tool": "edit_alignment", "id": "Line"}, **change),
+                    {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcCourse", "name": "Course", "shape": dict(self.BOX, alignment={"id": "Line"})})
+                e, twin = model.by_guid(guid), fresh.by_type("IfcCourse")[0]
+                self.assertEqual((self.pieces(e), len(self.pieces(e)[1])), (self.pieces(twin), items))
+                for p, q in zip(self.corners_of(e), self.corners_of(twin)):
+                    self.near(p, q)
+                self.near([self.quantities(e)["Volume"]], [volume], 1e-5)
+                self.assertEqual((rule_errors(model), self.unused(model)), ([], []))
+        model, e, _ = self.bent(0, plan=[{"type": "line", "length": 100}])
+        self.assertEqual(len(self.pieces(e)[1]), 1)
+        run(model, {"tool": "edit_alignment", "id": "Line", "horizontal": plan(90)})
+        self.assertEqual(len(self.pieces(model.by_type("IfcCourse")[0])[1]), 4)
 
     def test_refusals(self):
         line = {"type": "line", "length": 10}
