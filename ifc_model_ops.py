@@ -33567,6 +33567,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         if self._base is None:
             self._base = {e.id(): (e.GlobalId, e.is_a()) for e in self.m.by_type("IfcRoot")}
         previous = self.owner_settings()
+        void = self.take_void_definitions()
         try:
             self.apply_all(ops)
             mark = self.step_mark()
@@ -33575,6 +33576,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 self.owner_copies(mark["top"])
         finally:
             self.restore_owner_settings(previous)
+            self.give_void_definitions(void)
         if self.owner is not None:
             # The API makes some relationships without an owner history; IFC2X3 requires one on every IfcRoot.
             for e in self.m.by_type("IfcRoot"):
@@ -33583,6 +33585,36 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         self.stamp_history()
         self.guid_changes = self.base_changes()
         self.step_log.append(self.step_record(mark, 0, None))
+
+    def take_void_definitions(self):
+        """A relationship whose property set is not in the file (IfcRelDefinesByProperties without RelatingPropertyDefinition, as
+        IfcOpenShell reads a reference to a missing record) defines nothing, but IfcOpenShell reads its name for every object it is
+        on (add_pset, add_qto, get_psets) and fails (1.67.0). Its objects are taken from it while the change set works:
+        [(the relationship's STEP id, its objects' STEP ids)] for give_void_definitions, which leaves the file as it was."""
+        out = []
+        for rel in self.m.by_type("IfcRelDefinesByProperties"):
+            if rel.RelatingPropertyDefinition is None and rel.RelatedObjects:
+                out.append((rel.id(), [x.id() for x in rel.RelatedObjects]))
+                rel.RelatedObjects = []
+        return out
+
+    def give_void_definitions(self, void):
+        """The objects take_void_definitions took, given back, but those the change set deleted; a relationship left with none goes."""
+        def there(i, cls):
+            try:
+                e = self.m.by_id(i)
+            except RuntimeError:
+                return None
+            return e if e.is_a(cls) else None
+        for i, ids in void:
+            rel = there(i, "IfcRelDefinesByProperties")
+            if rel is None:
+                continue
+            objects = [x for x in (there(k, "IfcObjectDefinition") for k in ids) if x is not None]
+            if objects:
+                rel.RelatedObjects = objects
+            else:
+                self.m.remove(rel)
 
     def base_changes(self):
         """guid_changes (1.59.0): every rooted object the model had before the change set, a relationship and a property set too, that is gone
