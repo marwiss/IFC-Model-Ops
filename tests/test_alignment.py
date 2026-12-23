@@ -15,6 +15,7 @@ import ifc_model_ops as core  # noqa: E402
 if importlib.util.find_spec("ifcopenshell") is None:
     raise unittest.SkipTest("needs IfcOpenShell")
 import ifcopenshell  # noqa: E402
+import numpy as np  # noqa: E402
 import ifcopenshell.api.unit  # noqa: E402
 import ifcopenshell.geom  # noqa: E402
 import ifcopenshell.util.element as el  # noqa: E402
@@ -645,6 +646,28 @@ class PositionTest(Close):
         run(old, {"tool": "delete_elements", "ids": [ids["B"]], "confirm": True})
         self.assertEqual(rule_errors(old), [])
 
+    def test_what_is_swept(self):
+        """An element swept along a line is in its relationship (P-1991, 1.102.0), when the line changes, and leaves it when it is moved or deleted."""
+        model = model_in()
+        layer = {"tool": "create_element", "ifc_class": "IfcCourse", "shape": {"profile": "polygon", "outline": [[-1, -0.5], [1, -0.5], [1, 0], [-1, 0]], "alignment": {"id": "Line"}}}
+        run(model, straight(start_height=5, start_station=0, vertical=[{"type": "gradient", "length": None, "start_gradient": 0}]), dict(layer, name="Top"), dict(layer, name="Base"),
+            dict(self.COLUMN, name="A"), {"tool": "place_along", "ids": ["new-4"], "alignment": "Line", "distance": 20})
+        self.assertEqual(self.related(model), {"Line": ["0+000.000", "A", "Base", "Top"]})
+        self.assertEqual(len(model.by_type("IfcRelPositions")), 1)
+        for e in model.by_type("IfcCourse"):  # SPS005 and SPS007, the rules in force
+            self.assertEqual([len(e.ContainedInStructure), len(e.PositionedRelativeTo)], [1, 1])
+        run(model, {"tool": "edit_alignment", "id": "Line", "start": [500, 0]})
+        self.assertEqual(self.related(model), {"Line": ["0+000.000", "A", "Base", "Top"]})
+        top, base = [next(e for e in model.by_type("IfcCourse") if e.Name == n) for n in ("Top", "Base")]
+        cs = run(model, {"tool": "transform_elements", "ids": [top.GlobalId], "dx": 3})
+        self.assertEqual(self.related(model), {"Line": ["0+000.000", "A", "Base"]})
+        self.assertEqual([("IfcRelPositions" in n, "place_along" in n) for n in cs.notes if "was moved" in n], [(True, False)], cs.notes)
+        run(model, {"tool": "copy_elements", "ids": [base.GlobalId], "dx": 0, "dy": 5})
+        self.assertEqual(self.related(model), {"Line": ["0+000.000", "A", "Base"]}, "a copy beside the line is not placed by it")
+        run(model, {"tool": "delete_elements", "ids": [base.GlobalId], "confirm": True})
+        self.assertEqual(self.related(model), {"Line": ["0+000.000", "A"]})
+        self.assertEqual(rule_errors(model), [])
+
     def test_another_programs(self):
         """An element with a local placement that a file relates to the line, and one related to a station."""
         model, ids = self.two()
@@ -783,6 +806,37 @@ class VolumeTest(Close):
                     self.assertEqual([(r["id"], r["guid"], r["qto"], r["quantity"], r["was"]) for r in found], [(e.id(), e.GlobalId, "Own", "NetVolume", was)])
                     self.near([found[0]["now"]], [volume], 0.002 * volume)
                     self.assertEqual((core.volumes_along(model, ids=[e.id()]), core.volumes_along(model, ids=[])), (found, []))
+
+    def test_with_a_kernel_that_is_right(self):
+        """The volume that IfcOpenShell 0.9.0 gave is found also with a kernel that draws no stray faces, as the browser's (P-1930, 1.102.0)."""
+        import types
+        import ifcopenshell.api.pset as pset
+        from unittest import mock
+        real = ifcopenshell.geom.create_shape
+
+        def mended(settings, e):
+            held = real(settings, e)
+            g, along = held.geometry, core._solids_along(e.file)
+            items, faces = np.asarray(g.item_ids), np.asarray(g.faces).reshape(-1, 3)
+            keep = np.ones(len(faces), dtype=bool)
+            for i in along & set(items.tolist()):
+                rows = np.flatnonzero(items == i)
+                keep[rows] = ~core._stray_caps(np.asarray(g.verts).reshape(-1, 3), faces[rows])
+            return types.SimpleNamespace(held=held, geometry=types.SimpleNamespace(verts=g.verts, faces=tuple(faces[keep].ravel().tolist()), item_ids=tuple(items[keep].tolist())))
+        for outline, plan, volume in self.cases():
+            for at in ((0, 0), (5, -3), self.PLACES[1]):
+                model, e = self.swept(at, "IfcCourse", outline, plan)
+                shape = real(ifcopenshell.geom.settings(), e)
+                strays = len(core._kernel_mesh(shape.geometry, core._solids_along(model))[1]) * 3 < len(shape.geometry.faces)
+                if not strays:
+                    self.skipTest("the kernel here draws none")
+                raws = [abs(core._plain_volume(shape.geometry)), core._mesh_volume(*core._kernel_mesh(shape.geometry, ()))]
+                with mock.patch.object(ifcopenshell.geom, "create_shape", mended):
+                    for was in raws:
+                        pset.edit_qto(model, qto=pset.add_qto(model, product=e, name="Own"), properties={"NetVolume": was})
+                        self.assertEqual([r["was"] for r in core.volumes_along(model)], [was])
+                    pset.edit_qto(model, qto=pset.add_qto(model, product=e, name="Own"), properties={"NetVolume": volume * 1.001})
+                    self.assertEqual(core.volumes_along(model), [], "another program's rounding is not it")
 
 
 class SweepTest(Close):

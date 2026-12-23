@@ -57,6 +57,22 @@ def loose(model):
 
 
 class StructureTest(unittest.TestCase):
+    def test_the_nodes_names(self):
+        """node_names (P-1989, 1.102.0): what is made at the ends is named so, and a node of the model keeps its name."""
+        for schema in SCHEMAS:
+            model = house(schema)
+            run(model, op("create_structural_model", name="Frame"), op("create_structural_connection", name="A", at=[0, 0, 0]),
+                op("create_structural_member", start=[0, 0, 0], end=[0, 0, 4], node_names=["Knut 1", "Knut 2"]),
+                op("create_structural_member", start=[0, 0, 4], end=[6, 0, 4], node_names=[None, " Knut 3 "]),
+                op("create_structural_member", start=[6, 0, 4], end=[6, 0, 0], node_names=None),
+                op("create_structural_member", start=[6, 0, 0], end=[9, 0, 0], node_names=[None, None]))
+            self.assertEqual({n: r["at"] for n, r in facts(model)["nodes"].items()},
+                             {"A": [0, 0, 0], "Knut 2": [0, 0, 4], "Knut 3": [6, 0, 4], "Node 1": [6, 0, 0], "Node 2": [9, 0, 0]})
+            self.assertEqual(rule_errors(model), [])
+            for words, fields in (("two names", {"node_names": ["Knut 9"]}), ("two names", {"node_names": [1, 2]}), ("two names", {"node_names": "AB"}),
+                                  ("is for a line member", {"start": None, "end": None, "outline": [[0, 0, 4], [6, 0, 4], [6, 5, 4]], "node_names": ["a", "b"]})):
+                refused(self, model, words, dict(op("create_structural_member", start=[0, 0, 0], end=[0, 5, 0]), **fields))
+
     def test_a_frame_in_every_schema(self):
         for schema in SCHEMAS:
             with self.subTest(schema):

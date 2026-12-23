@@ -1366,6 +1366,39 @@ class DormerTest(unittest.TestCase):
         op.update(kw)
         return op
 
+    def test_the_parts_names(self):
+        """part_names (P-1988, 1.102.0): the words follow the dormer's name, and one with a comma without a space; what is left out is the core's."""
+        def names(**fields):
+            model, cs = self.house(self.dormer(window_width=1.0, **fields))
+            dormer = cs.refs["new-2"]
+            self.assertEqual(rule_errors(model), [])
+            return sorted(e.Name for e in self.parts(dormer)) + sorted(e.Name for c in ("IfcOpeningElement", "IfcWindow") for e in model.by_type(c))
+        own = ["Dormer 1", "Dormer 2", "Dormer cheek wall 1", "Dormer cheek wall 2", "Dormer front wall", "Dormer opening"]
+        self.assertEqual(names()[:6], own)
+        self.assertEqual(names(part_names=None), names(part_names={"front": None, "window": " "}))
+        got = names(name="Kupa", part_names={"front": ", front", "cheek": ", sidovägg", "opening": ", öppning", "window": "fönster"})
+        self.assertEqual(got[:5], ["Kupa 1", "Kupa 2", "Kupa, front", "Kupa, sidovägg 1", "Kupa, sidovägg 2"])
+        self.assertTrue({"Kupa fönster", "Kupa, öppning"} <= set(got), got)
+        self.assertLessEqual(max(len(n) for n in names(name="K" * 200, part_names={"cheek": "s" * 60})), 255)
+
+    def test_the_largest_that_fits(self):
+        """The refusal of a dormer that does not fit says how high or how wide it may be, and such a one does fit (P-1988, 1.102.0)."""
+        import re
+        for fields in ({"height": 3.5}, {"height": 2.9, "width": 3}, {"center": 0.6}, {"width": 12, "height": 1.0}, {"center": -5}):
+            with self.subTest(fields):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    self.house(self.dormer(**fields))
+                said = str(caught.exception)
+                self.assertIn("does not fit on the roof's face toward -y", said)
+                found = re.findall(r"at most ([\d.]+) m (high|wide)", said)
+                self.assertEqual("; it fits at most" in said, bool(found), said)
+                self.assertEqual(bool(found), fields.get("center") != -5, said)
+                for value, which in found:
+                    key = {"high": "height", "wide": "width"}[which]
+                    self.house(self.dormer(**dict(fields, **{key: float(value)})))
+                    with self.assertRaises(core.ModelOpsError):
+                        self.house(self.dormer(**dict(fields, **{key: float(value) + 0.05})))
+
     def house(self, *ops):
         model = base_model()
         cs = core.ChangeSet(model)
@@ -3786,6 +3819,29 @@ class SiteGridTest(unittest.TestCase):
                 self.assertTrue(any("grid 'Plan grid': 1 moved, 1 renamed, 2 added, 1 removed; it has 2 U axes (A to C) and 3 V axes (1 to 2)" in n for n in cs.notes), cs.notes)
                 self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
                 self.assertEqual(rule_errors(model), [])
+
+    def test_edit_grid_extended(self):
+        """extend: the axes that cross a moved one still reach it, with what they had past it (P-1990, 1.102.0)."""
+        def moved(changes, extend=True, schema="IFC4", more=()):
+            model, g, _ = self.grid_with_column(schema)
+            cs = core.ChangeSet(model)
+            cs.apply(list(more) + [dict({"tool": "edit_grid", "grid": "Plan grid", "changes": changes}, **({} if extend is None else {"extend": extend}))])
+            self.check_footprint(g)
+            self.assertEqual([p for p in model.by_type("IfcCartesianPoint") if not model.get_total_inverses(p)], [], "no point left behind")
+            self.assertEqual(rule_errors(model), [])
+            return self.lines(g), [n for n in cs.notes if "made longer" in n]
+        was = {"A": [[0, -1], [0, 11]], "B": [[6, -1], [6, 11]], "1": [[-1, 0], [7, 0]], "2": [[-1, 10], [7, 10]]}
+        for schema in ("IFC4X3_ADD2", "IFC4", "IFC2X3"):
+            lines, notes = moved([{"tag": "B", "move": [4, 0]}], schema=schema)
+            self.assertEqual(lines, dict(was, **{"B": [[10, -1], [10, 11]], "1": [[-1, 0], [11, 0]], "2": [[-1, 10], [11, 10]]}))
+            self.assertEqual(notes, ["grid 'Plan grid': made longer, so as to cross the moved axes still: 1, 2"])
+        self.assertEqual(moved([{"tag": "B", "move": [4, 0]}], None), (dict(was, B=[[10, -1], [10, 11]]), []), "as before without it")
+        self.assertEqual(moved([{"tag": "B", "move": [-2, 0]}]), (dict(was, B=[[4, -1], [4, 11]]), []), "none is made shorter")
+        self.assertEqual(moved([{"tag": "A", "move": [-3, 0]}, {"tag": "1", "move": [0, -5]}])[0],
+                         {"A": [[-3, -6], [-3, 11]], "B": [[6, -6], [6, 11]], "1": [[-4, -5], [7, -5]], "2": [[-4, 10], [7, 10]]}, "both ways, the moved ones too")
+        self.assertEqual(moved([{"tag": t, "move": [50, 0]} for t in "AB12"])[1], [], "the whole grid moved as it is")
+        lines, notes = moved([{"add": "v", "tag": "3", "start": [-1, 20], "end": [7, 20]}, {"tag": "B", "move": [1, 0]}])
+        self.assertEqual((lines["3"], lines["A"], lines["1"]), ([[-1, 20], [7, 20]], [[0, -1], [0, 11]], [[-1, 0], [7, 0]]), "what did not cross is left, and B is still reached")
 
     def test_edit_grid_refused(self):
         model, g, column = self.grid_with_column()
