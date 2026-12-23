@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.76.0",
+  "catalogue": "1.77.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -352,7 +352,7 @@
   },
   "enums": {
     "bar_surfaces": {"values": ["plain", "textured"], "where": "create_reinforcing_bar and create_stirrups: surface, IfcReinforcingBarSurfaceEnum"},
-    "fitting_kinds": {"values": ["bend", "transition", "tee"], "where": "create_fitting kind"},
+    "fitting_kinds": {"values": ["bend", "transition", "tee", "cross", "cap"], "where": "create_fitting kind"},
     "run_flows": {"values": ["along", "against", "both"], "where": "create_element ports.flow"},
     "stringer_sides_edited": {"values": ["left", "right", "both", "none"], "where": "edit_element for an IfcStair: stair.stringers.sides"},
     "stringer_sides": {"values": ["left", "right", "both"], "where": "create_element for an IfcStair or IfcStairFlight: stair.stringers.sides"},
@@ -369,9 +369,9 @@
       "values": [
         "create_wall", "create_opening", "create_slab", "create_slab_opening", "create_element",
         "create_separation_line", "create_geographic_element", "create_property_line",
-        "create_existing_building", "create_dimension"
+        "create_existing_building", "create_dimension", "create_port", "connect_ports"
       ],
-      "where": "create_elements: operation, the create operations that make one element with one ref"
+      "where": "create_elements: operation, the operations that make one thing with one ref, and connect_ports, which gives none"
     },
     "roof_shapes": {
       "values": ["gable", "hip", "shed", "flat", "gambrel", "mansard"],
@@ -10505,7 +10505,7 @@
       "ref": "per_item",
       "server": true,
       "summary": "Make many walls, openings, columns, slabs or the like in one step.",
-      "description": "Make up to max_ids elements of one create operation in one step, such as the walls of a storey read from a drawing, a grid's columns or the openings of a facade: a change set holds max_steps steps, and this is one. operation is the create operation repeated. common holds the fields all of them have, and items one object an element with its own; a field an item gives, also as null, goes before common's. Together they are a step of that operation, held to that operation's own schema and limits, where a required field that may be null and that neither gives is null. The items are made in order and each gives one ref, in the items' order, so an item may name the ref of an earlier one. An item that cannot be made refuses the whole step, and with it the change set: nothing is left half made, and the message names the item by its place in items, counted from 0.",
+      "description": "Make up to max_ids elements of one create operation in one step, such as the walls of a storey read from a drawing, a grid's columns or the openings of a facade: a change set holds max_steps steps, and this is one. operation is the create operation repeated. common holds the fields all of them have, and items one object an element with its own; a field an item gives, also as null, goes before common's. Together they are a step of that operation, held to that operation's own schema and limits, where a required field that may be null and that neither gives is null. Since catalogue 1.77.0 also create_port, and connect_ports, whose items give no ref. The items are made in order and each gives one ref, in the items' order, so an item may name the ref of an earlier one. An item that cannot be made refuses the whole step, and with it the change set: nothing is left half made, and the message names the item by its place in items, counted from 0.",
       "operation": {
         "type": "object",
         "description": "common and items[n] together are a step of operation without tool: check them against that operation's schema.",
@@ -10516,7 +10516,7 @@
             "enum": [
               "create_wall", "create_opening", "create_slab", "create_slab_opening", "create_element",
               "create_separation_line", "create_geographic_element", "create_property_line",
-              "create_existing_building", "create_dimension"
+              "create_existing_building", "create_dimension", "create_port", "connect_ports"
             ],
             "x-enum": "repeated_operations"
           },
@@ -10539,7 +10539,7 @@
             "enum": [
               "create_wall", "create_opening", "create_slab", "create_slab_opening", "create_element",
               "create_separation_line", "create_geographic_element", "create_property_line",
-              "create_existing_building", "create_dimension"
+              "create_existing_building", "create_dimension", "create_port", "connect_ports"
             ],
             "x-enum": "repeated_operations"
           },
@@ -12506,23 +12506,24 @@
       "effect": "create",
       "ref": "one",
       "server": true,
-      "summary": "A bend, a transition or a tee between pipe, duct or cable segments.",
-      "description": "Make a fitting with a body of its own between flow segments that create_element drew (segments: their refs, GlobalIds or ids), move their ends along their own axes to it, and connect it to them with ports. kind bend: two segments of the same section whose axes meet at an angle (0.5 to 150 degrees of turn) get a round bend of `radius` metres to its axis (null: 1.5 times the section's width in the bend), an IfcRevolvedAreaSolid. kind transition: two segments that run in one direction, in one line or beside each other, with different round or rectangular sections, also a round to a rectangular one, get a body of `length` metres from the first's end to the second's (null: it fills the gap between them, or when they meet four times what they differ, at least 0.1 m); the second segment's end moves to fit the length. kind tee: name the segment that runs through and then the branch, whose axis meets it at 30 to 150 degrees; the run is cut in two, its beginning keeping its GlobalId and the rest a new segment, which the notes name (or name both parts when it is cut already, then the branch); length is the tee's along the run (null: the branch's width and a quarter more on each side). The segments are lengthened or shortened as needed, and what is connected to their other ends stays. Ports: each segment's end gets one when it has none, and each is connected to one of the fitting's (In, Out and Branch) with its flow going on; an end connected to something else is refused. The class goes with the first segment's: IfcPipeFitting, IfcDuctFitting, IfcCableCarrierFitting or IfcCableFitting, with predefined_type BEND, TRANSITION or JUNCTION (or the class's nearest) when null, IfcFlowFitting in IFC2X3. type is a fitting type without a shape of its own, null for none; the fitting takes the first segment's storey, material, groups and systems. Sections are round or rectangular, hollow or full.",
+      "summary": "A bend, a transition, a tee, a cross or a cap for pipe, duct or cable segments.",
+      "description": "Make a fitting with a body of its own between flow segments that create_element drew (segments: their refs, GlobalIds or ids), move their ends along their own axes to it, and connect it to them with ports. kind bend: two segments of the same section whose axes meet at an angle (0.5 to 150 degrees of turn) get a round bend of `radius` metres to its axis (null: 1.5 times the section's width in the bend), an IfcRevolvedAreaSolid. kind transition: two segments that run in one direction, in one line or beside each other, with different round or rectangular sections, also a round to a rectangular one, get a body of `length` metres from the first's end to the second's (null: it fills the gap between them, or when they meet four times what they differ, at least 0.1 m); the second segment's end moves to fit the length. kind tee: name the segment that runs through and then the branch, whose axis meets it at 30 to 150 degrees; the run is cut in two, its beginning keeping its GlobalId and the rest a new segment, which the notes name (or name both parts when it is cut already, then the branch); length is the tee's along the run (null: the branch's width and a quarter more on each side). kind cross (since catalogue 1.77.0): the segment that runs through, or its two parts, and then two branches that meet it at one point from each side in one line, each of its own size; length as a tee's. kind cap (since catalogue 1.77.0): one segment, whose open end gets a plate `length` metres thick (null: its wall); end says which, start or end (null: the only open one). The segments are lengthened or shortened as needed, and what is connected to their other ends stays. Ports: each segment's end gets one when it has none, and each is connected to one of the fitting's (In, Out, Branch and Branch 2) with its flow going on; an end connected to something else is refused. The class goes with the first segment's: IfcPipeFitting, IfcDuctFitting, IfcCableCarrierFitting or IfcCableFitting, with predefined_type BEND, TRANSITION or JUNCTION (or the class's nearest) when null, IfcFlowFitting in IFC2X3. type is a fitting type without a shape of its own, null for none; the fitting takes the first segment's storey, material, groups and systems. Sections are round or rectangular, hollow or full.",
       "operation": {
         "type": "object",
         "properties": {
           "tool": {
             "const": "create_fitting"
           },
-          "kind": {"type": "string", "enum": ["bend", "transition", "tee"], "x-enum": "fitting_kinds"},
+          "kind": {"type": "string", "enum": ["bend", "transition", "tee", "cross", "cap"], "x-enum": "fitting_kinds"},
           "segments": {
             "type": "array",
             "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
-            "minItems": 2,
-            "maxItems": 3
+            "minItems": 1,
+            "maxItems": 4
           },
           "radius": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 200},
           "length": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 200},
+          "end": {"type": ["string", "null"], "enum": ["start", "end", null]},
           "name": {"type": ["string", "null"], "maxLength": 200},
           "type": {"type": ["integer", "string", "null"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
           "predefined_type": {"type": ["string", "null"], "pattern": "^[A-Z][A-Z0-9_]*$"}
@@ -12540,6 +12541,7 @@
           },
           "radius": {"type": ["number", "null"]},
           "length": {"type": ["number", "null"]},
+          "end": {"type": ["string", "null"]},
           "name": {"type": ["string", "null"]},
           "type": {"type": ["integer", "string", "null"]},
           "predefined_type": {"type": ["string", "null"]}
@@ -12553,6 +12555,7 @@
             "segments": ["2O2Fr$t4X7Zf8NOew3FLOH", "1kTvXnbbzCWw8lcMd1dR4o"],
             "radius": 0.15,
             "length": null,
+            "end": null,
             "name": null,
             "type": null,
             "predefined_type": null
@@ -12570,6 +12573,7 @@
             "segments": ["2O2Fr$t4X7Zf8NOew3FLOH", "1kTvXnbbzCWw8lcMd1dR4o"],
             "radius": null,
             "length": 0.3,
+            "end": null,
             "name": "R1",
             "type": null,
             "predefined_type": null
@@ -12588,6 +12592,7 @@
             "segments": ["2O2Fr$t4X7Zf8NOew3FLOH", "3vB2YO$MX4xv5uCqZZG05x"],
             "radius": null,
             "length": null,
+            "end": null,
             "name": null,
             "type": null,
             "predefined_type": null
@@ -12597,6 +12602,214 @@
             "kind": "tee",
             "segments": ["2O2Fr$t4X7Zf8NOew3FLOH", "3vB2YO$MX4xv5uCqZZG05x"]
           }
+        },
+        {
+          "tool": {
+            "kind": "cap",
+            "segments": ["2O2Fr$t4X7Zf8NOew3FLOH"],
+            "radius": null,
+            "length": 0.005,
+            "end": "end",
+            "name": null,
+            "type": null,
+            "predefined_type": null
+          },
+          "operation": {
+            "tool": "create_fitting",
+            "kind": "cap",
+            "segments": ["2O2Fr$t4X7Zf8NOew3FLOH"],
+            "length": 0.005,
+            "end": "end"
+          }
+        }
+      ]
+    },
+    {
+      "name": "insert_in_segment",
+      "since": "1.77.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Put a valve, damper, pump or other element in a pipe, duct or cable segment.",
+      "description": "Put an element that is there already (element: a valve, a damper, a pump, a meter; any IfcDistributionElement that is no segment) in a flow segment (id) with its middle at `at` metres along the segment's axis from its start. The segment is cut and as much of it taken away as the element is long: between its two ports when it has two of the segment's kind, else along its own x through the middle of its body, and then it gets two ports. The element is moved into the gap, in line with the segment and with the side up that was up, in the direction of the flow when its ports have one; reverse true turns one without a flow end for end. Its ports are connected to a port at the cut on each part, what a port lacks of flow and system type filled from the other, and it joins the segment's systems. The segment keeps its GlobalId and runs from its start to the element; the answer's ref is the new segment beyond it. Refused: an element with one port or more than two, with ports that do not face away from each other in one line, already connected or part of another element, and a place in a bend or too near an end.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "insert_in_segment"},
+          "id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "at": {"type": "number", "exclusiveMinimum": 0},
+          "element": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "reverse": {"type": ["boolean", "null"]}
+        },
+        "required": ["tool", "id", "at", "element"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {"type": ["integer", "string"]},
+          "at": {"type": "number"},
+          "element": {"type": ["integer", "string"]},
+          "reverse": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": ["max_depth"],
+      "examples": [
+        {
+          "tool": {"id": "2O2Fr$t4X7Zf8NOew3FLOH", "at": 1.5, "element": "1kTvXnbbzCWw8lcMd1dR4o", "reverse": null},
+          "operation": {"tool": "insert_in_segment", "id": "2O2Fr$t4X7Zf8NOew3FLOH", "at": 1.5, "element": "1kTvXnbbzCWw8lcMd1dR4o"}
+        },
+        {
+          "tool": {"id": "2O2Fr$t4X7Zf8NOew3FLOH", "at": 2.4, "element": "1kTvXnbbzCWw8lcMd1dR4o", "reverse": true},
+          "operation": {
+            "tool": "insert_in_segment",
+            "id": "2O2Fr$t4X7Zf8NOew3FLOH",
+            "at": 2.4,
+            "element": "1kTvXnbbzCWw8lcMd1dR4o",
+            "reverse": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "resize_run",
+      "since": "1.77.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Give pipe, duct or cable segments another section, with their fittings.",
+      "description": "Give flow segments (ids) another section, shape: circle or circle_hollow with radius, rectangle or rectangle_hollow with x and y, metres outside, and wall for the hollow ones. extent says how far it goes: given (also null) only the segments named; run on from them through bends, valves and the straight of tees and crosses while the section is the same; system through every fitting and valve, up to equipment and terminals. What joins the segments goes along and keeps its GlobalId: bends (each with its radius, or radius for all), tees, crosses and caps are made anew. Where the new section meets one that stays, the transition there is made anew, one that nothing needs any longer is taken away, and where there is none one is put at the segment's end, length metres long (null: four times what the sections differ, at least 0.1 m). Insulation round a segment (an IfcCovering drawn along it) keeps its thickness. Valves in the run and the equipment and terminals where it ends keep their size and are named in the notes. Refused, with nothing changed: a segment with its type's profile (change the type), a bend too tight for the section, a branch wider than its run, and a segment too short for its fittings, each named.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "resize_run"},
+          "ids": {
+            "type": "array",
+            "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+            "minItems": 1,
+            "maxItems": 500
+          },
+          "shape": {
+            "type": "object",
+            "properties": {
+              "profile": {"type": "string", "enum": ["circle", "rectangle", "circle_hollow", "rectangle_hollow"]},
+              "x": {"type": ["number", "null"], "exclusiveMinimum": 0},
+              "y": {"type": ["number", "null"], "exclusiveMinimum": 0},
+              "radius": {"type": ["number", "null"], "exclusiveMinimum": 0},
+              "wall": {"type": ["number", "null"], "exclusiveMinimum": 0}
+            },
+            "required": ["profile"],
+            "additionalProperties": false
+          },
+          "extent": {"type": ["string", "null"], "enum": ["given", "run", "system", null]},
+          "radius": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 200},
+          "length": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 200}
+        },
+        "required": ["tool", "ids", "shape"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {"type": ["integer", "string"]}
+          },
+          "shape": {
+            "type": "object",
+            "properties": {
+              "profile": {"type": "string"},
+              "x": {"type": ["number", "null"]},
+              "y": {"type": ["number", "null"]},
+              "radius": {"type": ["number", "null"]},
+              "wall": {"type": ["number", "null"]}
+            },
+            "required": ["profile", "x", "y", "radius", "wall"],
+            "additionalProperties": false
+          },
+          "extent": {"type": ["string", "null"]},
+          "radius": {"type": ["number", "null"]},
+          "length": {"type": ["number", "null"]}
+        }
+      },
+      "limits": ["max_ids", "max_depth"],
+      "examples": [
+        {
+          "tool": {
+            "ids": ["2O2Fr$t4X7Zf8NOew3FLOH"],
+            "shape": {"profile": "circle_hollow", "x": null, "y": null, "radius": 0.08, "wall": 0.004},
+            "extent": null,
+            "radius": null,
+            "length": null
+          },
+          "operation": {
+            "tool": "resize_run",
+            "ids": ["2O2Fr$t4X7Zf8NOew3FLOH"],
+            "shape": {"profile": "circle_hollow", "x": null, "y": null, "radius": 0.08, "wall": 0.004}
+          }
+        },
+        {
+          "tool": {
+            "ids": ["2O2Fr$t4X7Zf8NOew3FLOH", "1kTvXnbbzCWw8lcMd1dR4o"],
+            "shape": {"profile": "rectangle_hollow", "x": 0.5, "y": 0.25, "radius": null, "wall": 0.001},
+            "extent": "run",
+            "radius": 0.6,
+            "length": null
+          },
+          "operation": {
+            "tool": "resize_run",
+            "ids": ["2O2Fr$t4X7Zf8NOew3FLOH", "1kTvXnbbzCWw8lcMd1dR4o"],
+            "shape": {"profile": "rectangle_hollow", "x": 0.5, "y": 0.25, "radius": null, "wall": 0.001},
+            "extent": "run",
+            "radius": 0.6
+          }
+        }
+      ]
+    },
+    {
+      "name": "set_run_fall",
+      "since": "1.77.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Give pipes a fall toward an outlet.",
+      "description": "Give pipes a fall of per_mille (0 to 100) toward an outlet, which stays where it is. outlet is a port, the last segment, or the equipment or terminal that the run flows to; null finds it from the flow of the segments in ids, where it leaves them, and is refused when that does not tell. ids are the segments that get the fall (null: all that the outlet is reached from). From the outlet and against the flow every level stretch rises by the fall along its length in the plan, and keeps its place there; one that already rises more than 100 per mille keeps its slope and goes along, and a standing one becomes shorter and takes up the difference, so that what is beyond it stays. Bends, tees, crosses, transitions and caps are made anew with their GlobalIds, valves in the run lean with it, and insulation, ports and nested elements go along. A note says how high the highest point was and is. Refused, with nothing changed and what is in the way named: equipment or a terminal that would have to move, a segment that is not named and would have to, a loop that would lie at two heights, a tee reached by its branch from the outlet, and a stretch that would go through a storey's floor.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "set_run_fall"},
+          "outlet": {"type": ["integer", "string", "null"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "per_mille": {"type": "number", "minimum": 0, "maximum": 100},
+          "ids": {
+            "type": ["array", "null"],
+            "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+            "minItems": 1,
+            "maxItems": 500
+          }
+        },
+        "required": ["tool", "per_mille"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "outlet": {"type": ["integer", "string", "null"]},
+          "per_mille": {"type": "number"},
+          "ids": {
+            "type": ["array", "null"],
+            "items": {"type": ["integer", "string"]}
+          }
+        }
+      },
+      "limits": ["max_ids"],
+      "examples": [
+        {
+          "tool": {"outlet": "3vB2YO$MX4xv5uCqZZG05x", "per_mille": 10, "ids": null},
+          "operation": {"tool": "set_run_fall", "outlet": "3vB2YO$MX4xv5uCqZZG05x", "per_mille": 10}
+        },
+        {
+          "tool": {"outlet": null, "per_mille": 20, "ids": ["2O2Fr$t4X7Zf8NOew3FLOH", "1kTvXnbbzCWw8lcMd1dR4o"]},
+          "operation": {"tool": "set_run_fall", "per_mille": 20, "ids": ["2O2Fr$t4X7Zf8NOew3FLOH", "1kTvXnbbzCWw8lcMd1dR4o"]}
         }
       ]
     },

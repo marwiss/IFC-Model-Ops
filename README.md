@@ -993,6 +993,18 @@ for every program that models through them: buttons and the mouse, code and AI, 
   those with openings on their geometry, and compares them with the file's. One that differs by more than 0.1 per cent (0.5 on the geometry)
   gets the reckoned value in the copy, and the report's `quantities` tells of each: element, set, quantity, what it was and what it is now.
   A set of another method of measurement is told of and left, and the model itself is not touched.
+- **Networks of pipes and ducts** (1.89.0, catalogue 1.77.0), each keeping GlobalIds, connections and systems, and refused with nothing changed and
+  what is in the way named when it cannot be done:
+  - `insert_in_segment` puts a valve, a damper, a pump or the like in a segment, which is cut for it and connected to it on both sides.
+  - `resize_run` gives segments another section, those named, the run they are in or the whole system, makes the bends, tees, crosses and caps anew,
+    and puts in or takes away transitions where the size changes.
+  - `set_run_fall` gives pipes a fall toward an outlet, which stays. A pipe keeps its place in the plan, and one that stands takes up the difference.
+  - `create_fitting` makes a `cross`, with two branches opposite each other, and a `cap` on an open `end`. A tee of full segments is one Boolean
+    result, since an extruded solid beside one breaks the rule of IfcShapeRepresentation for CSG.
+  - Insulation drawn along a segment, and what is nested in it, goes along when the segment is cut, lengthened, turned or resized. Before, a cut
+    doubled the nested elements.
+  - `create_elements` takes `create_port` and `connect_ports`, for a file whose installations have no ports. A port on the side of a body that is no
+    segment or fitting faces out of that side, also when the body is extruded. `connect_ports` notes when it joins two systems.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

@@ -40,7 +40,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.88.0"
+__version__ = "1.89.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1145,7 +1145,10 @@ OPERATION_FIELDS = {
     "remove_layer": "layer",
     "set_face_style": "id faces colour transparency remove",
     "split_segment": "id at gap",
-    "create_fitting": "kind segments radius length name:200 type predefined_type",
+    "create_fitting": "kind segments radius length end name:200 type predefined_type",
+    "insert_in_segment": "id at element reverse",
+    "resize_run": "ids shape(profile x y radius wall) extent radius length",
+    "set_run_fall": "outlet per_mille ids",
     "append_element": "library element storey at z rotation name:200",
     "create_wall_framing": "id spacing thickness layer top_plates header name:200 material material_category",
     "create_reinforcing_bar": "storey path diameter mandrel mark:200 shape_code:200 parameters count spacing direction surface predefined_type material part_of name:200",
@@ -6264,12 +6267,12 @@ class _Many:
     """create_elements, one step for what would be a step an element, and the rooms create_spaces draws from an outline."""
     # The operations a step may repeat: each makes one element with one ref, so that the n-th item's ref is the step's n-th.
     REPEATED = ("create_wall", "create_opening", "create_slab", "create_slab_opening", "create_element", "create_separation_line", "create_geographic_element",
-                "create_property_line", "create_existing_building", "create_dimension")
+                "create_property_line", "create_existing_building", "create_dimension", "create_port", "connect_ports")
 
     def op_create_elements(self, op):
         """Up to MAX_IDS elements of one create operation in one step (1.59.0): each item's fields laid over `common`'s, held to the
         operation's own fields and limits (checked_fields) and carried out by it, in order, with a ref each. An item may name the ref
-        of one before it. An item that cannot be made refuses the step, and with it the change set, as any step does."""
+        of one before it (connect_ports, since 1.89.0, gives none). An item that cannot be made refuses the step, and with it the change set, as any step does."""
         name = str(op.get("operation") or "").strip()
         if name not in self.REPEATED:
             raise DataspatiumError("operation is one of %s, not %r" % (", ".join(self.REPEATED), op.get("operation")))
@@ -13013,7 +13016,9 @@ class _Pipes:
     FITTING_CLASSES = {"IfcPipeSegment": "IfcPipeFitting", "IfcDuctSegment": "IfcDuctFitting", "IfcCableCarrierSegment": "IfcCableCarrierFitting",
                        "IfcCableSegment": "IfcCableFitting"}
     FITTING_KINDS = {"bend": ("BEND", "CONNECTOR", "NOTDEFINED"), "transition": ("TRANSITION", "REDUCER", "CONNECTOR", "NOTDEFINED"),
-                     "tee": ("JUNCTION", "TEE", "NOTDEFINED")}
+                     "tee": ("JUNCTION", "TEE", "NOTDEFINED"), "cross": ("CROSS", "JUNCTION", "NOTDEFINED"), "cap": ("OBSTRUCTION", "USERDEFINED")}
+    FITTING_NAMES = {"bend": "Bend", "transition": "Transition", "tee": "Tee", "cross": "Cross", "cap": "Cap"}
+    FITTING_COUNTS = {"bend": (2, 2), "transition": (2, 2), "tee": (2, 3), "cross": (3, 4), "cap": (1, 1)}
     PORT_KINDS = (("IfcPipe", "PIPE"), ("IfcDuct", "DUCT"), ("IfcCableCarrier", "CABLECARRIER"), ("IfcCable", "CABLE"))
     RUN_FLOWS = {"along": ("SINK", "SOURCE"), "against": ("SOURCE", "SINK"), "both": ("SOURCEANDSINK", "SOURCEANDSINK")}
     FITTING_SIDES = 48  # the sides a round end of a transition is drawn with
@@ -13251,9 +13256,11 @@ class _Pipes:
     def write_run(self, run):
         """Draw a run anew along its points as they are now (world_run, changed): the element's placement keeps its axes and goes to the
         first point, its Body and Axis are replaced with the looks of the old body, its other representations stay, and its ports stay
-        where they are in the model, those at an end that moved going with it (run["was"], the ends before) and turning with it."""
+        where they are in the model, those at an end that moved going with it (run["was"], the ends before) and turning with it. What
+        covers it along its line and what is nested in it goes along (held_on, 1.89.0)."""
         e, m = run["e"], run["world"]
         before, after = self.world_run(e), self.run_frames(run["pts"], run["x"])
+        held = self.held_on(before, run.get("apart", ()))
         before = self.run_frames(before["pts"], before["x"])
         rep, pl = e.Representation, e.ObjectPlacement
         ports = [(p, _cs_placement(p.ObjectPlacement)) for p in self.own_ports(e) if getattr(p, "ObjectPlacement", None) is not None and p.ObjectPlacement.is_a("IfcLocalPlacement")]
@@ -13275,6 +13282,7 @@ class _Pipes:
                     break
             self.set_local(p.ObjectPlacement, _cs_compose(_cs_invert(_cs_placement(p.ObjectPlacement.PlacementRelTo)), world))
         run.update(world=frame, was=(run["pts"][0], run["pts"][-1]))
+        self.keep_on(run, held)
         self.touch(e)
 
     def redraw(self, rep, shapes):
@@ -13297,7 +13305,7 @@ class _Pipes:
         for r in old:
             self.drop(r)
 
-    def mirror_bent_run(self, e, plane, reflection):
+    def mirror_bent_run(self, e, plane, reflection, apart=()):
         """A run with round bends drawn along the mirror image of its path, its profile's x kept level or mirrored with it: a profile that
         is not its own mirror image is refused, since it would have to turn inside out."""
         run = self.world_run(e)
@@ -13307,7 +13315,7 @@ class _Pipes:
         R = _cs_compose(plane, _cs_compose(reflection, _cs_invert(plane)))
         R = R[:3] + [[c * s for c in R[3]]]
         run["was"] = (run["pts"][0], run["pts"][-1])
-        run.update(pts=[_cs_at(R, p) for p in run["pts"]], x=_cs_turn(R, run["x"]))
+        run.update(pts=[_cs_at(R, p) for p in run["pts"]], x=_cs_turn(R, run["x"]), by=lambda p: _cs_at(R, p), apart=apart)
         self.write_run(run)
 
     def cut_run(self, run, end, point):
@@ -13354,6 +13362,10 @@ class _Pipes:
             run = self.mapped_run(e) or self.world_run(e)
         except DataspatiumError:
             run = None
+        if run is not None and not any(e.is_a(c) for c in self.RUN_CLASSES):  # 1.89.0: another body is no run, though it is extruded; its faces tell
+            got = self.face_way(e, point)
+            if got is not None:
+                return got
         if run is not None:
             pts, frames = run["pts"], self.run_frames(run["pts"], run["x"])
             for end, (d, x, _), sign in ((pts[0], frames[0], -1.0), (pts[-1], frames[-1], 1.0)):
@@ -13376,6 +13388,10 @@ class _Pipes:
                 k = 0 if abs(across[0]) / half[0] > abs(across[1]) / half[1] else 1
                 out = [math.copysign(1.0, across[k]) * c for c in (x, y)[k]]
             return _cs_unit(out), d
+        return self.face_way(e, point)
+
+    def face_way(self, e, point):
+        """port_way at a flat face of the box round an element's body, in its own axes; None beside one, or at an edge."""
         m = _cs_placement(getattr(e, "ObjectPlacement", None))
         body = next((r for r in (e.Representation.Representations if getattr(e, "Representation", None) else ()) if (r.RepresentationIdentifier or "") == "Body"), None)
         corners = [p for i in (body.Items if body is not None else ()) for p in _cs_item_points(i)]
@@ -13556,11 +13572,11 @@ class _Pipes:
                 raise DataspatiumError(self.KEEPS % self.full_label(x))
         self.may_change(along, parties)
 
-    def may_change(self, elements, parties):
+    def may_change(self, elements, parties, text=None):
         for x in elements:
             theirs = self.answering(x)
             if theirs and not theirs & parties:
-                raise DataspatiumError("%s is connected to what moves and %s answers for it, so it does not go along; name it in ids too, or leave follow out" % (self.full_label(x), " and ".join(sorted(theirs))))
+                raise DataspatiumError((text or "%s is connected to what moves and %s answers for it, so it does not go along; name it in ids too, or leave follow out") % (self.full_label(x), " and ".join(sorted(theirs))))
 
     KEEPS = "%s is connected to what moves and keeps its place, so the connection would come apart; name it in ids too, or leave follow out"
     TWO_WAYS = "%s is connected to both ends of %s, which do not move alike, so it cannot follow; leave follow out"
@@ -14002,14 +14018,8 @@ class _Pipes:
         j, b = self.run_at(run, at + gap / 2.0)
         if i != j:
             raise DataspatiumError("the gap of %g m at %g m along %s would reach across a bend; cut a straight stretch" % (gap, at, self.element_label(run["e"])))
-        had = bool(self.own_ports(run["e"]))
-        new = self.part_run(run, i, a, b)
-        if had or gap == 0.0:
-            flow = system = None
-            ports = []
-            for part, point in ((run, a), (new, b)):
-                flow, system = self.end_flow(part["e"])
-                ports.append(self.flow_port(part["e"], self.end_name(part, point), point, flow, system))
+        new, ports = self.cut_out(run, i, a, b, bool(self.own_ports(run["e"])) or gap == 0.0)
+        if ports:
             if gap == 0.0:
                 first, second = ports
                 if first.FlowDirection == second.FlowDirection == "NOTDEFINED" or first.FlowDirection != "NOTDEFINED" and second.FlowDirection == "NOTDEFINED":
@@ -14023,6 +14033,15 @@ class _Pipes:
                 self.link_ports(first, second)
         self.touch(run["e"])
         self.register(new["e"], self.container(new["e"]))
+
+    def cut_out(self, run, i, a, b, ports):
+        """A run cut on its stretch i from a to b (part_run): (the part beyond as a run, the ports made at the cut on the first and the second
+        part, their flow going on as at the segment's other ports; none unless `ports`)."""
+        new, made = self.part_run(run, i, a, b), []
+        for part, point in ((run, a), (new, b)) if ports else ():
+            flow, system = self.end_flow(part["e"])
+            made.append(self.flow_port(part["e"], self.end_name(part, point), point, flow, system))
+        return new, made
 
     def run_at(self, run, at):
         """(stretch, point) at `at` metres along a run's line, on a straight stretch; refused in a bend."""
@@ -14047,9 +14066,10 @@ class _Pipes:
         copy = self.copy_product(e, {})
         for p in self.own_ports(copy):
             self.remove_object(p)
+        middle = [(a[k] + b[k]) / 2.0 for k in range(3)]
+        self.part_held(run, copy, i, middle)
         new = self.world_run(copy)
         new["was"] = (new["pts"][0], new["pts"][-1])
-        middle = [(a[k] + b[k]) / 2.0 for k in range(3)]
         for p in ports:
             m = _cs_placement(getattr(p, "ObjectPlacement", None))
             if m is None:
@@ -14060,8 +14080,11 @@ class _Pipes:
                 self.give_port(p, e, copy)
         new.update(pts=[list(b)] + [list(p) for p in pts[i + 1:]], x=frames[i][1])
         run["pts"] = [list(p) for p in pts[:i + 1]] + [list(a)]
-        self.write_run(run)
-        self.write_run(new)
+        self.write_run(dict(run, cut=-1))
+        self.write_run(dict(new, cut=0))
+        for part in (run, new):
+            part["was"] = (part["pts"][0], part["pts"][-1])
+            part["world"] = part["world"][:3] + [list(part["pts"][0])]
         return new
 
     @staticmethod
@@ -14073,22 +14096,23 @@ class _Pipes:
         return math.dist(p, [a[k] + d[k] * t for k in range(3)]), t
 
     def op_create_fitting(self, op):
-        """A fitting between flow segments, with its own body and ports, connected to theirs (1.62.0): kind bend, a round bend of `radius`
+        """A fitting between flow segments, with its own body and ports, connected to theirs (1.62.0; cross and cap 1.89.0): kind bend, a round bend of `radius`
         between two segments whose axes meet; transition, `length` metres between two segments in one line or beside each other with
         different sections; tee, where a branch meets a segment that runs through, which it cuts in two (or between the two parts already
-        cut). The segments' ends are moved along their own lines to the fitting. Its class goes with the first segment's (IfcPipeFitting for
+        cut); cross, a tee with a second branch opposite the first; cap, what closes the open end of one segment. The segments' ends are moved along their own lines to the fitting. Its class goes with the first segment's (IfcPipeFitting for
         IfcPipeSegment ...; IfcFlowFitting in IFC2X3), and it takes that segment's storey, material and groups."""
         kind = str(op.get("kind") or "").strip().lower()
         if kind not in self.FITTING_KINDS:
-            raise DataspatiumError("kind must be bend, transition or tee")
+            raise DataspatiumError("kind must be bend, transition, tee, cross or cap")
         given = op.get("segments")
-        most = 3 if kind == "tee" else 2
-        if not isinstance(given, (list, tuple)) or not 2 <= len(given) <= most:
-            raise DataspatiumError("segments must name %s" % ("the segment that runs through and the branch, or its two parts and the branch" if kind == "tee" else "the two segments the %s joins" % kind))
+        least, most = self.FITTING_COUNTS[kind]
+        if not isinstance(given, (list, tuple)) or not least <= len(given) <= most:
+            raise DataspatiumError("segments must name %s" % {"tee": "the segment that runs through and the branch, or its two parts and the branch", "cap": "the one segment whose end the cap closes",
+                                                              "cross": "the segment that runs through and the two branches, or its two parts and the two branches"}.get(kind, "the two segments the %s joins" % kind))
         runs = [self.runnable(x) for x in given]
         if len({r["e"].id() for r in runs}) != len(runs):
             raise DataspatiumError("segments names %s twice" % self.element_label(runs[0]["e"]))
-        for key, only in (("radius", ("bend",)), ("length", ("transition", "tee"))):
+        for key, only in (("radius", ("bend",)), ("length", ("transition", "tee", "cross", "cap")), ("end", ("cap",))):
             if op.get(key) is not None and kind not in only:
                 raise DataspatiumError("%s is for a %s; leave it null for a %s" % (key, " or a ".join(only), kind))
         self.make_fitting(op, kind, runs)
@@ -14096,22 +14120,53 @@ class _Pipes:
     def make_fitting(self, op, kind, runs, ref=True):
         """The fitting of create_fitting between runs (runnable); without a ref when another operation puts it in."""
         first = runs[0]["e"]
+        cls, typ = self.fitting_class(op, first)
+        got = getattr(self, "fit_" + kind)(op, runs)  # everything is checked before anything is made
+        for run, end, _point in got["ends"]:
+            if run is not None and end is not None:
+                self.end_links(run, run["pts"][end], {r["e"].id() for r in runs})
+        e = self.new_fitting(op, kind, first, cls, typ, got, ref)
+        others = {r["e"].id() for r in runs}
+        ends = []
+        for n, (run, end, point) in enumerate(got["ends"]):
+            if run is None:  # the part of a segment beyond a tee, made here
+                run = self.part_run(runs[0], *got["cut"])
+                self.register(run["e"], self.container(run["e"]), ref=False)
+                self.notes.append("%s is cut in two at the tee: %s goes on beyond it (GlobalId %s)" % (self.element_label(runs[0]["e"]), self.element_label(run["e"]), run["e"].GlobalId))
+                ends.append((run, None, point, "Out"))
+                continue
+            port = None
+            if end is not None:
+                port, links = self.end_links(run, run["pts"][end], others)
+                for r in links:  # they are connected through the fitting now
+                    self.remove_relation(r)
+                self.cut_run(run, end, point)
+                self.write_run(run)
+            ends.append((run, port, point, ("In", "Out", "Branch", "Branch 2")[n]))
+        for run, port, point, name in ends:
+            self.fit_port(e, run, port, point, name)
+        return e
+
+    def fitting_class(self, op, first):
+        """(class, type or None) of a fitting that joins the segment `first`."""
         cls = next((v for k, v in self.FITTING_CLASSES.items() if first.is_a(k)), "IfcFlowFitting")
         if self.m.schema != "IFC2X3" and cls == "IfcFlowFitting":
             cls = "IfcPipeFitting" if first.is_a() == "IfcFlowSegment" else cls
         typ = self.element_type(op, cls)
         if typ is not None and getattr(typ, "RepresentationMaps", None):
             raise DataspatiumError("type %r has a shape of its own, which its elements take; place it with create_element, or give a type without a shape" % _ifc_text(typ.Name))
-        got = getattr(self, "fit_" + kind)(op, runs)  # everything is checked before anything is made
-        for run, end, _point in got["ends"]:
-            if run is not None and end is not None:
-                self.end_links(run, run["pts"][end], {r["e"].id() for r in runs})
-        e = self.root(cls, str(op.get("name") or "").strip()[:255] or {"bend": "Bend", "transition": "Transition", "tee": "Tee"}[kind])
+        return cls, typ
+
+    def new_fitting(self, op, kind, first, cls, typ, got, ref=True):
+        """The element of a fitting as fit_<kind> found it, beside the segment `first`, without its ports."""
+        e = self.root(cls, str(op.get("name") or "").strip()[:255] or self.FITTING_NAMES[kind])
         value = str(op.get("predefined_type") or "").strip().upper() or None
         items = _ifc_enum_items(self.check_class(cls))
         own = str(getattr(typ, "PredefinedType", None) or "") if typ is not None else ""
         if value is None and items is not None and own in ("", "NOTDEFINED"):
             value = next((v for v in self.FITTING_KINDS[kind] if v in items), None)
+            if value == "USERDEFINED":  # a cable's and a cable carrier's fittings have no OBSTRUCTION
+                e.ObjectType = self.FITTING_KINDS[kind][0]
         self.element_predefined(e, typ, value)
         if items is None and typ is None:
             e.ObjectType = self.FITTING_KINDS[kind][0]  # the class has no PredefinedType of its own here
@@ -14129,25 +14184,6 @@ class _Pipes:
         if typ is not None:
             self.relate_type(e, typ)
         self.fitting_like(e, first, typ)
-        others = {r["e"].id() for r in runs}
-        ends = []
-        for n, (run, end, point) in enumerate(got["ends"]):
-            if run is None:  # the part of a segment beyond a tee, made here
-                run = self.part_run(runs[0], *got["cut"])
-                self.register(run["e"], self.container(run["e"]), ref=False)
-                self.notes.append("%s is cut in two at the tee: %s goes on beyond it (GlobalId %s)" % (self.element_label(runs[0]["e"]), self.element_label(run["e"]), run["e"].GlobalId))
-                ends.append((run, None, point, "Out"))
-                continue
-            port = None
-            if end is not None:
-                port, links = self.end_links(run, run["pts"][end], others)
-                for r in links:  # they are connected through the fitting now
-                    self.remove_relation(r)
-                self.cut_run(run, end, point)
-                self.write_run(run)
-            ends.append((run, port, point, ("In", "Out", "Branch")[n]))
-        for run, port, point, name in ends:
-            self.fit_port(e, run, port, point, name)
         return e
 
     def fitting_like(self, e, segment, typ):
@@ -14159,8 +14195,14 @@ class _Pipes:
                 has = next((p.Material for p in has.MaterialProfiles or () if p.Material is not None), None)
             if has is not None and has.is_a("IfcMaterial"):
                 self.associate(e, has)
-        for rel in getattr(segment, "HasAssignments", None) or ():
-            if rel.is_a("IfcRelAssignsToGroup"):
+        self.join_groups(e, segment)
+
+    @staticmethod
+    def join_groups(e, segment):
+        """The element in the groups and systems the segment is in."""
+        for rel in list(getattr(segment, "HasAssignments", None) or ()):
+            if rel.is_a("IfcRelAssignsToGroup") and e.id() not in {x.id() for x in rel.RelatedObjects} and not any(
+                    r.is_a("IfcRelAssignsToGroup") and r.RelatingGroup == rel.RelatingGroup for r in getattr(e, "HasAssignments", None) or ()):
                 rel.RelatedObjects = list(rel.RelatedObjects) + [e]
 
     # -- where the ends of two runs meet
@@ -14342,7 +14384,77 @@ class _Pipes:
                 out.append(m.createIfcFace([m.createIfcFaceOuterBound(m.createIfcPolyLoop(corners), True)]))
         return m.createIfcFacetedBrep(m.createIfcClosedShell(out))
 
-    def fit_tee(self, op, runs):
+    def full_section(self, s, less=0.0):
+        """A section (section) drawn full, `less` metres smaller all round, as a profile of its own."""
+        centre = self.m.createIfcAxis2Placement2D(self.point(0.0, 0.0), None)
+        if s["round"]:
+            return self.m.create_entity("IfcCircleProfileDef", ProfileType="AREA", Position=centre, Radius=round(self.u(s["x"] - less), 9))
+        return self.m.create_entity("IfcRectangleProfileDef", ProfileType="AREA", Position=centre, XDim=round(self.u(2.0 * (s["x"] - less)), 9), YDim=round(self.u(2.0 * (s["y"] - less)), 9))
+
+    def fit_cap(self, op, runs):
+        """What closes one open end of a segment: a plate of its outer section, `length` metres thick, as thick as its wall when null."""
+        run, = runs
+        e, given = run["e"], op.get("end")
+        if given not in (None, "start", "end"):
+            raise DataspatiumError("end must be start or end, the end of the segment that the cap closes, or null for its only open end")
+        if given is None:
+            open_ = [k for k in (0, -1) if not (lambda p: p is not None and self.port_links(p))(self.end_port(e, run["pts"][k]))]
+            if len(open_) != 1:
+                raise DataspatiumError("%s has %s; %s" % (self.element_label(e), "two open ends" if open_ else "no open end", "give end, start or end" if open_ else "a cap closes one that is connected to nothing"))
+            end = open_[0]
+        else:
+            end = 0 if given == "start" else -1
+        s = self.section(run["profile"], self.element_label(e))
+        if op.get("length") is None and s["wall"] is None:
+            raise DataspatiumError("%s is drawn full, so its wall does not tell how thick a cap is; give length" % self.element_label(e))
+        thick = _cs_num(op, "length", s["wall"], positive=True)
+        if thick > self.MAX_DEPTH:
+            raise DataspatiumError("length is at most %g m" % self.MAX_DEPTH)
+        at, d, x = run["pts"][end], self.run_outward(run, end), self.end_x(run, end)
+        far = [p + thick * c for p, c in zip(at, d)]
+        return {"at": at, "frame": (x, _cs_cross(d, x), d), "ends": [(run, end, at)],
+                "draw": lambda P, V: self.run_shape([P(at), P(far)], V(x), self.full_section(s), None)}
+
+    def fit_cross(self, op, runs):
+        """A tee with a second branch, of a size of its own, that meets the run where the first does, from the other side in one line."""
+        through, branches = runs[:-2], runs[-2:]
+        both = [self.fit_tee(op, through + [b]) for b in branches]
+        labels = [self.element_label(b["e"]) for b in branches]
+        reach = max(t["reach"] for t in both)
+        for n, t in enumerate(both):
+            if t["reach"] < reach - 1e-9:
+                both[n] = self.fit_tee(op, through + [branches[n]], reach)
+        one, two = both
+        if math.dist(one["foot"], two["foot"]) > self.AXIS_GAP:
+            raise DataspatiumError("the branches %s and %s meet the run %.4g m apart; a cross needs them to meet it at one point, two tees join them where they are" % (
+                labels[0], labels[1], math.dist(one["foot"], two["foot"])))
+        if not self.straight_on(one["u"], two["u"]):
+            raise DataspatiumError("the branches %s and %s do not lie in one line across the run; a cross joins two that do" % tuple(labels))
+
+        def draw(P, V):
+            hollow = one["hollow"] and two["hollow"]
+            run = one["run"](P, V, hollow)
+            for t in both if hollow else ():
+                run = self.m.createIfcBooleanResult("DIFFERENCE", run, t["bore"](P, V))
+            arms = [t["arm"](P, V, hollow) for t in both]
+            lines = [self.axis_line(P, *pair) for pair in ((one["at"], one["stop"]), (one["foot"], one["tip"]), (two["foot"], two["tip"]))]
+            return [self.m.createIfcShapeRepresentation(self.body(), "Body", "CSG", self.one_body(hollow, run, arms)), self.m.createIfcShapeRepresentation(self.axis_context(), "Axis", "Curve3D", lines)]
+        return dict(one, ends=one["ends"] + two["ends"][-1:], draw=draw)
+
+    def one_body(self, hollow, run, arms):
+        """The items of a tee or a cross: all are IfcBooleanResults, as the representation type CSG asks, so a run that no branch opens into is
+        joined with them (1.89.0; an extruded solid beside them breaks IfcShapeRepresentation's rule)."""
+        if hollow:
+            return [run] + arms
+        for a in arms:
+            run = self.m.createIfcBooleanResult("UNION", run, a)
+        return [run]
+
+    def axis_line(self, P, a, b):
+        return self.m.createIfcPolyline([self.point(*[round(self.u(c), 9) + 0.0 for c in P(p)]) for p in (a, b)])
+
+    def fit_tee(self, op, runs, at_least=None):
+        """The tee of a run and its branch, at_least that many metres to each side of where they meet (fit_cross)."""
         branch, through = runs[-1], runs[:-1]
         a = through[0]
         la, lb = self.element_label(a["e"]), self.element_label(branch["e"])
@@ -14402,7 +14514,7 @@ class _Pipes:
             if reach < least - 1e-9 or reach > self.MAX_DEPTH:
                 raise DataspatiumError("length must be at least %.4g m, what the branch takes of the run, and at most %g m" % (2.0 * least, self.MAX_DEPTH))
         else:
-            reach = round(least + max(0.02, hb / 2.0), 6)
+            reach = max(at_least or 0.0, round(least + max(0.02, hb / 2.0), 6))
         leg = ha / sin + hb * abs(cos) / sin + max(reach - least, 0.001)
         start, stop = [foot[k] - reach * d[k] for k in range(3)], [foot[k] + reach * d[k] for k in range(3)]
         tip = [foot[k] + leg * u[k] for k in range(3)]
@@ -14427,22 +14539,23 @@ class _Pipes:
         import ifcopenshell.util.element as el
         hollow = sa["wall"] is not None and sb["wall"] is not None
 
-        def full(s, less=0.0):
-            centre = self.m.createIfcAxis2Placement2D(self.point(0.0, 0.0), None)
-            if s["round"]:
-                return self.m.create_entity("IfcCircleProfileDef", ProfileType="AREA", Position=centre, Radius=round(self.u(s["x"] - less), 9))
-            return self.m.create_entity("IfcRectangleProfileDef", ProfileType="AREA", Position=centre, XDim=round(self.u(2.0 * (s["x"] - less)), 9), YDim=round(self.u(2.0 * (s["y"] - less)), 9))
+        def run_(P, V, hollow):
+            return self.solid(el.copy_deep(self.m, a["profile"]) if hollow or sa["wall"] is None else self.full_section(sa), P(start), V(d), V(x), 2.0 * reach)
+
+        def bore(P, V):
+            return self.solid(self.full_section(sb, sb["wall"]), P(foot), V(u), V(bx), leg)
+
+        def arm(P, V, hollow):
+            arm = self.solid(el.copy_deep(self.m, branch["profile"]) if hollow or sb["wall"] is None else self.full_section(sb), P(foot), V(u), V(bx), leg)
+            return self.m.createIfcBooleanResult("DIFFERENCE", arm, self.solid(self.full_section(sa), P(start), V(d), V(x), 2.0 * reach))
 
         def draw(P, V):
-            m = self.m
-            run = self.solid(el.copy_deep(m, a["profile"]) if hollow or sa["wall"] is None else full(sa), P(start), V(d), V(x), 2.0 * reach)
-            arm = self.solid(el.copy_deep(m, branch["profile"]) if hollow or sb["wall"] is None else full(sb), P(foot), V(u), V(bx), leg)
+            run = run_(P, V, hollow)
             if hollow:  # the branch opens into the run
-                run = m.createIfcBooleanResult("DIFFERENCE", run, self.solid(full(sb, sb["wall"]), P(foot), V(u), V(bx), leg))
-            arm = m.createIfcBooleanResult("DIFFERENCE", arm, self.solid(full(sa), P(start), V(d), V(x), 2.0 * reach))
-            lines = [m.createIfcPolyline([self.point(*[round(self.u(c), 9) + 0.0 for c in P(p)]) for p in pair]) for pair in ((start, stop), (foot, tip))]
-            return [m.createIfcShapeRepresentation(self.body(), "Body", "CSG", [run, arm]), m.createIfcShapeRepresentation(self.axis_context(), "Axis", "Curve3D", lines)]
-        out["draw"] = draw
+                run = self.m.createIfcBooleanResult("DIFFERENCE", run, bore(P, V))
+            lines = [self.axis_line(P, start, stop), self.axis_line(P, foot, tip)]
+            return [self.m.createIfcShapeRepresentation(self.body(), "Body", "CSG", self.one_body(hollow, run, [arm(P, V, hollow)])), self.m.createIfcShapeRepresentation(self.axis_context(), "Axis", "Curve3D", lines)]
+        out.update(draw=draw, run=run_, bore=bore, arm=arm, hollow=hollow, reach=reach, foot=foot, u=u, stop=stop, tip=tip)
         return out
 
     @staticmethod
@@ -14475,6 +14588,1022 @@ class _Pipes:
         if net is not None:
             values["NetCrossSectionArea"] = ("area", net)
         return values
+
+
+class _Networks:
+    """What a network of pipes, ducts or cables needs beyond the single fitting (1.89.0): an element put in a segment, a run given another
+    section with its fittings made anew, and a fall toward its outlet; and what covers a segment or is nested in it, which goes with it."""
+    IN_LINE = ("IfcFlowController",)  # what a run goes on through; fittings are read by their form (joint_kind)
+
+    # -- what is on a run
+    def held_on(self, run, apart=()):
+        """What goes with a run that is about to be drawn anew (world_run, as it is): [(kind, element, facts)]: a covering drawn along the same
+        line ("covering": its run, how far inside the run's ends it ends, its section's clearance), and nested elements and ports beside the
+        ends ("on": where it is). What is in apart (STEP ids) is changed on its own."""
+        e, out = run["e"], []
+        old = {"pts": [list(p) for p in run["pts"]], "x": run["x"]}
+        covers = [c for r in (getattr(e, "IsDecomposedBy", None) or ()) for c in r.RelatedObjects if c.is_a("IfcCovering")]
+        covers += [c for r in (getattr(e, "HasCoverings", None) or ()) for c in r.RelatedCoverings if c not in covers]
+        for c in covers:
+            if c.id() in apart:
+                continue
+            facts = None
+            if self.movable(c) and getattr(c, "Representation", None) is not None:
+                self.own_shape(c)
+                self.seat(c)
+                facts = self.along_run(c, old)
+            out.append(("covering", c, facts, old))
+        nested = [p for r in (getattr(e, "IsNestedBy", None) or ()) for p in r.RelatedObjects if p.is_a("IfcElement")]
+        ports = [p for p in self.own_ports(e) if self.port_end(run, p) is None]
+        out += [("on", p, self.port_place(p), old) for p in nested + ports if self.movable(p) and p.id() not in apart]
+        return out
+
+    def along_run(self, c, old):
+        """The run of a covering drawn along the line old, with inset (metres from the line's ends to its own); None for another."""
+        try:
+            run = self.world_run(c, "covering")
+        except DataspatiumError:
+            return None
+        pts, line = run["pts"], old["pts"]
+        if len(pts) != len(line) or any(math.dist(a, b) > 0.002 for a, b in zip(pts[1:-1], line[1:-1])):
+            return None
+        inset = []
+        for end, inner in ((0, 1), (-1, -2)):
+            d = _cs_unit([b - a for a, b in zip(line[end], line[inner])])
+            if self.off_line(pts[end], line[end], d) > 0.002:
+                return None
+            inset.append(_cs_dot([b - a for a, b in zip(line[end], pts[end])], d))
+        return dict(run, was=(pts[0], pts[-1]), inset=inset)
+
+    def keep_on(self, run, held):
+        """What held_on read, on the run as it is drawn now: a covering along its line, as thick and as far from its section as before; what is
+        nested where it was along it, moved only as far as the line did there."""
+        for kind, x, facts, old in held:
+            if kind == "covering":
+                try:
+                    drawn = facts is not None and self.recover(run, x, facts, old)
+                except DataspatiumError:  # too thick for the bends, say
+                    drawn = False
+                if not drawn:
+                    self.note_once("%s is not drawn along %s, so it keeps its form; draw it anew or delete it" % (self.full_label(x), self.element_label(run["e"])))
+                continue
+            by = run.get("by")
+            now = by(facts) if by else self.on_line(facts, run["pts"])
+            was = facts if by else self.on_line(facts, old["pts"])
+            if now is None or was is None:  # beside an end: it stays where it is
+                now = was = [0.0, 0.0, 0.0]
+            at = [self.u(p + n - w) for p, n, w in zip(facts, now, was)]
+            m = _cs_placement(x.ObjectPlacement)
+            self.set_local(x.ObjectPlacement, _cs_compose(_cs_invert(_cs_placement(x.ObjectPlacement.PlacementRelTo)), m[:3] + [at]))
+
+    @staticmethod
+    def on_line(p, pts):
+        """The point of a line of points above or below p, else the nearest; None when p lies beyond an end."""
+        best = None
+        for n, (a, b) in enumerate(zip(pts, pts[1:])):
+            for flat in (True, False):
+                d = [y - x for x, y in zip(a, b)]
+                if flat:
+                    if math.hypot(d[0], d[1]) < 0.2 * abs(d[2]):
+                        continue
+                    d[2] = 0.0
+                long = _cs_dot(d, d)
+                t = _cs_dot([x - y for x, y in zip(p, a)], d) / long
+                if t < -1e-6 and n == 0 or t > 1.0 + 1e-6 and n == len(pts) - 2:
+                    continue
+                t = max(0.0, min(1.0, t))
+                at = [x + t * (y - x) for x, y in zip(a, b)]
+                far = math.dist(at, p)
+                if best is None or far < best[0] - 1e-9:
+                    best = (far, at)
+                break
+        return None if best is None else best[1]
+
+    def recover(self, run, c, facts, old):
+        """A covering drawn anew along the run; False when its section cannot follow the run's."""
+        pts, profile = [list(p) for p in run["pts"]], facts["profile"]
+        ways = [_cs_unit([b - a for a, b in zip(pts[i], pts[j])]) for i, j in ((0, 1), (-1, -2))]
+        long = sum(math.dist(a, b) for a, b in zip(pts, pts[1:]))
+        inset = list(facts["inset"])
+        if run.get("cut") is not None:  # up to the cut, or where it ended before it
+            k = run["cut"]
+            off = [a - b for a, b in zip(facts["was"][k], pts[k])]
+            inset[k] = max(0.0, _cs_dot(off, ways[k])) if self.off_line(facts["was"][k], pts[k], ways[k]) < 0.002 else 0.0
+        if long - sum(inset) < 0.01:
+            inset = [0.0, 0.0]
+        for end, d, k in zip((0, -1), ways, inset):
+            pts[end] = [p + k * v for p, v in zip(pts[end], d)]
+        before, after = self.run_frames(old["pts"], old["x"])[0], self.run_frames(run["pts"], run["x"])[0]
+        if run.get("resized") is not None:
+            was, now = run["resized"]
+            try:
+                own = self.section(profile, self.element_label(c))
+            except DataspatiumError:
+                return False
+            if own["wall"] is None or own["round"] != was["round"] or any(x.is_a("IfcMaterialProfile") for x in self.m.get_inverse(profile)):
+                return False
+            apart = [max(0.0, own[k] - own["wall"] - was[k]) for k in ("x", "y")]
+            if not own["round"] and abs(abs(_cs_dot(facts["x"], old["x"])) - 1.0) > 1e-4 or max(apart) > 0.05:
+                return False
+            half = [now[k] + (max(apart) if now["round"] else a) + own["wall"] for k, a in zip(("x", "y"), apart)]
+            profile = self.run_profile(dict({"profile": "circle_hollow", "radius": half[0]} if now["round"] else {"profile": "rectangle_hollow", "x": 2.0 * half[0], "y": 2.0 * half[1]}, wall=own["wall"]))
+        x = [sum(_cs_dot(facts["x"], a) * b[i] for a, b in zip(before, after)) for i in range(3)]
+        self.write_run(dict(facts, pts=pts, profile=profile, x=x, bend=facts["bend"] and run["bend"]))
+        return True
+
+    def part_held(self, run, copy, i, middle):
+        """What is on a run that part_run cuts on its stretch i, shared between the two parts: a nested element goes with the part it is on, and
+        keeps its GlobalId; a covering that is no part of the segment (IFC2X3) gets a copy on the other."""
+        import ifcopenshell.guid
+        e, pts = run["e"], run["pts"]
+        d = self.run_frames(pts, run["x"])[i][0]
+        for q in [p for r in list(getattr(copy, "IsNestedBy", None) or ()) for p in r.RelatedObjects if p.is_a("IfcElement")]:
+            for x in reversed([q] + self.nested_of(q)):  # copy_product made them, and what is there is one thing, not two
+                self.remove_object(x)
+        parts = [(c, n) for c, n in zip(self.parts_of(e), self.parts_of(copy)) if c.is_a("IfcCovering")]
+        for r, c in [(r, c) for r in list(getattr(e, "HasCoverings", None) or ()) for c in r.RelatedCoverings]:
+            new = self.copy_product(c, {})
+            for x in [x for x in self.m.get_inverse(new) if x.is_a("IfcRelCoversBldgElements")]:  # copy_class puts the copy beside the original
+                x.RelatedCoverings = [y for y in x.RelatedCoverings if y.id() != new.id()]
+            self.m.create_entity(r.is_a(), GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingBuildingElement=copy, RelatedCoverings=[new])
+            self.register(new, self.container(new), ref=False)
+            parts.append((c, new))
+        for c, new in parts if len(pts) == 2 else ():  # one that lies on one part only is that part's, and keeps its GlobalId there
+            facts = self.along_run(c, {"pts": pts, "x": run["x"]})
+            where = [_cs_dot([a - b for a, b in zip(p, middle)], d) for p in facts["pts"]] if facts is not None else [0.0]
+            if min(where) >= 0.0 and facts is not None:  # its copy, on the first part, takes its place there and goes
+                self.swap_owner(c, new)
+            if (min(where) >= 0.0 or max(where) <= 0.0) and facts is not None:
+                self.created = [x for x in self.created if x["id"] != new.id()]
+                self.remove_object(new)
+        beyond = []
+        for p in [p for r in (getattr(e, "IsNestedBy", None) or ()) for p in r.RelatedObjects if p.is_a("IfcElement")]:
+            at = self.port_place(p)
+            if at is None:
+                continue
+            near = min(range(len(pts) - 1), key=lambda k: self.off_stretch(at, pts[k], pts[k + 1])[0])
+            if near > i or near == i and _cs_dot([a - b for a, b in zip(at, middle)], d) > 0:
+                beyond.append(p)
+        self.take_in(copy, beyond, "nest")
+        for p in beyond:
+            if self.movable(p):
+                self.reparent(p, copy.ObjectPlacement)
+
+    def swap_owner(self, c, new):
+        """A covering given to what its copy covers, in the copy's place."""
+        whole = self.whole_of(new)
+        if whole is not None:
+            self.take_in(whole, [c], True)
+            self.reparent(c, whole.ObjectPlacement)
+            return
+        for r in [r for r in self.m.get_inverse(c) if r.is_a("IfcRelCoversBldgElements")]:
+            rest = [x for x in r.RelatedCoverings if x.id() != c.id()]
+            if rest:
+                r.RelatedCoverings = rest
+            else:
+                self.remove_relation(r)
+        for r in [r for r in self.m.get_inverse(new) if r.is_a("IfcRelCoversBldgElements")]:
+            r.RelatedCoverings = list(r.RelatedCoverings) + [c]
+
+    def note_systems(self, a, b):
+        """Told: two connected elements each in a system of its own, which the connection makes one network of."""
+        ours, theirs = ({r.RelatingGroup for r in (getattr(x, "HasAssignments", None) or ()) if r.is_a("IfcRelAssignsToGroup") and r.RelatingGroup.is_a("IfcSystem")} for x in (a, b))
+        if ours and theirs and not ours & theirs:
+            names = lambda s: _ifc_list(sorted(self.full_label(g) for g in s), 5)  # noqa: E731
+            pair = frozenset(g.id() for g in ours | theirs)
+            if pair in self.joined_systems:  # told once, however many connections join the two
+                return
+            self.joined_systems.add(pair)
+            self.note_once("%s and %s are connected and lie in different systems: %s and %s" % (self.full_label(a), self.full_label(b), names(ours), names(theirs)))
+
+    # -- an element put in a segment
+    def op_insert_in_segment(self, op):
+        """A valve, a damper, a pump or another element that is there already put in a flow segment at `at` metres along it (1.89.0): the segment
+        is cut (cut_out) with a gap as long as the element, between its two ports or, without ports, along its own x through the middle of
+        its body, and the element is moved into the gap in line with the segment, the side up that was up, and connected to both parts. The
+        ref is the segment's part beyond. reverse turns the element end for end."""
+        run, x = self.runnable(op.get("id"), "id"), self.entity(op.get("element"))
+        e, label = run["e"], self.full_label(x)
+        flows = ("IfcFlowSegment", "IfcDistributionControlElement")
+        if not x.is_a("IfcDistributionElement") or any(x.is_a(c) for c in flows):
+            raise DataspatiumError("element must name what is put in the segment, such as a valve, a damper or a pump, not the %s" % label)
+        if not self.movable(x):
+            raise DataspatiumError("%s has no placement of its own, so it cannot be moved into the segment" % label)
+        if self.nest_of(x) is not None or getattr(x, "Decomposes", None):
+            raise DataspatiumError("%s belongs to another element; take it out of that first (nest_elements or update_assembly)" % label)
+        linked = next((o for _, _, o in self.flow_links(x)), None)
+        if linked is not None:
+            raise DataspatiumError("%s is connected to %s already; take that connection away first (connect_ports with remove true)" % (label, self.full_label(linked)))
+        self.own_shape(x)
+        self.seat(x)
+        ends, ports = self.ends_across(x, e)
+        long = math.dist(*ends)
+        if op.get("reverse"):
+            ends, ports = ends[::-1], ports[::-1]
+        at = _cs_num(op, "at", positive=True)
+        if long < self.MIN_RUN:
+            raise DataspatiumError("the two ends of %s lie at one point, so it takes no place in the segment; move its ports apart (edit_port)" % label)
+        if at - long / 2.0 < self.MIN_RUN or at + long / 2.0 > run["length"] - self.MIN_RUN:
+            raise DataspatiumError("%s is %.4g m long, so at must be from %.4g to %.4g m along %s, which is %.4g m" % (
+                label, long, long / 2.0 + self.MIN_RUN, run["length"] - long / 2.0 - self.MIN_RUN, self.element_label(e), run["length"]))
+        (i, a), (j, b) = self.run_at(run, at - long / 2.0), self.run_at(run, at + long / 2.0)
+        if i != j:
+            raise DataspatiumError("%s, %.4g m long, would reach across a bend at %g m along %s; put it on a straight stretch" % (label, long, at, self.element_label(e)))
+        side = self.run_frames(run["pts"], run["x"])[i][1]
+        new, cut = self.cut_out(run, i, a, b, True)
+        if None not in ports and not op.get("reverse") and cut[0].FlowDirection in ("SOURCE", "SINK") and cut[0].FlowDirection == ports[0].FlowDirection:
+            ends, ports = ends[::-1], ports[::-1]  # the segment flows from its end to its start
+        self.lay_between(x, ends, (a, b), side)
+        if not getattr(x, "ContainedInStructure", None) and self.container(e) is not None:
+            self.contain(x, self.container(e))
+        for n, (port, mine, point, name) in enumerate(zip(cut, ports, (a, b), ("In", "Out"))):
+            part = (run, new)[n]
+            way = self.port_way(part["e"], point)
+            if mine is None:
+                mine = self.flow_port(x, name, point, self.OTHER_WAY.get(port.FlowDirection or "", "NOTDEFINED"), getattr(port, "SystemType", None), ([-c for c in way[0]], way[1]))
+            self.agree(port, mine)
+            self.fit_ports(port, mine)
+            self.aim_port(port, way)
+            self.link_ports(port, mine)
+        if None in ports:
+            self.note_once("%s had no ports, so it got two, at the ends of its body along its own x" % label)
+        self.join_groups(x, e)
+        self.touch(x)
+        self.touch(e)
+        self.register(new["e"], self.container(new["e"]))
+
+    def agree(self, a, b):
+        """The flow and the system type that one of two ports about to be connected lacks, from the other."""
+        for p, q in ((a, b), (b, a)):
+            if (p.FlowDirection or "NOTDEFINED") == "NOTDEFINED":
+                p.FlowDirection = self.OTHER_WAY.get(q.FlowDirection or "", "NOTDEFINED")
+            if self.m.schema != "IFC2X3" and (p.SystemType or "NOTDEFINED") == "NOTDEFINED":
+                p.SystemType = q.SystemType or "NOTDEFINED"
+
+    def ends_across(self, x, segment):
+        """The two ends of an element that a run goes through (project's coordinates, metres), the one its flow enters by first, or the one its
+        run starts at, and its ports there (None, None without ports)."""
+        label, kind = self.full_label(x), self.port_kind(segment)
+        ports = [p for p in self.own_ports(x) if self.m.schema == "IFC2X3" or kind == "NOTDEFINED" or (p.PredefinedType or "NOTDEFINED") in ("NOTDEFINED", kind)]
+        if len(ports) == 2 and all(self.port_place(p) is not None for p in ports):
+            flows = [p.FlowDirection for p in ports]
+            names = [(_ifc_text(p.Name) or "").strip().lower() for p in ports]
+            if flows[0] == "SOURCE" or flows[1] == "SINK" or "SINK" not in flows and "SOURCE" not in flows and (names[0] in ("out", "ut", "end") or names[1] in ("in", "start")):
+                ports.reverse()
+            ends = [self.port_place(p) for p in ports]
+            ways = [self.port_way(x, at) for at in ends]
+            d = _cs_unit([b - a for a, b in zip(*ends)])
+            if d is not None and any(w is not None and _cs_dot(w[0], d) * s < 0.99 for w, s in zip(ways, (-1.0, 1.0))):
+                raise DataspatiumError("the two ports of %s do not face away from each other in one line, so a straight segment does not go through it" % label)
+            return ends, ports
+        if ports:
+            raise DataspatiumError("%s has %d port%s of the segment's kind; what is put in a segment has two, one for each part (create_port), or none" % (label, len(ports), "" if len(ports) == 1 else "s"))
+        m = _cs_placement(x.ObjectPlacement)
+        body = next((r for r in (x.Representation.Representations if getattr(x, "Representation", None) else ()) if (r.RepresentationIdentifier or "") == "Body"), None)
+        corners = [self.item_box(i) for i in (body.Items if body is not None else ())]
+        if not corners or [] in corners:
+            raise DataspatiumError("%s has no ports, and its body does not tell where its ends are; give it two ports (create_port)" % label)
+        low, high = ([f(p[k] for c in corners for p in c) for k in range(3)] for f in (min, max))
+        y, z = (low[1] + high[1]) / 2.0, (low[2] + high[2]) / 2.0
+        return [[c * self.scale for c in _cs_at(m, (v, y, z))] for v in (low[0], high[0])], [None, None]
+
+    def item_box(self, item):
+        """Points that a body item reaches as far as, in its own coordinates (_cs_item_points, and round profiles by the box round them)."""
+        if item.is_a("IfcMappedItem") and item.MappingTarget.is_a() == "IfcCartesianTransformationOperator3D":
+            m = _cs_compose(_cs_operator(item.MappingTarget)[0], _cs_axes(item.MappingSource.MappingOrigin))
+            inner = [self.item_box(i) for i in item.MappingSource.MappedRepresentation.Items]
+            return [] if [] in inner else [_cs_at(m, p) for c in inner for p in c]
+        while item.is_a("IfcBooleanResult"):
+            item = item.FirstOperand
+        if item.is_a("IfcExtrudedAreaSolid") and self.round_profile(item.SweptArea):
+            r, d, m = float(item.SweptArea.Radius), item.ExtrudedDirection.DirectionRatios, _cs_axes(item.Position)
+            at = _cs_axes(getattr(item.SweptArea, "Position", None))
+            d = _cs_unit([float(c) for c in d])
+            return [_cs_at(m, [c + v * k for c, v in zip(_cs_at(at, (x, y, 0.0)), d)]) for x in (-r, r) for y in (-r, r) for k in (0.0, float(item.Depth))]
+        return _cs_item_points(item)
+
+    @staticmethod
+    def up_across(d, spare):
+        """The direction across d that is most nearly up; across a plumb d, spare."""
+        up = _cs_unit([-d[0] * d[2], -d[1] * d[2], 1.0 - d[2] * d[2]]) if abs(d[2]) < 0.999 else None
+        return up or _cs_unit([s - c * _cs_dot(spare, d) for s, c in zip(spare, d)])
+
+    def lay_between(self, x, ends, to, side):
+        """The element moved so that its two ends come to the points `to`, the side up that was up."""
+        m = _cs_placement(x.ObjectPlacement)
+        d, w = (_cs_unit([b - a for a, b in zip(*pair)]) for pair in (ends, to))
+        spare = m[2] if abs(_cs_dot(m[2], d)) < 0.9 else m[1]
+        frames = []
+        for v, s in ((d, spare), (w, side)):
+            up = self.up_across(v, s)
+            frames.append((v, up, _cs_cross(v, up)))
+        self.turn_about(x, lambda v: [sum(_cs_dot(v, a) * b[i] for a, b in zip(*frames)) for i in range(3)], ends[0], to[0])
+
+    def turn_about(self, x, turn, was, now):
+        """An element, with what is placed in it, turned (a function of a direction) about the point was, which comes to now (metres)."""
+        self.seat(x)
+        for y in [x] + [p for p in self.own_ports(x) if self.movable(p) and not self.placed_in(p, x)]:
+            m = _cs_placement(y.ObjectPlacement)
+            off = turn([c * self.scale - w for c, w in zip(m[3], was)])
+            at = [self.u(a + b) for a, b in zip(now, off)]
+            self.set_local(y.ObjectPlacement, _cs_compose(_cs_invert(_cs_placement(y.ObjectPlacement.PlacementRelTo)), [list(turn(v)) for v in m[:3]] + [at]))
+        self.touch(x)
+
+    @staticmethod
+    def least_turn(d, w):
+        """The least turn that takes the direction d to w, as a function of a direction."""
+        axis = _cs_unit(_cs_cross(d, w))
+        if axis is None:
+            return lambda v: list(v)
+        c, s = _cs_dot(d, w), _cs_dot(_cs_cross(d, w), axis)
+        return lambda v: [v[k] * c + _cs_cross(axis, v)[k] * s + axis[k] * _cs_dot(axis, v) * (1.0 - c) for k in range(3)]
+
+    # -- the joints of a run
+    def joint_kind(self, f, links=None):
+        """What a fitting is by its form and what it is connected to: "bend", "transition", "tee", "cross" or "cap", as create_fitting draws
+        them, so that it can be made anew; None for another form."""
+        if not f.is_a("IfcFlowFitting"):
+            return None
+        links = self.flow_links(f) if links is None else links
+        rep = next((r for r in (f.Representation.Representations if getattr(f, "Representation", None) else ()) if (r.RepresentationIdentifier or "") == "Body"), None)
+        kinds = {i.is_a() for i in (rep.Items if rep is not None else ())}
+        if len(links) == 2 and self.round_bend(f) is not None:
+            return "bend"
+        if len(links) == 2 and kinds == {"IfcFacetedBrep"} and self.straight_links(links)[:2]:
+            return "transition"
+        if len(links) in (3, 4) and kinds in ({"IfcBooleanResult"}, {"IfcBooleanResult", "IfcExtrudedAreaSolid"}):
+            return ("tee" if len(links) == 3 else "cross") if self.straight_links(links) else None
+        if len(links) == 1 and kinds == {"IfcExtrudedAreaSolid"} and links[0][2].is_a("IfcFlowSegment"):
+            try:
+                run, way = self.world_run(f), self.port_way(links[0][2], self.port_place(links[0][1]))
+            except DataspatiumError:
+                return None
+            if way is not None and len(run["pts"]) == 2 and min(math.dist(p, self.port_place(links[0][0])) for p in run["pts"]) < 0.002 and abs(_cs_dot(way[0], self.run_outward(run, -1))) > 0.9999 and run["length"] < 0.5 * max(
+                    self.profile_reach(run["profile"], (1.0, 0.0)) * 2.0, 0.02):
+                return "cap"
+        return None
+
+    def straight_links(self, links):
+        """A fitting's links with those of the run that goes straight through it first, then the branches; [] when none does."""
+        ways = [self.port_way(o, self.port_place(q)) if self.port_place(q) is not None else None for _, q, o in links]
+        pairs = [(i, j) for i in range(len(links)) for j in range(i + 1, len(links)) if ways[i] is not None and ways[j] is not None and self.straight_on(ways[i][0], ways[j][0])]
+        branch = lambda i: (_ifc_text(links[i][0].Name) or "").strip().lower().startswith("branch")  # noqa: E731
+        pairs.sort(key=lambda p: branch(p[0]) or branch(p[1]))
+        if not pairs:
+            return []
+        i, j = pairs[0]
+        return [links[i], links[j]] + [x for k, x in enumerate(links) if k not in (i, j)]
+
+    def passes(self, x, links):
+        """The two links of an element that a run goes straight through (a valve, a damper, a straight coupling), or [] ."""
+        if not (any(x.is_a(c) for c in self.IN_LINE) or x.is_a("IfcFlowFitting")) or len(links) != 2:
+            return []
+        return self.straight_links(links)
+
+    def joint_run(self, link, stubs=None):
+        """(run, end) of what is connected to a fitting: the segment, or for another element a short length that stands for it: nothing that is
+        drawn (still)."""
+        _, q, o = link
+        if o.is_a("IfcFlowSegment"):
+            run = self.runnable(o.id(), "what is connected")
+            end = self.port_end(run, q)
+            if end is None:
+                raise DataspatiumError("%s is not connected at its end, so the fitting there cannot be made anew" % self.full_label(o))
+            return run, end
+        if q.id() not in (stubs or {}):
+            raise DataspatiumError("%s is connected to it without a segment between them; put a segment between them" % self.full_label(o))
+        at, d, x, profile = stubs[q.id()]
+        return {"e": o, "pts": [[a - c for a, c in zip(at, d)], list(at)], "x": x, "profile": profile, "bend": None, "length": 1.0, "still": True}, -1
+
+    def remake(self, f, kind, links, op, stubs=None):
+        """A fitting drawn anew for what it is connected to as that is now (joint_kind), with its GlobalId, ports and connections; the ends of the
+        segments go to it."""
+        if kind == "bend":
+            old = self.round_bend(f)
+            links = sorted(links, key=lambda x: math.dist(self.port_place(x[0]), old["pts"][0]))
+        elif kind != "cap":
+            links = self.straight_links(links) or links
+            if kind == "transition":  # its first end stays, so that is where it meets what is no segment
+                links = sorted(links, key=lambda x: x[2].is_a("IfcFlowSegment"))
+        joined = [self.joint_run(x, stubs) for x in links]
+        try:
+            if kind == "bend":
+                op = dict(op, radius=op.get("radius") or old["bend"])
+                got = self.fit_bend(op, [r for r, _ in joined], [n for _, n in joined])
+            else:
+                runs = [r for r, _ in joined]
+                try:
+                    got = getattr(self, "fit_" + kind)(op, runs)
+                except DataspatiumError:
+                    if kind not in ("tee", "cross") or op.get("length") is None:
+                        raise
+                    got = getattr(self, "fit_" + kind)({}, runs)  # its old length is too short for it now
+            for (run, end), (_, _, point) in zip(joined, got["ends"]):
+                if run.get("still"):
+                    if math.dist(point, run["pts"][-1]) > 0.0005:
+                        raise DataspatiumError("%s is connected to it without a segment between them, and would no longer meet it; put a segment between them" % self.full_label(run["e"]))
+                elif math.dist(point, run["pts"][end]) > 1e-7:
+                    self.cut_run(run, end, point)
+                    self.write_run(run)
+        except DataspatiumError as err:
+            raise DataspatiumError("%s cannot be made anew: %s" % (self.full_label(f), err))
+        self.own_shape(f)
+        self.seat(f)
+        pl, frame = f.ObjectPlacement, [list(v) for v in got["frame"]]
+        self.set_local(pl, _cs_compose(_cs_invert(_cs_placement(pl.PlacementRelTo)), frame + [[self.u(c) for c in got["at"]]]))
+        back = _cs_invert(frame + [list(got["at"])])
+        self.redraw(f.Representation, got["draw"](lambda p: _cs_at(back, p), lambda v: _cs_turn(back[:3] + [[0.0, 0.0, 0.0]], v)))
+        for (p, _, o), (run, _), (_, _, point) in zip(links, joined, got["ends"]):
+            if self.movable(p):
+                self.set_local(p.ObjectPlacement, _cs_compose(_cs_invert(_cs_placement(p.ObjectPlacement.PlacementRelTo)), _cs_placement(p.ObjectPlacement)[:3] + [[self.u(c) for c in point]]))
+                way = self.port_way(o, point)
+                self.aim_port(p, ([-c for c in way[0]], way[1]) if way else None)
+        for c in self.coverings_of(f) + [p for p in self.parts_of(f) if p.is_a("IfcCovering")]:
+            self.note_once("%s covers %s, which was made anew, and keeps its form; draw it anew or delete it" % (self.full_label(c), self.full_label(f)))
+        self.touch(f)
+
+    # -- another section
+    def run_profile(self, shape):
+        """The profile of a checked shape (element_shape), centred."""
+        return self.profile_def(shape, self.m.createIfcAxis2Placement2D(self.point(0.0, 0.0), None))
+
+    def section_name(self, s):
+        return "%g mm" % round(2000.0 * s["x"], 1) if s["round"] else "%g x %g mm" % (round(2000.0 * s["x"], 1), round(2000.0 * s["y"], 1))
+
+    @staticmethod
+    def same_size(a, b):
+        """Whether two sections (section) are of one form and size outside."""
+        return a["round"] == b["round"] and abs(a["x"] - b["x"]) < 0.0005 and abs(a["y"] - b["y"]) < 0.0005
+
+    def reach_out(self, first, extent):
+        """The segments that extent takes from those named: "run", on through bends, valves and the straight of tees as long as the section is the
+        same; "system", through every fitting and valve. ([segments], [where it stopped: equipment and terminals])."""
+        out, stops, todo, seen = list(first), {}, list(first), {e.id() for e in first}
+        size = lambda e: self.section(self.world_run(e)["profile"], self.full_label(e))  # noqa: E731
+        while todo:
+            e = todo.pop(0)
+            front = [(e, x) for x in self.flow_links(e)]
+            past = {e.id()}
+            while front:
+                came, (_, q, o) = front.pop(0)
+                if o.is_a("IfcFlowSegment"):
+                    if o.id() not in seen and (extent == "system" or self.same_size(size(e), size(o))):
+                        seen.add(o.id())
+                        out.append(o)
+                        todo.append(o)
+                    continue
+                if o.id() in past:
+                    continue
+                past.add(o.id())
+                links = self.flow_links(o)
+                if not (o.is_a("IfcFlowFitting") or any(o.is_a(c) for c in self.IN_LINE)):
+                    stops[o.id()] = o
+                    continue
+                on = [x for x in links if x[2].id() != came.id()]
+                if extent == "run" and len(links) > 2:
+                    line = self.straight_links(links)[:2]
+                    on = [x for x in line if x[2].id() != came.id()] if any(x[2].id() == came.id() for x in line) else []
+                front += [(o, x) for x in on]
+        return out, list(stops.values())
+
+    def op_resize_run(self, op):
+        """Flow segments given another section (1.89.0), shape as create_element takes it (circle, rectangle, circle_hollow, rectangle_hollow), with
+        what joins them: extent "given" (null) takes the segments in ids, "run" goes on from them while the section is the same, and "system"
+        through every fitting and valve. Bends, tees, crosses, transitions and caps are made anew with their GlobalIds; where a resized
+        segment meets what keeps its size, a transition is put at its end, or one that is there is made anew, or taken away when both sides
+        are of one size. radius is for the bends (null: each keeps its own), length for the transitions that are put in."""
+        extent = str(op.get("extent") or "given").strip().lower()
+        if extent not in ("given", "run", "system"):
+            raise DataspatiumError("extent must be given, run or system")
+        shape = self.element_shape(op.get("shape"))
+        if shape["profile"] not in ("circle", "rectangle", "circle_hollow", "rectangle_hollow") or shape["depth"] is not None or shape["along"] != "z":
+            raise DataspatiumError("shape is the segments' new section: profile circle, rectangle, circle_hollow or rectangle_hollow with its sizes, without depth, along and path")
+        for key in ("radius", "length"):
+            if op.get(key) is not None and _cs_num(op, key, positive=True) > self.MAX_DEPTH:
+                raise DataspatiumError("%s is at most %g m" % (key, self.MAX_DEPTH))
+        given = list({e.id(): e for e in self.elements(op)}.values())
+        for e in given:
+            if not e.is_a("IfcFlowSegment"):
+                raise DataspatiumError("ids must name pipe, duct or cable segments (IfcFlowSegment), not the %s" % self.full_label(e))
+        named = {e.id() for e in given}
+        parties = set().union(*(self.answering(e) for e in given))
+        every, stops = self.reach_out(given, extent) if extent != "given" else (given, [])
+        self.may_change([e for e in every if e.id() not in named], parties, self.THEIRS)
+        first = self.run_profile(shape)
+        new, sized = self.section(first, "the new section"), {}
+        self.drop(first)
+        meets = self.connections()
+        for e in every:
+            run = self.runnable(e.id(), "ids")
+            label = self.full_label(e)
+            if any(x.is_a("IfcMaterialProfile") for x in self.m.get_inverse(run["profile"])):
+                raise DataspatiumError("%s has its type's profile, so it gets its size from the type; change the type (edit_type) or give the segment another (change_type)" % label)
+            was = self.section(run["profile"], label)
+            if self.same_size(was, new) and (was["wall"] or 0.0) == (new["wall"] or 0.0):
+                continue
+            sized[e.id()] = (e, was, self.kept_profile(run["profile"]))
+            run.update(profile=self.run_profile(shape), resized=(was, new))
+            if op.get("radius") is not None and run["bend"] is not None:
+                run["bend"] = float(op["radius"])
+            try:
+                self.write_run(run)
+            except DataspatiumError as err:
+                raise DataspatiumError("%s cannot get that section: %s" % (label, err))
+        if not sized:
+            raise DataspatiumError("the segments have that section already")
+        joints, passed, made, stubs = {}, {}, [], {}
+        for e, _, _ in sized.values():
+            for link in self.flow_links(e):
+                joints.setdefault(link[2].id(), link[2])
+        again = {}
+        for x in joints.values():
+            links = self.flow_links(x)
+            ours = [k for k in links if k[2].id() in sized]
+            if x.is_a("IfcFlowSegment"):
+                if x.id() not in sized and not self.same_size(self.section(self.world_run(x)["profile"], self.full_label(x)), new):
+                    made += [self.reduce_end(k[2], k[1], sized[k[2].id()][2], op) for k in ours]
+                continue
+            if not (x.is_a("IfcFlowFitting") or any(x.is_a(c) for c in self.IN_LINE)):
+                stops.append(x)
+                continue
+            kind = self.joint_kind(x, links)
+            whole = kind is not None and all(k[2].is_a("IfcFlowSegment") for k in links)
+            if kind == "transition" and not whole:
+                still = next(k for k in links if k[1].id() != ours[0][1].id())
+                stubs = {still[1].id(): self.end_stub(still)}
+                whole = stubs[still[1].id()] is not None
+            if whole:
+                sizes = [self.section(self.world_run(k[2])["profile"] if k[2].is_a("IfcFlowSegment") else stubs[k[1].id()][3], self.full_label(k[2])) for k in (self.straight_links(links) or links if kind != "bend" else links)]
+                whole = kind in ("transition", "cap") or self.same_size(*sizes[:2])
+            if whole and kind == "transition" and self.same_size(*sizes[:2]) and self.close_transition(x, links, ours[0]):
+                pass  # close_transition tells of it
+            elif whole:
+                again[x.id()] = (x, kind, stubs)
+                stubs = {}
+            elif x.is_a("IfcFlowFitting"):
+                for k in ours:
+                    made.append(self.reduce_end(k[2], k[1], sized[k[2].id()][2], op))
+            else:
+                passed[x.id()] = x
+        self.may_change([x[0] for x in again.values()], parties, self.THEIRS)
+        for x, kind, stubs in again.values():
+            links = self.flow_links(x)
+            more = {"radius": op.get("radius")} if kind == "bend" else {}
+            if kind == "cap":
+                more = {"length": self.world_run(x)["length"], "end": "start" if self.port_end(self.world_run(links[0][2]), links[0][1]) == 0 else "end"}
+            if kind == "transition":
+                a, b = (self.section(stubs[k[1].id()][3] if k[1].id() in stubs else self.world_run(k[2])["profile"], self.full_label(k[2])) for k in links)
+                step, gap = max(abs(a["x"] - b["x"]), abs(a["y"] - b["y"])), math.dist(*(self.port_place(k[0]) for k in links))
+                if step > 4.0 * gap:
+                    more = {"length": round(max(0.1, 4.0 * step), 6)}
+            self.remake(x, kind, links, more, stubs)
+        for _, _, p in sized.values():
+            self.drop(p)
+        self.still_meet(meets)
+        self.note_once("%s got the section %s" % (_ifc_list([self.full_label(e) for e, _, _ in sized.values()], 10), self.section_name(new)))
+        for x in made:
+            self.note_once("%s was put in where the section changes" % self.full_label(x))
+        for x in passed.values():
+            self.note_once("%s lies in the run and keeps its size; change it to one for the new section" % self.full_label(x))
+        for x in {x.id(): x for x in stops}.values():
+            self.note_once("%s is where the run ends and keeps its size; see that its connection fits the new section" % self.full_label(x))
+
+    THEIRS = "%s is joined to what changes, and %s answers for it, so it is not changed here; ask them, or take fewer segments"
+
+    def connections(self):
+        """{(a port, the port it is connected to): how far they lie from each other, metres}, by STEP id."""
+        out = {}
+        for r in self.m.by_type("IfcRelConnectsPorts"):
+            if r.RelatingPort is not None and r.RelatedPort is not None:
+                at = [self.port_place(p) for p in (r.RelatingPort, r.RelatedPort)]
+                if None not in at:
+                    out[(r.RelatingPort.id(), r.RelatedPort.id())] = math.dist(*at)
+        return out
+
+    def still_meet(self, before):
+        """Refuse a change after which two connected ports that met (connections) no longer do."""
+        for (a, b), far in self.connections().items():
+            if far > 0.002 and before.get((a, b), 0.0) <= 0.002:
+                raise DataspatiumError("%s would no longer meet %s, though they are connected" % tuple(self.full_label(self.port_owner(self.m.by_id(i))) for i in (a, b)))
+
+    def kept_profile(self, profile):
+        """A copy of a profile, to draw with after the segment that had it has another."""
+        import ifcopenshell.util.element as el
+        return el.copy_deep(self.m, profile)
+
+    def reduce_end(self, e, port, old, op):
+        """A transition put at a segment's end, which has its new section, to the section old that what it is connected to there keeps."""
+        run = self.runnable(e.id(), "ids")
+        end = self.port_end(run, port)
+        if end is None:
+            raise DataspatiumError("%s is connected beside its end, so no transition is put there; its size cannot be changed alone" % self.full_label(e))
+        point, d, x = list(run["pts"][end]), self.run_outward(run, end), self.end_x(run, end)
+        still = {"e": e, "profile": old, "pts": [[p + c for p, c in zip(point, d)], point], "x": x, "bend": None}
+        first = {"length": op.get("length")}
+        got = self.fit_transition(first, [still, run])
+        _, j, at = got["ends"][1]
+        link = self.port_links(port)[0]
+        far = link.RelatedPort if link.RelatingPort.id() == port.id() else link.RelatingPort
+        self.remove_relation(link)
+        self.cut_run(run, j, at)
+        self.write_run(run)
+        cls, typ = self.fitting_class({}, e)
+        f = self.new_fitting({}, "transition", e, cls, typ, got, False)
+        self.fit_port(f, run, port, at, "Out")
+        mine = self.flow_port(f, "In", point, self.OTHER_WAY.get(far.FlowDirection or "", "NOTDEFINED"), getattr(far, "SystemType", None), (d, x))
+        self.link_ports(far, mine)
+        return f
+
+    def end_stub(self, link):
+        """joint_run's facts of a fitting beside a transition, where that ends: (place, the way into the transition, x, profile), from a round
+        bend's own profile or the run through a tee or a cross; None for another."""
+        _, q, o = link
+        kind, at = self.joint_kind(o), self.port_place(q)
+        way = self.port_way(o, at) if kind == "bend" else None
+        if kind == "bend" and way is not None:
+            return at, way[0], way[1], self.round_bend(o)["profile"]
+        line = self.straight_links(self.flow_links(o))[:2] if kind in ("tee", "cross") else []
+        near = next((k for k in line if k[2].is_a("IfcFlowSegment")), None)
+        if near is None or not any(k[0].id() == q.id() for k in line):
+            return None
+        way = self.port_way(near[2], self.port_place(near[1]))
+        return at, way[0], way[1], self.world_run(near[2])["profile"]
+
+    def close_transition(self, f, links, ours):
+        """A transition between two segments that are of one size now taken away, the resized one lengthened to the other; False when they do
+        not lie in one line."""
+        other = next(k for k in links if k[1].id() != ours[1].id())
+        run, at = self.runnable(ours[2].id(), "ids"), self.port_place(other[1])
+        i = self.port_end(run, ours[1])
+        if i is None or self.off_line(at, run["pts"][i], self.run_outward(run, i)) > 1e-5:
+            return False
+        self.may_change([f], self.answering(ours[2]) | self.answering(other[2]), self.THEIRS)
+        label = self.full_label(f)
+        for k in links:
+            for r in self.port_links(k[0]):
+                self.remove_relation(r)
+        for x in self.parts_of(f)[::-1] + self.nested_of(f)[::-1] + self.coverings_of(f) + [f]:
+            self.deleted.append(self.record(x, self.container(x)))
+            self.remove_object(x)
+        self.cut_run(run, i, at)
+        self.write_run(run)
+        self.link_ports(ours[1], other[1])
+        self.note_once("%s was taken away: %s and %s are of one section now and meet there" % (label, self.full_label(ours[2]), self.full_label(other[2])))
+        return True
+
+    # -- a fall
+    STEEP = 0.1  # the rise by the length in plan above which a stretch keeps its slope when a fall is set
+    PLUMB = 0.02  # the length in plan by the rise below which a stretch stands and takes up the difference
+    IN_WAY = "%s would have to move, and it keeps its place; %s"
+
+    def op_set_run_fall(self, op):
+        """Pipes given a fall of per_mille toward an outlet (1.89.0), each keeping its place in the plan: from the outlet, which stays where it is,
+        every level stretch rises by the fall along its length in the plan, stretches steeper than STEEP keep their slope and go along, and
+        a standing one takes up the difference, so that what is beyond it stays. ids names the segments (null: all that the outlet is reached
+        from); outlet a port, a segment or what the run ends at (null: where the flow of the segments leaves them). Bends, tees, crosses,
+        transitions and caps are made anew, and valves in the run lean with it."""
+        rate = _cs_num(op, "per_mille", unit="per mille") / 1000.0
+        if not 0.0 <= rate <= self.STEEP:
+            raise DataspatiumError("per_mille must be 0 to %g" % (1000.0 * self.STEEP))
+        given = list({e.id(): e for e in self.elements(op)}.values()) if op.get("ids") not in (None, [], ()) else []
+        for e in given:
+            if not e.is_a("IfcFlowSegment"):
+                raise DataspatiumError("ids must name pipe, duct or cable segments (IfcFlowSegment), not the %s" % self.full_label(e))
+        if not given and op.get("outlet") in (None, ""):
+            raise DataspatiumError("give outlet, where the run flows to, or ids, the segments that are to fall")
+        w = {"rate": rate, "named": {e.id() for e in given}, "runs": {}, "joints": {}, "tilts": [], "stubs": {}, "todo": []}
+        self.fall_from(self.entity(op["outlet"]) if op.get("outlet") not in (None, "") else None, given, w)
+        while w["todo"]:
+            step, *args = w["todo"].pop(0)
+            step(w, *args)
+        lost = [e for e in given if e.id() not in w["runs"]]
+        if lost:
+            raise DataspatiumError("%s is not connected to the outlet through the segments named; connect it (connect_ports), or name the segments between" % self.full_label(lost[0]))
+        moved = [r for r in w["runs"].values() if any(math.dist(p, q) > 1e-7 for p, q in zip(r["pts"], r["old"]))]
+        if not moved:
+            raise DataspatiumError("the run falls so already")
+        parties = set().union(*(self.answering(e) for e in given)) if given else w["parties"]
+        w["tilts"] = [x for x in w["tilts"] if math.dist(x[2], x[3]) > 1e-7 or x[4] > 1e-7]
+        self.may_change([r["e"] for r in moved if r["e"].id() not in w["named"]] + [x[0] for x in w["tilts"]], parties, self.THEIRS)
+        meets = self.connections()
+        for r in moved:
+            self.fits_storeys(r)
+        ids = {r["e"].id() for r in moved}
+        for r in moved:
+            for p, q, o in self.flow_links(r["e"]):
+                if self.port_end(dict(r, pts=r["old"]), p) is None:
+                    raise DataspatiumError(self.IN_WAY % (self.full_label(o), "it is connected to the side of %s" % self.full_label(r["e"])))
+        for r in moved:
+            self.write_run(r)
+        for x, turn, was, now, _ in w["tilts"]:
+            self.turn_about(x, turn, was, now)
+        for x, kind in [v[:2] for v in w["joints"].values()]:
+            links = self.flow_links(x)
+            if kind is None or not any(k[2].id() in ids or k[1].id() in w["stubs"] for k in links):
+                continue
+            more, line = {}, self.straight_links(links) if kind in ("tee", "cross") else []
+            if line:
+                more = {"length": math.dist(*(self.port_place(k[0]) for k in line[:2]))}
+            if kind == "cap":
+                more = {"length": self.world_run(x)["length"], "end": "start" if self.port_end(self.world_run(links[0][2]), links[0][1]) == 0 else "end"}
+            self.may_change([x], parties, self.THEIRS)
+            self.remake(x, kind, links, more, w["stubs"])
+        self.still_meet(meets)
+        top = max(moved, key=lambda r: max(p[2] for p in r["pts"]))
+        self.note_once("the fall is %g per mille now for %s; the highest point, on %s, went from %.3f to %.3f m" % (
+            1000.0 * rate, _ifc_list([self.full_label(r["e"]) for r in moved], 10), self.full_label(top["e"]), max(p[2] for p in top["old"]), max(p[2] for p in top["pts"])))
+
+    def fall_from(self, outlet, given, w):
+        """The first steps of op_set_run_fall from the outlet, which stays."""
+        named = w["named"]
+        if outlet is None:
+            ends = []
+            for e in given:
+                run = self.world_run(e)
+                for p in self.own_ports(e):
+                    k = self.port_end(run, p)
+                    if k is not None and p.FlowDirection == "SOURCE" and not self.flows_on(e, p, named):
+                        ends.append((e, k))
+            if len(ends) != 1:
+                raise DataspatiumError("the flow of the segments does not tell where they flow to (%s); name outlet, the port, the segment or what the run ends at" % (
+                    "it leaves them at %s" % _ifc_list([self.full_label(e) for e, _ in ends], 5) if ends else "their ports have no flow out of them"))
+            e, k = ends[0]
+            self.fall_start(w, e, k)
+            return
+        port = outlet if outlet.is_a("IfcPort") else None
+        owner = self.port_owner(port) if port is not None else outlet
+        if owner is None or not owner.is_a("IfcDistributionElement") or owner.is_a("IfcFlowFitting"):
+            raise DataspatiumError("outlet must name a port of a segment, a segment, or the equipment or terminal that the run flows to, not the %s" % self.full_label(owner or outlet))
+        w["parties"] = self.answering(owner)
+        if owner.is_a("IfcFlowSegment"):
+            run = self.world_run(owner)
+            if port is not None:
+                k = self.port_end(run, port)
+                if k is None:
+                    raise DataspatiumError("the outlet %s is not at an end of its segment" % self.port_label(port))
+            else:
+                at = {self.port_end(run, p): p for p in self.own_ports(owner)}
+                out = [n for n in (0, -1) if at.get(n) is not None and at[n].FlowDirection == "SOURCE"]
+                free = [n for n in (0, -1) if at.get(n) is None or not self.port_links(at[n])]
+                k = out[0] if len(out) == 1 else free[0] if len(free) == 1 else None
+                if k is None:
+                    raise DataspatiumError("%s does not tell which of its ends the run flows to; name the port there as outlet" % self.full_label(owner))
+            if named and owner.id() not in named:
+                named.add(owner.id())
+            self.fall_start(w, owner, k)
+            return
+        links = [x for x in self.flow_links(owner) if port is None or x[0].id() == port.id()]
+        if named and len(links) > 1:
+            links = [x for x in links if x[2].id() in named] or links
+        if len(links) > 1:
+            links = [x for x in links if x[0].FlowDirection == "SINK"]
+        if len(links) != 1:
+            raise DataspatiumError("%s is connected at %s; name the port there as outlet" % (self.full_label(owner), "several ports" if len(self.flow_links(owner)) > 1 else "no port"))
+        w["joints"][owner.id()] = (owner, None)
+        _, q, o = links[0]
+        at = self.port_place(q)
+        w["todo"].append((self.enter, o, q, at, list(at), None))
+
+    def fall_start(self, w, e, k):
+        """From the end k of a segment, which stays, or the corner of the fitting there."""
+        run = self.world_run(e)
+        at = list(run["pts"][k])
+        for link in [x for x in self.flow_links(e) if self.port_end(run, x[0]) == k][:1]:
+            kind = self.joint_kind(link[2])
+            at = self.joint_node(link, at)
+            w["joints"][link[2].id()] = (link[2], kind, at)
+        w["todo"].append((self.grade, e, k, at, list(at)))
+
+    def flows_on(self, e, p, named):
+        """Whether the flow out of a segment at its port p goes into another of those named, through what is no segment."""
+        todo, seen = [x for x in self.flow_links(e) if x[0].id() == p.id()], {e.id()}
+        while todo:
+            _, q, o = todo.pop()
+            if o.id() in named and o.id() != e.id() and q.FlowDirection == "SINK":
+                return True
+            if o.id() not in seen and not o.is_a("IfcFlowSegment"):
+                seen.add(o.id())
+                todo += self.flow_links(o)
+        return False
+
+    def enter(self, w, o, q, old, new, way):
+        """On from a point of the run that goes from old to new, into the element o at its port q; way is the new direction there."""
+        if o.is_a("IfcFlowSegment"):
+            end = self.port_end(self.world_run(o), q)
+            if end is None:
+                if math.dist(old, new) > 0.0005:
+                    raise DataspatiumError(self.IN_WAY % (self.full_label(o), "it is connected beside its end"))
+                return
+            self.grade(w, o, end, old, new)
+            return
+        if way is not None or o.id() not in w["joints"]:
+            here = next((x for x in self.flow_links(o) if x[0].id() == q.id()), None)
+            if here is not None and not here[2].is_a("IfcFlowSegment") and self.joint_kind(o) in ("bend", "tee", "cross"):
+                corner = self.joint_node((None, None, o), old)  # it comes from a valve or the like, by its end and not its corner
+                d = _cs_unit([b - a for a, b in zip(old, corner)])
+                to = way or d
+                w["stubs"][here[1].id()] = (list(new), to, (self.port_way(here[2], old) or (None, self.up_across(to, [1.0, 0.0, 0.0])))[1], self.joint_profile(o, self.joint_kind(o)))
+                old, new = corner, [a + math.dist(old, corner) * c for a, c in zip(new, to)]
+            self.pass_joint(w, o, q, old, new, way)
+        else:
+            self.pass_joint(w, o, q, old, new, way)
+
+    def climb(self, a, b, new, rate):
+        """The new end of a stretch from a to b when its start goes to new: (point, whether the stretch took up the difference)."""
+        plan, rise = math.hypot(b[0] - a[0], b[1] - a[1]), b[2] - a[2]
+        if plan < self.PLUMB * abs(rise):
+            return list(b), True
+        return [b[0], b[1], new[2] + (rise if rate is None or abs(rise) > self.STEEP * plan + 1e-9 else rate * plan)], False
+
+    def grade(self, w, e, end, old, new):
+        """A segment entered at its end `end`, where its line started at old and now starts at new (the corner of a bend there, else its end)."""
+        label = self.full_label(e)
+        if e.id() in w["runs"]:
+            run = w["runs"][e.id()]
+            if math.dist(run["nodes"][end], new) > 0.0005:
+                raise DataspatiumError("the run goes round in a ring through %s, which would have to lie at two heights; name in ids only the segments that are to fall" % label)
+            return
+        run = self.runnable(e.id(), "ids")
+        inside = not w["named"] or e.id() in w["named"]
+        pts = [list(p) for p in run["pts"]]
+        pts = pts if end == 0 else pts[::-1]
+        first, last = pts[0], pts[-1]
+        near = [x for x in self.flow_links(e) if self.port_end(run, x[0]) == (-1 if end == 0 else 0)]
+        far = self.joint_node(near[0], last) if near else list(last)
+        line = [list(old)] + pts[1:-1] + [list(far)]
+        now, still = [list(new)], False
+        for a, b in zip(line, line[1:]):
+            if still and not w["named"]:
+                now.append(list(b))  # what is beyond a standing stretch stays
+                continue
+            if not inside and math.dist(a, now[-1]) < 0.0005:
+                now[-1] = list(a)
+                now.append(list(b))
+                continue
+            at, plumb = self.climb(a, b, now[-1], w["rate"] if inside else None)
+            if plumb:
+                if (at[2] - now[-1][2]) * (b[2] - a[2]) <= self.MIN_RUN * abs(b[2] - a[2]):
+                    raise DataspatiumError("%s stands %.4g m high, too little to take up the difference of %.4g m" % (label, abs(b[2] - a[2]), abs(now[-1][2] - a[2])))
+                still = True
+            elif not inside:
+                raise DataspatiumError("%s would have to go along, and it is not named; name it in ids too" % label)
+            now.append(at)
+        run["old"] = [list(p) for p in run["pts"]]
+        share = lambda p, a, c, d: [x + math.dist(p, a) * v for x, v in zip(c, _cs_unit([y - x for x, y in zip(c, d)]))]  # noqa: E731  as far from the corner as before
+        fresh = [list(p) for p in now]
+        fresh[0] = share(first, line[0], now[0], now[1])
+        fresh[-1] = share(last, line[-1], now[-1], now[-2])
+        run["pts"] = fresh if end == 0 else fresh[::-1]
+        run["nodes"] = {end: now[0], -1 if end == 0 else 0: now[-1]}
+        w["runs"][e.id()] = run
+        stays = math.dist(line[-1], now[-1]) < 1e-7
+        if near and not (stays and (not inside or still and not w["named"])):
+            way = _cs_unit([b - a for a, b in zip(now[-2], now[-1])])
+            w["todo"].append((self.enter, near[0][2], near[0][1], far, now[-1], way))
+
+    def joint_node(self, link, last):
+        """Where a segment's line goes to at what it is connected to: the corner of a bend, where the branches of a tee meet, else its own end."""
+        _, _, o = link
+        links = self.flow_links(o)
+        kind = self.joint_kind(o, links)
+        if kind == "bend":
+            return list(self.round_bend(o)["pts"][1])
+        if kind in ("tee", "cross"):
+            line = self.straight_links(links)
+            a, d = self.port_place(line[0][0]), self.port_way(line[0][2], self.port_place(line[0][1]))[0]
+            q = self.port_place(line[2][0])
+            got = self.meeting(a, d, q, self.port_way(line[2][2], self.port_place(line[2][1]))[0])
+            if got is not None:
+                return got[1]
+        return list(last)
+
+    def pass_joint(self, w, o, q, old, new, way):
+        """On through what is no segment: a fitting that is made anew (joint_kind), or a valve that leans with the run; what is neither keeps its
+        place, and refuses to move."""
+        label, moved = self.full_label(o), math.dist(old, new)
+        if o.id() in w["joints"]:
+            node = w["joints"][o.id()][2:]
+            if moved > 0.0005 and not node or node and math.dist(node[0], new) > 0.0005:
+                raise DataspatiumError("the run goes round in a ring through %s, which would have to lie at two heights; name in ids only the segments that are to fall" % label)
+            return
+        links = self.flow_links(o)
+        kind = self.joint_kind(o, links)
+        on = [x for x in links if x[0].id() != q.id()]
+        if kind in ("bend", "tee", "cross"):
+            w["joints"][o.id()] = (o, kind)
+            self.node_of(w, o, new)
+            if kind != "bend":
+                line = self.straight_links(links)
+                if not any(k[0].id() == q.id() for k in line[:2]) and w["rate"] > 0:
+                    self.even_through(w, o, line, links)
+            for link in on:
+                self.leave_joint(w, o, kind, link, old, new, way)
+            return
+        if kind == "cap":
+            w["joints"][o.id()] = (o, kind)
+            return
+        line = self.passes(o, links) if self.movable(o) else []
+        if kind == "transition" and not all(k[2].is_a("IfcFlowSegment") for k in links):
+            kind = None
+        d0 = self.port_way(o, self.port_place(q)) if len(links) == 1 and way is not None and self.movable(o) and o.is_a("IfcFlowFitting") else None
+        if d0 is not None:  # a fitting at the end of the run, open beyond
+            w["joints"][o.id()] = (o, None, new)
+            d0 = [-c for c in d0[0]]
+            w["tilts"].append((o, self.least_turn(d0, way), old, new, math.dist(d0, way)))
+            return
+        if kind == "transition" or line:
+            here = next(k for k in links if k[0].id() == q.id())
+            other = next(k for k in links if k[0].id() != q.id())
+            a, b = self.port_place(here[0]), self.port_place(other[0])
+            d = self.port_way(here[2], self.port_place(here[1]))[0]
+            long = _cs_dot([y - x for x, y in zip(a, b)], d)
+            axis = [x + long * c for x, c in zip(a, d)]
+            inside = not w["named"] or any(k[2].id() in w["named"] or not k[2].is_a("IfcFlowSegment") for k in links)
+            at, _ = self.climb(a, axis, new, w["rate"] if inside else None)
+            if math.hypot(axis[0] - a[0], axis[1] - a[1]) < self.PLUMB * abs(axis[2] - a[2]):
+                at = [x + y - z for x, y, z in zip(axis, new, a)]
+            end = [x + y - z for x, y, z in zip(at, b, axis)]
+            w["joints"][o.id()] = (o, kind if kind == "transition" else None, new)
+            if kind != "transition":
+                w["tilts"].append((o, self.least_turn(d, _cs_unit([y - x for x, y in zip(new, at)])), a, new, math.dist(d, _cs_unit([y - x for x, y in zip(new, at)]))))
+            w["todo"].append((self.enter, other[2], other[1], b, end, _cs_unit([y - x for x, y in zip(new, at)])))
+            return
+        w["joints"][o.id()] = (o, None, old)
+        if moved > 0.0005:
+            why = "it has a shape of its own that does not follow the fall" if o.is_a("IfcFlowFitting") else "set the fall from it (outlet), or name in ids only segments that do not end at it"
+            raise DataspatiumError(self.IN_WAY % (label, why))
+
+    @staticmethod
+    def node_of(w, o, new):
+        w["joints"][o.id()] = w["joints"][o.id()][:2] + (new,)
+
+    def even_through(self, w, o, line, links):
+        """Refuse a fall that comes by a tee's branch: both parts of the run through it would rise from it, and no longer lie in one line."""
+        level = []
+        for _, q, x in line[:2]:
+            d = self.port_way(x, self.port_place(q))[0]
+            level.append(math.hypot(d[0], d[1]) > self.PLUMB * abs(d[2]) and abs(d[2]) <= self.STEEP * math.hypot(d[0], d[1]))
+        inside = [not w["named"] or x.id() in w["named"] for _, _, x in line[:2]]
+        if all(level) and all(inside):
+            raise DataspatiumError("the outlet is reached by the branch of %s, so the two parts of the run through it would both rise from it and no longer lie in one line; let the run flow on through it, or name in ids one part only"
+                                   % self.full_label(o))
+
+    def leave_joint(self, w, o, kind, link, old, new, way):
+        """On from the corner of a bend or the middle of a tee, which goes from old to new, along one of its links."""
+        p, q, x = link
+        if x.is_a("IfcFlowSegment"):
+            w["todo"].append((self.enter, x, q, old, new, None))
+            return
+        at = self.port_place(p)
+        d = _cs_unit([b - a for a, b in zip(old, at)])
+        far = [a + c for a, c in zip(old, d)]
+        to, plumb = self.climb(old, far, new, w["rate"])
+        if plumb:
+            to = [a + c for a, c in zip(new, d)]
+        out = _cs_unit([b - a for a, b in zip(new, to)])
+        still = math.dist(old, new) < 1e-7 and math.dist(out, d) < 1e-7
+        if still:
+            leg = math.dist(old, at)
+        elif kind == "bend" and way is not None:
+            leg = self.round_bend(o)["bend"] * math.tan(math.acos(max(-1.0, min(1.0, _cs_dot(way, out)))) / 2.0)
+        elif math.dist(out, d) < 1e-7 or kind != "bend" and any(k[0].id() == p.id() for k in self.straight_links(self.flow_links(o))[:2]):
+            leg = math.dist(old, at)
+        else:
+            raise DataspatiumError("%s and %s are connected without a segment between them, and would no longer meet; put a segment between them" % (self.full_label(o), self.full_label(x)))
+        if not still and self.joint_kind(x) in ("bend", "tee", "cross"):
+            raise DataspatiumError("%s and %s are connected without a segment between them, and would no longer meet; put a segment between them" % (self.full_label(o), self.full_label(x)))
+        end = [a + leg * c for a, c in zip(new, out)]
+        w["stubs"][q.id()] = (end, [-c for c in out], (self.port_way(x, self.port_place(q)) or (None, self.up_across(d, [1.0, 0.0, 0.0])))[1], self.joint_profile(o, kind))
+        w["todo"].append((self.enter, x, q, at, end, out))
+
+    def joint_profile(self, o, kind):
+        """The profile a fitting that is made anew has where it meets what is no segment."""
+        if kind == "bend":
+            return self.round_bend(o)["profile"]
+        run = next((x for _, _, x in self.straight_links(self.flow_links(o))[:2] if x.is_a("IfcFlowSegment")), None)
+        if run is None:
+            raise DataspatiumError(self.IN_WAY % (self.full_label(o), "no segment runs through it, so its section is not known"))
+        return self.world_run(run)["profile"]
+
+    def fits_storeys(self, run):
+        """Refuse a run whose level stretches would come to the other side of a storey's floor."""
+        half = 0.0
+        try:
+            s = self.section(run["profile"], "")
+            half = max(s["x"], s["y"])
+        except DataspatiumError:
+            pass
+        for st in self.m.by_type("IfcBuildingStorey"):
+            m = _cs_placement(getattr(st, "ObjectPlacement", None))
+            if m is None:
+                continue
+            z = m[3][2] * self.scale
+            for (a, b), (c, d) in zip(zip(run["old"], run["old"][1:]), zip(run["pts"], run["pts"][1:])):
+                if math.hypot(b[0] - a[0], b[1] - a[1]) < self.PLUMB * abs(b[2] - a[2]):
+                    continue
+                if max(a[2], b[2]) + half <= z + 1e-6 < max(c[2], d[2]) + half - 1e-6 or min(a[2], b[2]) - half >= z - 1e-6 > min(c[2], d[2]) - half + 1e-6:
+                    raise DataspatiumError("%s would lie at %.3f to %.3f m and go through the floor of %s at %.3f m; give a smaller fall, or name fewer segments" % (
+                        self.full_label(run["e"]), min(c[2], d[2]), max(c[2], d[2]), self.storey_label(st), z))
 
 
 class _Takeovers:
@@ -18153,7 +19282,7 @@ class _SlabSplits:
             self.touch(other)
 
 
-class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _NestedHeld, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Alignments, _SecondBoundaries, _Structures, _Resources, _Objectives, _Layers, _FaceStyles, _Pipes, _Takeovers, _Framing, _Rebars, _RoomFinishes, _RoomParts, _Earthworks, _Grading, _Leaders, _DrawingAxes, _Pictures, _PlanSymbols, _Arrays, _Wholes, _Alike, _References, _ServiceLives, _SlabSplits):
+class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _NestedHeld, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Alignments, _SecondBoundaries, _Structures, _Resources, _Objectives, _Layers, _FaceStyles, _Pipes, _Networks, _Takeovers, _Framing, _Rebars, _RoomFinishes, _RoomParts, _Earthworks, _Grading, _Leaders, _DrawingAxes, _Pictures, _PlanSymbols, _Arrays, _Wholes, _Alike, _References, _ServiceLives, _SlabSplits):
     """Applies a change set to an IfcOpenShell model and reports what it created, changed and deleted.
 
     The operations are the form "dataspatium-tools/1", which Dataregium takes in a change proposal as well; new operations and fields
@@ -19223,9 +20352,18 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
     and changed behaviours:
         follow of edit_element, for a pipe that turns, gives a bend its new angle and puts one in where two ran on in one line.
         set_properties writes a bounded value of a set point alone (IFC4 and later).
+
+    Since 1.89.0 (catalogue 1.77.0), the network's own steps (_Networks):
+        insert_in_segment {id, at, element, reverse}: a valve, a damper or a pump put in a segment, which is cut for it and connected to it.
+        resize_run {ids, shape, extent, radius, length}: segments given another section, their fittings made anew, transitions put in and taken away.
+        set_run_fall {outlet, per_mille, ids}: pipes given a fall toward an outlet, which stays, each keeping its place in the plan.
+        kind cross and cap of create_fitting, and end, the end that a cap closes; create_port and connect_ports in create_elements.
+    and changed behaviours:
+        what covers a segment or is nested in it goes along when the segment is cut, lengthened, turned or resized (held_on, part_held);
+        connect_ports notes that the two elements lie in different systems; a port of what is no segment or fitting faces out of its body's side.
     """
 
-    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
+    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
@@ -19285,6 +20423,7 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         self.written = set()  # (element id, set, property) that set_properties wrote, which write_external may replace
         self.rejoin = set()  # ids of walls whose joins edit_element or transform_elements undid, for join_walls
         self.moved = {}  # wall id -> (axis, thickness) before the change set first moved or resized it, for fit_spaces
+        self.joined_systems = set()  # the pairs of systems that note_systems has told of
         self.slid = set()  # ids of doors and windows that moved along a wall that stayed, for fit_spaces
         self.fill_sizes = {}  # (width, height) in metres of the door and window types this change set defines, by STEP id
         self.opened = []  # per deleted wall the ids of the spaces it bounded, for tell_rooms (1.69.0)
@@ -23637,7 +24776,7 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
                 h.update(path=_cs_moved(h["path"], lambda x, y: mirrored((x, y))), side="right" if h["side"] == "left" else "left", distance=h["distance"] or 0.0)
                 self.redraw(e.Representation, self.handrail_shape(h, place))
             elif self.run_of(e) is not None and self.run_of(e)["bend"] is not None and self.movable(e):  # a run with round bends (1.62.0): along the mirrored path
-                self.mirror_bent_run(e, self.plane_of(e), reflection)
+                self.mirror_bent_run(e, self.plane_of(e), reflection, ids)
             elif self.path_run(e) is not None:  # a beam along a path (1.57.0): its exact mirror image, as a sloping slab's
                 plane, pl = self.plane_of(e), e.ObjectPlacement
                 R = _cs_compose(plane, _cs_compose(reflection, _cs_invert(plane)))
@@ -32442,6 +33581,7 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         rel = self.m.create_entity("IfcRelConnectsPorts", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingPort=relating, RelatedPort=related,
                                    RealizingElement=realizing)
         self.register(rel, ref=False)
+        self.note_systems(oa, ob)
         self.touch(a)
         self.touch(b)
 
