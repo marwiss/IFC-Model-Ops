@@ -2181,6 +2181,11 @@ class ChangeClassTest(unittest.TestCase):
         self.assertEqual((c.is_a(), el.get_type(c)), ("IfcBeam", None))
         self.assertEqual([m.Material.Name for m in el.get_material(c).ForProfileSet.MaterialProfiles], ["Timber"], "its usage of the profile set stays")
         self.assertEqual((d.is_a(), el.get_type(d).Name), ("IfcColumn", "K2"))
+        # The last one of the type too: the type stays a column type, with nothing of it.
+        k2 = el.get_type(d)
+        cs.apply([{"tool": "change_class", "ids": [d.GlobalId], "ifc_class": "IfcBeam", "detach": True}])
+        d = model.by_guid(d.GlobalId)
+        self.assertEqual((d.is_a(), el.get_type(d), k2.is_a(), k2.Name, len(el.get_types(k2))), ("IfcBeam", None, "IfcColumnType", "K2", 0))
         self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
         self.assertEqual(rule_errors(model), [])
 
@@ -2196,6 +2201,9 @@ class ChangeClassTest(unittest.TestCase):
                 with self.assertRaises(core.ModelOpsError) as caught:
                     cs.apply([{"tool": "change_class", "ids": [left.GlobalId], "ifc_class": "IfcWindow", "detach": detach}])
                 self.assertIn(words, str(caught.exception))
+        with self.assertRaises(core.ModelOpsError) as caught:
+            cs.apply([{"tool": "change_class", "ids": [left.GlobalId, right.GlobalId], "ifc_class": "IfcWindow", "detach": True}])
+        self.assertIn("leave detach out", str(caught.exception))
         t = model.by_type("IfcDoorType")[0]
         tid, maps = t.id(), [m.id() for m in t.RepresentationMaps]
         cs = core.ChangeSet(model)

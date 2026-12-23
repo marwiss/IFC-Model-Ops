@@ -7697,7 +7697,9 @@ class _CurtainGrid:
             i = part.id()
             if part.is_a() != cls:
                 box = self.curtain_part(part, back)["box"]
-                self.op_change_class({"ids": [i], "ifc_class": cls, "detach": True})
+                import ifcopenshell.util.element
+                kind = ifcopenshell.util.element.get_type(part)  # a type of this panel alone changes with it
+                self.op_change_class({"ids": [i], "ifc_class": cls, "detach": kind is not None and len(ifcopenshell.util.element.get_types(kind)) > 1})
                 part = self.m.by_id(i)
                 if cls != "IfcPlate":
                     part.OverallWidth, part.OverallHeight = round(self.u(box[1] - box[0]), 9), round(self.u(box[5] - box[4]), 9)
@@ -20940,8 +20942,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         change_class {ids, ifc_class, predefined_type, object_type, detach}
             building elements given another concrete class of IfcElement in place, keeping their STEP ids, GlobalIds and every
             relationship (reclass; IfcOpenShell's reassign_class would change the type's other occurrences too); their type changes
-            its class with them when the step names all its occurrences, else the step is refused unless detach takes them off it;
-            the standard sets IFC does not apply to the new class are taken off, their properties moved to the new class's set of the
+            its class with them when the step names all its occurrences, else the step is refused; detach takes them off it instead, and
+            the type stays as it is, with or without occurrences; the standard sets IFC does not apply to the new class are taken off, their properties moved to the new class's set of the
             same property where there is one, and the rest left out with a note (op_change_class, refit_sets).
         define_pset_template {name, description, applicable_entity, template_type, library, properties: [{name, description,
                               measure, values}]}
@@ -37855,8 +37857,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         into a concrete class of IfcElement: neither features such as openings nor the spatial structure. The type comes along as
         IFC 4.3 requires, since an occurrence takes only a type of its own class (the rule CorrectTypeAssigned of each class): a
         type of a class the new class takes stays; a type whose every occurrence the step names changes its class with them
-        (keeping its ids); otherwise the step is refused, unless detach takes the elements off it (never one whose shape is its
-        type's). predefined_type is checked against the new class's enumeration, on the type when the type changes with them, and
+        (keeping its ids), unless detach is given; otherwise the step is refused, unless detach takes the elements off it, the type
+        staying as it is (never one whose shape is its type's). predefined_type is checked against the new class's enumeration, on the type when the type changes with them, and
         object_type gives USERDEFINED its name. The standard sets of the old class that IFC does not apply to the new one are taken
         off (refit_sets): their properties go to the new class's set that has a property of the same name and kind, and the rest,
         and quantity sets, are left out with a note; sets of the model's own stay."""
@@ -37898,7 +37900,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 plan.append((e, t, "keep"))
                 continue
             others = [o for o in el.get_types(t) if o.id() not in ids]
-            if not others and type_classes:
+            if not others and type_classes and not detach:
                 follow[t.id()] = (t, type_classes[0])
                 plan.append((e, t, "follow"))
                 continue
@@ -37908,7 +37910,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 raise DataspatiumError("%s: %s, and an %s cannot keep a type of %s; name them all so that the type changes its class with them, or give detach true to take the element off its type"
                                        % (label, why, cls, t.is_a()))
             if self.mapped_from(e, t):
-                raise DataspatiumError("%s has its shape from its type %r, so it cannot leave it: name every element of the type so that the type changes its class with them" % (label, _ifc_text(t.Name) or ""))
+                raise DataspatiumError("%s has its shape from its type %r, so it cannot leave it: %s so that the type changes its class with them"
+                                       % (label, _ifc_text(t.Name) or "", "name every element of the type" if others else "leave detach out"))
             plan.append((e, t, "detach"))
         if predefined is not None:
             for e, t, how in plan:
@@ -45919,6 +45922,26 @@ def _merge_roles(schema, target, referrer, attribute):
     return found
 
 
+def _merge_belongs(rel, x):
+    """What belongs to x alone by the relationship rel, and so is not another object's too: its openings and projections, its parts
+    and its ports."""
+    for cls, whole, part in (("IfcRelVoidsElement", "RelatingBuildingElement", "RelatedOpeningElement"), ("IfcRelProjectsElement", "RelatingElement", "RelatedFeatureElement"),
+                             ("IfcRelConnectsPortToElement", "RelatedElement", "RelatingPort"), ("IfcRelAggregates", "RelatingObject", "RelatedObjects"),
+                             ("IfcRelNests", "RelatingObject", "RelatedObjects")):
+        if rel.is_a(cls):
+            if getattr(rel, whole) != x:
+                return ()
+            v = getattr(rel, part)
+            return v if isinstance(v, tuple) else (v,)
+    return ()
+
+
+def _merge_held(rel, name):
+    """The STEP ids of what an attribute of a relationship holds, one or several."""
+    v = getattr(rel, name, None)
+    return {m.id() for m in (v if isinstance(v, tuple) else () if v is None else (v,))}
+
+
 def _merge_unit(model, kind):
     """(scale to SI, name) of a model's unit of a kind; (None, None) for a model without one."""
     import ifcopenshell.util.unit
@@ -46689,7 +46712,7 @@ class _Merger:
                     for p, q in _merge_pairs(a[k], b[k]):
                         if p.id() in mapped or p.is_a("IfcRoot") or p.is_a() != q.is_a() or mine.value(p) != theirs.value(q):
                             continue
-                        if any(u.is_a("IfcRoot") and (u.id() not in mapped or u.id() in own) for u in o.get_inverse(p)):
+                        if any(u.is_a("IfcRoot") and u.id() not in joins and (u.id() not in mapped or u.id() in own) for u in o.get_inverse(p)):
                             continue
                         mapped[p.id()] = q
                         stack.append((p, q))
@@ -46730,7 +46753,7 @@ class _Merger:
 
         # Identity by GlobalId.
         spatial = ("IfcSpatialStructureElement",) if self.schema == "IFC2X3" else ("IfcSpatialElement",)
-        renewed, replaced, joins, walks = {}, [], {}, []
+        renewed, replaced, joins, walks, alike_roots = {}, [], {}, [], {}
         for x in o.by_type("IfcRoot"):
             if x.id() in mapped:
                 continue
@@ -46744,8 +46767,7 @@ class _Merger:
             conflict = {"input": index, "global_id": x.GlobalId, "ifc_class": x.is_a(), "base_class": b.is_a()}
             if alike and mine.of(x) == theirs.of(b):
                 mapped[x.id()] = b
-                rep["objects_merged"] += 1
-                walks.append((x, b))
+                alike_roots[x.id()] = b  # follow says whether it stays so
                 continue
             if alike and "types" in self.named and x.is_a("IfcTypeObject") and whole[0].of(x) == whole[1].of(b):
                 match(x, b)  # one type, whose property sets have other GlobalIds in the two files
@@ -46776,6 +46798,9 @@ class _Merger:
                 conflict["resolution"] = "new"
                 conflict["new_global_id"] = renewed[x.id()]
             self.conflicts.append(conflict)
+        self.follow(o, index, mapped, alike_roots, renewed, joins, mine, theirs, rep)
+        rep["objects_merged"] += len(alike_roots)
+        walks += [(o.by_id(i), b) for i, b in alike_roots.items()] + [(o.by_id(i), b) for i, b in joins.items()]
         own = {x.id() for x, _b in replaced}
         for x, b in walks:
             walk(x, b)
@@ -46862,6 +46887,9 @@ class _Merger:
             self.sources[t.id()] = (o, x.id())
             mapped[x.id()] = copies[x.id()] = t
             others_ids.add(t.id())
+        # What the base's relationships relate before the other's take their places, to give back what the other's leave without.
+        before = [(b, {n: b[k] for k, n in _merge_names(b)}) for b in (mapped[x.id()] for x, _b in replaced if x.is_a("IfcRelationship"))]
+        before = [(b.is_a(), self.source(b.id()), held) for b, held in before]
 
         def target(v):
             i = v.id()
@@ -46904,6 +46932,7 @@ class _Merger:
             IFC relates once, and joins the result's where IFC allows one (the occurrences of a type both have)."""
             rel, droppable = x.is_a("IfcRelationship"), x.id() in looseness or x.is_a("IfcRelationship")
             values, join, repointed = {}, joins.get(x.id()), False
+            i_own = x.id() in own  # the other's relationship was chosen before the base's: what it relates follows it
             about = _merge_about(x) if same and x.id() in looseness else None  # what it says of a thing merged by name, that has
             for k, n in _merge_names(x):
                 v = x[k]
@@ -46926,13 +46955,13 @@ class _Merger:
                                 return "dropped"
                     values[k] = tv
                 elif droppable and isinstance(v, tuple) and v and all(isinstance(m, ifcopenshell.entity_instance) and m.id() for m in v):
-                    keep = []
+                    keep = {}  # by STEP id: a storey may hold thousands
                     for m in v:
                         tm = target(m)
                         if existing(tm):
                             repointed = True
                             held = self.occupants(tm, x.is_a(), n, t)
-                            if held and tm.id() in others_ids and all(h.id() not in fresh and h.is_a("IfcRelationship") for h in held):
+                            if held and (tm.id() in others_ids or i_own) and all(h.id() not in fresh and h.is_a("IfcRelationship") for h in held):
                                 for h in held:  # the other's replaces the base's: the base's relationship lets it go
                                     left = tuple(e for e in (getattr(h, n, None) or ()) if e.id() != tm.id())
                                     rep["base_links_removed"] += 1
@@ -46945,11 +46974,10 @@ class _Merger:
                             elif held or (rel and duplicate(x, n, tm, t)):
                                 rep["links_dropped"] += 1
                                 continue
-                        if tm not in keep:
-                            keep.append(tm)
+                        keep.setdefault(tm.id(), tm)
                     if not keep:
                         return "dropped"
-                    values[k] = tuple(keep)
+                    values[k] = tuple(keep.values())
                 else:
                     values[k] = conv(v)
             if join is not None:
@@ -46957,7 +46985,8 @@ class _Merger:
                 for k, n in _merge_names(x):
                     old_v = getattr(join, n, None)
                     if isinstance(values.get(k), tuple) and isinstance(old_v, tuple):
-                        more = tuple(m for m in values[k] if m not in old_v)
+                        have = {m.id() for m in old_v if isinstance(m, ifcopenshell.entity_instance)}
+                        more = tuple(m for m in values[k] if (m.id() not in have if isinstance(m, ifcopenshell.entity_instance) and m.id() else m not in old_v))
                         if more:
                             join[k] = old_v + more
                             grown = True
@@ -46987,6 +47016,9 @@ class _Merger:
                 gone.add(t.id())
                 self.sources.pop(t.id(), None)
                 r.remove(t)
+
+        for cls, source, held in before:
+            self.give_back(cls, source, held)
 
         # Root contexts the base has none of join the base's project.
         for i, c in copies.items():
@@ -47022,7 +47054,165 @@ class _Merger:
                 rep["objects_added"] += 1
             elif c.is_a("IfcRelationship"):
                 rep["relationships_added"] += 1
+
+        def final(x):
+            c = mapped[x.id()] if x.id() in mapped else copies.get(x.id())
+            return None if c is None or _merge_gone(c, gone) else c
+
+        rep["lost"] = self.lost(o, final, mine)
+        rep["links_lost"] = len(rep["lost"])
         return rep
+
+    def follow(self, o, index, mapped, alike, renewed, joins, mine, theirs, rep):
+        """What an object with a new GlobalId takes with it. A relationship, a type or a set of properties names what it holds by its
+        GlobalId, so it looks the same in both models although the object it names there is another one now. What belongs to such an
+        object alone (its openings, parts and ports) gets a new GlobalId too, and so does what refers to it, but that a relationship
+        whose other side both models have is the base's, which takes the new object in (joins). alike: the other's STEP id -> the
+        base's instance, of what is the same by GlobalId and content; mapped, alike, renewed and joins are changed."""
+        import ifcopenshell
+        import ifcopenshell.guid
+
+        def refs(x):
+            return [v for k, n in _merge_names(x) if n not in _MERGE_SKIP for v in (x[k] if isinstance(x[k], tuple) else (x[k],))
+                    if isinstance(v, ifcopenshell.entity_instance) and v.id()]
+
+        def one_side(x, b):
+            """Whether what x relates others to (each attribute that holds one instance) is what the base's b does."""
+            for k, n in _merge_names(x):
+                v, w = x[k], b[k]
+                if n in _MERGE_SKIP or not (isinstance(v, ifcopenshell.entity_instance) and v.id()):
+                    continue
+                if w is None or (mapped.get(v.id()) != w if v.is_a("IfcRoot") else mine.value(v) != theirs.value(w)):
+                    return False
+            return True
+
+        def renew(x):
+            b = alike.pop(x.id()) if x.id() in alike else joins.pop(x.id(), None)
+            mapped.pop(x.id(), None)
+            renewed[x.id()] = ifcopenshell.guid.new()
+            rep["global_ids_renewed"] += 1
+            self.conflicts.append({"input": index, "global_id": x.GlobalId, "ifc_class": x.is_a(), "base_class": b.is_a() if b is not None else x.is_a(),
+                                   "resolution": "new", "new_global_id": renewed[x.id()]})
+
+        work = [o.by_id(i) for i in renewed]
+        relationships = {}
+        while work:
+            x = work.pop()
+            for u in o.get_inverse(x):
+                if not u.is_a("IfcRoot"):
+                    continue
+                if u.is_a("IfcRelationship"):
+                    relationships[u.id()] = u
+                    for child in _merge_belongs(u, x):
+                        if child.id() in alike:
+                            renew(child)
+                            work.append(child)
+                elif u.id() in alike and x in refs(u):
+                    renew(u)
+                    work.append(u)
+        for i, u in sorted(relationships.items()):
+            if i not in alike:
+                continue
+            b = alike[i]
+            if one_side(u, b) and any(isinstance(u[k], tuple) for k in range(len(u))):
+                del alike[i], mapped[i]
+                joins[i] = b
+            else:
+                renew(u)
+        # The base's relationship was to take in what the other's relates, but the two relate it to different things.
+        for i, b in list(joins.items()):
+            u = o.by_id(i)
+            if not one_side(u, b):
+                self.conflicts[:] = [c for c in self.conflicts if not (c["input"] == index and c["global_id"] == u.GlobalId and c["ifc_class"] == u.is_a())]
+                rep["kept_base"] -= 1
+                renew(u)
+
+    def give_back(self, cls, source, held):
+        """Relate again what a relationship of the base related before the other's took its place, where nothing else does now."""
+        import ifcopenshell
+        import ifcopenshell.guid
+        r = self.r
+        inst = ifcopenshell.entity_instance
+        singles = {n: v for n, v in held.items() if isinstance(v, inst) and v.id() and n != "OwnerHistory"}
+        several = {n: v for n, v in held.items() if isinstance(v, tuple) and v and all(isinstance(m, inst) and m.id() for m in v)}
+
+        def like(q):
+            return q.is_a() == cls and all(getattr(q, n, None) == v for n, v in singles.items())
+
+        def free(t, n):
+            roles = _merge_roles(self.schema, t.is_a(), cls, n)
+            return not any(getattr(t, role, None) for role in roles)
+
+        if not singles or any(not v.is_a("IfcRoot") and not cls.startswith("IfcRelAssociates") for v in singles.values()):
+            singles = {n: v for n, v in singles.items() if v.is_a("IfcRoot")}
+        if not singles:
+            return
+        hosts = [q for q in r.get_inverse(next(iter(singles.values()))) if like(q)]
+        if not several:
+            if not hosts and all(free(t, n) for n, t in singles.items()):
+                made = r.create_entity(cls, **{n: v for n, v in held.items() if v is not None and n != "GlobalId"}, GlobalId=ifcopenshell.guid.new())
+                self.created.add(made.id())
+                self.sources[made.id()] = source
+            return
+        for n, members in several.items():
+            have = {i for q in hosts for i in _merge_held(q, n)}
+            left = [m for m in members if m.id() not in have and free(m, n)]
+            if not left:
+                continue
+            if hosts:
+                setattr(hosts[0], n, tuple(getattr(hosts[0], n) or ()) + tuple(left))
+                self.sources.setdefault(hosts[0].id(), self.source(hosts[0].id()))
+                continue
+            made = r.create_entity(cls, **{k: v for k, v in held.items() if v is not None and k not in ("GlobalId", n)}, **{n: tuple(left)}, GlobalId=ifcopenshell.guid.new())
+            self.created.add(made.id())
+            self.sources[made.id()] = source
+            hosts = [made]
+
+    def lost(self, o, final, mine):
+        """What the other model o relates that the merged model does not: ``[{relationship, global_id, ifc_class, name, to_class, to_name,
+        kept_class, kept_name}]``, an object, what it was related to, and what of the kind the merged model relates it to instead (None
+        for nothing). final(x) is the merged model's instance of the other's x. Read from the result itself, so that nothing goes
+        without a word whatever the reason."""
+        import ifcopenshell
+        out, theirs, held = [], _MergeContent(), {}
+
+        def holds(q, n, t):  # read once a relationship: a storey may hold thousands
+            key = (q.id(), n)
+            if key not in held:
+                held[key] = _merge_held(q, n)
+            return t.id() in held[key]
+
+        def ends(x):
+            singles, several = [], []
+            for k, n in _merge_names(x):
+                v = x[k]
+                if n in _MERGE_SKIP or v is None:
+                    continue
+                if isinstance(v, tuple):
+                    several += [(k, n, m) for m in v if isinstance(m, ifcopenshell.entity_instance) and m.id() and m.is_a("IfcRoot")]
+                elif isinstance(v, ifcopenshell.entity_instance) and v.id() and (v.is_a("IfcRoot") or x.is_a("IfcRelAssociates")):
+                    singles.append((k, n, v))
+            return singles, several
+
+        def named(e):
+            return None if e is None else getattr(e, "Name", None) or getattr(e, "Identification", None) or getattr(e, "ItemReference", None)
+
+        for x in o.by_type("IfcRelationship"):
+            singles, several = ends(x)
+            if not singles:
+                continue
+            if not several:  # one to one: the last is the one related
+                several, singles = singles[-1:], singles[:-1]
+            for _k, n, m in several:
+                t = final(m)
+                rels = [] if t is None else [q for q in self.r.get_inverse(t) if q.is_a() == x.is_a() and holds(q, n, t)]
+                if any(all((q[k] == final(v)) if v.is_a("IfcRoot") else q[k] is not None and theirs.value(q[k]) == mine.value(v) for k, _n, v in singles) for q in rels):
+                    continue
+                k, n1, v = singles[0]
+                kept = next((q[k] for q in rels), None) if t is not None and _merge_roles(self.schema, t.is_a(), x.is_a(), n) else None
+                out.append({"relationship": x.is_a(), "global_id": m.GlobalId, "ifc_class": m.is_a(), "name": m.Name, "to_class": v.is_a(), "to_name": named(v),
+                            "kept_class": kept.is_a() if kept is not None else None, "kept_name": named(kept)})
+        return out
 
 
 def _merge_findings(model):
@@ -47230,6 +47420,9 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", named=Fa
     building with both models' contents in it. Otherwise ``guid_conflict`` decides: ``"new"`` gives the other's object a new
     GlobalId and keeps both, ``"base"`` keeps the base's and drops the other's (its relationships relate the base's instead), and
     ``"other"`` puts the other's in the place of the base's, keeping the GlobalId (and the STEP id where the class stays). A
+    object with a new GlobalId keeps what its model relates it to (its storey, type, materials, properties, classes): a relationship
+    both have takes it in, and its openings, parts and ports, which can belong to one object only, come with it with new GlobalIds.
+    What a relationship of the base related that the other's replaces stays related. A
     relationship relates nothing twice that IFC relates once: an object both have stays in the base's storey, of the base's type
     and in the base's whole (under ``"other"`` the other's), and a relationship that IFC allows once, such as a type's, takes the
     other's occurrences in.
@@ -47257,7 +47450,10 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", named=Fa
     The report: ``inputs``, one record per other model (``input`` counted from 1): ``instances_added``, ``products_added``,
     ``objects_added``, ``relationships_added``, ``objects_merged`` (by GlobalId), ``global_ids_renewed``, ``kept_base``,
     ``replaced_base``, ``relationships_repointed`` (that relate the base's objects), ``relationships_joined``,
-    ``relationships_dropped`` (that relate nothing new), ``links_dropped``, ``base_links_removed`` and ``contexts_added``, and for
+    ``relationships_dropped`` (that relate nothing new), ``links_dropped``, ``base_links_removed`` and ``contexts_added``, ``links_lost``
+    and ``lost``, what the other model relates that the merged one does not, read from the result: ``[{relationship, global_id,
+    ifc_class, name, to_class, to_name, kept_class, kept_name}]``, the object, what it was related to and what the merged model relates
+    it to instead (an object both have in another storey, or of another type, than in the base), and for
     each kind of ``named`` its number merged (``materials_merged`` ...);
     ``units``, what units="convert" converted (``{"length": ["mm", "m"]}``) or None; and ``placement``: ``{by, why, rotation, offset, crs, crs_unknown, placements}``, how it was laid (``map`` or ``origin``), why
     (``moved``, ``same`` already, ``none`` georeferenced or ``chosen``), its turn in degrees and its origin's offset in metres in the

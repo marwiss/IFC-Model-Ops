@@ -61,9 +61,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   (installed as `ifc_model_ops.json` beside the module), which `ifc_model_ops.catalogue()` reads. It has no dependencies: install
   IfcOpenShell yourself (the core is tested with 0.9.0.post1 and 0.9.1). Lock a tag, for example with uv:
 
-      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.88.0"
+      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.99.0"
 
-  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.88.0"`. The licence's attribution
+  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.99.0"`. The licence's attribution
   (below) applies to every program that installs it.
 - **A material's class** (1.8.0, catalogue 1.4.0): `set_classification` and `remove_classification` take `materials`, the names
   of the model's materials, beside `ids` or instead of them. IfcRelAssociatesClassification relates no resource, and
@@ -173,8 +173,8 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Class, templates and attributes** (1.30.0, catalogue 1.26.0): `change_class` gives building elements another class of
   IfcElement in place, such as a proxy made a door (USERDEFINED with `object_type`), keeping their STEP ids, GlobalIds and every
   relationship. An occurrence takes only a type of its own class (IFC 4.3's CorrectTypeAssigned), so a type whose every element
-  the step names changes its class with them, keeping its ids; with others the step is refused, unless `detach` takes the elements
-  off it. The standard sets IFC does not apply to the new class (by their templates' ApplicableEntity) are taken off: a property
+  the step names changes its class with them, keeping its ids; with others the step is refused. `detach` takes the elements
+  off it instead, and the type stays as it is, also when it is left without elements (since 1.100.0). The standard sets IFC does not apply to the new class (by their templates' ApplicableEntity) are taken off: a property
   goes to the new class's set of the same property, such as Reference and Status from Pset_BuildingElementProxyCommon to
   Pset_DoorCommon, and the rest and the old quantity sets are left out with a note naming their values; sets of the model's own
   stay. `define_pset_template` defines a property set of the project's own, an IfcPropertySetTemplate with
@@ -1131,7 +1131,7 @@ alone. Its tools:
 example with Claude Code `claude mcp add ifc-model-ops -- ifc-model-ops-mcp` where the package is installed, or without
 installing it:
 
-    uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.88.0" ifc-model-ops-mcp
+    uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.99.0" ifc-model-ops-mcp
 
 Errors, in both, are objects `{code, message, step, field, hint}`. `code` is one of `validation_error`, `unknown_operation`,
 `limit_exceeded` (a limit of the catalogue, named in the hint), `not_found`, `model_error`, `already_applied`, `invalid_path`,
