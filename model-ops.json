@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.84.0",
+  "catalogue": "1.85.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -4713,7 +4713,7 @@
       "ref": "none",
       "server": true,
       "summary": "Refer elements to a document outside the model, such as the detailed plan a site lies in.",
-      "description": "Refer elements, types or the spatial structure (ids or refs) to a document that stays outside the model: location is its address (a URI such as https://...), identification its identity in its register (such as the plan's designation), name its title and description what it is; null when not known, and never guessed. Since catalogue 1.74.0 a field left out or null keeps what the reference has already, and an empty text takes it off. Give at least one of name, identification and location. Such as the detailed plan on the IfcSite: the plan stays a plan in its own standard, and the model only points at it. Written in IFC as an IfcDocumentReference related to the elements by an IfcRelAssociatesDocument (ItemReference for identification in IFC2X3, which has no description). The model's reference of the same identification, else of the same location, else of the same name, is changed in place, so a second call adds elements and changes the reference's fields. With remove true the reference comes off the elements given, and a reference on nothing any more is removed.",
+      "description": "Refer elements, types or the spatial structure (ids or refs) to a document that stays outside the model: location is its address (a URI such as https://...), identification its identity in its register (such as the plan's designation), name its title and description what it is; null when not known, and never guessed. Since catalogue 1.74.0 a field left out or null keeps what the reference has already, and an empty text takes it off. Give at least one of name, identification and location. Such as the detailed plan on the IfcSite: the plan stays a plan in its own standard, and the model only points at it. Written in IFC as an IfcDocumentReference related to the elements by an IfcRelAssociatesDocument (ItemReference for identification in IFC2X3, which has no description). The model's reference of the same identification, else of the same location, else of the same name, is changed in place, so a second call adds elements and changes the reference's fields. With remove true the reference comes off the elements given, and a reference on nothing any more is removed. Since catalogue 1.85.0 revision, created and revised (days, YYYY-MM-DD) write the document itself, for one whose issue matters, such as a letter with its day or the model as it was issued: an IfcDocumentInformation with its Revision, CreationTime and LastRevisionTime, which needs identification and, when the model does not have it, name. Each revision is a document of its own, found by its identification and revision (an empty text is none): elements that get one leave the document's others, one on nothing any more is removed, and a new one takes over the name, description, address and creation day it is not given. IFC2X3's has no location. With remove true the identification alone names it too when the model has no reference of it.",
       "operation": {
         "type": "object",
         "properties": {
@@ -4728,6 +4728,9 @@
           "identification": {"type": ["string", "null"], "maxLength": 255},
           "location": {"type": ["string", "null"], "maxLength": 2000, "pattern": "^([a-zA-Z][a-zA-Z0-9+.-]*:\\S+)?$"},
           "description": {"type": ["string", "null"], "maxLength": 255},
+          "revision": {"type": ["string", "null"], "maxLength": 255},
+          "created": {"type": ["string", "null"], "pattern": "^([0-9]{4}-[0-9]{2}-[0-9]{2})?$"},
+          "revised": {"type": ["string", "null"], "pattern": "^([0-9]{4}-[0-9]{2}-[0-9]{2})?$"},
           "remove": {"type": "boolean"}
         },
         "required": ["tool", "ids"],
@@ -4752,6 +4755,9 @@
           "description": {
             "type": ["string", "null"]
           },
+          "revision": {"type": ["string", "null"]},
+          "created": {"type": ["string", "null"]},
+          "revised": {"type": ["string", "null"]},
           "remove": {
             "type": ["boolean", "null"]
           }
@@ -4766,6 +4772,9 @@
             "identification": "A-50-001",
             "location": "https://example.org/details/A-50-001",
             "description": null,
+            "revision": null,
+            "created": null,
+            "revised": null,
             "remove": null
           },
           "operation": {
@@ -4775,6 +4784,28 @@
             "identification": "A-50-001",
             "location": "https://example.org/details/A-50-001",
             "description": null
+          }
+        },
+        {
+          "tool": {
+            "ids": ["new-4"],
+            "name": "Main model",
+            "identification": "K-BRO-1",
+            "location": null,
+            "description": null,
+            "revision": "B",
+            "created": "2026-03-02",
+            "revised": "2026-05-18",
+            "remove": null
+          },
+          "operation": {
+            "tool": "set_document",
+            "ids": ["new-4"],
+            "name": "Main model",
+            "identification": "K-BRO-1",
+            "revision": "B",
+            "created": "2026-03-02",
+            "revised": "2026-05-18"
           }
         }
       ]
@@ -10457,6 +10488,7 @@
       "description": "The organisation (company or authority) that has a role for elements (ids: elements, spaces, storeys, groups or tasks), such as the contractor of the ventilation or the supplier of the windows, by an IfcRelAssignsToActor from its IfcActor, only as the person or a document names it; never guess one, and never write a person's name. organization is its name: the actor the model has of it, such as its responsible party, is used, else one is made. role and user_role are as for set_responsible_party, or null when not given; an element may have several organisations, and one organisation several roles. remove true takes the elements from the organisation, in the role given or in every one; an actor that then answers for nothing goes. The organisation that answers for the whole model is set_responsible_party's.",
       "operation": {
         "type": "object",
+        "description": "organization is null only with person. person (since catalogue 1.85.0), the person at the organisation or alone, is personal data that comes only from the person's own form, never from an AI.",
         "properties": {
           "tool": {"const": "assign_actor"},
           "ids": {
@@ -10465,7 +10497,7 @@
             "maxItems": 500,
             "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}
           },
-          "organization": {"type": "string", "maxLength": 255, "pattern": "\\S"},
+          "organization": {"type": ["string", "null"], "maxLength": 255, "pattern": "\\S"},
           "role": {
             "type": ["string", "null"],
             "enum": [
@@ -10478,6 +10510,14 @@
             "x-enum": "roles"
           },
           "user_role": {"type": ["string", "null"], "maxLength": 255, "pattern": "\\S"},
+          "person": {
+            "type": ["object", "null"],
+            "properties": {
+              "given_name": {"type": ["string", "null"], "maxLength": 200},
+              "family_name": {"type": ["string", "null"], "maxLength": 200}
+            },
+            "additionalProperties": false
+          },
           "remove": {"type": ["boolean", "null"]}
         },
         "required": ["tool", "ids", "organization"],
@@ -13828,7 +13868,7 @@
       "ref": "none",
       "server": true,
       "summary": "Place elements along an alignment.",
-      "description": "Place elements along an alignment (its name, ref, id or GlobalId): the first of ids at distance metres along the line from its start, or at station, and each next one spacing metres further (spacing is needed for more than one). offset_lateral is metres to the line's left (negative to its right) and offset_vertical metres over it, at right angles to it. follow is what they lean with: plan (the default) stands them plumb, such as masts and signs, profile leans them with the gradient, and cant with the track's cant too, such as sleepers. Their x axis lies along the line, turned rotation degrees counter-clockwise. The placement is an IfcLinearPlacement with its CartesianPosition, for programs that do not read the line, and follows the line when edit_alignment changes it. What is placed in an element, such as its parts, goes with it. An element placed so is moved with place_along, not with transform_elements. Doors, windows, openings and walls joined to others are refused.",
+      "description": "Place elements along an alignment (its name, ref, id or GlobalId): the first of ids at distance metres along the line from its start, or at station, and each next one spacing metres further (spacing is needed for more than one). offset_lateral is metres to the line's left (negative to its right) and offset_vertical metres over it, at right angles to it. follow is what they lean with: plan (the default) stands them plumb, such as masts and signs, profile leans them with the gradient, and cant with the track's cant too, such as sleepers. Their x axis lies along the line, turned rotation degrees counter-clockwise. The placement is an IfcLinearPlacement with its CartesianPosition, for programs that do not read the line (a rotation, since catalogue 1.85.0, an IfcLocalPlacement of its own beneath it, which every program reads alike), and follows the line when edit_alignment changes it. What is placed in an element, such as its parts, goes with it. An element placed so is moved with place_along, not with transform_elements. Doors, windows, openings and walls joined to others are refused.",
       "operation": {
         "type": "object",
         "properties": {

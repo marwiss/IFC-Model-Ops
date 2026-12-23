@@ -64,6 +64,27 @@ class ActorTest(unittest.TestCase):
                 cs.apply([{"tool": "delete_elements", "ids": ["new-1"], "confirm": True}])
                 self.assertEqual(rule_errors(model), [])
 
+    def test_a_person(self):
+        """A person only as the user types one (1.97.0): at the organisation, or alone; the organisation by itself stays another actor."""
+        who = {"given_name": "Test", "family_name": "Testsson"}
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                a = {"tool": "assign_actor", "organization": "Vent", "role": "CONTRACTOR"}
+                made = {"tool": "assign_actor", "organization": None, "role": "USERDEFINED", "user_role": "Created by", "person": who}
+                model, cs = self.start(schema, {**a, "ids": ["new-1"], "person": who}, {**a, "ids": ["new-2"]}, {**made, "ids": ["new-1"]}, {**made, "ids": ["new-2"]})
+                one, two = cs.refs["new-1"].GlobalId, cs.refs["new-2"].GlobalId
+                got = {(p["organization"], p["contact_person"], p["user_role"]): (p["ids"], p["designation"]) for p in cs.party_facts()}
+                self.assertEqual(got, {("Vent", "Test Testsson", None): ([one], "Vent"), ("Vent", None, None): ([two], "Vent"), (None, "Test Testsson", "Created by"): ([one, two], "Created by")})
+                self.assertEqual(len([p for p in model.by_type("IfcPerson") if p.FamilyName == "Testsson"]), 1)
+                self.refused(cs, {**a, "ids": ["new-1"], "person": {"given_name": 3}}, "person must be {given_name, family_name}")
+                self.refused(cs, {**a, "ids": ["new-1"], "person": {"given_name": " "}}, "person needs a given_name or a family_name")
+                self.refused(cs, {**made, "ids": ["new-1"], "person": {"given_name": "Other"}, "remove": True}, "no actor of that person")
+                self.refused(cs, {**made, "ids": ["new-1"], "person": None}, "organization is required")
+                self.assertEqual(rule_errors(model), [])
+                cs.apply([{**made, "ids": ["new-1", "new-2"], "remove": True}, {**a, "ids": ["new-1"], "person": who, "remove": True}])
+                self.assertEqual([p["contact_person"] for p in cs.party_facts()], [None])
+                self.assertEqual([p for p in model.by_type("IfcPerson") if p.FamilyName == "Testsson"], [], "the name goes with its last role")
+
     def test_merged_parties(self):
         for schema in SCHEMAS:
             with self.subTest(schema):

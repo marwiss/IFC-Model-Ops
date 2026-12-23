@@ -1056,6 +1056,12 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Arcs in an element's own profile** (1.96.0): `shape.outline` of `create_element` and `outline` of `edit_element` take corners `[x, y, tx, ty]`, as slabs do.
 - **A stair's nosing** (1.96.0): `nosing` in `stair`, for treads of boards; NosingLength is in the stair's and its flights' property sets.
 - **The flow along a whole run** (1.96.0): `along` of `edit_port` carries it on through segments, fittings and valves to the next branch or equipment.
+- **A document with its days** (1.97.0, catalogue 1.85.0): `revision`, `created` and `revised` of `set_document` write the document itself, an
+  IfcDocumentInformation with Revision, CreationTime and LastRevisionTime (IfcDateAndTime in IFC2X3), each revision one of its own.
+- **A person who has a role** (1.97.0): `person` of `assign_actor`, `{given_name, family_name}`, is the person at the organisation, or alone with
+  `organization` null; personal data that the user types, never an AI's to fill in, and never the actor's own name.
+- **A turn along an alignment** (1.97.0): `place_along` writes `rotation` as an IfcLocalPlacement beneath the IfcLinearPlacement, instead of a RefDirection
+  that programs read in the line's directions or the world's. Files written before keep theirs until the element is placed anew.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

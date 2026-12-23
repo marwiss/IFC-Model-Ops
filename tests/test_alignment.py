@@ -505,6 +505,21 @@ class EditTest(Close):
         refused(self, model, "IfcReferent", {"tool": "edit_alignment", "id": "Line", "horizontal": [{"type": "line", "length": 200}], "vertical": [{"type": "gradient", "length": None, "start_gradient": 0}], "cant": []})
         refused(self, model, "no alignment 'Nowhere'", {"tool": "edit_alignment", "id": "Nowhere", "start": [0, 0]})
 
+    def test_a_turn_follows(self):
+        """An element turned along the line keeps its turn from it when the line changes, beside one without a turn (1.97.0)."""
+        model, a = self.track()
+        column = {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcColumn", "at": [0, 0], "shape": {"profile": "circle", "radius": 0.1, "depth": 6}}
+        run(model, column, column, *({"tool": "place_along", "ids": [r], "alignment": "Line", "distance": 120, "rotation": v} for r, v in (("new-1", 0), ("new-2", 30))))
+        one, two = model.by_type("IfcColumn")
+        turn = lambda: math.degrees(math.atan2(*(sum(p * q for p, q in zip(placed(two)[1], placed(one)[i])) for i in (2, 1))))
+        before = placed(one)
+        self.assertAlmostEqual(turn(), 30, 3)
+        run(model, {"tool": "edit_alignment", "id": "Line", "start": [500, 0], "direction": 200})
+        self.assertGreater(math.dist(before[0], placed(one)[0]), 100)
+        self.near(placed(two)[0], placed(one)[0], 1e-4)
+        self.assertAlmostEqual(turn(), 30, 3)
+        self.assertEqual(rule_errors(model), [])
+
     def test_deleted(self):
         model, a = self.track()
         run(model, {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcColumn", "at": [0, 0], "shape": {"profile": "circle", "radius": 0.1, "depth": 6}},
@@ -513,7 +528,7 @@ class EditTest(Close):
         before = placed(e)
         cs = run(model, {"tool": "delete_elements", "ids": [a.GlobalId], "confirm": True})
         self.assertEqual([len(model.by_type(c)) for c in ("IfcLinearElement", "IfcReferent", "IfcAlignmentSegment", "IfcCompositeCurve", "IfcRelNests", "IfcAlignment")], [0] * 6)
-        self.assertEqual(e.ObjectPlacement.is_a(), "IfcLocalPlacement")
+        self.assertEqual(len(model.by_type("IfcLinearPlacement")), 0)
         for p, q in zip(before, placed(e)):
             self.near(p, q)
         self.assertTrue(any("keep their places" in n for n in cs.notes))
@@ -598,6 +613,12 @@ class PlaceTest(Close):
                             self.near(got[i + 1], back[i], 2e-5, (follow, turn, i))
                         if follow == "plan":
                             self.near(got[3], (0, 0, 1), msg="plumb")
+                        # A turn is a placement of its own beneath the line's, which has no RefDirection (1.97.0).
+                        pl = e.ObjectPlacement
+                        self.assertEqual(pl.is_a(), "IfcLocalPlacement" if turn else "IfcLinearPlacement")
+                        self.assertIsNone(core._al_placement(e).RelativePlacement.RefDirection)
+                        self.assertEqual(core._al_placement(e), pl.PlacementRelTo if turn else pl)
+                        refused(self, model, "place_along", {"tool": "rotate_elements", "ids": [e.GlobalId], "angle": 10, "about": [0, 0]})
             self.assertEqual(rule_errors(model), [])
             self.assertEqual(self.unused(model), [])
             [guid] = [e.GlobalId for e in model.by_type("IfcColumn")][:1]
