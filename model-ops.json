@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.70.0",
+  "catalogue": "1.71.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -9834,6 +9834,48 @@
         {
           "tool": {"from": "new-48", "to": "new-70", "type": "FINISH_START", "lag": 1, "remove": null},
           "operation": {"tool": "link_tasks", "from": "new-48", "to": "new-70", "type": "FINISH_START", "lag": 1}
+        }
+      ]
+    },
+    {
+      "name": "move_task",
+      "since": "1.71.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Move a task, with what is nested in it, to another place in its plan.",
+      "description": "A task (task: its GlobalId, id, ref or name when only one has it) moved with everything nested in it by one of parent (the task it comes last in), schedule (the work schedule whose root tasks it comes last among) and before (the task it comes just before, in that task's place in the tree); the others are null. It keeps its GlobalId, days, sequences, calendar and elements, and comes under the schedule of its new place. A task cannot be moved into itself, nor into a task that it, or a task in it, has a sequence with: take that away with link_tasks first. No day changes: days outside the new whole, a broken sequence, and working time that the work calendar of the new place counts otherwise are said in a note.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "move_task"},
+          "task": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "parent": {"type": ["integer", "string", "null"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "schedule": {"type": ["integer", "string", "null"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "before": {"type": ["integer", "string", "null"], "minimum": 1, "maxLength": 200, "pattern": "\\S"}
+        },
+        "required": ["tool", "task"],
+        "additionalProperties": false,
+        "minProperties": 3
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "task": {"type": ["integer", "string"]},
+          "parent": {"type": ["integer", "string", "null"]},
+          "schedule": {"type": ["integer", "string", "null"]},
+          "before": {"type": ["integer", "string", "null"]}
+        }
+      },
+      "limits": ["text_length"],
+      "examples": [
+        {
+          "tool": {"task": "new-72", "parent": null, "schedule": null, "before": "new-70"},
+          "operation": {"tool": "move_task", "task": "new-72", "before": "new-70"}
+        },
+        {
+          "tool": {"task": "new-72", "parent": "new-48", "schedule": null, "before": null},
+          "operation": {"tool": "move_task", "task": "new-72", "parent": "new-48"}
         }
       ]
     },

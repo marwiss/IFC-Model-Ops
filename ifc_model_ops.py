@@ -40,7 +40,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.80.0"
+__version__ = "1.81.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1039,6 +1039,7 @@ OPERATION_FIELDS = {
     "create_task": "schedule parent name:200 identification:200 description:200 predefined_type milestone start finish duration worktime after",
     "set_task_time": "task start finish duration worktime completion actual_start actual_finish",
     "link_tasks": "from to type lag worktime remove",
+    "move_task": "task parent schedule before",
     "create_cost_schedule": "name:200 identification:200 description:200 predefined_type status:200 currency",
     "create_cost_item": "schedule parent name:200 identification:200 description:200 values(amount category:200 unit_basis(value unit)) quantities(name:200 value unit)",
     "assign_cost": "item ids quantity_name remove",
@@ -4553,6 +4554,108 @@ class _Schedules:
         self.span_schedule(schedule)
         self.touch(task)
         self.touch_old(schedule)
+
+    def op_move_task(self, op):
+        """A task moved in its plan (1.81.0), with what is nested in it: last in the task `parent`, last among the root tasks of `schedule`, or
+        to just before the task `before`. It keeps its GlobalId, days, sequences and elements. A move into itself, or into a task that it
+        or a task in it has a sequence with, is refused. The two schedules span their tasks' days, and days, sequences and working time
+        that do not fit the new place are noted."""
+        task = self.one_named(op.get("task"), "task", "IfcTask", "task")
+        places = [k for k in ("parent", "schedule", "before") if op.get(k) is not None]
+        if len(places) != 1:
+            raise DataspatiumError("give one of parent, schedule and before: a task's schedule follows its place")
+        key, label = places[0], lambda t: _ifc_text(t.Name) or ""
+        beside = self.one_named(op[key], key, "IfcTask", "task") if key == "before" else None
+        if beside == task:
+            raise DataspatiumError("the task %r cannot come before itself" % label(task))
+        home = (self.nested_in(beside) or self.schedule_of(beside)) if beside is not None else self.one_named(op[key], key, "IfcWorkSchedule", "work schedule") if key == "schedule" else self.one_named(op[key], key, "IfcTask", "task")
+        if home is None:
+            raise DataspatiumError("the task %r is in no work schedule" % label(beside))
+        whole, above = [], home if home.is_a("IfcTask") else None
+        while above is not None:
+            if above == task:
+                raise DataspatiumError("the task %r cannot be moved into itself or into what is nested in it" % label(task))
+            whole.append(above)
+            above = self.nested_in(above)
+        moved, queue = {}, [task]
+        while queue:
+            t = queue.pop(0)
+            if t.id() not in moved:
+                moved[t.id()] = t
+                queue += self.nested_under(t, "IfcTask")
+        rels = list(dict.fromkeys(r for t in moved.values() for r in list(t.IsSuccessorFrom or ()) + list(t.IsPredecessorTo or ())))
+        for r in rels:
+            if r.RelatingProcess in whole or r.RelatedProcess in whole:
+                raise DataspatiumError("a sequence goes from %r to %r, and a task has no order against its own whole: take it away with link_tasks first" % (label(r.RelatingProcess), label(r.RelatedProcess)))
+        was, before = self.nested_in(task), self.schedule_of(task)
+        for r in list(self.m.get_inverse(task)):
+            if r.is_a("IfcRelNests") and task in r.RelatedObjects:
+                self.take_out(r, task)
+        schedule = home if home.is_a("IfcWorkControl") else self.schedule_of(home)
+        self.control_tasks(task, list(moved.values()), schedule, home == schedule)
+        if home.is_a("IfcTask"):
+            self.relate("IfcRelNests", home, "RelatingObject", "RelatedObjects", [task])
+        if beside is not None and home == schedule and self.m.schema == "IFC2X3":
+            self.order_roots(schedule, [x for t in self.root_tasks(schedule) if t != task for x in ((task, t) if t == beside else (t,))])
+        elif beside is not None:
+            one = "RelatingControl" if home == schedule else "RelatingObject"
+            mine, rel = (next(r for r in self.m.get_inverse(t) if r.is_a("IfcRelNests" if one == "RelatingObject" else "IfcRelAssignsToControl") and getattr(r, one) == home and t in r.RelatedObjects) for t in (task, beside))
+            if mine != rel:
+                self.take_out(mine, task)
+            rel.RelatedObjects = [x for o in rel.RelatedObjects if o != task for x in ((task, o) if o == beside else (o,))]
+        for t in moved.values():
+            self.note_working(t)
+        for r in rels:
+            self.note_sequence(r)
+        self.note_inside(task)
+        for s in dict.fromkeys((before, schedule)):
+            self.span_schedule(s)
+        self.touch(task)
+        for x in dict.fromkeys(x for x in (was, before, home, schedule) if x is not None):
+            self.touch_old(x)
+
+    def take_out(self, rel, thing):
+        """An object taken out of a relationship's many side, and the relationship removed when it was the last."""
+        left = [o for o in rel.RelatedObjects if o != thing]
+        if left:
+            rel.RelatedObjects = left
+        else:
+            self.remove_relation(rel)
+
+    def control_tasks(self, task, moved, schedule, root):
+        """A task and those nested in it, `moved`, put under a schedule: the task itself when it is a root there, and nested ones by their
+        whole. In IFC2X3 the relationship that carries a task's time follows it."""
+        old = self.m.schema == "IFC2X3"
+        for t in moved:
+            for r in list(t.HasAssignments or ()):
+                if not r.is_a("IfcRelAssignsToControl") or not r.RelatingControl.is_a("IfcWorkControl"):
+                    continue
+                if old and r.is_a("IfcRelAssignsTasks") and r.TimeForTask is not None and schedule is not None:
+                    r.RelatingControl = schedule
+                elif t == task or r.RelatingControl != schedule:
+                    self.take_out(r, t)
+        if root and not (old and self.old_time(task)[0] is not None):
+            self.assign_task(schedule, task)
+        elif root:  # last: the relationships of IFC2X3 stand in the file's order
+            self.order_roots(schedule, [t for t in self.root_tasks(schedule) if t != task] + [task])
+
+    def order_roots(self, schedule, tasks):
+        """IFC2X3: the root tasks of a schedule in an order. Each has a relationship of its own, read in the file's order, so the tasks and
+        their times change places in them."""
+        held = [(t, self.old_time(t)[0] or self.assign_task(schedule, t)) for t in tasks]
+        times = [(t, r.TimeForTask) for t, r in held]
+        for r, (t, time_) in zip(sorted((r for _, r in held), key=lambda r: r.id()), times):
+            r.RelatedObjects, r.TimeForTask = [t], time_
+
+    def note_working(self, task):
+        """A note when a task's working time is not what the work calendar it now has counts between its days."""
+        import datetime
+        t, date = self.times(task), datetime.date.fromisoformat
+        works = self.works(self.calendar_for(task)) if t["worktime"] and t["start"] and t["finish"] and t["duration"] is not None else None
+        days = self.count_days(works, date(t["start"][:10]), date(t["finish"][:10])) if works else t["duration"]
+        if days != t["duration"]:
+            self.note_once("task %r is %s working days, and the work calendar of its new place has %d from %s to %s: set its time with set_task_time"
+                           % (_ifc_text(task.Name) or "", t["duration"], days, t["start"][:10], t["finish"][:10]))
 
     def note_inside(self, task):
         """A note when a task's days lie outside those of the task it is nested in."""
@@ -17412,6 +17515,11 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
     Since 1.80.0 (catalogue 1.70.0), with no new operation or field, a changed behaviour:
         create_wall_framing frames an upright wall as far as its joined body goes, no longer as far as its line, with a note where they
         differ, and joins the corners drawn in the same change set first (join_now).
+
+    Since 1.81.0 (catalogue 1.71.0):
+
+        move_task {task, parent | schedule | before}
+            a task moved in its plan, with what is nested in it (order_roots, note_working).
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
@@ -30190,8 +30298,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
 
     @staticmethod
     def phase_tasks(schedule):
-        """The root tasks a schedule controls (IfcRelAssignsToControl), in order."""
-        return [o for r in (getattr(schedule, "Controls", None) or ()) if r.is_a("IfcRelAssignsToControl") for o in r.RelatedObjects if o.is_a("IfcTask")]
+        """The root tasks a schedule controls (IfcRelAssignsToControl), in order: that of the relationships' ids, since an inverse comes in
+        another order once one of them has changed."""
+        return [o for r in sorted(getattr(schedule, "Controls", None) or (), key=lambda r: r.id()) if r.is_a("IfcRelAssignsToControl") for o in r.RelatedObjects if o.is_a("IfcTask")]
 
     def schedule_of(self, task):
         """The IfcWorkSchedule that controls a task, or the one that controls the task it is nested in; None for none."""

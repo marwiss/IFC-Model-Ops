@@ -903,6 +903,8 @@ for every program that models through them: buttons and the mouse, code and AI, 
   for them too, and a casing on the other side of a lining shallower than the wall stands on the wall's face.
 - **Frames that meet at a corner** (1.80.0, catalogue 1.70.0): `create_wall_framing` frames a wall as far as its joined body goes, so that
   the frames of two walls at a corner do not lie in each other. Change sets that have run already are not worked out anew.
+- **Tasks moved in the plan** (1.81.0, catalogue 1.71.0): `move_task` moves a task with what is nested in it into another task, to a
+  schedule's root or before a task. It keeps its days, sequences and elements.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
