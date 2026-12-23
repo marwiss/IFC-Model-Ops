@@ -907,6 +907,10 @@ for every program that models through them: buttons and the mouse, code and AI, 
   `update_alike_assemblies` keeps such a mirror image mirrored.
 - **Tasks moved in the plan** (1.81.0, catalogue 1.71.0): `move_task` moves a task with what is nested in it into another task, to a
   schedule's root or before a task. It keeps its days, sequences and elements.
+- **Setback lines round several areas** (1.81.0, catalogue 1.71.0): one line with a curve for each area the distances leave, which stays
+  with its boundary. `edit_property_line` draws a setback line anew, also from distances, and names or drops its boundary.
+- **Sloping and bent beams by their edges** (1.81.0, catalogue 1.71.0): `shape.line` goes with `shape.path`, and such a beam is drawn anew
+  when its type's profile changes, with the edge where it was.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

@@ -990,7 +990,7 @@ OPERATION_FIELDS = {
     "grade_terrain": "id alignment path from to section slope earthworks",
     "create_building": "name:200 long_name:200 description:200 at elevation rotation site",
     "create_existing_building": "name:200 outline base height top status building roof(shape eaves ridge_along) mesh(points triangles)",
-    "create_property_line": "outline points boundary distances kind name:200 land_id:200",
+    "create_property_line": "outline points further_outlines boundary distances kind name:200 land_id:200",
     "copy_building": "id name:200 at elevation rotation mirror",
     "remove_properties": "ids materials profiles pset properties confirm",
     "set_quantities": "ids qto method:200 quantities",
@@ -1100,7 +1100,7 @@ OPERATION_FIELDS = {
     "reference_elements": "ids structures remove",
     "set_service_life": "ids years",
     "copy_work_schedule": "schedule name:200 identification:200 description:200 predefined_type progress",
-    "edit_property_line": "id outline points name:200",
+    "edit_property_line": "id outline points further_outlines boundary distances name:200",
 }
 # ---- the operations' fields: end ----
 
@@ -2919,15 +2919,16 @@ class _SolidForms:
         frames, closed = self.path_frames(pts, shape.get("bend") is not None or profile.is_a("IfcCircleProfileDef"))
         if shape.get("bend") is not None:
             return self.m.createIfcProductDefinitionShape(None, None, self.run_shape(pts, frames[0][1], profile, shape["bend"]))
-        return self.m.createIfcProductDefinitionShape(None, None, self.mitred(pts, frames, closed, profile))
+        return self.m.createIfcProductDefinitionShape(None, None, self.mitred(pts, frames, closed, profile, self.line_offset(profile, shape["line"]) * self.scale if shape.get("line") else 0.0))
 
-    def mitred(self, pts, frames, closed, profile):
-        """The Body and Axis representations of path_body's stretches, meeting in mitres."""
+    def mitred(self, pts, frames, closed, profile, off=0.0):
+        """The Body and Axis representations of path_body's stretches, meeting in mitres; off is how far up its own height the profile's
+        origin lies from the path, in metres (line_offset, 1.81.0)."""
         n = len(frames)
         extent = [_cs_at(_cs_axes(getattr(profile, "Position", None)), (x, y, 0.0))[:2] for r in [float(profile.Radius)] for x in (-r, r) for y in (-r, r)] if getattr(profile, "Radius", None) else _cs_profile_points(profile)
         if not extent:
             raise DataspatiumError("the app cannot read the size of the type's profile, so it does not know how far the mitres reach")
-        extent = [(p[0] * self.scale, p[1] * self.scale) for p in extent]
+        extent = [(p[0] * self.scale, p[1] * self.scale + off) for p in extent]
 
         def cut(i, j):
             """The plane between the stretches i and j, and how far along i the profile reaches past their point."""
@@ -2944,7 +2945,7 @@ class _SolidForms:
             if r0 + r1 > math.dist(a, b) - 0.001:
                 raise DataspatiumError("the stretch from point %d of shape.path is %.4g m, shorter than the mitres at its ends, %.4g m; make it longer or the bends gentler" % (i + 1, math.dist(a, b), r0 + r1))
             r0, r1 = (r0 + 0.01 if start else 0.0), (r1 + 0.01 if end else 0.0)
-            first = [self.u(a[k] - d[k] * r0) for k in range(3)]
+            first = [self.u(a[k] - d[k] * r0 + y[k] * off) for k in range(3)]
             position = self.m.createIfcAxis2Placement3D(self.point(*[round(c, 9) + 0.0 for c in first]), self.direction(*[round(c, 12) + 0.0 for c in d]), self.direction(*[round(c, 12) + 0.0 for c in x]))
             item = self.m.createIfcExtrudedAreaSolid(profile, position, self.direction(0, 0, 1), round(self.u(math.dist(a, b) + r0 + r1), 9))
             for at, normal in ((a, [-c for c in start[0]] if start else None), (b, end[0] if end else None)):
@@ -2973,6 +2974,31 @@ class _SolidForms:
                 return None
             profile = i.SweptArea
         return [([float(c) for c in p.Coordinates] + [0.0])[:3] for p in axis.Items[0].Points], profile
+
+    @staticmethod
+    def first_stretch(e):
+        """The extruded solid of the first stretch of a beam along a path (path_run), which starts at the element's placement."""
+        item = next(r for r in e.Representation.Representations if r.RepresentationIdentifier == "Body").Items[0]
+        while item.is_a("IfcBooleanClippingResult"):
+            item = item.FirstOperand
+        return item
+
+    def path_offset(self, e, new=None):
+        """How far up its own height the profile of a beam along a path (path_run) lies from the path, in metres (1.81.0); with another
+        profile, how far that one does when the same part of it stays on the path."""
+        item = self.first_stretch(e)
+        m, line = _cs_axes(item.Position), self.line_of(item)
+        return (self.line_offset(new, line) if new is not None and line != "middle" else sum(a * b for a, b in zip(m[3], m[1]))) * self.scale
+
+    def relay_path(self, e, was, new):
+        """A beam along a path drawn anew with another profile (1.81.0), so that its mitres reach and the part of the profile on the path
+        stays there; False for an element of another form or profile."""
+        got = self.path_run(e)
+        if got is None or got[1] != was:
+            return False
+        pts, across = [[c * self.scale for c in p] for p in got[0]], _cs_axes(self.first_stretch(e).Position)[0]
+        self.redraw(e.Representation, self.run_shape(pts, across, new, None, self.path_offset(e, new)))
+        return True
 
     def qto_path(self, e):
         """qto_profile for a beam along a path: Length along its axis and CrossSectionArea, and its surface and volume where the profile is
@@ -12158,7 +12184,7 @@ class _Pipes:
             while first.is_a("IfcBooleanClippingResult"):
                 first = first.FirstOperand
             pts = [[c * s for c in p] for p in got[0]]
-            return {"pts": pts, "profile": got[1], "bend": None, "x": _cs_axes(first.Position)[0], "length": sum(math.dist(a, b) for a, b in zip(pts, pts[1:]))}
+            return {"pts": pts, "profile": got[1], "bend": None, "x": _cs_axes(first.Position)[0], "length": sum(math.dist(a, b) for a, b in zip(pts, pts[1:])), "off": self.path_offset(e)}
         if not items or any(i.is_a() not in ("IfcExtrudedAreaSolid", "IfcRevolvedAreaSolid") or i.SweptArea.id() != items[0].SweptArea.id() for i in items):
             return None
         pts, bend, x, length, at, going = [], None, None, 0.0, None, None
@@ -12204,13 +12230,13 @@ class _Pipes:
                 at, length = [corner[k] + going[k] * t for k in range(3)], length + r * angle
         return {"pts": pts + [at], "profile": items[0].SweptArea, "bend": bend, "x": x, "length": length}
 
-    def run_shape(self, pts, x, profile, bend):
+    def run_shape(self, pts, x, profile, bend, off=0.0):
         """The Body and Axis representations of a profile along pts (metres, in the element's coordinates), its x across the first
         stretch along x: with round bends of the radius bend, or mitred without one."""
         frames = self.run_frames(pts, x)
         closed = math.dist(pts[0], pts[-1]) < 1e-9 and len(pts) > 3
         if bend is None:
-            return self.mitred(pts, frames, closed, profile)
+            return self.mitred(pts, frames, closed, profile, off)
         if closed and not self.round_profile(profile) and abs(_cs_dot(self.run_frames(pts + [pts[1]], x)[-1][1], frames[0][1])) < 1.0 - 1e-6:
             raise DataspatiumError("the path turns so that its profile would not meet itself where it closes; let its bends lie level or in one vertical plane")
         items, bends = self.bent_items(pts, frames, closed, profile, bend)
@@ -12254,7 +12280,7 @@ class _Pipes:
         ports = [(p, _cs_placement(p.ObjectPlacement)) for p in self.own_ports(e) if getattr(p, "ObjectPlacement", None) is not None and p.ObjectPlacement.is_a("IfcLocalPlacement")]
         frame = [m[0], m[1], m[2], list(run["pts"][0])]
         back = _cs_invert(frame)
-        shapes = self.run_shape([_cs_at(back, p) for p in run["pts"]], _cs_turn(back[:3] + [[0.0, 0.0, 0.0]], run["x"]), run["profile"], run["bend"])
+        shapes = self.run_shape([_cs_at(back, p) for p in run["pts"]], _cs_turn(back[:3] + [[0.0, 0.0, 0.0]], run["x"]), run["profile"], run["bend"], run.get("off", 0.0))
         file_frame = [m[0], m[1], m[2], [self.u(c) for c in run["pts"][0]]]
         self.set_local(pl, _cs_compose(_cs_invert(_cs_placement(pl.PlacementRelTo)), file_frame))
         self.redraw(rep, shapes)
@@ -17585,6 +17611,12 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
 
         move_task {task, parent | schedule | before}
             a task moved in its plan, with what is nested in it (order_roots, note_working).
+    and new fields:
+        further_outlines of create_property_line and edit_property_line, a setback line round several areas; boundary and distances of
+        edit_property_line (line_rings, keep_to); shape.line of create_element with shape.path (mitred).
+    and a changed behaviour:
+        create_property_line's distances give a line round every area they leave, no longer only the largest.
+        a beam along a path is drawn anew when its type or its type's profile changes, so that its mitres reach (relay_path).
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
@@ -27988,20 +28020,82 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             raise DataspatiumError("the line crosses itself or is shorter than %g m" % self.MIN_WALL)
         return pts, closed
 
-    def property_curve(self, e):
-        """The curve of a property line's 'Annotation' representation, or None."""
+    def further_outlines(self, given, first, kind):
+        """The outlines of a setback line's areas after the first (1.81.0), checked; [] for none."""
+        from shapely.geometry import Polygon
+        if given is None:
+            return []
+        if kind != "setback" or first is None:
+            raise DataspatiumError("further_outlines are the areas of a setback line beside the one in outline; leave it null for another line")
+        if not isinstance(given, (list, tuple)) or not 1 <= len(given) <= self.MAX_OUTLINE:
+            raise DataspatiumError("further_outlines must be 1 to %d outlines, each at least three [x, y] points" % self.MAX_OUTLINE)
+        rings = [self.property_points({"outline": x})[0] for x in given]
+        areas = [Polygon(r) for r in [first] + rings]
+        if any(a.intersection(b).area > 0.01 for i, a in enumerate(areas) for b in areas[:i]):
+            raise DataspatiumError("two outlines of the setback line lie on each other; its areas lie apart")
+        return rings
+
+    def line_rings(self, op, kind, boundary):
+        """(the outlines or points of a step's line, whether they are closed): drawn, or worked out from a boundary with distances."""
+        if op.get("distances") is None:
+            pts, closed = self.property_points(op)
+            return [pts] + self.further_outlines(op.get("further_outlines"), pts if closed else None, kind), closed
+        if boundary is None or any(op.get(k) is not None for k in ("outline", "points", "further_outlines")):
+            raise DataspatiumError("distances work out a setback line from its boundary: give boundary, and leave outline and points null")
+        held = self.property_corners(boundary)[0]
+        rings = self.setback_rings(held, self.setback_distances(op["distances"], self.boundary_sides(held)))
+        if not rings:
+            raise DataspatiumError("the distances leave nothing inside the boundary")
+        if len(rings) > 1:
+            self.note_once("the distances leave %d areas inside the boundary, and the line goes round each of them" % len(rings))
+        return rings, True
+
+    def held_boundary(self, given):
+        """The closed boundary a setback line names."""
+        boundary, _ = self.property_line(given, "boundary", ("boundary",))
+        held = self.property_corners(boundary)
+        if held is None or not held[1]:
+            raise DataspatiumError("the boundary %s is not a closed line" % self.element_label(boundary))
+        return boundary
+
+    def setback_relations(self, line):
+        """The relationships by which a setback line keeps its distances to a boundary (IfcRelAssignsToProduct named Setback)."""
+        return [r for r in getattr(line, "HasAssignments", None) or () if r.is_a("IfcRelAssignsToProduct") and r.Name == self.SETBACK]
+
+    def keep_to(self, line, boundary):
+        """A setback line made to keep its distances to a boundary, and to no other; None for none."""
+        import ifcopenshell.guid
+        for r in self.setback_relations(line):
+            self.take_out(r, line)
+        if boundary is None:
+            return
+        rel = next((r for r in self.m.get_inverse(boundary) if r.is_a("IfcRelAssignsToProduct") and r.RelatingProduct == boundary and r.Name == self.SETBACK), None)
+        if rel is None:
+            self.m.create_entity("IfcRelAssignsToProduct", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, Name=self.SETBACK, RelatedObjects=[line], RelatingProduct=boundary)
+        else:
+            rel.RelatedObjects = list(rel.RelatedObjects) + [line]
+        self.touch_old(boundary)
+
+    def property_curves(self, e):
+        """The curves of a property line's 'Annotation' representation: one, or one round each area of a setback line (1.81.0)."""
         rep = getattr(e, "Representation", None)
-        return next((i for r in (rep.Representations if rep is not None else ()) for i in (r.Items or ()) if i.is_a("IfcPolyline") or i.is_a("IfcIndexedPolyCurve")), None)
+        return next((found for r in (rep.Representations if rep is not None else ()) if (found := [i for i in r.Items or () if i.is_a("IfcPolyline") or i.is_a("IfcIndexedPolyCurve")])), [])
+
+    def property_rings(self, e):
+        """(the corners of each of its curves in the project's coordinates in metres, whether they are closed) of a property line; None for
+        one that cannot be read."""
+        m = _cs_placement(e.ObjectPlacement) if e.ObjectPlacement is not None else None
+        curves = [_topo_curve(c) for c in self.property_curves(e)]
+        if m is None or not curves or not all(curves):
+            return None
+        rings = [[tuple(round(c * self.scale, 6) for c in _cs_at(m, (x, y, 0.0))[:2]) for x, y in pts] for pts in curves]
+        closed = all(len(pts) > 3 and math.dist(pts[0], pts[-1]) < 1e-4 for pts in rings)
+        return ([pts[:-1] for pts in rings] if closed else rings), closed
 
     def property_corners(self, e):
-        """(corners in the project's coordinates in metres, whether they are closed) of a property line; None for one that cannot be read."""
-        curve, m = self.property_curve(e), _cs_placement(e.ObjectPlacement) if e.ObjectPlacement is not None else None
-        pts = _topo_curve(curve) if curve is not None else None
-        if not pts or m is None:
-            return None
-        pts = [tuple(round(c * self.scale, 6) for c in _cs_at(m, (x, y, 0.0))[:2]) for x, y in pts]
-        closed = len(pts) > 3 and math.dist(pts[0], pts[-1]) < 1e-4
-        return (pts[:-1] if closed else pts), closed
+        """property_rings' first corners, and whether they are closed."""
+        got = self.property_rings(e)
+        return None if got is None else (got[0][0], got[1])
 
     def property_line(self, given, key, kinds):
         """The property line a step names, of one of the kinds."""
@@ -28097,54 +28191,79 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         """The setback lines that keep their distances to a boundary."""
         return [o for r in self.m.get_inverse(boundary) if r.is_a("IfcRelAssignsToProduct") and r.RelatingProduct == boundary and r.Name == self.SETBACK for o in r.RelatedObjects]
 
-    def redraw_line(self, e, pts, closed):
-        """A property line's corners written, in the coordinates of its placement."""
-        curve = self.property_curve(e)
-        back = _cs_invert(_cs_placement(e.ObjectPlacement))
-        u = [tuple(round(c, 9) + 0.0 for c in _cs_at(back, (self.u(x), self.u(y), 0.0))[:2]) for x, y in pts]
-        rep = next(r for r in e.Representation.Representations if curve in (r.Items or ()))
-        self.replace_item(rep, curve, self.closed(u) if closed else self.m.createIfcPolyline([self.point(x, y) for x, y in u]))
+    def redraw_line(self, e, rings, closed):
+        """A property line's corners written, in the coordinates of its placement: those of each of its curves."""
+        old, back = self.property_curves(e), _cs_invert(_cs_placement(e.ObjectPlacement))
+        rep = next(r for r in e.Representation.Representations if old[0] in (r.Items or ()))
+        new = []
+        for pts in rings:
+            u = [tuple(round(c, 9) + 0.0 for c in _cs_at(back, (self.u(x), self.u(y), 0.0))[:2]) for x, y in pts]
+            new.append(self.closed(u) if closed else self.m.createIfcPolyline([self.point(x, y) for x, y in u]))
+        for was in old[len(new):]:
+            rep.Items = [i for i in rep.Items if i != was]
+            for x in list(self.m.get_inverse(was)):
+                if x.is_a("IfcStyledItem"):
+                    self.m.remove(x)
+                elif x.is_a("IfcPresentationLayerAssignment"):
+                    x.AssignedItems = [i for i in x.AssignedItems if i != was] or [new[0]]
+            self.drop(was)
+        for was, now in zip(old, new):
+            self.replace_item(rep, was, now)
+        if len(new) > len(old):
+            rep.Items = list(rep.Items) + new[len(old):]
+            for look in [x for x in self.m.get_inverse(new[0]) if x.is_a("IfcStyledItem")]:
+                for now in new[len(old):]:
+                    self.m.create_entity("IfcStyledItem", Item=now, Styles=look.Styles, Name=look.Name)
         self.touch(e)
 
     def op_edit_property_line(self, op):
         """A line of create_property_line drawn anew (1.77.0) in place, keeping its GlobalId: outline (closed) or points (open), and name. The
         setback lines that keep their distances to a boundary (boundary of create_property_line) are worked out anew from its new sides,
-        each with the distance it had to the side of the same number."""
-        from shapely.geometry import LinearRing, LineString, Polygon
+        each with the distance it had to the side of the same number. A setback line itself (1.81.0) is drawn anew with further_outlines, or
+        worked out from distances, and boundary names the one it keeps them to from now on, an empty text none."""
+        from shapely.geometry import LineString, MultiLineString
         e, kind = self.property_line(op.get("id"), "id", tuple(self.PROPERTY_LINES))
-        drawn = op.get("outline") is not None or op.get("points") is not None
+        drawn = any(op.get(k) is not None for k in ("outline", "points", "distances", "further_outlines"))
         name = str(op.get("name") or "").strip()[:255] or None
-        if not drawn and name is None:
+        if not drawn and name is None and op.get("boundary") is None:
             raise DataspatiumError("give outline, points or name")
+        if kind != "setback" and (op.get("boundary") is not None or op.get("distances") is not None):
+            raise DataspatiumError("boundary and distances are a setback line's; leave them null for a line of the kind %s" % kind)
+        boundary = next((r.RelatingProduct for r in self.setback_relations(e)), None) if kind == "setback" else None
+        if op.get("boundary") is not None:
+            boundary = self.held_boundary(op["boundary"]) if str(op["boundary"]).strip() else None
+        was, (rings, closed) = self.property_rings(e), self.line_rings(op, kind, boundary) if drawn else (None, None)
         if name:
             e.Name = name
             self.touch(e)
+        if op.get("boundary") is not None:
+            self.keep_to(e, boundary)
+            self.touch(e)
         if not drawn:
             return
-        was, (pts, closed) = self.property_corners(e), self.property_points(op)
         if was is None:
             raise DataspatiumError("the line %s is not drawn as create_property_line draws one, so it cannot be drawn anew" % self.element_label(e))
         plans = []
         for line in self.setback_lines(e) if kind == "boundary" else ():
-            held = self.property_corners(line)
-            old, new = self.boundary_sides(was[0]) if was[1] else [], self.boundary_sides(pts) if closed else []
+            held = self.property_rings(line)
+            old, new = self.boundary_sides(was[0][0]) if was[1] else [], self.boundary_sides(rings[0]) if closed else []
             if held is None or not held[1] or not old or not new:
                 self.note_once("the setback line %s stays as it was: it is worked out anew only between closed lines" % self.element_label(line))
                 continue
-            kept = [round(LineString(s).distance(LinearRing(held[0])), 3) for s in old]
+            areas = MultiLineString([r + r[:1] for r in held[0]])  # each side's distance is that of the area nearest to it
+            kept = [round(LineString(s).distance(areas), 3) for s in old]
             if len(new) != len(old):
                 if max(kept) - min(kept) > 0.002:
                     self.note_once("the setback line %s stays as it was: the boundary has %d sides and had %d, with distances of their own" % (self.element_label(line), len(new), len(old)))
                     continue
                 kept = [kept[0]] * len(new)
-            rings = self.setback_rings(pts, kept)
-            if not rings:
+            plan = self.setback_rings(rings[0], kept)
+            if not plan:
                 raise DataspatiumError("the distances of the setback line %s leave nothing inside the new boundary; remove the line first, or draw the boundary otherwise" % self.element_label(line))
-            here = Polygon(held[0])
-            plans.append((line, max(rings, key=lambda r: Polygon(r).intersection(here).area)))
-        self.redraw_line(e, pts, closed)
-        for line, ring in plans:
-            self.redraw_line(line, ring, True)
+            plans.append((line, plan))
+        self.redraw_line(e, rings, closed)
+        for line, plan in plans:
+            self.redraw_line(line, plan, True)
         if plans:
             self.note_once("%d setback lines are worked out anew from the boundary %s" % (len(plans), self.element_label(e)))
 
@@ -28156,8 +28275,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         IFC2X3 have no PredefinedType. The site itself gets no representation (buildingSMART's rule SPS008); land_id goes to the
         site's Pset_LandRegistration.LandID (IFC4 and later; IFC2X3 has no such set, which a note says). A setback line may name the
         boundary it keeps its distances to (1.77.0; an IfcRelAssignsToProduct named Setback), which edit_property_line then works it out
-        from anew, and with distances it is worked out here."""
-        import ifcopenshell.guid
+        from anew, and with distances it is worked out here; when it goes round several areas it has a curve for each (1.81.0)."""
         kind = str(op.get("kind") or "boundary").strip().lower()
         if kind not in self.PROPERTY_LINES:
             raise DataspatiumError("kind must be boundary, setback or easement")
@@ -28165,21 +28283,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         if op.get("boundary") not in (None, ""):
             if kind != "setback":
                 raise DataspatiumError("boundary is what a setback line keeps its distances to; leave it null for a line of the kind %s" % kind)
-            boundary, _ = self.property_line(op["boundary"], "boundary", ("boundary",))
-            held = self.property_corners(boundary)
-            if held is None or not held[1]:
-                raise DataspatiumError("the boundary %s is not a closed line" % self.element_label(boundary))
-        if op.get("distances") is not None:
-            if boundary is None or op.get("outline") is not None or op.get("points") is not None:
-                raise DataspatiumError("distances work out a setback line from its boundary: give boundary, and leave outline and points null")
-            rings = self.setback_rings(held[0], self.setback_distances(op["distances"], self.boundary_sides(held[0])))
-            if not rings:
-                raise DataspatiumError("the distances leave nothing inside the boundary")
-            if len(rings) > 1:
-                self.note_once("the distances leave %d areas inside the boundary; the line is drawn round the largest" % len(rings))
-            pts, closed = rings[0], True
-        else:
-            pts, closed = self.property_points(op)
+            boundary = self.held_boundary(op["boundary"])
+        rings, closed = self.line_rings(op, kind, boundary)
         land = op.get("land_id")
         land = str(land).strip()[:self.IFC_TEXT] if land is not None and str(land).strip() else None
         template = None
@@ -28194,9 +28299,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         if _ifc_enum_items(self.check_class("IfcAnnotation")) is not None:
             self.predefined(e, "SURVEY")
         e.ObjectPlacement = self.project_placement(site.ObjectPlacement, 0.0, 0.0, 0.0)
-        u = [(self.u(x), self.u(y)) for x, y in pts]
-        curve = self.closed(u) if closed else self.m.createIfcPolyline([self.point(x, y) for x, y in u])
-        e.Representation = self.m.createIfcProductDefinitionShape(None, None, [self.m.createIfcShapeRepresentation(context, "Annotation", "Curve2D", [curve])])
+        curves = [self.closed(u) if closed else self.m.createIfcPolyline([self.point(x, y) for x, y in u]) for u in ([(self.u(x), self.u(y)) for x, y in pts] for pts in rings)]
+        e.Representation = self.m.createIfcProductDefinitionShape(None, None, [self.m.createIfcShapeRepresentation(context, "Annotation", "Curve2D", curves)])
         self.contain(e, site)
         if template is not None:
             self.put_properties(site, template, pset, values)
@@ -28204,12 +28308,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         elif land is not None:
             self.note_once("IFC2X3 has no Pset_LandRegistration, so the land_id %r was left out" % land)
         if boundary is not None:
-            rel = next((r for r in self.m.get_inverse(boundary) if r.is_a("IfcRelAssignsToProduct") and r.RelatingProduct == boundary and r.Name == self.SETBACK), None)
-            if rel is None:
-                self.m.create_entity("IfcRelAssignsToProduct", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, Name=self.SETBACK, RelatedObjects=[e], RelatingProduct=boundary)
-            else:
-                rel.RelatedObjects = list(rel.RelatedObjects) + [e]
-            self.touch_old(boundary)
+            self.keep_to(e, boundary)
         self.register(e, site)
 
     def plan_annotation_context(self):
@@ -31887,7 +31986,12 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         P = _cs_placement(e.ObjectPlacement)
         if e.is_a("IfcFooting") and was.is_a("IfcRectangleProfileDef") and new.is_a("IfcRectangleProfileDef") and P is not None and abs(_cs_compose(P, _cs_axes(solids[0].Position))[1][2]) > 1.0 - 1e-6:
             self.shift(e, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0]], (0.0, 0.0, -(float(new.YDim) - float(was.YDim)) / 2.0))
-        for x in solids:
+        try:
+            relaid = self.relay_path(e, was, new)
+        except DataspatiumError as exc:
+            self.notes.append("%s kept its shape with type %r: %s" % (label, _ifc_text(t.Name) or "", exc))
+            return None
+        for x in () if relaid else solids:
             if e.is_a("IfcFooting"):  # it has moved as a whole
                 x.SweptArea = new
             else:
@@ -32070,6 +32174,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         was = item.Profile
         label = shape.get("section") or str(op["profile"].get("section") or "").strip()[:60] or name or _ifc_text(t.Name)
         new = self.profile_def(shape, self.m.createIfcAxis2Placement2D(self.point(0.0, 0.0), None), label)
+        relaid = {e.id() for e in self.type_occurrences(t) if was is not None and self.relay_path(e, was, new)}
         swept = [x for x in self.m.get_inverse(was) if x.is_a("IfcSweptAreaSolid")] if was is not None else []
         item.Profile = new
         for x in swept:
@@ -32082,7 +32187,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             rep = getattr(e, "Representation", None)
             mine = [x for r in (rep.Representations if rep is not None else ()) for x in self.m.traverse(r) if x.id() in users]
             if not mine:
-                loose.append(e)
+                (loose.append if e.id() not in relaid else self.touch)(e)
                 continue
             P = _cs_placement(e.ObjectPlacement)
             if e.is_a("IfcFooting") and was.is_a("IfcRectangleProfileDef") and P is not None and abs(_cs_compose(P, _cs_axes(mine[0].Position))[1][2]) > 1.0 - 1e-6:
@@ -33519,8 +33624,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         if shape.get("line") is not None:  # 1.77.0
             if shape["line"] not in self.LINES:
                 raise DataspatiumError("shape.line must be top, middle or bottom")
-            if along != "x" or shape.get("path") is not None:
-                raise DataspatiumError("shape.line is the part of a straight, lying profile (along x) that its line runs along; leave it null for one that stands or follows a path")
+            if along != "x" and shape.get("path") is None or shape.get("bend") is not None:
+                raise DataspatiumError("shape.line is the part of a lying profile (along x, or along a path) that its line runs along; leave it null for one that stands or has round bends")
             out["line"] = shape["line"]
         if profile == "rectangle":
             out.update(x=_cs_num(shape, "x", positive=True), y=_cs_num(shape, "y", positive=True))
