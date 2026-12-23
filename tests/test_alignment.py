@@ -2,6 +2,7 @@
 """Alignments by their design parameters, their stations, what is placed along them and what is swept along them, 1.62.0,
 catalogue 1.53.0. The reference values are from buildingSMART's test set of alignment segments (single points of it)."""
 import importlib.util
+import json
 import math
 import os
 import sys
@@ -278,6 +279,33 @@ class StationTest(Close):
         for words, rows in (("which is 100 m long", [{"distance": 101, "station": 0}]), ("the station jumps", [{"distance": 5, "station": 0}, {"distance": 5, "station": 1}]),
                             ("station is required", [{"distance": 5}])):
             refused(self, model, words, {"tool": "set_stationing", "id": "Line", "referents": rows})
+
+
+class UnitTest(Close):
+    """An alignment in a file whose units change."""
+
+    def test_the_curves_keep_their_place(self):
+        with open(os.path.join(os.path.dirname(HERE), "conformance", "stretch.json"), encoding="utf-8") as f:
+            case = json.load(f)
+        model = core.new_model(**case["base"])
+        core.ChangeSet(model).apply(case["steps"][:12])
+
+        self.assertTrue(model.by_type("IfcPolynomialCurve"), "a parabola among them")
+
+        def places():
+            """Every fifth metre's frame of the plan, profile and cant curves."""
+            return [f for a in sorted(model.by_type("IfcAlignment"), key=lambda a: a.Name) for r in a.Representation.Representations for c in r.Items
+                    for f in frames(c, [5.0 * n + 0.5 for n in range(int(length[a.Name] // 5))])]
+        length = {x["name"]: x["length"] for x in core.facts(model)["alignments"]["lines"]}
+        facts, before = core.facts(model)["alignments"], places()
+        self.assertEqual(len(before), 116)
+        for unit in ("m", "ft", "mm"):
+            core.ChangeSet(model).apply([{"tool": "set_units", "length": unit, "convert": True}])
+            self.assertEqual(core.facts(model)["alignments"], facts, unit)
+            for a, b in zip(places(), before):
+                for v, w in zip(a, b):
+                    self.near(v, w, 1e-6, unit)
+            self.assertEqual(rule_errors(model), [])
 
 
 class PlaceTest(Close):

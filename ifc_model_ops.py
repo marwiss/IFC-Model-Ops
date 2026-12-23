@@ -4632,7 +4632,7 @@ class _Units:
                         "IfcDirectrixCurveSweptAreaSolid": "Directrix", "IfcPointOnCurve": "BasisCurve", "IfcCurveSegment": "ParentCurve", "IfcPointByDistanceExpression": "BasisCurve"}
     # What holds lengths or angles in a form no attribute type tells, so that no conversion of it is sure.
     UNSURE = {"IfcRectangularTrimmedSurface": "its limits are parameters of its surface", "IfcPointOnSurface": "its place is parameters of its surface",
-              "IfcPolynomialCurve": "its coefficients carry powers of the length", "IfcLightSourcePositional": "its attenuation counts in the length unit", "IfcRigidOperation": "its coordinates may be lengths or angles",
+              "IfcPolynomialCurve": "its parameter may be a length or a number", "IfcLightSourcePositional": "its attenuation counts in the length unit", "IfcRigidOperation": "its coordinates may be lengths or angles",
               "IfcTableRow": "a table's cells take their units from its columns", "IfcTimeSeriesValue": "a time series names the unit of its values elsewhere",
               "IfcIrregularTimeSeriesValue": "a time series names the unit of its values elsewhere"}
     # Measures of several dimensions, which count in a derived unit of their own.
@@ -4706,6 +4706,12 @@ class _Units:
             return None if angle and any(s.is_a("IfcArcIndex") for s in curve.Segments or ()) else False
         return False if is_a("IfcLine") or is_a("IfcBoundedCurve") else None
 
+    @staticmethod
+    def measures_itself(curve):
+        """Whether an IfcPolynomialCurve's parameter is its x, as an alignment's parabola has it, so that it is a length."""
+        x = curve.CoefficientsX or ()
+        return len(x) == 2 and x[1] == 1 and bool(curve.CoefficientsY) and not curve.CoefficientsZ
+
     def converted(self, factors):
         """Every value that changes when the units do: yields (the instance, the attribute's index, its new value), and refuses a file
         that holds a length or an angle in a form whose conversion is not sure. factors: {kind: what its numbers are multiplied by}."""
@@ -4737,6 +4743,11 @@ class _Units:
         for cls, found in attributes.items():
             for e in self.m.by_type(cls, False):
                 if e.is_a("IfcMeasureWithUnit") or e.is_a("IfcNamedUnit"):
+                    continue
+                if spatial and e.is_a("IfcPolynomialCurve") and self.measures_itself(e):
+                    if length is not None:  # y of the x of the same unit: the n:th power's coefficient is a length to 1 - n
+                        yield e, 1, tuple(number(c, length ** (1 - n)) for n, c in enumerate(e.CoefficientsX))
+                        yield e, 2, tuple(number(c, length ** (1 - n)) for n, c in enumerate(e.CoefficientsY))
                     continue
                 for c, why in self.UNSURE.items():
                     values = c in ("IfcTableRow", "IfcTimeSeriesValue", "IfcIrregularTimeSeriesValue")
