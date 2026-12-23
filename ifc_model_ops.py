@@ -19767,11 +19767,12 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         return out
 
     def follow(self, opening, before, loose):
-        """Move the doors and windows of loose_fillings as the opening moved from the absolute matrix `before`."""
+        """Move the doors and windows of loose_fillings as the opening moved from the absolute matrix `before`, and tell of all in it."""
         turn = _cs_compose(_cs_placement(opening.ObjectPlacement), _cs_invert(before))
         for x, m in loose:
             self.set_local(x.ObjectPlacement, _cs_compose(_cs_invert(_cs_placement(x.ObjectPlacement.PlacementRelTo)), _cs_compose(turn, m)))
-            self.touch(x)
+        for r in getattr(opening, "HasFillings", None) or ():  # also those placed in it, which move with it: told as changed
+            self.touch(r.RelatedBuildingElement)
 
     def set_axis(self, f, line):
         """Draw a wall's Axis (wall_frame) anew as a polyline through two points of its own coordinates (file units)."""
