@@ -42,7 +42,7 @@ CONSTANTS = {"max_ids": CS.MAX_IDS, "max_parents": CS.MAX_PARENTS, "max_rooms": 
 VALUE_LISTS = {"roof_shapes": list(CS.ROOF_TYPES), "material_categories": list(CS.MATERIAL_CATEGORIES),
                "layer_roles": list(CS.LAYER_ROLES), "statuses": list(CS.STATUSES), "door_operations": list(CS.DOOR_OPERATIONS),
                "window_partitions": list(CS.WINDOW_PARTITIONS), "element_classes": list(CS.ELEMENT_CLASSES),
-               "drawing_views": list(CS.DRAWING_VIEWS), "document_statuses": list(CS.DOCUMENT_STATUSES),
+               "drawing_views": list(CS.DRAWING_VIEWS), "document_statuses": list(CS.DOCUMENT_STATUSES), "drawing_annotations": list(CS.SIGNS),
                "element_statuses": list(CS.ELEMENT_STATUSES), "task_types": list(CS.TASK_TYPES),
                "spatial_classes": list(CS.SPATIAL_CLASSES), "group_classes": list(CS.GROUP_CLASSES), "flow_directions": list(CS.FLOW_DIRECTIONS),
                "schedule_types": list(CS.SCHEDULE_TYPES), "calendar_types": list(CS.CALENDAR_TYPES), "sequence_types": list(CS.SEQUENCE_TYPES),

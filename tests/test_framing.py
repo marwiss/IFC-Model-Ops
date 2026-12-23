@@ -251,6 +251,17 @@ class RebarTest(unittest.TestCase):
                 self.assertAlmostEqual(box(one)[0][1], 1.992, 2)
                 self.assertEqual(s.BarRole if schema == "IFC2X3" else el.get_type(s).PredefinedType, "LIGATURE")
                 self.assertEqual(rule_errors(model), [])
+                # The same beam with its body its type's, a map moved half a metre along it: the same stirrups, moved with it (1.78.0).
+                body = beam.Representation.Representations[0]
+                source = model.createIfcRepresentationMap(model.createIfcAxis2Placement3D(model.createIfcCartesianPoint((0.0, 0.0, 0.0))),
+                                                          model.createIfcShapeRepresentation(body.ContextOfItems, "Body", body.RepresentationType, body.Items))
+                step = 0.5 / core.ChangeSet(model).scale
+                target = model.createIfcCartesianTransformationOperator3D(None, None, model.createIfcCartesianPoint((step, 0.0, 0.0)), 1.0, None)
+                body.Items, body.RepresentationType = [model.createIfcMappedItem(source, target)], "MappedRepresentation"
+                cs = run(model, {"tool": "create_stirrups", "id": beam.GlobalId, "spacing": 0.2, "diameter": 0.008, "mark": "B2"})
+                moved = box(cs.refs["new-1"])
+                self.assertEqual([round(b - a, 3) + 0.0 for a, b in zip(low + high, moved[0] + moved[1])], [0, 0.5, 0, 0, 0.5, 0])
+                self.assertEqual(rule_errors(model), [])
         refused(self, model, "do not fit in the section", {"tool": "create_stirrups", "id": beam.GlobalId, "spacing": 0.2, "diameter": 0.02, "cover": 0.1})
 
 
