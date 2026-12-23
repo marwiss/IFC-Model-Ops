@@ -39542,9 +39542,10 @@ MERGE_SAME = 1e-6  # metres (and 1e-9 in a direction): two placements closer tha
 MERGE_SCALE = 1e-9  # two scales closer than this, relatively, are the same: 7 mm in the whole of Sweden's northings
 
 
-def _merge_refuse(code, message):
-    """The ModelOpsError of models that cannot be laid by the map, with a ``code`` a host can put its own words to."""
-    exc = ModelOpsError(message + "; placement=\"origin\" lays the models origin to origin, for a person who knows that they share their coordinates")
+def _merge_refuse(code, message, by_map=True):
+    """The ModelOpsError of models that cannot be merged, with a ``code`` a host can put its own words to; by_map: laid by the map, which
+    placement="origin" does without."""
+    exc = ModelOpsError(message if not by_map else message + "; placement=\"origin\" lays the models origin to origin, for a person who knows that they share their coordinates")
     exc.code = code
     return exc
 
@@ -40792,21 +40793,15 @@ def _merge_convert(o, base, n):
             continue
         code = here.unit_code(name, here.project_unit(kind))
         if code is None:
-            raise _merge_units("model %d cannot be converted to the base's %s unit, %s, which set_units does not have; convert the base first" % (n, name, a_name))
+            raise _merge_refuse("units", "model %d cannot be converted to the base's %s unit, %s, which set_units does not have; convert the base first" % (n, name, a_name), by_map=False)
         op[name] = code
         done[name] = [there.unit_code(name, there.project_unit(kind)) or b_name, code]
     if done:
         try:
             there.op_set_units(op)
         except ModelOpsError as exc:
-            raise _merge_units("model %d cannot be converted to the base's units: %s" % (n, exc)) from exc
+            raise _merge_refuse("units", "model %d cannot be converted to the base's units: %s" % (n, exc), by_map=False) from exc
     return (there.m if done else o), done
-
-
-def _merge_units(message):
-    exc = ModelOpsError(message)
-    exc.code = "units"
-    return exc
 
 
 def merge_models(base, others, *, guid_conflict="new", placement="map", named=False, check=True, parties=False, units="same"):
@@ -40906,8 +40901,8 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", named=Fa
         for kind in MERGE_UNITS:
             (a, a_name), (b, b_name) = counted[kind], _merge_unit(o, kind)
             if (a is None) != (b is None) or (a is not None and abs(a - b) > 1e-9 * max(abs(a), abs(b))):
-                raise _merge_units("model %d has its %s in %s and the base in %s: only models of the same units are merged; convert "
-                                   "it first" % (n, kind[:-4].lower().replace("planeangle", "plane angle"), b_name, a_name))
+                raise _merge_refuse("units", "model %d has its %s in %s and the base in %s: only models of the same units are merged; convert "
+                                   "it first" % (n, kind[:-4].lower().replace("planeangle", "plane angle"), b_name, a_name), by_map=False)
     unit = counted["LENGTHUNIT"][0] or 1.0
     places = []  # each other model's matrix and record, all known before anything is merged
     for n, o in enumerate(others, 1):
