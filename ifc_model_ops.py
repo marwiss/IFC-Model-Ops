@@ -10257,7 +10257,7 @@ class _Alignments:
         if not rows:
             raise DataspatiumError("horizontal needs at least one segment")
         self.chained_plan(rows, x, y, a)
-        named = lambda corners: ", ".join("%d (%s degrees)" % (n, round(math.degrees(turn), 3) + 0.0) for n, _, turn in corners)
+        named = lambda corners: ", ".join("%d (%g°)" % (n, round(math.degrees(turn), 3)) for n, _, turn in corners)
         corners = _AlignmentLine({"horizontal": rows, "vertical": [], "cant": [], "rail": None}).corners()
         lost = _AlignmentLine(old).corners() if old and old["horizontal"] and not corners else []
         if corners:

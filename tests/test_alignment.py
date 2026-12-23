@@ -203,7 +203,7 @@ class CornerTest(Close):
     def test_written_and_read(self):
         for milli in (False, True):
             model, a, cs = self.line(milli)
-            self.assertTrue(any("corner in plan where these horizontal segments begin: 2 (30.0 degrees), 4 (-45.0 degrees)" in n for n in cs.notes), cs.notes)
+            self.assertTrue(any("corner in plan where these horizontal segments begin: 2 (30°), 4 (-45°)" in n for n in cs.notes), cs.notes)
             curve = cs.alignment_curves_of(a)["plan"]
             self.assertEqual([s.Transition for s in curve.Segments], ["CONTINUOUS", "CONTSAMEGRADIENT", "CONTINUOUS", "CONTSAMEGRADIENTSAMECURVATURE", "DISCONTINUOUS"])
             facts = core.ChangeSet(model).alignment_facts("Line")
@@ -256,7 +256,7 @@ class CornerTest(Close):
     def test_a_smooth_line_in_its_place_is_said(self):
         model, _, _ = self.line()
         cs = run(model, {"tool": "edit_alignment", "id": "Line", "horizontal": [{"type": "line", "length": 140}]})
-        self.assertTrue(any("the new ones give no turn: 2 (30.0 degrees), 4 (-45.0 degrees)" in n for n in cs.notes), cs.notes)
+        self.assertTrue(any("the new ones give no turn: 2 (30°), 4 (-45°)" in n for n in cs.notes), cs.notes)
         cs = run(model, {"tool": "edit_alignment", "id": "Line", "horizontal": [{"type": "line", "length": 140}]})
         self.assertFalse(any("corner" in n for n in cs.notes), cs.notes)
 
