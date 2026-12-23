@@ -12405,6 +12405,102 @@ class _Pipes:
         mine = self.flow_port(fitting, name, point, self.OTHER_WAY.get(port.FlowDirection or "", "NOTDEFINED"), getattr(port, "SystemType", None))
         self.link_ports(port, mine)
 
+    # -- the segments that go with what they are connected to (P-974, 1.82.0)
+    def flow_links(self, e):
+        """[(a port of the element, the port it is connected to, the element that one is on)]."""
+        out = []
+        for p in self.own_ports(e):
+            for r in self.port_links(p):
+                q = r.RelatedPort if r.RelatingPort.id() == p.id() else r.RelatingPort
+                owner = self.port_owner(q) if q is not None else None
+                if owner is not None and owner.id() != e.id():
+                    out.append((p, q, owner))
+        return out
+
+    def flow_following(self, moved, d):
+        """What a move by d (metres, in the project's axes) of distribution elements takes along so that the rest of the run stays where it is:
+        ([the fittings and valves between, which go along whole], [the segments made longer or shorter, as run_of has them after the move]).
+        A segment follows along its own line only, a drawn path in the last stretches of it that the move lies in."""
+        ids, along, ends, todo = {e.id() for e in moved}, [], {}, list(moved)
+        while todo:
+            e = todo.pop(0)
+            for _, port, other in self.flow_links(e):
+                if other.id() in ids:
+                    continue
+                if other.is_a("IfcFlowSegment"):
+                    run, held = ends.setdefault(other.id(), (self.runnable(other.id(), "what is connected"), set()))
+                    m = _cs_placement(getattr(port, "ObjectPlacement", None))
+                    at = [c * self.scale for c in m[3]] if m is not None else None
+                    end = next((k for k in (0, -1) if at is not None and math.dist(at, run["pts"][k]) < 0.002), None)
+                    if end is None:
+                        raise DataspatiumError("%s is connected to what moves elsewhere than at its ends, so it cannot follow; name it in ids too, or leave follow out" % self.full_label(other))
+                    held.add(end)
+                    if len(held) < 2:
+                        continue
+                    del ends[other.id()]  # both its ends move: it goes along whole
+                elif not (other.is_a("IfcFlowFitting") or other.is_a("IfcFlowController")):
+                    raise DataspatiumError("%s is connected to what moves and keeps its place, so the connection would come apart; name it in ids too, or leave follow out" % self.full_label(other))
+                if not self.movable(other):
+                    raise DataspatiumError("%s is connected to what moves and has no local placement to move; leave follow out" % self.full_label(other))
+                ids.add(other.id())
+                along.append(other)
+                todo.append(other)
+        for run, held in ends.values():
+            self.stretch_run(run, next(iter(held)), d)
+        return along, [run for run, _ in ends.values()]
+
+    def stretch_run(self, run, end, d):
+        """Move an end (0 or -1) of a world_run by d, its last stretches (as few of them as the move lies in, three at most) longer or shorter in
+        their own directions, and refuse a move that is in none of them or leaves too little of one."""
+        label = self.full_label(run["e"])
+        pts = [list(p) for p in run["pts"]][::1 if end == 0 else -1]
+        way = [_cs_unit([a[k] - b[k] for k in range(3)]) for a, b in zip(pts, pts[1:])]
+        parts = next((x for x in (self.along_ways(d, way[:n]) for n in range(1, min(3, len(way)) + 1)) if x is not None), None)
+        if parts is None:
+            raise DataspatiumError("%s is connected to what moves and cannot be made longer or shorter to follow, since it runs along (%s) and not that way; "
+                                   "move along it, name it in ids too, or leave follow out" % (label, ", ".join("%.3g" % (round(c, 3) + 0.0) for c in way[0])))
+        for i in range(len(parts)):
+            pts[i] = [pts[i][k] + sum(a * u[k] for a, u in zip(parts[i:], way[i:])) for k in range(3)]
+
+        def turn(i):  # what the bend at a corner takes of the stretches it joins
+            if run["bend"] is None or not 0 < i < len(pts) - 1:
+                return 0.0
+            return run["bend"] * math.tan(math.acos(max(-1.0, min(1.0, _cs_dot(way[i - 1], way[i])))) / 2.0)
+        for i in range(len(parts)):
+            left = _cs_dot([pts[i][k] - pts[i + 1][k] for k in range(3)], way[i]) - turn(i) - turn(i + 1)
+            if left < self.MIN_RUN:
+                raise DataspatiumError("%s is connected to what moves and is %.4g m too short to follow; move it less, or leave follow out" % (label, self.MIN_RUN - left))
+        run["pts"] = pts[::1 if end == 0 else -1]
+
+    @staticmethod
+    def along_ways(d, ways):
+        """The numbers a with d = the sum of a * way, within half a millimetre, or None: the least squares by the normal equations."""
+        n = len(ways)
+        rows = [[_cs_dot(u, v) for v in ways] + [_cs_dot(u, d)] for u in ways]
+        for i in range(n):
+            j = max(range(i, n), key=lambda k: abs(rows[k][i]))
+            if abs(rows[j][i]) < 1e-6:
+                return None
+            rows[i], rows[j] = rows[j], rows[i]
+            rows[i] = [c / rows[i][i] for c in rows[i]]
+            rows = [row if k == i else [a - row[i] * b for a, b in zip(row, rows[i])] for k, row in enumerate(rows)]
+        out = [row[n] for row in rows]
+        return out if math.dist([sum(a * u[k] for a, u in zip(out, ways)) for k in range(3)], d) < 5e-4 else None
+
+    def note_flow(self, along, runs):
+        if runs:
+            self.note_once("%s became longer or shorter to stay connected to what moved" % _ifc_list([self.full_label(x["e"]) for x in runs], 10))
+        if along:
+            self.note_once("%s went along, connected to what moved" % _ifc_list([self.full_label(x) for x in along], 10))
+
+    def note_apart(self, moved):
+        """Without follow: the connections that the move pulls apart, which IFC's relationship alone does not show."""
+        ids = {e.id() for e in moved}
+        left = {q.id(): other for e in moved if e.is_a("IfcDistributionElement") for _, q, other in self.flow_links(e) if other.id() not in ids}
+        if left:
+            self.note_once("%s stayed and no longer meets what moved, though they are connected; move with follow true to take the connected ends along" % _ifc_list(
+                list(dict.fromkeys(self.full_label(x) for x in left.values())), 10))
+
     # -- the operations
     def op_split_segment(self, op):
         """A flow segment cut in two at `at` metres along its line from its start (round its bends), `gap` metres of it taken away round the
@@ -17581,6 +17677,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
     Since 1.82.0 (catalogue 1.72.0), with no new operation, a new field:
         source of set_service_life: where the years come from, in the property's own text (service_lives reads both).
     and a changed behaviour:
+        follow of transform_elements takes along what is connected to a pipe, duct or cable by ports (flow_following).
         the walls' joins that a step makes before their turn get the GlobalIds they had before 1.77.0 (settle_joins), and ``named`` and
         ``written`` tell a replay with another version of the core what the steps named (as_written).
     """
@@ -21410,18 +21507,34 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         else uses it, else replaced, so that no point is left unused (bSI rule IFC106) and nothing else moves along; a moved wall's
         joins are undone and made anew where it meets other walls (unjoin, join_walls), and the spaces along it are fitted to the
         rooms the walls now enclose or noted (fit_spaces). An opening that moves without its wall must stay within the wall's body
-        (opening_outside). With follow (1.77.0) the walls joined to a moved wall go with it, each along its own line (following)."""
+        (opening_outside). With follow (1.77.0) the walls joined to a moved wall go with it, each along its own line (following),
+        and since 1.82.0 the segments connected to a pipe, duct or cable that moves get longer or shorter, so that the rest of the run stays
+        (flow_following); without follow a connection that the move pulls apart is noted."""
         dx, dy, dz = _cs_num(op, "dx", 0.0), _cs_num(op, "dy", 0.0), _cs_num(op, "dz", 0.0)
         if not (dx or dy or dz):
             raise DataspatiumError("dx, dy and dz are all zero: nothing would move")
         moved, ends = self.relocating(op, "moved", "move"), []
         if self.follows(op) and (dx or dy):
             (dx, dy), ends = self.following(moved, (dx, dy))
-        if self.follows(op) and not ((dx or dy) and any(e.is_a("IfcWall") for e in moved)):
-            self.note_once("follow takes along the walls joined to a wall that moves in the plan; nothing here does")
+        flow = [e for e in moved if e.is_a("IfcDistributionElement") and not e.is_a("IfcPort")]
+        if self.follows(op) and not ((dx or dy) and any(e.is_a("IfcWall") for e in moved)) and not any(self.flow_links(e) for e in flow):
+            self.note_once("follow takes along the walls joined to a wall that moves in the plan, and what is connected to a pipe, duct or cable that moves; nothing here does")
         d = (self.u(dx), self.u(dy), self.u(dz))
-        self.relocate(moved, lambda e, plane: self.shift(e, plane, d), "move")
+        along, runs, base = [], [], self.plane_of(flow[0]) if flow else None
+        if flow and self.follows(op):
+            along, runs = self.flow_following(flow, [c * self.scale for c in _cs_turn(base, d)])
+        elif flow:
+            self.note_apart(moved)
+        for e in along:
+            self.seat(e)
+        added = {e.id() for e in along}
+        loose = [p for e in flow + along for p in self.own_ports(e) if self.movable(p) and not self.placed_in(p, e)]  # placed in the storey by another program
+        moved += [e for e in along + loose if all(e.id() != x.id() for x in moved)]
+        self.relocate(moved, lambda e, plane: self.shift(e, base if e.id() in added or e.is_a("IfcPort") else plane, d), "move")
         self.set_ends(ends)
+        for run in runs:
+            self.write_run(run)
+        self.note_flow(along, runs)
 
     # -- walls that go with those they are joined to (1.77.0)
     @staticmethod
