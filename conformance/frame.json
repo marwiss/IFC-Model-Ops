@@ -1,0 +1,2280 @@
+{
+ "form": "dataspatium-tools/1",
+ "catalogue": "1.54.0",
+ "name": "frame",
+ "title": "Stommen, a frame with its analysis model, its resources and a requirement",
+ "description": "Two columns and a slab in millimetres and their analysis model: supports, members with a hinge, a node on a column, load cases, a combination and loads of every kind, a node moved with what ends in it, the crew, the carpenters and the timber of the schedule's tasks, and a requirement with two metrics on the slab and the columns.",
+ "base": {
+  "schema": "IFC4X3_ADD2"
+ },
+ "changeset_id": "frame",
+ "calls": [
+  [
+   "create_storeys_and_grid",
+   {
+    "storeys": [
+     {
+      "name": "Plan 1",
+      "elevation": 0,
+      "description": null,
+      "long_name": null
+     }
+    ],
+    "building": null,
+    "grid": null
+   }
+  ],
+  [
+   "set_units",
+   {
+    "length": "mm",
+    "area": null,
+    "volume": null,
+    "angle": null,
+    "currency": "SEK",
+    "convert": true
+   }
+  ],
+  [
+   "create_element",
+   {
+    "storey": "Plan 1",
+    "ifc_class": "IfcColumn",
+    "predefined_type": null,
+    "object_type": null,
+    "name": "Column A",
+    "at": [
+     0,
+     0
+    ],
+    "z": null,
+    "rotation": null,
+    "shape": {
+     "profile": "rectangle",
+     "x": 0.2,
+     "y": 0.2,
+     "radius": null,
+     "path": null,
+     "outline": null,
+     "wall": null,
+     "flange": null,
+     "fillet": null,
+     "section": null,
+     "depth": 4,
+     "along": "z",
+     "outer_fillet": null,
+     "edge_radius": null,
+     "bend": null,
+     "alignment": null
+    },
+    "stair": null,
+    "part_of": null,
+    "host": null,
+    "nested_in": null,
+    "ports": null
+   }
+  ],
+  [
+   "create_element",
+   {
+    "storey": "Plan 1",
+    "ifc_class": "IfcColumn",
+    "predefined_type": null,
+    "object_type": null,
+    "name": "Column B",
+    "at": [
+     6,
+     0
+    ],
+    "z": null,
+    "rotation": null,
+    "shape": {
+     "profile": "rectangle",
+     "x": 0.2,
+     "y": 0.2,
+     "radius": null,
+     "path": null,
+     "outline": null,
+     "wall": null,
+     "flange": null,
+     "fillet": null,
+     "section": null,
+     "depth": 4,
+     "along": "z",
+     "outer_fillet": null,
+     "edge_radius": null,
+     "bend": null,
+     "alignment": null
+    },
+    "stair": null,
+    "part_of": null,
+    "host": null,
+    "nested_in": null,
+    "ports": null
+   }
+  ],
+  [
+   "create_slab",
+   {
+    "storey": "Plan 1",
+    "outline": [
+     [
+      0,
+      0
+     ],
+     [
+      6,
+      0
+     ],
+     [
+      6,
+      5
+     ],
+     [
+      0,
+      5
+     ]
+    ],
+    "thickness": 0.2,
+    "name": "Slab",
+    "part_of": null,
+    "slope": null,
+    "falls": null,
+    "top": null
+   }
+  ],
+  [
+   "create_structural_model",
+   {
+    "name": "Frame",
+    "description": "The frame along the south side",
+    "predefined_type": null,
+    "building": null
+   }
+  ],
+  [
+   "create_structural_connection",
+   {
+    "model": null,
+    "name": "Support A",
+    "description": null,
+    "at": [
+     0,
+     0,
+     0
+    ],
+    "support": {
+     "x": true,
+     "y": true,
+     "z": true,
+     "rx": true,
+     "ry": true,
+     "rz": true
+    },
+    "members": null
+   }
+  ],
+  [
+   "create_structural_connection",
+   {
+    "model": null,
+    "name": "Support B",
+    "description": null,
+    "at": [
+     6,
+     0,
+     0
+    ],
+    "support": {
+     "x": true,
+     "y": true,
+     "z": true,
+     "rx": null,
+     "ry": 2500,
+     "rz": null
+    },
+    "members": null
+   }
+  ],
+  [
+   "create_structural_member",
+   {
+    "model": null,
+    "name": "Column A",
+    "description": null,
+    "start": [
+     0,
+     0,
+     0
+    ],
+    "end": [
+     0,
+     0,
+     4
+    ],
+    "axis": null,
+    "start_release": null,
+    "end_release": null,
+    "outline": null,
+    "thickness": null,
+    "predefined_type": null,
+    "element": "new-1"
+   }
+  ],
+  [
+   "create_structural_member",
+   {
+    "model": null,
+    "name": "Column B",
+    "description": null,
+    "start": [
+     6,
+     0,
+     0
+    ],
+    "end": [
+     6,
+     0,
+     4
+    ],
+    "axis": null,
+    "start_release": null,
+    "end_release": null,
+    "outline": null,
+    "thickness": null,
+    "predefined_type": null,
+    "element": "new-2"
+   }
+  ],
+  [
+   "create_structural_member",
+   {
+    "model": null,
+    "name": "Beam",
+    "description": null,
+    "start": [
+     0,
+     0,
+     4
+    ],
+    "end": [
+     6,
+     0,
+     4
+    ],
+    "axis": null,
+    "start_release": null,
+    "end_release": [
+     "ry",
+     "rz"
+    ],
+    "outline": null,
+    "thickness": null,
+    "predefined_type": null,
+    "element": null
+   }
+  ],
+  [
+   "create_structural_member",
+   {
+    "model": null,
+    "name": "Slab",
+    "description": null,
+    "start": null,
+    "end": null,
+    "axis": null,
+    "start_release": null,
+    "end_release": null,
+    "outline": [
+     [
+      0,
+      0,
+      4
+     ],
+     [
+      6,
+      0,
+      4
+     ],
+     [
+      6,
+      5,
+      4
+     ],
+     [
+      0,
+      5,
+      4
+     ]
+    ],
+    "thickness": 0.2,
+    "predefined_type": null,
+    "element": "new-3"
+   }
+  ],
+  [
+   "create_structural_connection",
+   {
+    "model": null,
+    "name": "Brace point",
+    "description": null,
+    "at": [
+     0,
+     0,
+     2
+    ],
+    "support": null,
+    "members": [
+     "new-7"
+    ]
+   }
+  ],
+  [
+   "create_load_group",
+   {
+    "model": null,
+    "name": "Own weight",
+    "description": null,
+    "type": null,
+    "action_type": "PERMANENT_G",
+    "action_source": "DEAD_LOAD_G",
+    "coefficient": null,
+    "purpose": null,
+    "self_weight": [
+     0,
+     0,
+     -1
+    ],
+    "groups": null
+   }
+  ],
+  [
+   "create_load_group",
+   {
+    "model": null,
+    "name": "Snow",
+    "description": null,
+    "type": null,
+    "action_type": "VARIABLE_Q",
+    "action_source": "SNOW_S",
+    "coefficient": null,
+    "purpose": null,
+    "self_weight": null,
+    "groups": null
+   }
+  ],
+  [
+   "create_load_group",
+   {
+    "model": null,
+    "name": "ULS 1",
+    "description": null,
+    "type": "LOAD_COMBINATION",
+    "action_type": null,
+    "action_source": null,
+    "coefficient": null,
+    "purpose": "ULS",
+    "self_weight": null,
+    "groups": [
+     {
+      "id": "new-12",
+      "factor": 1.35
+     },
+     {
+      "id": "new-13",
+      "factor": 1.5
+     }
+    ]
+   }
+  ],
+  [
+   "create_structural_load",
+   {
+    "on": "new-9",
+    "group": "new-13",
+    "name": "Snow on the beam",
+    "description": null,
+    "force": [
+     0,
+     0,
+     -4.5
+    ],
+    "end_force": null,
+    "moment": null,
+    "distance": null,
+    "coordinates": null,
+    "projected": true
+   }
+  ],
+  [
+   "create_structural_load",
+   {
+    "on": "new-9",
+    "group": "new-13",
+    "name": "Drift",
+    "description": null,
+    "force": [
+     0,
+     0,
+     -1
+    ],
+    "end_force": [
+     0,
+     0,
+     -3
+    ],
+    "moment": null,
+    "distance": null,
+    "coordinates": null,
+    "projected": null
+   }
+  ],
+  [
+   "create_structural_load",
+   {
+    "on": "new-9",
+    "group": "new-12",
+    "name": "Fan",
+    "description": null,
+    "force": [
+     0,
+     0,
+     -12
+    ],
+    "end_force": null,
+    "moment": [
+     0,
+     1.5,
+     0
+    ],
+    "distance": 2,
+    "coordinates": null,
+    "projected": null
+   }
+  ],
+  [
+   "create_structural_load",
+   {
+    "on": "new-10",
+    "group": "new-13",
+    "name": "Snow on the slab",
+    "description": null,
+    "force": [
+     0,
+     0,
+     -1.6
+    ],
+    "end_force": null,
+    "moment": null,
+    "distance": null,
+    "coordinates": null,
+    "projected": null
+   }
+  ],
+  [
+   "create_structural_load",
+   {
+    "on": "new-11",
+    "group": "new-13",
+    "name": "Push",
+    "description": null,
+    "force": [
+     3,
+     0,
+     0
+    ],
+    "end_force": null,
+    "moment": null,
+    "distance": null,
+    "coordinates": "global",
+    "projected": null
+   }
+  ],
+  [
+   "edit_structural_item",
+   {
+    "id": "new-6",
+    "name": null,
+    "description": null,
+    "at": [
+     6.6,
+     0,
+     0
+    ],
+    "support": {
+     "x": true,
+     "y": true,
+     "z": true,
+     "rx": null,
+     "ry": null,
+     "rz": null
+    },
+    "predefined_type": null,
+    "axis": null,
+    "start_release": null,
+    "end_release": null,
+    "thickness": null,
+    "element": null,
+    "force": null,
+    "end_force": null,
+    "moment": null,
+    "distance": null,
+    "coordinates": null,
+    "projected": null,
+    "group": null,
+    "action_type": null,
+    "action_source": null,
+    "coefficient": null,
+    "purpose": null,
+    "self_weight": null,
+    "groups": null
+   }
+  ],
+  [
+   "edit_structural_item",
+   {
+    "id": "new-17",
+    "name": null,
+    "description": null,
+    "at": null,
+    "support": null,
+    "predefined_type": null,
+    "axis": null,
+    "start_release": null,
+    "end_release": null,
+    "thickness": null,
+    "element": null,
+    "force": [
+     0,
+     0,
+     -10
+    ],
+    "end_force": null,
+    "moment": null,
+    "distance": 3,
+    "coordinates": null,
+    "projected": null,
+    "group": null,
+    "action_type": null,
+    "action_source": null,
+    "coefficient": null,
+    "purpose": null,
+    "self_weight": null,
+    "groups": null
+   }
+  ],
+  [
+   "create_work_schedule",
+   {
+    "name": "Main schedule",
+    "identification": "MS",
+    "description": null,
+    "predefined_type": "PLANNED",
+    "start": null,
+    "finish": null,
+    "plan": null
+   }
+  ],
+  [
+   "create_task",
+   {
+    "schedule": null,
+    "parent": null,
+    "name": "Frame",
+    "identification": "1",
+    "description": null,
+    "predefined_type": null,
+    "milestone": null,
+    "start": "2027-04-01",
+    "finish": null,
+    "duration": 10,
+    "after": null
+   }
+  ],
+  [
+   "create_task",
+   {
+    "schedule": null,
+    "parent": null,
+    "name": "Slab",
+    "identification": "2",
+    "description": null,
+    "predefined_type": null,
+    "milestone": null,
+    "start": "2027-04-15",
+    "finish": null,
+    "duration": 5,
+    "after": null
+   }
+  ],
+  [
+   "assign_phase",
+   {
+    "ids": [
+     "new-1",
+     "new-2"
+    ],
+    "phase": "Frame",
+    "remove": null
+   }
+  ],
+  [
+   "create_resource",
+   {
+    "name": "Frame crew",
+    "kind": "crew",
+    "identification": "R1",
+    "description": null,
+    "predefined_type": null,
+    "parent": null,
+    "tasks": [
+     "Frame",
+     "Slab"
+    ],
+    "work": null,
+    "usage": null,
+    "quantity": null,
+    "costs": null
+   }
+  ],
+  [
+   "create_resource",
+   {
+    "name": "Carpenters",
+    "kind": "labor",
+    "identification": null,
+    "description": null,
+    "predefined_type": "CARPENTRY",
+    "parent": "new-23",
+    "tasks": [
+     "Frame"
+    ],
+    "work": 120,
+    "usage": 3,
+    "quantity": {
+     "value": 1,
+     "unit": "h"
+    },
+    "costs": [
+     {
+      "amount": 520,
+      "category": "Labour",
+      "unit_basis": {
+       "value": 1,
+       "unit": "h"
+      }
+     }
+    ]
+   }
+  ],
+  [
+   "create_resource",
+   {
+    "name": "Timber",
+    "kind": "material",
+    "identification": null,
+    "description": null,
+    "predefined_type": null,
+    "parent": null,
+    "tasks": [
+     "Frame"
+    ],
+    "work": null,
+    "usage": null,
+    "quantity": {
+     "value": 1,
+     "unit": "m3"
+    },
+    "costs": [
+     {
+      "amount": 6200,
+      "category": "Material",
+      "unit_basis": {
+       "value": 1,
+       "unit": "m3"
+      }
+     }
+    ]
+   }
+  ],
+  [
+   "assign_resource",
+   {
+    "resource": "Frame crew",
+    "tasks": [
+     "Slab"
+    ],
+    "remove": true
+   }
+  ],
+  [
+   "edit_resource",
+   {
+    "resource": "Carpenters",
+    "name": null,
+    "identification": null,
+    "description": null,
+    "work": 130.5,
+    "usage": null,
+    "quantity": null,
+    "costs": null
+   }
+  ],
+  [
+   "create_objective",
+   {
+    "name": "Fire resistance",
+    "description": null,
+    "source": "The client's brief",
+    "grade": "HARD",
+    "qualifier": "REQUIREMENT",
+    "aggregator": "LOGICALAND",
+    "metrics": [
+     {
+      "name": "Rating",
+      "benchmark": "EQUALTO",
+      "value": "REI 60",
+      "unit": null,
+      "source": null,
+      "property": {
+       "set": "Pset_SlabCommon",
+       "name": "FireRating"
+      }
+     },
+     {
+      "name": "Thickness",
+      "benchmark": "GREATERTHANOREQUALTO",
+      "value": 0.18,
+      "unit": "m",
+      "source": null,
+      "property": null
+     }
+    ],
+    "ids": [
+     "new-3"
+    ]
+   }
+  ],
+  [
+   "assign_objective",
+   {
+    "objective": "Fire resistance",
+    "ids": [
+     "new-1",
+     "new-2"
+    ],
+    "remove": null
+   }
+  ]
+ ],
+ "steps": [
+  {
+   "tool": "create_storeys_and_grid",
+   "storeys": [
+    {
+     "name": "Plan 1",
+     "elevation": 0
+    }
+   ],
+   "grid": null
+  },
+  {
+   "tool": "set_units",
+   "length": "mm",
+   "currency": "SEK",
+   "convert": true
+  },
+  {
+   "tool": "create_element",
+   "storey": "Plan 1",
+   "ifc_class": "IfcColumn",
+   "name": "Column A",
+   "at": [
+    0,
+    0
+   ],
+   "predefined_type": null,
+   "object_type": null,
+   "z": null,
+   "rotation": null,
+   "stair": null,
+   "part_of": null,
+   "host": null,
+   "shape": {
+    "profile": "rectangle",
+    "x": 0.2,
+    "y": 0.2,
+    "radius": null,
+    "outline": null,
+    "depth": 4,
+    "along": "z"
+   }
+  },
+  {
+   "tool": "create_element",
+   "storey": "Plan 1",
+   "ifc_class": "IfcColumn",
+   "name": "Column B",
+   "at": [
+    6,
+    0
+   ],
+   "predefined_type": null,
+   "object_type": null,
+   "z": null,
+   "rotation": null,
+   "stair": null,
+   "part_of": null,
+   "host": null,
+   "shape": {
+    "profile": "rectangle",
+    "x": 0.2,
+    "y": 0.2,
+    "radius": null,
+    "outline": null,
+    "depth": 4,
+    "along": "z"
+   }
+  },
+  {
+   "tool": "create_slab",
+   "storey": "Plan 1",
+   "outline": [
+    [
+     0,
+     0
+    ],
+    [
+     6,
+     0
+    ],
+    [
+     6,
+     5
+    ],
+    [
+     0,
+     5
+    ]
+   ],
+   "thickness": 0.2,
+   "name": "Slab"
+  },
+  {
+   "tool": "create_structural_model",
+   "name": "Frame",
+   "description": "The frame along the south side"
+  },
+  {
+   "tool": "create_structural_connection",
+   "name": "Support A",
+   "at": [
+    0,
+    0,
+    0
+   ],
+   "support": {
+    "x": true,
+    "y": true,
+    "z": true,
+    "rx": true,
+    "ry": true,
+    "rz": true
+   }
+  },
+  {
+   "tool": "create_structural_connection",
+   "name": "Support B",
+   "at": [
+    6,
+    0,
+    0
+   ],
+   "support": {
+    "x": true,
+    "y": true,
+    "z": true,
+    "ry": 2500
+   }
+  },
+  {
+   "tool": "create_structural_member",
+   "name": "Column A",
+   "start": [
+    0,
+    0,
+    0
+   ],
+   "end": [
+    0,
+    0,
+    4
+   ],
+   "element": "new-1"
+  },
+  {
+   "tool": "create_structural_member",
+   "name": "Column B",
+   "start": [
+    6,
+    0,
+    0
+   ],
+   "end": [
+    6,
+    0,
+    4
+   ],
+   "element": "new-2"
+  },
+  {
+   "tool": "create_structural_member",
+   "name": "Beam",
+   "start": [
+    0,
+    0,
+    4
+   ],
+   "end": [
+    6,
+    0,
+    4
+   ],
+   "end_release": [
+    "ry",
+    "rz"
+   ]
+  },
+  {
+   "tool": "create_structural_member",
+   "name": "Slab",
+   "outline": [
+    [
+     0,
+     0,
+     4
+    ],
+    [
+     6,
+     0,
+     4
+    ],
+    [
+     6,
+     5,
+     4
+    ],
+    [
+     0,
+     5,
+     4
+    ]
+   ],
+   "thickness": 0.2,
+   "element": "new-3"
+  },
+  {
+   "tool": "create_structural_connection",
+   "name": "Brace point",
+   "at": [
+    0,
+    0,
+    2
+   ],
+   "members": [
+    "new-7"
+   ]
+  },
+  {
+   "tool": "create_load_group",
+   "name": "Own weight",
+   "action_type": "PERMANENT_G",
+   "action_source": "DEAD_LOAD_G",
+   "self_weight": [
+    0,
+    0,
+    -1
+   ]
+  },
+  {
+   "tool": "create_load_group",
+   "name": "Snow",
+   "action_type": "VARIABLE_Q",
+   "action_source": "SNOW_S"
+  },
+  {
+   "tool": "create_load_group",
+   "name": "ULS 1",
+   "type": "LOAD_COMBINATION",
+   "purpose": "ULS",
+   "groups": [
+    {
+     "id": "new-12",
+     "factor": 1.35
+    },
+    {
+     "id": "new-13",
+     "factor": 1.5
+    }
+   ]
+  },
+  {
+   "tool": "create_structural_load",
+   "on": "new-9",
+   "group": "new-13",
+   "name": "Snow on the beam",
+   "force": [
+    0,
+    0,
+    -4.5
+   ],
+   "projected": true
+  },
+  {
+   "tool": "create_structural_load",
+   "on": "new-9",
+   "group": "new-13",
+   "name": "Drift",
+   "force": [
+    0,
+    0,
+    -1
+   ],
+   "end_force": [
+    0,
+    0,
+    -3
+   ]
+  },
+  {
+   "tool": "create_structural_load",
+   "on": "new-9",
+   "group": "new-12",
+   "name": "Fan",
+   "force": [
+    0,
+    0,
+    -12
+   ],
+   "moment": [
+    0,
+    1.5,
+    0
+   ],
+   "distance": 2
+  },
+  {
+   "tool": "create_structural_load",
+   "on": "new-10",
+   "group": "new-13",
+   "name": "Snow on the slab",
+   "force": [
+    0,
+    0,
+    -1.6
+   ]
+  },
+  {
+   "tool": "create_structural_load",
+   "on": "new-11",
+   "group": "new-13",
+   "name": "Push",
+   "force": [
+    3,
+    0,
+    0
+   ],
+   "coordinates": "global"
+  },
+  {
+   "tool": "edit_structural_item",
+   "id": "new-6",
+   "at": [
+    6.6,
+    0,
+    0
+   ],
+   "support": {
+    "x": true,
+    "y": true,
+    "z": true
+   }
+  },
+  {
+   "tool": "edit_structural_item",
+   "id": "new-17",
+   "force": [
+    0,
+    0,
+    -10
+   ],
+   "distance": 3
+  },
+  {
+   "tool": "create_work_schedule",
+   "name": "Main schedule",
+   "identification": "MS",
+   "predefined_type": "PLANNED"
+  },
+  {
+   "tool": "create_task",
+   "name": "Frame",
+   "identification": "1",
+   "start": "2027-04-01",
+   "duration": 10
+  },
+  {
+   "tool": "create_task",
+   "name": "Slab",
+   "identification": "2",
+   "start": "2027-04-15",
+   "duration": 5
+  },
+  {
+   "tool": "assign_phase",
+   "ids": [
+    "new-1",
+    "new-2"
+   ],
+   "phase": "Frame"
+  },
+  {
+   "tool": "create_resource",
+   "name": "Frame crew",
+   "kind": "crew",
+   "identification": "R1",
+   "tasks": [
+    "Frame",
+    "Slab"
+   ]
+  },
+  {
+   "tool": "create_resource",
+   "name": "Carpenters",
+   "kind": "labor",
+   "predefined_type": "CARPENTRY",
+   "parent": "new-23",
+   "tasks": [
+    "Frame"
+   ],
+   "work": 120,
+   "usage": 3,
+   "quantity": {
+    "value": 1,
+    "unit": "h"
+   },
+   "costs": [
+    {
+     "amount": 520,
+     "category": "Labour",
+     "unit_basis": {
+      "value": 1,
+      "unit": "h"
+     }
+    }
+   ]
+  },
+  {
+   "tool": "create_resource",
+   "name": "Timber",
+   "kind": "material",
+   "tasks": [
+    "Frame"
+   ],
+   "quantity": {
+    "value": 1,
+    "unit": "m3"
+   },
+   "costs": [
+    {
+     "amount": 6200,
+     "category": "Material",
+     "unit_basis": {
+      "value": 1,
+      "unit": "m3"
+     }
+    }
+   ]
+  },
+  {
+   "tool": "assign_resource",
+   "resource": "Frame crew",
+   "tasks": [
+    "Slab"
+   ],
+   "remove": true
+  },
+  {
+   "tool": "edit_resource",
+   "resource": "Carpenters",
+   "work": 130.5
+  },
+  {
+   "tool": "create_objective",
+   "name": "Fire resistance",
+   "source": "The client's brief",
+   "grade": "HARD",
+   "qualifier": "REQUIREMENT",
+   "aggregator": "LOGICALAND",
+   "ids": [
+    "new-3"
+   ],
+   "metrics": [
+    {
+     "name": "Rating",
+     "benchmark": "EQUALTO",
+     "value": "REI 60",
+     "property": {
+      "set": "Pset_SlabCommon",
+      "name": "FireRating"
+     }
+    },
+    {
+     "name": "Thickness",
+     "benchmark": "GREATERTHANOREQUALTO",
+     "value": 0.18,
+     "unit": "m"
+    }
+   ]
+  },
+  {
+   "tool": "assign_objective",
+   "objective": "Fire resistance",
+   "ids": [
+    "new-1",
+    "new-2"
+   ]
+  }
+ ],
+ "made_with": {
+  "core": "1.63.0",
+  "ifcopenshell": "0.9.0.post1",
+  "python": "3.13"
+ },
+ "facts": {
+  "schema": "IFC4X3_ADD2",
+  "counts": {
+   "IfcBuilding": 1,
+   "IfcBuildingStorey": 1,
+   "IfcColumn": 2,
+   "IfcElementQuantity": 3,
+   "IfcRelAggregates": 3,
+   "IfcRelAssignsToControl": 1,
+   "IfcRelAssignsToGroup": 3,
+   "IfcRelAssignsToGroupByFactor": 2,
+   "IfcRelAssignsToProcess": 2,
+   "IfcRelAssignsToProduct": 3,
+   "IfcRelAssociatesConstraint": 1,
+   "IfcRelConnectsStructuralActivity": 5,
+   "IfcRelConnectsStructuralMember": 9,
+   "IfcRelContainedInSpatialStructure": 1,
+   "IfcRelDeclares": 1,
+   "IfcRelDefinesByProperties": 3,
+   "IfcRelNests": 1,
+   "IfcRelReferencedInSpatialStructure": 1,
+   "IfcSite": 1,
+   "IfcSlab": 1,
+   "IfcStructuralCurveAction": 1,
+   "IfcStructuralCurveMember": 3,
+   "IfcStructuralLinearAction": 1,
+   "IfcStructuralPlanarAction": 1,
+   "IfcStructuralPointAction": 2,
+   "IfcStructuralPointConnection": 5,
+   "IfcStructuralSurfaceMember": 1
+  },
+  "storeys": [
+   [
+    "Plan 1",
+    0.0
+   ]
+  ],
+  "grid": [],
+  "elements": [
+   {
+    "element": "IfcColumn Column A",
+    "predefined_type": "NOTDEFINED",
+    "storey": "Plan 1",
+    "type": null,
+    "material": null,
+    "quantities": {
+     "Qto_ColumnBaseQuantities.CrossSectionArea": 0.04,
+     "Qto_ColumnBaseQuantities.GrossSurfaceArea": 3.28,
+     "Qto_ColumnBaseQuantities.GrossVolume": 0.16,
+     "Qto_ColumnBaseQuantities.Length": 4.0,
+     "Qto_ColumnBaseQuantities.NetSurfaceArea": 3.28,
+     "Qto_ColumnBaseQuantities.NetVolume": 0.16,
+     "Qto_ColumnBaseQuantities.OuterSurfaceArea": 3.2
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcColumn Column B",
+    "predefined_type": "NOTDEFINED",
+    "storey": "Plan 1",
+    "type": null,
+    "material": null,
+    "quantities": {
+     "Qto_ColumnBaseQuantities.CrossSectionArea": 0.04,
+     "Qto_ColumnBaseQuantities.GrossSurfaceArea": 3.28,
+     "Qto_ColumnBaseQuantities.GrossVolume": 0.16,
+     "Qto_ColumnBaseQuantities.Length": 4.0,
+     "Qto_ColumnBaseQuantities.NetSurfaceArea": 3.28,
+     "Qto_ColumnBaseQuantities.NetVolume": 0.16,
+     "Qto_ColumnBaseQuantities.OuterSurfaceArea": 3.2
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcSlab Slab",
+    "predefined_type": "FLOOR",
+    "storey": "Plan 1",
+    "type": null,
+    "material": null,
+    "quantities": {
+     "Qto_SlabBaseQuantities.Depth": 5.0,
+     "Qto_SlabBaseQuantities.GrossArea": 30.0,
+     "Qto_SlabBaseQuantities.GrossVolume": 6.0,
+     "Qto_SlabBaseQuantities.Length": 6.0,
+     "Qto_SlabBaseQuantities.NetArea": 30.0,
+     "Qto_SlabBaseQuantities.NetVolume": 6.0,
+     "Qto_SlabBaseQuantities.Perimeter": 22.0,
+     "Qto_SlabBaseQuantities.Width": 0.2
+    },
+    "properties": {}
+   }
+  ],
+  "types": [],
+  "materials": [],
+  "spaces": [],
+  "openings": [],
+  "classification": {},
+  "site": [
+   {
+    "site": "IfcSite Site",
+    "latitude": null,
+    "longitude": null,
+    "elevation": null
+   }
+  ],
+  "georeferencing": [],
+  "schedules": [
+   {
+    "name": "Main schedule",
+    "identification": "MS",
+    "predefined_type": "PLANNED",
+    "start": "2027-04-01",
+    "finish": "2027-04-19",
+    "plan": null
+   }
+  ],
+  "tasks": [
+   {
+    "name": "Frame",
+    "identification": "1",
+    "predefined_type": null,
+    "milestone": false,
+    "start": "2027-04-01",
+    "finish": "2027-04-10",
+    "duration": 10.0,
+    "completion": null,
+    "actual_start": null,
+    "actual_finish": null,
+    "schedule": "IfcWorkSchedule Main schedule",
+    "parent": null,
+    "after": []
+   },
+   {
+    "name": "Slab",
+    "identification": "2",
+    "predefined_type": null,
+    "milestone": false,
+    "start": "2027-04-15",
+    "finish": "2027-04-19",
+    "duration": 5.0,
+    "completion": null,
+    "actual_start": null,
+    "actual_finish": null,
+    "schedule": "IfcWorkSchedule Main schedule",
+    "parent": null,
+    "after": []
+   }
+  ],
+  "structure": {
+   "models": [
+    {
+     "name": "Frame",
+     "description": "The frame along the south side",
+     "predefined_type": "LOADING_3D",
+     "building": "IfcBuilding Building"
+    }
+   ],
+   "nodes": [
+    {
+     "name": "Brace point",
+     "description": null,
+     "model": "IfcStructuralAnalysisModel Frame",
+     "at": [
+      0.0,
+      0.0,
+      2.0
+     ],
+     "support": null
+    },
+    {
+     "name": "Node 1",
+     "description": null,
+     "model": "IfcStructuralAnalysisModel Frame",
+     "at": [
+      0.0,
+      0.0,
+      4.0
+     ],
+     "support": null
+    },
+    {
+     "name": "Node 2",
+     "description": null,
+     "model": "IfcStructuralAnalysisModel Frame",
+     "at": [
+      6.0,
+      0.0,
+      4.0
+     ],
+     "support": null
+    },
+    {
+     "name": "Support A",
+     "description": null,
+     "model": "IfcStructuralAnalysisModel Frame",
+     "at": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "support": {
+      "x": true,
+      "y": true,
+      "z": true,
+      "rx": true,
+      "ry": true,
+      "rz": true
+     }
+    },
+    {
+     "name": "Support B",
+     "description": null,
+     "model": "IfcStructuralAnalysisModel Frame",
+     "at": [
+      6.6,
+      0.0,
+      0.0
+     ],
+     "support": {
+      "x": true,
+      "y": true,
+      "z": true,
+      "rx": false,
+      "ry": false,
+      "rz": false
+     }
+    }
+   ],
+   "members": [
+    {
+     "name": "Beam",
+     "description": null,
+     "model": "IfcStructuralAnalysisModel Frame",
+     "kind": "line",
+     "predefined_type": "RIGID_JOINED_MEMBER",
+     "start": [
+      0.0,
+      0.0,
+      4.0
+     ],
+     "end": [
+      6.0,
+      0.0,
+      4.0
+     ],
+     "axis": [
+      0.0,
+      0.0,
+      1.0
+     ],
+     "outline": null,
+     "thickness": null,
+     "start_release": [],
+     "end_release": [
+      "ry",
+      "rz"
+     ],
+     "element": null,
+     "nodes": [
+      "IfcStructuralPointConnection Node 1",
+      "IfcStructuralPointConnection Node 2"
+     ]
+    },
+    {
+     "name": "Column A",
+     "description": null,
+     "model": "IfcStructuralAnalysisModel Frame",
+     "kind": "line",
+     "predefined_type": "RIGID_JOINED_MEMBER",
+     "start": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "end": [
+      0.0,
+      0.0,
+      4.0
+     ],
+     "axis": [
+      1.0,
+      0.0,
+      0.0
+     ],
+     "outline": null,
+     "thickness": null,
+     "start_release": [],
+     "end_release": [],
+     "element": "IfcColumn Column A",
+     "nodes": [
+      "IfcStructuralPointConnection Support A",
+      "IfcStructuralPointConnection Node 1",
+      "IfcStructuralPointConnection Brace point"
+     ]
+    },
+    {
+     "name": "Column B",
+     "description": null,
+     "model": "IfcStructuralAnalysisModel Frame",
+     "kind": "line",
+     "predefined_type": "RIGID_JOINED_MEMBER",
+     "start": [
+      6.6,
+      0.0,
+      0.0
+     ],
+     "end": [
+      6.0,
+      0.0,
+      4.0
+     ],
+     "axis": [
+      1.0,
+      0.0,
+      0.0
+     ],
+     "outline": null,
+     "thickness": null,
+     "start_release": [],
+     "end_release": [],
+     "element": "IfcColumn Column B",
+     "nodes": [
+      "IfcStructuralPointConnection Support B",
+      "IfcStructuralPointConnection Node 2"
+     ]
+    },
+    {
+     "name": "Slab",
+     "description": null,
+     "model": "IfcStructuralAnalysisModel Frame",
+     "kind": "surface",
+     "predefined_type": "SHELL",
+     "start": null,
+     "end": null,
+     "axis": null,
+     "outline": [
+      [
+       0.0,
+       0.0,
+       4.0
+      ],
+      [
+       6.0,
+       0.0,
+       4.0
+      ],
+      [
+       6.0,
+       5.0,
+       4.0
+      ],
+      [
+       0.0,
+       5.0,
+       4.0
+      ]
+     ],
+     "thickness": 0.2,
+     "start_release": null,
+     "end_release": null,
+     "element": "IfcSlab Slab",
+     "nodes": [
+      "IfcStructuralPointConnection Node 1",
+      "IfcStructuralPointConnection Node 2"
+     ]
+    }
+   ],
+   "load_groups": [
+    {
+     "name": "Own weight",
+     "description": null,
+     "model": "IfcStructuralAnalysisModel Frame",
+     "type": "LOAD_CASE",
+     "action_type": "PERMANENT_G",
+     "action_source": "DEAD_LOAD_G",
+     "coefficient": null,
+     "purpose": null,
+     "self_weight": [
+      0.0,
+      0.0,
+      -1.0
+     ],
+     "groups": []
+    },
+    {
+     "name": "Snow",
+     "description": null,
+     "model": "IfcStructuralAnalysisModel Frame",
+     "type": "LOAD_CASE",
+     "action_type": "VARIABLE_Q",
+     "action_source": "SNOW_S",
+     "coefficient": null,
+     "purpose": null,
+     "self_weight": null,
+     "groups": []
+    },
+    {
+     "name": "ULS 1",
+     "description": null,
+     "model": "IfcStructuralAnalysisModel Frame",
+     "type": "LOAD_COMBINATION",
+     "action_type": "NOTDEFINED",
+     "action_source": "NOTDEFINED",
+     "coefficient": null,
+     "purpose": "ULS",
+     "self_weight": null,
+     "groups": [
+      {
+       "id": "IfcStructuralLoadCase Own weight",
+       "factor": 1.35
+      },
+      {
+       "id": "IfcStructuralLoadCase Snow",
+       "factor": 1.5
+      }
+     ]
+    }
+   ],
+   "loads": [
+    {
+     "name": "Drift",
+     "description": null,
+     "group": "IfcStructuralLoadCase Snow",
+     "on": "IfcStructuralCurveMember Beam",
+     "kind": "line",
+     "force": [
+      0.0,
+      0.0,
+      -1.0
+     ],
+     "end_force": [
+      0.0,
+      0.0,
+      -3.0
+     ],
+     "moment": null,
+     "distance": null,
+     "coordinates": "global",
+     "projected": false
+    },
+    {
+     "name": "Fan",
+     "description": null,
+     "group": "IfcStructuralLoadCase Own weight",
+     "on": "IfcStructuralCurveMember Beam",
+     "kind": "point",
+     "force": [
+      0.0,
+      0.0,
+      -10.0
+     ],
+     "end_force": null,
+     "moment": [
+      0.0,
+      1.5,
+      0.0
+     ],
+     "distance": 3.0,
+     "coordinates": "global",
+     "projected": false
+    },
+    {
+     "name": "Push",
+     "description": null,
+     "group": "IfcStructuralLoadCase Snow",
+     "on": "IfcStructuralPointConnection Brace point",
+     "kind": "point",
+     "force": [
+      3.0,
+      0.0,
+      0.0
+     ],
+     "end_force": null,
+     "moment": null,
+     "distance": null,
+     "coordinates": "global",
+     "projected": false
+    },
+    {
+     "name": "Snow on the beam",
+     "description": null,
+     "group": "IfcStructuralLoadCase Snow",
+     "on": "IfcStructuralCurveMember Beam",
+     "kind": "line",
+     "force": [
+      0.0,
+      0.0,
+      -4.5
+     ],
+     "end_force": null,
+     "moment": null,
+     "distance": null,
+     "coordinates": "global",
+     "projected": true
+    },
+    {
+     "name": "Snow on the slab",
+     "description": null,
+     "group": "IfcStructuralLoadCase Snow",
+     "on": "IfcStructuralSurfaceMember Slab",
+     "kind": "area",
+     "force": [
+      0.0,
+      0.0,
+      -1.6
+     ],
+     "end_force": null,
+     "moment": null,
+     "distance": null,
+     "coordinates": "global",
+     "projected": false
+    }
+   ]
+  },
+  "resources": [
+   {
+    "name": "Carpenters",
+    "identification": null,
+    "description": null,
+    "kind": "labor",
+    "predefined_type": "CARPENTRY",
+    "parent": "IfcCrewResource Frame crew",
+    "tasks": [
+     "IfcTask Frame"
+    ],
+    "work": 130.5,
+    "usage": 3.0,
+    "actual_work": null,
+    "completion": null,
+    "quantity": {
+     "value": 1.0,
+     "unit": "h"
+    },
+    "costs": [
+     {
+      "amount": 520.0,
+      "category": "Labour",
+      "unit_basis": {
+       "value": 1.0,
+       "unit": "h"
+      }
+     }
+    ]
+   },
+   {
+    "name": "Frame crew",
+    "identification": "R1",
+    "description": null,
+    "kind": "crew",
+    "predefined_type": null,
+    "parent": null,
+    "tasks": [
+     "IfcTask Frame"
+    ],
+    "work": null,
+    "usage": null,
+    "actual_work": null,
+    "completion": null,
+    "quantity": null,
+    "costs": []
+   },
+   {
+    "name": "Timber",
+    "identification": null,
+    "description": null,
+    "kind": "material",
+    "predefined_type": null,
+    "parent": null,
+    "tasks": [
+     "IfcTask Frame"
+    ],
+    "work": null,
+    "usage": null,
+    "actual_work": null,
+    "completion": null,
+    "quantity": {
+     "value": 1.0,
+     "unit": "m3"
+    },
+    "costs": [
+     {
+      "amount": 6200.0,
+      "category": "Material",
+      "unit_basis": {
+       "value": 1.0,
+       "unit": "m3"
+      }
+     }
+    ]
+   }
+  ],
+  "objectives": [
+   {
+    "name": "Fire resistance",
+    "description": null,
+    "source": "The client's brief",
+    "grade": "HARD",
+    "qualifier": "REQUIREMENT",
+    "aggregator": "LOGICALAND",
+    "metrics": [
+     {
+      "name": "Rating",
+      "benchmark": "EQUALTO",
+      "value": "REI 60",
+      "unit": null,
+      "source": null,
+      "property": {
+       "set": "Pset_SlabCommon",
+       "name": "FireRating"
+      }
+     },
+     {
+      "name": "Thickness",
+      "benchmark": "GREATERTHANOREQUALTO",
+      "value": 0.18,
+      "unit": "m",
+      "source": null,
+      "property": null
+     }
+    ],
+    "objects": [
+     "IfcSlab Slab",
+     "IfcColumn Column A",
+     "IfcColumn Column B"
+    ]
+   }
+  ],
+  "global_ids": [
+   [
+    1,
+    1,
+    "IfcBuildingStorey",
+    "3VvFFbM0g2MPS2McwHLnTo"
+   ],
+   [
+    1,
+    2,
+    "IfcRelAggregates",
+    "1vIophpbwBjAacBpsi0lXj"
+   ],
+   [
+    3,
+    1,
+    "IfcColumn",
+    "2jEDqWelY16gMlHFD0uSaE"
+   ],
+   [
+    3,
+    2,
+    "IfcRelContainedInSpatialStructure",
+    "1KuNDmDQA8TRiJPjLzIDcK"
+   ],
+   [
+    4,
+    1,
+    "IfcColumn",
+    "1SprLDD1cDKQ9W_Xg3mzl8"
+   ],
+   [
+    5,
+    1,
+    "IfcSlab",
+    "2tdebjEskDQRcUVt1kSkqJ"
+   ],
+   [
+    6,
+    1,
+    "IfcStructuralAnalysisModel",
+    "3ZVyQSpFw1VuLIqcZc2SKb"
+   ],
+   [
+    6,
+    2,
+    "IfcRelReferencedInSpatialStructure",
+    "1M2pmJhhs6aQuzilO9M7i2"
+   ],
+   [
+    7,
+    1,
+    "IfcStructuralPointConnection",
+    "0qJmguDBY2SBRB22jSm_im"
+   ],
+   [
+    7,
+    2,
+    "IfcRelAssignsToGroup",
+    "0eJe1ameY3EOnbuc4954yD"
+   ],
+   [
+    8,
+    1,
+    "IfcStructuralPointConnection",
+    "1KmKqLIIkDcueQo34LO5JH"
+   ],
+   [
+    9,
+    1,
+    "IfcStructuralCurveMember",
+    "1rCcuyIe_DIOndfUBMvVMh"
+   ],
+   [
+    9,
+    2,
+    "IfcStructuralPointConnection",
+    "2AbVPbOTsCC9K7kAdRYu0Q"
+   ],
+   [
+    9,
+    3,
+    "IfcRelConnectsStructuralMember",
+    "3Pyjyu2cQ5BvpHcbBI1E8_"
+   ],
+   [
+    9,
+    4,
+    "IfcRelConnectsStructuralMember",
+    "39xpHBp0oBE93HIqVRqQs9"
+   ],
+   [
+    9,
+    5,
+    "IfcRelAssignsToProduct",
+    "0Zm4R5jmM9pxr_FNm0NPF$"
+   ],
+   [
+    10,
+    1,
+    "IfcStructuralCurveMember",
+    "3P7Ixh9uU4uRorjcCilovi"
+   ],
+   [
+    10,
+    2,
+    "IfcStructuralPointConnection",
+    "26E9qoY3o1EgYSDlt7NQyW"
+   ],
+   [
+    10,
+    3,
+    "IfcRelConnectsStructuralMember",
+    "0bkb0_8t28puULHk00Wrd_"
+   ],
+   [
+    10,
+    4,
+    "IfcRelConnectsStructuralMember",
+    "2U$L5hlBU9k9Jt2DFB92Qu"
+   ],
+   [
+    10,
+    5,
+    "IfcRelAssignsToProduct",
+    "1wEWJlG622lP8VOTQjuWK2"
+   ],
+   [
+    11,
+    1,
+    "IfcStructuralCurveMember",
+    "1DQCrq1765sQouPSsRWyXL"
+   ],
+   [
+    11,
+    2,
+    "IfcRelConnectsStructuralMember",
+    "21njSJsdg5bgMXKwEqrlj9"
+   ],
+   [
+    11,
+    3,
+    "IfcRelConnectsStructuralMember",
+    "0iyw4f8Y21Yh4fqlAjjLxA"
+   ],
+   [
+    12,
+    1,
+    "IfcStructuralSurfaceMember",
+    "2PMARFf9_8Zw1Vv99CCKvb"
+   ],
+   [
+    12,
+    2,
+    "IfcRelConnectsStructuralMember",
+    "1_TeIJ4ZoBxOMX$PkGWqPD"
+   ],
+   [
+    12,
+    3,
+    "IfcRelConnectsStructuralMember",
+    "0vla3JV8oAo86V8Ihwtga_"
+   ],
+   [
+    12,
+    4,
+    "IfcRelAssignsToProduct",
+    "1uxLghqYE0gQeMt9pc4OZh"
+   ],
+   [
+    13,
+    1,
+    "IfcStructuralPointConnection",
+    "38DqI7qJM5PhfbSn6uRwr5"
+   ],
+   [
+    13,
+    2,
+    "IfcRelConnectsStructuralMember",
+    "33CBfFk_kDIQgVxqcJAUhl"
+   ],
+   [
+    14,
+    1,
+    "IfcStructuralLoadCase",
+    "05R_f5l5sEThng8lIzW_Zp"
+   ],
+   [
+    15,
+    1,
+    "IfcStructuralLoadCase",
+    "2cEnZP7mABEwGkW4$c6MpZ"
+   ],
+   [
+    16,
+    1,
+    "IfcStructuralLoadGroup",
+    "0Ibf9IpJo5guDYNDe4cLVR"
+   ],
+   [
+    16,
+    2,
+    "IfcRelAssignsToGroupByFactor",
+    "2bBdtRaxUA8hCXZWjb3zMW"
+   ],
+   [
+    16,
+    3,
+    "IfcRelAssignsToGroupByFactor",
+    "1_4ZVRvoc66wOXkBtRa0gk"
+   ],
+   [
+    17,
+    1,
+    "IfcStructuralLinearAction",
+    "2VnGkMPPI2ResyNH4NPcCe"
+   ],
+   [
+    17,
+    2,
+    "IfcRelConnectsStructuralActivity",
+    "2Q6hCAbjwE0wzakpVZJJC1"
+   ],
+   [
+    17,
+    3,
+    "IfcRelAssignsToGroup",
+    "1oh87gwcUDfe7MgcEnLSx9"
+   ],
+   [
+    18,
+    1,
+    "IfcStructuralCurveAction",
+    "3mv_d290wFjgb_vCoH48FD"
+   ],
+   [
+    18,
+    2,
+    "IfcRelConnectsStructuralActivity",
+    "3jIHoFNFU4IQT2TGYfMCrG"
+   ],
+   [
+    19,
+    1,
+    "IfcStructuralPointAction",
+    "2QobUi72wCHuws4sArXsKc"
+   ],
+   [
+    19,
+    2,
+    "IfcRelConnectsStructuralActivity",
+    "1OtBWsBOABzR71rCMzOUT7"
+   ],
+   [
+    19,
+    3,
+    "IfcRelAssignsToGroup",
+    "17VHa3nh63Zuwbw0YCcaoR"
+   ],
+   [
+    20,
+    1,
+    "IfcStructuralPlanarAction",
+    "2Hdi4RTAg1HhRd1L_uDwil"
+   ],
+   [
+    20,
+    2,
+    "IfcRelConnectsStructuralActivity",
+    "0rIWHWePoDkvZqgZOaRPnS"
+   ],
+   [
+    21,
+    1,
+    "IfcStructuralPointAction",
+    "1tZUqydV25dQXcNxOD0vFZ"
+   ],
+   [
+    21,
+    2,
+    "IfcRelConnectsStructuralActivity",
+    "2Gll9GMsM1xv9_60bSa4wP"
+   ],
+   [
+    24,
+    1,
+    "IfcWorkSchedule",
+    "3NDfra2bg13hyjGZVX9ICp"
+   ],
+   [
+    24,
+    2,
+    "IfcRelDeclares",
+    "1g9j7m_KEC6eTrZo_Tlrx6"
+   ],
+   [
+    25,
+    1,
+    "IfcTask",
+    "20dmsUMOY57wbYQqVeAmV9"
+   ],
+   [
+    25,
+    2,
+    "IfcRelAssignsToControl",
+    "3SftVln_29lvb$oeYxSeHn"
+   ],
+   [
+    26,
+    1,
+    "IfcTask",
+    "2KEU81kkgDYgDKnuQ2ntAa"
+   ],
+   [
+    27,
+    1,
+    "IfcRelAssignsToProcess",
+    "3vGVvTcBgDdgZCIpkUR4ri"
+   ],
+   [
+    28,
+    1,
+    "IfcCrewResource",
+    "2XZTiv8o27GAP7HSixGFOX"
+   ],
+   [
+    28,
+    2,
+    "IfcRelAssignsToProcess",
+    "1sJJO42AYEzwkLwFn_lfvf"
+   ],
+   [
+    28,
+    3,
+    null,
+    "0y68zdBps0MAAWxNW0z4Ba"
+   ],
+   [
+    29,
+    1,
+    "IfcLaborResource",
+    "0QiUJa$6sDDQm5PhHWN8b0"
+   ],
+   [
+    29,
+    2,
+    "IfcRelNests",
+    "3pnp$KK4UCIvt08r3DT9Xp"
+   ],
+   [
+    30,
+    1,
+    "IfcConstructionMaterialResource",
+    "0jUppfQd2B3wkNNnJ$GkQN"
+   ],
+   [
+    33,
+    1,
+    "IfcRelAssociatesConstraint",
+    "0iHlvlhWw5GP9E5vC4Zs6P"
+   ],
+   [
+    0,
+    1,
+    "IfcElementQuantity",
+    "0VH$mvIvk4qQDB5HLMRKXL"
+   ],
+   [
+    0,
+    2,
+    "IfcRelDefinesByProperties",
+    "3Ks9kX_P28ihA1TyE6K5Bm"
+   ],
+   [
+    0,
+    3,
+    "IfcElementQuantity",
+    "0JPVbzuJQEJOw5pJBKGP8h"
+   ],
+   [
+    0,
+    4,
+    "IfcRelDefinesByProperties",
+    "0YwTtJuo_6LQFqy9A8wG3E"
+   ],
+   [
+    0,
+    5,
+    "IfcElementQuantity",
+    "0rBY67V8Q8ahzNPrfI4obi"
+   ],
+   [
+    0,
+    6,
+    "IfcRelDefinesByProperties",
+    "1fBrlbyqw4WA3AaASMY1Ot"
+   ]
+  ]
+ }
+}

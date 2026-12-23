@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.53.0",
+  "catalogue": "1.54.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -20,6 +20,7 @@
     "max_alignment_segments": {"value": 500, "unit": "count", "applies": "both", "where": "create_alignment and edit_alignment: the segments of horizontal, of vertical and of cant"},
     "max_alignment_length": {"value": 1000000, "unit": "m", "applies": "core", "where": "create_alignment and edit_alignment: the length of the line in plan"},
     "min_alignment_radius": {"value": 1, "unit": "m", "applies": "core", "where": "create_alignment and edit_alignment: a radius, either way"},
+    "max_metrics": {"value": 50, "unit": "count", "applies": "both", "where": "create_objective and edit_objective: metrics"},
     "max_referents": {"value": 1000, "unit": "count", "applies": "both", "where": "set_stationing: referents"},
     "max_faces": {"value": 100000, "unit": "count", "applies": "both", "where": "set_face_style: the faces named in one step"},
     "max_winders": {"value": 20, "unit": "count", "applies": "both", "where": "create_element and edit_element: the winding steps of a turn (stair.winders)"},
@@ -13047,6 +13048,1501 @@
             "level": 2
           }
         }
+      ]
+    },
+    {
+      "name": "create_structural_model",
+      "since": "1.54.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Make a structural analysis model of a building.",
+      "description": "Make an IfcStructuralAnalysisModel, the structure of a building as it is analysed, with a ref: name, description, predefined_type (LOADING_3D when null, or IN_PLANE_LOADING_2D or OUT_PLANE_LOADING_2D for a plane one) and building, the building it is of (its name, id or ref; null is the first). Its members, nodes and loads are made by the steps after, in the building's own coordinates: x and y as the walls of its storeys have them and z in metres from the building's zero. It is the analytical model beside the physical one; beams, columns and slabs stay as they are. The core analyses nothing: another program does. IFC2X3 requires the model to have members.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "create_structural_model"
+          },
+          "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "description": {"type": ["string", "null"], "maxLength": 200},
+          "predefined_type": {"type": ["string", "null"], "enum": ["LOADING_3D", "IN_PLANE_LOADING_2D", "OUT_PLANE_LOADING_2D", null]},
+          "building": {"type": ["integer", "string", "null"], "minimum": 1, "maxLength": 200, "pattern": "\\S"}
+        },
+        "required": ["tool", "name"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string"},
+          "description": {"type": ["string", "null"]},
+          "predefined_type": {"type": ["string", "null"]},
+          "building": {"type": ["integer", "string", "null"]}
+        }
+      },
+      "limits": [],
+      "examples": [
+        {
+          "tool": {
+            "name": "Frame",
+            "description": null,
+            "predefined_type": null,
+            "building": null
+          },
+          "operation": {
+            "tool": "create_structural_model",
+            "name": "Frame"
+          }
+        }
+      ]
+    },
+    {
+      "name": "create_structural_connection",
+      "since": "1.54.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Make a node of a structural analysis model, with its support.",
+      "description": "Make a node (IfcStructuralPointConnection) of a structural analysis model (model: its name, id, GlobalId or ref; null is the file's only one) at at, [x, y, z] metres, with a ref. support says how it is held in x, y, z and turning about them (rx, ry, rz): true held, false or null free, or a stiffness in kN/m or kNm/rad; support null is a node that is not a support. A fixed support is all six true, a pinned one x, y and z. A member whose end lies at the node takes it as its own, so make the supports before the members; a member's end without a node gets a free one. members names members the node is on between their ends, such as a column a beam is joined to. Supports, loads, factors and releases come from the person, the structural engineer or the project's documents, never by guess.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "create_structural_connection"
+          },
+          "model": {"type": ["integer", "string", "null"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "name": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 200},
+          "at": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+          "support": {
+            "type": ["object", "null"],
+            "properties": {
+              "x": {"type": ["boolean", "number", "null"]},
+              "y": {"type": ["boolean", "number", "null"]},
+              "z": {"type": ["boolean", "number", "null"]},
+              "rx": {"type": ["boolean", "number", "null"]},
+              "ry": {"type": ["boolean", "number", "null"]},
+              "rz": {"type": ["boolean", "number", "null"]}
+            },
+            "required": [],
+            "additionalProperties": false
+          },
+          "members": {"type": ["array", "null"], "items": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"}, "maxItems": 500}
+        },
+        "required": ["tool", "at"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "model": {"type": ["integer", "string", "null"]},
+          "name": {"type": ["string", "null"]},
+          "description": {"type": ["string", "null"]},
+          "at": {"type": "array", "items": {"type": "number"}},
+          "support": {
+            "type": ["object", "null"],
+            "properties": {
+              "x": {"type": ["boolean", "number", "null"]},
+              "y": {"type": ["boolean", "number", "null"]},
+              "z": {"type": ["boolean", "number", "null"]},
+              "rx": {"type": ["boolean", "number", "null"]},
+              "ry": {"type": ["boolean", "number", "null"]},
+              "rz": {"type": ["boolean", "number", "null"]}
+            },
+            "required": [],
+            "additionalProperties": false
+          },
+          "members": {"type": ["array", "null"], "items": {"type": ["integer", "string"]}}
+        }
+      },
+      "limits": ["max_ids"],
+      "examples": [
+        {
+          "tool": {
+            "model": "new-92",
+            "name": "Support A",
+            "description": null,
+            "at": [30, 0, 0],
+            "support": {"x": true, "y": true, "z": true, "rx": true, "ry": true, "rz": true},
+            "members": null
+          },
+          "operation": {
+            "tool": "create_structural_connection",
+            "model": "new-92",
+            "name": "Support A",
+            "at": [30, 0, 0],
+            "support": {"x": true, "y": true, "z": true, "rx": true, "ry": true, "rz": true}
+          }
+        },
+        {
+          "tool": {
+            "model": "new-92",
+            "name": "Support B",
+            "description": null,
+            "at": [36, 0, 0],
+            "support": {"x": true, "y": true, "z": true, "rx": false, "ry": false, "rz": false},
+            "members": null
+          },
+          "operation": {
+            "tool": "create_structural_connection",
+            "model": "new-92",
+            "name": "Support B",
+            "at": [36, 0, 0],
+            "support": {"x": true, "y": true, "z": true, "rx": false, "ry": false, "rz": false}
+          }
+        }
+      ]
+    },
+    {
+      "name": "create_structural_member",
+      "since": "1.54.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Make a member of a structural analysis model: a line or a surface.",
+      "description": "Make a member of a structural analysis model (model null: the file's only one), with a ref: a line member (IfcStructuralCurveMember: a beam, a column, a brace) from start to end, [x, y, z] metres, or a surface member (IfcStructuralSurfaceMember: a slab, a wall) of the outline of its middle plane, three corners or more in one plane, and its thickness. A line member gets a node at each end, the model's own where there is one; draw it along the element's centre line to the points where the lines of the structure meet, so that members share nodes. start_release and end_release list what is free at an end, of x, y, z, rx, ry and rz in the member's own axes (x along it), such as [\"ry\", \"rz\"] for a hinge; null is rigidly joined. axis is the direction of its local z, null for up (along x for an upright member). predefined_type is, for a line, RIGID_JOINED_MEMBER (null), PIN_JOINED_MEMBER (a truss's), CABLE, TENSION_MEMBER or COMPRESSION_MEMBER, and for a surface SHELL (null), BENDING_ELEMENT or MEMBRANE_ELEMENT. element names the beam, column, slab or wall it stands for, whose profile or material it then takes, and a layered element's thickness. Supports, loads, factors and releases come from the person, the structural engineer or the project's documents, never by guess.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "create_structural_member"
+          },
+          "model": {"type": ["integer", "string", "null"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "name": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 200},
+          "start": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+          "end": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+          "axis": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+          "start_release": {"type": ["array", "null"], "items": {"type": "string", "enum": ["x", "y", "z", "rx", "ry", "rz"]}, "maxItems": 5},
+          "end_release": {"type": ["array", "null"], "items": {"type": "string", "enum": ["x", "y", "z", "rx", "ry", "rz"]}, "maxItems": 5},
+          "outline": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, "minItems": 3, "maxItems": 500},
+          "thickness": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 200},
+          "predefined_type": {
+            "type": ["string", "null"],
+            "enum": ["RIGID_JOINED_MEMBER", "PIN_JOINED_MEMBER", "CABLE", "TENSION_MEMBER", "COMPRESSION_MEMBER", "BENDING_ELEMENT", "MEMBRANE_ELEMENT", "SHELL", null]
+          },
+          "element": {"type": ["integer", "string", "null"], "minimum": 1, "maxLength": 200, "pattern": "\\S"}
+        },
+        "required": ["tool"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "model": {"type": ["integer", "string", "null"]},
+          "name": {"type": ["string", "null"]},
+          "description": {"type": ["string", "null"]},
+          "start": {"type": ["array", "null"], "items": {"type": "number"}},
+          "end": {"type": ["array", "null"], "items": {"type": "number"}},
+          "axis": {"type": ["array", "null"], "items": {"type": "number"}},
+          "start_release": {"type": ["array", "null"], "items": {"type": "string"}},
+          "end_release": {"type": ["array", "null"], "items": {"type": "string"}},
+          "outline": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}}},
+          "thickness": {"type": ["number", "null"]},
+          "predefined_type": {"type": ["string", "null"]},
+          "element": {"type": ["integer", "string", "null"]}
+        }
+      },
+      "limits": ["max_outline", "max_depth"],
+      "examples": [
+        {
+          "tool": {
+            "model": "new-92",
+            "name": "Column A",
+            "description": null,
+            "start": [30, 0, 0],
+            "end": [30, 0, 4],
+            "axis": null,
+            "start_release": null,
+            "end_release": null,
+            "outline": null,
+            "thickness": null,
+            "predefined_type": null,
+            "element": null
+          },
+          "operation": {
+            "tool": "create_structural_member",
+            "model": "new-92",
+            "name": "Column A",
+            "start": [30, 0, 0],
+            "end": [30, 0, 4]
+          }
+        },
+        {
+          "tool": {
+            "model": "new-92",
+            "name": "Column B",
+            "description": null,
+            "start": [36, 0, 0],
+            "end": [36, 0, 4],
+            "axis": null,
+            "start_release": null,
+            "end_release": null,
+            "outline": null,
+            "thickness": null,
+            "predefined_type": null,
+            "element": null
+          },
+          "operation": {
+            "tool": "create_structural_member",
+            "model": "new-92",
+            "name": "Column B",
+            "start": [36, 0, 0],
+            "end": [36, 0, 4]
+          }
+        },
+        {
+          "tool": {
+            "model": "new-92",
+            "name": "Beam",
+            "description": null,
+            "start": [30, 0, 4],
+            "end": [36, 0, 4],
+            "axis": null,
+            "start_release": null,
+            "end_release": ["ry"],
+            "outline": null,
+            "thickness": null,
+            "predefined_type": null,
+            "element": null
+          },
+          "operation": {
+            "tool": "create_structural_member",
+            "model": "new-92",
+            "name": "Beam",
+            "start": [30, 0, 4],
+            "end": [36, 0, 4],
+            "end_release": ["ry"]
+          }
+        },
+        {
+          "tool": {
+            "model": "new-92",
+            "name": "Slab",
+            "description": null,
+            "start": null,
+            "end": null,
+            "axis": null,
+            "start_release": null,
+            "end_release": null,
+            "outline": [[30, 0, 4], [36, 0, 4], [36, 5, 4], [30, 5, 4]],
+            "thickness": 0.2,
+            "predefined_type": "BENDING_ELEMENT",
+            "element": null
+          },
+          "operation": {
+            "tool": "create_structural_member",
+            "model": "new-92",
+            "name": "Slab",
+            "outline": [[30, 0, 4], [36, 0, 4], [36, 5, 4], [30, 5, 4]],
+            "thickness": 0.2,
+            "predefined_type": "BENDING_ELEMENT"
+          }
+        }
+      ]
+    },
+    {
+      "name": "create_load_group",
+      "since": "1.54.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Make a load case, a load group or a load combination.",
+      "description": "Make a load group of a structural analysis model (model null: the file's only one), with a ref: type LOAD_CASE (null), LOAD_GROUP, loads that go together in a case, or LOAD_COMBINATION. action_type is PERMANENT_G, VARIABLE_Q or EXTRAORDINARY_A, action_source what gives the loads, such as DEAD_LOAD_G, LIVE_LOAD_Q, SNOW_S or WIND_W, coefficient a number its loads are multiplied by, and purpose its use in words, such as ULS. groups lists what it holds, {id, factor}: a combination its load cases with the factor of each, a case its load groups without. self_weight, for a case in IFC4 and later, is the part of the members' own weight in x, y and z, [0, 0, -1] for all of it downwards; their densities are then the materials'. Supports, loads, factors and releases come from the person, the structural engineer or the project's documents, never by guess.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "create_load_group"
+          },
+          "model": {"type": ["integer", "string", "null"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "description": {"type": ["string", "null"], "maxLength": 200},
+          "type": {"type": ["string", "null"], "enum": ["LOAD_GROUP", "LOAD_CASE", "LOAD_COMBINATION", null]},
+          "action_type": {"type": ["string", "null"], "enum": ["PERMANENT_G", "VARIABLE_Q", "EXTRAORDINARY_A", "NOTDEFINED", null]},
+          "action_source": {
+            "type": ["string", "null"],
+            "enum": [
+              "DEAD_LOAD_G",
+              "COMPLETION_G1",
+              "LIVE_LOAD_Q",
+              "SNOW_S",
+              "WIND_W",
+              "PRESTRESSING_P",
+              "SETTLEMENT_U",
+              "TEMPERATURE_T",
+              "EARTHQUAKE_E",
+              "FIRE",
+              "IMPULSE",
+              "IMPACT",
+              "TRANSPORT",
+              "ERECTION",
+              "PROPPING",
+              "SYSTEM_IMPERFECTION",
+              "SHRINKAGE",
+              "CREEP",
+              "LACK_OF_FIT",
+              "BUOYANCY",
+              "ICE",
+              "CURRENT",
+              "WAVE",
+              "RAIN",
+              "BRAKES",
+              "NOTDEFINED",
+              null
+            ]
+          },
+          "coefficient": {"type": ["number", "null"]},
+          "purpose": {"type": ["string", "null"], "maxLength": 200},
+          "self_weight": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+          "groups": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+                "factor": {"type": ["number", "null"]}
+              },
+              "required": ["id"],
+              "additionalProperties": false
+            },
+            "maxItems": 500
+          }
+        },
+        "required": ["tool", "name"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "model": {"type": ["integer", "string", "null"]},
+          "name": {"type": "string"},
+          "description": {"type": ["string", "null"]},
+          "type": {"type": ["string", "null"]},
+          "action_type": {"type": ["string", "null"]},
+          "action_source": {"type": ["string", "null"]},
+          "coefficient": {"type": ["number", "null"]},
+          "purpose": {"type": ["string", "null"]},
+          "self_weight": {"type": ["array", "null"], "items": {"type": "number"}},
+          "groups": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {"type": ["integer", "string"]},
+                "factor": {"type": ["number", "null"]}
+              },
+              "required": ["id"],
+              "additionalProperties": false
+            }
+          }
+        }
+      },
+      "limits": ["max_ids"],
+      "examples": [
+        {
+          "tool": {
+            "model": "new-92",
+            "name": "Own weight",
+            "description": null,
+            "type": null,
+            "action_type": "PERMANENT_G",
+            "action_source": "DEAD_LOAD_G",
+            "coefficient": null,
+            "purpose": null,
+            "self_weight": [0, 0, -1],
+            "groups": null
+          },
+          "operation": {
+            "tool": "create_load_group",
+            "model": "new-92",
+            "name": "Own weight",
+            "action_type": "PERMANENT_G",
+            "action_source": "DEAD_LOAD_G",
+            "self_weight": [0, 0, -1]
+          }
+        },
+        {
+          "tool": {
+            "model": "new-92",
+            "name": "Snow",
+            "description": null,
+            "type": null,
+            "action_type": "VARIABLE_Q",
+            "action_source": "SNOW_S",
+            "coefficient": null,
+            "purpose": null,
+            "self_weight": null,
+            "groups": null
+          },
+          "operation": {
+            "tool": "create_load_group",
+            "model": "new-92",
+            "name": "Snow",
+            "action_type": "VARIABLE_Q",
+            "action_source": "SNOW_S"
+          }
+        },
+        {
+          "tool": {
+            "model": "new-92",
+            "name": "ULS 1",
+            "description": null,
+            "type": "LOAD_COMBINATION",
+            "action_type": null,
+            "action_source": null,
+            "coefficient": null,
+            "purpose": "ULS",
+            "self_weight": null,
+            "groups": [{"id": "new-99", "factor": 1.35}, {"id": "new-100", "factor": 1.5}]
+          },
+          "operation": {
+            "tool": "create_load_group",
+            "model": "new-92",
+            "name": "ULS 1",
+            "type": "LOAD_COMBINATION",
+            "purpose": "ULS",
+            "groups": [{"id": "new-99", "factor": 1.35}, {"id": "new-100", "factor": 1.5}]
+          }
+        }
+      ]
+    },
+    {
+      "name": "create_structural_load",
+      "since": "1.54.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Put a load on a node or a member of a structural analysis model.",
+      "description": "Make a load with a ref, on a node or a member (on: its id, GlobalId or ref) in the load case or load group group (its name, id or ref). On a node it is a point load; on a line member an even load along it, one that changes from force at its start to end_force at its end (IFC4 and later), or with distance (metres from its start) a point load there; on a surface member an even load over it. force, end_force and moment are [x, y, z]. Forces are kN on a node or at a point, kN/m along a line and kN/m2 over a surface, moments kNm, and downwards is negative z. coordinates global (null) is the model's axes and local the member's own. projected true counts a load per metre seen along the force, as snow on a sloping roof is given; it is for global loads. Supports, loads, factors and releases come from the person, the structural engineer or the project's documents, never by guess.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "create_structural_load"
+          },
+          "on": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "group": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "name": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 200},
+          "force": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+          "end_force": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+          "moment": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+          "distance": {"type": ["number", "null"], "minimum": 0},
+          "coordinates": {"type": ["string", "null"], "enum": ["global", "local", null]},
+          "projected": {"type": ["boolean", "null"]}
+        },
+        "required": ["tool", "on", "group"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "on": {"type": ["integer", "string"]},
+          "group": {"type": ["integer", "string"]},
+          "name": {"type": ["string", "null"]},
+          "description": {"type": ["string", "null"]},
+          "force": {"type": ["array", "null"], "items": {"type": "number"}},
+          "end_force": {"type": ["array", "null"], "items": {"type": "number"}},
+          "moment": {"type": ["array", "null"], "items": {"type": "number"}},
+          "distance": {"type": ["number", "null"]},
+          "coordinates": {"type": ["string", "null"]},
+          "projected": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": [],
+      "examples": [
+        {
+          "tool": {
+            "on": "new-97",
+            "group": "new-100",
+            "name": "Snow on the beam",
+            "description": null,
+            "force": [0, 0, -4.5],
+            "end_force": null,
+            "moment": null,
+            "distance": null,
+            "coordinates": null,
+            "projected": true
+          },
+          "operation": {
+            "tool": "create_structural_load",
+            "on": "new-97",
+            "group": "new-100",
+            "name": "Snow on the beam",
+            "force": [0, 0, -4.5],
+            "projected": true
+          }
+        },
+        {
+          "tool": {
+            "on": "new-97",
+            "group": "new-99",
+            "name": "Equipment",
+            "description": null,
+            "force": [0, 0, -12],
+            "end_force": null,
+            "moment": null,
+            "distance": 2,
+            "coordinates": null,
+            "projected": null
+          },
+          "operation": {
+            "tool": "create_structural_load",
+            "on": "new-97",
+            "group": "new-99",
+            "name": "Equipment",
+            "force": [0, 0, -12],
+            "distance": 2
+          }
+        },
+        {
+          "tool": {
+            "on": "new-98",
+            "group": "new-100",
+            "name": "Snow on the slab",
+            "description": null,
+            "force": [0, 0, -1.6],
+            "end_force": null,
+            "moment": null,
+            "distance": null,
+            "coordinates": null,
+            "projected": null
+          },
+          "operation": {
+            "tool": "create_structural_load",
+            "on": "new-98",
+            "group": "new-100",
+            "name": "Snow on the slab",
+            "force": [0, 0, -1.6]
+          }
+        }
+      ]
+    },
+    {
+      "name": "edit_structural_item",
+      "since": "1.54.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Change a node, a member, a load, a load group or a structural analysis model.",
+      "description": "Change a part of a structural analysis model in place (id: its id, GlobalId or ref); null leaves a field as it is. All take name and description. A node takes at, and its members' ends, the loads along them and the surfaces it is a corner of follow, and support whole (all false or null frees it). A line member takes axis, start_release and end_release (an empty list joins it rigidly again), a surface member thickness, and both predefined_type and element. A load takes force, end_force, moment, distance, coordinates, projected and group, the case it is moved to. A load group takes action_type, action_source, coefficient, purpose, self_weight and groups, whole. A model takes predefined_type. A member is moved by its nodes. delete_elements removes any of them: a node or a member with the loads on it, a load group with its loads, and a model with all it holds; a node goes only with its members. Forces are kN on a node or at a point, kN/m along a line and kN/m2 over a surface, moments kNm, and downwards is negative z. Supports, loads, factors and releases come from the person, the structural engineer or the project's documents, never by guess.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "edit_structural_item"
+          },
+          "id": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "name": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 200},
+          "at": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+          "support": {
+            "type": ["object", "null"],
+            "properties": {
+              "x": {"type": ["boolean", "number", "null"]},
+              "y": {"type": ["boolean", "number", "null"]},
+              "z": {"type": ["boolean", "number", "null"]},
+              "rx": {"type": ["boolean", "number", "null"]},
+              "ry": {"type": ["boolean", "number", "null"]},
+              "rz": {"type": ["boolean", "number", "null"]}
+            },
+            "required": [],
+            "additionalProperties": false
+          },
+          "predefined_type": {
+            "type": ["string", "null"],
+            "enum": [
+              "RIGID_JOINED_MEMBER",
+              "PIN_JOINED_MEMBER",
+              "CABLE",
+              "TENSION_MEMBER",
+              "COMPRESSION_MEMBER",
+              "BENDING_ELEMENT",
+              "MEMBRANE_ELEMENT",
+              "SHELL",
+              "LOADING_3D",
+              "IN_PLANE_LOADING_2D",
+              "OUT_PLANE_LOADING_2D",
+              null
+            ]
+          },
+          "axis": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+          "start_release": {"type": ["array", "null"], "items": {"type": "string", "enum": ["x", "y", "z", "rx", "ry", "rz"]}, "maxItems": 5},
+          "end_release": {"type": ["array", "null"], "items": {"type": "string", "enum": ["x", "y", "z", "rx", "ry", "rz"]}, "maxItems": 5},
+          "thickness": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 200},
+          "element": {"type": ["integer", "string", "null"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "force": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+          "end_force": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+          "moment": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+          "distance": {"type": ["number", "null"], "minimum": 0},
+          "coordinates": {"type": ["string", "null"], "enum": ["global", "local", null]},
+          "projected": {"type": ["boolean", "null"]},
+          "group": {"type": ["integer", "string", "null"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "action_type": {"type": ["string", "null"], "enum": ["PERMANENT_G", "VARIABLE_Q", "EXTRAORDINARY_A", "NOTDEFINED", null]},
+          "action_source": {
+            "type": ["string", "null"],
+            "enum": [
+              "DEAD_LOAD_G",
+              "COMPLETION_G1",
+              "LIVE_LOAD_Q",
+              "SNOW_S",
+              "WIND_W",
+              "PRESTRESSING_P",
+              "SETTLEMENT_U",
+              "TEMPERATURE_T",
+              "EARTHQUAKE_E",
+              "FIRE",
+              "IMPULSE",
+              "IMPACT",
+              "TRANSPORT",
+              "ERECTION",
+              "PROPPING",
+              "SYSTEM_IMPERFECTION",
+              "SHRINKAGE",
+              "CREEP",
+              "LACK_OF_FIT",
+              "BUOYANCY",
+              "ICE",
+              "CURRENT",
+              "WAVE",
+              "RAIN",
+              "BRAKES",
+              "NOTDEFINED",
+              null
+            ]
+          },
+          "coefficient": {"type": ["number", "null"]},
+          "purpose": {"type": ["string", "null"], "maxLength": 200},
+          "self_weight": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+          "groups": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+                "factor": {"type": ["number", "null"]}
+              },
+              "required": ["id"],
+              "additionalProperties": false
+            },
+            "maxItems": 500
+          }
+        },
+        "required": ["tool", "id"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {"type": ["integer", "string"]},
+          "name": {"type": ["string", "null"]},
+          "description": {"type": ["string", "null"]},
+          "at": {"type": ["array", "null"], "items": {"type": "number"}},
+          "support": {
+            "type": ["object", "null"],
+            "properties": {
+              "x": {"type": ["boolean", "number", "null"]},
+              "y": {"type": ["boolean", "number", "null"]},
+              "z": {"type": ["boolean", "number", "null"]},
+              "rx": {"type": ["boolean", "number", "null"]},
+              "ry": {"type": ["boolean", "number", "null"]},
+              "rz": {"type": ["boolean", "number", "null"]}
+            },
+            "required": [],
+            "additionalProperties": false
+          },
+          "predefined_type": {"type": ["string", "null"]},
+          "axis": {"type": ["array", "null"], "items": {"type": "number"}},
+          "start_release": {"type": ["array", "null"], "items": {"type": "string"}},
+          "end_release": {"type": ["array", "null"], "items": {"type": "string"}},
+          "thickness": {"type": ["number", "null"]},
+          "element": {"type": ["integer", "string", "null"]},
+          "force": {"type": ["array", "null"], "items": {"type": "number"}},
+          "end_force": {"type": ["array", "null"], "items": {"type": "number"}},
+          "moment": {"type": ["array", "null"], "items": {"type": "number"}},
+          "distance": {"type": ["number", "null"]},
+          "coordinates": {"type": ["string", "null"]},
+          "projected": {"type": ["boolean", "null"]},
+          "group": {"type": ["integer", "string", "null"]},
+          "action_type": {"type": ["string", "null"]},
+          "action_source": {"type": ["string", "null"]},
+          "coefficient": {"type": ["number", "null"]},
+          "purpose": {"type": ["string", "null"]},
+          "self_weight": {"type": ["array", "null"], "items": {"type": "number"}},
+          "groups": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {"type": ["integer", "string"]},
+                "factor": {"type": ["number", "null"]}
+              },
+              "required": ["id"],
+              "additionalProperties": false
+            }
+          }
+        }
+      },
+      "limits": ["max_ids", "max_depth"],
+      "examples": [
+        {
+          "tool": {
+            "id": "new-94",
+            "name": null,
+            "description": null,
+            "at": [36.6, 0, 0],
+            "support": {"x": true, "y": true, "z": true, "rx": false, "ry": false, "rz": 2500},
+            "predefined_type": null,
+            "axis": null,
+            "start_release": null,
+            "end_release": null,
+            "thickness": null,
+            "element": null,
+            "force": null,
+            "end_force": null,
+            "moment": null,
+            "distance": null,
+            "coordinates": null,
+            "projected": null,
+            "group": null,
+            "action_type": null,
+            "action_source": null,
+            "coefficient": null,
+            "purpose": null,
+            "self_weight": null,
+            "groups": null
+          },
+          "operation": {
+            "tool": "edit_structural_item",
+            "id": "new-94",
+            "at": [36.6, 0, 0],
+            "support": {"x": true, "y": true, "z": true, "rx": false, "ry": false, "rz": 2500}
+          }
+        },
+        {
+          "tool": {
+            "id": "new-102",
+            "name": null,
+            "description": null,
+            "at": null,
+            "support": null,
+            "predefined_type": null,
+            "axis": null,
+            "start_release": null,
+            "end_release": null,
+            "thickness": null,
+            "element": null,
+            "force": [0, 0, -5],
+            "end_force": null,
+            "moment": null,
+            "distance": null,
+            "coordinates": null,
+            "projected": null,
+            "group": null,
+            "action_type": null,
+            "action_source": null,
+            "coefficient": null,
+            "purpose": null,
+            "self_weight": null,
+            "groups": null
+          },
+          "operation": {
+            "tool": "edit_structural_item",
+            "id": "new-102",
+            "force": [0, 0, -5]
+          }
+        }
+      ]
+    },
+    {
+      "name": "create_resource",
+      "since": "1.54.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Make a resource of the work: labour, equipment, material, products, a crew or a subcontractor.",
+      "description": "Make a construction resource with a ref: kind labor, equipment, material, product, crew or subcontract, name, identification, description and predefined_type (of its class, such as CARPENTRY or CONCRETE for labor, LIFTING for equipment; IFC4 and later). parent names the crew or the resource it is a part of (IfcRelNests; in IFC2X3 one of its own kind alone). tasks names the tasks it works on, by name, id or ref, each by an IfcRelAssignsToProcess. work is its scheduled hours in all, usage how many are used at a time (3 for three carpenters), both in IFC4 and later. quantity {value, unit} is what the costs count per: time (h, d) for labour, equipment, crews and subcontractors, pcs for products and a measure for materials. costs is its unit costs, {amount, category, unit_basis {value, unit}}, as in create_cost_item, in the project's currency. Name no person: a resource is a trade, a machine or a material. delete_elements removes a resource with those nested in it.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "create_resource"
+          },
+          "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "kind": {"type": "string", "enum": ["labor", "equipment", "material", "product", "crew", "subcontract"]},
+          "identification": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 200},
+          "predefined_type": {"type": ["string", "null"], "maxLength": 200},
+          "parent": {"type": ["integer", "string", "null"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "tasks": {"type": ["array", "null"], "items": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"}, "maxItems": 500},
+          "work": {"type": ["number", "null"], "minimum": 0, "maximum": 1000000},
+          "usage": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 100000},
+          "quantity": {
+            "type": ["object", "null"],
+            "properties": {
+              "value": {"type": "number", "exclusiveMinimum": 0},
+              "unit": {"type": "string", "enum": ["m", "m2", "m3", "kg", "t", "h", "d", "pcs"], "x-enum": "cost_units"}
+            },
+            "required": ["value", "unit"],
+            "additionalProperties": false
+          },
+          "costs": {
+            "type": ["array", "null"],
+            "maxItems": 50,
+            "items": {
+              "type": "object",
+              "properties": {
+                "amount": {"type": ["number", "null"]},
+                "category": {"type": ["string", "null"], "maxLength": 200},
+                "unit_basis": {
+                  "type": ["object", "null"],
+                  "properties": {
+                    "value": {"type": ["number", "null"], "exclusiveMinimum": 0},
+                    "unit": {"type": "string", "enum": ["m", "m2", "m3", "kg", "t", "h", "d"]}
+                  },
+                  "required": ["unit"],
+                  "additionalProperties": false
+                }
+              },
+              "additionalProperties": false,
+              "minProperties": 1
+            }
+          }
+        },
+        "required": ["tool", "name", "kind"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string"},
+          "kind": {"type": "string"},
+          "identification": {"type": ["string", "null"]},
+          "description": {"type": ["string", "null"]},
+          "predefined_type": {"type": ["string", "null"]},
+          "parent": {"type": ["integer", "string", "null"]},
+          "tasks": {"type": ["array", "null"], "items": {"type": ["integer", "string"]}},
+          "work": {"type": ["number", "null"]},
+          "usage": {"type": ["number", "null"]},
+          "quantity": {
+            "type": ["object", "null"],
+            "properties": {
+              "value": {"type": "number"},
+              "unit": {"type": "string"}
+            },
+            "required": ["value", "unit"],
+            "additionalProperties": false
+          },
+          "costs": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "amount": {"type": ["number", "null"]},
+                "category": {"type": ["string", "null"]},
+                "unit_basis": {
+                  "type": ["object", "null"],
+                  "properties": {
+                    "value": {"type": ["number", "null"]},
+                    "unit": {"type": "string"}
+                  },
+                  "required": ["unit"],
+                  "additionalProperties": false
+                }
+              },
+              "additionalProperties": false,
+              "minProperties": 1
+            }
+          }
+        }
+      },
+      "limits": ["max_ids", "max_cost_values"],
+      "examples": [
+        {
+          "tool": {
+            "name": "Frame crew",
+            "kind": "crew",
+            "identification": "R1",
+            "description": null,
+            "predefined_type": null,
+            "parent": null,
+            "tasks": ["Structure"],
+            "work": null,
+            "usage": null,
+            "quantity": null,
+            "costs": null
+          },
+          "operation": {
+            "tool": "create_resource",
+            "name": "Frame crew",
+            "kind": "crew",
+            "identification": "R1",
+            "tasks": ["Structure"]
+          }
+        },
+        {
+          "tool": {
+            "name": "Carpenters",
+            "kind": "labor",
+            "identification": null,
+            "description": null,
+            "predefined_type": "CARPENTRY",
+            "parent": "new-105",
+            "tasks": ["Walls"],
+            "work": 240,
+            "usage": 3,
+            "quantity": {"value": 1, "unit": "h"},
+            "costs": [{"amount": 520, "category": "Labour", "unit_basis": {"value": 1, "unit": "h"}}]
+          },
+          "operation": {
+            "tool": "create_resource",
+            "name": "Carpenters",
+            "kind": "labor",
+            "predefined_type": "CARPENTRY",
+            "parent": "new-105",
+            "tasks": ["Walls"],
+            "work": 240,
+            "usage": 3,
+            "quantity": {"value": 1, "unit": "h"},
+            "costs": [{"amount": 520, "category": "Labour", "unit_basis": {"value": 1, "unit": "h"}}]
+          }
+        }
+      ]
+    },
+    {
+      "name": "edit_resource",
+      "since": "1.54.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Change a resource of the work.",
+      "description": "Change a resource in place (resource: its name, id, GlobalId or ref): name, identification, description, work (0 takes it off), usage, quantity and costs, which replace those it had, as create_resource takes them. null leaves a field, and an empty text takes a text off.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "edit_resource"
+          },
+          "resource": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "name": {"type": ["string", "null"], "maxLength": 200},
+          "identification": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 200},
+          "work": {"type": ["number", "null"], "minimum": 0, "maximum": 1000000},
+          "usage": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 100000},
+          "quantity": {
+            "type": ["object", "null"],
+            "properties": {
+              "value": {"type": "number", "exclusiveMinimum": 0},
+              "unit": {"type": "string", "enum": ["m", "m2", "m3", "kg", "t", "h", "d", "pcs"], "x-enum": "cost_units"}
+            },
+            "required": ["value", "unit"],
+            "additionalProperties": false
+          },
+          "costs": {
+            "type": ["array", "null"],
+            "maxItems": 50,
+            "items": {
+              "type": "object",
+              "properties": {
+                "amount": {"type": ["number", "null"]},
+                "category": {"type": ["string", "null"], "maxLength": 200},
+                "unit_basis": {
+                  "type": ["object", "null"],
+                  "properties": {
+                    "value": {"type": ["number", "null"], "exclusiveMinimum": 0},
+                    "unit": {"type": "string", "enum": ["m", "m2", "m3", "kg", "t", "h", "d"]}
+                  },
+                  "required": ["unit"],
+                  "additionalProperties": false
+                }
+              },
+              "additionalProperties": false,
+              "minProperties": 1
+            }
+          }
+        },
+        "required": ["tool", "resource"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "resource": {"type": ["integer", "string"]},
+          "name": {"type": ["string", "null"]},
+          "identification": {"type": ["string", "null"]},
+          "description": {"type": ["string", "null"]},
+          "work": {"type": ["number", "null"]},
+          "usage": {"type": ["number", "null"]},
+          "quantity": {
+            "type": ["object", "null"],
+            "properties": {
+              "value": {"type": "number"},
+              "unit": {"type": "string"}
+            },
+            "required": ["value", "unit"],
+            "additionalProperties": false
+          },
+          "costs": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "amount": {"type": ["number", "null"]},
+                "category": {"type": ["string", "null"]},
+                "unit_basis": {
+                  "type": ["object", "null"],
+                  "properties": {
+                    "value": {"type": ["number", "null"]},
+                    "unit": {"type": "string"}
+                  },
+                  "required": ["unit"],
+                  "additionalProperties": false
+                }
+              },
+              "additionalProperties": false,
+              "minProperties": 1
+            }
+          }
+        }
+      },
+      "limits": ["max_cost_values"],
+      "examples": [
+        {
+          "tool": {
+            "resource": "Carpenters",
+            "name": null,
+            "identification": null,
+            "description": null,
+            "work": 260,
+            "usage": 4,
+            "quantity": null,
+            "costs": null
+          },
+          "operation": {
+            "tool": "edit_resource",
+            "resource": "Carpenters",
+            "work": 260,
+            "usage": 4
+          }
+        }
+      ]
+    },
+    {
+      "name": "assign_resource",
+      "since": "1.54.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Assign a resource to tasks, or take it off them.",
+      "description": "Assign a resource (its name, id, GlobalId or ref) to tasks (likewise), or with remove true take it off them. The tasks keep the elements they build, which assign_phase gives them.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "assign_resource"
+          },
+          "resource": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "tasks": {"type": "array", "items": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"}, "minItems": 1, "maxItems": 500},
+          "remove": {"type": ["boolean", "null"]}
+        },
+        "required": ["tool", "resource", "tasks"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "resource": {"type": ["integer", "string"]},
+          "tasks": {"type": "array", "items": {"type": ["integer", "string"]}},
+          "remove": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": ["max_ids"],
+      "examples": [
+        {
+          "tool": {
+            "resource": "Carpenters",
+            "tasks": ["Structure"],
+            "remove": null
+          },
+          "operation": {
+            "tool": "assign_resource",
+            "resource": "Carpenters",
+            "tasks": ["Structure"]
+          }
+        }
+      ]
+    },
+    {
+      "name": "create_objective",
+      "since": "1.54.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Make an objective, such as a requirement, with the values it is measured by.",
+      "description": "Make an objective (IfcObjective) with a ref: name, description, source (where it comes from, such as a brief or a regulation), grade HARD (must be met), SOFT or ADVISORY, qualifier what sort it is, such as REQUIREMENT, CODECOMPLIANCE, DESIGNINTENT or SPECIFICATION, and ids the objects it holds for: elements, types, rooms, storeys, tasks; null is the whole project. metrics lists what it is measured by (IfcMetric), each {name, benchmark, value, unit, source, property}: value a number, a text, true or false, unit its unit when it is a measure, benchmark how the real value is compared with it (GREATERTHANOREQUALTO, LESSTHAN, EQUALTO ...; INCLUDES and the like in IFC4 and later), and property {set, name} the property that holds the real value, such as Pset_WallCommon and FireRating (IFC4 and later). aggregator says how several count together, LOGICALAND or LOGICALOR (IFC4 and later). IFC2X3 holds one metric, with a value. An objective says what is aimed at; it checks nothing: rules to check by are an IDS. Do not copy a standard's text into it.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "create_objective"
+          },
+          "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "description": {"type": ["string", "null"], "maxLength": 200},
+          "source": {"type": ["string", "null"], "maxLength": 200},
+          "grade": {"type": ["string", "null"], "enum": ["HARD", "SOFT", "ADVISORY", "NOTDEFINED", null]},
+          "qualifier": {
+            "type": ["string", "null"],
+            "enum": [
+              "CODECOMPLIANCE",
+              "CODEWAIVER",
+              "DESIGNINTENT",
+              "EXTERNAL",
+              "HEALTHANDSAFETY",
+              "MERGECONFLICT",
+              "MODELVIEW",
+              "PARAMETER",
+              "REQUIREMENT",
+              "SPECIFICATION",
+              "TRIGGERCONDITION",
+              "NOTDEFINED",
+              null
+            ]
+          },
+          "aggregator": {"type": ["string", "null"], "enum": ["LOGICALAND", "LOGICALOR", "LOGICALXOR", "LOGICALNOTAND", "LOGICALNOTOR", null]},
+          "metrics": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+                "benchmark": {
+                  "type": "string",
+                  "enum": [
+                    "GREATERTHAN",
+                    "GREATERTHANOREQUALTO",
+                    "LESSTHAN",
+                    "LESSTHANOREQUALTO",
+                    "EQUALTO",
+                    "NOTEQUALTO",
+                    "INCLUDES",
+                    "NOTINCLUDES",
+                    "INCLUDEDIN",
+                    "NOTINCLUDEDIN"
+                  ]
+                },
+                "value": {"type": ["number", "string", "boolean", "null"]},
+                "unit": {"type": ["string", "null"], "enum": ["m", "m2", "m3", "kg", "t", "h", "d", "pcs", null]},
+                "source": {"type": ["string", "null"], "maxLength": 200},
+                "property": {
+                  "type": ["object", "null"],
+                  "properties": {
+                    "set": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+                    "name": {"type": "string", "maxLength": 200, "pattern": "\\S"}
+                  },
+                  "required": ["set", "name"],
+                  "additionalProperties": false
+                }
+              },
+              "required": ["name", "benchmark"],
+              "additionalProperties": false
+            },
+            "maxItems": 50
+          },
+          "ids": {"type": ["array", "null"], "items": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"}, "maxItems": 500}
+        },
+        "required": ["tool", "name"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string"},
+          "description": {"type": ["string", "null"]},
+          "source": {"type": ["string", "null"]},
+          "grade": {"type": ["string", "null"]},
+          "qualifier": {"type": ["string", "null"]},
+          "aggregator": {"type": ["string", "null"]},
+          "metrics": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {"type": "string"},
+                "benchmark": {"type": "string"},
+                "value": {"type": ["number", "string", "boolean", "null"]},
+                "unit": {"type": ["string", "null"]},
+                "source": {"type": ["string", "null"]},
+                "property": {
+                  "type": ["object", "null"],
+                  "properties": {
+                    "set": {"type": "string"},
+                    "name": {"type": "string"}
+                  },
+                  "required": ["set", "name"],
+                  "additionalProperties": false
+                }
+              },
+              "required": ["name", "benchmark"],
+              "additionalProperties": false
+            }
+          },
+          "ids": {"type": ["array", "null"], "items": {"type": ["integer", "string"]}}
+        }
+      },
+      "limits": ["max_metrics", "max_ids"],
+      "examples": [
+        {
+          "tool": {
+            "name": "Quiet rooms",
+            "description": null,
+            "source": "The client's brief",
+            "grade": "HARD",
+            "qualifier": "REQUIREMENT",
+            "aggregator": "LOGICALAND",
+            "metrics": [
+              {
+                "name": "Wall rating",
+                "benchmark": "EQUALTO",
+                "value": "EI 60",
+                "unit": null,
+                "source": null,
+                "property": {"set": "Pset_WallCommon", "name": "FireRating"}
+              },
+              {"name": "Room area", "benchmark": "GREATERTHANOREQUALTO", "value": 12, "unit": "m2", "source": null, "property": null}
+            ],
+            "ids": ["new-5"]
+          },
+          "operation": {
+            "tool": "create_objective",
+            "name": "Quiet rooms",
+            "source": "The client's brief",
+            "grade": "HARD",
+            "qualifier": "REQUIREMENT",
+            "aggregator": "LOGICALAND",
+            "metrics": [
+              {"name": "Wall rating", "benchmark": "EQUALTO", "value": "EI 60", "property": {"set": "Pset_WallCommon", "name": "FireRating"}},
+              {"name": "Room area", "benchmark": "GREATERTHANOREQUALTO", "value": 12, "unit": "m2"}
+            ],
+            "ids": ["new-5"]
+          }
+        }
+      ]
+    },
+    {
+      "name": "edit_objective",
+      "since": "1.54.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Change an objective or the values it is measured by.",
+      "description": "Change an objective in place (objective: its name, id or ref): name, description, source, grade, qualifier, aggregator and metrics, which replace those it had, as create_objective takes them. null leaves a field, and an empty text takes a text off.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "edit_objective"
+          },
+          "objective": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "name": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 200},
+          "source": {"type": ["string", "null"], "maxLength": 200},
+          "grade": {"type": ["string", "null"], "enum": ["HARD", "SOFT", "ADVISORY", "NOTDEFINED", null]},
+          "qualifier": {
+            "type": ["string", "null"],
+            "enum": [
+              "CODECOMPLIANCE",
+              "CODEWAIVER",
+              "DESIGNINTENT",
+              "EXTERNAL",
+              "HEALTHANDSAFETY",
+              "MERGECONFLICT",
+              "MODELVIEW",
+              "PARAMETER",
+              "REQUIREMENT",
+              "SPECIFICATION",
+              "TRIGGERCONDITION",
+              "NOTDEFINED",
+              null
+            ]
+          },
+          "aggregator": {"type": ["string", "null"], "enum": ["LOGICALAND", "LOGICALOR", "LOGICALXOR", "LOGICALNOTAND", "LOGICALNOTOR", null]},
+          "metrics": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+                "benchmark": {
+                  "type": "string",
+                  "enum": [
+                    "GREATERTHAN",
+                    "GREATERTHANOREQUALTO",
+                    "LESSTHAN",
+                    "LESSTHANOREQUALTO",
+                    "EQUALTO",
+                    "NOTEQUALTO",
+                    "INCLUDES",
+                    "NOTINCLUDES",
+                    "INCLUDEDIN",
+                    "NOTINCLUDEDIN"
+                  ]
+                },
+                "value": {"type": ["number", "string", "boolean", "null"]},
+                "unit": {"type": ["string", "null"], "enum": ["m", "m2", "m3", "kg", "t", "h", "d", "pcs", null]},
+                "source": {"type": ["string", "null"], "maxLength": 200},
+                "property": {
+                  "type": ["object", "null"],
+                  "properties": {
+                    "set": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+                    "name": {"type": "string", "maxLength": 200, "pattern": "\\S"}
+                  },
+                  "required": ["set", "name"],
+                  "additionalProperties": false
+                }
+              },
+              "required": ["name", "benchmark"],
+              "additionalProperties": false
+            },
+            "maxItems": 50
+          }
+        },
+        "required": ["tool", "objective"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "objective": {"type": ["integer", "string"]},
+          "name": {"type": ["string", "null"]},
+          "description": {"type": ["string", "null"]},
+          "source": {"type": ["string", "null"]},
+          "grade": {"type": ["string", "null"]},
+          "qualifier": {"type": ["string", "null"]},
+          "aggregator": {"type": ["string", "null"]},
+          "metrics": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {"type": "string"},
+                "benchmark": {"type": "string"},
+                "value": {"type": ["number", "string", "boolean", "null"]},
+                "unit": {"type": ["string", "null"]},
+                "source": {"type": ["string", "null"]},
+                "property": {
+                  "type": ["object", "null"],
+                  "properties": {
+                    "set": {"type": "string"},
+                    "name": {"type": "string"}
+                  },
+                  "required": ["set", "name"],
+                  "additionalProperties": false
+                }
+              },
+              "required": ["name", "benchmark"],
+              "additionalProperties": false
+            }
+          }
+        }
+      },
+      "limits": ["max_metrics"],
+      "examples": [
+        {
+          "tool": {
+            "objective": "Quiet rooms",
+            "name": null,
+            "description": null,
+            "source": null,
+            "grade": "SOFT",
+            "qualifier": null,
+            "aggregator": null,
+            "metrics": null
+          },
+          "operation": {
+            "tool": "edit_objective",
+            "objective": "Quiet rooms",
+            "grade": "SOFT"
+          }
+        }
+      ]
+    },
+    {
+      "name": "assign_objective",
+      "since": "1.54.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Make an objective hold for objects, or take it off them.",
+      "description": "Make an objective (its name, id or ref) hold for objects (ids: elements, types, rooms, storeys, tasks), or with remove true take it off them. One that holds for none any more is kept on the project.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "assign_objective"
+          },
+          "objective": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "ids": {"type": "array", "items": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"}, "minItems": 1, "maxItems": 500},
+          "remove": {"type": ["boolean", "null"]}
+        },
+        "required": ["tool", "objective", "ids"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "objective": {"type": ["integer", "string"]},
+          "ids": {"type": "array", "items": {"type": ["integer", "string"]}},
+          "remove": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": ["max_ids"],
+      "examples": [
+        {
+          "tool": {
+            "objective": "Quiet rooms",
+            "ids": ["new-6"],
+            "remove": null
+          },
+          "operation": {
+            "tool": "assign_objective",
+            "objective": "Quiet rooms",
+            "ids": ["new-6"]
+          }
+        }
+      ]
+    },
+    {
+      "name": "remove_objective",
+      "since": "1.54.0",
+      "effect": "delete",
+      "ref": "none",
+      "server": true,
+      "summary": "Remove an objective with its metrics.",
+      "description": "Remove an objective (its name, id or ref) with its metrics; the objects it held for stay. confirm must be true, which the person gives.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "remove_objective"
+          },
+          "objective": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "confirm": {"const": true}
+        },
+        "required": ["tool", "objective", "confirm"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "objective": {"type": ["integer", "string"]},
+          "confirm": {"type": "boolean"}
+        }
+      },
+      "limits": [],
+      "examples": [
+        {"tool": {"objective": "Quiet rooms", "confirm": true}, "operation": {"tool": "remove_objective", "objective": "Quiet rooms", "confirm": true}}
       ]
     }
   ],
