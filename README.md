@@ -1041,6 +1041,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   slope or falls, and go with their part when it is split. What lies along a slope, in a roof too, turns with it; what hangs plumb stays plumb.
 - **A railing along a stair, read and changed** (1.93.0, catalogue 1.81.0): `get_parameters` gives its measures and how its rails end, `edit_element` takes
   them as `railing`, and a stair that changes takes its railings along.
+- **Symbols on a drawing** (1.94.0, catalogue 1.82.0): `annotations` of `create_drawing` and `update_drawing` takes the type `SYMBOL`, `lines` (several in
+  one annotation, instead of `points`) and `element`, the product it stands for: IfcRelAssignsToProduct, as a label's, and the symbol goes when the
+  element is deleted. Bonsai's own symbols, a name in EPset_Annotation, are left as they are.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

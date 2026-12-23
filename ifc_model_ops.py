@@ -40,7 +40,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.93.0"
+__version__ = "1.94.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1001,6 +1001,7 @@ LIMITS = {
     "max_drawing_axes": 500,
     "max_drawing_annotations": 500,
     "max_annotation_points": 500,
+    "max_annotation_lines": 20,
     "max_dimension_points": 100,
     "max_property_values": 250,
     "entity_text_length": 10000,
@@ -1074,8 +1075,8 @@ OPERATION_FIELDS = {
     "compute_quantities": "ids",
     "tidy_owner_history": "anonymise confirm",
     "tidy_relations": "confirm",
-    "create_drawing": "name:200 identification:200 target_view target_scale camera(location axis ref_direction) volume(width height near far) storey members labels(element text:200 position extent leader) axes(grid tag points) annotations(type points closed text:200 position extent) sheet(identification name revision status)",
-    "update_drawing": "id name:200 identification:200 target_view target_scale camera(location axis ref_direction) volume(width height near far) storey members labels(element text:200 position extent leader) axes(grid tag points) annotations(type points closed text:200 position extent) sheet(identification name revision status)",
+    "create_drawing": "name:200 identification:200 target_view target_scale camera(location axis ref_direction) volume(width height near far) storey members labels(element text:200 position extent leader) axes(grid tag points) annotations(type points lines element closed text:200 position extent) sheet(identification name revision status)",
+    "update_drawing": "id name:200 identification:200 target_view target_scale camera(location axis ref_direction) volume(width height near far) storey members labels(element text:200 position extent leader) axes(grid tag points) annotations(type points lines element closed text:200 position extent) sheet(identification name revision status)",
     "set_revisions": "document revisions(revision:200 date description:200 status) adopt",
     "remove_drawing": "id confirm",
     "set_material_style": "material target_view target_scale curve(colour width) hatching(angle spacing colour width) fill remove surface(colour transparency reflectance roughness) remove_surface",
@@ -18225,12 +18226,12 @@ class _Leaders:
             raise DataspatiumError("%s has the same point twice in a row" % key)
         return pts
 
-    def leader_shape(self, context, place, world):
-        """A leader through the points world (file units) in the coordinates of a label placed at the matrix place: a curve in the label's
+    def leader_shape(self, context, place, *lines):
+        """A leader through the points of each of lines (the world's, file units) in the coordinates of a label placed at the matrix place: a curve in the label's
         'Annotation' beside its text, a GeometricSet as the core's other annotations in the model have."""
         back = _cs_invert(place)
-        coords = [[round(c, 9) + 0.0 for c in _cs_at(back, p)] for p in world]
-        return self.m.createIfcShapeRepresentation(context, "Annotation", "GeometricSet", [self.m.createIfcGeometricCurveSet([self.annotation_curve(coords)])])
+        coords = [[[round(c, 9) + 0.0 for c in _cs_at(back, p)] for p in world] for world in lines]
+        return self.m.createIfcShapeRepresentation(context, "Annotation", "GeometricSet", [self.m.createIfcGeometricCurveSet([self.annotation_curve(c) for c in coords])])
 
     @staticmethod
     def leader_of(label):
@@ -18246,7 +18247,7 @@ class _Leaders:
 
     def turn_leader(self, label, was):
         """The leader of a label that stood at the matrix was, drawn anew in the coordinates it has now, so that its line stays where it is."""
-        rep, pts = self.leader_of(label)
+        rep = self.leader_of(label)[0]
         now = _cs_placement(label.ObjectPlacement)
         for i in [i for r in label.Representation.Representations for i in r.Items or () if i.is_a("IfcGeometricSet") and all(c.is_a("IfcCartesianPoint") for c in i.Elements)] if rep is None else ():
             old = i.Elements  # a sign that is a point (1.78.0)
@@ -18255,7 +18256,7 @@ class _Leaders:
                 self.drop(p)
         if rep is None or all(math.dist(a, b) < 1e-9 for a, b in zip(was, now)):
             return
-        new = self.leader_shape(rep.ContextOfItems, now, [_cs_at(was, p) for p in pts])
+        new = self.leader_shape(rep.ContextOfItems, now, *[[_cs_at(was, p) for p in pts] for pts in self.sign_curves(label)])
         old, rep.Items = list(rep.Items), new.Items
         self.m.remove(new)
         for i in old:
@@ -18268,6 +18269,7 @@ class _DrawingAxes:
     IfcGridAxis; Bonsai knows an axis on a drawing by this one and draws the others itself."""
 
     MAX_DRAWING_AXES = LIMITS["max_drawing_axes"]
+    MAX_SIGN_LINES = LIMITS["max_annotation_lines"]
     AXIS = "GRID"  # the ObjectType of an axis on a drawing
 
     def axes_to_draw(self, given):
@@ -18343,40 +18345,79 @@ class _DrawingAxes:
 
     # -- the signs of a drawing (1.78.0): the drawing's own annotations with a line and, where they say something, a text
     SIGNS = {"BREAKLINE": "Break line", "REVISION_CLOUD": "Revision cloud", "STAIR_ARROW": "Walking line", "FALL": "Slope", "PLAN_LEVEL": "Level", "SECTION_LEVEL": "Level",
-             "ANGLE": "Angle", "RADIUS": "Radius", "DIAMETER": "Diameter", "LINEWORK": "Line", "HIDDEN_LINE": "Hidden line"}  # ObjectType: the name of one without a text
+             "ANGLE": "Angle", "RADIUS": "Radius", "DIAMETER": "Diameter", "LINEWORK": "Line", "HIDDEN_LINE": "Hidden line", "SYMBOL": "Symbol"}  # ObjectType: the name of one without a text
 
     def is_sign(self, a):
-        return a.is_a("IfcAnnotation") and str(a.ObjectType or "").upper() in self.SIGNS
+        """Whether an annotation is one of SIGNS. A SYMBOL (1.94.0) is when its lines are its own: Bonsai's is a name in EPset_Annotation that it draws itself."""
+        kind = str(a.ObjectType or "").upper() if a.is_a("IfcAnnotation") else ""
+        if kind != "SYMBOL":
+            return kind in self.SIGNS
+        return a.Representation is not None and self.leader_of(a)[1] is not None and not any(
+            r.is_a("IfcRelDefinesByProperties") and getattr(r.RelatingPropertyDefinition, "Name", None) == "EPset_Annotation" for r in a.IsDefinedBy or ())
+
+    @staticmethod
+    def sign_element(a):
+        """What an annotation is assigned to, an element's symbol to the element; None for one of its own."""
+        return next((r.RelatingProduct for r in (a.HasAssignments or ()) if r.is_a("IfcRelAssignsToProduct")), None)
+
+    def sign_curves(self, a):
+        """The lines of a sign, each its points in the sign's coordinates (file units)."""
+        curves = [c for rep in a.Representation.Representations for i in rep.Items or () for c in (i.Elements if i.is_a("IfcGeometricSet") else [i])]
+        return [[([float(v) for v in p] + [0.0])[:3] for p in (c.Points.CoordList if c.is_a("IfcIndexedPolyCurve") else [q.Coordinates for q in c.Points])]
+                for c in curves if c.is_a("IfcIndexedPolyCurve") or c.is_a("IfcPolyline")]
 
     def signs_to_draw(self, given):
-        """create_drawing's and update_drawing's annotations, checked: [{type, points, closed, text, position, extent}], or None."""
+        """create_drawing's and update_drawing's annotations, checked: [{type, lines, element, text, position, extent}], or None."""
         if given is None:
             return None
         if not isinstance(given, (list, tuple)):
-            raise DataspatiumError("annotations must be a list of {type, points, closed, text, position, extent}, or null")
+            raise DataspatiumError("annotations must be a list of {type, points or lines, closed, element, text, position, extent}, or null")
         if len(given) > LIMITS["max_drawing_annotations"]:
             raise DataspatiumError("a drawing has at most %d annotations" % LIMITS["max_drawing_annotations"])
         out, most = [], LIMITS["max_annotation_points"]
         for i, x in enumerate(given):
             key = "annotations[%d]" % i
-            if not isinstance(x, dict) or not {"type", "points"} <= set(x) or not set(x) <= {"type", "points", "closed", "text", "position", "extent"}:
-                raise DataspatiumError("%s must be {type, points: [[x, y, z]], closed, text, position: [x, y, z], extent: [width, height]}" % key)
+            if not isinstance(x, dict) or "type" not in x or not set(x) <= {"type", "points", "lines", "closed", "element", "text", "position", "extent"}:
+                raise DataspatiumError("%s must be {type, points: [[x, y, z]], or lines: [[[x, y, z]]] instead of points, closed, element, text, position: [x, y, z], extent: [width, height]}" % key)
+            lines = x.get("lines")
+            if (lines is None) == (x.get("points") is None):
+                raise DataspatiumError("%s needs points, or lines instead of them, and not both" % key)
             kind = str(x["type"] or "").strip().upper()
             if kind not in self.SIGNS:
                 raise DataspatiumError("%s.type must be %s" % (key, ", ".join(self.SIGNS)))
             closed = x.get("closed")
             if closed is not None and not isinstance(closed, bool):
                 raise DataspatiumError("%s.closed must be true or false" % key)
-            points = x["points"]
-            if not isinstance(points, (list, tuple)) or not 1 <= len(points) <= most:
-                raise DataspatiumError("%s.points must be 1 to %d points [x, y, z]" % (key, most))
-            points = [self.drawing_vector(p, "%s.points[%d]" % (key, k)) for k, p in enumerate(points)]
-            if any(math.dist(a, b) < 1e-6 for a, b in zip(points, points[1:])):
-                raise DataspatiumError("%s.points has the same point twice in a row" % key)
-            if closed and len(points) < 3:
+            if lines is not None:
+                if closed is not None:
+                    raise DataspatiumError("%s.closed is for points; one of lines is closed when it ends in its first point" % key)
+                if not isinstance(lines, (list, tuple)) or not 1 <= len(lines) <= self.MAX_SIGN_LINES or not all(isinstance(q, (list, tuple)) and len(q) >= 2 for q in lines):
+                    raise DataspatiumError("%s.lines must be 1 to %d lines of 2 or more points [x, y, z]" % (key, self.MAX_SIGN_LINES))
+                if sum(len(q) for q in lines) > most:
+                    raise DataspatiumError("%s.lines have at most %d points together" % (key, most))
+                named = [("%s.lines[%d]" % (key, k), q) for k, q in enumerate(lines)]
+            else:
+                points = x["points"]
+                if not isinstance(points, (list, tuple)) or not 1 <= len(points) <= most:
+                    raise DataspatiumError("%s.points must be 1 to %d points [x, y, z]" % (key, most))
+                named = [(key + ".points", points)]
+            lines = [[self.drawing_vector(p, "%s[%d]" % (said, k)) for k, p in enumerate(q)] for said, q in named]
+            for (said, _), q in zip(named, lines):
+                if any(math.dist(a, b) < 1e-6 for a, b in zip(q, q[1:])):
+                    raise DataspatiumError("%s has the same point twice in a row" % said)
+            if closed and len(lines[0]) < 3:
                 raise DataspatiumError("%s: a closed line has at least 3 points" % key)
-            if closed and math.dist(points[0], points[-1]) < 1e-6:
+            if closed and math.dist(lines[0][0], lines[0][-1]) < 1e-6:
                 raise DataspatiumError("%s: a closed line is given without its first point again" % key)
+            if closed:
+                lines[0].append(lines[0][0])
+            if kind == "SYMBOL" and len(lines[0]) < 2:
+                raise DataspatiumError("%s: a SYMBOL is its lines, so give points or lines of at least 2 points" % key)
+            element = None
+            if x.get("element") is not None:
+                element = self.entity(x["element"])
+                if not (element.is_a("IfcProduct") or element.is_a("IfcTypeProduct")) or self.is_drawing(element):
+                    raise DataspatiumError("%s.element: %s #%d is not a product an annotation can name" % (key, element.is_a(), element.id()))
             text = self.drawing_text(x.get("text"), key + ".text")
             position, extent = x.get("position"), x.get("extent")
             if text is None:
@@ -18388,24 +18429,24 @@ class _DrawingAxes:
                 position, extent = self.drawing_vector(position, key + ".position"), self.drawing_vector(extent, key + ".extent", 2)
                 if min(extent) <= 0 or max(extent) > self.MAX_DRAWING_EXTENT:
                     raise DataspatiumError("%s.extent: width and height are more than 0 and at most %g m" % (key, self.MAX_DRAWING_EXTENT))
-            out.append({"type": kind, "points": points + ([points[0]] if closed else []), "text": text, "position": position, "extent": extent})
+            out.append({"type": kind, "lines": lines, "element": element, "text": text, "position": position, "extent": extent})
         return out
 
     def put_sign(self, a, given, context, parent, storey, m):
-        """A sign (an IfcAnnotation given or made) placed with the camera's axes at its text, or at its first point, with its line and its
-        text in the drawing's context, contained where the drawing is. Returns it."""
+        """A sign (an IfcAnnotation given or made) placed with the camera's axes at its text, or at its first point, with its lines (one curve
+        set) and its text in the drawing's context, contained where the drawing is and assigned to the element it names. Returns it."""
         made = a is None
         name = (given["text"] or self.SIGNS[given["type"]])[:self.IFC_TEXT]
         a = a or self.annotation(name, given["type"])
         a.Name = name
         frame, old = self.frame_of(storey or None), a.Representation
-        world = [_cs_at(frame, [self.u(c) for c in p]) for p in given["points"]]
-        at = [m[0], m[1], m[2], _cs_at(frame, [self.u(c) for c in given["position"]]) if given["text"] is not None else world[0]]
+        world = [[_cs_at(frame, [self.u(c) for c in p]) for p in q] for q in given["lines"]]
+        at = [m[0], m[1], m[2], _cs_at(frame, [self.u(c) for c in given["position"]]) if given["text"] is not None else world[0][0]]
         self.place_at(a, parent, at)
-        if len(world) > 1:
-            shapes = [self.leader_shape(context, at, world)]
+        if len(world[0]) > 1:
+            shapes = [self.leader_shape(context, at, *world)]
         else:
-            spot = self.point(*[round(c, 9) + 0.0 for c in _cs_at(_cs_invert(at), world[0])])
+            spot = self.point(*[round(c, 9) + 0.0 for c in _cs_at(_cs_invert(at), world[0][0])])
             shapes = [self.m.createIfcShapeRepresentation(context, "Annotation", "GeometricSet", [self.m.createIfcGeometricCurveSet([spot])])]
         if given["text"] is not None:
             shapes.append(self.m.createIfcShapeRepresentation(context, "Annotation", "Text", [self.m.createIfcTextLiteralWithExtent(
@@ -18414,22 +18455,40 @@ class _DrawingAxes:
         self.drop(old, keep=[r.ContextOfItems for r in (old.Representations if old is not None else ())])
         if self.container(a) != parent:
             self.contain(a, parent)
+        self.assign_annotation(a, given["element"])
         if made:
             self.register(a, parent, ref=False)
         else:
             self.touch(a)
         return a
 
+    def assign_annotation(self, a, element):
+        """An annotation assigned to the element it names by one IfcRelAssignsToProduct, or to none."""
+        import ifcopenshell.guid
+        rels = [r for r in (a.HasAssignments or ()) if r.is_a("IfcRelAssignsToProduct")]
+        if element is not None and len(rels) == 1 and rels[0].RelatingProduct == element:
+            return
+        for r in rels:  # another annotation of the same relationship keeps it
+            others = [o for o in r.RelatedObjects if o != a]
+            if others:
+                r.RelatedObjects = others
+            else:
+                self.m.remove(r)
+        if element is not None:
+            self.register(self.m.create_entity("IfcRelAssignsToProduct", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=[a], RelatingProduct=element), ref=False)
+
     def put_signs(self, old, given, context, parent, storey, m):
-        """The drawing's signs replaced: the first given of a type changes the first the drawing has of it, and so on; the rest of the old
-        ones go. Returns them."""
-        old, out = list(old), []
-        for x in given:
-            a = next((o for o in old if str(o.ObjectType).upper() == x["type"]), None)
-            if a is not None:
-                old.remove(a)
-            out.append(self.put_sign(a, x, context, parent, storey, m))
-        self.remove_axes(old)
+        """The drawing's signs replaced: the first given of a type changes the first the drawing has of it that names the same element (1.94.0),
+        else the first left of the type; the rest of the old ones go. Returns them."""
+        old, found = [(o, str(o.ObjectType).upper(), self.sign_element(o)) for o in old], {}
+        for same in (True, False):
+            for i, x in enumerate(given):
+                hit = next((o for o in old if i not in found and o[1] == x["type"] and (not same or o[2] == x["element"])), None)
+                if hit is not None:
+                    old.remove(hit)
+                    found[i] = hit[0]
+        out = [self.put_sign(found.get(i), x, context, parent, storey, m) for i, x in enumerate(given)]
+        self.remove_axes([o for o, _, _ in old])
         return out
 
     def sign_facts(self, a, back, r):
@@ -18437,7 +18496,8 @@ class _DrawingAxes:
         annotation, or one without a line or a point."""
         if not self.is_sign(a) or a.Representation is None:
             return {}
-        place, line = _cs_placement(a.ObjectPlacement), self.leader_of(a)[1]
+        place, lines = _cs_placement(a.ObjectPlacement), self.sign_curves(a)
+        line = lines[0] if lines else None
         if line is None:
             spots = [c for rep in a.Representation.Representations for i in rep.Items or () if i.is_a("IfcGeometricSet") for c in i.Elements if c.is_a("IfcCartesianPoint")]
             line = [([float(c) for c in p.Coordinates] + [0.0])[:3] for p in spots[:1]]
@@ -18445,7 +18505,14 @@ class _DrawingAxes:
             return {}
         at = lambda q: [r(c) for c in _cs_at(back, _cs_at(place, q))]  # noqa: E731
         closed = len(line) > 3 and math.dist(line[0], line[-1]) < self.u(1e-6)
-        out = {"type": str(a.ObjectType).upper(), "points": [at(q) for q in (line[:-1] if closed else line)], "closed": closed}
+        out = {"type": str(a.ObjectType).upper()}
+        if len(lines) > 1:
+            out["lines"] = [[at(q) for q in one] for one in lines]
+        else:
+            out.update({"points": [at(q) for q in (line[:-1] if closed else line)], "closed": closed})
+        element = self.sign_element(a)
+        if element is not None:
+            out["element"] = element.GlobalId
         literal = next(iter(self.literals_of(a)), None)
         if literal is not None:
             extent = getattr(literal, "Extent", None)
@@ -21305,6 +21372,9 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         edit_element on a stair draws its railings anew along it, where they kept their shape; edit_element and split_slab on an ordinary slab keep
         what is nested in it on the face it sits on, and what lies along a slope turns with it (_NestedHeld).
         create_wall_framing gives a mitred corner at a right angle to the first wall framed (corner_frames), and frames a curved wall under a roof.
+
+    Since 1.94.0 (catalogue 1.82.0): annotations of create_drawing and update_drawing take the type SYMBOL, lines (several in one annotation) and
+        element, the product an annotation stands for, with which it is deleted.
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
@@ -29112,12 +29182,12 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
 
     def labels_of(self, products, going):
         """The drawings' labels that name one of the products and nothing that stays (IfcRelAssignsToProduct), which go with it (1.78.0): a
-        text about an element that is no more. A program's other annotations of it stay."""
+        text about an element that is no more, or its symbol (1.94.0). A program's other annotations of it stay."""
         out = {}
         for p in products:
             for r in (getattr(p, "ReferencedBy", None) or ()):
                 for a in r.RelatedObjects or ():
-                    if a.id() not in going and a.is_a("IfcAnnotation") and self.of_drawing(a) and not self.is_drawing(a) and self.literals_of(a) \
+                    if a.id() not in going and a.is_a("IfcAnnotation") and self.of_drawing(a) and not self.is_drawing(a) and (self.literals_of(a) or self.is_sign(a)) \
                             and all(x.RelatingProduct == p or x.RelatingProduct.id() in going for x in (a.HasAssignments or ()) if x.is_a("IfcRelAssignsToProduct")):
                         out[a.id()] = a
         return list(out.values())
@@ -33802,7 +33872,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         be MODEL_VIEW, and the volume is null for a view in perspective), the sheet the one that refers to the drawing's file, a
         label's text the literals', also those of its type, one line each. annotations, only when it has any, are its own annotations
         without a text of their own (dimensions, markers, lines): [{id (GlobalId), object_type, name}], and for a sign (SIGNS, 1.78.0) what
-        create_drawing's annotations take besides: type, points, closed, and text, position and extent where it has a text; axes, only when it has any, are a grid's axes on it
+        create_drawing's annotations take besides: type, points and closed (or lines, when it has several), element, and text, position and extent where it has a text; axes, only when it has any, are a grid's axes on it
         (1.68.0), also those Bonsai drew."""
         e = self.drawing_of(drawing) if not hasattr(drawing, "is_a") else drawing
         p = self.drawing_parts(e)

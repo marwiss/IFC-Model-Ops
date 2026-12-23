@@ -75,6 +75,42 @@ class SignsTest(unittest.TestCase):
                     drawn("IFC4", annotations=[bad])
                 self.assertIn(said, str(caught.exception))
 
+    def test_symbols_of_elements(self):
+        cross = [[[2, 1, 1.2], [2.2, 1.2, 1.2]], [[2, 1.2, 1.2], [2.2, 1, 1.2]], [[2, 1, 1.2], [2.2, 1, 1.2], [2.2, 1.2, 1.2], [2, 1, 1.2]]]
+        wall = lambda y, name: {"tool": "create_wall", "storey": "Plan 1", "start": [0, y], "end": [4, y], "thickness": 0.2, "height": 3, "name": name}  # noqa: E731
+        for schema in SCHEMAS[1:]:
+            with self.subTest(schema):
+                model = house(schema)
+                given = [{"type": "SYMBOL", "lines": cross, "element": "new-1"}, {"type": "SYMBOL", "points": [[5, 1, 1.2], [5, 2, 1.2]], "element": "new-2"}, dict(BREAK, element="new-2"), {"type": "SYMBOL", "lines": cross[:2]}]
+                cs = run(model, wall(0, "A"), wall(3, "B"), dict(PLAN, annotations=given))
+                a, b, e = (cs.refs["new-%d" % (i + 1)] for i in range(3))
+                self.assertEqual(signs(model, e), [{"type": "SYMBOL", "lines": cross, "element": a.GlobalId}, {"type": "SYMBOL", "points": [[5, 1, 1.2], [5, 2, 1.2]], "closed": False, "element": b.GlobalId},
+                                                   dict(BREAK, element=b.GlobalId), {"type": "SYMBOL", "lines": cross[:2]}])
+                sets = [i for x in model.by_type("IfcAnnotation") if x.ObjectType == "SYMBOL" for r in x.Representation.Representations for i in r.Items]
+                self.assertEqual([(i.is_a(), len(i.Elements)) for i in sets], [("IfcGeometricCurveSet", 3), ("IfcGeometricCurveSet", 1), ("IfcGeometricCurveSet", 2)])
+                was = {x["element"]: x["id"] for x in facts(model, e)["annotations"] if x["type"] == "SYMBOL" and "element" in x}
+                # Another order: each keeps the annotation of its element; the camera and the storey's coordinates leave every line where it is.
+                run(model, {"tool": "update_drawing", "id": e.GlobalId, "annotations": [{"type": "SYMBOL", "lines": cross[:1], "element": b.GlobalId}, {"type": "SYMBOL", "lines": cross, "element": a.GlobalId}]})
+                self.assertEqual({x["element"]: x["id"] for x in facts(model, e)["annotations"]}, was)
+                run(model, {"tool": "update_drawing", "id": e.GlobalId, "camera": {"location": [3, 2, 1.2], "axis": [0, 0, -1], "ref_direction": [0, 1, 0]}})
+                self.assertIn({"type": "SYMBOL", "lines": cross, "element": a.GlobalId}, signs(model, e))
+                self.assertEqual(rule_errors(model), [])
+                # One that another program draws by a name is not the core's to take away.
+                bonsai = next(x for x in model.by_type("IfcAnnotation") if x.GlobalId == was[b.GlobalId])
+                run(model, {"tool": "set_properties", "ids": [bonsai.GlobalId], "pset": "EPset_Annotation", "properties": {"Symbol": "door"}})
+                run(model, {"tool": "delete_elements", "ids": [a.id()], "confirm": True})
+                self.assertEqual([x.GlobalId for x in model.by_type("IfcAnnotation") if x.ObjectType == "SYMBOL"], [bonsai.GlobalId])
+                run(model, {"tool": "update_drawing", "id": e.GlobalId, "annotations": []})
+                self.assertEqual([x.GlobalId for x in model.by_type("IfcAnnotation") if x.ObjectType == "SYMBOL"], [bonsai.GlobalId])
+                self.assertEqual(rule_errors(model), [])
+        for bad, said in (({"type": "SYMBOL", "points": [[1, 1, 1.2]]}, "at least 2 points"), ({"type": "SYMBOL"}, "needs points, or lines"), ({"type": "SYMBOL", "points": cross[0], "lines": cross}, "not both"),
+                          ({"type": "SYMBOL", "lines": cross, "closed": True}, "closed is for points"), ({"type": "SYMBOL", "lines": [cross[0]] * 21}, "1 to 20 lines"),
+                          ({"type": "SYMBOL", "lines": [[[k % 2, k, 1.2] for k in range(251)]] * 2}, "500 points together")):
+            with self.subTest(said):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    drawn("IFC4", annotations=[bad])
+                self.assertIn(said, str(caught.exception))
+
     def test_label_goes_with_its_element(self):
         for schema in SCHEMAS[1:]:
             with self.subTest(schema):
