@@ -6,6 +6,7 @@ then refused, makes another model, or says so; what is left is SAME, with the re
     uv run --no-project --with ifcopenshell --with ifc5d --with pytest python -I -m unittest discover -s tests
 """
 import copy
+import hashlib
 import importlib.util
 import json
 import re
@@ -49,6 +50,7 @@ SAME = {
     ("create_plan_symbols", "replace"): "there is no other program's symbol to replace",
     ("edit_alignment", "start_height"): "the alignment has it already",
 }
+REF = re.compile(r"#(\d+)(?=[,)])")
 GUID = re.compile(r"'[0-3][0-9A-Za-z_$]{21}'")
 
 
@@ -73,14 +75,24 @@ def put(value, path, x):
     return out
 
 
-def in_order(m):
-    return "(" + ",".join(sorted(m.group(1).split(","))) + ")"
-
-
 def text_of(model):
-    """The model without what differs between two runs: the owner history, the GlobalIds and the order IfcOpenShell gives a relationship's elements."""
-    lines = (re.sub(r"\((#\d+(?:,#\d+)+)\)", in_order, line) if "=IFCREL" in line else re.sub(r"=IFCOWNERHISTORY\(.*", "=OWNERHISTORY", line) for line in model.to_string().split("\n") if not line.startswith("FILE_"))
-    return GUID.sub("GUID", "\n".join(lines))
+    """The model without what differs between two runs of one step: the owner history, the GlobalIds, and the order IfcOpenShell makes
+    records in and gives a relationship's elements. Each record is written with what it refers to in place of the STEP ids."""
+    lines = {int(m.group(1)): m.group(2) for m in re.finditer(r"^#(\d+)=(.*);\s*$", model.to_string(), re.M)}
+    done = {}
+
+    def digest(n):
+        if n not in done:
+            line = lines[n]
+            if line.startswith("IFCOWNERHISTORY("):
+                done[n] = "history"
+            else:
+                line = GUID.sub("GUID", REF.sub(lambda m: "#" + digest(int(m.group(1))), line))
+                if line.startswith("IFCREL"):
+                    line = re.sub(r"\((#\w+(?:,#\w+)+)\)", lambda m: "(" + ",".join(sorted(m.group(1).split(","))) + ")", line)
+                done[n] = hashlib.md5(line.encode("utf-8"), usedforsecurity=False).hexdigest()
+        return done[n]
+    return sorted(digest(n) for n in lines)
 
 
 @unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
