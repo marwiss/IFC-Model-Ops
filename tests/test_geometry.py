@@ -284,6 +284,18 @@ class LeaningWallTest(GeometryTest):
         self.assertEqual((round(measure(e)[0], 6), e.Representation.Representations[0].Items[0].SweptArea.is_a()), (round(before[0][0], 6), "IfcRectangleProfileDef"))
         self.assertAlmostEqual(measure(door)[0], before[1][0], 6)
 
+    def test_what_follows_is_told(self):
+        """A door and a window that go with a wall that leans or moves are among what the change set changed (P-830)."""
+        model, cs = made([wall([0, 0], [4, 0]), opening("new-1", fill="door", sill=0), opening("new-1", offset=2.5, fill="window")])
+        e = cs.refs["new-1"]
+        with_it = {x.id() for c in ("IfcDoor", "IfcWindow") for x in model.by_type(c)}
+        self.assertEqual(len(with_it), 2)
+        for step, told in (({"slant": 15}, True), ({"slant": 0}, True), ({"start": [1, 0], "end": [5, 0]}, True), ({"name": "V"}, False)):
+            again = core.ChangeSet(model)
+            again.apply([dict({"tool": "edit_element", "id": e.GlobalId}, **step)])
+            self.assertIn(e.id(), again.changed)
+            self.assertEqual(with_it & set(again.changed), with_it if told else set(), step)
+
     def sill(self, t, width):
         """The part of a door's opening that lies under the floor in a leaning wall, whose foot is level while the opening is square to it."""
         return width * (t / 2) ** 2 * self.TAN / 2

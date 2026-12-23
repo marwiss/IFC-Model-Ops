@@ -86,7 +86,7 @@ for every program that models through them: buttons and the mouse, code and AI, 
   makes the model's type as the library's of the same GlobalId is now, in place: attributes, property sets and material, the
   occurrences' layer set usages moved to the new layers with their offset kept in proportion, and walls and slabs made anew to the
   new thickness; representation maps are kept, which a note says. `change_type` gives occurrences another type of their class
-  (walls and slabs through `edit_element`; doors and windows, whose shape is their type's, are refused). `purge_unused`, with
+  (walls and slabs through `edit_element`; doors and windows, whose shape is their type's, take another with `swap_fill`). `purge_unused`, with
   `confirm`, removes types without occurrences that no library declares, then material sets, materials and profiles nothing uses.
 - **Turning, mirroring and copying, and lifting a type** (1.11.0, catalogue 1.7.0): `rotate_elements` turns elements about a
   vertical line, as `transform_elements` moves them, with what goes along, the joins made anew and the spaces fitted.
@@ -703,6 +703,10 @@ for every program that models through them: buttons and the mouse, code and AI, 
   with a face stands flush with the new wall's, and quantities, room boundaries, storey and IsExternal follow. `flip_fill` turns doors and
   windows toward the wall's other face (`side`), moves the hinges to the other jamb (`hand`) or both: a mirror image takes the type of the
   other hand, as `mirror_elements` does it, which now holds for IFC2X3's door and window styles too. Every GlobalId is kept.
+- **A door made a window, and back** (1.67.0, catalogue 1.58.0): `swap_fill` makes a door a window or a window a door in the opening it
+  stands in, or gives either another type, with or without a type. It and the opening keep their GlobalIds, and it keeps its storey, classes
+  and rooms; another width goes around the same middle, a window keeps its top, a door reaches the wall's base, and the properties both
+  classes have move to the new class's standard set.
 - **Floorings and ceilings that follow their room** (1.60.0, catalogue 1.51.0): `update_coverings` fits a room's IfcCovering FLOORING and
   CEILING to it again: outline, height, layers and `Qto_CoveringBaseQuantities`, the GlobalIds, types and colours kept, and after the rooms
   have followed their walls when both are in one change set.
@@ -814,6 +818,19 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **What copies are to each other** (1.66.0): elements copied together keep the joints, the walls kept apart, the coverings and the controls
   their originals have to each other. Openings, fillings, parts and ports that a file places in the storey go along with their element.
 - **Quantities in sets of any name** (1.65.0): `remove_properties` takes quantities out of a set whatever its name, such as `BaseQuantities`.
+- **The catalogue's lengths and counts everywhere** (1.67.0): a reinforcing bar's mark and shape code, a load group's purpose, a layer's
+  role, a quantity's method, a cost's category in a resource and a material's version are shortened to 200 characters with a note, as
+  names are; a field a step gives and the operation does without, such as a width for a wall's type or `at` for a standing polygon, is named
+  in a note instead of passed over; a surface along a path or an outline has at most 500 points, and a calendar's weekdays at most seven.
+- **Copies to other storeys** (1.67.0, catalogue 1.58.0): `storeys` on `copy_elements` copies the elements to each storey named, in the
+  same place in its plane and contained there, a wall with its openings, doors and windows, a room and a whole with its parts.
+- **A door type without a known operation** (1.67.0, catalogue 1.58.0): `define_type` and `edit_fill_type` take `operation` NOTDEFINED,
+  and the type and its panel say so; it is drawn closed and gets no swing in plan.
+- **The revisions of a sheet or a drawing** (1.67.0, catalogue 1.58.0): `set_revisions` writes the issues of its document, the oldest
+  first: the last on the document itself, each earlier one as an `IfcDocumentInformation` of its own that an
+  `IfcDocumentInformationRelationship` "SupersededBy" relates to the document. They follow the document and go with it.
+- **Letters written straight into a file** (1.67.0): the command line and the MCP server read the characters a program has written into an
+  IFC file as raw UTF-8 or Windows-1252, which IfcOpenShell leaves out without a word, and write them back as ISO 10303-21 does.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

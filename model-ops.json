@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.57.0",
+  "catalogue": "1.58.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -315,6 +315,7 @@
     "max_quantities": {"value": 50, "unit": "count", "applies": "both", "where": "set_quantities: quantities, the quantities written in one step"},
     "max_drawing_scale": {"value": 100000, "unit": "ratio", "applies": "both", "where": "create_drawing, update_drawing and set_material_style: target_scale, the denominator of the scale, more than 0 (0.5 for 2:1)"},
     "max_drawing_extent": {"value": 10000, "unit": "m", "applies": "both", "where": "create_drawing and update_drawing: the view volume's width, height and far, and a label's extent"},
+    "max_revisions": {"value": 50, "unit": "count", "applies": "both", "where": "set_revisions: the revisions of one document"},
     "max_labels": {"value": 500, "unit": "count", "applies": "both", "where": "create_drawing and update_drawing: labels"},
     "max_dimension_points": {"value": 100, "unit": "count", "applies": "both", "where": "create_dimension: points, at least 2"},
     "max_property_values": {"value": 250, "unit": "count", "applies": "both", "where": "set_properties: the values of a list value ({\"list\": [...]}), of each of a table's two lists (defining, defined) and of an enumeration's values given as a list"},
@@ -419,7 +420,8 @@
         "DOUBLE_DOOR_DOUBLE_SWING",
         "SLIDING_TO_LEFT",
         "SLIDING_TO_RIGHT",
-        "DOUBLE_DOOR_SLIDING"
+        "DOUBLE_DOOR_SLIDING",
+        "NOTDEFINED"
       ],
       "where": "define_type for a door: operation, its OperationType; the first is the default"
     },
@@ -819,7 +821,7 @@
       "ref": "one",
       "server": true,
       "summary": "Define a wall, slab, roof, covering, column, beam, footing, railing, door, window or curtain wall type.",
-      "description": "Define a type before the elements that use it. kind is wall (an IfcWallType), slab (an IfcSlabType), roof (an IfcSlabType ROOF for the roof slabs of create_roof) or covering (an IfcCoveringType), each with its material layers; or column, beam, footing, railing, door, window or curtain_wall (an IfcColumnType, IfcBeamType, IfcFootingType, IfcRailingType, IfcDoorType, IfcWindowType or IfcCurtainWallType; IfcDoorStyle and IfcWindowStyle in IFC2X3) with layers null and, when known, its material as material and material_category. name is the type's name, such as YV1. layers are its material layers, each {material, thickness in metres, category, role}: for a wall from its right side to its left as seen from its start toward its end (so the outside first when the outer walls run counter-clockwise), for a slab, a roof or a covering from the top down (a cladding from its outer face in). category (and material_category) is the material's IFC category (concrete, steel, aluminium, block, brick, stone, wood, glass, gypsum, plastic or earth) and role the layer's (load_bearing, insulation, inner_finish or outer_finish); give them only when known, else null. predefined_type is the type's PredefinedType from its class's list, such as SOLIDWALL or PARTITIONING for a wall, FLOOR or BASESLAB for a slab, FLOORING, CEILING or CLADDING for a covering, PAD_FOOTING or STRIP_FOOTING for a footing and HANDRAIL or GUARDRAIL for a railing (null: FLOOR for a slab, COLUMN, BEAM, DOOR and WINDOW, NOTDEFINED for the others; a roof type is ROOF). A door type has operation, its OperationType: SINGLE_SWING_LEFT (the default), SINGLE_SWING_RIGHT, DOUBLE_SWING_LEFT, DOUBLE_SWING_RIGHT, DOUBLE_DOOR_SINGLE_SWING, DOUBLE_DOOR_DOUBLE_SWING, SLIDING_TO_LEFT, SLIDING_TO_RIGHT or DOUBLE_DOOR_SLIDING, LEFT with the hinges on the left as seen in the direction it opens. A window type has partitioning, its PartitioningType: SINGLE_PANEL (the default), DOUBLE_PANEL_VERTICAL, DOUBLE_PANEL_HORIZONTAL, TRIPLE_PANEL_VERTICAL, TRIPLE_PANEL_HORIZONTAL, TRIPLE_PANEL_BOTTOM, TRIPLE_PANEL_TOP, TRIPLE_PANEL_LEFT or TRIPLE_PANEL_RIGHT. Both have width and height in metres (null: 0.9 × 2.1 for a door, 1.2 × 1.2 for a window) and lining_depth, the depth of the lining across the wall (at least 0.05 m, the default; the wall's thickness fills the reveal), and get their geometry from these. A curtain wall type's material and material_category are its frame's, the mullions' and transoms' (null: Aluminium), panel_material is its panels' glass (null: Glass), member_width and member_depth the members' width in the façade and depth across it (null: 0.05 and 0.15 m), transom_width and transom_depth the transoms' when they differ from the mullions' (null: member_width and member_depth) and panel_thickness the panels' (null: 0.03 m, less than both depths); predefined_type stays null, and the app gives its panels an IfcPlateType CURTAIN_PANEL and its mullions and transoms an IfcMemberType MULLION of its name, with a second one of ElementType TRANSOM for transoms of their own size. A column or beam type can carry its profile as profile, a rectangle, a circle or a section with the fields of create_element's shape (IFC4 and later; null otherwise); its elements then take it with create_element's shape {profile: type, depth, along}. Answers the ref of the type, which create_wall, create_slab, create_roof, create_element and create_opening take as type; put shared properties on the type with set_properties and its ref. A layer's role may also be a text of the person's own, and a membrane's thickness 0 (IFC4 and later; at least one layer has a thickness) (catalogue 1.48.0). Since catalogue 1.52.0 profile takes outer_fillet, the outer corners' radius of rectangle_hollow, and edge_radius, that of the ends of an l's legs. Since catalogue 1.53.0 kind is also member (an IfcMemberType), pipe_segment, pipe_fitting, duct_segment, duct_fitting, cable_carrier_segment, cable_carrier_fitting, cable_segment or cable_fitting (IfcPipeSegmentType, IfcPipeFittingType ...), each with its material and, in IFC4 and later, a profile, which its elements take with create_element's shape {profile: type}, along a depth or a path; predefined_type is such as RIGIDSEGMENT or FLEXIBLESEGMENT for a segment and BEND, JUNCTION or TRANSITION for a fitting.",
+      "description": "Define a type before the elements that use it. kind is wall (an IfcWallType), slab (an IfcSlabType), roof (an IfcSlabType ROOF for the roof slabs of create_roof) or covering (an IfcCoveringType), each with its material layers; or column, beam, footing, railing, door, window or curtain_wall (an IfcColumnType, IfcBeamType, IfcFootingType, IfcRailingType, IfcDoorType, IfcWindowType or IfcCurtainWallType; IfcDoorStyle and IfcWindowStyle in IFC2X3) with layers null and, when known, its material as material and material_category. name is the type's name, such as YV1. layers are its material layers, each {material, thickness in metres, category, role}: for a wall from its right side to its left as seen from its start toward its end (so the outside first when the outer walls run counter-clockwise), for a slab, a roof or a covering from the top down (a cladding from its outer face in). category (and material_category) is the material's IFC category (concrete, steel, aluminium, block, brick, stone, wood, glass, gypsum, plastic or earth) and role the layer's (load_bearing, insulation, inner_finish or outer_finish); give them only when known, else null. predefined_type is the type's PredefinedType from its class's list, such as SOLIDWALL or PARTITIONING for a wall, FLOOR or BASESLAB for a slab, FLOORING, CEILING or CLADDING for a covering, PAD_FOOTING or STRIP_FOOTING for a footing and HANDRAIL or GUARDRAIL for a railing (null: FLOOR for a slab, COLUMN, BEAM, DOOR and WINDOW, NOTDEFINED for the others; a roof type is ROOF). A door type has operation, its OperationType: SINGLE_SWING_LEFT (the default), SINGLE_SWING_RIGHT, DOUBLE_SWING_LEFT, DOUBLE_SWING_RIGHT, DOUBLE_DOOR_SINGLE_SWING, DOUBLE_DOOR_DOUBLE_SWING, SLIDING_TO_LEFT, SLIDING_TO_RIGHT, DOUBLE_DOOR_SLIDING or, since catalogue 1.58.0, NOTDEFINED when it is not known how the leaf moves, LEFT with the hinges on the left as seen in the direction it opens. A window type has partitioning, its PartitioningType: SINGLE_PANEL (the default), DOUBLE_PANEL_VERTICAL, DOUBLE_PANEL_HORIZONTAL, TRIPLE_PANEL_VERTICAL, TRIPLE_PANEL_HORIZONTAL, TRIPLE_PANEL_BOTTOM, TRIPLE_PANEL_TOP, TRIPLE_PANEL_LEFT or TRIPLE_PANEL_RIGHT. Both have width and height in metres (null: 0.9 × 2.1 for a door, 1.2 × 1.2 for a window) and lining_depth, the depth of the lining across the wall (at least 0.05 m, the default; the wall's thickness fills the reveal), and get their geometry from these. A curtain wall type's material and material_category are its frame's, the mullions' and transoms' (null: Aluminium), panel_material is its panels' glass (null: Glass), member_width and member_depth the members' width in the façade and depth across it (null: 0.05 and 0.15 m), transom_width and transom_depth the transoms' when they differ from the mullions' (null: member_width and member_depth) and panel_thickness the panels' (null: 0.03 m, less than both depths); predefined_type stays null, and the app gives its panels an IfcPlateType CURTAIN_PANEL and its mullions and transoms an IfcMemberType MULLION of its name, with a second one of ElementType TRANSOM for transoms of their own size. A column or beam type can carry its profile as profile, a rectangle, a circle or a section with the fields of create_element's shape (IFC4 and later; null otherwise); its elements then take it with create_element's shape {profile: type, depth, along}. Answers the ref of the type, which create_wall, create_slab, create_roof, create_element and create_opening take as type; put shared properties on the type with set_properties and its ref. A layer's role may also be a text of the person's own, and a membrane's thickness 0 (IFC4 and later; at least one layer has a thickness) (catalogue 1.48.0). Since catalogue 1.52.0 profile takes outer_fillet, the outer corners' radius of rectangle_hollow, and edge_radius, that of the ends of an l's legs. Since catalogue 1.53.0 kind is also member (an IfcMemberType), pipe_segment, pipe_fitting, duct_segment, duct_fitting, cable_carrier_segment, cable_carrier_fitting, cable_segment or cable_fitting (IfcPipeSegmentType, IfcPipeFittingType ...), each with its material and, in IFC4 and later, a profile, which its elements take with create_element's shape {profile: type}, along a depth or a path; predefined_type is such as RIGIDSEGMENT or FLEXIBLESEGMENT for a segment and BEND, JUNCTION or TRANSITION for a fitting.",
       "operation": {
         "type": "object",
         "description": "wall, slab, roof and covering have layers and the rest layers null; a roof type's predefined_type is ROOF or null and a curtain wall type's NOTDEFINED or null. material_category comes with material. A door has operation, width, height and lining_depth, a window partitioning, width, height and lining_depth, and a curtain wall member_width, member_depth, transom_width, transom_depth and panel_thickness (less than member_depth and transom_depth) and may have panel_material; no other kind has these.",
@@ -894,7 +896,8 @@
               "DOUBLE_DOOR_DOUBLE_SWING",
               "SLIDING_TO_LEFT",
               "SLIDING_TO_RIGHT",
-              "DOUBLE_DOOR_SLIDING"
+              "DOUBLE_DOOR_SLIDING",
+              "NOTDEFINED"
             ],
             "x-enum": "door_operations"
           },
@@ -4253,7 +4256,7 @@
       "ref": "none",
       "server": true,
       "summary": "Delete elements with what depends on them.",
-      "description": "Delete elements (ids or refs) with what depends on them. Since catalogue 1.28.0 that includes the coverings of a space or an element (those a space contains, and those an IfcRelCoversSpaces or IfcRelCoversBldgElements relates to it), as it includes the parts of a whole. Only when the person asked for it in this conversation; confirm must be true to say so, and the person confirms again before approval. Since catalogue 1.33.0 a drawing (create_drawing) is refused: remove_drawing removes it with its group, labels and documents; a deleted element leaves the drawings that showed or labelled it. Since catalogue 1.35.0 a phase (create_phase) or its work schedule is refused: remove_phase removes a phase with its dates, sequences and assignments; a deleted element leaves the phases it was in. Since catalogue 1.47.0 contents says what becomes of what a site, a building, a storey, a space or another spatial element holds, and of the parts of a whole: delete, everything goes with it, all the way down, or move, it is put in container and stays where it stands in the world. container (with move only) names a spatial element by its name (a storey also as building/storey), GlobalId, id or ref; null is the nearest that may hold it: for a space its storey, for a storey the storey of the same building nearest in height, for a whole the whole or the container it is in. Where IFC does not allow it (such as a storey under a site) the step is refused. A spatial element that holds something is refused without contents (null), since its contents would be left without a container; the parts of a whole and the coverings of a space then go with it, as before. Ask the person which they want before giving contents. Since catalogue 1.48.0 ids may also name materials, documents and their references, classes, classifications and library references (by STEP id): each goes with the references under it and with what gave it to elements, types and materials, which a note counts, a material with its properties and style; a material in a layer set, a profile set, a constituent set or a list is refused until the type or the element has another, and a drawing's document belongs to its drawing. A cost item goes with the cost items nested in it; the items of a deleted cost schedule stay, and a note names them.",
+      "description": "Delete elements (ids or refs) with what depends on them. Since catalogue 1.28.0 that includes the coverings of a space or an element (those a space contains, and those an IfcRelCoversSpaces or IfcRelCoversBldgElements relates to it), as it includes the parts of a whole. Only when the person asked for it in this conversation; confirm must be true to say so, and the person confirms again before approval. Since catalogue 1.33.0 a drawing (create_drawing) is refused: remove_drawing removes it with its group, labels and documents; a deleted element leaves the drawings that showed or labelled it. Since catalogue 1.35.0 a phase (create_phase) or its work schedule is refused: remove_phase removes a phase with its dates, sequences and assignments; a deleted element leaves the phases it was in. Since catalogue 1.47.0 contents says what becomes of what a site, a building, a storey, a space or another spatial element holds, and of the parts of a whole: delete, everything goes with it, all the way down, or move, it is put in container and stays where it stands in the world. container (with move only) names a spatial element by its name (a storey also as building/storey), GlobalId, id or ref; null is the nearest that may hold it: for a space its storey, for a storey the storey of the same building nearest in height, for a whole the whole or the container it is in. Where IFC does not allow it (such as a storey under a site) the step is refused. A spatial element that holds something is refused without contents (null), since its contents would be left without a container; the parts of a whole and the coverings of a space then go with it, as before. Ask the person which they want before giving contents. Since catalogue 1.48.0 ids may also name materials, documents and their references, classes, classifications and library references (by STEP id): each goes with the references under it and with what gave it to elements, types and materials, which a note counts, a material with its properties and style; a material in a layer set, a profile set, a constituent set or a list is refused until the type or the element has another, and a drawing's document belongs to its drawing. Since catalogue 1.58.0 ids may also name, by STEP id, any other record that is broken (an attribute its class requires is missing) when nothing refers to it, such as an IfcShapeRepresentation without context and items; one that something refers to is refused with what refers to it, and so is one that is whole. A cost item goes with the cost items nested in it; the items of a deleted cost schedule stay, and a note names them.",
       "operation": {
         "type": "object",
         "properties": {
@@ -4862,7 +4865,7 @@
       "ref": "none",
       "server": true,
       "summary": "Give occurrences another type of their class.",
-      "description": "Give elements (ids or refs) another type (type, an id or ref) of a class their own class takes, in place and keeping their GlobalIds: a wall or slab made as create_wall or create_slab makes it takes the type's layers and thickness, and other elements, whose shape is their own, the type alone. A door or window, whose shape is its type's, is refused: delete it and make it anew with create_opening and the type. Written in IFC as the elements' IfcRelDefinesByType.",
+      "description": "Give elements (ids or refs) another type (type, an id or ref) of a class their own class takes, in place and keeping their GlobalIds: a wall or slab made as create_wall or create_slab makes it takes the type's layers and thickness, and other elements, whose shape is their own, the type alone. A door or window, whose shape is its type's, is refused: swap_fill gives it another door or window type in its opening. Written in IFC as the elements' IfcRelDefinesByType.",
       "operation": {
         "type": "object",
         "properties": {
@@ -5006,7 +5009,7 @@
       "ref": "per_item",
       "server": true,
       "summary": "Copy elements, moved by a displacement in their storey's plane.",
-      "description": "Copy elements (ids or refs) by dx, dy, dz metres in their storey's plane (null: 0), each copy with new GlobalIds, its own placement, shape and property sets and the same type, material, storey, classes and groups. A wall is copied with its openings, doors and windows, a whole (a roof, a stair, a curtain wall) with its parts, and a door or window with its opening in the same wall, where the copy must stay within the wall. Spaces can be copied too. Connections are made anew: copied walls are joined where they meet other walls, and spaces get their boundaries. Each element given gets a ref to its copy, in the order given, for later steps. With dx, dy and dz all 0 the copies lie on the originals, to be mirrored or turned next. The site, the building, the storeys, grids and types are never copied; of annotations only dimensions are (catalogue 1.50.0). Since catalogue 1.29.0 the copies can also be turned: angle degrees, counter-clockwise seen from above, about the vertical line through about ([x, y] metres in the storey's plane), as rotate_elements turns, before they are moved by dx, dy and dz, so that a wing, a stair or a bay can be copied to a turned place in one step. Without angle (null or 0, or a whole turn) nothing turns and about may be left out; with a turn about is required. Since catalogue 1.33.0 a copy joins none of the drawings (create_drawing) its original is a member of, and no label names it. Since catalogue 1.35.0 a copy is in the phases (assign_phase) its original is in, as it has its status. Since catalogue 1.48.0 an element's ports (create_port) are copied with it, and elements copied together are connected as their originals are (connect_ports); a port connected to an element that is not copied stands open, which a note says. Since catalogue 1.51.0 the copy keeps the shape aspects of its original, naming the copy's own solids, and the colours and the picture its solids have of their own. Since catalogue 1.57.0 elements copied together are to each other as their originals are: walls kept apart stay apart, a mitre or a butt joint is one in the copies too, and a covering's copy covers the copy of what the original covers.",
+      "description": "Copy elements (ids or refs) by dx, dy, dz metres in their storey's plane (null: 0), each copy with new GlobalIds, its own placement, shape and property sets and the same type, material, storey, classes and groups. A wall is copied with its openings, doors and windows, a whole (a roof, a stair, a curtain wall) with its parts, and a door or window with its opening in the same wall, where the copy must stay within the wall. Spaces can be copied too. Connections are made anew: copied walls are joined where they meet other walls, and spaces get their boundaries. Each element given gets a ref to its copy, in the order given, for later steps. With dx, dy and dz all 0 the copies lie on the originals, to be mirrored or turned next. The site, the building, the storeys, grids and types are never copied; of annotations only dimensions are (catalogue 1.50.0). Since catalogue 1.29.0 the copies can also be turned: angle degrees, counter-clockwise seen from above, about the vertical line through about ([x, y] metres in the storey's plane), as rotate_elements turns, before they are moved by dx, dy and dz, so that a wing, a stair or a bay can be copied to a turned place in one step. Without angle (null or 0, or a whole turn) nothing turns and about may be left out; with a turn about is required. Since catalogue 1.33.0 a copy joins none of the drawings (create_drawing) its original is a member of, and no label names it. Since catalogue 1.35.0 a copy is in the phases (assign_phase) its original is in, as it has its status. Since catalogue 1.48.0 an element's ports (create_port) are copied with it, and elements copied together are connected as their originals are (connect_ports); a port connected to an element that is not copied stands open, which a note says. Since catalogue 1.51.0 the copy keeps the shape aspects of its original, naming the copy's own solids, and the colours and the picture its solids have of their own. Since catalogue 1.57.0 elements copied together are to each other as their originals are: walls kept apart stay apart, a mitre or a butt joint is one in the copies too, and a covering's copy covers the copy of what the original covers. Since catalogue 1.58.0 storeys lists storeys to copy to (names, building/storey, GlobalIds or refs of create_storeys_and_grid's; at most max_ids copies in all): each element then gets one copy in each of them, in the same place in its plane as the original has in its own storey's, contained there and with the height it has, and dx, dy, dz and about are in that storey's plane. A wall brings its openings, doors and windows and a whole its parts; a door, a window, an opening or a part alone is refused, as is the element's own storey without dx, dy, dz or angle. The refs come a storey at a time, in the order of storeys, and in each in the order of ids.",
       "operation": {
         "type": "object",
         "properties": {
@@ -5016,7 +5019,13 @@
           "dy": {"type": "number"},
           "dz": {"type": "number"},
           "angle": {"type": ["number", "null"]},
-          "about": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 2, "maxItems": 2}
+          "about": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+          "storeys": {
+            "type": ["array", "null"],
+            "items": {"type": ["string", "integer"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+            "minItems": 1,
+            "maxItems": 500
+          }
         },
         "required": ["tool", "ids", "dx", "dy", "dz"],
         "additionalProperties": false
@@ -5029,7 +5038,8 @@
           "dy": {"type": ["number", "null"]},
           "dz": {"type": ["number", "null"]},
           "angle": {"type": ["number", "null"]},
-          "about": {"type": ["array", "null"], "items": {"type": "number"}}
+          "about": {"type": ["array", "null"], "items": {"type": "number"}},
+          "storeys": {"type": ["array", "null"], "items": {"type": ["string", "integer"]}}
         }
       },
       "limits": ["max_ids"],
@@ -5041,6 +5051,10 @@
         {
           "tool": {"ids": ["2Wq7Hn0xK4vBc9Ls1Df3gT"], "dx": 0, "dy": 8, "dz": null, "angle": 90, "about": [6, 0]},
           "operation": {"tool": "copy_elements", "ids": ["2Wq7Hn0xK4vBc9Ls1Df3gT"], "dx": 0, "dy": 8, "dz": 0, "angle": 90, "about": [6, 0]}
+        },
+        {
+          "tool": {"ids": ["2Wq7Hn0xK4vBc9Ls1Df3gT"], "dx": null, "dy": null, "dz": null, "storeys": ["Plan 2", "Plan 3"]},
+          "operation": {"tool": "copy_elements", "ids": ["2Wq7Hn0xK4vBc9Ls1Df3gT"], "dx": 0, "dy": 0, "dz": 0, "storeys": ["Plan 2", "Plan 3"]}
         }
       ]
     },
@@ -5084,13 +5098,13 @@
       "ref": "none",
       "server": true,
       "summary": "Change a door or window type's lining and panels.",
-      "description": "Change a door or window type (type, an id or ref) in place, keeping its GlobalId: a door's operation (OperationType) or a window's partitioning (PartitioningType), the lining's depth and thickness (lining_depth, lining_thickness, metres) and the depth of its panels or frames (frame_depth, metres, no more than the lining's depth); what is not given stays as the type has it. The type's geometry is made anew in its Body representation map, so all its doors or windows change with it, its lining and panel properties are written anew, and the doors and windows stay flush with the face of their wall. width and height (metres) only for a type without doors or windows whose size the change set does not know; a door's or window's size is changed with edit_element on it.",
+      "description": "Change a door or window type (type, an id or ref) in place, keeping its GlobalId: a door's operation (OperationType; NOTDEFINED since catalogue 1.58.0 when it is not known) or a window's partitioning (PartitioningType), the lining's depth and thickness (lining_depth, lining_thickness, metres) and the depth of its panels or frames (frame_depth, metres, no more than the lining's depth); what is not given stays as the type has it. The type's geometry is made anew in its Body representation map, so all its doors or windows change with it, its lining and panel properties are written anew, and the doors and windows stay flush with the face of their wall. width and height (metres) only for a type without doors or windows whose size the change set does not know; a door's or window's size is changed with edit_element on it.",
       "operation": {
         "type": "object",
         "properties": {
           "tool": {"const": "edit_fill_type"},
           "type": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
-          "operation": {"type": "string", "enum": ["SINGLE_SWING_LEFT", "SINGLE_SWING_RIGHT", "DOUBLE_SWING_LEFT", "DOUBLE_SWING_RIGHT", "DOUBLE_DOOR_SINGLE_SWING", "DOUBLE_DOOR_DOUBLE_SWING", "SLIDING_TO_LEFT", "SLIDING_TO_RIGHT", "DOUBLE_DOOR_SLIDING"], "x-enum": "door_operations"},
+          "operation": {"type": "string", "enum": ["SINGLE_SWING_LEFT", "SINGLE_SWING_RIGHT", "DOUBLE_SWING_LEFT", "DOUBLE_SWING_RIGHT", "DOUBLE_DOOR_SINGLE_SWING", "DOUBLE_DOOR_DOUBLE_SWING", "SLIDING_TO_LEFT", "SLIDING_TO_RIGHT", "DOUBLE_DOOR_SLIDING", "NOTDEFINED"], "x-enum": "door_operations"},
           "partitioning": {"type": "string", "enum": ["SINGLE_PANEL", "DOUBLE_PANEL_VERTICAL", "DOUBLE_PANEL_HORIZONTAL", "TRIPLE_PANEL_VERTICAL", "TRIPLE_PANEL_HORIZONTAL", "TRIPLE_PANEL_BOTTOM", "TRIPLE_PANEL_TOP", "TRIPLE_PANEL_LEFT", "TRIPLE_PANEL_RIGHT"], "x-enum": "window_partitions"},
           "lining_depth": {"type": "number", "minimum": 0.05, "maximum": 2},
           "lining_thickness": {"type": "number", "minimum": 0.01, "maximum": 0.5},
@@ -6526,7 +6540,7 @@
       "ref": "one",
       "server": true,
       "summary": "Copy a building with its storeys and everything in them to another place on the site, mirrored if asked (IfcBuilding).",
-      "description": "Copy a building (id: its name, GlobalId, id or a ref of create_building), such as one housing type laid out again on a plot: a new IfcBuilding named name (required, unique among the model's buildings, without a slash), aggregated in the IfcSite and placed as create_building places one, its origin at at [x, y] (null: [0, 0]) and elevation metres (null: 0) in the project's coordinates and its x axis turned rotation degrees counter-clockwise (null: 0), with the original's other attributes, property sets and classes. Each storey of the original gets a copy of the same name, attributes and property sets, placed in the new building as the original stands in its own, so that the copy stands at at and elevation, turned by rotation. Everything contained in the storeys or in the building itself is copied into the copies, with new GlobalIds: walls with their openings, doors and windows, slabs with their openings, roofs and other wholes with their parts (a dormer's too), assemblies with their parts, coverings, columns, stairs, railings and the rest, and the spaces aggregated in the storeys with what they contain; each copy has its original's place relative to the copy of what its original is placed in. Types are shared, not copied (the copies are occurrences of the same types), and so are materials (a material set an element has of its own too), classes and groups; property sets and quantities are copied; owner histories are the change set's. Walls are joined anew and spaces bounded anew; a connection between two copied elements (IfcRelConnectsElements, and IfcRelConnectsPathElements between elements other than walls, such as joined footings) is made between their copies. mirror true makes every copy the exact mirror image of its original in the vertical plane through the new building's local y axis (its x turned to -x): each is placed in the mirror image of its original's frame and its shape is mirrored item by item in its own coordinates (points, profiles, extrusions, clippings, face sets and breps), so that walls with their joins and openings, slabs, roofs, columns, beams, footings, coverings, spaces and the parts of assemblies lie where their mirror images lie. A wall runs from the mirror image of its end to that of its start, keeping create_wall's form with its layers on the mirrored side, and its connections at start and end are swapped. A door or window maps its type's shape through a mirroring transformation operator (IfcCartesianTransformationOperator3D with its x axis negated), and one with a shape of its own has that shape mirrored, so that a door that opened to the left opens to the right; an occurrence that states its hand states the other one, and a type that states one stays shared as it is, which a note says. A shape with an item of another form (such as an L profile) is mapped mirrored as a whole through such an operator, with a note. Grids, and spatial elements in the building other than storeys, are not copied (a note). A building with nothing in it is refused. Answers the ref of the new building, and a note lists each original's GlobalId with its copy's. Since catalogue 1.32.0 a mirrored door or window whose type states its hand takes a type of the other hand instead, as mirror_elements gives one, and maps its shape as it mapped its type's; the original type stays the original building's. Since catalogue 1.33.0 drawings (create_drawing) and their labels in the building are not copied, which a note says, and no copy joins a drawing of its original's.",
+      "description": "Copy a building (id: its name, GlobalId, id or a ref of create_building), such as one housing type laid out again on a plot: a new IfcBuilding named name (required, unique among the model's buildings, without a slash), aggregated in the IfcSite and placed as create_building places one, its origin at at [x, y] (null: [0, 0]) and elevation metres (null: 0) in the project's coordinates and its x axis turned rotation degrees counter-clockwise (null: 0), with the original's other attributes, property sets and classes. Each storey of the original gets a copy of the same name, attributes and property sets, placed in the new building as the original stands in its own, so that the copy stands at at and elevation, turned by rotation. Everything contained in the storeys or in the building itself is copied into the copies, with new GlobalIds: walls with their openings, doors and windows, slabs with their openings, roofs and other wholes with their parts (a dormer's too), assemblies with their parts, coverings, columns, stairs, railings and the rest, and the spaces aggregated in the storeys with what they contain; each copy has its original's place relative to the copy of what its original is placed in. Types are shared, not copied (the copies are occurrences of the same types), and so are materials (a material set an element has of its own too), classes and groups; property sets and quantities are copied; owner histories are the change set's. Walls are joined anew and spaces bounded anew; a connection between two copied elements (IfcRelConnectsElements, and IfcRelConnectsPathElements between elements other than walls, such as joined footings) is made between their copies. mirror true makes every copy the exact mirror image of its original in the vertical plane through the new building's local y axis (its x turned to -x): each is placed in the mirror image of its original's frame and its shape is mirrored item by item in its own coordinates (points, profiles, extrusions, clippings, face sets and breps), so that walls with their joins and openings, slabs, roofs, columns, beams, footings, coverings, spaces and the parts of assemblies lie where their mirror images lie. A wall runs from the mirror image of its end to that of its start, keeping create_wall's form with its layers on the mirrored side, and its connections at start and end are swapped. A door or window maps its type's shape through a mirroring transformation operator (IfcCartesianTransformationOperator3D with its x axis negated), and one with a shape of its own has that shape mirrored, so that a door that opened to the left opens to the right; an occurrence that states its hand states the other one, and a type that states one stays shared as it is, which a note says. A shape with an item of another form (such as an L profile) is mapped mirrored as a whole through such an operator, with a note. Grids, and spatial elements in the building other than storeys, are not copied (a note). A building with nothing in it is refused. Answers the ref of the new building, and a note counts the storeys and elements copied (since catalogue 1.58.0; before, it listed each original's GlobalId with its copy's). Since catalogue 1.32.0 a mirrored door or window whose type states its hand takes a type of the other hand instead, as mirror_elements gives one, and maps its shape as it mapped its type's; the original type stays the original building's. Since catalogue 1.33.0 drawings (create_drawing) and their labels in the building are not copied, which a note says, and no copy joins a drawing of its original's.",
       "operation": {
         "type": "object",
         "properties": {
@@ -6748,7 +6762,7 @@
       "ref": "none",
       "server": true,
       "summary": "Measure base quantities on the geometry of elements, or of the whole model, and write them in their Qto_ sets.",
-      "description": "Measure the base quantities (Qto_...BaseQuantities) of the elements and spaces of ids, or with ids null of every element and space of the model that has a representation, on their geometry, as Bonsai's Calculate quantities does with IfcOpenShell's calculator (ifc5d, IfcOpenShell's quantity take-off, which the host installs beside IfcOpenShell): gross without the openings and net with them, written in each element's own quantity set of the template's name with MethodOfMeasurement BaseQuantities, in the file's units. A set an element shares with others is left alone. Lengths, areas and volumes are written, not weights. A slab's Width is its thickness, as the template says; for the classes ifc5d's rules give no formula the volume and the surface are measured; a door or window gets Width, Height, Area and Perimeter from its overall size. The elements this change set made or changed in the core's own forms get their exact values from their parameters afterwards. Not for IFC2X3's classes that IFC4 lacks. A note counts the elements measured.",
+      "description": "Measure the base quantities (Qto_...BaseQuantities) of the elements and spaces of ids, or with ids null of every element and space of the model that has a representation, on their geometry, as Bonsai's Calculate quantities does with IfcOpenShell's calculator (ifc5d, IfcOpenShell's quantity take-off, which the host installs beside IfcOpenShell): gross without the openings and net with them, written in each element's own quantity set of the template's name with MethodOfMeasurement BaseQuantities, in the file's units. A set an element shares with others is left alone. Lengths, areas and volumes are written, not weights. A slab's Width is its thickness, as the template says; for the classes ifc5d's rules give no formula the volume and the surface are measured; a door or window gets Width, Height, Area and Perimeter from its overall size. The elements this change set made or changed in the core's own forms get their exact values from their parameters afterwards. Not for IFC2X3's classes that IFC4 lacks. A note counts the elements measured. Since catalogue 1.58.0 a slab whose body is swept another way than up is measured as it lies, a covering that stands (a board or a sheet on a wall) has its thickness across it, a part that its whole cuts is measured without what is cut, and a door or window that states no overall size takes its opening's.",
       "operation": {
         "type": "object",
         "properties": {
@@ -7013,7 +7027,7 @@
       "ref": "none",
       "server": true,
       "summary": "Change a drawing in place, keeping its GlobalIds: its name, view, scale, camera, volume, storey, members, labels or sheet.",
-      "description": "Change a drawing that create_drawing made (id: the GlobalId, id or ref of its IfcAnnotation or its IfcGroup, or its name) in place, keeping the GlobalIds of its annotation, group, labels and relationships. Each field is as create_drawing takes it; a field left out or null keeps its value, where the drawing is in the model too: a storey alone moves the drawing and its labels into that storey where they stand. A new target_view or target_scale moves its volume and labels into that sub-context, and the one it leaves goes when nothing else uses it. name renames the annotation, the group and the document; identification the document. labels replace its labels in order, the first given changing its first label (a label beyond them is removed, one more is made); [] removes them all. members replace the elements grouped with it; [] leaves none, so that it shows what lies in its volume. sheet moves its document onto that sheet and off the one it was on, which goes when it holds no drawing and nothing else refers to it. Give at least one field besides id. Since catalogue 1.51.0 a label's leader is given as in create_drawing: labels replaces each label whole, so one given without leader loses its line, and a new camera or storey leaves the lines where they are.",
+      "description": "Change a drawing that create_drawing made (id: the GlobalId, id or ref of its IfcAnnotation or its IfcGroup, or its name) in place, keeping the GlobalIds of its annotation, group, labels and relationships. Each field is as create_drawing takes it; a field left out or null keeps its value, where the drawing is in the model too: a storey alone moves the drawing and its labels into that storey where they stand. A new target_view or target_scale moves its volume and labels into that sub-context, and the one it leaves goes when nothing else uses it. name renames the annotation, the group and the document; identification the document. labels replace its labels in order, the first given changing its first label (a label beyond them is removed, one more is made); [] removes them all. members replace the elements grouped with it; [] leaves none, so that it shows what lies in its volume. sheet moves its document onto that sheet and off the one it was on, which goes when it holds no drawing and nothing else refers to it. Give at least one field besides id. Since catalogue 1.58.0 a drawing that Bonsai made can be changed too, and is then written IFC's way: its view volume gets the IfcBoundingBox create_drawing writes, in the sub-context of its view and scale (read from its EPset_Drawing), beside the solid Bonsai opens its camera from, and both that solid and EPset_Drawing are kept in step, it is contained in its storey or the site, and its sheet relates its document; its own texts, dimensions and markers stay as they are, but for the texts that labels replaces. One in perspective needs volume, and one whose view is none of target_view's needs target_view. Since catalogue 1.51.0 a label's leader is given as in create_drawing: labels replaces each label whole, so one given without leader loses its line, and a new camera or storey leaves the lines where they are.",
       "operation": {
         "type": "object",
         "description": "a field besides id is not null.",
@@ -7171,13 +7185,65 @@
       ]
     },
     {
+      "name": "set_revisions",
+      "since": "1.58.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Write the revisions of a sheet's or a drawing's document in the model, the earlier ones too.",
+      "description": "The issues of a document (document: the Identification of the IfcDocumentInformation of a sheet, else of a drawing), the oldest first and the one in force last: revision its mark (each once), date the day it was made (YYYY-MM-DD, or null) and description what changed. The last is written on the document itself (Revision, LastRevisionTime and Description). Each earlier one is an IfcDocumentInformation of its own with the same Identification and Name and no Scope, so that it is taken for no sheet and no drawing, and an IfcDocumentInformationRelationship with RelationshipType SupersededBy relates it (RelatingDocument) to the document. The list replaces what this operation wrote before, so give every revision; one of the same mark keeps its record, and [] takes the earlier ones away and leaves the document as it is. The earlier ones follow when update_drawing changes a drawing's identification, and go with a sheet or a drawing that goes. IFC2X3 is refused: upgrade the model first.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "set_revisions"},
+          "document": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "revisions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "revision": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+                "date": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+                "description": {"type": ["string", "null"], "maxLength": 200}
+              },
+              "required": ["revision"],
+              "additionalProperties": false
+            },
+            "maxItems": 50
+          }
+        },
+        "required": ["tool", "document", "revisions"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "document": {"type": ["string"]},
+          "revisions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {"revision": {"type": ["string"]}, "date": {"type": ["string", "null"]}, "description": {"type": ["string", "null"]}}
+            }
+          }
+        }
+      },
+      "limits": ["max_revisions", "text_length"],
+      "examples": [
+        {
+          "tool": {"document": "A-40-1-102", "revisions": [{"revision": "A", "date": "2026-10-01", "description": "First issue"}, {"revision": "B", "date": "2026-11-15", "description": "The door in the outer wall moved"}]},
+          "operation": {"tool": "set_revisions", "document": "A-40-1-102", "revisions": [{"revision": "A", "date": "2026-10-01", "description": "First issue"}, {"revision": "B", "date": "2026-11-15", "description": "The door in the outer wall moved"}]}
+        }
+      ]
+    },
+    {
       "name": "remove_drawing",
       "since": "1.33.0",
       "effect": "delete",
       "ref": "none",
       "server": true,
       "summary": "Remove a drawing with its labels, group, documents and place on a sheet; the elements it shows stay.",
-      "description": "Remove a drawing (id: the GlobalId, id or ref of its IfcAnnotation or its IfcGroup, or its name) with what is its own: its labels and their relationships, its group and the group's relationship, its document (IfcDocumentInformation, IfcDocumentReference and IfcRelAssociatesDocument), its place on a sheet (a sheet left without drawings goes unless something else refers to it) and its sub-context when nothing else uses it. The elements it shows or labels stay. Only when the person asked for it in this conversation; confirm must be true to say so, and the person confirms again before approval. The drawing, its labels and its group are listed as deleted.",
+      "description": "Remove a drawing (id: the GlobalId, id or ref of its IfcAnnotation or its IfcGroup, or its name) with what is its own: its labels and their relationships, its group and the group's relationship, its document (IfcDocumentInformation, IfcDocumentReference and IfcRelAssociatesDocument), its place on a sheet (a sheet left without drawings goes unless something else refers to it) and its sub-context when nothing else uses it. The elements it shows or labels stay. Only when the person asked for it in this conversation; confirm must be true to say so, and the person confirms again before approval. The drawing, its labels and its group are listed as deleted. Since catalogue 1.58.0 the annotations another program made for the drawing alone (Bonsai's texts, dimensions and markers), in no other drawing and no spatial structure, go with it, and so does a dimension attached to it (create_dimension's drawing); one that is on another drawing too stays there.",
       "operation": {
         "type": "object",
         "properties": {
@@ -7982,7 +8048,7 @@
       "ref": "one",
       "server": true,
       "summary": "Write a measurement into the model as a dimension that other programs draw (IfcAnnotation DIMENSION).",
-      "description": "Write a measurement, such as one taken in plan or in 3D, into the model as a dimension, as Bonsai writes one: an IfcAnnotation with ObjectType DIMENSION (and PredefinedType DIMENSION in IFC 4.3; IFC4 and IFC2X3 have no PredefinedType on an annotation), contained in container, a site, a building or a storey, named by its name (a storey as building/storey, such as \"House B/Plan 1\", where storeys of two buildings have its name), GlobalId, id or a ref of create_site or create_building; never the project. points are 2 to max_dimension_points [x, y, z] in metres in the project's coordinates, each at least 1 mm from the one before; the dimension measures along them, one stretch between each two. Its representation is a polyline through the points (an IfcIndexedPolyCurve, in IFC2X3 an IfcPolyline) in an IfcGeometricCurveSet: when all the points lie at one height (within 0.1 mm) it is 2D in the Plan context's Annotation sub-context (Annotation2D, PLAN_VIEW), else 3D in the Model context's Annotation sub-context (GeometricSet, MODEL_VIEW); the sub-contexts are made when the model has none. It is placed at its first point, its axes the project's, relative to the container. name and description (optional, null when not given) are its Name and Description. delete_elements removes it. Answers the ref of the dimension.",
+      "description": "Write a measurement, such as one taken in plan or in 3D, into the model as a dimension, as Bonsai writes one: an IfcAnnotation with ObjectType DIMENSION (and PredefinedType DIMENSION in IFC 4.3; IFC4 and IFC2X3 have no PredefinedType on an annotation), contained in container, a site, a building or a storey, named by its name (a storey as building/storey, such as \"House B/Plan 1\", where storeys of two buildings have its name), GlobalId, id or a ref of create_site or create_building; never the project. points are 2 to max_dimension_points [x, y, z] in metres in the project's coordinates, each at least 1 mm from the one before; the dimension measures along them, one stretch between each two. Its representation is a polyline through the points (an IfcIndexedPolyCurve, in IFC2X3 an IfcPolyline) in an IfcGeometricCurveSet: when all the points lie at one height (within 0.1 mm) it is 2D in the Plan context's Annotation sub-context (Annotation2D, PLAN_VIEW), else 3D in the Model context's Annotation sub-context (GeometricSet, MODEL_VIEW); the sub-contexts are made when the model has none. It is placed at its first point, its axes the project's, relative to the container. name and description (optional, null when not given) are its Name and Description. delete_elements removes it. Since catalogue 1.58.0 drawing (optional) attaches it to a drawing, by its name, GlobalId, id or a ref of create_drawing: it is then in the drawing's IfcGroup and drawn in 3D in the sub-context of the drawing's view and scale, as the drawing's labels are, and remove_drawing removes it with the drawing; not in IFC2X3, which has no drawings. Answers the ref of the dimension.",
       "operation": {
         "type": "object",
         "properties": {
@@ -7995,7 +8061,8 @@
             "maxItems": 100
           },
           "name": {"type": ["string", "null"], "maxLength": 200},
-          "description": {"type": ["string", "null"], "maxLength": 200}
+          "description": {"type": ["string", "null"], "maxLength": 200},
+          "drawing": {"type": ["string", "integer", "null"], "minimum": 1, "maxLength": 200, "pattern": "\\S"}
         },
         "required": ["tool", "container", "points"],
         "additionalProperties": false
@@ -8006,18 +8073,19 @@
           "container": {"type": ["string", "integer"]},
           "points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
           "name": {"type": ["string", "null"]},
-          "description": {"type": ["string", "null"]}
+          "description": {"type": ["string", "null"]},
+          "drawing": {"type": ["string", "integer", "null"]}
         }
       },
       "limits": ["text_length", "max_dimension_points"],
       "examples": [
         {
-          "tool": {"container": "Building/Plan 1", "points": [[0, 0, 0], [6, 0, 0], [6, 5, 0]], "name": "Hall", "description": null},
+          "tool": {"container": "Building/Plan 1", "points": [[0, 0, 0], [6, 0, 0], [6, 5, 0]], "name": "Hall", "description": null, "drawing": null},
           "operation": {"tool": "create_dimension", "container": "Building/Plan 1", "points": [[0, 0, 0], [6, 0, 0], [6, 5, 0]], "name": "Hall"}
         },
         {
-          "tool": {"container": "Building", "points": [[6, 5, 0], [6, 5, 5.8]], "name": null, "description": "Floor to ridge"},
-          "operation": {"tool": "create_dimension", "container": "Building", "points": [[6, 5, 0], [6, 5, 5.8]], "description": "Floor to ridge"}
+          "tool": {"container": "Building", "points": [[6, 5, 0], [6, 5, 5.8]], "name": null, "description": "Floor to ridge", "drawing": "Plan 1, 1:100"},
+          "operation": {"tool": "create_dimension", "container": "Building", "points": [[6, 5, 0], [6, 5, 5.8]], "description": "Floor to ridge", "drawing": "Plan 1, 1:100"}
         }
       ]
     },
@@ -11193,6 +11261,53 @@
             "ids": ["new-11"],
             "flip": "hand"
           }
+        }
+      ]
+    },
+    {
+      "name": "swap_fill",
+      "since": "1.58.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Make a door a window or a window a door in its opening, or give it another type.",
+      "description": "Make a door a window, or a window a door, in the opening it stands in, or give a door or window another type of its own kind (id: the door's or window's id or GlobalId, or its opening's). Both it and the opening keep their GlobalIds, and it keeps its name, storey, classes, groups and the rooms it bounds. fill is door or window; null takes the type's kind, or without a type the other kind. type (the ref, GlobalId or id of a door or window type) gives the size, the shape and the lining; without one it is drawn as a plain panel, as create_opening draws it. width, height and sill in metres, the sill above the wall's base: leave them null with a type that has a size; null keeps the opening's width and the height its top has. Another width goes around the same middle; a window becoming a door reaches down to the wall's base, and a door becoming a window keeps its height unless sill, height or the type says otherwise, so give a sill such as 0.9. It opens toward the same face of the wall as before unless side (left or right, seen from the wall's start toward its end) says otherwise. Properties that both classes have move to the new class's standard set, and the rest of the old standard sets are left out, which a note names. The wall's quantities and the rooms follow. One whose opening is not drawn as create_opening draws it, or holds more than one door or window, is refused.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "swap_fill"
+          },
+          "id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "fill": {"type": ["string", "null"], "enum": ["door", "window", null]},
+          "type": {"type": ["integer", "string", "null"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "width": {"type": ["number", "null"], "exclusiveMinimum": 0},
+          "height": {"type": ["number", "null"], "exclusiveMinimum": 0},
+          "sill": {"type": ["number", "null"]},
+          "side": {"type": ["string", "null"], "enum": ["left", "right", null]},
+          "name": {"type": ["string", "null"], "maxLength": 200}
+        },
+        "required": ["tool", "id"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {"type": ["integer", "string"]},
+          "fill": {"type": ["string", "null"]},
+          "type": {"type": ["integer", "string", "null"]},
+          "width": {"type": ["number", "null"]},
+          "height": {"type": ["number", "null"]},
+          "sill": {"type": ["number", "null"]},
+          "side": {"type": ["string", "null"]},
+          "name": {"type": ["string", "null"]}
+        }
+      },
+      "limits": ["text_length", "type_tolerance"],
+      "examples": [
+        {
+          "tool": {"id": "new-11", "fill": "window", "type": null, "width": null, "height": null, "sill": 0.9, "side": null, "name": "Window 2"},
+          "operation": {"tool": "swap_fill", "id": "new-11", "fill": "window", "sill": 0.9, "name": "Window 2"}
         }
       ]
     },

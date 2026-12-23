@@ -56,6 +56,28 @@ class FieldsTest(unittest.TestCase):
         got, _ = self.checked({"tool": "create_cost_item", "schedule": "S", "parent": None, "name": "N", "values": [{"amount": 1, "category": "c" * 230}]})
         self.assertEqual(len(got["values"][0]["category"]), 200)
 
+    def test_the_marks_and_methods_are_shortened(self):
+        bar = {"tool": "create_reinforcing_bar", "mark": "m" * 230, "shape_code": "s" * 230}
+        got, notes = self.checked(bar)
+        self.assertEqual([len(got["mark"]), len(got["shape_code"]), len(notes)], [200, 200, 2])
+        for op, where in (({"tool": "set_quantities", "method": "m" * 230}, lambda g: g["method"]),
+                          ({"tool": "define_type", "layers": [{"material": "m" * 230, "role": "r" * 230}]}, lambda g: g["layers"][0]["role"]),
+                          ({"tool": "create_resource", "costs": [{"category": "c" * 230}]}, lambda g: g["costs"][0]["category"]),
+                          ({"tool": "create_load_group", "purpose": "p" * 230}, lambda g: g["purpose"])):
+            self.assertEqual(len(where(self.checked(op)[0])), 200, op["tool"])
+        # an address is not cut, since a part of it leads nowhere, nor is a material's name, which finds one
+        link = {"tool": "set_material", "material": "m" * 230, "resource": {"library_uri": "https://example.org/" + "a" * 230}}
+        self.assertEqual(self.checked(link), (link, []))
+
+    def test_the_counts_are_the_catalogues(self):
+        cs = core.ChangeSet.__new__(core.ChangeSet)
+        line = [[float(i), 0.0, 0.0] for i in range(501)]
+        self.assertEqual(len(cs.ground_points(line[:500], "path", 2)), 500)
+        with self.assertRaisesRegex(core.ModelOpsError, "2 to 500"):
+            cs.ground_points(line, "path", 2)
+        with self.assertRaisesRegex(core.ModelOpsError, "at most seven days"):
+            cs.work_times([{"name": "Week", "weekdays": [1, 2, 3, 4, 5, 6, 7, 1]}])
+
     def test_unknown_field(self):
         for op, why in (({**WALL, "colour": "red"}, "create_wall takes no field colour; its fields are storey, start"),
                         ({**STOREY, "storeys": [{"name": "A", "elevation": 0, "height": 3}]}, "create_storeys_and_grid: storeys\\[0\\] takes no field height"),

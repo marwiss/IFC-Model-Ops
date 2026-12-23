@@ -445,7 +445,7 @@ class PlanSymbolTest(unittest.TestCase):
     def test_operations(self):
         """Every operation of the catalogue draws, each within reach of the opening."""
         model = house("IFC4")
-        ops = core.ChangeSet.DOOR_OPERATIONS
+        ops = [o for o in core.ChangeSet.DOOR_OPERATIONS if o != "NOTDEFINED"]  # which says no way to draw
         cs = run(model, *[{"tool": "define_type", "kind": "door", "name": o, "operation": o, "width": 1.0, "height": 2.1} for o in ops], wall([0, 0], [30, 0]),
                  *[{"tool": "create_opening", "wall_id": "new-%d" % (len(ops) + 1), "offset": 1 + 2 * i, "type": "new-%d" % (i + 1)} for i in range(len(ops))], {"tool": "create_plan_symbols"})
         counts = {o: len(self.curves(cs.refs["new-%d" % (len(ops) + 2 + i)])) for i, o in enumerate(ops)}

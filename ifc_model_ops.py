@@ -33,13 +33,14 @@ Dataregium's copy ``opencde/ifcgraph/ops.py``), so that each copy is a diff away
 and Dataregium names the proposer in the owner histories (``owner_settings``).
 """
 
+import bisect
 import math
 import re
 import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.66.0"
+__version__ = "1.67.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -919,6 +920,7 @@ LIMITS = {
     "max_quantities": 50,
     "max_drawing_scale": 100000,
     "max_drawing_extent": 10000,
+    "max_revisions": 50,
     "max_labels": 500,
     "max_dimension_points": 100,
     "max_property_values": 250,
@@ -932,7 +934,7 @@ LIMITS = {
 }
 OPERATION_FIELDS = {
     "create_storeys_and_grid": "storeys(name:200 elevation description:200 long_name:200) building grid(x_spacing x_count y_spacing y_count)",
-    "define_type": "kind name:200 layers(material thickness category role) predefined_type material material_category operation partitioning width height lining_depth panel_material member_width member_depth transom_width transom_depth panel_thickness profile(profile x y radius wall flange fillet section outer_fillet edge_radius)",
+    "define_type": "kind name:200 layers(material thickness category role:200) predefined_type material material_category operation partitioning width height lining_depth panel_material member_width member_depth transom_width transom_depth panel_thickness profile(profile x y radius wall flange fillet section outer_fillet edge_radius)",
     "create_wall": "storey start end thickness height name:200 type base partition load_bearing status slant through",
     "create_slab": "storey outline thickness name:200 type load_bearing status part_of slope(direction angle rise at) falls(drains fall depth underside) top",
     "create_roof": "storey shape outline pitch overhang thickness ridge base name:200 type status lower_pitch break direction pitches",
@@ -943,7 +945,7 @@ OPERATION_FIELDS = {
     "set_classification": "ids materials profiles system code name:200 uri edition:200 source:200 dictionary_uri parents(code name:200 uri) system_description:2000 description:2000",
     "remove_classification": "ids materials profiles system code name",
     "assign": "ids storey material category container",
-    "set_material": "material category density resource(library version date library_uri code name:200 uri) rename:200 description:200",
+    "set_material": "material category density resource(library version:200 date library_uri code name:200 uri) rename:200 description:200",
     "edit_element": "id name:200 start end outline thickness height width offset sill base pitch overhang type slant through pitches slope(direction angle rise at) depth stair(risers riser_height tread_length thickness landing turn first angle rise max_riser tread_thickness riser_thickness stringers(thickness depth sides) spiral(inner_radius outer_radius angle column) winders) heights top shape(profile x y radius wall flange fillet section depth outer_fillet edge_radius) falls(drains fall depth underside) level straight",
     "transform_elements": "ids dx dy dz",
     "delete_elements": "ids confirm contents container",
@@ -958,7 +960,7 @@ OPERATION_FIELDS = {
     "purge_unused": "confirm",
     "rotate_elements": "ids angle about",
     "mirror_elements": "ids start end",
-    "copy_elements": "ids dx dy dz angle about",
+    "copy_elements": "ids dx dy dz angle about storeys",
     "lift_type": "library type",
     "edit_fill_type": "type operation partitioning lining_depth lining_thickness frame_depth width height",
     "create_dormer": "roof_id side center shape width height setback pitch overhang thickness wall_thickness window_width window_height sill name:200 status",
@@ -986,24 +988,25 @@ OPERATION_FIELDS = {
     "create_property_line": "outline points kind name:200 land_id:200",
     "copy_building": "id name:200 at elevation rotation mirror",
     "remove_properties": "ids materials profiles pset properties confirm",
-    "set_quantities": "ids qto method quantities",
+    "set_quantities": "ids qto method:200 quantities",
     "remove_psets": "ids materials profiles psets confirm",
     "compute_quantities": "ids",
     "tidy_owner_history": "anonymise confirm",
     "tidy_relations": "confirm",
     "create_drawing": "name:200 identification:200 target_view target_scale camera(location axis ref_direction) volume(width height near far) storey members labels(element text:200 position extent leader) sheet(identification name revision status)",
     "update_drawing": "id name:200 identification:200 target_view target_scale camera(location axis ref_direction) volume(width height near far) storey members labels(element text:200 position extent leader) sheet(identification name revision status)",
+    "set_revisions": "document revisions(revision:200 date description:200)",
     "remove_drawing": "id confirm",
     "set_material_style": "material target_view target_scale curve(colour width) hatching(angle spacing colour width) fill remove surface(colour transparency reflectance roughness) remove_surface",
     "set_status": "ids status",
     "create_phase": "name:200 identification:200 description:200 schedule predefined_type start finish sequence_after",
     "assign_phase": "ids phase remove",
     "remove_phase": "id confirm",
-    "edit_type": "id name:200 predefined_type layers(material thickness category role) profile(profile x y radius wall flange fillet section outer_fillet edge_radius) material material_category",
+    "edit_type": "id name:200 predefined_type layers(material thickness category role:200) profile(profile x y radius wall flange fillet section outer_fillet edge_radius) material material_category",
     "create_site": "name:200 long_name:200 description:200 at elevation rotation",
     "create_grid": "name:200 container storeys rectangular(x_spacing x_count y_spacing y_count) radial(center radii angles start_angle end_angle inner outer) u_axes(tag start end arc(center radius start_angle end_angle)) v_axes(tag start end arc(center radius start_angle end_angle)) origin rotation",
     "edit_grid": "grid changes(tag move rename:200 add start end arc(center radius start_angle end_angle) remove)",
-    "create_dimension": "container points name:200 description:200",
+    "create_dimension": "container points name:200 description:200 drawing",
     "create_spatial": "ifc_class parent name:200 long_name:200 description:200 predefined_type object_type:200 usage_type at elevation rotation outline height",
     "set_entity_attributes": "id attributes",
     "add_to_assembly": "whole ids",
@@ -1048,6 +1051,7 @@ OPERATION_FIELDS = {
     "assign_work_calendar": "calendar ids remove",
     "move_opening": "id wall_id offset sill",
     "flip_fill": "ids flip",
+    "swap_fill": "id fill type width height sill side name:200",
     "update_coverings": "ids height under_slab",
     "set_constituents": "set name:200 description:200 constituents(name:200 material fraction category:200 description:200) ids",
     "set_shape_aspect": "id name:200 description:200 items remove",
@@ -1062,8 +1066,8 @@ OPERATION_FIELDS = {
     "create_fitting": "kind segments radius length name:200 type predefined_type",
     "append_element": "library element storey at z rotation name:200",
     "create_wall_framing": "id spacing thickness layer top_plates header name:200 material material_category",
-    "create_reinforcing_bar": "storey path diameter mandrel mark shape_code parameters count spacing direction surface predefined_type material part_of name:200",
-    "create_stirrups": "id spacing diameter mandrel mark shape_code parameters cover hook start end surface predefined_type material part_of name:200",
+    "create_reinforcing_bar": "storey path diameter mandrel mark:200 shape_code:200 parameters count spacing direction surface predefined_type material part_of name:200",
+    "create_stirrups": "id spacing diameter mandrel mark:200 shape_code:200 parameters cover hook start end surface predefined_type material part_of name:200",
     "create_alignment": "name:255 description:255 start direction horizontal(type length start_radius end_radius gravity_height) start_height vertical(type length start_gradient end_gradient) cant(type length left right) rail_head_distance start_station",
     "edit_alignment": "id name:255 description:255 start direction horizontal(type length start_radius end_radius gravity_height) start_height vertical(type length start_gradient end_gradient) cant(type length left right) rail_head_distance",
     "set_stationing": "id referents(distance station incoming_station name:255 increasing)",
@@ -1072,11 +1076,11 @@ OPERATION_FIELDS = {
     "create_structural_model": "name:200 description:200 predefined_type building",
     "create_structural_connection": "model name:200 description:200 at support(x y z rx ry rz) members",
     "create_structural_member": "model name:200 description:200 start end axis start_release end_release outline thickness predefined_type element",
-    "create_load_group": "model name:200 description:200 type action_type action_source coefficient purpose self_weight groups(id factor)",
+    "create_load_group": "model name:200 description:200 type action_type action_source coefficient purpose:200 self_weight groups(id factor)",
     "create_structural_load": "on group name:200 description:200 force end_force moment distance coordinates projected",
-    "edit_structural_item": "id name:200 description:200 at support(x y z rx ry rz) predefined_type axis start_release end_release thickness element force end_force moment distance coordinates projected group action_type action_source coefficient purpose self_weight groups(id factor)",
-    "create_resource": "name:200 kind identification:200 description:200 predefined_type parent tasks work usage quantity(value unit) costs(amount category unit_basis(value unit))",
-    "edit_resource": "resource name:200 identification:200 description:200 work usage quantity(value unit) costs(amount category unit_basis(value unit))",
+    "edit_structural_item": "id name:200 description:200 at support(x y z rx ry rz) predefined_type axis start_release end_release thickness element force end_force moment distance coordinates projected group action_type action_source coefficient purpose:200 self_weight groups(id factor)",
+    "create_resource": "name:200 kind identification:200 description:200 predefined_type parent tasks work usage quantity(value unit) costs(amount category:200 unit_basis(value unit))",
+    "edit_resource": "resource name:200 identification:200 description:200 work usage quantity(value unit) costs(amount category:200 unit_basis(value unit))",
     "assign_resource": "resource tasks remove",
     "create_objective": "name:200 description:200 source:200 grade qualifier aggregator metrics(name:200 benchmark value unit source:200 property(set name:200)) ids",
     "edit_objective": "objective name:200 description:200 source:200 grade qualifier aggregator metrics(name:200 benchmark value unit source:200 property(set name:200))",
@@ -1084,6 +1088,47 @@ OPERATION_FIELDS = {
     "remove_objective": "objective confirm",
 }
 # ---- the operations' fields: end ----
+
+
+class _Given(dict):
+    """A step's fields, which remembers the ones the operation has read (unused_fields); one that goes through them all, as a copy
+    does, has read them all."""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.read = set()
+
+    def __getitem__(self, key):
+        self.read.add(key)
+        return super().__getitem__(key)
+
+    def get(self, key, default=None):
+        self.read.add(key)
+        return super().get(key, default)
+
+    def __iter__(self):
+        self.read.update(super().keys())
+        return super().__iter__()
+
+    def keys(self):
+        self.read.update(super().keys())
+        return super().keys()
+
+    def items(self):
+        self.read.update(super().keys())
+        return super().items()
+
+    def values(self):
+        self.read.update(super().keys())
+        return super().values()
+
+    def given(self):
+        """The fields' names, without counting as read."""
+        return list(super().keys())
+
+    def plain(self, key):
+        """A field's value, without counting as read."""
+        return super().get(key)
 
 
 def _operation_fields(text):
@@ -1250,11 +1295,16 @@ def _cs_wall_solid(item):
     return None
 
 
-def _cs_wall_width(element):
-    """A wall's width in the plan, in file units, from its body when it is one of the forms wall_form reads; None otherwise."""
+def _cs_wall_body(element):
+    """A wall's body as _cs_wall_solid reads it, in the wall's coordinates and file units; None when it is of another form."""
     rep = getattr(element, "Representation", None)
     items = [i for r in (rep.Representations if rep is not None else ()) if (r.RepresentationIdentifier or "") == "Body" for i in (r.Items or ())]
-    form = _cs_wall_solid(_cs_wall_chain(items[0])[0]) if len(items) == 1 else None
+    return _cs_wall_solid(_cs_wall_chain(items[0])[0]) if len(items) == 1 else None
+
+
+def _cs_wall_width(element):
+    """A wall's width in the plan, in file units, from its body when it is one of the forms wall_form reads; None otherwise."""
+    form = _cs_wall_body(element)
     if form is None:
         return None
     return form["y1"] - form["y0"] if form["arc"] is None else abs(form["arc"]["parts"][0][2] - form["arc"]["parts"][1][2])
@@ -4935,9 +4985,23 @@ class _Units:
         x = curve.CoefficientsX or ()
         return len(x) == 2 and x[1] == 1 and bool(curve.CoefficientsY) and not curve.CoefficientsZ
 
-    def converted(self, factors):
+    def taken_units(self, source, top, added=False):
+        """The numbers of what was copied from another file (the STEP ids above top) put in this model's units (1.67.0). IfcOpenShell's
+        append_asset converts the lengths but not areas, volumes and angles, and its file.add (added) not a length that is a
+        property's value either."""
+        import ifcopenshell.util.unit as uu
+        size = lambda f, what: float(uu.calculate_unit_scale(f, what) or 1.0)  # noqa: E731
+        factors = {k: size(source, v[0]) / size(self.m, v[0]) for k, v in self.UNIT_KINDS.items() if k != "length" or added}
+        factors = {k: v for k, v in factors.items() if not math.isclose(v, 1.0, rel_tol=1e-9)}
+        length = factors.pop("length", None)
+        for some, valued in ((factors, False), ({"length": length} if length else {}, True)):
+            for e, i, value in list(self.converted(some, top, valued)) if some else ():
+                e[i] = value
+
+    def converted(self, factors, above=0, valued=False):
         """Every value that changes when the units do: yields (the instance, the attribute's index, its new value), and refuses a file
-        that holds a length or an angle in a form whose conversion is not sure. factors: {kind: what its numbers are multiplied by}."""
+        that holds a length or an angle in a form whose conversion is not sure. factors: {kind: what its numbers are multiplied by}.
+        Only the instances with a STEP id over `above` are looked at, and with valued only the values that name their own type."""
         by_measure = {m: factors[k] for k in factors for m in self.UNIT_KINDS[k][1]}
         length, angle = factors.get("length"), factors.get("angle")
         spatial = length is not None or angle is not None
@@ -4961,11 +5025,11 @@ class _Units:
                     derived[v.is_a()] = derived.get(v.is_a(), 0) + 1
                 k = by_measure.get(v.is_a())
                 return v if k is None else self.m.create_entity(v.is_a(), number(v.wrappedValue, k))
-            k = next((by_measure[n] for n, select in got.items() if not select and n in by_measure), None)
+            k = None if valued else next((by_measure[n] for n, select in got.items() if not select and n in by_measure), None)
             return v if k is None else number(v, k)
         for cls, found in attributes.items():
             for e in self.m.by_type(cls, False):
-                if e.is_a("IfcMeasureWithUnit") or e.is_a("IfcNamedUnit"):
+                if e.id() <= above or e.is_a("IfcMeasureWithUnit") or e.is_a("IfcNamedUnit") or valued and not (e.is_a("IfcProperty") or e.is_a("IfcAppliedValue")):
                     continue
                 if spatial and e.is_a("IfcPolynomialCurve") and self.measures_itself(e):
                     if length is not None:  # y of the x of the same unit: the n:th power's coefficient is a length to 1 - n
@@ -5009,7 +5073,7 @@ class _Units:
                     now = new(was, got)
                     if not self.same_value(was, now):
                         yield e, i, now
-        if length is not None:
+        if length is not None and not above:
             for c in self.m.by_type("IfcGeometricRepresentationContext", False):
                 if c.Precision is not None:
                     yield c, [a.name() for a in self.check_class(c.is_a()).all_attributes()].index("Precision"), number(c.Precision, length)
@@ -5400,7 +5464,9 @@ class _Many:
             try:
                 if not isinstance(item, dict) or "tool" in item or "tool" in common:
                     raise DataspatiumError("an item is an object of %s's fields, without tool" % name)
-                getattr(self, "op_" + name)(self.checked_fields({**common, **item}, name))
+                given = self.checked_fields({**common, **item}, name)
+                getattr(self, "op_" + name)(given)
+                self.unused_fields(given, name)
             except DataspatiumError as exc:
                 exc.args = ("items[%d]: %s" % (i, exc),)  # the same error, so that its global_id stays
                 raise
@@ -5501,7 +5567,7 @@ class _Landscape:
                 out.append(tuple(float(v) for v in p))
         if key == "outline" and len(out) > 1 and math.dist(out[0][:2], out[-1][:2]) < OUTLINE_MERGE:
             out.pop()
-        if len(out) < least or len(given) > self.MAX_OUTLINE + 1:
+        if len(out) < least or len(given) > self.MAX_OUTLINE:
             raise DataspatiumError("%s must be %d to %d different points seen from above" % (key, least, self.MAX_OUTLINE))
         return out
 
@@ -6340,8 +6406,8 @@ class _Calendars:
             if not isinstance(x, dict):
                 raise DataspatiumError("%s is {name, weekdays, hours, start, finish}" % at)
             days, hours = x.get("weekdays"), x.get("hours") or []
-            if days is not None and (not isinstance(days, (list, tuple)) or not days or any(isinstance(d, bool) or not isinstance(d, (int, float)) or d not in range(1, 8) for d in days)):
-                raise DataspatiumError("%s.weekdays is a list of the days of the week, 1 for Monday to 7 for Sunday, or null for every day" % at)
+            if days is not None and (not isinstance(days, (list, tuple)) or not 1 <= len(days) <= 7 or any(isinstance(d, bool) or not isinstance(d, (int, float)) or d not in range(1, 8) for d in days)):
+                raise DataspatiumError("%s.weekdays is a list of at most seven days of the week, 1 for Monday to 7 for Sunday, or null for every day" % at)
             if not isinstance(hours, (list, tuple)) or len(hours) > self.MAX_PERIODS or any(not isinstance(h, dict) for h in hours):
                 raise DataspatiumError("%s.hours is a list of at most %d {start, finish}, times of day HH:MM, or null for the whole day" % (at, self.MAX_PERIODS))
             periods = sorted((self.time_of_day(h.get("start"), "%s.hours[%d].start" % (at, k)), self.time_of_day(h.get("finish"), "%s.hours[%d].finish" % (at, k))) for k, h in enumerate(hours))
@@ -6594,7 +6660,8 @@ class _CostEdits:
 
 
 class _FillMoves:
-    """An opening moved to another wall with its door or window, and doors and windows flipped (1.60.0, catalogue 1.51.0)."""
+    """An opening moved to another wall with its door or window, and doors and windows flipped (1.60.0, catalogue 1.51.0) or swapped
+    for each other (1.67.0, catalogue 1.58.0)."""
 
     FLIPS = {"side": (1.0, -1.0), "hand": (-1.0, 1.0), "both": (-1.0, -1.0)}  # what a flip turns along the wall and across it
 
@@ -6733,6 +6800,98 @@ class _FillMoves:
         sides = [k for k in (1.0, -1.0) if sum(abs(y - k * half) <= self.u(0.002) for y in ys) >= 4]
         toward = 1.0 if _cs_dot(_cs_placement(e.ObjectPlacement)[1], frame[1]) > 0 else -1.0
         return toward if toward in sides else sides[0] if sides else 0.0
+
+    def op_swap_fill(self, op):
+        """A door made a window, a window a door, or either given another type of its own kind (id: it, or the opening it fills), in the
+        opening it stands in: both keep their GlobalIds and STEP ids, the opening its placement along the wall, and the door or window its
+        storey, classes, groups and relationships. fill is door or window (null: the type's, or the other kind); type is a door or window
+        type, whose size, shape and lining it takes, else it is drawn as create_opening draws one without a type. width, height and sill
+        (metres; the sill above the wall's base) are for one without a type or whose type has no size yet; null keeps what the opening has,
+        but another width goes around the same middle, a door stands on the wall's base, and a window's top stays at the height it had. It
+        opens toward the face it opened toward, or the one side names. The standard sets of its old class are fitted to the new one
+        (refit_sets), and the plan symbol is drawn anew when it had one. The opening must be of create_opening's form (opening_frame)."""
+        import ifcopenshell.util.element as el
+        e = self.entity(op.get("id"))
+        f = self.opening_frame(e)
+        opening, wall = f["opening"], f["wall"]
+        if len(f["fillings"]) != 1 or not (f["fillings"][0].is_a("IfcDoor") or f["fillings"][0].is_a("IfcWindow")):
+            raise DataspatiumError("opening %s holds %s: swap_fill takes an opening with one door or window; create_opening makes one with a door or a window in it"
+                                   % (self.element_label(opening), "nothing" if not f["fillings"] else "more than one door or window, or something else"))
+        e = f["fillings"][0]
+        fill = str(op.get("fill") or "").strip().lower() or None
+        if fill not in (None, "door", "window"):
+            raise DataspatiumError("fill must be door, window or null")
+        side = str(op.get("side") or "").strip().lower() or None
+        if side not in (None, "left", "right"):
+            raise DataspatiumError("side must be left or right (seen from the wall's start toward its end), or null to keep it")
+        was = "door" if e.is_a("IfcDoor") else "window"
+        typed, old = self.fill_type(op, fill), el.get_type(e)
+        fill = typed["fill"] if typed is not None else fill or ("window" if was == "door" else "door")
+        if fill == was and (typed is None or (old is not None and old.id() == typed["type"].id())):
+            raise DataspatiumError("%s is a %s%s already; give the other kind (fill) or another type" % (self.element_label(e), fill, " of that type" if typed is not None else ""))
+        # The size: the type's, else the one given, else the opening's; a window keeps its top and a door stands on the wall's base.
+        top = f["sill"] + f["height"]
+        width = typed["width"] if typed else _cs_num(op, "width", f["width"], positive=True)
+        if op.get("sill") is not None:
+            sill = _cs_num(op, "sill")
+        elif fill == "door":
+            sill = f["bz0"] if was == "window" else f["sill"]
+        else:
+            sill = None
+        height = typed["height"] if typed else _cs_num(op, "height", positive=True) if op.get("height") is not None else top - (f["sill"] if sill is None else sill)
+        if height <= 0:
+            raise DataspatiumError("sill %g m leaves no height under the top of the opening, %g m up; give height too" % (sill, top))
+        if sill is None:
+            sill = max(f["bz0"], top - height)
+        now = {"offset": f["offset"] + (f["width"] - width) / 2.0, "width": width, "height": height, "sill": sill}
+        self.check_within(e, f, now)
+        frame = self.fill_frame_in(opening, wall)[0]
+        if side is None:
+            side = "left" if _cs_dot(_cs_placement(e.ObjectPlacement)[1], frame[1]) > 0 else "right"
+        cls = "IfcDoor" if fill == "door" else "IfcWindow"
+        decl = self.schema_def().declaration_by_name(cls)
+        fills = self.class_fills(e, decl) if fill != was else {}
+        symbol = bool(self.plan_reps(e))
+        # Off its type and its shape, and the opening made the size, before it takes the new ones.
+        for rel in [r for r in (getattr(e, "IsTypedBy", None) or getattr(e, "IsDefinedBy", None) or ()) if r.is_a("IfcRelDefinesByType")]:
+            rest = [o for o in rel.RelatedObjects if o.id() != e.id()]
+            if rest:
+                rel.RelatedObjects = rest
+            else:
+                self.remove_relation(rel)
+        shape = e.Representation
+        leaf = self.u(0.05)
+        e.Representation = self.box(self.u(f["width"]), leaf, self.u(f["height"]), 0, -leaf / 2.0, 0)
+        self.drop(shape)
+        self.edit_opening(opening, {k: v for k, v in now.items() if abs(v - f[k]) > 1e-9})
+        if fill != was:
+            e = self.reclass(e, cls, fills)
+        for attribute in ("OperationType", "PartitioningType", "UserDefinedOperationType", "UserDefinedPartitioningType", "PredefinedType"):
+            if getattr(e, attribute, None) is not None:
+                setattr(e, attribute, None)
+        stood = e.ObjectPlacement
+        if typed is None:
+            e.ObjectPlacement = self.placement(opening.ObjectPlacement, *((0, 0, 0) if side == "left" else (self.u(width), 0, 0, -1.0, 0.0)))
+            self.predefined(e, "DOOR" if fill == "door" else "WINDOW")
+        else:
+            form = f["form"]
+            drawn = e.Representation
+            self.place_typed_fill(e, opening, wall, typed, self.wall_thickness(wall) * (f["cos"] if form["arc"] is None else 1.0), side)
+            self.drop(drawn)
+        self.drop(stood)
+        e.OverallWidth, e.OverallHeight = round(self.u(width), 9), round(self.u(height), 9)
+        if typed is not None:
+            self.relate_type(e, typed["type"])
+        if op.get("name") is not None:
+            e.Name = str(op["name"]).strip() or e.Name
+        self.refit_sets(e)
+        if symbol:
+            self.op_create_plan_symbols({"ids": [e.id()]})
+        self.slid.add(e.id())  # the spaces it bounds (fit_spaces)
+        if old is not None and not el.get_types(old):
+            self.note_once("type %s %r types nothing any more; purge_unused removes such types" % (old.is_a(), _ifc_text(old.Name) or ""))
+        for x in (e, opening, wall):
+            self.touch(x)
 
     def op_flip_fill(self, op):
         """Doors and windows (ids: them, or the openings they fill) flipped where they stand, keeping their GlobalIds and their openings:
@@ -11400,6 +11559,8 @@ class _Pipes:
             raise DataspatiumError("%s must name a pipe, duct or cable segment (IfcFlowSegment), not the %s %s" % (key, e.is_a(), self.element_label(e)))
         if getattr(e, "HasOpenings", None):
             raise DataspatiumError("%s has openings, which would not follow a changed length" % self.element_label(e))
+        self.own_shape(e)  # another may be drawn with it, or placed by its placement (1.67.0)
+        self.seat(e)
         run = self.world_run(e)
         run["was"] = (run["pts"][0], run["pts"][-1])
         if math.dist(*run["was"]) < 1e-6:
@@ -12047,20 +12208,38 @@ class _Takeovers:
         own.add(lib["file"].by_type("IfcProject")[0])
         halfway = dict(zip([p.id() for p, _w in parts], self.append_assets(own, lib["file"], [p for p, _w in parts])))
         holes = {i: own.by_guid(h.GlobalId) for i, h in filled.items()}
+        old = self.m.schema == "IFC2X3"  # append_asset leaves the ports there, which IfcRelConnectsPortToElement relates
+        loose = [(h, p.id()) for p, _w in parts for h in self.own_ports(p)] if old else []
+        between = self.append_assets(own, lib["file"], [h for h, _w in loose])
+        # The openings and ports, which IFC places in their element and another program may have placed in the storey or the world.
+        inner = [(own.by_guid(h.GlobalId), p.id(), _cs_compose(_cs_invert(frames[p.id()]), h_at[:3] + [[c * scale for c in h_at[3]]])) for p, _w in parts
+                 for h in [r.RelatedOpeningElement for r in (getattr(p, "HasOpenings", None) or ())] + self.own_ports(p)
+                 for h_at in [_cs_placement(getattr(h, "ObjectPlacement", None))] if h_at is not None and h.ObjectPlacement.is_a("IfcLocalPlacement")]
         kept = {x.id() for t in own.by_type("IfcTypeObject") for x in [t] + list(t.HasPropertySets or ())} | {x.id() for x in own.by_type("IfcProject")}
         for r in own.by_type("IfcRoot"):
             if r.id() not in kept:
                 r.GlobalId = ifcopenshell.guid.new()
         top = int(self.m.get_max_id() or 0)
         made = dict(zip(halfway, self.append_assets(self.m, own, list(halfway.values()))))
+        for (_h, w), port in zip(loose, self.append_assets(self.m, own, between)):
+            self.nest_port(made[w], port)
         self.adopt(top)
+        self.taken_units(lib["file"], top)
         holes = {i: self.m.by_guid(h.GlobalId) for i, h in holes.items()}
+        inner = [(self.m.by_guid(h.GlobalId), w, m) for h, w, m in inner]
         for rel in [r for r in self.m.by_type("IfcRelDefinesByType") if r.id() > top]:
             for other in (getattr(rel.RelatingType, "Types", None) or getattr(rel.RelatingType, "ObjectTypeOf", None) or ()):
                 if other.id() < rel.id():  # one relationship a type
                     other.RelatedObjects = list(other.RelatedObjects) + [x for x in rel.RelatedObjects if x not in other.RelatedObjects]
                     self.remove_relation(rel)
                     break
+        for h, w, m in inner:
+            local = m[:3] + [[self.u(v) for v in m[3]]]
+            if h.ObjectPlacement is not None and len(h.ObjectPlacement.PlacesObject) == 1:
+                h.ObjectPlacement.PlacementRelTo = made[w].ObjectPlacement
+                self.set_local(h.ObjectPlacement, local)
+            else:
+                h.ObjectPlacement = self.m.createIfcLocalPlacement(made[w].ObjectPlacement, self.matrix_axis(local))
         for p, whole in parts:
             e = made[p.id()]
             m = _cs_compose(move, frames[p.id()])
@@ -12850,8 +13029,8 @@ class _Grading:
         that the terrain stays closed and is as it was outside. The line is an alignment's (IFC 4.3), or a path [[x, y, z]] in the
         project's coordinates. The volumes are measured between the two surfaces (earth_volumes), those past the ends told by
         themselves, and earthworks writes them as cut_terrain does (note_earth)."""
+        import shapely
         from shapely.geometry import Polygon
-        from shapely.prepared import prep
         e = self.entity(op.get("id"))
         rep, item, points, triangles, flags = self.terrain_of(e)
         frame = _cs_placement(e.ObjectPlacement)
@@ -12876,20 +13055,18 @@ class _Grading:
         for x, y, z, left in places:
             rows.append([tuple(_cs_at(back, [self.u(x + left[0] * a), self.u(y + left[1] * a), self.u(z + b)])) for a, b in section])
             sides.append(turn(left))
-        far = [k for k, f in enumerate(flags) if f != -2]
-        ground = _GroundIndex(points, [triangles[k] for k in far], self.u(1.0))
+        beside = self.grade_beside(points, triangles, rows)
+        ground = _GroundIndex(points, [triangles[k] for k in beside if flags[k] != -2], self.u(1.0))
         spokes = self.grade_spokes(rows, sides, slope, ground, stops)
         ring = [s["toe"] for s in spokes]
         shape = Polygon([p[:2] for p in ring])
         if not shape.is_valid or not shape.exterior.is_ccw:
             raise DataspatiumError("the slopes run into each other, as inside a bend tighter than they are wide; give a steeper slope, or another stretch")
-        near = prep(shape.buffer(self.u(0.001)))
-        x0, y0, x1, y1 = shape.bounds
-        apart, close = [], []
-        for k, t in enumerate(triangles):
-            xs, ys = [points[i][0] for i in t], [points[i][1] for i in t]
-            off = max(xs) < x0 - self.u(0.01) or min(xs) > x1 + self.u(0.01) or max(ys) < y0 - self.u(0.01) or min(ys) > y1 + self.u(0.01)
-            (apart if off or not near.intersects(Polygon(list(zip(xs, ys)))) else close).append(k)
+        near = shape.buffer(self.u(0.001))
+        shapely.prepare(near)
+        close = [k for k, hit in zip(beside, shapely.intersects(near, shapely.polygons([[points[i][:2] for i in triangles[k]] for k in beside]))) if hit] if beside else []
+        chosen = set(close)
+        apart = [k for k in range(len(triangles)) if k not in chosen]
         out, out_flags = [triangles[k] for k in apart], [flags[k] for k in apart]
         points, close, close_flags = self.grade_opened(points, [triangles[k] for k in close], [flags[k] for k in close], shape, rows[0][0])
         points, close, close_flags, inside = self.terrain_split(points, close, close_flags, [p[:2] for p in ring])
@@ -12967,6 +13144,25 @@ class _Grading:
                         stops.append(d)
                 at += legs[n]
         return out, stops
+
+    def grade_beside(self, points, triangles, rows):
+        """The triangles that the road or a slope from it, GRADE_FAR long at most, can reach, by their places in a grid (1.67.0): of a large
+        terrain only a strip along the line is looked at closer. A few beyond it are among them."""
+        size = self.u(self.GRADE_FAR / 4.0)
+        cells = set()
+        for row in rows:
+            for a, b in zip(row, row[1:]):
+                n = max(1, math.ceil(math.dist(a[:2], b[:2]) / size))
+                cells.update((math.floor((a[0] + (b[0] - a[0]) * k / n) / size), math.floor((a[1] + (b[1] - a[1]) * k / n) / size)) for k in range(n + 1))
+        # The slope's reach is four cells and part of one, and a triangle smaller than a cell reaches into the next.
+        wide = range(-6, 7)
+        cells = {(i + di, j + dj) for i, j in cells for di in wide for dj in wide}
+        out = []
+        for k, (i, j, m) in enumerate(triangles):
+            a, b, c = points[i], points[j], points[m]
+            if (a[0] // size, a[1] // size) in cells or max(a[0], b[0], c[0]) - min(a[0], b[0], c[0]) > size or max(a[1], b[1], c[1]) - min(a[1], b[1], c[1]) > size:
+                out.append(k)
+        return out
 
     def grade_spokes(self, rows, sides, slope, ground, stops):
         """Round the section's rows, counter-clockwise seen from above, the slope's lines from its edge to the ground: [{row, col, toe, end}], toe
@@ -13108,10 +13304,16 @@ class _Grading:
         """(cut, fill) in m³ between two surfaces that are not of the same triangles: earth_volumes over their pieces."""
         old = _GroundIndex(points, was, self.u(1.0))
         before, after, pieces, tiny = [], [], [], self.u(1e-4) ** 2
+        boxes = [(min(a[0], b[0], c[0]), min(a[1], b[1], c[1]), max(a[0], b[0], c[0]), max(a[1], b[1], c[1])) for a, b, c in (old.corners(k) for k in range(len(was)))]
         for t in new:
             mine = [points[i] for i in t]
             top = _terrain_plane(*mine)
+            xs, ys = [p[0] for p in mine], [p[1] for p in mine]
+            x0, y0, x1, y1 = min(xs), min(ys), max(xs), max(ys)
             for k in old.beside(mine):
+                box = boxes[k]
+                if box[0] > x1 or box[1] > y1 or box[2] < x0 or box[3] < y0:
+                    continue
                 theirs = old.corners(k)
                 if abs((theirs[1][0] - theirs[0][0]) * (theirs[2][1] - theirs[0][1]) - (theirs[1][1] - theirs[0][1]) * (theirs[2][0] - theirs[0][0])) < tiny:
                     continue
@@ -13146,12 +13348,19 @@ class _GroundIndex:
         xs, ys = [points[i][0] for t in triangles for i in t], [points[i][1] for t in triangles for i in t]
         span = max(max(xs) - min(xs), max(ys) - min(ys)) if xs else metre
         self.size = max(span / max(1.0, min(512.0, math.sqrt(len(triangles) / 2.0))), metre * 0.01)
-        for k, t in enumerate(triangles):
-            for key in self.keys([points[i] for i in t]):
-                self.cells.setdefault(key, []).append(k)
+        size, cells = self.size, self.cells
+        for k, (i, j, m) in enumerate(triangles):
+            a, b, c = points[i], points[j], points[m]
+            ys = range(int(min(a[1], b[1], c[1]) // size), int(max(a[1], b[1], c[1]) // size) + 1)
+            for x in range(int(min(a[0], b[0], c[0]) // size), int(max(a[0], b[0], c[0]) // size) + 1):
+                for y in ys:
+                    if (x, y) in cells:
+                        cells[x, y].append(k)
+                    else:
+                        cells[x, y] = [k]
 
     def keys(self, corners):
-        cell = lambda v: math.floor(v / self.size)
+        cell = lambda v: int(v // self.size)
         xs, ys = [p[0] for p in corners], [p[1] for p in corners]
         return [(i, j) for i in range(cell(min(xs)), cell(max(xs)) + 1) for j in range(cell(min(ys)), cell(max(ys)) + 1)]
 
@@ -13165,7 +13374,7 @@ class _GroundIndex:
     def at(self, x, y):
         """The ground's height, None where there is none."""
         top = None
-        for k in self.cells.get((math.floor(x / self.size), math.floor(y / self.size)), ()):
+        for k in self.cells.get((int(x // self.size), int(y // self.size)), ()):
             a, b, c = self.corners(k)
             d = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
             if not d:
@@ -13999,7 +14208,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         change_type {ids, type}
             occurrences given another type of their class, in place: a wall or slab of create_wall's or create_slab's form takes the
             type's layers and thickness (edit_element's type), and other elements, whose shape is their own, the type alone; a door
-            or window, whose shape is its type's, is refused with what to do instead (op_change_type).
+            or window, whose shape is its type's, is refused: swap_fill gives it another type (op_change_type).
         purge_unused {confirm}
             what nothing uses any more removed: types without occurrences that no library declares, material layer, profile and
             constituent sets and material lists that nothing uses, then materials that only their own properties, representations
@@ -14637,6 +14846,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             an opening with its door or window moved to another wall, GlobalIds kept (_FillMoves).
         flip_fill {ids, flip: side | hand | both}
             doors and windows opening toward the other face, or with their hinges at the other jamb.
+        swap_fill {id, fill: door | window, type, width, height, sill, side, name}
+            a door made a window, a window a door, or either given another type, in its opening (catalogue 1.58.0).
         update_coverings {ids, height, under_slab}
             floorings and ceilings fitted to their rooms as they are now (_CoveringFits).
         set_constituents {set, name, description, constituents: [{name, material, fraction, category, description}], ids}
@@ -14731,6 +14942,21 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             the ground formed under a road along a line, with slopes to the ground beside it (_Grading).
         remove_properties {pset}
             finds quantities in a set of any name.
+
+    Since 1.67.0 (catalogue 1.58.0):
+
+        copy_elements {storeys}
+            a copy of each element in each storey named, in the same place in its plane.
+        define_type, edit_fill_type {operation: NOTDEFINED}
+            a door whose leaf moves in a way that is not known.
+        set_revisions {document, revisions: [{revision, date, description}]}
+            the issues of a sheet's or a drawing's document, the oldest first.
+        create_dimension {drawing}
+            a dimension attached to a drawing, in its group and its sub-context.
+        update_drawing, remove_drawing, drawing_facts
+            take a drawing as Bonsai stores it; a change writes it IFC's way.
+        delete_elements
+            takes a broken record that nothing refers to.
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective")
@@ -14777,6 +15003,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         self._base = None  # {STEP id: (GlobalId, class)} of every rooted object before the first apply, for guid_changes
         self.guid_changes = []  # the base's objects that are gone or have another GlobalId after the whole change set (base_changes, 1.59.0)
         self.notes = []  # what an operation could not do in the file's schema, for the report
+        self.copies = []  # copy_building's (the original's GlobalId, its copy's)
         self.n_created = 0
         owners = model.by_type("IfcOwnerHistory")
         self.owner = owners[0] if owners else None
@@ -16551,6 +16778,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
     # opening's face overlaps its wall's, which is not cut, and names it as ParentBoundary (IFC4 and later).
     BOUND_CLASSES = ("IfcWall", "IfcSlab", "IfcDoor", "IfcWindow", "IfcOpeningElement", "IfcVirtualElement")
     BOUND_EPS = 1e-5  # metres: how near a wall's face a stretch of the outline inside the walls must lie to be that face
+    BOUND_FACE = 0.001  # metres: how far the outline may lie from a wall's face and still run along it, as rounded coordinates do
     BOUND_MIN = 0.01  # metres: the narrowest face written
     BOUND_TOUCH = 0.05  # metres: how far a wall may stand from a space, or a slab from its floor or top, and still bound it
 
@@ -16769,7 +16997,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         out = []
         for w in _storey_bounds(storey, self.scale):  # a room separation line too (1.33.0), of no thickness
             try:
-                line = _topo_axis(w, self.scale)
+                line = _topo_middle(w, self.scale)
                 width = (0.0 if w.is_a("IfcVirtualElement") else _topo_thickness(w, self.scale)) if line else None
             except Exception:
                 line = None
@@ -16903,7 +17131,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                         continue  # a line of no thickness bounds the space on its side only
                     fa = (a[0] + n[0] * sign * w["w"] / 2.0, a[1] + n[1] * sign * w["w"] / 2.0)
                     fb = (fa[0] + d[0] * length, fa[1] + d[1] * length)
-                    hit = edge.intersection(LineString([fa, fb]).buffer(eps, cap_style="flat"))
+                    hit = edge.intersection(LineString([fa, fb]).buffer(self.BOUND_FACE, cap_style="flat"))
                     spans = []
                     for g in getattr(hit, "geoms", [hit]):
                         ts = [(c[0] - fa[0]) * d[0] + (c[1] - fa[1]) * d[1] for c in getattr(g, "coords", ())]
@@ -18601,7 +18829,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         what was not copied: walls are joined anew where they meet (join_walls) and spaces get their boundaries anew. The spatial structure, types and anything but a product are refused. Each element given gets a ref to its
         copy, in the order given; what is copied with it is listed as created too. Since 1.33.0 the copies can be turned by angle
         degrees, counter-clockwise seen from above, about the vertical line through about ([x, y] metres in the storey's plane), as
-        rotate_elements turns, before they are moved by dx, dy, dz; a whole turn turns nothing."""
+        rotate_elements turns, before they are moved by dx, dy, dz; a whole turn turns nothing. Since 1.67.0 storeys lists storeys to
+        copy to, one copy of each element for each: it lies in that storey where the element lies in its own (settle_in), and dx, dy, dz
+        and about are in that storey's plane. The refs come a storey at a time, in the order the storeys are given."""
         dx, dy, dz = _cs_num(op, "dx", 0.0), _cs_num(op, "dy", 0.0), _cs_num(op, "dz", 0.0)
         angle = _cs_num(op, "angle", 0.0, unit="degrees")
         if not math.isfinite(angle):
@@ -18609,9 +18839,11 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         turns = abs(math.remainder(angle, 360.0)) >= 1e-9
         if op.get("about") is not None:
             about = _cs_xy(op.get("about"), "about")
+            if not turns:
+                self.note_once("copy_elements: about given but not used here: without angle the copies are not turned")
         elif turns:
             raise DataspatiumError("about is missing: the copies turn about the vertical line through a point [x, y] (metres) in the storey's plane")
-        given, group = [], []
+        given, group, storeys = [], [], self.copy_storeys(op.get("storeys"))
         for e in self.elements(op):
             if not e.is_a("IfcProduct") or (e.is_a("IfcSpatialStructureElement") and not e.is_a("IfcSpace")) or e.is_a("IfcSpatialZone") or (e.is_a("IfcAnnotation") and not self.is_dimension(e)) or e.is_a("IfcGrid"):
                 raise DataspatiumError("%s #%d %r is not copied: copy_elements copies elements, spaces and dimensions, not other annotations, the site, the building, the storeys, grids or types"
@@ -18628,7 +18860,85 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         for e in group:
             if not self.movable(e):
                 raise DataspatiumError("element %d has no local placement to copy" % e.id())
-        if not (dx or dy or dz or turns):
+        if len(given) * len(storeys) > self.MAX_IDS:
+            raise DataspatiumError("at most %d copies in one step; %d elements to %d storeys make %d" % (self.MAX_IDS, len(given), len(storeys), len(given) * len(storeys)))
+        homes = {e.id(): self.copied_from(e, ids) for e in tops} if storeys != [None] else {}
+        for storey in storeys:
+            if storey is not None and not (dx or dy or dz or turns):
+                here = next((e for e in tops if homes[e.id()] == storey), None)
+                if here is not None:
+                    raise DataspatiumError("%s #%d %r is in storey %s, so the copy would lie on it; leave that storey out of storeys, or give dx, dy or dz"
+                                           % (here.is_a(), here.id(), _ifc_text(here.Name) or "", self.storey_label(storey)))
+            self.copy_group(given, group, tops, homes, storey, (dx, dy, dz), about if turns else None, angle)
+
+    def copy_storeys(self, given):
+        """copy_elements' storeys: the storeys to copy to, each by its name, building/storey, GlobalId, STEP id or ref; [None], the
+        elements' own, for null. One listed twice is refused."""
+        if given is None:
+            return [None]
+        if not isinstance(given, (list, tuple)) or not given:
+            raise DataspatiumError("storeys must be a list of the storeys to copy to, or null for the elements' own")
+        out = []
+        for s in given:
+            if s is None or isinstance(s, bool) or (isinstance(s, str) and not s.strip()):
+                raise DataspatiumError("each of storeys names a storey: its name, building/storey, GlobalId, id or ref")
+            e = self.entity(s) if isinstance(s, int) or s in self.refs else self.storey(s)
+            if not e.is_a("IfcBuildingStorey"):
+                raise DataspatiumError("storeys must name storeys (IfcBuildingStorey), not %s #%d" % (e.is_a(), e.id()))
+            if e in out:
+                raise DataspatiumError("storey %s is listed twice in storeys" % self.storey_label(e))
+            out.append(e)
+        return out
+
+    def copied_from(self, e, ids):
+        """The storey that e, a product to copy to other storeys, lies in; refused where its copy could not lie alone in another: a part
+        of a whole, an opening, a door or a window that is not copied with its whole or its wall, and what is in no storey."""
+        what = "%s #%d %r" % (e.is_a(), e.id(), _ifc_text(getattr(e, "Name", None)) or "")
+        held = next((r.RelatingBuildingElement for r in (getattr(e, "VoidsElements", None) or ())), None) \
+            or next((r.RelatingOpeningElement for r in (getattr(e, "FillsVoids", None) or ())), None) or (None if e.is_a("IfcSpace") else self.whole_of(e))
+        if held is not None and held.id() not in ids:
+            raise DataspatiumError("%s is copied to another storey with what holds it (%s #%d), not alone" % (what, held.is_a(), held.id()))
+        c = self.space_storey(e) if e.is_a("IfcSpace") else self.container(e)
+        if c is not None and c.is_a("IfcSpace"):
+            c = self.space_storey(c)
+        if c is None or not c.is_a("IfcBuildingStorey"):
+            raise DataspatiumError("%s lies in no storey, so it has no place in another storey to be copied to" % what)
+        return c
+
+    def settle_in(self, e, new, storey, copies):
+        """Put new, the copy of e, in a storey: contained there (or in the copy of the space e is in), a space
+        aggregated in it, and referenced in none of the storeys e is referenced in."""
+        import ifcopenshell.guid
+        def swap(name, one, many, to):  # new taken out of the relationship copy_class put it in, and into the one of `to`
+            for r in [r for r in self.m.get_inverse(new) if r.is_a(name) and new in (getattr(r, many) or ())]:
+                rest = [x for x in getattr(r, many) if x != new]
+                if rest:
+                    setattr(r, many, rest)
+                else:
+                    self.m.remove(r)
+            if to is None:
+                return
+            rel = next((r for r in self.m.get_inverse(to) if r.is_a(name) and getattr(r, one) == to), None)
+            if rel is None:
+                self.m.create_entity(name, GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, **{one: to, many: [new]})
+            else:
+                setattr(rel, many, list(getattr(rel, many)) + [new])
+        swap("IfcRelReferencedInSpatialStructure", "RelatingStructure", "RelatedElements", None)
+        if e.is_a("IfcSpace"):
+            whole = self.whole_of(e)
+            if whole is not None and whole.is_a("IfcBuildingStorey"):
+                swap("IfcRelAggregates", "RelatingObject", "RelatedObjects", storey)
+        else:
+            held = next((r.RelatingStructure for r in (getattr(e, "ContainedInStructure", None) or ())), None)
+            if held is not None:
+                swap("IfcRelContainedInSpatialStructure", "RelatingStructure", "RelatedElements", copies.get(held.id()) or storey)
+
+    def copy_group(self, given, group, tops, homes, storey, moved, about, angle):
+        """One copy of each of the elements given (group: with what goes with them, tops: those whose copies bring the others), in their own storeys or in storey, turned
+        by angle about the point `about` (None: not) and moved by (dx, dy, dz)."""
+        dx, dy, dz = moved
+        turns = about is not None
+        if not (dx or dy or dz or turns) and storey is None:
             self.note_once("the copies lie where the elements they were copied from lie: move or mirror them next")
         d = (self.u(dx), self.u(dy), self.u(dz))
         top, copies = int(self.m.get_max_id() or 0), {}
@@ -18644,6 +18954,25 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 pl.PlacementRelTo = host.ObjectPlacement
         self.copy_connections(copies)
         self.owner_copies(top)
+        if storey is not None:
+            for e in tops:
+                new, home = copies[e.id()], homes[e.id()]
+                rel, there = getattr(e.ObjectPlacement, "PlacementRelTo", None), getattr(storey, "ObjectPlacement", None)
+                if rel is not None and there is not None and rel == home.ObjectPlacement and new.ObjectPlacement.is_a("IfcLocalPlacement"):
+                    new.ObjectPlacement.PlacementRelTo = there  # the copy's own place in its storey is the element's in its
+                elif home != storey:
+                    at, own = _cs_placement(getattr(home, "ObjectPlacement", None)), _cs_placement(e.ObjectPlacement)
+                    if at is None or own is None:
+                        raise DataspatiumError("%s #%d has a placement that cannot be laid in another storey" % (e.is_a(), e.id()))
+                    spot = self.matrix_placement(there, _cs_compose(_cs_invert(at), own))
+                    old = new.ObjectPlacement
+                    for r in list(self.m.get_inverse(old)):  # what is placed in the copy stays placed in it
+                        if r.is_a("IfcLocalPlacement") and r.PlacementRelTo == old:
+                            r.PlacementRelTo = spot
+                    new.ObjectPlacement = spot
+                    self.drop(old)
+            for k, new in copies.items():
+                self.settle_in(self.m.by_id(k), new, storey, copies)
         if dx or dy or dz or turns:
             made = list(copies.values())
             for new in made:
@@ -19102,7 +19431,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         it, for fit_spaces."""
         if wall.id() not in self.moved:
             try:
-                self.moved[wall.id()] = (_topo_axis(wall, self.scale), _topo_thickness(wall, self.scale))
+                self.moved[wall.id()] = (_topo_middle(wall, self.scale), _topo_thickness(wall, self.scale))
             except Exception:
                 self.moved[wall.id()] = (None, None)
 
@@ -19162,7 +19491,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 w = self.m.by_id(i)
             except Exception:
                 continue  # deleted later in the change set
-            new, now = _topo_axis(w, self.scale), _topo_thickness(w, self.scale)
+            new, now = _topo_middle(w, self.scale), _topo_thickness(w, self.scale)
             if not axis or not new:
                 if getattr(w, "ProvidesBoundaries", None):
                     self.note_once("wall %s bounds spaces whose outlines stay as they were: the app cannot follow its axis" % self.element_label(w))
@@ -19767,11 +20096,12 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         return out
 
     def follow(self, opening, before, loose):
-        """Move the doors and windows of loose_fillings as the opening moved from the absolute matrix `before`."""
+        """Move the doors and windows of loose_fillings as the opening moved from the absolute matrix `before`, and tell of all in it."""
         turn = _cs_compose(_cs_placement(opening.ObjectPlacement), _cs_invert(before))
         for x, m in loose:
             self.set_local(x.ObjectPlacement, _cs_compose(_cs_invert(_cs_placement(x.ObjectPlacement.PlacementRelTo)), _cs_compose(turn, m)))
-            self.touch(x)
+        for r in getattr(opening, "HasFillings", None) or ():  # also those placed in it, which move with it: told as changed
+            self.touch(r.RelatedBuildingElement)
 
     def set_axis(self, f, line):
         """Draw a wall's Axis (wall_frame) anew as a polyline through two points of its own coordinates (file units)."""
@@ -19900,6 +20230,15 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 "offset": box[0] * s, "width": (box[1] - box[0]) * s, "sill": box[2] * s, "height": (box[3] - box[2]) * s / cos,
                 "bx0": bx0 * s, "bx1": bx1 * s, "bz0": bz * s, "bz1": (bz + form["height"]) * s}
 
+    def check_within(self, e, f, new):
+        """A DataspatiumError when an opening of the offset, width, sill and height of new would reach beyond the body of its wall
+        (f: opening_frame)."""
+        wall = f["wall"]
+        bx0, bx1, bz0, bz1 = f["bx0"], f["bx1"], f["bz0"], f["bz1"]
+        if new["offset"] < bx0 - 0.001 or new["offset"] + new["width"] > bx1 + 0.001 or new["sill"] < bz0 - 0.001 or new["sill"] + new["height"] * f["cos"] > bz1 + 0.001:
+            raise DataspatiumError("%s #%d would reach beyond wall #%d %r, whose body runs from %.3g to %.3g m from its start and from %.3g to %.3g m up; give an offset, width, sill and height within it"
+                                   % (e.is_a(), e.id(), wall.id(), _ifc_text(wall.Name) or "", bx0, bx1, bz0, bz1))
+
     def edit_opening(self, e, op):
         """edit_element on an opening (opening_frame) or the door or window in it: offset (metres from the wall's start, along it), sill
         (above the wall's base), width and height, the opening and its doors and windows together; the opening must stay within the
@@ -19922,10 +20261,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         offset, width, sill, height = f["offset"], f["width"], f["sill"], f["height"]
         new = {k: (_cs_num(op, k, positive=k in ("width", "height")) if op.get(k) is not None else v)
                for k, v in (("offset", offset), ("width", width), ("sill", sill), ("height", height))}
-        bx0, bx1, bz0, bz1 = f["bx0"], f["bx1"], f["bz0"], f["bz1"]
-        if new["offset"] < bx0 - 0.001 or new["offset"] + new["width"] > bx1 + 0.001 or new["sill"] < bz0 - 0.001 or new["sill"] + new["height"] * f["cos"] > bz1 + 0.001:
-            raise DataspatiumError("%s #%d would reach beyond wall #%d %r, whose body runs from %.3g to %.3g m from its start and from %.3g to %.3g m up; give an offset, width, sill and height within it"
-                                   % (e.is_a(), e.id(), wall.id(), _ifc_text(wall.Name) or "", bx0, bx1, bz0, bz1))
+        self.check_within(e, f, new)
         resize = abs(new["width"] - width) > 1e-9 or abs(new["height"] - height) > 1e-9
         boxes = [item]
         for x in fillings:
@@ -21490,12 +21826,37 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             out += list(e.DocumentReferences or ())
         return out + [e]
 
+    def broken_record(self, e):
+        """What a record lacks that its class requires, "Name is $" or "Items holds 0, at least 1", or None when it has all of it."""
+        import ifcopenshell.ifcopenshell_wrapper as w
+        decl = self.check_class(e.is_a())
+        for a, derived in zip(decl.all_attributes(), decl.derived()):
+            if a.optional() or derived:
+                continue
+            value = getattr(e, a.name())
+            if value is None:
+                return "%s is $" % a.name()
+            t = a.type_of_attribute()
+            while isinstance(t, w.named_type) and t.declared_type().as_type_declaration() is not None:
+                t = t.declared_type().as_type_declaration().declared_type()
+            if isinstance(t, w.aggregation_type) and isinstance(value, tuple) and len(value) < t.bound1():
+                return "%s holds %d, at least %d" % (a.name(), len(value), t.bound1())
+        return None
+
     def check_resources(self, resources):
         """The resources delete_elements takes (DELETED_RESOURCES), each used by nothing that would be left broken: a material in a
-        layer, a profile or a constituent set, or in a list, is the type's or the element's to change first."""
+        layer, a profile or a constituent set, or in a list, is the type's or the element's to change first. Any other record goes
+        only when it is broken (broken_record) and nothing refers to it, such as an IfcShapeRepresentation of nothing but $."""
         for e in resources:
             if not any(e.is_a(c) for c in self.DELETED_RESOURCES):
-                raise DataspatiumError("#%d is an %s: delete_elements deletes objects, materials, documents, classes and library references, not other resources" % (e.id(), e.is_a()))
+                lacks = self.broken_record(e)
+                if lacks is None:
+                    raise DataspatiumError("#%d is an %s: delete_elements deletes objects, materials, documents, classes and library references, and of other records only one that is broken and that nothing refers to; this one has all its class requires" % (e.id(), e.is_a()))
+                users = sorted(self.m.get_inverse(e), key=lambda u: u.id())
+                if users:
+                    raise DataspatiumError("#%d, an %s that is broken (%s), is referred to by %s%s: delete or mend what refers to it first" % (
+                        e.id(), e.is_a(), lacks, ", ".join("%s #%d" % (u.is_a(), u.id()) for u in users[:3]), " and %d more" % (len(users) - 3) if len(users) > 3 else ""))
+                continue
             for x in self.resources_below(e):
                 for user in self.m.get_inverse(x):
                     if user.is_a("IfcRelAssociatesDocument") and any(self.is_drawing(o) for o in user.RelatedObjects or ()):
@@ -21542,6 +21903,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             self.deleted.append(self.record(x))
             if users:
                 self.notes.append("%s was taken off %s" % (label, self.counted({o.id(): o for o in users}.values())))
+            if not any(x.is_a(c) for c in self.DELETED_RESOURCES):
+                self.notes.append("the broken record #%d (%s), which nothing referred to, was removed" % (x.id(), x.is_a()))
             above = getattr(x, "ReferencedSource", None) or getattr(x, "ReferencedDocument", None) or getattr(x, "ReferencedLibrary", None)
             if above is not None:
                 self.m.remove(x)
@@ -21812,6 +22175,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             site.Name = site_name
         self.touch(site)
         if crs is None:
+            if rotation:
+                self.note_once("set_site: rotation given but not used here: it turns the model on the map, which needs a crs")
             return
         if self.m.schema == "IFC2X3":
             self.conversion_sets({"eastings": eastings, "northings": northings, "height": 0.0 if elevation is None else elevation,
@@ -22423,10 +22788,15 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                         out_flags.append(flags[k] if flags[k] < 0 else 0)
         # A triangle left whole beside a split one may have a new point on its edge: fan it from its centre, on its own plane.
         if added:
-            loose = {i: pts[i] for i in sorted(added)}
+            loose = sorted((pts[i][0], i) for i in added)  # by their x, so that a triangle looks only at those over or under it
+            fine_edge = self.u(1e-9)
             for n in touched + sorted(n for n in inside if all(i < len(points) for i in out_tris[n])):
                 t = out_tris[n]
-                ring = _terrain_ring([pts[i] for i in t], list(t), loose, self.u(1e-9))  # on its edge as the pieces beyond it have it
+                xs = [pts[i][0] for i in t]
+                strip = loose[bisect.bisect_left(loose, (min(xs) - fine_edge, -1)):bisect.bisect_right(loose, (max(xs) + fine_edge, len(pts)))]
+                if not strip:
+                    continue
+                ring = _terrain_ring([pts[i] for i in t], list(t), {i: pts[i] for i in sorted(i for _, i in strip)}, fine_edge)  # on its edge as the pieces beyond it have it
                 if ring is None:
                     continue
                 a, b, c = (pts[i] for i in t)
@@ -23388,8 +23758,19 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         representation is a polyline through the points (annotation_curve) in an IfcGeometricCurveSet: in plan, 2D in the Plan
         context's Annotation sub-context (Annotation2D), when all the points lie at one height; else 3D in the Model context's
         Annotation sub-context (GeometricSet). Name and Description are the optional name and description. delete_elements removes
-        it as it removes any product."""
+        it as it removes any product. With drawing (its name, GlobalId, id or ref) it is that drawing's: in the drawing's IfcGroup,
+        and drawn in 3D in the sub-context of its view and scale, as the drawing's labels are, so that remove_drawing takes it along."""
         container = self.grid_container(op.get("container"), "dimension")
+        parts = context = None
+        if op.get("drawing") is not None:
+            self.drawing_schema()
+            drawing = self.drawing_of(op["drawing"])
+            parts = self.drawing_parts(drawing)
+            context = parts["context"]
+            if parts["assigns"] is None:
+                raise DataspatiumError("the drawing #%d %r has no group (IfcGroup) for the dimension to be in" % (drawing.id(), _ifc_text(drawing.Name) or ""))
+            if context is None and (parts["view"] not in self.DRAWING_VIEWS or parts["scale"] is None):
+                raise DataspatiumError("the drawing #%d %r states no view and scale to draw the dimension in: give it target_view and target_scale with update_drawing first" % (drawing.id(), _ifc_text(drawing.Name) or ""))
         pts = self.dimension_points(op.get("points"))
         name = str(op.get("name") or "").strip()[:self.IFC_TEXT] or None
         description = str(op.get("description") or "").strip()[:self.IFC_TEXT] or None
@@ -23404,21 +23785,27 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         parent = getattr(container, "ObjectPlacement", None)
         e.ObjectPlacement = (self.project_placement(parent, x0, y0, z0) if _cs_placement(parent) is not None
                              else self.placement(None, self.u(x0), self.u(y0), self.u(z0)))
-        if flat:
+        if parts is not None and context is None:  # another program's drawing: IFC's own place for its view and scale
+            context = self.drawing_context(parts["view"], parts["scale"])
+        if flat and context is None:
             coords = [(self.u(x - x0), self.u(y - y0)) for x, y, _ in pts]
             rep = self.m.createIfcShapeRepresentation(self.plan_annotation_context(), "Annotation", "Annotation2D",
                                                       [self.m.createIfcGeometricCurveSet([self.annotation_curve(coords)])])
         else:
             coords = [(self.u(x - x0), self.u(y - y0), self.u(z - z0)) for x, y, z in pts]
-            rep = self.m.createIfcShapeRepresentation(self.model_annotation_context(), "Annotation", "GeometricSet",
+            rep = self.m.createIfcShapeRepresentation(context or self.model_annotation_context(), "Annotation", "GeometricSet",
                                                       [self.m.createIfcGeometricCurveSet([self.annotation_curve(coords)])])
         e.Representation = self.m.createIfcProductDefinitionShape(None, None, [rep])
         self.contain(e, container)
         self.register(e, container)
+        if parts is not None:
+            parts["assigns"].RelatedObjects = list(parts["assigns"].RelatedObjects) + [e]
+            self.touch(parts["group"])
         length = sum(math.dist(a, b) for a, b in zip(pts, pts[1:]))
         n = len(pts) - 1
         self.notes.append("dimension of %d points, %g m along its %s, in %s (%s)" % (
-            len(pts), round(length, 3), "stretch" if n == 1 else "%d stretches" % n, self.home_label(container), "in plan" if flat else "in 3D"))
+            len(pts), round(length, 3), "stretch" if n == 1 else "%d stretches" % n, self.home_label(container),
+            "on the drawing %r" % (_ifc_text(drawing.Name) or "") if parts is not None else "in plan" if flat else "in 3D"))
 
     def building_place(self, op):
         """create_building's and copy_building's name, at, elevation and rotation, checked: (name, x, y, z, angle) in metres and
@@ -23731,7 +24118,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         its shape mirrored in its own coordinates (mirror_shape), so walls, their layers, openings, doors and windows with or without
         a type, slabs, roofs, spaces, coverings and the parts of assemblies lie where their mirror images lie; a wall runs from the
         mirror image of its end to that of its start, keeping create_wall's form, and a door opens to the other hand. Grids are not copied, nor spatial elements in the building other than
-        storeys, which notes say. A note lists each original's GlobalId with its copy's. Everything is checked before anything is
+        storeys, which notes say. A note counts what was copied, and self.copies holds each original's GlobalId with its copy's,
+        [(original, copy)], for whoever needs to follow an element into the copy. Everything is checked before anything is
         made, and should the copy still fail on the way, what it made is removed again (undo_since)."""
         given = op.get("id")
         if given is None or isinstance(given, bool) or (isinstance(given, str) and not given.strip()):
@@ -23889,9 +24277,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             if e.id() > top and e.id() not in known:
                 self.register(e, self.space_storey(e) if e.is_a("IfcSpace") else self.container(e), ref=False)
         pairs = [(src, nb)] + [(s, twin[s.id()]) for s in plan["storeys"]] + [(self.m.by_id(i), c) for i, c in copies.items()]
-        self.notes.append("copy_building copied building %r as %r%s: %d storeys and %d elements and spaces; GlobalIds, the original's > the copy's: %s"
-                          % (_ifc_text(src.Name), name, " mirrored" if mirror else "", len(plan["storeys"]), len(copies),
-                             ", ".join("%s > %s" % (o.GlobalId, c.GlobalId) for o, c in pairs)))
+        self.copies += [(o.GlobalId, c.GlobalId) for o, c in pairs]
+        self.notes.append("copy_building copied building %r as %r%s: %d storeys and %d elements and spaces"
+                          % (_ifc_text(src.Name), name, " mirrored" if mirror else "", len(plan["storeys"]), len(copies)))
 
     def regroup(self, cls, whole, parts, moves, twin):
         """Move copies out of the relationships (cls, from `whole` to the list `parts`) of their originals' spatial elements, where
@@ -24520,7 +24908,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         if parents:
             plan = parents[0]
         else:
-            plan = ifcopenshell.api.context.add_context(self.m, context_type="Plan")
+            plan = self.root_context("Plan", None)  # with the precision and the true north of the model's own (1.67.0)
             if self.m.schema != "IFC2X3":
                 for conversion in [c for c in self.m.by_type("IfcMapConversion") if c.SourceCRS is not None and c.SourceCRS.is_a("IfcGeometricRepresentationContext")][:1]:
                     info = {k: v for k, v in conversion.get_info(recursive=False).items() if k not in ("id", "type")}
@@ -24599,6 +24987,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
     DRAWING = "DRAWING"  # the ObjectType of a drawing's IfcAnnotation and IfcGroup, and the Scope of its IfcDocumentInformation
     SHEET = "SHEET"  # the Scope of a sheet's IfcDocumentInformation
     LABEL = "TEXT"  # the ObjectType of a drawing's label
+    MAX_REVISIONS = LIMITS["max_revisions"]
+    SUPERSEDED = "SupersededBy"  # the RelationshipType from an earlier issue to the document in force (set_revisions)
     ON_SHEET = "Includes"  # the RelationshipType of a sheet's IfcDocumentInformationRelationship to the drawings on it
 
     def drawing_schema(self):
@@ -24781,9 +25171,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             raise DataspatiumError("no drawing named %r; the drawings are %s" % (text, ", ".join(str(a.Name) for a in self.drawings()) or "none"))
         return found[0]
 
-    def drawing_context(self, view, scale):
+    def drawing_context(self, view, scale, make=True):
         """The sub-context of a drawing's view volume and labels: Annotation under the model context, its TargetView the view and its
-        TargetScale 1/scale, made once for each view and scale and shared by the drawings of both."""
+        TargetScale 1/scale, made once for each view and scale and shared by the drawings of both; without make, None where the model has none."""
         import ifcopenshell.api.context
         parent = self.model_context()
         ratio = 1.0 / float(scale)
@@ -24791,30 +25181,111 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             if (c.ParentContext == parent and (c.ContextIdentifier or "") == "Annotation" and c.TargetView == view and c.TargetScale is not None
                     and abs(float(c.TargetScale) - ratio) <= 1e-9 * ratio):
                 return c
+        if not make:
+            return None
         c = ifcopenshell.api.context.add_context(self.m, context_type="Model", context_identifier="Annotation", target_view=view, parent=parent)
         c.TargetScale = ratio
         return c
 
+    DRAWING_SET = "EPset_Drawing"  # where Bonsai keeps a drawing's view and scale, which IFC keeps in the sub-context
+
+    @staticmethod
+    def view_volume(rep):
+        """A representation's view volume as (width, height, near, far) in file units: IFC's 'Box', or the block of a CSG solid that
+        Bonsai draws a camera's view with; None for anything else (a pyramid is a view in perspective, which has no such volume)."""
+        items = list(rep.Items or ())
+        item = items[0] if len(items) == 1 else None
+        if item is not None and item.is_a("IfcBoundingBox"):
+            size, corner = (item.XDim, item.YDim, item.ZDim), item.Corner
+        elif item is not None and item.is_a("IfcCsgSolid") and item.TreeRootExpression.is_a("IfcBlock"):
+            block = item.TreeRootExpression
+            size, corner = (block.XLength, block.YLength, block.ZLength), block.Position.Location
+        else:
+            return None
+        z = float(corner.Coordinates[2])
+        return float(size[0]), float(size[1]), max(0.0, -z - float(size[2])), -z
+
+    def drawing_view(self, e, context):
+        """(view, scale's denominator) of a drawing: its sub-context's, else what Bonsai's EPset_Drawing says ("1/48", "1:50"), each
+        None where the file states neither."""
+        import ifcopenshell.util.element as el
+        told = el.get_pset(e, self.DRAWING_SET) or {}
+        view = context.TargetView if context is not None else None
+        if view is None and str(told.get("TargetView") or "").strip():
+            view = str(told["TargetView"]).strip().upper()
+        if context is not None and context.TargetScale:
+            return view, 1.0 / float(context.TargetScale)
+        parts = str(told.get("Scale") or "").replace(":", "/").split("/")
+        try:
+            scale = float(parts[1]) / float(parts[0])
+        except (IndexError, ValueError, ZeroDivisionError):
+            return view, None
+        return view, scale if math.isfinite(scale) and scale > 0 else None
+
+    @staticmethod
+    def literals_of(a):
+        """The IfcTextLiteral instances of an annotation, also those its type's shape has through an IfcMappedItem."""
+        out, items = [], [i for r in (a.Representation.Representations if a.Representation is not None else ()) for i in r.Items or ()]
+        while items:
+            i = items.pop(0)
+            if i.is_a("IfcMappedItem"):
+                items += list(i.MappingSource.MappedRepresentation.Items or ())
+            elif i.is_a("IfcTextLiteral"):
+                out.append(i)
+        return out
+
     def drawing_parts(self, e):
-        """What a drawing holds: {group, assigns (its IfcRelAssignsToGroup), labels, members, context, box (the volume's
-        representation), associates, reference, information, sheets (the IfcDocumentInformationRelationship instances of the sheets
-        it is on)}."""
+        """What a drawing holds: {group, assigns (its IfcRelAssignsToGroup), labels, annotations, members, context, box (the volume's
+        representation), body (the solid Bonsai draws the view with, where there is one), volume (view_volume), view, scale,
+        associates, reference, information, sheets (the IfcDocumentInformationRelationship instances of the sheets it is on),
+        lists (those of a document that is no sheet, such as Bonsai's list of all drawings), placed (another program's references from
+        a sheet to the drawing's file)}. The drawing's own annotations are those in its
+        sub-context, or in no other drawing and no spatial structure (only_drawn, as Bonsai keeps them): labels where they have a
+        text, annotations otherwise (dimensions, markers, lines); the rest of the group are the members it shows."""
         assigns = next((r for r in (e.HasAssignments or ()) if r.is_a("IfcRelAssignsToGroup") and str(r.RelatingGroup.ObjectType or "").upper() == self.DRAWING), None)
         box = next((r for r in (e.Representation.Representations if e.Representation is not None else ()) if r.RepresentationIdentifier == "Box"), None)
         context = box.ContextOfItems if box is not None else None
-        labels, members = [], []
+        body = next((r for r in (e.Representation.Representations if e.Representation is not None else ()) if r.RepresentationType == "CSG"), None)
+        volume = self.view_volume(box) if box is not None else None
+        view, scale = self.drawing_view(e, context)
+        if body is not None:
+            # The program changes its own body and set and knows no Box, so where they say otherwise they are what was changed last. Its
+            # body has no near: it begins at the camera.
+            drawn = self.view_volume(body)
+            if volume is None or drawn is None or any(abs(volume[k] - drawn[k]) > 1e-6 * max(1.0, abs(volume[k])) for k in (0, 1, 3)):
+                volume = drawn
+            if box is not None:
+                told = self.drawing_view(e, None)
+                view, scale = told[0] or view, told[1] or scale
+        if context is None and view is not None and scale is not None:  # another program's drawing: where a dimension attached to it is
+            context = self.drawing_context(view, scale, make=False)
+        labels, annotations, members = [], [], []
         for o in (assigns.RelatedObjects if assigns is not None else ()):
             if o == e:
                 continue
-            ours = o.is_a("IfcAnnotation") and o.Representation is not None and any(r.ContextOfItems == context for r in o.Representation.Representations)
-            (labels if ours else members).append(o)
+            if self.in_context(o, context) or self.only_drawn(o, assigns.RelatingGroup):
+                (labels if self.literals_of(o) else annotations).append(o)
+            else:
+                members.append(o)
         associates = next((r for r in (e.HasAssociations or ()) if r.is_a("IfcRelAssociatesDocument") and r.RelatingDocument.is_a("IfcDocumentReference")), None)
         reference = associates.RelatingDocument if associates is not None else None
         information = reference.ReferencedDocument if reference is not None else None
-        sheets = [r for r in (self.m.get_inverse(information) if information is not None else ())
-                  if r.is_a("IfcDocumentInformationRelationship") and information in (r.RelatedDocuments or ())]
-        return {"group": assigns.RelatingGroup if assigns is not None else None, "assigns": assigns, "labels": labels, "members": members,
-                "context": context, "box": box, "associates": associates, "reference": reference, "information": information, "sheets": sheets}
+        holders = [r for r in (self.m.get_inverse(information) if information is not None else ())
+                   if r.is_a("IfcDocumentInformationRelationship") and information in (r.RelatedDocuments or ()) and r.RelationshipType != self.SUPERSEDED]
+        sheets = [r for r in holders if str(r.RelatingDocument.Scope or "").upper() == self.SHEET]
+        file = str(getattr(reference, "Location", None) or "").replace("\\", "/")
+        placed = [r for r in (self.m.by_type("IfcDocumentReference") if file else ())
+                  if r != reference and str(r.Location or "").replace("\\", "/") == file and str(getattr(r.ReferencedDocument, "Scope", None) or "").upper() == self.SHEET]
+        return {"group": assigns.RelatingGroup if assigns is not None else None, "assigns": assigns, "labels": labels, "annotations": annotations, "members": members,
+                "context": context, "box": box, "body": body, "volume": volume, "view": view, "scale": scale,
+                "associates": associates, "reference": reference, "information": information, "sheets": sheets,
+                "lists": [r for r in holders if r not in sheets], "placed": placed}
+
+    @staticmethod
+    def in_context(a, context):
+        """Whether an IfcAnnotation has a representation in a drawing's sub-context."""
+        return (context is not None and a.is_a("IfcAnnotation") and a.Representation is not None
+                and any(r.ContextOfItems == context for r in a.Representation.Representations))
 
     def frame_of(self, storey):
         """The matrix of the coordinates a drawing's camera and labels are given in (file units): the storey's, or the project's."""
@@ -24890,10 +25361,34 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             self.touch(a)
         return a
 
-    def put_sheet(self, information, sheet):
+    def camera_body(self, body, volume):
+        """The block Bonsai draws a drawing's camera from, in step with the view volume (metres): from the camera to far, as Bonsai's
+        begins at the camera, so the volume's near stands in the 'Box' alone. Without this body Bonsai cannot open the drawing."""
+        w, h, _, far = (self.u(v) for v in volume)
+        now = self.view_volume(body)
+        if now is not None and all(abs(a - b) <= 1e-6 * max(1.0, abs(b)) for a, b in zip(now, (w, h, 0.0, far))):
+            return
+        block = self.m.createIfcBlock(self.m.createIfcAxis2Placement3D(self.point(-w / 2.0, -h / 2.0, -far), None, None), w, h, far)
+        old = list(body.Items)
+        body.Items = [self.m.createIfcCsgSolid(block)]
+        for item in old:
+            self.drop(item)
+
+    def tell_view(self, e, view, scale):
+        """A drawing's new view and scale said in Bonsai's EPset_Drawing too, where the drawing has that set, so that the file does
+        not say two things: its TargetView, Scale ("1/100") and HumanScale ("1:100"), only those it has."""
+        said = {"TargetView": view, "Scale": "1/%g" % scale, "HumanScale": "1:%g" % scale}
+        for r in e.IsDefinedBy or ():
+            pset = r.RelatingPropertyDefinition if r.is_a("IfcRelDefinesByProperties") else None
+            if pset is not None and pset.is_a("IfcPropertySet") and pset.Name == self.DRAWING_SET:
+                for prop in pset.HasProperties or ():
+                    if prop.Name in said and prop.is_a("IfcPropertySingleValue"):
+                        prop.NominalValue = self.m.create_entity("IfcLabel", said[prop.Name])
+
+    def put_sheet(self, information, sheet, found=None):
         """The drawing's document on the sheet: the sheet's IfcDocumentInformation (Scope SHEET) of the identification, made or
         changed in place, relates the drawings' documents on it by one IfcDocumentInformationRelationship. Returns the sheet."""
-        found = next((x for x in self.m.by_type("IfcDocumentInformation") if str(x.Scope or "").upper() == self.SHEET
+        found = found or next((x for x in self.m.by_type("IfcDocumentInformation") if str(x.Scope or "").upper() == self.SHEET
                       and x.Identification == sheet["identification"]), None)
         s = found or self.m.create_entity("IfcDocumentInformation", Identification=sheet["identification"], Name=sheet["name"], Scope=self.SHEET)
         s.Name = sheet["name"]
@@ -24918,8 +25413,28 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 continue
             sheet = rel.RelatingDocument
             self.m.remove(rel)
-            if not self.m.get_total_inverses(sheet):
-                self.m.remove(sheet)
+            self.drop_issue(sheet)
+
+    def earlier_issues(self, information):
+        """The relationships from the earlier issues of a document that set_revisions wrote, each issue its RelatingDocument."""
+        return sorted((r for r in self.m.get_inverse(information) if r.is_a("IfcDocumentInformationRelationship") and r.RelationshipType == self.SUPERSEDED
+                       and information in (r.RelatedDocuments or ())), key=lambda r: r.id())
+
+    def drop_issue(self, information):
+        """A document that nothing but its own earlier issues refers to, taken away with them."""
+        rels = self.earlier_issues(information)
+        if self.m.get_total_inverses(information) > len(rels):
+            return
+        for r in rels:
+            self.drop_earlier(r)
+        self.m.remove(information)
+
+    def drop_earlier(self, rel):
+        """An earlier issue taken away with its relationship, unless something else refers to it."""
+        x = rel.RelatingDocument
+        self.m.remove(rel)
+        if not self.m.get_total_inverses(x):
+            self.m.remove(x)
 
     def drop_context(self, context):
         """A drawing's sub-context that nothing is represented in any more (one remove_deep2 took already is passed over)."""
@@ -24976,7 +25491,10 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         it where they stand. A new view or scale moves the volume and the labels to that sub-context, and one nothing uses any more
         goes. labels replace the labels in order, the first label given changing the first label the drawing has; [] removes them.
         members replace the elements grouped with it; [] leaves none, so that it shows what lies in its volume. A sheet given moves
-        the drawing's document onto that sheet (off the one it was on)."""
+        the drawing's document onto that sheet (off the one it was on). A drawing another program made is written IFC's way when it is
+        changed: its view volume gets the 'Box' in the sub-context of its view and scale, which are read from its EPset_Drawing (kept
+        in step, tell_view), beside the block Bonsai needs to open its camera (camera_body, kept in step too), it is contained in its storey or the site, and its sheet relates its
+        document; its own annotations stay as they are and where they are, but for the labels that labels replaces."""
         import ifcopenshell.guid
         self.drawing_schema()
         e = self.drawing_of(op.get("id"))
@@ -24984,21 +25502,33 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         if all(d[k] is None for k in d):
             raise DataspatiumError("nothing to change: give at least one of name, identification, target_view, target_scale, camera, volume, storey, members, labels and sheet")
         p = self.drawing_parts(e)
-        if p["group"] is None or p["box"] is None or p["information"] is None:
+        if p["group"] is None or (p["box"] is None and p["body"] is None) or p["information"] is None:
             raise DataspatiumError("the drawing #%d is not one create_drawing makes (its group, its volume or its document is missing)" % e.id())
+        volume = d["volume"]
+        if p["body"] is not None:
+            if volume is None and p["volume"] is None:
+                raise DataspatiumError("the drawing #%d %r is a view in perspective, which IFC has no view volume for: give volume to make it a parallel view" % (e.id(), _ifc_text(e.Name) or ""))
+            if d["view"] is None and p["view"] not in self.DRAWING_VIEWS:
+                raise DataspatiumError("the drawing #%d %r states no view of %s: give target_view" % (e.id(), _ifc_text(e.Name) or "", ", ".join(self.DRAWING_VIEWS)))
+            if d["scale"] is None and p["scale"] is None:
+                raise DataspatiumError("the drawing #%d %r states no scale: give target_scale" % (e.id(), _ifc_text(e.Name) or ""))
+            volume = volume or tuple(v * self.scale for v in p["volume"])
         was = self.container(e)
         storey = d["storey"] if d["storey"] is not None else (was if was is not None and was.is_a("IfcBuildingStorey") else None)
         parent = storey or self.site()
         context = p["context"]
-        if d["view"] is not None or d["scale"] is not None:
-            view = d["view"] or context.TargetView
-            scale = d["scale"] or (1.0 / float(context.TargetScale) if context.TargetScale else 100.0)
+        if d["view"] is not None or d["scale"] is not None or context is None or p["body"] is not None:
+            view, scale = d["view"] or p["view"], d["scale"] or p["scale"] or 100.0
             context = self.drawing_context(view, scale)
+            if d["view"] is not None or d["scale"] is not None:
+                self.tell_view(e, view, scale)
         if d["name"] is not None:
             for x in (e, p["group"], p["information"]):
                 x.Name = d["name"]
         if d["identification"] is not None:
             p["reference"].Identification = p["information"].Identification = d["identification"]
+            for r in self.earlier_issues(p["information"]):
+                r.RelatingDocument.Identification = d["identification"]
         m = _cs_placement(e.ObjectPlacement)
         if d["camera"] is not None:
             m = self.drawing_matrix(d["camera"], storey)
@@ -25007,13 +25537,18 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         if parent != was:
             self.contain(e, parent)
         box = p["box"]
-        box.ContextOfItems = context
-        if d["volume"] is not None:
-            new, old = self.drawing_box(context, d["volume"]), list(box.Items)
+        if box is None:
+            e.Representation.Representations = list(e.Representation.Representations) + [self.drawing_box(context, volume)]
+        else:
+            box.ContextOfItems = context
+        if box is not None and volume is not None:
+            new, old = self.drawing_box(context, volume), list(box.Items)
             box.Items = new.Items
             self.m.remove(new)
             for item in old:
                 self.drop(item)
+        if p["body"] is not None and volume is not None:
+            self.camera_body(p["body"], volume)
         labels = p["labels"]
         if d["labels"] is not None:
             kept = []
@@ -25023,11 +25558,12 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 self.deleted.append(self.record(a))
                 self.remove_object(a)
             labels = kept
-        else:
-            for a in labels:
+        # What is in the drawing's sub-context follows it; another program's annotations stay in their own.
+        for a in ([] if d["labels"] is not None else labels) + p["annotations"]:
+            if self.in_context(a, p["context"]):
                 for rep in a.Representation.Representations:
                     rep.ContextOfItems = context
-                if d["camera"] is not None or parent != was:
+                if a in labels and (d["camera"] is not None or parent != was):
                     at = _cs_placement(a.ObjectPlacement)
                     self.place_at(a, parent, [m[0], m[1], m[2], at[3]])
                     self.turn_leader(a, at)
@@ -25036,25 +25572,101 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                     self.touch(a)
         members = d["members"] if d["members"] is not None else p["members"]
         assigns = p["assigns"]
-        assigns.RelatedObjects = [e] + labels + list(members)
+        assigns.RelatedObjects = list({o.id(): o for o in [e] + labels + p["annotations"] + list(members)}.values())
         if d["sheet"] is not None:
             sheet = self.put_sheet(p["information"], d["sheet"])
             self.take_off_sheets(p["information"], [r for r in p["sheets"] if r.RelatingDocument != sheet])
+            for r in p["placed"]:
+                if r.ReferencedDocument != sheet and not self.m.get_total_inverses(r):
+                    self.m.remove(r)
+        elif p["placed"] and not p["sheets"]:
+            s = p["placed"][0].ReferencedDocument
+            self.put_sheet(p["information"], {"identification": s.Identification, "name": s.Name, "revision": None, "status": None}, s)
         if context != p["context"]:
             self.drop_context(p["context"])
         self.touch(e)
         self.touch(p["group"])
 
+    def only_drawn(self, a, group):
+        """Whether an annotation is in the drawing of this group and nowhere else: in no other drawing and in no spatial structure."""
+        return (a.is_a("IfcAnnotation") and not self.is_drawing(a) and not (getattr(a, "ContainedInStructure", None) or ())
+                and not any(r.is_a("IfcRelAssignsToGroup") and r.RelatingGroup != group and str(r.RelatingGroup.ObjectType or "").upper() == self.DRAWING
+                            for r in (a.HasAssignments or ())))
+
+    def op_set_revisions(self, op):
+        """The issues of a sheet's or a drawing's document (1.67.0), the oldest first and the document's own last: {revision, date,
+        description}. The last is written on the document itself (Revision, Description and LastRevisionTime), each earlier one as an
+        IfcDocumentInformation of the same Identification and Name without a Scope, so that it is taken for no sheet and no drawing,
+        and an IfcDocumentInformationRelationship "SupersededBy" relates it to the document: a document is the RelatingDocument of one
+        relationship at most (IsPointer), and a sheet is that of the drawings on it. The list replaces what the operation
+        wrote before; an issue of the same revision keeps its record. [] takes the earlier ones away and leaves the document."""
+        import datetime
+        self.drawing_schema()
+        ident = self.drawing_text(op.get("document"), "document", required=True)
+        given = op.get("revisions")
+        if not isinstance(given, (list, tuple)):
+            raise DataspatiumError("revisions must be a list of {revision, date, description}, the oldest first; [] takes the earlier ones away")
+        if len(given) > self.MAX_REVISIONS:
+            raise DataspatiumError("at most %d revisions for a document" % self.MAX_REVISIONS)
+        rows, met = [], set()
+        for i, r in enumerate(given):
+            key = "revisions[%d]" % i
+            if not isinstance(r, dict):
+                raise DataspatiumError("%s must be {revision, date, description}" % key)
+            name = self.drawing_text(r.get("revision"), key + ".revision", required=True)
+            if name.lower() in met:
+                raise DataspatiumError("the revision %r is given twice" % name)
+            met.add(name.lower())
+            date = self.drawing_text(r.get("date"), key + ".date")
+            if date is not None:
+                try:
+                    if len(date) != 10:
+                        raise ValueError
+                    date = datetime.date.fromisoformat(date).isoformat()
+                except ValueError:
+                    raise DataspatiumError("%s.date must be a day as YYYY-MM-DD, or null" % key)
+            rows.append((name, date, self.drawing_text(r.get("description"), key + ".description")))
+        scopes = {self.SHEET: 0, self.DRAWING: 1}
+        named = [x for x in self.m.by_type("IfcDocumentInformation") if str(x.Scope or "").upper() in scopes]
+        found = sorted((x for x in named if x.Identification == ident), key=lambda x: scopes[str(x.Scope).upper()])
+        if not found:
+            raise DataspatiumError("no sheet or drawing has the document %r; the documents are %s" % (ident, ", ".join(sorted({str(x.Identification) for x in named})) or "none"))
+        document = found[0]
+        old = {str(r.RelatingDocument.Revision or "").lower(): r for r in self.earlier_issues(document)}
+        if rows:
+            self.write_issue(document, rows[-1])
+        for row in rows[:-1]:
+            rel = old.pop(row[0].lower(), None)
+            if rel is None:
+                x = self.m.create_entity("IfcDocumentInformation", Identification=ident, Name=document.Name)
+                rel = self.m.create_entity("IfcDocumentInformationRelationship", RelatingDocument=x, RelatedDocuments=[document], RelationshipType=self.SUPERSEDED)
+            self.write_issue(rel.RelatingDocument, row)
+        for rel in old.values():
+            self.drop_earlier(rel)
+        for e in self.drawings():
+            p = self.drawing_parts(e)
+            if p["information"] == document or any(r.RelatingDocument == document for r in p["sheets"]):
+                self.touch(e)
+
+    @staticmethod
+    def write_issue(x, row):
+        """An issue's revision, day and description on its IfcDocumentInformation."""
+        x.Revision, x.LastRevisionTime, x.Description = row[0], row[1] and row[1] + "T00:00:00", row[2]
+
     def op_remove_drawing(self, op):
         """A drawing removed (1.37.0) with what is its own: its labels and their relationships, its group, its document's
         information, reference and association, its place on a sheet (a sheet without drawings goes, unless something else refers
-        to it) and its sub-context when nothing else uses it. The elements it showed stay."""
+        to it) and its sub-context when nothing else uses it. The elements it showed stay, but a program's own annotations on it
+        (Bonsai's texts, dimensions and markers), which are in this drawing alone and in no spatial structure, go with it, and so
+        does a dimension attached to it (create_dimension's drawing); one that is in another drawing too stays there."""
         self.drawing_schema()
         if op.get("confirm") is not True:
             raise DataspatiumError("confirm must be true: remove a drawing only when the person asked for it")
         e = self.drawing_of(op.get("id"))
         p = self.drawing_parts(e)
-        for a in p["labels"]:
+        for a in p["labels"] + p["annotations"]:
+            if any(r.is_a("IfcRelAssignsToGroup") and r.RelatingGroup != p["group"] and str(r.RelatingGroup.ObjectType or "").upper() == self.DRAWING for r in (a.HasAssignments or ())):
+                continue
             self.deleted.append(self.record(a))
             self.remove_object(a)
         if p["assigns"] is not None:
@@ -25066,10 +25678,12 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         if p["associates"] is not None:
             self.m.remove(p["associates"])
         if p["information"] is not None:
-            self.take_off_sheets(p["information"], p["sheets"])
-        for x in (p["reference"], p["information"]):
+            self.take_off_sheets(p["information"], p["sheets"] + p["lists"])
+        for x in [p["reference"]] + p["placed"]:
             if x is not None and not self.m.get_total_inverses(x):
                 self.m.remove(x)
+        if p["information"] is not None:
+            self.drop_issue(p["information"])
         self.deleted.append(self.record(e))
         self.remove_object(e)
         self.drop_context(p["context"])
@@ -25276,7 +25890,11 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
     def drawing_facts(self, drawing):
         """A drawing as create_drawing takes it, read from the model (any drawing of this form, whatever program wrote it): {name,
         identification, target_view, target_scale, camera, volume, storey, members, labels, sheet}, metres in the coordinates of its
-        storey, or the project's when it is in none; members and a label's element as GlobalIds; members null when it groups none."""
+        storey, or the project's when it is in none; members and a label's element as GlobalIds; members null when it groups none.
+        A drawing of Bonsai's is read as it stores it: the volume its block, the view and the scale its EPset_Drawing's (the view may
+        be MODEL_VIEW, and the volume is null for a view in perspective), the sheet the one that refers to the drawing's file, a
+        label's text the literals', also those of its type, one line each. annotations, only when it has any, are its own annotations
+        without a text (dimensions, markers, lines): [{id (GlobalId), object_type, name}]."""
         e = self.drawing_of(drawing) if not hasattr(drawing, "is_a") else drawing
         p = self.drawing_parts(e)
         at = self.container(e)
@@ -25284,30 +25902,30 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         back = _cs_invert(self.frame_of(storey))
         r = lambda v: round(float(v) * self.scale, 6) + 0.0  # noqa: E731
         local = _cs_compose(back, _cs_placement(e.ObjectPlacement))
-        box = p["box"].Items[0] if p["box"] is not None else None
-        ctx = p["context"]
+        volume = p["volume"]
         labels = []
         for a in p["labels"]:
-            literal = next((i for rep in a.Representation.Representations for i in rep.Items if i.is_a("IfcTextLiteral")), None)
+            literals = self.literals_of(a)
             target = next((x.RelatingProduct for x in (a.HasAssignments or ()) if x.is_a("IfcRelAssignsToProduct")), None)
-            extent = getattr(literal, "Extent", None)
-            labels.append({"element": getattr(target, "GlobalId", None), "text": literal.Literal if literal is not None else None,
+            extent = getattr(literals[0], "Extent", None)
+            labels.append({"element": getattr(target, "GlobalId", None), "text": "\n".join(str(i.Literal) for i in literals),
                            "position": [r(c) for c in _cs_at(back, _cs_placement(a.ObjectPlacement)[3])],
                            "extent": [r(extent.SizeInX), r(extent.SizeInY)] if extent is not None else None})
             line = self.leader_of(a)[1]
             if line is not None:
                 place = _cs_placement(a.ObjectPlacement)
                 labels[-1]["leader"] = [[r(c) for c in _cs_at(back, _cs_at(place, q))] for q in line]
-        sheet = next((x.RelatingDocument for x in p["sheets"]), None)
-        return {"name": e.Name, "identification": p["information"].Identification if p["information"] is not None else None,
-                "target_view": ctx.TargetView if ctx is not None else None,
-                "target_scale": round(1.0 / float(ctx.TargetScale), 6) if ctx is not None and ctx.TargetScale else None,
+        sheet = next((x.RelatingDocument for x in p["sheets"]), None) or next((x.ReferencedDocument for x in p["placed"]), None)
+        facts = {"name": e.Name, "identification": p["information"].Identification if p["information"] is not None else None,
+                "target_view": p["view"], "target_scale": round(p["scale"], 6) if p["scale"] else None,
                 "camera": {"location": [r(c) for c in local[3]], "axis": [round(-c, 9) + 0.0 for c in local[2]], "ref_direction": [round(c, 9) + 0.0 for c in local[0]]},
-                "volume": {"width": r(box.XDim), "height": r(box.YDim), "near": r(-float(box.Corner.Coordinates[2]) - float(box.ZDim)),
-                           "far": r(-float(box.Corner.Coordinates[2]))} if box is not None else None,
+                "volume": dict(zip(("width", "height", "near", "far"), map(r, volume))) if volume is not None else None,
                 "storey": storey.GlobalId if storey is not None else None,
                 "members": [x.GlobalId for x in p["members"]] or None, "labels": labels,
                 "sheet": {"identification": sheet.Identification, "name": sheet.Name, "revision": sheet.Revision, "status": sheet.Status} if sheet is not None else None}
+        if p["annotations"]:
+            facts["annotations"] = [{"id": a.GlobalId, "object_type": a.ObjectType, "name": _ifc_text(a.Name)} for a in p["annotations"]]
+        return facts
 
     def group_class(self, kind, predefined):
         """The class set_group gives a group of `kind` with `predefined`: IfcZone for a zone (which takes no type); for a system
@@ -26867,7 +27485,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                           "cable_segment": ("IfcCableSegmentType", "NOTDEFINED"), "cable_fitting": ("IfcCableFittingType", "NOTDEFINED")}
     # The OperationTypes and PartitioningTypes whose geometry IfcOpenShell draws; a window's as (panels, columns, rows).
     DOOR_OPERATIONS = ("SINGLE_SWING_LEFT", "SINGLE_SWING_RIGHT", "DOUBLE_SWING_LEFT", "DOUBLE_SWING_RIGHT", "DOUBLE_DOOR_SINGLE_SWING",
-                       "DOUBLE_DOOR_DOUBLE_SWING", "SLIDING_TO_LEFT", "SLIDING_TO_RIGHT", "DOUBLE_DOOR_SLIDING")
+                       "DOUBLE_DOOR_DOUBLE_SWING", "SLIDING_TO_LEFT", "SLIDING_TO_RIGHT", "DOUBLE_DOOR_SLIDING", "NOTDEFINED")
     WINDOW_PARTITIONS = {"SINGLE_PANEL": (1, 1, 1), "DOUBLE_PANEL_VERTICAL": (2, 2, 1), "DOUBLE_PANEL_HORIZONTAL": (2, 1, 2),
                          "TRIPLE_PANEL_VERTICAL": (3, 3, 1), "TRIPLE_PANEL_HORIZONTAL": (3, 1, 3), "TRIPLE_PANEL_BOTTOM": (3, 2, 2),
                          "TRIPLE_PANEL_TOP": (3, 2, 2), "TRIPLE_PANEL_LEFT": (3, 2, 2), "TRIPLE_PANEL_RIGHT": (3, 2, 2)}
@@ -26992,6 +27610,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             if old and category:
                 self.notes.append("type %s: IFC2X3 has no material categories, so it was left out" % name)
             self.associate(t, self.named_material(material, None if old else category))
+        elif category:
+            self.note_once("define_type: material_category given but not used here: it is the category of material, which is not given")
         if kind == "door":
             self.door_geometry(t, op)
         elif kind == "window":
@@ -27049,6 +27669,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         lining shallower than the wall would leave hanging in the air."""
         import ifcopenshell.api.geometry
         operation = str(op.get("operation") or "SINGLE_SWING_LEFT").strip().upper()
+        unknown = operation == "NOTDEFINED"  # 1.67.0: how the leaf moves is not known, and the type says so; drawn closed, as a swinging one is
         if operation not in self.DOOR_OPERATIONS:
             raise DataspatiumError("operation must be one of %s" % ", ".join(self.DOOR_OPERATIONS))
         self.check_enum(t, operation, "OperationType")
@@ -27062,12 +27683,12 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         u = self.u
         panel_y = d - fd
         rep = ifcopenshell.api.geometry.add_door_representation(
-            self.m, context=self.body(), overall_height=u(h), overall_width=u(w), operation_type=operation, unit_scale=self.scale,
+            self.m, context=self.body(), overall_height=u(h), overall_width=u(w), operation_type="SINGLE_SWING_LEFT" if unknown else operation, unit_scale=self.scale,
             lining_properties={"LiningDepth": u(d), "LiningThickness": u(lt), "LiningOffset": 0.0, "LiningToPanelOffsetX": u(self.PANEL_X),
                                "LiningToPanelOffsetY": u(panel_y), "TransomThickness": 0.0, "CasingThickness": 0.0, "ThresholdDepth": u(d),
                                "ThresholdThickness": u(self.THRESHOLD), "ThresholdOffset": 0.0},
             panel_properties={"PanelDepth": u(fd), "FrameDepth": u(fd), "FrameThickness": u(fd)})
-        how = "SLIDING" if "SLIDING" in operation else "DOUBLE_ACTING" if "DOUBLE_SWING" in operation else "SWINGING"
+        how = "NOTDEFINED" if unknown else "SLIDING" if "SLIDING" in operation else "DOUBLE_ACTING" if "DOUBLE_SWING" in operation else "SWINGING"
         panels = [("LEFT", 0.5), ("RIGHT", 0.5)] if "DOUBLE_DOOR" in operation else [("MIDDLE", 1.0)]
         lining = self.lining_properties(t, "IfcDoorLiningProperties", "Lining", LiningDepth=u(d), LiningThickness=u(lt), ThresholdDepth=u(d),
                                         ThresholdThickness=u(self.THRESHOLD), LiningOffset=0.0, ThresholdOffset=0.0,
@@ -27413,6 +28034,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         top = int(self.m.get_max_id() or 0)
         t = self.append_assets(self.m, lib["file"], [lt])[0]
         self.adopt(top)
+        self.taken_units(lib["file"], top)
         self.library_cite(t, lib, lt)
         self.register(t)
 
@@ -27435,6 +28057,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         top = int(self.m.get_max_id() or 0)
         t = self.append_assets(self.m, lib["file"], [lt])[0]
         self.adopt(top)
+        self.taken_units(lib["file"], top)
         for rel in list(getattr(t, "HasAssociations", None) or ()):
             if rel.is_a("IfcRelAssociatesLibrary"):
                 ref = rel.RelatingLibrary
@@ -27513,6 +28136,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             import ifcopenshell.guid
             self.m.create_entity("IfcRelAssociatesMaterial", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=[t], RelatingMaterial=made)
         self.adopt(top)
+        self.taken_units(lib["file"], top, added=True)
         occurrences = [o for rel in (getattr(t, "Types", None) or getattr(t, "ObjectTypeOf", None) or ()) for o in (rel.RelatedObjects or ())]
         if old is not None and old.is_a("IfcMaterialLayerSet"):
             total = lambda s: sum(float(x.LayerThickness or 0.0) for x in (s.MaterialLayers or ()))  # noqa: E731
@@ -27554,7 +28178,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             if t.is_a() not in applicable:
                 raise DataspatiumError("%s takes a type of %s, not the %s %r" % (label, ", ".join(applicable) or "no class", t.is_a(), _ifc_text(t.Name)))
             if e.is_a("IfcDoor") or e.is_a("IfcWindow"):
-                raise DataspatiumError("%s has its shape from its type: delete it and make it anew with create_opening and the type" % label)
+                raise DataspatiumError("%s has its shape from its type: swap_fill gives it another door or window type in its opening" % label)
             kind = self.edit_kind(e)
             if kind in ("wall", "slab"):
                 self.op_edit_element({"id": e.id(), "type": t.id()})
@@ -29341,6 +29965,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             return self.local_placement(storey, whole, *shape["path"][0], *[round(c, 12) + 0.0 for c in shape["heading"]])
         z = _cs_num(op, "z", 0.0)
         if shape["profile"] == "polygon":
+            left = [k for k in ("at", "rotation") if op.get(k) not in (None, 0, [0, 0], [0.0, 0.0])]
+            if left:
+                self.note_once("create_element: %s given but not used here: a polygon's outline lies in the storey's plane as it is" % " and ".join(left))
             return self.local_placement(storey, whole, 0.0, 0.0, z, 1.0, 0.0)
         x, y = _cs_xy(op.get("at"), "at")
         a = math.radians(_cs_num(op, "rotation", 0.0, unit="degrees"))
@@ -30656,9 +31283,35 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                         self.clipped_quantities(e, name, method)
                         break
                     values = getattr(self, method)(e)
+                    if values and self.whole_openings(e):  # cut by its whole too, which its own form does not tell
+                        values = self.cut_with_whole(e, name, values)
                     if values:
                         self.write_qto(e, name, values)
                     break
+
+    def whole_openings(self, e):
+        """Whether an element is a part of a whole (IfcRelAggregates) that has openings, which cut its parts as well: an assembly of a
+        wall and its linings with one opening through them all."""
+        seen = set()
+        while e is not None and e.id() not in seen:
+            seen.add(e.id())
+            e = next((r.RelatingObject for r in (getattr(e, "Decomposes", None) or ()) if r.is_a("IfcRelAggregates")), None)
+            if e is not None and getattr(e, "HasOpenings", None):
+                return True
+        return False
+
+    def cut_with_whole(self, e, name, values):
+        """base_quantities' values of a part whose whole has openings: each net value is its gross one less what the element's set says
+        that the openings take (measured on the geometry by compute_quantities), and is left out when the set does not say."""
+        import ifcopenshell.util.element as el
+        have = el.get_pset(e, name) or {}
+        per = {"length": self.scale, "area": self.unit_scale("AREAUNIT"), "volume": self.unit_scale("VOLUMEUNIT")}
+        out = {k: v for k, v in values.items() if not k.startswith("Net")}
+        for key, (kind, _) in values.items():
+            gross = "Gross" + key[3:]
+            if key.startswith("Net") and gross in values and all(isinstance(have.get(k), (int, float)) for k in (key, gross)):
+                out[key] = (kind, values[gross][1] - max(0.0, have[gross] - have[key]) * per[kind])
+        return out
 
     def unit_scale(self, kind):
         """The file's unit of a kind (AREAUNIT, VOLUMEUNIT) in SI units."""
@@ -30796,6 +31449,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
     # extruded sideways (as Tekla's hollow-core slabs are) but swaps the two of one extruded up (as most programs and the core make).
     SLAB_SIDES = ("Length", "Depth", "Width")
     SIDE_KEYS = {"(x)": "net_get_x", "(y)": "net_get_y", "(z)": "net_get_z"}  # measured beside the slab's quantities, then dropped
+    # ifc5d measures a covering as if it lay down, its thickness along Z, unless Bonsai's own set says AXIS2: a board or a sheet that
+    # stands gets its length as Width and its section as the area. Its volumes are measured beside it (thin_covering).
+    COVERING_KEYS = {**SIDE_KEYS, "(net)": "net_get_volume", "(gross)": "gross_get_volume"}
     # ifc5d's IfcOpenShell rules give formulas for some twenty classes and leave the others' quantities empty (a proxy's, a door's,
     # the distribution elements'). What any shape has whichever way it lies is measured for those too: its volume and its surface.
     QTO_RULE_FILLS = {"GrossVolume": "gross_get_volume", "NetVolume": "net_get_volume", "Volume": "net_get_volume",
@@ -30819,15 +31475,38 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 for name, quantities in sets.items():
                     if name == "Qto_SlabBaseQuantities":
                         quantities.update(self.SIDE_KEYS)
+                    elif name == "Qto_CoveringBaseQuantities":
+                        quantities.update(self.COVERING_KEYS)
                     quantities.update({k: self.QTO_RULE_FILLS[k] for k, v in quantities.items() if not v and k in self.QTO_RULE_FILLS})
                     for k in [k for k, v in quantities.items() if "weight" in str(v or "")]:
                         del quantities[k]  # not written, and ifc5d stops at a profile without a material when it weighs one (1.57.0)
         return rules
 
+    def thin_covering(self, e, values, sides, net, gross):
+        """Width, GrossArea and NetArea of a covering whose thickness is not along its Z (COVERING_KEYS) and has no layers along it:
+        the thinnest of its sides when it is at most a quarter of the next, and its volume by that; else the values as they are.
+        sides go from the longest to the shortest, everything in the file's units."""
+        import ifcopenshell.util.element as el
+        thin, width = sides[-1], values.get("Width") or 0.0
+        if not 0 < thin <= sides[-2] / 4.0 or width <= thin * 1.001 or not net or not gross:
+            return values
+        material = el.get_material(e)
+        if material is not None and material.is_a("IfcMaterialLayerSetUsage") and material.LayerSetDirection == "AXIS3":
+            return values
+        per = self.unit_scale("VOLUMEUNIT") / (self.scale * self.unit_scale("AREAUNIT"))
+        return {**values, "Width": thin, "GrossArea": gross / thin * per, "NetArea": net / thin * per}
+
     def filling_quantities(self, e):
         """A door's or window's Width, Height, Area and Perimeter from its OverallWidth and OverallHeight (in metres), for the fillings
-        ifc5d's rules leave without quantities; None without both."""
+        ifc5d's rules leave without quantities. One that states neither takes both from the opening it fills in a wall, as IFC says of
+        an omitted OverallWidth and OverallHeight; None without both."""
         w, h = getattr(e, "OverallWidth", None), getattr(e, "OverallHeight", None)
+        if w is None and h is None:
+            opening = next((r.RelatingOpeningElement for r in (getattr(e, "FillsVoids", None) or ())), None)
+            wall = next((r.RelatingBuildingElement for r in (getattr(opening, "VoidsElements", None) or ())), None)
+            box = self.opening_extent(opening, wall) if wall is not None and wall.is_a("IfcWall") else None
+            if box is not None:
+                w, h = box[1] - box[0], box[3] - box[2]
         if not w or not h or w <= 0 or h <= 0:
             return None
         w, h = float(w) * self.scale, float(h) * self.scale
@@ -30871,8 +31550,11 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             sets = {}
             for name, values in (measured.get(e) or {}).items():
                 sides = sorted((values.pop(k, None) or 0.0 for k in self.SIDE_KEYS), reverse=True)
+                net, gross = values.pop("(net)", None), values.pop("(gross)", None)
                 if name == "Qto_SlabBaseQuantities" and sides[-1] > 0:
                     values.update({k: v for k, v in zip(self.SLAB_SIDES, sides) if k in values})
+                elif name == "Qto_CoveringBaseQuantities":
+                    values = self.thin_covering(e, values, sides, net, gross)
                 for key, value in values.items():
                     kind = self.MEASURES.get(kinds.get(name, {}).get(key))
                     if kind and isinstance(value, (int, float)) and math.isfinite(value) and value > 0:  # an open shell has no volume
@@ -31084,7 +31766,14 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         area, perimeter, width, rect = face[:4]
         values = {"Width": ("length", width), "Perimeter": ("length", perimeter), "GrossArea": ("area", area), "GrossVolume": ("volume", area * width)}
         if rect is not None:
-            values.update({"Length": ("length", rect[0]), "Depth": ("length", rect[1])})
+            sides = (rect[0], rect[1], width)
+            if face[4] < 0.5 and width > min(rect):  # a section swept along the ground, as a thickened edge: its thinnest side is its Width
+                sides = sorted(sides, reverse=True)
+            values.update({k: ("length", v) for k, v in zip(self.SLAB_SIDES, sides)})
+        elif face[4] < 0.5:  # the same of a section of another form
+            pts = _cs_profile_points(slab.Representation.Representations[[r.RepresentationIdentifier for r in slab.Representation.Representations].index("Body")].Items[0].SweptArea)
+            across = [max(q[k] for q in pts) - min(q[k] for q in pts) for k in (0, 1)] if pts else []
+            values["Width"] = ("length", min([width] + [a * self.scale for a in across]))
         if not (getattr(slab, "HasOpenings", None) or ()):
             values.update({"NetArea": ("area", area), "NetVolume": ("volume", area * width)})
         else:
@@ -33371,6 +34060,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         if self._base is None:
             self._base = {e.id(): (e.GlobalId, e.is_a()) for e in self.m.by_type("IfcRoot")}
         previous = self.owner_settings()
+        void = self.take_void_definitions()
         try:
             self.apply_all(ops)
             mark = self.step_mark()
@@ -33379,6 +34069,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 self.owner_copies(mark["top"])
         finally:
             self.restore_owner_settings(previous)
+            self.give_void_definitions(void)
         if self.owner is not None:
             # The API makes some relationships without an owner history; IFC2X3 requires one on every IfcRoot.
             for e in self.m.by_type("IfcRoot"):
@@ -33387,6 +34078,36 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         self.stamp_history()
         self.guid_changes = self.base_changes()
         self.step_log.append(self.step_record(mark, 0, None))
+
+    def take_void_definitions(self):
+        """A relationship whose property set is not in the file (IfcRelDefinesByProperties without RelatingPropertyDefinition, as
+        IfcOpenShell reads a reference to a missing record) defines nothing, but IfcOpenShell reads its name for every object it is
+        on (add_pset, add_qto, get_psets) and fails (1.67.0). Its objects are taken from it while the change set works:
+        [(the relationship's STEP id, its objects' STEP ids)] for give_void_definitions, which leaves the file as it was."""
+        out = []
+        for rel in self.m.by_type("IfcRelDefinesByProperties"):
+            if rel.RelatingPropertyDefinition is None and rel.RelatedObjects:
+                out.append((rel.id(), [x.id() for x in rel.RelatedObjects]))
+                rel.RelatedObjects = []
+        return out
+
+    def give_void_definitions(self, void):
+        """The objects take_void_definitions took, given back, but those the change set deleted; a relationship left with none goes."""
+        def there(i, cls):
+            try:
+                e = self.m.by_id(i)
+            except RuntimeError:
+                return None
+            return e if e.is_a(cls) else None
+        for i, ids in void:
+            rel = there(i, "IfcRelDefinesByProperties")
+            if rel is None:
+                continue
+            objects = [x for x in (there(k, "IfcObjectDefinition") for k in ids) if x is not None]
+            if objects:
+                rel.RelatedObjects = objects
+            else:
+                self.m.remove(rel)
 
     def base_changes(self):
         """guid_changes (1.59.0): every rooted object the model had before the change set, a relationship and a property set too, that is gone
@@ -33511,7 +34232,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             unknown = [str(k) for k in value if k not in known and not (k == "tool" and not where)]
             if unknown:
                 raise DataspatiumError("%s takes no field %s; its fields are %s" % (name + (": " + where if where else ""), ", ".join(unknown), ", ".join(known)))
-            out = dict(value)
+            out = _Given(value)
             for key, v in value.items():
                 most, inner = known.get(key, (None, None))
                 at = (where + "." if where else "") + str(key)
@@ -33524,6 +34245,27 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                     self.note_once("%s: %s was longer than %d characters and is shortened to them: %s..." % (name, at, most, v.strip()[:40]))
             return out
         return held(op, row, "")
+
+    def unused_fields(self, op, name):
+        """A note of the fields a step gave a value and the operation never read (1.67.0): it does without them here, such as a door's
+        width for a wall's type, and says so instead of letting the one who gave them think that they count. Null, 0, false and
+        what is empty say nothing and are left out. An operation that reads a field and does without it says so itself."""
+        def unread(value, where):
+            if isinstance(value, _Given):
+                for key in value.given():
+                    v = value.plain(key)
+                    if v is None or v is False or v == 0 or v == "" or v == [] or v == {}:
+                        continue
+                    if key not in value.read:
+                        yield where + str(key)
+                    else:
+                        yield from unread(v, where + str(key) + ".")
+            elif isinstance(value, list):
+                for i, x in enumerate(value):
+                    yield from unread(x, "%s[%d]." % (where[:-1], i))
+        fields = [x for x in unread(op, "") if x != "tool"]
+        if fields:
+            self.note_once("%s: %s given but not used here" % (name, ", ".join(fields[:12]) + (" and %d more" % (len(fields) - 12) if len(fields) > 12 else "")))
     # ---- the catalogue's fields and lengths (P-403): end -----------------------------------------------------------------------
 
     def apply_all(self, ops):
@@ -33535,7 +34277,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             mark = self.step_mark()
             try:
                 with self.deriving(self.steps_done + 1):
-                    fn(self.checked_fields(op, name))
+                    given = self.checked_fields(op, name)
+                    fn(given)
+                    self.unused_fields(given, name)
                     self.owner_copies(mark["top"])
             except DataspatiumError as exc:
                 exc.args = ("step %d (%s): %s" % (i + 1, name, exc),)  # the same error, so that its global_id stays
@@ -33760,8 +34504,15 @@ def _topo_arc(item):
     return _cs_arc_points(*arc) if arc is not None else None
 
 
-def _topo_axis(wall, scale):
-    """The wall's 'Axis' representation in plan, in metres in world coordinates through its placement; None without one."""
+def _topo_middle(wall, scale):
+    """_topo_axis moved to the middle of a straight wall's body where the body can be read: the Axis is the wall's reference line, and
+    its layers may lie all to one side of it (IfcMaterialLayerSetUsage.OffsetFromReferenceLine, as Bonsai draws walls)."""
+    return _topo_axis(wall, scale, middle=True)
+
+
+def _topo_axis(wall, scale, middle=False):
+    """The wall's 'Axis' representation in plan, in metres in world coordinates through its placement; None without one.
+    middle: see _topo_middle."""
     import ifcopenshell.util.placement as placement
     rep = getattr(wall, "Representation", None)
     for r in (rep.Representations if rep is not None else ()):
@@ -33770,6 +34521,10 @@ def _topo_axis(wall, scale):
         for item in (r.Items or ()):
             pts = _topo_curve(item) or _topo_arc(item)
             if pts and len(pts) >= 2:
+                if middle and len(pts) == 2 and wall.is_a("IfcWall") and abs(pts[1][1] - pts[0][1]) <= 1e-6 * abs(pts[1][0] - pts[0][0]):
+                    form = _cs_wall_body(wall)
+                    if form is not None and form["arc"] is None:
+                        pts = [(p[0], (form["y0"] + form["y1"]) / 2.0) for p in pts]
                 m = (getattr(placement, "get_local_placement", None) or placement.get_placement)(wall.ObjectPlacement)  # get_placement since IfcOpenShell 0.9.1
                 return [((m[0][0] * x + m[0][1] * y + m[0][3]) * scale, (m[1][0] * x + m[1][1] * y + m[1][3]) * scale) for x, y in pts]
     return None
@@ -34297,7 +35052,7 @@ def _ifc_topology(model, tolerance=None, storeys=None, shapes=False):
         read, widths, unread, missed = [], [], 0, []
         for w in walls:
             try:
-                line = _topo_axis(w, scale)
+                line = _topo_middle(w, scale)
                 width = (0.0 if w.is_a("IfcVirtualElement") else _topo_thickness(w, scale)) if line else None
             except Exception:
                 line = None

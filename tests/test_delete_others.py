@@ -82,9 +82,25 @@ class DeleteOthersTest(unittest.TestCase):
     def test_refusals(self):
         model = self.house("IFC4")
         self.apply(model, {"tool": "define_type", "kind": "wall", "name": "T", "layers": [{"material": "Brick", "thickness": 0.1}], "predefined_type": None})
-        for cls, why in (("IfcMaterial", "is in an IfcMaterialLayer"), ("IfcCartesianPoint", "not other resources")):
+        for cls, why in (("IfcMaterial", "is in an IfcMaterialLayer"), ("IfcCartesianPoint", "this one has all its class requires")):
             with self.assertRaisesRegex(core.ModelOpsError, why):
                 self.apply(model, {"tool": "delete_elements", "ids": [model.by_type(cls)[0].id()], "confirm": True})
+
+    def test_a_broken_record(self):
+        """A record that lacks what its class requires goes when nothing refers to it, and is refused with what refers to it otherwise."""
+        for schema in ("IFC2X3", "IFC4", "IFC4X3_ADD2"):
+            with self.subTest(schema=schema):
+                model = self.house(schema)
+                loose, held = (model.create_entity("IfcShapeRepresentation") for _ in range(2))
+                style = model.create_entity("IfcStyledItem", Styles=[])
+                shape = model.create_entity("IfcProductDefinitionShape", Representations=[held])
+                kept, ids = {e.id() for e in model}, [loose.id(), style.id()]
+                cs = self.apply(model, {"tool": "delete_elements", "ids": ids, "confirm": True})
+                self.assertEqual(kept - {e.id() for e in model}, set(ids), "these and nothing else")
+                self.assertEqual([r["id"] for r in cs.deleted], ids)
+                self.assertTrue(any("broken record" in n for n in cs.notes), cs.notes)
+                with self.assertRaisesRegex(core.ModelOpsError, r"is broken \(ContextOfItems is \$\), is referred to by IfcProductDefinitionShape #%d" % shape.id()):
+                    self.apply(model, {"tool": "delete_elements", "ids": [held.id()], "confirm": True})
 
 
 class ZoneMembersTest(unittest.TestCase):
