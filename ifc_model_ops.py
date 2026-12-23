@@ -940,7 +940,7 @@ OPERATION_FIELDS = {
     "create_slab": "storey outline thickness name:200 type load_bearing status part_of slope(direction angle rise at) falls(drains fall depth underside) top",
     "create_roof": "storey shape outline pitch overhang thickness ridge base name:200 type status lower_pitch break direction pitches",
     "create_opening": "wall_id offset width height sill fill name:200 type side depth",
-    "create_element": "storey ifc_class predefined_type object_type:200 name:200 at z rotation shape(profile x y radius path outline wall flange fillet section depth along outer_fillet edge_radius bend alignment(id from to offset_lateral offset_vertical follow)) stair(risers riser_height tread_length width thickness landing turn first angle rise max_riser end tread_thickness riser_thickness stringers(thickness depth sides) spiral(inner_radius outer_radius angle column) winders) part_of host type curtain(start end height base bays bay_width rows row_height) part_names(panel:60 mullion:60 transom:60) ramp(length rise width thickness landing) railing(path height rail spacing panel sides inset) nested_in ports(flow system_type)",
+    "create_element": "storey ifc_class predefined_type object_type:200 name:200 at z rotation shape(profile x y radius path outline wall flange fillet section depth along line outer_fillet edge_radius bend alignment(id from to offset_lateral offset_vertical follow)) stair(risers riser_height tread_length width thickness landing turn first angle rise max_riser end tread_thickness riser_thickness stringers(thickness depth sides) spiral(inner_radius outer_radius angle column) winders) part_of host type curtain(start end height base bays bay_width rows row_height) part_names(panel:60 mullion:60 transom:60) ramp(length rise width thickness landing) railing(path height rail spacing panel sides inset) nested_in ports(flow system_type)",
     "create_spaces": "storey rooms(at index name:200 long_name:200 number:60 room_type:200 external outline) height default_name",
     "split_space": "id rooms(number:60 name:200)",
     "join_spaces": "ids",
@@ -949,7 +949,7 @@ OPERATION_FIELDS = {
     "remove_classification": "ids materials profiles system code name",
     "assign": "ids storey material category container",
     "set_material": "material category density resource(library version:200 date library_uri code name:200 uri) rename:200 description:200",
-    "edit_element": "id name:200 start end outline thickness height width offset sill base pitch overhang type slant through pitches slope(direction angle rise at) depth stair(risers riser_height tread_length thickness landing turn first angle rise max_riser tread_thickness riser_thickness stringers(thickness depth sides) spiral(inner_radius outer_radius angle column) winders) heights top shape(profile x y radius wall flange fillet section depth outer_fillet edge_radius) falls(drains fall depth underside) level straight follow",
+    "edit_element": "id name:200 start end outline thickness height width offset sill base pitch overhang type slant through pitches slope(direction angle rise at) depth stair(risers riser_height tread_length thickness landing turn first angle rise max_riser tread_thickness riser_thickness stringers(thickness depth sides) spiral(inner_radius outer_radius angle column) winders) heights top shape(profile x y radius wall flange fillet section depth line outer_fillet edge_radius) falls(drains fall depth underside) level straight follow",
     "transform_elements": "ids dx dy dz follow",
     "delete_elements": "ids confirm contents container",
     "set_site": "latitude longitude elevation crs eastings northings rotation site_name:200 vertical_datum:60",
@@ -972,7 +972,7 @@ OPERATION_FIELDS = {
     "merge_walls": "ids",
     "align_walls": "ids to side",
     "extend_walls": "ids to",
-    "create_footings": "ids width depth name:200 type",
+    "create_footings": "ids width depth below name:200 type",
     "change_class": "ids ifc_class predefined_type object_type:200 detach",
     "define_pset_template": "name:200 description:1000 applicable_entity template_type library properties(name description measure values)",
     "set_attributes": "items(id name description long_name object_type tag)",
@@ -5890,10 +5890,85 @@ class _Shapes:
             out.update(profile="polygon", outline=[(x * s, y * s) for x, y in pts])
         return out
 
+    # -- the line a lying profile is laid along (1.77.0): IFC's cardinal points at the middle of its width
+    LINES = {"top": 8, "middle": 5, "bottom": 2}
+
+    def profile_span(self, profile):
+        """(how far a profile reaches up, and how far down) from its own origin, in file units; None for one whose sizes are not read."""
+        shape = self.profile_shape(profile)
+        if shape["profile"] == "polygon":
+            ys = [y for _, y in shape["outline"]]
+            return self.u(max(ys)), -self.u(min(ys))
+        half = shape.get("radius") or (shape["y"] / 2.0 if shape.get("y") else None)
+        position = _cs_axes(profile.Position) if half and getattr(profile, "Position", None) is not None else None
+        if not half or position is not None and abs(position[0][0]) < 1.0 - 1e-9:
+            return None
+        middle = position[3][1] if position is not None else 0.0
+        return self.u(half) + middle, self.u(half) - middle
+
+    def line_offset(self, profile, line):
+        """How far up a profile's origin lies from the line that is at its top, middle or bottom, in file units."""
+        reach = self.profile_span(profile)
+        if reach is None:
+            raise DataspatiumError("the profile's height cannot be read, so shape.line has nothing to go by; leave it null")
+        up, down = reach
+        return -up if line == "top" else down if line == "bottom" else (down - up) / 2.0
+
+    def line_of(self, item):
+        """top or bottom when the line an element lies along (through its placement) runs along its profile's top or underside, else middle."""
+        try:
+            m, reach = _cs_axes(item.Position), self.profile_span(item.SweptArea)
+        except Exception:
+            return "middle"
+        at = sum(a * b for a, b in zip(m[3], m[1]))  # the profile's origin, up along its own y
+        if reach is None:
+            return "middle"
+        return next((k for k in ("top", "bottom") if abs(at - self.line_offset(item.SweptArea, k)) <= self.u(1e-5)), "middle")
+
+    def raise_profile(self, item, by):
+        """A swept body moved along its profile's own y, in file units."""
+        if abs(by) < 1e-12:
+            return
+        if item.Position is None:
+            item.Position = self.axis3(0, 0, 0)
+        up = _cs_axes(item.Position)[1]
+        at = ([float(c) for c in item.Position.Location.Coordinates] + [0.0, 0.0, 0.0])[:3]
+        self.set_point(self.own(item, "Position"), "Location", [round(a + c * by, 9) for a, c in zip(at, up)])
+
+    def hold_line(self, item, was, new):
+        """A body that got another profile moved so that the line at its top or underside stays there (line_of before the change)."""
+        line = self.line_of(item) if item.SweptArea == was else None
+        item.SweptArea = new
+        if line in ("top", "bottom") and self.profile_span(new) is not None:
+            self.raise_profile(item, self.line_offset(new, line) - self.line_offset(was, line))
+
+    def set_line(self, e, item, line):
+        """Another part of a lying element's profile laid on its line: the body stays where it is, and the placement, with the Axis, moves."""
+        by = self.line_offset(item.SweptArea, line) - self.line_offset(item.SweptArea, self.line_of(item))
+        if self.line_of(item) == "middle":  # wherever its body lies now
+            m = _cs_axes(item.Position)
+            by = self.line_offset(item.SweptArea, line) - sum(a * b for a, b in zip(m[3], m[1]))
+        up = _cs_turn(_cs_placement(e.ObjectPlacement), _cs_axes(item.Position)[1])
+        world = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0]]
+        borne = [(p, _cs_placement(p)) for p in self.m.get_inverse(e.ObjectPlacement) if p.is_a("IfcLocalPlacement") and p.PlacementRelTo == e.ObjectPlacement]
+        self.raise_profile(item, by)
+        self.shift(e, world, tuple(-c * by for c in up))
+        for p, m in borne:  # what is placed in it stays too
+            self.set_local(p, _cs_compose(_cs_invert(_cs_placement(e.ObjectPlacement)), m))
+        for r in getattr(e, "HasAssociations", None) or ():
+            usage = r.RelatingMaterial if r.is_a("IfcRelAssociatesMaterial") else None
+            if usage is not None and usage.is_a("IfcMaterialProfileSetUsage"):
+                if len(r.RelatedObjects) > 1:
+                    r.RelatedObjects = [x for x in r.RelatedObjects if x != e]
+                    self.associate(e, self.m.create_entity(usage.is_a(), *list(usage)[:1], self.LINES[line], *list(usage)[2:]))
+                else:
+                    self.own(r, "RelatingMaterial").CardinalPoint = self.LINES[line]
+                break
+
     def shape_frame(self, e):
         """An element whose Body is one profile extruded at right angles to it, standing or lying level, as edit_element reads it: its storey's
         absolute matrix S, its body, the matrix M of the body's position and the direction d of its extrusion in the storey's plane, whether
-        it stands (upright), its shape (profile_shape, depth), base (its foot's, a lying one's axis's height above the storey), start and end
+        it stands (upright), its shape (profile_shape, depth; a lying one's line, line_of), base (its foot's, a lying one's line's height above the storey), start and end
         of a lying one's axis (metres) and whether the profile is its type's (typed); else the refusal of cannot."""
         s = self.scale
         whole = next((r.RelatingObject for r in (getattr(e, "Decomposes", None) or ())), None)
@@ -5931,6 +6006,9 @@ class _Shapes:
                "base": (min(centre[2], far[2]) if upright else centre[2]) * s, "typed": any(x.is_a("IfcMaterialProfile") for x in self.m.get_inverse(item.SweptArea))}
         if not upright:
             out.update(start=(centre[0] * s, centre[1] * s), end=(far[0] * s, far[1] * s))
+            shape["line"] = self.line_of(item)
+            if shape["line"] != "middle":
+                out["base"] = (M[3][2] - M[1][2] * self.line_offset(item.SweptArea, shape["line"])) * s
         elif shape["profile"] == "polygon":
             at = [_cs_at(M, (x / s, y / s, 0.0)) for x, y in shape["outline"]]
             out["outline"] = [(q[0] * s, q[1] * s) for q in at]
@@ -5941,17 +6019,24 @@ class _Shapes:
         profile another one (x across and y up a lying one, as create_element's), and depth, its height or length: a standing element grows
         from its foot, a lying one from its start. outline is a standing polygon's corners in the storey's plane; start and end lay a level
         one between two points; base is its foot's height above the storey, a lying one's its axis's. Its GlobalId, type, material, openings
-        and connections stay. A profile that is its type's and a depth its type's layers give are refused: they are the type's to change."""
+        and connections stay. shape.line (1.77.0) is the part of a lying one's profile its line runs along, top, middle or bottom, which base
+        counts to: the element stays where it is, and its line moves. A profile that is its type's and a depth its type's layers give are refused: they are the type's to change."""
         f, u = self.shape_frame(e), self.u
         item, now = f["item"], f["shape"]
         given = op.get("shape") if op.get("shape") is not None else {}
-        if not isinstance(given, dict) or any(k not in ("profile", "x", "y", "radius", "wall", "flange", "fillet", "outer_fillet", "edge_radius", "section", "depth") for k in given):
-            raise DataspatiumError("shape must be {profile, x, y, radius, wall, flange, fillet, outer_fillet, edge_radius, section, depth}, with null for what stays")
+        if not isinstance(given, dict) or any(k not in ("profile", "x", "y", "radius", "wall", "flange", "fillet", "outer_fillet", "edge_radius", "section", "depth", "line") for k in given):
+            raise DataspatiumError("shape must be {profile, x, y, radius, wall, flange, fillet, outer_fillet, edge_radius, section, depth, line}, with null for what stays")
         given = {k: v for k, v in given.items() if v is not None}
         if op.get("shape") is not None and not given:
             raise DataspatiumError("shape gives nothing to change: give the sizes that change, and null for the rest")
-        sizes = {k: v for k, v in given.items() if k != "depth"}
-        label = self.element_label(e)
+        sizes = {k: v for k, v in given.items() if k not in ("depth", "line")}
+        label, line = self.element_label(e), given.get("line")
+        if line is not None:
+            if line not in self.LINES:
+                raise DataspatiumError("shape.line must be top, middle or bottom")
+            if f["upright"]:
+                raise DataspatiumError("%s stands; shape.line is for a lying element, along x" % label)
+            self.line_offset(item.SweptArea, line)
         if (sizes or op.get("outline") is not None) and f["typed"]:
             raise DataspatiumError("the profile of %s is its type's: change it for every element of the type with edit_type, or give it another type with change_type" % label)
         profile = None  # the new shape, checked
@@ -5966,7 +6051,7 @@ class _Shapes:
             if wrong:
                 raise DataspatiumError("a %s profile takes %s and section, not %s" % (kind, ", ".join(self.SHAPE_FIELDS[kind]), ", ".join(wrong)))
             merged = dict(now if kind == now["profile"] else {}, **sizes)
-            merged.update(profile=kind, along="z")
+            merged.update(profile=kind, along="z", line=None)
             if any(k not in ("profile", "section") for k in sizes) and "section" not in sizes:
                 merged["section"] = None  # the designation named the old sizes
             profile = self.element_shape(merged)
@@ -6014,7 +6099,16 @@ class _Shapes:
                 pts = _cs_profile_points(item.SweptArea) if now["profile"] == "polygon" else []
                 mid = [round((min(c) + max(c)) / 2.0, 9) for c in zip(*pts)] if pts else [0.0, 0.0]
                 centre = self.m.createIfcAxis2Placement2D(self.point(*mid), None)
-            self.swap_profile(item, self.profile_def(profile, centre, profile.get("section")))
+            was = item.SweptArea
+            new = self.profile_def(profile, centre, profile.get("section"))
+            if f["upright"]:
+                item.SweptArea = new
+            else:
+                self.hold_line(item, was, new)
+            self.drop(was)
+        if line is not None and line != now.get("line"):
+            self.set_line(e, item, line)
+            f = self.shape_frame(e)
         if growing:
             self.set_shape_depth(e, f, depth)
         if any(laid):
@@ -23003,7 +23097,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
 
     def op_create_footings(self, op):
         """A strip footing under each wall of ids (Bonsai's footing along walls, PLAN 15 b): an IfcFooting STRIP_FOOTING in the wall's
-        storey, width wide and depth deep, centred under the wall's body with its top at the wall's base, named name or Footing.
+        storey, width wide and depth deep, centred under the wall's body with its top at the wall's base, or below metres under it (1.77.0),
+        named name or Footing.
         With type (an IfcFootingType whose profile is a rectangle, define_type's) its width and depth are the profile's, it takes the
         type, its body is the profile swept along it with an IfcMaterialProfileSetUsage and an Axis through the profile's centre, as
         IFC4.3 asks of a profiled element (IFC4 and later). Footings of this step whose walls meet are joined as walls are (join_walls):
@@ -23027,6 +23122,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         else:
             width = _cs_num(op, "width", positive=True)
             depth = _cs_num(op, "depth", positive=True)
+        below = _cs_num(op, "below") if op.get("below") is not None else 0.0
+        if not 0.0 <= below <= self.MAX_DEPTH:
+            raise DataspatiumError("below is how far under the wall's base the footing's top lies, 0 to %g m" % self.MAX_DEPTH)
         walls = self.elements(op)
         if len({w.id() for w in walls}) != len(walls):
             raise DataspatiumError("ids must not name a wall twice")
@@ -23045,10 +23143,11 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             storey = f["storey"]
             footing = self.root("IfcFooting", op.get("name") or "Footing")
             footing.ObjectPlacement = self.placement(storey.ObjectPlacement, self.u(a[0]), self.u(a[1]), f["z"], u[0], u[1])
+            top = f["base"] - self.u(below)
             if profile is None:
-                footing.Representation = self.box(self.u(hi - lo), self.u(width), self.u(depth), self.u(lo), self.u(r["off"] - width / 2.0), f["base"] - self.u(depth))
+                footing.Representation = self.box(self.u(hi - lo), self.u(width), self.u(depth), self.u(lo), self.u(r["off"] - width / 2.0), top - self.u(depth))
             else:
-                centre = (self.u(lo), self.u(r["off"]), f["base"] - self.u(depth / 2.0))
+                centre = (self.u(lo), self.u(r["off"]), top - self.u(depth / 2.0))
                 position = self.m.createIfcAxis2Placement3D(self.point(*centre), self.direction(1, 0, 0), self.direction(0, 1, 0))
                 solid = self.m.createIfcExtrudedAreaSolid(profile, position, self.direction(0, 0, 1), self.u(hi - lo))
                 footing.Representation = self.shape(solid)
@@ -30598,7 +30697,10 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         if e.is_a("IfcFooting") and was.is_a("IfcRectangleProfileDef") and new.is_a("IfcRectangleProfileDef") and P is not None and abs(_cs_compose(P, _cs_axes(solids[0].Position))[1][2]) > 1.0 - 1e-6:
             self.shift(e, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0]], (0.0, 0.0, -(float(new.YDim) - float(was.YDim)) / 2.0))
         for x in solids:
-            x.SweptArea = new
+            if e.is_a("IfcFooting"):  # it has moved as a whole
+                x.SweptArea = new
+            else:
+                self.hold_line(x, was, new)
         return {"class": "IfcMaterialProfileSetUsage", "ForProfileSet": profiles, "CardinalPoint": own.CardinalPoint, "ReferenceExtent": own.ReferenceExtent}
 
     # -- a type's layers changed in place, and the elements of its layers with them (1.43.0, catalogue 1.36.0)
@@ -30780,7 +30882,10 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         swept = [x for x in self.m.get_inverse(was) if x.is_a("IfcSweptAreaSolid")] if was is not None else []
         item.Profile = new
         for x in swept:
-            x.SweptArea = new
+            if t.is_a("IfcFootingType"):  # moved as a whole below
+                x.SweptArea = new
+            else:
+                self.hold_line(x, was, new)
         users, loose, cut = {x.id() for x in swept}, [], []
         for e in self.type_occurrences(t):
             rep = getattr(e, "Representation", None)
@@ -32116,7 +32221,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         if typ is not None:
             self.relate_type(e, typ)
         if shape["profile"] == "type":
-            self.associate(e, self.m.create_entity("IfcMaterialProfileSetUsage", ForProfileSet=profiles, CardinalPoint=5))
+            self.associate(e, self.m.create_entity("IfcMaterialProfileSetUsage", ForProfileSet=profiles, CardinalPoint=self.LINES[shape.get("line") or "middle"]))
             if path is None:
                 self.profile_axis(e, shape["along"], depth)
         if ports is not None:
@@ -32160,7 +32265,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
 
     def profile_axis(self, e, along, depth):
         """The 'Axis' (Curve3D) IFC4.3 asks of an element with an IfcMaterialProfileSetUsage, beside its body: the line its profile's
-        centre is extruded along (CardinalPoint 5), up from its placement or along its x."""
+        centre, or shape.line, is extruded along (CardinalPoint), up from its placement or along its x."""
         end = self.point(0.0, 0.0, self.u(depth)) if along == "z" else self.point(self.u(depth), 0.0, 0.0)
         line = self.m.createIfcPolyline([self.point(0.0, 0.0, 0.0), end])
         rep = e.Representation
@@ -32220,6 +32325,12 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         out = {"profile": profile, "along": along, "depth": None if shape.get("depth") is None else _cs_num(shape, "depth", positive=True)}
         if out["depth"] is not None and out["depth"] > self.MAX_DEPTH:
             raise DataspatiumError("shape.depth is at most %g m" % self.MAX_DEPTH)
+        if shape.get("line") is not None:  # 1.77.0
+            if shape["line"] not in self.LINES:
+                raise DataspatiumError("shape.line must be top, middle or bottom")
+            if along != "x" or shape.get("path") is not None:
+                raise DataspatiumError("shape.line is the part of a straight, lying profile (along x) that its line runs along; leave it null for one that stands or follows a path")
+            out["line"] = shape["line"]
         if profile == "rectangle":
             out.update(x=_cs_num(shape, "x", positive=True), y=_cs_num(shape, "y", positive=True))
         elif profile == "circle":
@@ -32400,7 +32511,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         if shape["along"] == "z":
             position = self.axis3(0, 0, 0)
         else:  # the profile's x across (the element's y), its y up (z), extruded along the element's x
-            position = self.m.createIfcAxis2Placement3D(self.point(0, 0, 0), self.direction(1, 0, 0), self.direction(0, 1, 0))
+            position = self.m.createIfcAxis2Placement3D(self.point(0, 0, round(self.line_offset(profile, shape["line"]), 9) if shape.get("line") else 0), self.direction(1, 0, 0), self.direction(0, 1, 0))
         return self.shape(self.m.createIfcExtrudedAreaSolid(profile, position, self.direction(0, 0, 1), u(depth)))
 
     def section_profile(self, shape, centre):
