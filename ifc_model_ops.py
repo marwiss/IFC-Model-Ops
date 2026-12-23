@@ -949,8 +949,8 @@ OPERATION_FIELDS = {
     "remove_classification": "ids materials profiles system code name",
     "assign": "ids storey material category container",
     "set_material": "material category density resource(library version:200 date library_uri code name:200 uri) rename:200 description:200",
-    "edit_element": "id name:200 start end outline thickness height width offset sill base pitch overhang type slant through pitches slope(direction angle rise at) depth stair(risers riser_height tread_length thickness landing turn first angle rise max_riser tread_thickness riser_thickness stringers(thickness depth sides) spiral(inner_radius outer_radius angle column) winders) heights top shape(profile x y radius wall flange fillet section depth outer_fillet edge_radius) falls(drains fall depth underside) level straight",
-    "transform_elements": "ids dx dy dz",
+    "edit_element": "id name:200 start end outline thickness height width offset sill base pitch overhang type slant through pitches slope(direction angle rise at) depth stair(risers riser_height tread_length thickness landing turn first angle rise max_riser tread_thickness riser_thickness stringers(thickness depth sides) spiral(inner_radius outer_radius angle column) winders) heights top shape(profile x y radius wall flange fillet section depth outer_fillet edge_radius) falls(drains fall depth underside) level straight follow",
+    "transform_elements": "ids dx dy dz follow",
     "delete_elements": "ids confirm contents container",
     "set_site": "latitude longitude elevation crs eastings northings rotation site_name:200 vertical_datum:60",
     "set_responsible_party": "organization role user_role designation contact_role contact_person",
@@ -20425,12 +20425,198 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         else uses it, else replaced, so that no point is left unused (bSI rule IFC106) and nothing else moves along; a moved wall's
         joins are undone and made anew where it meets other walls (unjoin, join_walls), and the spaces along it are fitted to the
         rooms the walls now enclose or noted (fit_spaces). An opening that moves without its wall must stay within the wall's body
-        (opening_outside)."""
+        (opening_outside). With follow (1.77.0) the walls joined to a moved wall go with it, each along its own line (following)."""
         dx, dy, dz = _cs_num(op, "dx", 0.0), _cs_num(op, "dy", 0.0), _cs_num(op, "dz", 0.0)
         if not (dx or dy or dz):
             raise DataspatiumError("dx, dy and dz are all zero: nothing would move")
+        moved, ends = self.relocating(op, "moved", "move"), []
+        if self.follows(op) and (dx or dy):
+            (dx, dy), ends = self.following(moved, (dx, dy))
+        if self.follows(op) and not ((dx or dy) and any(e.is_a("IfcWall") for e in moved)):
+            self.note_once("follow takes along the walls joined to a wall that moves in the plan; nothing here does")
         d = (self.u(dx), self.u(dy), self.u(dz))
-        self.relocate(self.relocating(op, "moved", "move"), lambda e, plane: self.shift(e, plane, d), "move")
+        self.relocate(moved, lambda e, plane: self.shift(e, plane, d), "move")
+        self.set_ends(ends)
+
+    # -- walls that go with those they are joined to (1.77.0)
+    @staticmethod
+    def follows(op):
+        if op.get("follow") not in (None, True, False):
+            raise DataspatiumError("follow is true, false or null")
+        return op.get("follow") is True
+
+    def plan_walls(self, storey):
+        """The walls of a storey as following reads them (join_wall), their axis ends in the storey's plane in metres (pts); an arc has none."""
+        inverse, out = _cs_invert(_cs_placement(storey.ObjectPlacement)), []
+        for e in _storey_walls(storey):
+            w = self.join_wall(e, False)
+            if w is not None:
+                w["arc_"] = "a" not in w or w.get("arc") is not None
+                w["pts"] = None if w["arc_"] else [tuple(_cs_at(inverse, (p[0] / self.scale, p[1] / self.scale, 0.0))[i] * self.scale for i in (0, 1)) for p in (w["a"], w["b"])]
+                out.append(w)
+        return out
+
+    @staticmethod
+    def alike(p, q):
+        """Whether two lines run the same way, within a degree, so that they cross nowhere of use."""
+        (ax, ay), (bx, by) = [((l[1][0] - l[0][0]) / math.dist(*l), (l[1][1] - l[0][1]) / math.dist(*l)) for l in (p, q)]
+        return abs(ax * by - ay * bx) < 0.02
+
+    @staticmethod
+    def crossing(p, q):
+        (px, py), (qx, qy) = p[0], q[0]
+        ux, uy, vx, vy = p[1][0] - px, p[1][1] - py, q[1][0] - qx, q[1][1] - qy
+        k = ((qx - px) * vy - (qy - py) * vx) / (ux * vy - uy * vx)
+        return (px + ux * k, py + uy * k)
+
+    def end_meets(self, w, k, other):
+        """How the end k of a wall meets another (plan_walls): "corner" at its end, "side" along it, or None; by their join, else where they lie,
+        as join_walls joins them."""
+        if w is other or other["pts"] is None or w["pts"] is None:
+            return None
+        for _, mine, x, theirs in self.path_joins(w["e"]):
+            if x == other["e"] and mine == self.end_type(k):
+                return "side" if theirs == "ATPATH" else "corner"
+        pair = frozenset((w["id"], other["id"]))
+        if pair in self.parted or any(r.Name == self.APART and {r.RelatingElement, r.RelatedElement} == {w["e"], other["e"]}
+                                      for a in ("ConnectedTo", "ConnectedFrom") for r in getattr(w["e"], a, None) or ()):
+            return None
+        p, (a, b) = w["pts"][k], other["pts"]
+        near = min(1.0, max(w["t"], other["t"])) / 2.0 + 0.05
+        if math.dist(p, a) <= near or math.dist(p, b) <= near:
+            return "corner"
+        length = math.dist(a, b)
+        u = ((b[0] - a[0]) / length, (b[1] - a[1]) / length)
+        s = (p[0] - a[0]) * u[0] + (p[1] - a[1]) * u[1]
+        return "side" if 0 < s < length and abs(u[0] * (p[1] - a[1]) - u[1] * (p[0] - a[0])) <= near else None
+
+    def movable_ends(self, w):
+        """Whether edit_wall takes a wall's ends."""
+        try:
+            self.wall_frame(w["e"])
+        except DataspatiumError:
+            return False
+        return True
+
+    def new_ends(self, w, base, now):
+        """The ends of a wall that change, for set_ends; refused when nothing of the wall would be left. base: its line when set_ends runs."""
+        was = w["pts"]
+        u = (was[1][0] - was[0][0], was[1][1] - was[0][1])
+        if (u[0] * (now[1][0] - now[0][0]) + u[1] * (now[1][1] - now[0][1])) / math.hypot(*u) < 0.05:
+            raise DataspatiumError("nothing would be left of wall %s, which is joined to what moves; move it less, or leave follow out" % self.element_label(w["e"]))
+        return {k: [round(c, 9) for c in now[i]] for i, k in enumerate(("start", "end")) if math.dist(base[i], now[i]) > 1e-6}
+
+    def set_ends(self, ends):
+        for e, change in ends:
+            if change:
+                self.edit_wall(e, change)
+                self.touch(e)
+
+    def following(self, moved, d):
+        """What a move by d ([dx, dy] metres) of elements takes along: (the move, [(wall, its new ends)] for set_ends once they have moved). A wall
+        that ends in or against a moved one is drawn or cut along its own line to where the moved one's line then is, and a moved wall's
+        own end stays on the line of the wall it is joined to; a corner that a third wall holds stays. One wall moved alone and held at
+        both ends moves across itself only."""
+        self.join_now("the walls were moved")
+        storeys = {s.id(): s for s in (self.container(e) for e in moved if e.is_a("IfcWall")) if s is not None}
+        ends, stuck = [], []
+        for storey in storeys.values():
+            walls = self.plan_walls(storey)
+            ids = {e.id() for e in moved}
+            group, rest = [w for w in walls if w["id"] in ids and w["pts"]], [w for w in walls if w["id"] not in ids]
+
+            def holds(m, k):
+                return [x for x in rest if x["pts"] and not self.alike(m["pts"], x["pts"]) and
+                        (self.end_meets(m, k, x) or any(self.end_meets(x, j, m) == "corner" and math.dist(x["pts"][j], m["pts"][k]) < math.dist(x["pts"][j], m["pts"][1 - k]) for j in (0, 1)))]
+            held = {m["id"]: (holds(m, 0), holds(m, 1)) for m in group}
+            if len(group) == 1 and sum(1 for e in moved if not e.is_a("IfcFeatureElement") and not getattr(e, "FillsVoids", None)) == 1 and all(held[group[0]["id"]]):
+                a, b = group[0]["pts"]
+                u = ((b[0] - a[0]) / math.dist(a, b), (b[1] - a[1]) / math.dist(a, b))
+                c = u[0] * d[1] - u[1] * d[0]
+                if abs(c) < 1e-6:
+                    raise DataspatiumError("wall %s is held by other walls at both ends and would only move along itself; move it across, or leave follow out" % self.element_label(group[0]["e"]))
+                d = (-u[1] * c, u[0] * c)
+            after = {m["id"]: [(p[0] + d[0], p[1] + d[1]) for p in m["pts"]] for m in group}
+            for w in rest:
+                if w["pts"] is None:
+                    if any(x == m["e"] for m in group for _, _, x, _ in self.path_joins(w["e"])):
+                        stuck.append(w["e"])
+                    continue
+                now = list(w["pts"])
+                for k in (0, 1):
+                    joined = [(m, how) for m in group if not self.alike(w["pts"], m["pts"]) for how in (self.end_meets(w, k, m),) if how]
+                    side = [m for m, how in joined if how == "side"]
+                    if not joined or (not side and any(self.end_meets(w, k, x) == "corner" for x in rest)):
+                        continue  # a corner another wall that stays ends in too keeps its place, and the moved one's own end goes to it
+                    now[k] = self.crossing(w["pts"], after[(side or [joined[0][0]])[0]["id"]])
+                change = self.new_ends(w, w["pts"], now)
+                if change and not self.movable_ends(w):
+                    stuck.append(w["e"])
+                elif change:
+                    ends.append((w["e"], change))
+            for m in group:
+                base = after[m["id"]]
+                now = [self.crossing(base, x[0]["pts"]) if x else base[k] for k, x in enumerate(held[m["id"]])]
+                change = self.new_ends(m, base, now)
+                if change and not self.movable_ends(m):
+                    stuck.append(m["e"])
+                elif change:
+                    ends.insert(0, (m["e"], change))
+        self.note_stuck(stuck)
+        return d, ends
+
+    def note_stuck(self, stuck):
+        if stuck:
+            self.note_once("wall %s is joined to a wall that moved but could not follow it, since its ends cannot be changed" % _ifc_list([self.element_label(e) for e in dict.fromkeys(stuck)], 5))
+
+    def following_ends(self, wall, op):
+        """What new ends of a wall take along: ([(wall, its new ends)] for set_ends once the wall is changed, None) or, for one end drawn out or in
+        along the wall's own line to a corner with one wall, (None, (that wall, the move)), which following then moves with the rest."""
+        self.join_now("the wall was changed")
+        storey = self.container(wall)
+        walls = self.plan_walls(storey) if storey is not None else []
+        w = next((x for x in walls if x["e"] == wall and x["pts"]), None)
+        given = {k: _cs_xy(op[n], n) for k, n in ((0, "start"), (1, "end")) if op.get(n) is not None}
+        if w is None:
+            return [], None
+        given = {k: q for k, q in given.items() if math.dist(q, w["pts"][k]) > 1e-6}
+        rest = [x for x in walls if x is not w]
+        new, stuck = {wall.id(): (w, [given.get(k, w["pts"][k]) for k in (0, 1)])}, []
+        for k, q in given.items():
+            p = w["pts"][k]
+            corner = [x for x in rest if self.end_meets(w, k, x) == "corner"]
+            along = abs((w["pts"][1][0] - w["pts"][0][0]) * (q[1] - p[1]) - (w["pts"][1][1] - w["pts"][0][1]) * (q[0] - p[0])) / math.dist(*w["pts"]) < 5e-4
+            if len(given) == 1 and len(corner) == 1 and along and not self.alike(w["pts"], corner[0]["pts"]) and self.movable_ends(corner[0]):
+                return None, (corner[0]["e"], (q[0] - p[0], q[1] - p[1]))
+            for x in corner:
+                if not self.movable_ends(x):
+                    stuck.append(x["e"])
+                    continue
+                pts = new.get(x["id"], (x, list(x["pts"])))[1]
+                j = 0 if math.dist(x["pts"][0], p) <= math.dist(x["pts"][1], p) else 1
+                new[x["id"]] = (x, [q if i == j else r for i, r in enumerate(pts)])
+        turned = list(new.values())
+        for x in rest:  # what ends against the side of a wall that turned reaches its new line
+            if x["id"] in new or x["pts"] is None:
+                continue
+            now = list(x["pts"])
+            for k in (0, 1):
+                on = next((line for m, line in turned if not self.alike(x["pts"], line) and self.end_meets(x, k, m) == "side"), None)
+                if on is not None:
+                    now[k] = self.crossing(x["pts"], on)
+            if self.new_ends(x, x["pts"], now):
+                if self.movable_ends(x):
+                    new[x["id"]] = (x, now)
+                else:
+                    stuck.append(x["e"])
+        self.note_stuck(stuck)
+        ends = []
+        for x, now in new.values():
+            if math.dist(*now) < 0.05:
+                raise DataspatiumError("nothing would be left of wall %s, which is joined to what moves; move it less, or leave follow out" % self.element_label(x["e"]))
+            if x is not w:
+                ends.append((x["e"], {n: [round(c, 9) for c in now[i]] for i, n in enumerate(("start", "end")) if math.dist(x["pts"][i], now[i]) > 1e-6}))
+        return ends, None
 
     def relocating(self, op, done, verb):
         """The elements of op with what goes along with each (with_fillings), each once, for transform_elements and rotate_elements:
@@ -21552,6 +21738,16 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             raise DataspatiumError(self.edit_refusal(e, kind, wrong))
         if "name" in fields and not e.is_a("IfcRoot"):
             raise DataspatiumError("%s #%d has no name to change" % (e.is_a(), e.id()))
+        ends = []
+        if self.follows(op) and not (kind == "wall" and (op.get("start") is not None or op.get("end") is not None)):
+            self.note_once("follow takes along the walls joined to a wall whose start or end changes; nothing here does")
+        if self.follows(op) and kind == "wall" and (op.get("start") is not None or op.get("end") is not None):
+            ends, corner = self.following_ends(e, op)
+            if corner is not None:  # drawn out along its own line: the wall in the corner moves, and this one's end with it
+                self.op_transform_elements({"ids": [corner[0].id()], "dx": corner[1][0], "dy": corner[1][1], "follow": True})
+                op = dict(op, start=None, end=None)
+                fields, measures = [k for k in fields if k not in ("start", "end")], [k for k in measures if k not in ("start", "end")]
+                ends = []
         if measures and self.clip_rels(e):
             raise DataspatiumError("%s is clipped by %s: take the clipping off with clip_elements (remove) before its measures change, and clip it again"
                                    % (self.element_label(e), ", ".join(self.element_label(r.RelatedElement) for r in self.clip_rels(e))))
@@ -21565,6 +21761,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             for _, held in holes:  # openings in a slab or a roof's slabs stay where they lie in the plan (1.33.0), whichever slab is there now
                 for h in held:
                     self.refit_slab_holes(h["opening"].VoidsElements[0].RelatingBuildingElement, [h])
+        self.set_ends(ends)
         if "name" in fields:
             e.Name = str(op["name"]).strip()[:255]
             for rec in self.created:
