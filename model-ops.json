@@ -17,6 +17,10 @@
   "limits": {
     "max_bars": {"value": 500, "unit": "count", "applies": "both", "where": "create_reinforcing_bar and create_stirrups: the bars of one step"},
     "max_frame_parts": {"value": 500, "unit": "count", "applies": "both", "where": "create_wall_framing: the parts of one frame"},
+    "max_alignment_segments": {"value": 500, "unit": "count", "applies": "both", "where": "create_alignment and edit_alignment: the segments of horizontal, of vertical and of cant"},
+    "max_alignment_length": {"value": 1000000, "unit": "m", "applies": "core", "where": "create_alignment and edit_alignment: the length of the line in plan"},
+    "min_alignment_radius": {"value": 1, "unit": "m", "applies": "core", "where": "create_alignment and edit_alignment: a radius, either way"},
+    "max_referents": {"value": 1000, "unit": "count", "applies": "both", "where": "set_stationing: referents"},
     "max_faces": {"value": 100000, "unit": "count", "applies": "both", "where": "set_face_style: the faces named in one step"},
     "max_winders": {"value": 20, "unit": "count", "applies": "both", "where": "create_element and edit_element: the winding steps of a turn (stair.winders)"},
     "max_spiral": {"value": 1080, "unit": "deg", "applies": "both", "where": "create_element and edit_element: how far a spiral stair turns (stair.spiral.angle)"},
@@ -1860,7 +1864,7 @@
       "ref": "one",
       "server": true,
       "summary": "Add a building element without a tool of its own, a stair, a straight ramp, a railing or a curtain wall.",
-      "description": "Add a building element that has no tool of its own, of the most specific IFC class (since catalogue 1.49.0 any concrete IfcElement class of the file's schema): IfcColumn, IfcBeam, IfcMember, IfcFooting, IfcPile, IfcCovering, IfcRailing, IfcChimney, IfcShadingDevice, IfcSanitaryTerminal, IfcFurniture (IfcFurnishingElement in IFC2X3), IfcStair for a straight stair, IfcRamp for a straight ramp or IfcCurtainWall for a glass façade; IfcBuildingElementProxy only when no class says what it is. predefined_type is a value of the class's list (search_ifc_class gives them), such as COLUMN; BEAM or LINTEL; STUD or RAFTER; PAD_FOOTING or STRIP_FOOTING; BORED or DRIVEN; FLOORING, CEILING, CLADDING, ROOFING or INSULATION; HANDRAIL, GUARDRAIL or BALUSTRADE; JALOUSIE or AWNING; WASHHANDBASIN or TOILETPAN; TABLE or BED; null for NOTDEFINED or the type's, and USERDEFINED only with object_type. type is the ref of a define_type step of the class's kind (column, beam, footing, covering, railing or curtain_wall) or a type's GlobalId or id. at is [x, y] metres in the storey's plane, z metres above the storey and rotation degrees counter-clockwise from x. shape is the body: profile rectangle (x by y metres), circle (radius) or polygon (outline, [x, y] corners in the storey's plane; at and rotation are then ignored), extruded depth metres. A steel or timber section is IFC's own profile: i (an I or H section: x the flanges' width, y the depth, wall the web's thickness, flange the flanges'), u (a channel, as i), t (a tee, as i with one flange), l (an angle: x and y the legs, wall their thickness), rectangle_hollow (a rectangular tube, x by y, wall its thickness) or circle_hollow (a round tube, radius outside, wall); fillet is the root radius or null, and section the designation, such as HEA 200, IPE 300 or VKR 100x100x5, with its sizes as the standard tables give them in metres (the core looks up no tables); leave wall, flange, fillet and section out or null for the other profiles. With a column or beam type that carries a profile (define_type profile), give shape {profile: type, depth, along} and the element takes the type's profile, IFC's own way. along z (the default) stands the profile in the plan centred on at and extrudes it up from z: a column, footing, pile, covering, chimney, sanitary terminal or furniture (give a footing or a pile a negative z to reach down). along x lays the profile across, centred on a line at height z, and extrudes it from at in the direction of rotation, x its width and y its height: a beam, member or railing. A covering with a type takes its depth from the type's layers, so leave depth null. part_of (a ref, GlobalId or id) makes the element a part of a whole, such as a railing of a stair: aggregated in it and on its storey, not in the storey itself, so leave storey null. host (only for IfcCovering) is the element or space it covers. For IfcStair shape is null and stair is the flight: risers (the number of risers, from 2), riser_height and tread_length in metres, width (default 1), thickness (the waist at right angles to the slope, at least riser_height; default 0.2) and landing (the length in metres of a landing at the top, or null); at is the foot of the first riser's middle and rotation the direction it rises, and the last riser is the front edge of the landing or of the floor above. With turn left or right it is a quarter-turn stair (predefined_type QUARTER_TURN_STAIR or null): its first `first` risers (null: half of them; at least two in each flight) rise to a square landing as wide as the flights, and the rest rise from that landing's left or right side, turned a quarter that way; landing then follows the second flight. With angle 180 as well it is a half-turn stair (predefined_type HALF_TURN_STAIR or null): the landing is as long as the flights are wide and twice as wide, and the rest rise from its near edge back beside the first flight, on its left or right; angle 90 or null is the quarter turn. Since catalogue 1.34.0 risers and riser_height may be null: the stair then rises rise metres (null: to the storey above, from z), with the fewest risers no higher than max_riser (null: 0.18), or with risers or riser_height as given (a riser_height must divide the rise); tread_length null takes 2R + G = 0.63 m (Blondel's step), and end, an [x, y] point for a straight stair, puts its top (the last riser) there: the stair rises from at toward end (rotation null) and, with tread_length null, its treads share the run. A rise given with both risers and riser_height must be their product. The stair gets Pset_StairCommon (risers, treads, riser height, tread length and, in IFC4 and later, waist thickness), its flights Pset_StairFlightCommon, and a note states its measures (risers, treads, rise, run, 2R + G and pitch) for the checks. For IfcRamp shape and stair are null and ramp is the flight: length (metres on the plan, at most max_ramp_length) and rise (metres, less than the length), width (default 1.2), thickness (at right angles to the slope, default 0.2) and landing (the length in metres of a landing at the top, or null); at is the foot of the ramp's middle and rotation the direction it rises; the slope is stated in Pset_RampFlightCommon, and whether it is allowed (such as at most 1:12) is for the checks to say. For an IfcRailing along an edge, such as a slab's, a balcony's or a stair opening's, at, rotation and shape are null and railing is its run: path, [x, y] points in the storey's plane (two or more; end on the first point to close it around), height of the rail's top above z (default 1.1, at most max_railing_height), rail, the top rail's width and depth (default 0.05), spacing, the most between posts (default 1.2), and panel, the thickness of a panel under the rail between the posts (such as 0.01 for glass), or null for none; the app makes the rail, a post at every point and between them, and the panel in one body, with the path as its axis, Pset_RailingCommon.Height and its length in Qto_RailingBaseQuantities. Since catalogue 1.34.0 a railing part_of a stair takes path null to follow the stair: sides is left, right or both (null: both) as the stair rises, inset the metres from the flight's side to the rail's centre (null: 0.05); its rail, round and rail across, runs at height above the nosings' line on the flights and above the landings round their outer edges (straight across the inner corner of a turn), its posts stand on the treads and landings at most spacing apart, and panel fills under the rail as on an edge; Pset_RailingCommon has Height and Diameter, and the length along the slope is in Qto_RailingBaseQuantities. Whether the openings are small enough is for the checks to say. For IfcCurtainWall at, z, rotation, shape and stair are null and curtain is the façade, along its axis as a wall is: start and end [x, y] metres in the storey's plane, height (default 3) and base metres above the storey (default 0), and its even grid: bays, the number of bays along it, or bay_width, the most a bay is wide in metres, and rows or row_height up it the same way (both null: 1.5 m); predefined_type is null. The app makes its mullions and transoms (IfcMember MULLION) and its glass panels (IfcPlate CURTAIN_PANEL) as its parts, with the sizes and materials of its type (define_type curtain_wall; without one 0.05 × 0.15 m aluminium and 0.03 m glass), and sets its IsExternal from the topology, where it counts as a wall: let it meet the walls on their lines, as walls meet. Answers the ref of the element. Since catalogue 1.45.0 also IfcPlate (a flat plate or sheet: SHEET, CURTAIN_PANEL, in IFC 4.3 BASE_PLATE, GUSSET_PLATE and more), IfcBuildingElementPart (a part of a built element, such as a layer of insulation or a precast panel: INSULATION, PRECASTPANEL; no PredefinedType and no type in IFC2X3) and IfcMechanicalFastener (a bolt, screw, dowel, nail plate or anchor bolt: BOLT, SCREW, DOWEL, NAILPLATE, ANCHORBOLT ...; no PredefinedType in IFC2X3), each with a shape as a column's or a beam's, mostly as a part of a whole (part_of), such as an insulation layer of a wall or a bolt of a frame. Since catalogue 1.48.0 an IfcBeam or IfcMember may bend: shape.path is the polyline its profile's centre follows, [x, y] or [x, y, z] metres in the storey's plane and above the storey (z 0 when left out), ending on the first point to close it round; at, z, rotation, shape.depth and shape.along are then null, and the profile stands upright, x across and y up. The stretches meet in mitres, each bend level or in one vertical plane, at most 150 degrees. Its length, and for a profile that is symmetric about the bends its volume and surface, are in its base quantities. Since catalogue 1.49.0 ifc_class may be any concrete IfcElement class of the file's schema, such as IfcBoiler, IfcValve, IfcPipeSegment, IfcTransportElement, IfcElementAssembly, IfcGeographicElement or IfcVirtualElement (search_ifc_class finds them), and shape may be null for all but IfcStair, IfcRamp and IfcCurtainWall: the element then has the shape of its type (the type's representation maps), or a place alone, at null being the storey's origin. An IfcWall, IfcSlab, IfcRoof, IfcDoor or IfcWindow made here is the element and its shape alone; create_wall, create_slab, create_roof and create_opening make them with their layers, joints and openings. Refused with the reason: an opening or another feature of an element, a StandardCase or ElementedCase class, an abstract class, and a class whose required attributes are not taken (IfcReinforcingBar in IFC2X3). Since catalogue 1.51.0 a flight is made as a part of its own: IfcStairFlight with stair (risers, riser_height, tread_length, rise, max_riser, end, width and thickness as for a stair; no landing, turn, first or angle) or IfcRampFlight with ramp (length, rise, width, thickness), its foot at `at` and z in the storey's plane, rising in the direction of rotation, with a ref, as a part_of an IfcStair or IfcRamp or in the storey by itself; it gets Pset_StairFlightCommon or Pset_RampFlightCommon, and a stair's Pset_StairCommon counts its flights together. The stair or ramp they are parts of can be made without any: IfcStair or IfcRamp with predefined_type given (such as TWO_QUARTER_TURN_STAIR, THREE_QUARTER_TURN_STAIR or TWO_STRAIGHT_RUN_RAMP) and shape, stair and ramp null; its landings are create_slab's with part_of. Since catalogue 1.51.0 too a stair or a stair flight can be of boards: tread_thickness (null: a solid flight with its waist) makes each tread a board of that thickness, riser_thickness a board under each tread from the one below (null: an open stair), and stringers {thickness, depth, sides} an IfcMember STRINGER (IFC2X3: ObjectType Stringer) on the left, the right or both (null) sides of each flight, within the stair's width, its upper edge along the nosings and depth at right angles to the slope (null: at least 0.25 m and enough to carry the treads); they are parts of the stair, so a flight with stringers needs part_of. thickness is then only the landings'. A railing's posts are drawn in its body (railing.spacing). nested_in (a ref, GlobalId or id; IFC4 and later, refused in IFC2X3) makes the element a component nested in another element (IfcRelNests), such as a basin in a unit or a valve in a boiler, as nest_elements does: give one of nested_in, part_of and host, and leave storey null. Since catalogue 1.52.0 a stair is also a spiral (stair.spiral: SPIRAL_STAIR, or CURVED_RUN_STAIR when predefined_type says so) or winds through its turn (stair.winders: QUARTER_WINDING_STAIR or HALF_WINDING_STAIR), and a railing without a path follows it. Since catalogue 1.52.0 shape.outer_fillet is the outer corners' radius of rectangle_hollow and shape.edge_radius that of the ends of an l's legs: the standard tables give both, and without them a thick cold-formed tube (KKR) is up to 18 percent too large in area. Since catalogue 1.53.0 shape.path is also for pipe, duct, cable carrier and cable segments and fittings (IfcPipeSegment, IfcDuctSegment, IfcPipeFitting ...; IfcFlowSegment and IfcFlowFitting in IFC2X3), and shape.bend is the radius in metres of round bends at the path's points, measured to the profile's axis (at least half the profile's width in the bend; null: mitred corners): each bend is then an IfcRevolvedAreaSolid between straight IfcExtrudedAreaSolids, and the Axis has its arcs. With bend, or with a round profile, the path may turn both sideways and in height. ports {flow, system_type} gives a segment or fitting drawn along a line a port at its start and one at its end: flow along (in at the start, out at the end), against, both or null (not told), and system_type the ports' SystemType, such as DOMESTICCOLDWATER or VENTILATION (IFC4 and later). Since catalogue 1.53.0 shape.path is also for IfcCovering (such as a SKIRTINGBOARD or a MOLDING), IfcKerb and IfcRail, the last two in IFC 4.3, with their Length and Volume in Qto_KerbBaseQuantities and Qto_RailBaseQuantities; a covering type's layers must then be as thick as x or y of the profile. Since catalogue 1.53.0 too storey may in IFC 4.3 be a facility or a facility's part (IfcRoad, IfcBridge, IfcRailway, IfcMarineFacility, IfcFacility, IfcRoadPart ..., as create_spatial makes them) by its name, GlobalId or ref: the element is then placed in its plane and contained in it. A storey goes before a facility of the same name. Null in a model without storeys is its only facility. A stair there needs its rise, as there is no storey above.",
+      "description": "Add a building element that has no tool of its own, of the most specific IFC class (since catalogue 1.49.0 any concrete IfcElement class of the file's schema): IfcColumn, IfcBeam, IfcMember, IfcFooting, IfcPile, IfcCovering, IfcRailing, IfcChimney, IfcShadingDevice, IfcSanitaryTerminal, IfcFurniture (IfcFurnishingElement in IFC2X3), IfcStair for a straight stair, IfcRamp for a straight ramp or IfcCurtainWall for a glass façade; IfcBuildingElementProxy only when no class says what it is. predefined_type is a value of the class's list (search_ifc_class gives them), such as COLUMN; BEAM or LINTEL; STUD or RAFTER; PAD_FOOTING or STRIP_FOOTING; BORED or DRIVEN; FLOORING, CEILING, CLADDING, ROOFING or INSULATION; HANDRAIL, GUARDRAIL or BALUSTRADE; JALOUSIE or AWNING; WASHHANDBASIN or TOILETPAN; TABLE or BED; null for NOTDEFINED or the type's, and USERDEFINED only with object_type. type is the ref of a define_type step of the class's kind (column, beam, footing, covering, railing or curtain_wall) or a type's GlobalId or id. at is [x, y] metres in the storey's plane, z metres above the storey and rotation degrees counter-clockwise from x. shape is the body: profile rectangle (x by y metres), circle (radius) or polygon (outline, [x, y] corners in the storey's plane; at and rotation are then ignored), extruded depth metres. A steel or timber section is IFC's own profile: i (an I or H section: x the flanges' width, y the depth, wall the web's thickness, flange the flanges'), u (a channel, as i), t (a tee, as i with one flange), l (an angle: x and y the legs, wall their thickness), rectangle_hollow (a rectangular tube, x by y, wall its thickness) or circle_hollow (a round tube, radius outside, wall); fillet is the root radius or null, and section the designation, such as HEA 200, IPE 300 or VKR 100x100x5, with its sizes as the standard tables give them in metres (the core looks up no tables); leave wall, flange, fillet and section out or null for the other profiles. With a column or beam type that carries a profile (define_type profile), give shape {profile: type, depth, along} and the element takes the type's profile, IFC's own way. along z (the default) stands the profile in the plan centred on at and extrudes it up from z: a column, footing, pile, covering, chimney, sanitary terminal or furniture (give a footing or a pile a negative z to reach down). along x lays the profile across, centred on a line at height z, and extrudes it from at in the direction of rotation, x its width and y its height: a beam, member or railing. A covering with a type takes its depth from the type's layers, so leave depth null. part_of (a ref, GlobalId or id) makes the element a part of a whole, such as a railing of a stair: aggregated in it and on its storey, not in the storey itself, so leave storey null. host (only for IfcCovering) is the element or space it covers. For IfcStair shape is null and stair is the flight: risers (the number of risers, from 2), riser_height and tread_length in metres, width (default 1), thickness (the waist at right angles to the slope, at least riser_height; default 0.2) and landing (the length in metres of a landing at the top, or null); at is the foot of the first riser's middle and rotation the direction it rises, and the last riser is the front edge of the landing or of the floor above. With turn left or right it is a quarter-turn stair (predefined_type QUARTER_TURN_STAIR or null): its first `first` risers (null: half of them; at least two in each flight) rise to a square landing as wide as the flights, and the rest rise from that landing's left or right side, turned a quarter that way; landing then follows the second flight. With angle 180 as well it is a half-turn stair (predefined_type HALF_TURN_STAIR or null): the landing is as long as the flights are wide and twice as wide, and the rest rise from its near edge back beside the first flight, on its left or right; angle 90 or null is the quarter turn. Since catalogue 1.34.0 risers and riser_height may be null: the stair then rises rise metres (null: to the storey above, from z), with the fewest risers no higher than max_riser (null: 0.18), or with risers or riser_height as given (a riser_height must divide the rise); tread_length null takes 2R + G = 0.63 m (Blondel's step), and end, an [x, y] point for a straight stair, puts its top (the last riser) there: the stair rises from at toward end (rotation null) and, with tread_length null, its treads share the run. A rise given with both risers and riser_height must be their product. The stair gets Pset_StairCommon (risers, treads, riser height, tread length and, in IFC4 and later, waist thickness), its flights Pset_StairFlightCommon, and a note states its measures (risers, treads, rise, run, 2R + G and pitch) for the checks. For IfcRamp shape and stair are null and ramp is the flight: length (metres on the plan, at most max_ramp_length) and rise (metres, less than the length), width (default 1.2), thickness (at right angles to the slope, default 0.2) and landing (the length in metres of a landing at the top, or null); at is the foot of the ramp's middle and rotation the direction it rises; the slope is stated in Pset_RampFlightCommon, and whether it is allowed (such as at most 1:12) is for the checks to say. For an IfcRailing along an edge, such as a slab's, a balcony's or a stair opening's, at, rotation and shape are null and railing is its run: path, [x, y] points in the storey's plane (two or more; end on the first point to close it around), height of the rail's top above z (default 1.1, at most max_railing_height), rail, the top rail's width and depth (default 0.05), spacing, the most between posts (default 1.2), and panel, the thickness of a panel under the rail between the posts (such as 0.01 for glass), or null for none; the app makes the rail, a post at every point and between them, and the panel in one body, with the path as its axis, Pset_RailingCommon.Height and its length in Qto_RailingBaseQuantities. Since catalogue 1.34.0 a railing part_of a stair takes path null to follow the stair: sides is left, right or both (null: both) as the stair rises, inset the metres from the flight's side to the rail's centre (null: 0.05); its rail, round and rail across, runs at height above the nosings' line on the flights and above the landings round their outer edges (straight across the inner corner of a turn), its posts stand on the treads and landings at most spacing apart, and panel fills under the rail as on an edge; Pset_RailingCommon has Height and Diameter, and the length along the slope is in Qto_RailingBaseQuantities. Whether the openings are small enough is for the checks to say. For IfcCurtainWall at, z, rotation, shape and stair are null and curtain is the façade, along its axis as a wall is: start and end [x, y] metres in the storey's plane, height (default 3) and base metres above the storey (default 0), and its even grid: bays, the number of bays along it, or bay_width, the most a bay is wide in metres, and rows or row_height up it the same way (both null: 1.5 m); predefined_type is null. The app makes its mullions and transoms (IfcMember MULLION) and its glass panels (IfcPlate CURTAIN_PANEL) as its parts, with the sizes and materials of its type (define_type curtain_wall; without one 0.05 × 0.15 m aluminium and 0.03 m glass), and sets its IsExternal from the topology, where it counts as a wall: let it meet the walls on their lines, as walls meet. Answers the ref of the element. Since catalogue 1.45.0 also IfcPlate (a flat plate or sheet: SHEET, CURTAIN_PANEL, in IFC 4.3 BASE_PLATE, GUSSET_PLATE and more), IfcBuildingElementPart (a part of a built element, such as a layer of insulation or a precast panel: INSULATION, PRECASTPANEL; no PredefinedType and no type in IFC2X3) and IfcMechanicalFastener (a bolt, screw, dowel, nail plate or anchor bolt: BOLT, SCREW, DOWEL, NAILPLATE, ANCHORBOLT ...; no PredefinedType in IFC2X3), each with a shape as a column's or a beam's, mostly as a part of a whole (part_of), such as an insulation layer of a wall or a bolt of a frame. Since catalogue 1.48.0 an IfcBeam or IfcMember may bend: shape.path is the polyline its profile's centre follows, [x, y] or [x, y, z] metres in the storey's plane and above the storey (z 0 when left out), ending on the first point to close it round; at, z, rotation, shape.depth and shape.along are then null, and the profile stands upright, x across and y up. The stretches meet in mitres, each bend level or in one vertical plane, at most 150 degrees. Its length, and for a profile that is symmetric about the bends its volume and surface, are in its base quantities. Since catalogue 1.49.0 ifc_class may be any concrete IfcElement class of the file's schema, such as IfcBoiler, IfcValve, IfcPipeSegment, IfcTransportElement, IfcElementAssembly, IfcGeographicElement or IfcVirtualElement (search_ifc_class finds them), and shape may be null for all but IfcStair, IfcRamp and IfcCurtainWall: the element then has the shape of its type (the type's representation maps), or a place alone, at null being the storey's origin. An IfcWall, IfcSlab, IfcRoof, IfcDoor or IfcWindow made here is the element and its shape alone; create_wall, create_slab, create_roof and create_opening make them with their layers, joints and openings. Refused with the reason: an opening or another feature of an element, a StandardCase or ElementedCase class, an abstract class, and a class whose required attributes are not taken (IfcReinforcingBar in IFC2X3). Since catalogue 1.51.0 a flight is made as a part of its own: IfcStairFlight with stair (risers, riser_height, tread_length, rise, max_riser, end, width and thickness as for a stair; no landing, turn, first or angle) or IfcRampFlight with ramp (length, rise, width, thickness), its foot at `at` and z in the storey's plane, rising in the direction of rotation, with a ref, as a part_of an IfcStair or IfcRamp or in the storey by itself; it gets Pset_StairFlightCommon or Pset_RampFlightCommon, and a stair's Pset_StairCommon counts its flights together. The stair or ramp they are parts of can be made without any: IfcStair or IfcRamp with predefined_type given (such as TWO_QUARTER_TURN_STAIR, THREE_QUARTER_TURN_STAIR or TWO_STRAIGHT_RUN_RAMP) and shape, stair and ramp null; its landings are create_slab's with part_of. Since catalogue 1.51.0 too a stair or a stair flight can be of boards: tread_thickness (null: a solid flight with its waist) makes each tread a board of that thickness, riser_thickness a board under each tread from the one below (null: an open stair), and stringers {thickness, depth, sides} an IfcMember STRINGER (IFC2X3: ObjectType Stringer) on the left, the right or both (null) sides of each flight, within the stair's width, its upper edge along the nosings and depth at right angles to the slope (null: at least 0.25 m and enough to carry the treads); they are parts of the stair, so a flight with stringers needs part_of. thickness is then only the landings'. A railing's posts are drawn in its body (railing.spacing). nested_in (a ref, GlobalId or id; IFC4 and later, refused in IFC2X3) makes the element a component nested in another element (IfcRelNests), such as a basin in a unit or a valve in a boiler, as nest_elements does: give one of nested_in, part_of and host, and leave storey null. Since catalogue 1.52.0 a stair is also a spiral (stair.spiral: SPIRAL_STAIR, or CURVED_RUN_STAIR when predefined_type says so) or winds through its turn (stair.winders: QUARTER_WINDING_STAIR or HALF_WINDING_STAIR), and a railing without a path follows it. Since catalogue 1.52.0 shape.outer_fillet is the outer corners' radius of rectangle_hollow and shape.edge_radius that of the ends of an l's legs: the standard tables give both, and without them a thick cold-formed tube (KKR) is up to 18 percent too large in area. Since catalogue 1.53.0 shape.path is also for pipe, duct, cable carrier and cable segments and fittings (IfcPipeSegment, IfcDuctSegment, IfcPipeFitting ...; IfcFlowSegment and IfcFlowFitting in IFC2X3), and shape.bend is the radius in metres of round bends at the path's points, measured to the profile's axis (at least half the profile's width in the bend; null: mitred corners): each bend is then an IfcRevolvedAreaSolid between straight IfcExtrudedAreaSolids, and the Axis has its arcs. With bend, or with a round profile, the path may turn both sideways and in height. ports {flow, system_type} gives a segment or fitting drawn along a line a port at its start and one at its end: flow along (in at the start, out at the end), against, both or null (not told), and system_type the ports' SystemType, such as DOMESTICCOLDWATER or VENTILATION (IFC4 and later). Since catalogue 1.53.0 shape.path is also for IfcCovering (such as a SKIRTINGBOARD or a MOLDING), IfcKerb and IfcRail, the last two in IFC 4.3, with their Length and Volume in Qto_KerbBaseQuantities and Qto_RailBaseQuantities; a covering type's layers must then be as thick as x or y of the profile. Since catalogue 1.53.0 too storey may in IFC 4.3 be a facility or a facility's part (IfcRoad, IfcBridge, IfcRailway, IfcMarineFacility, IfcFacility, IfcRoadPart ..., as create_spatial makes them) by its name, GlobalId or ref: the element is then placed in its plane and contained in it. A storey goes before a facility of the same name. Null in a model without storeys is its only facility. A stair there needs its rise, as there is no storey above. Since catalogue 1.53.0 shape.alignment sweeps the profile along an alignment (IFC 4.3): id is its name, ref, id or GlobalId, from and to metres along it (null: the whole line), offset_lateral metres to its left and offset_vertical over it, and follow profile (null: level across) or cant (leaning with the track); the profile stands across the line, x to its left and y up, a polygon's outline too, and at, z, rotation, depth and path are null. storey may then name another spatial element, such as an IfcRoadPart or an IfcRailway. A rail, a ballast bed, a kerb, a pavement course or a noise barrier is made so (IfcSectionedSolidHorizontal), and follows the line when it is changed.",
       "operation": {
         "type": "object",
         "description": "An IfcStair has at and stair (predefined_type STRAIGHT_RUN_STAIR or null); an IfcRamp has at and ramp, with shape and stair null (predefined_type STRAIGHT_RUN_RAMP or null), and only an IfcRamp carries ramp; an IfcCurtainWall has curtain and part_names, with at, z, rotation, shape, stair, part_of and host null (predefined_type NOTDEFINED, USERDEFINED or null); every other class has shape, and at unless the shape is a polygon. host is for an IfcCovering. USERDEFINED needs object_type.",
@@ -1960,7 +1964,8 @@
               },
               "outer_fillet": {"type": ["number", "null"], "exclusiveMinimum": 0},
               "edge_radius": {"type": ["number", "null"], "exclusiveMinimum": 0},
-              "bend": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 200}
+              "bend": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 200},
+              "alignment": {"type": ["object", "null"], "description": "catalogue 1.53.0, IFC 4.3. at, z, rotation, depth, path, part_of, host and nested_in are then null, and along says nothing.", "properties": {"id": {"type": ["integer", "string"], "minimum": 1, "maxLength": 255}, "from": {"type": ["number", "null"], "minimum": 0}, "to": {"type": ["number", "null"], "exclusiveMinimum": 0}, "offset_lateral": {"type": ["number", "null"]}, "offset_vertical": {"type": ["number", "null"]}, "follow": {"type": ["string", "null"], "enum": ["profile", "cant", null]}}, "required": ["id"], "additionalProperties": false}
             },
             "required": ["profile", "x", "y", "radius", "outline", "depth", "along"],
             "additionalProperties": false
@@ -2220,7 +2225,8 @@
               },
               "outer_fillet": {"type": ["number", "null"]},
               "edge_radius": {"type": ["number", "null"]},
-              "bend": {"type": ["number", "null"]}
+              "bend": {"type": ["number", "null"]},
+              "alignment": {"type": ["object", "null"], "description": "catalogue 1.53.0, IFC 4.3. at, z, rotation, depth, path, part_of, host and nested_in are then null, and along says nothing.", "properties": {"id": {"type": ["integer", "string"]}, "from": {"type": ["number", "null"]}, "to": {"type": ["number", "null"]}, "offset_lateral": {"type": ["number", "null"]}, "offset_vertical": {"type": ["number", "null"]}, "follow": {"type": ["string", "null"]}}, "required": ["id"], "additionalProperties": false}
             },
             "required": ["profile", "x", "y", "radius", "outline", "depth", "along"],
             "additionalProperties": false
@@ -2949,6 +2955,52 @@
             "z": null,
             "rotation": null,
             "stair": null,
+            "host": null
+          }
+        },
+        {
+          "tool": {
+            "storey": "Track",
+            "ifc_class": "IfcCourse",
+            "predefined_type": null,
+            "object_type": null,
+            "name": "Ballast",
+            "at": null,
+            "z": null,
+            "rotation": null,
+            "shape": {
+              "profile": "polygon",
+              "x": null,
+              "y": null,
+              "radius": null,
+              "outline": [[-2.6, -0.9], [2.6, -0.9], [1.7, -0.2], [-1.7, -0.2]],
+              "depth": null,
+              "along": "z",
+              "alignment": {"id": "3Xk7Tq1vB9wNe5Rs0Hc2Dz", "from": 0, "to": 220, "offset_lateral": null, "offset_vertical": null, "follow": "profile"}
+            }
+          },
+          "operation": {
+            "tool": "create_element",
+            "storey": "Track",
+            "ifc_class": "IfcCourse",
+            "predefined_type": null,
+            "object_type": null,
+            "name": "Ballast",
+            "at": null,
+            "z": null,
+            "rotation": null,
+            "shape": {
+              "profile": "polygon",
+              "x": null,
+              "y": null,
+              "radius": null,
+              "outline": [[-2.6, -0.9], [2.6, -0.9], [1.7, -0.2], [-1.7, -0.2]],
+              "depth": null,
+              "along": "z",
+              "alignment": {"id": "3Xk7Tq1vB9wNe5Rs0Hc2Dz", "from": 0, "to": 220, "offset_lateral": null, "offset_vertical": null, "follow": "profile"}
+            },
+            "stair": null,
+            "part_of": null,
             "host": null
           }
         }
@@ -8882,7 +8934,7 @@
       "ref": "none",
       "server": true,
       "summary": "Join walls with a mitre, a butt or a tee, extending or trimming them to where they meet.",
-      "description": "Join walls the way the person says; walls whose lines meet are joined by the app anyway, a corner at right angles with the thicker, then the longer, wall running through, so use this for another kind of joint, for a corner at another angle, and to extend or trim two walls to each other. ids names walls of one storey (ids, GlobalIds or refs). With two walls mitre and butt first move the nearest end of each along its line to where the lines cross (ends names the end, start or end, that moves in each instead), and tee the nearest end of the first to the second's line, which must reach there. join is mitre (both ends cut along the corner's diagonal, at any angle), butt (the first runs through to the second's outer face and the second stops at the first's inner face), tee (the first stops at the second's face) or none (their joint is taken apart and their ends are square again). With more than two walls mitre and butt join every corner where two of them meet already. The joint is an IfcRelConnectsPathElements whose Description is MITRE or BUTT, the wall that runs through relating, and a wall edited or moved later is joined the same way again where it still meets the other. Walls in line or side by side are refused. A curved wall is neither extended nor trimmed: its end must lie at the other's already. Openings keep their place.",
+      "description": "Join walls the way the person says; walls whose lines meet are joined by the app anyway, a corner at right angles with the thicker, then the longer, wall running through, so use this for another kind of joint, for a corner at another angle, and to extend or trim two walls to each other. ids names walls of one storey (ids, GlobalIds or refs). With two walls mitre and butt first move the nearest end of each along its line to where the lines cross (ends names the end, start or end, that moves in each instead), and tee the nearest end of the first to the second's line, which must reach there. join is mitre (both ends cut along the corner's diagonal, at any angle), butt (the first runs through to the second's outer face and the second stops at the first's inner face), tee (the first stops at the second's face) or none (their joint is taken apart and their ends are square again; since catalogue 1.53.0 they also stay apart when they or others are changed later, which an IfcRelConnectsElements named Apart between them says, until they are joined again, and walls that are not joined yet are taken too). With more than two walls mitre and butt join every corner where two of them meet already. The joint is an IfcRelConnectsPathElements whose Description is MITRE or BUTT, the wall that runs through relating, and a wall edited or moved later is joined the same way again where it still meets the other. Walls in line or side by side are refused. A curved wall is neither extended nor trimmed: its end must lie at the other's already. Openings keep their place.",
       "operation": {
         "type": "object",
         "description": "ids are two walls for tee and with ends.",
@@ -12382,6 +12434,617 @@
             "mark": "B1",
             "material": "B500B",
             "part_of": "2O2Fr$t4X7Zf8NOew3FLOH"
+          }
+        }
+      ]
+    },
+    {
+      "name": "create_alignment",
+      "since": "1.53.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Make the line of a road or a railway from its design parameters.",
+      "description": "Make an IfcAlignment (IFC 4.3 alone; refused in IFC4 and IFC2X3) from its design parameters, with a ref. start is [x, y] metres of its first point in the project's coordinates, and direction its heading there, degrees counter-clockwise from x. horizontal is the segments in plan in order, each beginning where the one before it ends and in its direction: line (length), arc (length and start_radius) and the transitions clothoid, bloss, cosine, sine, helmert and viennese from start_radius to end_radius over length; a radius is in metres, positive to the left and negative to the right, and null is straight. gravity_height is a viennese bend's, the height of the train's centre of gravity over the rails, which gives the cant a share in the curve. vertical, null for a line in plan alone, is the segments in profile from start_height (metres in the project, default 0): gradient, parabola and arc, with length measured level along the line in plan, and start_gradient and end_gradient as ratios, 0.02 for two per cent up; start_gradient null is what the segment before ended with, so only the first needs one. cant, null without, is the segments of the rails' heights over the line: constant and the transitions linear, bloss, cosine, sine, helmert and viennese, with left and right each [start, end] in metres, null for as the segment before ended (0 at first), and rail_head_distance, the metres between the middles of the rail heads (1.5 on standard gauge), required with it. The last segment of vertical and cant may have length null, the rest of the line; both must end where horizontal does. start_station gives it a station at its start (set_stationing for more). The layouts are written as IFC's own (IfcAlignmentHorizontal, IfcAlignmentVertical, IfcAlignmentCant with their segments), and the same line as geometry. IFC's CUBIC and a clothoid in profile are not made, since programs draw them differently. Radii, gradients and transitions come from the person or the project's design standard, never by guess.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "create_alignment"
+          },
+          "name": {"type": "string", "maxLength": 255},
+          "description": {"type": ["string", "null"], "maxLength": 255},
+          "start": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+          "direction": {"type": ["number", "null"]},
+          "horizontal": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "type": {"type": "string", "enum": ["line", "arc", "clothoid", "bloss", "cosine", "sine", "helmert", "viennese"]},
+                "length": {"type": "number", "exclusiveMinimum": 0},
+                "start_radius": {"type": ["number", "null"]},
+                "end_radius": {"type": ["number", "null"]},
+                "gravity_height": {"type": ["number", "null"]}
+              },
+              "required": ["type", "length"],
+              "additionalProperties": false
+            },
+            "minItems": 1,
+            "maxItems": 500
+          },
+          "start_height": {"type": ["number", "null"]},
+          "vertical": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "type": {"type": "string", "enum": ["gradient", "parabola", "arc"]},
+                "length": {"type": ["number", "null"], "exclusiveMinimum": 0},
+                "start_gradient": {"type": ["number", "null"], "minimum": -1, "maximum": 1},
+                "end_gradient": {"type": ["number", "null"], "minimum": -1, "maximum": 1}
+              },
+              "required": ["type"],
+              "additionalProperties": false
+            },
+            "minItems": 0,
+            "maxItems": 500
+          },
+          "cant": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "type": {"type": "string", "enum": ["constant", "linear", "bloss", "cosine", "sine", "helmert", "viennese"]},
+                "length": {"type": ["number", "null"], "exclusiveMinimum": 0},
+                "left": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+                "right": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 2, "maxItems": 2}
+              },
+              "required": ["type"],
+              "additionalProperties": false
+            },
+            "minItems": 0,
+            "maxItems": 500
+          },
+          "rail_head_distance": {"type": ["number", "null"], "exclusiveMinimum": 0},
+          "start_station": {"type": ["number", "null"]}
+        },
+        "required": ["tool", "name", "start", "horizontal"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string"},
+          "description": {"type": ["string", "null"]},
+          "start": {"type": "array", "items": {"type": "number"}},
+          "direction": {"type": ["number", "null"]},
+          "horizontal": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "type": {"type": "string"},
+                "length": {"type": "number"},
+                "start_radius": {"type": ["number", "null"]},
+                "end_radius": {"type": ["number", "null"]},
+                "gravity_height": {"type": ["number", "null"]}
+              },
+              "required": ["type", "length"],
+              "additionalProperties": false
+            }
+          },
+          "start_height": {"type": ["number", "null"]},
+          "vertical": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "type": {"type": "string"},
+                "length": {"type": ["number", "null"]},
+                "start_gradient": {"type": ["number", "null"]},
+                "end_gradient": {"type": ["number", "null"]}
+              },
+              "required": ["type"],
+              "additionalProperties": false
+            }
+          },
+          "cant": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "type": {"type": "string"},
+                "length": {"type": ["number", "null"]},
+                "left": {"type": ["array", "null"], "items": {"type": "number"}},
+                "right": {"type": ["array", "null"], "items": {"type": "number"}}
+              },
+              "required": ["type"],
+              "additionalProperties": false
+            }
+          },
+          "rail_head_distance": {"type": ["number", "null"]},
+          "start_station": {"type": ["number", "null"]}
+        }
+      },
+      "limits": ["max_alignment_segments", "max_alignment_length", "min_alignment_radius"],
+      "examples": [
+        {
+          "tool": {
+            "name": "Track 1",
+            "description": null,
+            "start": [100, 40],
+            "direction": 15,
+            "horizontal": [
+              {"type": "line", "length": 60, "start_radius": null, "end_radius": null, "gravity_height": null},
+              {"type": "clothoid", "length": 40, "start_radius": null, "end_radius": -400, "gravity_height": null},
+              {"type": "arc", "length": 80, "start_radius": -400, "end_radius": null, "gravity_height": null},
+              {"type": "clothoid", "length": 40, "start_radius": -400, "end_radius": null, "gravity_height": null}
+            ],
+            "start_height": 12.5,
+            "vertical": [
+              {"type": "gradient", "length": 90, "start_gradient": 0.004, "end_gradient": null},
+              {"type": "parabola", "length": 50, "start_gradient": null, "end_gradient": -0.006},
+              {"type": "gradient", "length": null, "start_gradient": null, "end_gradient": null}
+            ],
+            "cant": [
+              {"type": "constant", "length": 60, "left": null, "right": null},
+              {"type": "linear", "length": 40, "left": [0, 0.08], "right": null},
+              {"type": "constant", "length": 80, "left": null, "right": null},
+              {"type": "linear", "length": null, "left": [0.08, 0], "right": null}
+            ],
+            "rail_head_distance": 1.5,
+            "start_station": 12400
+          },
+          "operation": {
+            "tool": "create_alignment",
+            "name": "Track 1",
+            "start": [100, 40],
+            "direction": 15,
+            "horizontal": [
+              {"type": "line", "length": 60},
+              {"type": "clothoid", "length": 40, "end_radius": -400},
+              {"type": "arc", "length": 80, "start_radius": -400},
+              {"type": "clothoid", "length": 40, "start_radius": -400}
+            ],
+            "start_height": 12.5,
+            "vertical": [
+              {"type": "gradient", "length": 90, "start_gradient": 0.004},
+              {"type": "parabola", "length": 50, "end_gradient": -0.006},
+              {"type": "gradient", "length": null}
+            ],
+            "cant": [
+              {"type": "constant", "length": 60},
+              {"type": "linear", "length": 40, "left": [0, 0.08]},
+              {"type": "constant", "length": 80},
+              {"type": "linear", "length": null, "left": [0.08, 0]}
+            ],
+            "rail_head_distance": 1.5,
+            "start_station": 12400
+          }
+        },
+        {
+          "tool": {
+            "name": "Access road",
+            "description": null,
+            "start": [0, -20],
+            "direction": 0,
+            "horizontal": [
+              {"type": "line", "length": 25, "start_radius": null, "end_radius": null, "gravity_height": null},
+              {"type": "arc", "length": 30, "start_radius": 60, "end_radius": null, "gravity_height": null}
+            ],
+            "start_height": 10,
+            "vertical": [{"type": "gradient", "length": null, "start_gradient": 0.02, "end_gradient": null}],
+            "cant": null,
+            "rail_head_distance": null,
+            "start_station": null
+          },
+          "operation": {
+            "tool": "create_alignment",
+            "name": "Access road",
+            "start": [0, -20],
+            "direction": 0,
+            "horizontal": [{"type": "line", "length": 25}, {"type": "arc", "length": 30, "start_radius": 60}],
+            "start_height": 10,
+            "vertical": [{"type": "gradient", "length": null, "start_gradient": 0.02}]
+          }
+        }
+      ]
+    },
+    {
+      "name": "edit_alignment",
+      "since": "1.53.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Change the line of an alignment, or its name.",
+      "description": "Change an alignment found by its name, ref, id or GlobalId (id): a new name or description (empty to take it away), and the parts of its line that are given, as create_alignment takes them: start, direction, horizontal, start_height, vertical, cant and rail_head_distance. A list replaces the whole layout and null leaves it; an empty vertical or cant takes that layout away. A new horizontal of another length needs vertical and cant that end with it. The alignment, its layouts and its segments keep their GlobalIds as far as they remain. Its stations, what is placed along it (place_along) and what is swept along it (create_element with shape.alignment) stay at their distances along the line and follow it; a line made shorter than where one of them is, is refused.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "edit_alignment"
+          },
+          "id": {"type": ["integer", "string"], "minimum": 1, "maxLength": 255},
+          "name": {"type": ["string", "null"], "maxLength": 255},
+          "description": {"type": ["string", "null"], "maxLength": 255},
+          "start": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+          "direction": {"type": ["number", "null"]},
+          "horizontal": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "type": {"type": "string", "enum": ["line", "arc", "clothoid", "bloss", "cosine", "sine", "helmert", "viennese"]},
+                "length": {"type": "number", "exclusiveMinimum": 0},
+                "start_radius": {"type": ["number", "null"]},
+                "end_radius": {"type": ["number", "null"]},
+                "gravity_height": {"type": ["number", "null"]}
+              },
+              "required": ["type", "length"],
+              "additionalProperties": false
+            },
+            "minItems": 0,
+            "maxItems": 500
+          },
+          "start_height": {"type": ["number", "null"]},
+          "vertical": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "type": {"type": "string", "enum": ["gradient", "parabola", "arc"]},
+                "length": {"type": ["number", "null"], "exclusiveMinimum": 0},
+                "start_gradient": {"type": ["number", "null"], "minimum": -1, "maximum": 1},
+                "end_gradient": {"type": ["number", "null"], "minimum": -1, "maximum": 1}
+              },
+              "required": ["type"],
+              "additionalProperties": false
+            },
+            "minItems": 0,
+            "maxItems": 500
+          },
+          "cant": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "type": {"type": "string", "enum": ["constant", "linear", "bloss", "cosine", "sine", "helmert", "viennese"]},
+                "length": {"type": ["number", "null"], "exclusiveMinimum": 0},
+                "left": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+                "right": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 2, "maxItems": 2}
+              },
+              "required": ["type"],
+              "additionalProperties": false
+            },
+            "minItems": 0,
+            "maxItems": 500
+          },
+          "rail_head_distance": {"type": ["number", "null"], "exclusiveMinimum": 0}
+        },
+        "required": ["tool", "id"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {"type": ["integer", "string"]},
+          "name": {"type": ["string", "null"]},
+          "description": {"type": ["string", "null"]},
+          "start": {"type": ["array", "null"], "items": {"type": "number"}},
+          "direction": {"type": ["number", "null"]},
+          "horizontal": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "type": {"type": "string"},
+                "length": {"type": "number"},
+                "start_radius": {"type": ["number", "null"]},
+                "end_radius": {"type": ["number", "null"]},
+                "gravity_height": {"type": ["number", "null"]}
+              },
+              "required": ["type", "length"],
+              "additionalProperties": false
+            }
+          },
+          "start_height": {"type": ["number", "null"]},
+          "vertical": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "type": {"type": "string"},
+                "length": {"type": ["number", "null"]},
+                "start_gradient": {"type": ["number", "null"]},
+                "end_gradient": {"type": ["number", "null"]}
+              },
+              "required": ["type"],
+              "additionalProperties": false
+            }
+          },
+          "cant": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "type": {"type": "string"},
+                "length": {"type": ["number", "null"]},
+                "left": {"type": ["array", "null"], "items": {"type": "number"}},
+                "right": {"type": ["array", "null"], "items": {"type": "number"}}
+              },
+              "required": ["type"],
+              "additionalProperties": false
+            }
+          },
+          "rail_head_distance": {"type": ["number", "null"]}
+        }
+      },
+      "limits": ["max_alignment_segments", "max_alignment_length", "min_alignment_radius"],
+      "examples": [
+        {
+          "tool": {
+            "id": "Access road",
+            "name": null,
+            "description": null,
+            "start": null,
+            "direction": null,
+            "horizontal": null,
+            "start_height": 10.4,
+            "vertical": null,
+            "cant": null,
+            "rail_head_distance": null
+          },
+          "operation": {
+            "tool": "edit_alignment",
+            "id": "Access road",
+            "start_height": 10.4
+          }
+        },
+        {
+          "tool": {
+            "id": "Access road",
+            "name": null,
+            "description": null,
+            "start": null,
+            "direction": null,
+            "horizontal": [
+              {"type": "line", "length": 30, "start_radius": null, "end_radius": null, "gravity_height": null},
+              {"type": "arc", "length": 40, "start_radius": 60, "end_radius": null, "gravity_height": null}
+            ],
+            "start_height": null,
+            "vertical": [
+              {"type": "gradient", "length": 20, "start_gradient": 0.02, "end_gradient": null},
+              {"type": "arc", "length": 20, "start_gradient": null, "end_gradient": -0.01},
+              {"type": "gradient", "length": null, "start_gradient": null, "end_gradient": null}
+            ],
+            "cant": null,
+            "rail_head_distance": null
+          },
+          "operation": {
+            "tool": "edit_alignment",
+            "id": "Access road",
+            "horizontal": [{"type": "line", "length": 30}, {"type": "arc", "length": 40, "start_radius": 60}],
+            "vertical": [
+              {"type": "gradient", "length": 20, "start_gradient": 0.02},
+              {"type": "arc", "length": 20, "end_gradient": -0.01},
+              {"type": "gradient", "length": null}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "set_stationing",
+      "since": "1.53.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Set the stations of an alignment.",
+      "description": "Set all the stations of an alignment (id: its name, ref, id or GlobalId): referents is a list of {distance, station, incoming_station, name, increasing}, distance in metres along the line from its start and station in metres, such as 12400 for 12+400. Along the line the station counts on from each referent. incoming_station is given where the station jumps: the station that the line before the referent has there. increasing false lets the stations fall along the line from there. name null is the station as 12+400.000. Each is an IfcReferent STATION with Pset_Stationing, nested in the alignment and placed on its line, and one at the same distance as before keeps its GlobalId. The list replaces what was there, and an empty list takes them all away.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "set_stationing"
+          },
+          "id": {"type": ["integer", "string"], "minimum": 1, "maxLength": 255},
+          "referents": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "distance": {"type": "number", "minimum": 0},
+                "station": {"type": "number"},
+                "incoming_station": {"type": ["number", "null"]},
+                "name": {"type": ["string", "null"], "maxLength": 255},
+                "increasing": {"type": ["boolean", "null"]}
+              },
+              "required": ["distance", "station"],
+              "additionalProperties": false
+            },
+            "minItems": 0,
+            "maxItems": 1000
+          }
+        },
+        "required": ["tool", "id", "referents"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {"type": ["integer", "string"]},
+          "referents": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "distance": {"type": "number"},
+                "station": {"type": "number"},
+                "incoming_station": {"type": ["number", "null"]},
+                "name": {"type": ["string", "null"]},
+                "increasing": {"type": ["boolean", "null"]}
+              },
+              "required": ["distance", "station"],
+              "additionalProperties": false
+            }
+          }
+        }
+      },
+      "limits": ["max_referents"],
+      "examples": [
+        {
+          "tool": {
+            "id": "Track 1",
+            "referents": [
+              {"distance": 0, "station": 12400, "incoming_station": null, "name": null, "increasing": null},
+              {"distance": 100, "station": 12600, "incoming_station": 12500, "name": null, "increasing": null}
+            ]
+          },
+          "operation": {
+            "tool": "set_stationing",
+            "id": "Track 1",
+            "referents": [{"distance": 0, "station": 12400}, {"distance": 100, "station": 12600, "incoming_station": 12500}]
+          }
+        }
+      ]
+    },
+    {
+      "name": "place_along",
+      "since": "1.53.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Place elements along an alignment.",
+      "description": "Place elements along an alignment (its name, ref, id or GlobalId): the first of ids at distance metres along the line from its start, or at station, and each next one spacing metres further (spacing is needed for more than one). offset_lateral is metres to the line's left (negative to its right) and offset_vertical metres over it, at right angles to it. follow is what they lean with: plan (the default) stands them plumb, such as masts and signs, profile leans them with the gradient, and cant with the track's cant too, such as sleepers. Their x axis lies along the line, turned rotation degrees counter-clockwise. The placement is an IfcLinearPlacement with its CartesianPosition, for programs that do not read the line, and follows the line when edit_alignment changes it. What is placed in an element, such as its parts, goes with it. An element placed so is moved with place_along, not with transform_elements. Doors, windows, openings and walls joined to others are refused.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "place_along"
+          },
+          "ids": {
+            "type": "array",
+            "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+            "minItems": 1,
+            "maxItems": 500
+          },
+          "alignment": {"type": ["integer", "string"], "minimum": 1, "maxLength": 255},
+          "distance": {"type": ["number", "null"]},
+          "station": {"type": ["number", "null"]},
+          "spacing": {"type": ["number", "null"]},
+          "offset_lateral": {"type": ["number", "null"]},
+          "offset_vertical": {"type": ["number", "null"]},
+          "rotation": {"type": ["number", "null"]},
+          "follow": {"type": ["string", "null"], "enum": ["plan", "profile", "cant", null]}
+        },
+        "required": ["tool", "ids", "alignment"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {"type": "array", "items": {"type": ["integer", "string"]}},
+          "alignment": {"type": ["integer", "string"]},
+          "distance": {"type": ["number", "null"]},
+          "station": {"type": ["number", "null"]},
+          "spacing": {"type": ["number", "null"]},
+          "offset_lateral": {"type": ["number", "null"]},
+          "offset_vertical": {"type": ["number", "null"]},
+          "rotation": {"type": ["number", "null"]},
+          "follow": {"type": ["string", "null"]}
+        }
+      },
+      "limits": ["max_ids"],
+      "examples": [
+        {
+          "tool": {
+            "ids": ["2Pz5Yd8vR3tQw0Ks6Lm1Xa", "1Hn4Uc7wT9sPe2Jr5Gb8Vo"],
+            "alignment": "Track 1",
+            "distance": 20,
+            "station": null,
+            "spacing": 50,
+            "offset_lateral": -3.2,
+            "offset_vertical": null,
+            "rotation": null,
+            "follow": null
+          },
+          "operation": {
+            "tool": "place_along",
+            "ids": ["2Pz5Yd8vR3tQw0Ks6Lm1Xa", "1Hn4Uc7wT9sPe2Jr5Gb8Vo"],
+            "alignment": "Track 1",
+            "distance": 20,
+            "spacing": 50,
+            "offset_lateral": -3.2
+          }
+        },
+        {
+          "tool": {
+            "ids": ["2Pz5Yd8vR3tQw0Ks6Lm1Xa"],
+            "alignment": "Track 1",
+            "distance": null,
+            "station": 12460,
+            "spacing": null,
+            "offset_lateral": 3.2,
+            "offset_vertical": null,
+            "rotation": 180,
+            "follow": "plan"
+          },
+          "operation": {
+            "tool": "place_along",
+            "ids": ["2Pz5Yd8vR3tQw0Ks6Lm1Xa"],
+            "alignment": "Track 1",
+            "station": 12460,
+            "offset_lateral": 3.2,
+            "rotation": 180,
+            "follow": "plan"
+          }
+        }
+      ]
+    },
+    {
+      "name": "compute_space_boundaries",
+      "since": "1.53.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Write the boundaries of spaces, at the second level that energy programs read.",
+      "description": "Write the boundaries of spaces (null: all of the model's) at the end of the change set. level 2 (also null) writes the second level beside the first: each face of a space parted by what lies on the other side of the wall, slab, door or window, as IfcRelSpaceBoundary2ndLevel (IfcRelSpaceBoundary in IFC2X3) named 2ndLevel, with the Description 2a where heat passes, to another space, whose boundary is then its CorrespondingBoundary, or to the outside, and 2b where a part of the building lies behind. A door's, window's or opening's has the wall's boundary round it as ParentBoundary. level 1 writes the first level alone, one face for each element, which the app keeps up to date by itself. The second level is not kept up to date: a note says so when a space with one has changed, and this operation writes it anew, the boundaries keeping their GlobalIds as far as they remain. Name all the spaces, since the boundaries towards a space that is left out have no CorrespondingBoundary. Spaces need a body extruded straight up from a polygon, as create_spaces makes them.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "compute_space_boundaries"
+          },
+          "spaces": {
+            "type": ["array", "null"],
+            "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+            "minItems": 1,
+            "maxItems": 500
+          },
+          "level": {"type": ["integer", "null"], "enum": [1, 2, null]}
+        },
+        "required": ["tool"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "spaces": {"type": ["array", "null"], "items": {"type": ["integer", "string"]}},
+          "level": {"type": ["integer", "null"]}
+        }
+      },
+      "limits": ["max_ids"],
+      "examples": [
+        {
+          "tool": {
+            "spaces": ["2Pz5Yd8vR3tQw0Ks6Lm1Xa", "1Hn4Uc7wT9sPe2Jr5Gb8Vo"],
+            "level": 2
+          },
+          "operation": {
+            "tool": "compute_space_boundaries",
+            "spaces": ["2Pz5Yd8vR3tQw0Ks6Lm1Xa", "1Hn4Uc7wT9sPe2Jr5Gb8Vo"],
+            "level": 2
           }
         }
       ]

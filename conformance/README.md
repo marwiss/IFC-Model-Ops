@@ -16,6 +16,10 @@ and the finish of the walls of the room as well. Since 1.61.0 it has a spiral st
 on a presentation layer and a square tube with round corners. Since 1.62.0 it has a water pipe with a round bend, cut by a tee, a drawn
 space, the frame of one of its walls, and a beam with a bent bar and stirrups.
 
+The third is **Sträckan** (`stretch.json`, since 1.62.0): a track of line, transitions and arc with a profile and cant, its stations with a
+jump, a ballast bed and a rail swept along it and two masts placed along it, a road whose line is changed in place, and beside them a
+building of two rooms with their second-level space boundaries and two walls that are kept apart at their corner.
+
 ## The form of a case
 
 A case is a JSON file in this folder with these keys:
@@ -35,7 +39,8 @@ A case is a JSON file in this folder with these keys:
 The facts are the classes and how many of each, the storeys and the grid, the elements with their storey, type, material, quantities
 and properties, the types, the materials with their category, properties and library references, the rooms with what bounds them,
 the openings and what fills them, the classification, the documents referred to, the schedule with its tasks, the
-costs and the parties (when there are any) and the place on earth. Lengths are metres, areas square metres, volumes cubic
+costs and the parties (when there are any), the alignments with their parts, stations and what is placed along them (when there are
+any) and the place on earth. Lengths are metres, areas square metres, volumes cubic
 metres and angles degrees, rounded to thousandths, and every list is sorted. Two numbers are the same when they lie within 0.0015 of
 each other.
 
