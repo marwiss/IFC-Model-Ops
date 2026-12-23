@@ -232,7 +232,7 @@ class MigratedTest(unittest.TestCase):
             self.assertEqual(rule_errors(new), [])
         for left in ({"Name": None}, {"MapUnit": "rod"}):
             new, report = core.migrate_schema(self.model(ePSet_ProjectedCRS=left), "IFC4")
-            self.assertEqual((new.by_type("IfcMapConversion"), report["guids"]["missing"], len(core._geo_psets(new))), ([], [], 2), "as it was")
+            self.assertEqual((len(new.by_type("IfcMapConversion")), report["guids"]["missing"], len(core._geo_psets(new))), (0, [], 2), "as it was")
 
 
 class SetSiteSetsTest(unittest.TestCase):

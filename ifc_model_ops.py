@@ -18969,6 +18969,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             raise DataspatiumError("name the storey the rooms are on; storey null goes with rooms null")
         storey = self.storey(named) if named else None
         height = None if op.get("height") is None else _cs_num(op, "height", positive=True)
+        self.join_now("the rooms were read")  # the walls as their joints leave them (1.77.0)
         found = [x for x in _ifc_topology(self.m, storeys={_ifc_text(storey.Name)} if storey is not None else None, shapes=True)
                  if (x["rooms"] or (listed and (x["courtyards"] or any(isinstance(r, dict) and r.get("outline") is not None for r in rooms)))) and (storey is None or x["_storey"].id() == storey.id())]
         if not found:
@@ -21423,7 +21424,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 rel.RelatedObjects = rest
                 continue
             self.m.remove(rel)
-            if material is not None and (material.is_a("IfcMaterialLayerSetUsage") or material.is_a("IfcMaterial")) and self.m.get_total_inverses(material) == 0:
+            if material is not None and material.is_a() in ("IfcMaterialLayerSetUsage", "IfcMaterialProfileSetUsage", "IfcMaterial") and self.m.get_total_inverses(material) == 0:
                 self.m.remove(material)  # not deep: a layer set stays with its type
 
     def wall_frame(self, wall):
@@ -22350,7 +22351,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         IfcRelConnectsElements from the wall to the slab or roof, which replaces one the wall had to another slab or roof. Under a roof
         (an IfcRoof of create_roof's form, or one of its roof slabs, which stands for the roof) the wall's body is clipped along the
         underside of each face that comes below its top, as IFC clips a body: an IfcBooleanClippingResult with an IfcHalfSpaceSolid
-        (fit_to_roof)."""
+        (fit_to_roof). The walls drawn or moved in the change set are joined first (join_now), and two walls that meet end to end under a
+        valley are mitred there (valley_fit), so that each lies under its own face (1.77.0)."""
+        self.join_now("the walls were extended")  # what a joint adds to a wall lies under the roof too (1.77.0)
         slab = self.entity(op.get("to"))
         kind = self.edit_kind(slab)
         if kind in ("roof", "roof slab"):
@@ -22362,7 +22365,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             for w in walls:
                 if self.edit_kind(w) != "wall":
                     raise DataspatiumError("%s #%d %r is not a wall: extend_walls extends walls" % (w.is_a(), w.id(), _ifc_text(getattr(w, "Name", None)) or ""))
-                self.roof_fit(w, roof, faces)  # every wall is checked before any changes
+                self.valley_fit(w, roof, faces)  # every wall is checked before any changes
             for w in walls:
                 self.fit_to_roof(w, roof, faces)
             return
@@ -22392,6 +22395,40 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         for w, height in plan:
             self.edit_wall(w, {"height": height}, fitted=True)
             self.connect_to(w, slab)
+
+    def valley_fit(self, wall, roof, faces):
+        """roof_fit of a wall, which refuses one that a valley crosses. Where that is only the corner of two walls joined end to end, one of
+        them running through it, the corner is mitred along the valley, as each wall is then clipped by the face over it (1.77.0)."""
+        try:
+            return self.roof_fit(wall, roof, faces)
+        except DataspatiumError as refused:
+            ends = [(0 if mine == "ATSTART" else 1, other, 0 if theirs == "ATSTART" else 1) for rel, mine, other, theirs in self.path_joins(wall)
+                    if mine in ("ATSTART", "ATEND") and theirs in ("ATSTART", "ATEND") and rel.Description != "MITRE"]
+            if "crosses a valley" not in str(refused) or not ends or self.edit_kind(wall) != "wall":
+                raise
+            for k, other, m in ends:
+                a, b = self.join_wall(wall, True), self.join_wall(other, True)
+                if self.edit_kind(other) != "wall" or a is None or b is None or a.get("arc") or b.get("arc"):
+                    continue
+                u, v = self.outward(a, k), self.outward(b, m)
+                if abs(u[0] * v[0] + u[1] * v[1]) >= self.JOIN_LINE or not self.valley_at(a["a"] if k == 0 else a["b"], a["t"] + b["t"], faces):
+                    continue
+                self.join_as(wall, k, other, m, "mitre")
+                self.notes.append("walls %s and %s were mitred where they meet under the valley of roof #%d" % (self.element_label(wall), self.element_label(other), roof.id()))
+            return self.roof_fit(wall, roof, faces)
+
+    def valley_at(self, p, near, faces):
+        """Whether two of a roof's faces that slope toward each other meet within near metres of a plan point (metres)."""
+        from shapely.geometry import Point, Polygon
+        here, close = Point(p[0] / self.scale, p[1] / self.scale), []
+        for A, outline in faces:
+            face = Polygon(outline)
+            face = face if face.is_valid else face.buffer(0)
+            if face.distance(here) <= self.u(near):
+                close.append((A, face.centroid))
+        # In a valley each face's middle lies below the other's plane carried on.
+        z = lambda A, q: A[3][2] - (A[2][0] * (q.x - A[3][0]) + A[2][1] * (q.y - A[3][1])) / A[2][2]
+        return any(z(A, r) < z(B, r) - self.u(0.001) and z(B, q) < z(A, q) - self.u(0.001) for i, (A, q) in enumerate(close) for B, r in close[:i])
 
     def connect_to(self, wall, target):
         """Connect a wall to the slab or roof it reaches (extend_walls) with an IfcRelConnectsElements from the wall, in place of one it
@@ -30048,14 +30085,15 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             if e.is_a("IfcDoor") or e.is_a("IfcWindow"):
                 raise DataspatiumError("%s has its shape from its type: swap_fill gives it another door or window type in its opening" % label)
             kind = self.edit_kind(e)
-            if kind in ("wall", "slab"):
+            old = el.get_type(e)
+            if kind in ("wall", "slab") and not self.keeps_form(e, kind, t):
                 self.op_edit_element({"id": e.id(), "type": t.id()})
                 continue
-            old = el.get_type(e)
             if old is not None and old.id() == t.id():
                 continue
             if old is not None and old.RepresentationMaps and any(i.is_a("IfcMappedItem") for r in ((e.Representation.Representations if e.Representation else ()) or ()) for i in (r.Items or ())):
                 raise DataspatiumError("%s has its shape from its type %r: delete it and make it anew with the type" % (label, _ifc_text(old.Name)))
+            usage = self.fit_to_type(e, t, label)
             self.untype(e)
             rel = next(iter(getattr(t, "Types", None) or getattr(t, "ObjectTypeOf", None) or ()), None)
             if rel is None:
@@ -30063,9 +30101,72 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 self.m.create_entity("IfcRelDefinesByType", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=[e], RelatingType=t)
             else:
                 rel.RelatedObjects = list(rel.RelatedObjects or ()) + [e]
+            if usage is not None:
+                self.associate(e, self.m.create_entity(usage.pop("class"), **usage))
             if getattr(e, "PredefinedType", None) is not None and getattr(t, "PredefinedType", None) not in (None, "NOTDEFINED"):
                 e.PredefinedType = None
             self.touch(e)
+
+    def keeps_form(self, e, kind, t):
+        """Whether change_type gives a wall or slab that is not drawn as create_wall or create_slab draws one the type alone (1.77.0): its
+        thickness is that of the type's layers, or one of the two is not known, which a note says. Another thickness is left to
+        edit_element, which refuses what it cannot draw."""
+        try:
+            self.wall_frame(e) if kind == "wall" else self.slab_frame(e)
+            return False
+        except DataspatiumError:
+            pass
+        layers = self.type_layers(t)
+        total = round(sum(float(x.LayerThickness or 0.0) for x in layers.MaterialLayers or ()) * self.scale, 9) if layers is not None else 0.0
+        own = self.layers_of(e)
+        own = own[0] if own is not None and own[0] > 0 else (_topo_thickness(e, self.scale) if kind == "wall" else None)
+        if total and own and abs(own - total) > LIMITS["type_tolerance"]:
+            return False
+        if total and not own:
+            self.notes.append("%s has a shape of its own whose thickness the app does not read; it kept it with type %r, whose layers are %g m thick" % (self.element_label(e), _ifc_text(t.Name) or "", total))
+        return True
+
+    def fit_to_type(self, e, t, label):
+        """The shape of an element drawn with its type's profile or layers made the new type's (1.77.0): the profile swept along the same line, a
+        footing keeping its top, or the layers' thickness, fitted as edit_type fits it. The arguments of the usage that its material then is
+        given by, or None for an element without one. One whose shape cannot follow keeps it, which a note says."""
+        own = next((r.RelatingMaterial for r in (getattr(e, "HasAssociations", None) or ()) if r.is_a("IfcRelAssociatesMaterial") and r.RelatingMaterial is not None and r.RelatingMaterial.is_a() in
+                    ("IfcMaterialLayerSetUsage", "IfcMaterialProfileSetUsage")), None)
+        if own is None:
+            return None
+        if own.is_a("IfcMaterialLayerSetUsage"):
+            layers = self.type_layers(t)
+            if layers is None:
+                return None
+            total = lambda s: round(sum(float(x.LayerThickness or 0.0) for x in s.MaterialLayers or ()) * self.scale, 9)  # noqa: E731
+            was, now = total(own.ForLayerSet), total(layers)
+            offset = float(own.OffsetFromReferenceLine or 0.0)
+            if was > 0 and abs(now - was) > 1e-9:
+                try:
+                    plan = self.layer_fit(e, own, was, now, label)
+                except DataspatiumError as exc:
+                    self.notes.append("%s kept its shape with type %r: %s" % (label, _ifc_text(t.Name) or "", exc))
+                    return None
+                self.apply_layer_fit(plan)
+                offset = plan["offset"]
+            return {"class": "IfcMaterialLayerSetUsage", "ForLayerSet": layers, "LayerSetDirection": own.LayerSetDirection, "DirectionSense": own.DirectionSense, "OffsetFromReferenceLine": round(offset, 9) + 0.0}
+        profiles, before = self.type_material(t, "IfcMaterialProfileSet"), own.ForProfileSet
+        one = lambda s: s.MaterialProfiles[0].Profile if s is not None and len(s.MaterialProfiles or ()) == 1 else None  # noqa: E731
+        new, was = one(profiles), one(before)
+        if new is None:
+            return None
+        rep, solids = getattr(e, "Representation", None), []
+        if was is not None and len(getattr(rep, "ShapeOfProduct", None) or ()) == 1:
+            solids = [x for r in rep.Representations for i in (r.Items or ()) if not i.is_a("IfcMappedItem") for x in self.m.traverse(i) if x.is_a("IfcSweptAreaSolid") and x.SweptArea == was]
+        if not solids:
+            self.notes.append("%s kept its shape with type %r: it is not drawn with its type's profile" % (label, _ifc_text(t.Name) or ""))
+            return None
+        P = _cs_placement(e.ObjectPlacement)
+        if e.is_a("IfcFooting") and was.is_a("IfcRectangleProfileDef") and new.is_a("IfcRectangleProfileDef") and P is not None and abs(_cs_compose(P, _cs_axes(solids[0].Position))[1][2]) > 1.0 - 1e-6:
+            self.shift(e, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0]], (0.0, 0.0, -(float(new.YDim) - float(was.YDim)) / 2.0))
+        for x in solids:
+            x.SweptArea = new
+        return {"class": "IfcMaterialProfileSetUsage", "ForProfileSet": profiles, "CardinalPoint": own.CardinalPoint, "ReferenceExtent": own.ReferenceExtent}
 
     # -- a type's layers changed in place, and the elements of its layers with them (1.43.0, catalogue 1.36.0)
     def op_edit_type(self, op):
@@ -32902,7 +33003,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             if len(walls) > 1:
                 self.join_storey(walls, max([w["t"] for w in walls if w["t"] <= 1.0] or [0.2]) / 2.0 + 0.05, done)
 
-    def join_now(self):
+    def join_now(self, before="the coverings"):
         """Join the walls this change set has created or moved so far (join_walls) before a step reads their bodies, as
         create_coverings does, rather than at the end of apply: a corner of two walls drawn in the same change set is then closed
         when the step reads it. Walls joined are not joined again at the end; a fault becomes a note, as in finish (1.33.0)."""
@@ -32913,7 +33014,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         except Exception as exc:
             if getattr(exc, "global_id", None):
                 raise
-            self.note_once("the wall joins could not be made before the coverings: %s: %s" % (type(exc).__name__, exc))
+            self.note_once("the wall joins could not be made before %s: %s: %s" % (before, type(exc).__name__, exc))
 
     def join_wall(self, wall, new):
         """A wall as join_walls reads it: its axis in the world's plan in metres, the axis's direction and length, its thickness, its
