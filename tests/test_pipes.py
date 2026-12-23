@@ -346,6 +346,32 @@ class FlowTest(unittest.TestCase):
                 self.assertEqual(sorted(p.FlowDirection for p in cs.own_ports(new)), ["SINK", "SOURCE"])
                 self.assertEqual([p for p in model.by_type("IfcDistributionPort") if p.FlowDirection is None], [])
 
+    def test_every_other_way_to_copy(self):
+        """Each step that copies through copy_product (1.85.0): the originals, the neighbour that is not copied and the copies keep their flows."""
+        building = {"tool": "copy_building", "name": "House 2", "at": [40, 0], "elevation": 0}
+        ways = {"turned": lambda a, b: {"tool": "copy_elements", "ids": [a], "dx": 0, "dy": 3, "dz": 0, "angle": 30, "about": [0, 0]},
+                "in a row": lambda a, b: {"tool": "array_elements", "ids": [a], "count": 3, "dx": 0, "dy": 3, "dz": 0},
+                "to a storey": lambda a, b: {"tool": "copy_elements", "ids": [a], "storeys": ["Plan 2"]},
+                "with a gap": lambda a, b: {"tool": "split_segment", "id": a, "at": 1, "gap": 0.2},
+                "the neighbour's own cut": lambda a, b: {"tool": "split_segment", "id": b, "at": 1},
+                "a building": lambda a, b: dict(building, id="Building"), "a building mirrored": lambda a, b: dict(building, id="Building", mirror=True)}
+        for schema in SCHEMAS:
+            for way, step in ways.items():
+                with self.subTest(schema=schema, way=way):
+                    model, cs, a, b = LengthTest.pair(self, schema)
+                    if way == "to a storey":
+                        run(model, {"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 2", "elevation": 3}], "grid": None})
+                    for x in model.by_type("IfcBuilding"):
+                        x.Name = "Building"
+                    was, names = {p.id(): p.FlowDirection for p in model.by_type("IfcDistributionPort")}, (a.GlobalId, b.GlobalId)
+                    run(model, step(*names))
+                    now = {p.id(): p.FlowDirection for p in model.by_type("IfcDistributionPort")}
+                    self.assertGreater(len(now), len(was), "ports were copied")
+                    self.assertEqual({i: now[i] for i in was if i in now}, was)
+                    for e in model.by_type("IfcFlowSegment"):
+                        self.assertEqual(sorted(str(p.FlowDirection) for p in cs.own_ports(e)), ["SINK", "SOURCE"])
+                    self.assertEqual(rule_errors(model), [])
+
 
 class PortAxesTest(unittest.TestCase):
     """A port's Axis points the way the flow goes and its RefDirection along the profile's x (IFC4 and IFC 4.3's IfcDistributionPort, 1.83.0)."""
