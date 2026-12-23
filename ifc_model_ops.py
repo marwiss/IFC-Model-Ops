@@ -5611,22 +5611,23 @@ class _Costs:
             return {"id": v.id(), "amount": amount if isinstance(amount, (int, float)) else None, "category": _ifc_text(v.CostType if old else v.Category) if v.is_a("IfcCostValue") else None,
                     "unit_basis": {"value": getattr(basis.ValueComponent, "wrappedValue", None), "unit": unit_name(basis.UnitComponent)} if basis is not None else None}
 
-        def quantity(q):
+        def quantity(q, mine):
             kind, unit, per = si.get(q.is_a(), (None, None, None))
             number = q[3] if kind else None
             if per is not None and number is not None:
                 number = float("%.12g" % (number * self.unit_size(self.COST_KINDS[kind][0], q.Unit) / per))
             sets = [x for x in self.m.get_inverse(q) if x.is_a("IfcElementQuantity")]
-            owner = next((o for s in sets for r in (getattr(s, "DefinesOccurrence", None) or ()) for o in r.RelatedObjects), None)
+            owners = [o for s in sets for r in (getattr(s, "DefinesOccurrence", None) or ()) for o in r.RelatedObjects]
+            owner = next((o for o in owners if o.GlobalId in mine), owners[0] if owners else None)  # one written once for what is alike may be others' too
             return {"id": q.id(), "name": _ifc_text(q.Name), "kind": kind, "value": number, "unit": unit, "element": guid(owner)}
         applied = {}
         for r in self.m.by_type("IfcRelAssociatesAppliedValue") if old else ():
             for o in r.RelatedObjects:
                 applied.setdefault(o.id(), []).append(r.RelatingAppliedValue)
+        held = lambda i: [o.GlobalId for r in (i.Controls or ()) if r.is_a("IfcRelAssignsToControl") for o in r.RelatedObjects]  # noqa: E731
         items = [{"id": i.GlobalId, "name": _ifc_text(i.Name), "identification": None if old else _ifc_text(i.Identification), "description": _ifc_text(i.Description), "schedule": guid(self.cost_schedule_of(i)),
                   "parent": guid(self.nested_in(i)), "items": [x.GlobalId for x in self.nested_under(i, "IfcCostItem")],
-                  "values": [value(v) for v in (applied.get(i.id(), ()) if old else i.CostValues or ())], "quantities": [quantity(q) for q in (() if old else i.CostQuantities or ())],
-                  "elements": [o.GlobalId for r in (i.Controls or ()) if r.is_a("IfcRelAssignsToControl") for o in r.RelatedObjects]} for i in self.m.by_type("IfcCostItem")]
+                  "values": [value(v) for v in (applied.get(i.id(), ()) if old else i.CostValues or ())], "quantities": [quantity(q, held(i)) for q in (() if old else i.CostQuantities or ())], "elements": held(i)} for i in self.m.by_type("IfcCostItem")]
         schedules = [{"id": s.GlobalId, "name": _ifc_text(s.Name), "identification": _ifc_text(s.ID if old else s.Identification), "description": _ifc_text(s.Description), "predefined_type": s.PredefinedType,
                       "status": _ifc_text(s.Status), "items": [x.GlobalId for x in self.cost_items(s)]} for s in self.m.by_type("IfcCostSchedule")]
         return {"currency": self.project_currency(), "schedules": schedules, "items": items}

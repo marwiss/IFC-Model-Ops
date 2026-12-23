@@ -34,6 +34,7 @@ import ifcopenshell.util.unit as units  # noqa: E402
 import numpy as np  # noqa: E402
 from test_core import rule_errors  # noqa: E402
 from test_grading import SECTION, hills, road  # noqa: E402
+from test_merge_georef import put  # noqa: E402
 from test_pipes import pipe  # noqa: E402
 from test_shapes import house, run  # noqa: E402
 
@@ -260,6 +261,20 @@ def costs(model):
     return out
 
 
+def work(model):
+    """The cost items, tasks, calendars and resources as the core reads them, what they name by its name."""
+    cs, names = core.ChangeSet(model), {r.GlobalId: "%s %s" % (r.is_a(), r.Name) for r in model.by_type("IfcRoot")}
+
+    def told(v):
+        if isinstance(v, dict):
+            return {k: told(x) for k, x in v.items() if k != "id"}
+        if isinstance(v, (list, tuple)):
+            return sorted((told(x) for x in v), key=str)
+        return float("%.6g" % v) if isinstance(v, float) else names.get(v, v)
+    rows = cs.cost_facts()["items"] + cs.schedule_facts()["tasks"] + cs.resource_facts() + (cs.calendar_facts() if model.schema != "IFC2X3" else [])
+    return [("work", json.dumps(told(r), sort_keys=True), [0.0], [0.0], 0.0) for r in rows]
+
+
 def lines(model):
     """Where each alignment runs, by the core's own reading of it."""
     out = []
@@ -340,6 +355,14 @@ DRAWING = op("create_drawing", name="Plan 1, 1:100", identification="A-101", tar
 COSTS = [op("create_cost_schedule", name="K", currency="SEK"), op("create_cost_item", schedule="K", name="Walls", values=[{"amount": 100, "unit_basis": {"value": 1, "unit": "m2"}}]),
          op("create_cost_item", schedule="K", name="Rent", values=[{"amount": 95}], quantities=[{"name": "Area", "value": 240, "unit": "m2"}]),
          op("assign_cost", item="Walls", ids=["@A", "@B"], quantity_name="NetSideArea")]
+PLANNED = COSTS[:1] + [op("create_work_calendar", name="Site", work_times=[{"name": "Week", "weekdays": [1, 2, 3, 4, 5], "hours": [{"start": "07:00", "finish": "16:00"}]}], days_off=[{"name": "Break", "start": "2027-04-05"}]),
+           op("create_work_schedule", name="MS"), op("assign_work_calendar", calendar="Site", ids=["@MS"]), op("create_task", schedule="MS", name="Walls", start="2027-04-01", duration=20)]
+CREW = [op("create_resource", name="Carpenters", kind="labor", tasks=["Walls"], quantity={"value": 8, "unit": "h"}, costs=[{"amount": 450, "category": "Labor", "unit_basis": {"value": 1, "unit": "h"}}]),
+        op("create_resource", name="Concrete", kind="material", tasks=["Walls"], quantity={"value": 12.5, "unit": "m3"}, costs=[{"amount": 2000, "category": "Material", "unit_basis": {"value": 1, "unit": "m3"}}])]
+OLD = [op("create_cost_schedule", name="K", currency="SEK", identification="K1"),
+       op("create_cost_item", schedule="K", name="Walls", values=[{"amount": 100, "category": "Material", "unit_basis": {"value": 1, "unit": "m2"}}]),
+       op("create_work_schedule", name="MS", identification="M1"), op("create_task", schedule="MS", name="Walls work", identification="T1", start="2027-04-01", duration=20)]
+OLD_CREW = [dict(op("create_resource", name=n, kind=k, tasks=["Walls work"], quantity=q)) for n, k, q in (("Carpenters", "labor", {"value": 8, "unit": "h"}), ("Concrete", "material", {"value": 12.5, "unit": "m3"}))]
 GROUND = [hills(31, 4.0), road()]
 MAST = element("IfcColumn", "M", [2, 2], {"profile": "rectangle", "x": 0.3, "y": 0.4, "depth": 3})
 CASES = {
@@ -376,6 +399,8 @@ CASES = {
     "a road": (GROUND, [op("grade_terrain", id="@Terrain", alignment="Road", section=SECTION, slope=0.667, earthworks=True)], (X43,)),
     "schedule and costs": (HOUSE + COSTS, [op("edit_element", id="@A", height=2.5), op("create_work_schedule", name="MS"), op("create_task", schedule="MS", name="Walls", start="2027-04-01", duration=20),
                                            op("assign_cost", item="Rent", ids=["@S"]), op("edit_element", id="@S", thickness=0.3)], (X4, X43)),
+    "resources and a calendar": (HOUSE + PLANNED, CREW + [op("set_task_time", task="Walls", start="2027-04-01", duration=12, worktime=True), op("assign_work_calendar", calendar="Site", ids=["@Carpenters"])], (X4, X43)),
+    "costs and tasks of old": (HOUSE + OLD, OLD_CREW + [op("assign_cost", item="Walls", ids=["@A", "@B"]), op("set_task_time", task="Walls work", start="2027-04-05", duration=10), op("edit_element", id="@A", height=2.5)], (X2,)),
 }
 CACHE = {}
 
@@ -403,11 +428,11 @@ def named(model, value):
         return value
     if value == "@Terrain":
         return model.by_type("IfcGeographicElement")[0].GlobalId
-    return next(x.GlobalId for x in model.by_type("IfcProduct") if x.Name == value[1:] and not x.is_a("IfcOpeningElement"))
+    return next(x.GlobalId for x in model.by_type("IfcProduct") + model.by_type("IfcObject") if x.Name == value[1:] and not x.is_a("IfcOpeningElement"))
 
 
 def measured(model, frame, fixed=()):
-    return shapes(model, frame, fixed) + ports(model, frame) + quantities(model) + costs(model) + lines(model)
+    return shapes(model, frame, fixed) + ports(model, frame) + quantities(model) + costs(model) + work(model) + lines(model)
 
 
 def result(case, schema, kinds):
@@ -552,6 +577,37 @@ class OtherFilesTest(unittest.TestCase):
                 model, libraries = house(schema), {"Lib": {"file": model_of(pipes, schema), "name": "Lib", "uri": None}}
                 e = run_with(model, libraries, op("append_element", library="Lib", element="P3")).refs["new-1"]
                 self.assertEqual([p.Name for p in core.ChangeSet(model).own_ports(e)], ["Start", "End"])
+
+    def test_adopt_guids_from_an_earlier_version(self):
+        """The earlier version written in these ways: every element that kept its name and place gets its GlobalId back."""
+        kinds = {k: v for k, v in SINGLE.items() if k not in ("storey", "building")} if ALL else {"written once": [absolute, mapped, once, FOOT], "millimetres": [MM]}
+
+        def tried(schema, some):
+            before, model = model_of(HOUSE, schema), model_of(HOUSE, schema)
+            want = {e.Name: e.GlobalId for e in before.by_type("IfcElement") if not e.is_a("IfcOpeningElement")}
+            for e in model.by_type("IfcElement"):
+                e.GlobalId = ifcopenshell.guid.new()
+            vary(before, some)
+            run_with(model, {"Old": {"file": before, "name": "Old", "uri": None}}, op("adopt_guids", library="Old", by="name", confirm=True))
+            got = {e.Name: e.GlobalId for e in model.by_type("IfcElement") if not e.is_a("IfcOpeningElement")}
+            return [n for n in want if got.get(n) != want[n]] + [str(x.get("message"))[:200] for x in rule_errors(model)[:3]]
+        self.each(kinds, (X4, X2, X43), tried)
+
+    def test_merge_by_the_map(self):
+        """Two models with map conversions of their own, the second written in these ways: it lies on the map where it lay."""
+        def tried(schema, some):
+            got = []
+            for kinds in ((), some):
+                base, other = put(house(schema), 674032.418, 6580821.973, 12.4, 10.0), put(model_of(HOUSE + pipes(schema), schema), 674187.105, 6580903.664, 14.85, 33.7)
+                frame = vary(other, kinds)
+                merged, report = core.merge_models(base, [other], placement="map")
+                place = report["inputs"][0]["placement"]
+                c, s = math.cos(math.radians(place["rotation"])), math.sin(math.radians(place["rotation"]))
+                laid = np.array([[c, -s, 0, place["offset"][0]], [s, c, 0, place["offset"][1]], [0, 0, 1, place["offset"][2]], [0, 0, 0, 1]])
+                got.append(measured(merged, laid @ frame))
+                got.append(measured(other, frame))
+            return ["merged: " + x for x in told(got[3], got[2], merged)] + differences(got[0], got[2])
+        self.each(PLACES if ALL else {"moved": [building, storey, absolute], "written once": [mapped, once]}, (X4, X2, X43), tried)
 
     def test_merge(self):
         def tried(schema, some):
