@@ -40,7 +40,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.79.0"
+__version__ = "1.80.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -13012,15 +13012,17 @@ class _Framing:
         opening a full stud and a trimmer on each side, a header, a sill under a window, and short studs above and below in step with the
         rest. It lies in one of the wall's layers (layer, its number from the wall's right side; null: the load-bearing one, or the whole wall
         without layers). Under a roof (extend_walls) the top plates follow its slopes, meeting upright under a ridge, and the studs are cut
-        to them; in a wall that leans the frame leans with it, square in itself (1.78.0). The wall keeps its shape."""
+        to them; in a wall that leans the frame leans with it, square in itself (1.78.0). It runs as far as the wall's body does once its
+        corners are joined, so that the frames of two walls do not lie in each other (1.80.0). The wall keeps its shape."""
         wall = self.entity(op.get("id"))
         if not wall.is_a("IfcWall"):
             raise DataspatiumError("id must name a wall, not the %s %s" % (wall.is_a(), self.element_label(wall)))
+        self.join_now("the frame")
         f = self.wall_frame(wall)
         form = f["form"]
         s = self.scale
         W = _cs_placement(wall.ObjectPlacement)
-        x0, x1 = sorted((f["line"][0][0] * s, f["line"][1][0] * s))
+        x0, x1 = max(form["lo"]) * s, min(form["hi"]) * s  # the body's, square within its joined ends
         length, base, height = x1 - x0, f["base"] * s, f["height"]
         thick = _cs_num(op, "thickness", 0.045, positive=True)
         spacing = _cs_num(op, "spacing", 0.6, positive=True)
@@ -13040,7 +13042,6 @@ class _Framing:
         if f["slant"] or form["roofs"]:
             frame = self.lean_frame(f["slant"])
             back, sin, cos = _cs_invert(frame), math.sin(f["slant"]), math.cos(f["slant"])
-            x0, x1 = max(form["lo"]) * s, min(form["hi"]) * s  # the body's, as the wall is joined
             if f["slant"]:  # in a frame that leans as the wall does, within the wall's level foot and top and its slanting ends
                 foot, right = base, (f["line"][0][1] + f["off"]) * s - f["width"] / 2.0
                 y0 += right * cos - foot * sin - right
@@ -13065,6 +13066,11 @@ class _Framing:
                     x = (base + thick + 0.02 + tops * thick * math.hypot(1.0, g) - c) / g
                     x0, x1 = (max(x0, x), x1) if g > 0 else (x0, min(x1, x))
             length = x1 - x0
+        else:
+            line = sorted(p[0] * s for p in f["line"])
+            if max(abs(x0 - line[0]), abs(x1 - line[1])) > 1e-4:
+                notes.append("the frame follows the body of %s as it is joined, from %.4g to %.4g m along the wall; its line runs from %.4g to %.4g m" % (
+                    self.element_label(wall), x0 + 0.0, x1, line[0] + 0.0, line[1]))
         under = [(c - tops * thick * math.hypot(1.0, g), g) for c, g in lines]  # the top plates' undersides
 
         def crests(rows, a, b):
@@ -17402,6 +17408,10 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         split_slab splits a slab that clip_elements clipped, and divides flat plates and parts across the line (divisible).
         a sliding door type takes a transom and a casing (slide_extras), and the casing on the other side of a lining shallower than the
         wall is moved to the wall's face (fit_casings).
+
+    Since 1.80.0 (catalogue 1.70.0), with no new operation or field, a changed behaviour:
+        create_wall_framing frames an upright wall as far as its joined body goes, no longer as far as its line, with a note where they
+        differ, and joins the corners drawn in the same change set first (join_now).
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")

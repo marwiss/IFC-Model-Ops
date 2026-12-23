@@ -205,6 +205,25 @@ class FramingTest(unittest.TestCase):
         self.assertEqual(rule_errors(model), [])
 
 
+    def test_at_joined_corners(self):
+        """The frames of upright walls that meet follow the walls' joined bodies, whichever join, and do not lie in each other (1.80.0)."""
+        for schema in SCHEMAS:
+            for join in (None, "mitre", "butt"):
+                with self.subTest(schema, join=join):
+                    model = house(schema)
+                    ops = [dict(wall((0, 0), (6, 0)), thickness=0.2, height=2.5), dict(wall((6, 0), (6, 5)), thickness=0.2, height=2.5)]
+                    ops += [{"tool": "join_walls", "ids": ["new-1", "new-2"], "join": join}] if join else []
+                    cs = run(model, *ops, {"tool": "create_wall_framing", "id": "new-1"}, {"tool": "create_wall_framing", "id": "new-2"})
+                    frames = [[box(p) for p in cs.refs[r].IsDecomposedBy[0].RelatedObjects] for r in ("new-3", "new-4")]
+                    self.assertFalse(overlaps(frames[0] + frames[1]))
+                    for w, parts in zip(("new-1", "new-2"), frames):
+                        a, b = box(cs.refs[w])
+                        self.assertTrue(all(lo[k] > a[k] - 0.002 and hi[k] < b[k] + 0.002 for lo, hi in parts for k in range(3)))
+                    self.assertEqual(sum("as it is joined" in n for n in cs.notes), 2, cs.notes)
+                    self.assertEqual(rule_errors(model), [])
+        model = house("IFC4")
+        self.assertFalse(any("as it is joined" in n for n in run(model, dict(wall((0, 0), (6, 0)), thickness=0.2), {"tool": "create_wall_framing", "id": "new-1"}).notes), "nothing said of a wall that stands alone")
+
     def test_under_a_roof(self):
         """A gable wall's plates follow both slopes and meet under the ridge, and its studs are cut to them; under one slope across it the
         frame stays flat below it (1.78.0)."""
