@@ -191,10 +191,34 @@ class MergeTest(unittest.TestCase):
         with self.assertRaises(core.ModelOpsError) as caught:
             core.merge_models(arch, [mm])
         self.assertIn("length in millimetre", str(caught.exception))
+        self.assertEqual(caught.exception.code, "units")
         with self.assertRaises(core.ModelOpsError):
             core.merge_models(arch, [struct], guid_conflict="mine")
         with self.assertRaises(core.ModelOpsError):
             core.merge_models(arch, [])
+
+    def test_units_converted(self):
+        """units="convert" merges a model in millimetres into one in metres and the other way, everything its size and place (1.77.0)."""
+        from test_units import MM, boxes
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                arch, struct = federation(schema)
+                sizes = {**boxes(arch), **boxes(struct)}
+                mm = copy(struct)
+                core.ChangeSet(mm).apply([MM])
+                text = mm.to_string()
+                for base, other, words in ((arch, mm, ["mm", "m"]), (mm, arch, ["m", "mm"])):
+                    m, report = self.merged(base, [other], units="convert")
+                    self.assertEqual(report["inputs"][0]["units"]["length"], words)
+                    self.assertEqual(sorted(w.Name for w in m.by_type("IfcWall")), ["A1", "S1"])
+                    self.assertEqual(len(m.by_type("IfcWallType")), 1, "the type both have is one")
+                    got = boxes(m)
+                    self.assertEqual(set(got), set(sizes))
+                    for k, v in sizes.items():
+                        for x, y in zip(got[k][:-1], v[:-1]):
+                            self.assertAlmostEqual(x, y, 4)
+                self.assertEqual(mm.to_string(), text, "the input is not changed")
+                self.assertIsNone(self.merged(arch, [struct], units="convert")[1]["inputs"][0]["units"])
 
     def test_command_line(self):
         arch, other, a1 = self.clash()

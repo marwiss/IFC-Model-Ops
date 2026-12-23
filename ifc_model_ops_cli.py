@@ -6,14 +6,15 @@
     ifc-model-ops ops [--json]                         the catalogue's operations: name, effect, since
     ifc-model-ops describe <operation>                 one operation's schema, limits and examples, as JSON
     ifc-model-ops check <steps.json>                   the steps against the catalogue's schemas and limits, without a model
-    ifc-model-ops apply <in.ifc> <steps.json> -o <out.ifc> [--changeset-id ID] [--dry-run]
+    ifc-model-ops apply <in.ifc> <steps.json> -o <out.ifc> [--changeset-id ID] [--dry-run] [--library [NAME=]<types.ifc>]...
                                                        a change set applied, with what each step created, changed and deleted
-    ifc-model-ops merge <base.ifc> <other.ifc>... -o <out.ifc> [--guid-conflict new|base|other] [--placement map|origin]
+    ifc-model-ops merge <base.ifc> <other.ifc>... -o <out.ifc> [--guid-conflict new|base|other] [--placement map|origin] [--units same|convert]
                        [--merge-named all|<kind>,...]
                                                        models merged into one file (merge_models), with its report
 
 A steps file is a JSON list of steps (each {"tool": <operation>, ...its arguments}), or an object with that list as "steps" and
-optionally "changeset_id". Results and errors are JSON on standard output. Exit codes: 0 ok, 1 steps refused (by the catalogue's
+optionally "changeset_id". A step that takes something of another file (append_type, update_type, lift_type, append_element) names
+it in library: the NAME of a --library, or the file's name without .ifc. Results and errors are JSON on standard output. Exit codes: 0 ok, 1 steps refused (by the catalogue's
 schemas or by the core) or models the core does not merge, 2 usage or file errors.
 
 Errors are objects {code, message, step, field, hint}: code a stable text (ERROR_CODES), step the step's number counted from 1
@@ -401,6 +402,32 @@ def save_model(model, path):
     return None
 
 
+def open_libraries(paths):
+    """(libraries as ChangeSet takes them, None) for the .ifc files of paths, a dict from the name steps give (library) to the path, or
+    (None, error). They are only read; no address is known of them, so none is written as their Location (1.78.0)."""
+    out = {}
+    for name, path in (paths or {}).items():
+        model, err = open_model(path)
+        if err:
+            return None, dict(err, field="libraries.%s" % name)
+        out[name] = {"file": model, "name": name}
+    return out, None
+
+
+def library_paths(given):
+    """(paths by name, None) of --library's values, each NAME=PATH or a path, whose name is then the file's without .ifc; or (None, error)."""
+    out = {}
+    for text in given or ():
+        name, eq, path = text.partition("=")
+        if not eq or "/" in name or "\\" in name:  # an equals sign further in is the path's own
+            name, path = os.path.splitext(os.path.basename(text))[0], text
+        name = name.strip()
+        if not name or name in out:
+            return None, error("usage_error", "two libraries are named %s: give one as NAME=PATH" % name if name else "%s gives no name before =" % text, field="library")
+        out[name] = path
+    return out, None
+
+
 def copy_model(model):
     """A copy of a model with the same STEP ids, and its id history held as the model's is."""
     import ifcopenshell
@@ -438,8 +465,8 @@ def _element(model, i, known):
     return {"id": i, "global_id": None, "ifc_class": None, "name": None}
 
 
-def run_changeset(model, steps, changeset_id=None, findings_limit=50, cat=None):
-    """Apply steps to a model (in place) and report: {ok, steps: [per step: step, tool, created (with ref and GlobalId),
+def run_changeset(model, steps, changeset_id=None, findings_limit=50, cat=None, libraries=None):
+    """Apply steps to a model (in place), with the libraries of open_libraries, and report: {ok, steps: [per step: step, tool, created (with ref and GlobalId),
     changed, deleted, made, instances, findings], after_steps, refs, summary: {created, changed, deleted: {class: count}},
     notes, findings, finding_errors, guid_changes: [{id, guid_was, ifc_class, guid}], the objects of the model that are gone or have
     another GlobalId after all the steps, global_ids}, or {ok: false, errors, steps_done} when the catalogue or the core refuses a
@@ -448,7 +475,7 @@ def run_changeset(model, steps, changeset_id=None, findings_limit=50, cat=None):
     if problems:
         return {"ok": False, "errors": problems, "steps_done": 0}
     try:
-        cs = core.ChangeSet(model, changeset_id=changeset_id)
+        cs = core.ChangeSet(model, changeset_id=changeset_id, libraries=libraries or {})
     except core.ModelOpsError as exc:
         return {"ok": False, "errors": [error("validation_error", str(exc), field="changeset_id")], "steps_done": 0}
     try:
@@ -488,7 +515,7 @@ def run_changeset(model, steps, changeset_id=None, findings_limit=50, cat=None):
             "guid_changes": list(cs.guid_changes), "global_ids": cs.global_ids() if changeset_id is not None else None}
 
 
-def merge_files(base, others, output, guid_conflict="new", placement="map", named=False):
+def merge_files(base, others, output, guid_conflict="new", placement="map", named=False, units="same"):
     """Merge IFC files into one with the core's merge_models and write it: ({ok, output, base, others, ...the report}, exit code),
     or ({ok: false, errors}, 1) when the core refuses the models and ({ok: false, errors}, 2) for a file error."""
     _, err = ifc_path(output, False)
@@ -503,12 +530,12 @@ def merge_files(base, others, output, guid_conflict="new", placement="map", name
             return {"ok": False, "errors": [err]}, 2
         models.append(model)
     try:
-        merged, report = core.merge_models(models[0], models[1:], guid_conflict=guid_conflict, placement=placement, named=named)
+        merged, report = core.merge_models(models[0], models[1:], guid_conflict=guid_conflict, placement=placement, named=named, units=units)
     except core.ModelOpsError as exc:
         found = getattr(exc, "report", None) or {}
         code = getattr(exc, "code", None)
         if code:  # the catalogue's hint, which names no surface's way of saying it, with this one's flag
-            hint = ERROR_CODES[code] + (" Origin to origin is --placement origin." if code.startswith("georef_") else "")
+            hint = ERROR_CODES[code] + (" Origin to origin is --placement origin." if code.startswith("georef_") else " That is --units convert." if code == "units" else "")
         else:
             hint = "Convert the models to the base's schema and units first, or choose another --guid-conflict."
         return {"ok": False, "errors": [error(code or "model_error", str(exc), hint=hint)], "issues": found.get("issues")}, 1
@@ -558,6 +585,9 @@ def parser():
     a.add_argument("-o", "--output", help="the IFC file to write (required unless --dry-run)")
     a.add_argument("--changeset-id", help="derive the new GlobalIds from this id, so that a replay gives the same ones")
     a.add_argument("--dry-run", action="store_true", help="apply in memory and report, without writing")
+    a.add_argument("--library", action="append", metavar="[NAME=]FILE",
+                   help="an IFC file that steps take types and elements of, by the name they give in library (the file's name without "
+                        ".ifc unless NAME= says another); may be given more than once")
     m = sub.add_parser("merge", help="merge IFC models into one file", epilog=ATTRIBUTION)
     m.add_argument("base", help="the IFC file whose project, units and contexts the merged file keeps")
     m.add_argument("others", nargs="+", help="the IFC files merged into it, in this order")
@@ -568,6 +598,8 @@ def parser():
     m.add_argument("--placement", choices=core.MERGE_PLACEMENTS, default="map",
                    help="map lays each model where its map conversion puts it in the base (the default; origin to origin when none has "
                         "one), origin lays them origin to origin whatever they say")
+    m.add_argument("--units", choices=core.MERGE_UNIT_CHOICES, default="same",
+                   help="same refuses a model whose units differ from the base's (the default), convert converts it to them")
     m.add_argument("--merge-named", type=merge_kinds, default=False, metavar="KINDS",
                    help="also merge what is the same by name and whole content: all, or some of %s with commas between (nothing "
                         "unless given); the same name with other content is kept twice and reported" % ", ".join(core.MERGE_NAMED))
@@ -609,7 +641,7 @@ def main(argv=None):
         _print(found)
         return 0
     if args.command == "merge":
-        result, code = merge_files(args.base, args.others, args.output, args.guid_conflict, args.placement, args.merge_named)
+        result, code = merge_files(args.base, args.others, args.output, args.guid_conflict, args.placement, args.merge_named, args.units)
         _print(result)
         return code
     data, err = _read_json(args.steps)
@@ -632,12 +664,17 @@ def main(argv=None):
             err["field"] = "output"
             _print({"ok": False, "errors": [err]})
             return 2
+    paths, err = library_paths(args.library)
+    libraries, err = (None, err) if err else open_libraries(paths)
+    if err:
+        _print({"ok": False, "errors": [err]})
+        return 2
     model, err = open_model(args.model)
     if err:
         err["field"] = "model"
         _print({"ok": False, "errors": [err]})
         return 2
-    result = run_changeset(model, steps, changeset_id=changeset_id)
+    result = run_changeset(model, steps, changeset_id=changeset_id, libraries=libraries)
     result = {"ok": result.pop("ok"), "dry_run": bool(args.dry_run), "output": None, **result}
     if not result["ok"]:
         _print(result)

@@ -40,7 +40,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.76.0"
+__version__ = "1.79.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -923,6 +923,8 @@ LIMITS = {
     "max_revisions": 50,
     "max_labels": 500,
     "max_drawing_axes": 500,
+    "max_drawing_annotations": 500,
+    "max_annotation_points": 500,
     "max_dimension_points": 100,
     "max_property_values": 250,
     "entity_text_length": 10000,
@@ -940,7 +942,7 @@ OPERATION_FIELDS = {
     "create_slab": "storey outline thickness name:200 type load_bearing status part_of slope(direction angle rise at) falls(drains fall depth underside) top",
     "create_roof": "storey shape outline pitch overhang thickness ridge base name:200 type status lower_pitch break direction pitches",
     "create_opening": "wall_id offset width height sill fill name:200 type side depth",
-    "create_element": "storey ifc_class predefined_type object_type:200 name:200 at z rotation shape(profile x y radius path outline wall flange fillet section depth along outer_fillet edge_radius bend alignment(id from to offset_lateral offset_vertical follow)) stair(risers riser_height tread_length width thickness landing turn first angle rise max_riser end tread_thickness riser_thickness stringers(thickness depth sides) spiral(inner_radius outer_radius angle column) winders) part_of host type curtain(start end height base bays bay_width rows row_height) part_names(panel:60 mullion:60 transom:60) ramp(length rise width thickness landing) railing(path height rail spacing panel sides inset) nested_in ports(flow system_type)",
+    "create_element": "storey ifc_class predefined_type object_type:200 name:200 at z rotation shape(profile x y radius path outline wall flange fillet section depth along line outer_fillet edge_radius bend alignment(id from to offset_lateral offset_vertical follow)) stair(risers riser_height tread_length width thickness landing turn first angle rise max_riser end tread_thickness riser_thickness stringers(thickness depth sides) spiral(inner_radius outer_radius angle column) winders) part_of host type curtain(start end height base bays bay_width rows row_height) part_names(panel:60 mullion:60 transom:60) ramp(length rise width thickness landing) railing(path height rail spacing panel sides inset) nested_in ports(flow system_type)",
     "create_spaces": "storey rooms(at index name:200 long_name:200 number:60 room_type:200 external outline) height default_name",
     "split_space": "id rooms(number:60 name:200)",
     "join_spaces": "ids",
@@ -949,8 +951,8 @@ OPERATION_FIELDS = {
     "remove_classification": "ids materials profiles system code name",
     "assign": "ids storey material category container",
     "set_material": "material category density resource(library version:200 date library_uri code name:200 uri) rename:200 description:200",
-    "edit_element": "id name:200 start end outline thickness height width offset sill base pitch overhang type slant through pitches slope(direction angle rise at) depth stair(risers riser_height tread_length thickness landing turn first angle rise max_riser tread_thickness riser_thickness stringers(thickness depth sides) spiral(inner_radius outer_radius angle column) winders) heights top shape(profile x y radius wall flange fillet section depth outer_fillet edge_radius) falls(drains fall depth underside) level straight",
-    "transform_elements": "ids dx dy dz",
+    "edit_element": "id name:200 start end outline thickness height width offset sill base pitch overhang type slant through pitches slope(direction angle rise at) depth stair(risers riser_height tread_length thickness landing turn first angle rise max_riser tread_thickness riser_thickness stringers(thickness depth sides) spiral(inner_radius outer_radius angle column) winders) heights top shape(profile x y radius wall flange fillet section depth line outer_fillet edge_radius) falls(drains fall depth underside) level follow straight",
+    "transform_elements": "ids dx dy dz follow",
     "delete_elements": "ids confirm contents container",
     "set_site": "latitude longitude elevation crs eastings northings rotation site_name:200 vertical_datum:60",
     "set_responsible_party": "organization role user_role designation contact_role contact_person",
@@ -972,7 +974,7 @@ OPERATION_FIELDS = {
     "merge_walls": "ids",
     "align_walls": "ids to side",
     "extend_walls": "ids to",
-    "create_footings": "ids width depth name:200 type",
+    "create_footings": "ids width depth below name:200 type",
     "change_class": "ids ifc_class predefined_type object_type:200 detach",
     "define_pset_template": "name:200 description:1000 applicable_entity template_type library properties(name description measure values)",
     "set_attributes": "items(id name description long_name object_type tag)",
@@ -988,7 +990,7 @@ OPERATION_FIELDS = {
     "grade_terrain": "id alignment path from to section slope earthworks",
     "create_building": "name:200 long_name:200 description:200 at elevation rotation site",
     "create_existing_building": "name:200 outline base height top status building roof(shape eaves ridge_along) mesh(points triangles)",
-    "create_property_line": "outline points kind name:200 land_id:200",
+    "create_property_line": "outline points boundary distances kind name:200 land_id:200",
     "copy_building": "id name:200 at elevation rotation mirror",
     "remove_properties": "ids materials profiles pset properties confirm",
     "set_quantities": "ids qto method:200 quantities",
@@ -996,8 +998,8 @@ OPERATION_FIELDS = {
     "compute_quantities": "ids",
     "tidy_owner_history": "anonymise confirm",
     "tidy_relations": "confirm",
-    "create_drawing": "name:200 identification:200 target_view target_scale camera(location axis ref_direction) volume(width height near far) storey members labels(element text:200 position extent leader) axes(grid tag points) sheet(identification name revision status)",
-    "update_drawing": "id name:200 identification:200 target_view target_scale camera(location axis ref_direction) volume(width height near far) storey members labels(element text:200 position extent leader) axes(grid tag points) sheet(identification name revision status)",
+    "create_drawing": "name:200 identification:200 target_view target_scale camera(location axis ref_direction) volume(width height near far) storey members labels(element text:200 position extent leader) axes(grid tag points) annotations(type points closed text:200 position extent) sheet(identification name revision status)",
+    "update_drawing": "id name:200 identification:200 target_view target_scale camera(location axis ref_direction) volume(width height near far) storey members labels(element text:200 position extent leader) axes(grid tag points) annotations(type points closed text:200 position extent) sheet(identification name revision status)",
     "set_revisions": "document revisions(revision:200 date description:200 status) adopt",
     "remove_drawing": "id confirm",
     "set_material_style": "material target_view target_scale curve(colour width) hatching(angle spacing colour width) fill remove surface(colour transparency reflectance roughness) remove_surface",
@@ -1034,9 +1036,9 @@ OPERATION_FIELDS = {
     "join_walls": "ids join ends corners(walls join through)",
     "clip_elements": "ids by keep remove",
     "create_work_schedule": "name:200 identification:200 description:200 predefined_type start finish plan",
-    "create_task": "schedule parent name:200 identification:200 description:200 predefined_type milestone start finish duration after",
-    "set_task_time": "task start finish duration completion actual_start actual_finish",
-    "link_tasks": "from to type lag remove",
+    "create_task": "schedule parent name:200 identification:200 description:200 predefined_type milestone start finish duration worktime after",
+    "set_task_time": "task start finish duration worktime completion actual_start actual_finish",
+    "link_tasks": "from to type lag worktime remove",
     "create_cost_schedule": "name:200 identification:200 description:200 predefined_type status:200 currency",
     "create_cost_item": "schedule parent name:200 identification:200 description:200 values(amount category:200 unit_basis(value unit)) quantities(name:200 value unit)",
     "assign_cost": "item ids quantity_name remove",
@@ -1047,7 +1049,7 @@ OPERATION_FIELDS = {
     "create_elements": "operation common items",
     "create_geographic_element": "name:200 description:200 object_type:200 predefined_type points triangles outline path width tree(at height crown trunk)",
     "edit_curtain_wall": "id lines(direction line at remove) panels(bay row type ifc_class)",
-    "edit_cost_item": "item name:200 identification:200 description:200 values(amount category:200 unit_basis(value unit)) quantities(name:200 value unit)",
+    "edit_cost_item": "item parent schedule before name:200 identification:200 description:200 values(amount category:200 unit_basis(value unit)) quantities(name:200 value unit)",
     "remove_cost_item": "item nested confirm",
     "create_work_calendar": "name:200 identification:200 description:200 predefined_type work_times(name:200 weekdays hours(start finish) start finish) days_off(name:200 start finish yearly)",
     "edit_work_calendar": "calendar name:200 identification:200 description:200 predefined_type work_times(name:200 weekdays hours(start finish) start finish) days_off(name:200 start finish yearly)",
@@ -1093,9 +1095,11 @@ OPERATION_FIELDS = {
     "remove_from_assembly": "ids to",
     "update_alike_assemblies": "id ids confirm",
     "release_assemblies": "ids",
-    "split_slab": "id line",
+    "split_slab": "id line across drains",
     "reference_elements": "ids structures remove",
     "set_service_life": "ids years",
+    "copy_work_schedule": "schedule name:200 identification:200 description:200 predefined_type progress",
+    "edit_property_line": "id outline points name:200",
 }
 # ---- the operations' fields: end ----
 
@@ -3053,7 +3057,6 @@ class _SolidForms:
         gets an IfcRelConnectsElements named Clipping to what clips it. The clipping is of the bodies as they stand: it moves with the
         element and does not follow `by`; its measures change once it is taken off. Gross quantities are the unclipped body's, and
         NetVolume is measured on the clipped one by IfcOpenShell's geometry kernel."""
-        import ifcopenshell.guid
         self.join_now()
         elements = self.elements(op)
         if len({e.id() for e in elements}) != len(elements):
@@ -3087,31 +3090,44 @@ class _SolidForms:
                 raise DataspatiumError("%s is clipped by %s already; take it off first with remove" % (self.element_label(e), self.element_label(by)))
             plan.append((e, rep, self.clip_planes(e, by, keep) if keep else [(by, s) for s in self.clip_solids(e, by)]))
         for e, rep, cuts in plan:
-            before = self.solid_volume(e)
-            old_items = list(rep.Items)
-            for old in old_items:
-                item = old
-                for n, (_, cut) in enumerate(cuts):
-                    if keep:
-                        q, normal, x = cut
-                        plane = self.m.createIfcPlane(self.m.createIfcAxis2Placement3D(self.point(*[round(c, 9) + 0.0 for c in q]), self.direction(*[round(c, 12) + 0.0 for c in normal]),
-                                                                                       self.direction(*[round(c, 12) + 0.0 for c in x])))
-                        item = self.m.createIfcBooleanClippingResult("DIFFERENCE", item, self.m.createIfcHalfSpaceSolid(plane, False))
-                    else:
-                        item = self.m.createIfcBooleanResult("DIFFERENCE", item, cut)
-                self.replace_item(rep, old, item)
-            rep.RepresentationType = self.body_type(rep.Items)
-            after = self.solid_volume(e)
-            if before is None:
-                raise DataspatiumError("the geometry kernel makes no solid of %s, so it cannot be clipped" % self.element_label(e))
-            if after is None or after < 1e-9:
-                raise DataspatiumError("nothing would be left of %s: it lies wholly %s %s" % (self.element_label(e), {"below": "above the underside of", "above": "below the top of"}.get(keep, "inside"), self.element_label(by)))
-            if before - after < 1e-9 * max(1.0, before):
-                raise DataspatiumError("%s takes nothing from %s: they do not overlap" % (self.element_label(by), self.element_label(e)))
-            for clipper in {c.id(): c for c, _ in cuts}.values():
-                self.m.create_entity("IfcRelConnectsElements", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, Name=self.CLIPPING, Description=(keep or "outside").upper(),
-                                     RelatingElement=e, RelatedElement=clipper)
-            self.touch(e)
+            self.clip_one(e, rep, cuts, by, keep)
+
+    def clip_one(self, e, rep, cuts, by, keep, spare=False):
+        """An element's body clipped by the cuts op_clip_elements planned, with the relationship to what clips it. With spare (1.79.0) a
+        clipper that takes nothing from it leaves it as it was, without a relationship, and the answer is False."""
+        import ifcopenshell.guid
+        before = self.solid_volume(e)
+        old_items, made = list(rep.Items), []
+        for old in old_items:
+            item = old
+            for n, (_, cut) in enumerate(cuts):
+                if keep:
+                    q, normal, x = cut
+                    plane = self.m.createIfcPlane(self.m.createIfcAxis2Placement3D(self.point(*[round(c, 9) + 0.0 for c in q]), self.direction(*[round(c, 12) + 0.0 for c in normal]),
+                                                                                   self.direction(*[round(c, 12) + 0.0 for c in x])))
+                    item = self.m.createIfcBooleanClippingResult("DIFFERENCE", item, self.m.createIfcHalfSpaceSolid(plane, False))
+                else:
+                    item = self.m.createIfcBooleanResult("DIFFERENCE", item, cut)
+            self.replace_item(rep, old, item)
+            made.append(item)
+        rep.RepresentationType = self.body_type(rep.Items)
+        after = self.solid_volume(e)
+        if before is None:
+            raise DataspatiumError("the geometry kernel makes no solid of %s, so it cannot be clipped" % self.element_label(e))
+        if after is None or after < 1e-9:
+            raise DataspatiumError("nothing would be left of %s: it lies wholly %s %s" % (self.element_label(e), {"below": "above the underside of", "above": "below the top of"}.get(keep, "inside"), self.element_label(by)))
+        if before - after < 1e-9 * max(1.0, before):
+            if spare:
+                for old, item in zip(old_items, made):
+                    self.replace_item(rep, item, old)
+                rep.RepresentationType = self.body_type(rep.Items)
+                return False
+            raise DataspatiumError("%s takes nothing from %s: they do not overlap" % (self.element_label(by), self.element_label(e)))
+        for clipper in {c.id(): c for c, _ in cuts}.values():
+            self.m.create_entity("IfcRelConnectsElements", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, Name=self.CLIPPING, Description=(keep or "outside").upper(),
+                                 RelatingElement=e, RelatedElement=clipper)
+        self.touch(e)
+        return True
 
     def clip_rels(self, e):
         """The relationships from an element to what clip_elements clipped it by, oldest first."""
@@ -3164,8 +3180,9 @@ class _SolidForms:
             out.append((item, bare))
         return rep, out
 
-    def clip_planes(self, e, by, keep):
-        """[(the slab, (point, normal out of what is kept, x))] in e's coordinates (file units) that keep it below or above by."""
+    def clip_planes(self, e, by, keep, spare=False):
+        """[(the slab, (point, normal out of what is kept, x))] in e's coordinates (file units) that keep it below or above by; none with
+        spare when it lies there already, which else is refused."""
         E, foot = _cs_invert(_cs_placement(e.ObjectPlacement)), [tuple(c / self.scale for c in p) for p in self.world_points(e)]
         if by.is_a("IfcRoof"):
             slabs = [o for r in (getattr(by, "IsDecomposedBy", None) or ()) for o in r.RelatedObjects if o.is_a("IfcSlab")]
@@ -3189,7 +3206,7 @@ class _SolidForms:
             q, n, x = _cs_at(E, A[3]), [sign * c for c in _cs_turn(E, A[2])], _cs_turn(E, A[0])
             if not foot or any(_cs_dot([_cs_at(E, p)[k] - q[k] for k in range(3)], n) > self.u(1e-6) for p in foot):
                 out.append((slab, (q, n, x)))
-        if not out:
+        if not out and not spare:
             raise DataspatiumError("%s %s lies wholly %s %s already" % (e.is_a(), self.element_label(e), keep, self.element_label(by)))
         return out
 
@@ -4084,7 +4101,7 @@ class _Schedules:
     def write_times(self, task, values):
         """A task's times written: the keys of TIME_NAMES (ISO texts), duration (days) and completion, None taking one off. The
         IfcTaskTime, or IFC2X3's IfcScheduleTimeControl, is made when the task has none; an IfcTaskTime several tasks share is made
-        the task's own."""
+        the task's own. worktime says that the duration counts working days (1.77.0)."""
         import ifcopenshell.guid
         old = self.m.schema == "IFC2X3"
         if old:
@@ -4113,8 +4130,8 @@ class _Schedules:
                 tt.ScheduleDuration = None if value is None else value * 86400.0 / self.seconds_per_time()
             elif key == "duration":
                 tt.ScheduleDuration = None if value is None else "P%dD" % value
-                tt.DurationType = "ELAPSEDTIME" if value is not None else tt.DurationType
-            else:
+                tt.DurationType = ("WORKTIME" if values.get("worktime") else "ELAPSEDTIME") if value is not None else tt.DurationType
+            elif key == "completion":
                 tt.Completion = value
 
     def drop_when(self, old):
@@ -4131,10 +4148,61 @@ class _Schedules:
             raise DataspatiumError("%s is a whole number of days, at most %d, not %r" % (key, self.MAX_DAYS, value))
         return int(value)
 
-    def planned(self, op, was, milestone):
+    # -- working days (1.77.0)
+    def calendar_for(self, thing):
+        """The IfcWorkCalendar a task works by: its own, else that of the task it is in, of its schedule or of the schedule's plan."""
+        seen, schedule = set(), self.schedule_of(thing) if thing is not None and thing.is_a("IfcTask") else None
+        while thing is not None and thing.id() not in seen:
+            seen.add(thing.id())
+            for r in getattr(thing, "HasAssignments", None) or ():
+                if r.is_a("IfcRelAssignsToControl") and r.RelatingControl.is_a("IfcWorkCalendar"):
+                    return r.RelatingControl
+            above = self.nested_in(thing) or next((r.RelatingObject for r in getattr(thing, "Decomposes", None) or () if r.is_a("IfcRelAggregates")), None)
+            thing, schedule = (above, schedule) if above is not None else (schedule, None)
+        return None
+
+    def works(self, calendar):
+        """Whether a calendar works on a day, as a function of a date; None without a calendar, or for one whose times come back in a way
+        that is not read here."""
+        facts = next((c for c in self.calendar_facts() if calendar is not None and c["id"] == calendar.GlobalId), None)
+        if facts is None or any("recurrence" in x for x in facts["work_times"] + facts["days_off"]):
+            return None
+        within = lambda x, day: (not x["start"] or str(x["start"])[:10] <= day) and (not x["finish"] or day <= str(x["finish"])[:10])  # noqa: E731
+
+        def one(date):
+            day = date.isoformat()
+            if any(within(x, day) and (not x["yearly"] or str(x["start"])[5:10] == day[5:]) for x in facts["days_off"]):
+                return False
+            return not facts["work_times"] or any(within(x, day) and (not x["weekdays"] or date.isoweekday() in x["weekdays"]) for x in facts["work_times"])
+        return one
+
+    @staticmethod
+    def count_days(works, first, last):
+        """How many days from one to another, both included, the work goes on; every day when works is None."""
+        import datetime
+        if works is None:
+            return max(0, (last - first).days + 1)
+        return sum(1 for i in range((last - first).days + 1) if works(first + datetime.timedelta(days=i)))
+
+    def far_day(self, works, day, number, back=False):
+        """The last of a number of working days from a day on, or back from it; the day itself is the first when it is worked."""
+        import datetime
+        step = datetime.timedelta(days=-1 if back else 1)
+        if works is None:
+            return day + step * (number - 1)
+        for _ in range(self.MAX_DAYS * 2):
+            if works(day):
+                number -= 1
+                if number <= 0:
+                    return day
+            day += step
+        raise DataspatiumError("the work calendar has not that many working days %s the day given; see its work_times" % ("before" if back else "after"))
+
+    def planned(self, op, was, milestone, calendar=None):
         """The times a step gives a task over what it had (times), only the keys that change. A day keeps the time of day the task had; a
         new start is the day's beginning and a new finish its end. With a duration the end not given is counted, both days
-        included; a milestone is one point in time, its start and finish the same and its duration none."""
+        included; a milestone is one point in time, its start and finish the same and its duration none. A duration in working time
+        (1.77.0; op's worktime, or as the task had it) is counted in the days its calendar works, and stays when the task moves."""
         import datetime
         date, days = datetime.date.fromisoformat, {}
         for key in self.TIME_NAMES:
@@ -4145,6 +4213,20 @@ class _Schedules:
             if days[key] is None and str(given).strip() != "":
                 raise DataspatiumError("%s must be a date YYYY-MM-DD, such as 2027-03-01, an empty text to take it off, or null" % key)
         duration = self.day_count(op.get("duration"))
+        worktime = op.get("worktime")
+        if worktime not in (None, True, False):
+            raise DataspatiumError("worktime is true, false or null")
+        if worktime and milestone:
+            raise DataspatiumError("a milestone is a point in time and has no duration; leave worktime out")
+        if worktime and self.m.schema == "IFC2X3":
+            raise DataspatiumError("IFC2X3 does not say that a duration is working time; leave worktime out, or upgrade the model to IFC4 or IFC 4.3")
+        if worktime and calendar is None:
+            raise DataspatiumError("the task has no work calendar to count its working days by: give it or its schedule one with assign_work_calendar")
+        changed = worktime is not None and worktime != was["worktime"]
+        worktime = was["worktime"] if worktime is None else worktime
+        works = self.works(calendar) if worktime else None
+        if op.get("worktime") and works is None:
+            raise DataspatiumError("the work calendar %r repeats in a way that cannot be counted; give its work_times with edit_work_calendar" % (_ifc_text(calendar.Name) or ""))
         start, finish, first, last = (days[k] if k in days else (was[k] or "")[:10] or None for k in self.TIME_NAMES)
         out = {}
         if milestone:
@@ -4161,14 +4243,14 @@ class _Schedules:
             if duration == 0:
                 raise DataspatiumError("duration is at least one day; a milestone (create_task's milestone) has none")
             if duration is not None:
-                more = datetime.timedelta(days=duration - 1)
                 if days.get("start") and days.get("finish"):
-                    if date(finish) - date(start) != more:
-                        raise DataspatiumError("start %s to finish %s is %d days, not %d; give two of the three" % (start, finish, (date(finish) - date(start)).days + 1, duration))
+                    if self.count_days(works, date(start), date(finish)) != duration:
+                        raise DataspatiumError("start %s to finish %s is %d %sdays, not %d; give two of the three"
+                                               % (start, finish, self.count_days(works, date(start), date(finish)), "working " if works else "", duration))
                 elif finish and (days.get("finish") or not start):
-                    start = days["start"] = (date(finish) - more).isoformat()
+                    start = days["start"] = self.far_day(works, date(finish), duration, back=True).isoformat()
                 elif start:
-                    finish = days["finish"] = (date(start) + more).isoformat()
+                    finish = days["finish"] = self.far_day(works, date(start), duration).isoformat()
             if start and finish and finish < start:
                 raise DataspatiumError("finish %s is before start %s; give both when the task moves" % (finish, start))
             for key, hour in (("start", "T00:00:00"), ("finish", "T23:59:59")):
@@ -4176,12 +4258,23 @@ class _Schedules:
                     out[key] = days[key] + ((was[key] or "")[10:] or hour) if days[key] else None
             if duration is not None:
                 out["duration"] = duration
-            elif "start" in days or "finish" in days:
-                if start and finish and not was["worktime"]:
-                    out["duration"] = (date(finish) - date(start)).days + 1
-                elif was["duration"] is not None and was["worktime"]:
+                if worktime and works is None:
+                    self.note_once("the task's duration is working time and it has no work calendar that can be counted: every day is counted as a working day")
+            elif "start" in days or "finish" in days or changed:
+                moved = [(date(b) - date(a[:10])).days for a, b in ((was["start"], start), (was["finish"], finish)) if a and b]
+                if start and finish and (not worktime or works):
+                    out["duration"] = self.count_days(works, date(start), date(finish))
+                    if works and was["worktime"] and was["duration"] not in (None, out["duration"]):
+                        self.note_once("the task's working time is %s days from %s to %s; it was %s" % (out["duration"], start, finish, was["duration"]))
+                elif changed and was["duration"] is not None:
+                    out["duration"] = was["duration"]
+                elif worktime and len(moved) == 2 and moved[0] == moved[1]:
+                    pass  # moved as a whole, without a calendar to count by: as long as it was
+                elif was["duration"] is not None and worktime:
                     out["duration"] = None
                     self.note_once("the task's duration, %s days of working time, does not follow its new days and is taken off; give duration to set one" % was["duration"])
+            if worktime and out.get("duration") is not None:
+                out["worktime"] = True
         if first and last and last < first:
             raise DataspatiumError("actual_finish %s is before actual_start %s" % (last, first))
         for key, hour in (("actual_start", "T00:00:00"), ("actual_finish", "T23:59:59")):
@@ -4274,12 +4367,109 @@ class _Schedules:
             self.declare(s)
         self.register(s)
 
+    # What a task's time says of the work done and not of the plan, in both forms.
+    DONE = ("ActualDuration", "ActualStart", "ActualFinish", "RemainingTime", "Completion", "StatusTime")
+
+    def op_copy_work_schedule(self, op):
+        """A work schedule copied whole (1.77.0) with a ref, such as a baseline: the schedule with another name and, when given, another
+        identification, description and PredefinedType, and every task in it with its texts, nesting, times, sequences and lags,
+        property sets and work calendar. The elements stay with the original's tasks, and what is done (actual days, completion) is
+        left out unless progress is true. The copy is in the original's work plan, or declared to the project as it."""
+        import ifcopenshell.guid
+        import ifcopenshell.util.element as el
+        source = self.one_named(op.get("schedule"), "schedule", "IfcWorkSchedule", "work schedule")
+        name = self.own_name(op, "work schedule")
+        identification, description = self.own_texts(op, "identification", "description")
+        kind = self.one_of(op, "predefined_type", self.SCHEDULE_TYPES, "IFC's IfcWorkScheduleTypeEnum")
+        if op.get("progress") not in (None, True, False):
+            raise DataspatiumError("progress is true, false or null")
+        if any((_ifc_text(s.Name) or "").lower() == name.lower() for s in self.schedules()):
+            raise DataspatiumError("the model has a work schedule named %r already" % name)
+        m, old, keep = self.m, self.m.schema == "IFC2X3", ["IfcOwnerHistory", "IfcUnit", "IfcMaterial"]
+        deep = lambda x: el.copy_deep(m, x, exclude=keep) if hasattr(x, "is_a") else x  # noqa: E731
+
+        def twin(e):
+            new = m.create_entity(e.is_a(), *list(e))
+            new.GlobalId, new.OwnerHistory = ifcopenshell.guid.new(), self.owner or e.OwnerHistory
+            return new
+        now = self.phase_now()
+        copy = twin(source)
+        copy.Name, copy.Description = name, description if description is not None else source.Description
+        if old:
+            copy.Identifier, copy.CreationDate, copy.WorkControlType = identification or source.Identifier, self.calendar_date(now[:10]), kind or source.WorkControlType
+            copy.StartTime, copy.FinishTime = deep(source.StartTime), deep(source.FinishTime)
+        else:
+            copy.Identification, copy.CreationDate, copy.PredefinedType = identification or source.Identification, now, kind or source.PredefinedType
+        plan = next((r.RelatingObject for r in source.Decomposes or () if r.is_a("IfcRelAggregates")), None)
+        if plan is not None:
+            self.relate("IfcRelAggregates", plan, "RelatingObject", "RelatedObjects", [copy])
+            self.touch_old(plan)
+        else:
+            self.declare(copy)
+        self.register(copy)
+        tasks = sorted(self.every_task(source), key=lambda t: t.id())  # the copies stand in the file as the originals do
+        pairs = [(source, copy)] + [(t, twin(t)) for t in tasks]
+        new = {a.id(): b for a, b in pairs}
+        joined = {}  # the relationships the copies come into with their originals: their calendars and classifications
+        for a, b in pairs:
+            for r in list(getattr(a, "HasAssignments", None) or ()):
+                if r.is_a("IfcRelAssignsToControl") and r.RelatingControl.is_a("IfcWorkCalendar"):
+                    joined.setdefault(r.id(), (r, []))[1].append(b)
+            for r in list(a.HasAssociations or ()):
+                joined.setdefault(r.id(), (r, []))[1].append(b)
+            for r in list(getattr(a, "IsDefinedBy", None) or ()):
+                held = r.RelatingPropertyDefinition if r.is_a("IfcRelDefinesByProperties") else None
+                for p in (held if isinstance(held, (list, tuple)) else (held,) if held is not None else ()):
+                    own = deep(p)
+                    own.GlobalId = ifcopenshell.guid.new()
+                    m.create_entity("IfcRelDefinesByProperties", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner or p.OwnerHistory, RelatedObjects=[b], RelatingPropertyDefinition=own)
+        for r, more in joined.values():
+            r.RelatedObjects = list(r.RelatedObjects) + more
+        roots = self.root_tasks(source)
+        if not old and roots:
+            self.relate("IfcRelAssignsToControl", copy, "RelatingControl", "RelatedObjects", [new[t.id()] for t in roots])
+        outside = 0
+        for t in tasks:
+            b = new[t.id()]
+            inside = [new[x.id()] for x in self.nested_under(t, "IfcTask")]
+            if inside:
+                self.relate("IfcRelNests", b, "RelatingObject", "RelatedObjects", inside)
+            time_ = self.old_time(t)[1] if old else t.TaskTime
+            if time_ is not None:
+                time_ = deep(time_)
+                if old:
+                    time_.GlobalId = ifcopenshell.guid.new()
+                if op.get("progress") is not True:
+                    for k in self.DONE:
+                        was = getattr(time_, k)
+                        setattr(time_, k, None)
+                        if hasattr(was, "is_a"):
+                            self.drop_when(was)
+            if op.get("progress") is not True:
+                b.Status = None
+            if old:
+                if time_ is not None or t in roots:
+                    self.assign_task(copy, b).TimeForTask = time_
+            else:
+                b.TaskTime = time_
+            for r in t.IsSuccessorFrom or ():
+                if r.RelatingProcess.id() in new:
+                    rel = twin(r)
+                    rel.RelatingProcess, rel.RelatedProcess, rel.TimeLag = new[r.RelatingProcess.id()], b, deep(r.TimeLag)
+                else:
+                    outside += 1
+            outside += sum(1 for r in t.IsPredecessorTo or () if r.RelatedProcess.id() not in new)
+            self.register(b, ref=False)
+        if outside:
+            self.note_once("%d sequences to tasks of other schedules are not copied" % outside)
+        self.touch_old(source)
+
     def op_create_task(self, op):
         """A task of a work schedule (1.58.0) with a ref: an IfcTask of the name, its Identification, Description and PredefinedType, a
         milestone or not, with its scheduled days (planned). It is a root task of the schedule (IfcRelAssignsToControl; without one
         named the model's only schedule) or nested last in the task `parent` (IfcRelNests), and follows the tasks of `after`, each by an
         IfcRelSequence FINISH_START. IFC2X3 requires an identification (its TaskId), has no PredefinedType and holds the days in an
-        IfcScheduleTimeControl."""
+        IfcScheduleTimeControl. worktime (1.77.0) counts the duration in the days its work calendar works."""
         name = self.own_name(op, "task")
         identification, description = self.own_texts(op, "identification", "description")
         kind = self.one_of(op, "predefined_type", self.TASK_TYPES, "IFC's IfcTaskTypeEnum")
@@ -4304,6 +4494,7 @@ class _Schedules:
             if len(every) != 1:
                 raise DataspatiumError("the model has %d work schedules: name one in schedule" % len(every) if every else "the model has no work schedule: make one with create_work_schedule")
             schedule = every[0]
+        calendar = self.calendar_for(parent) or self.calendar_for(schedule)
         given = op.get("after")
         given = [] if given is None else list(given) if isinstance(given, (list, tuple)) else [given]
         if len(given) > self.MAX_IDS:
@@ -4314,7 +4505,7 @@ class _Schedules:
             if above in after:
                 raise DataspatiumError("the task cannot follow %r, which it is nested in" % (_ifc_text(above.Name) or ""))
             above = self.nested_in(above)
-        times = self.planned({k: op.get(k) for k in ("start", "finish", "duration")}, self.NO_TIMES, op.get("milestone") is True)
+        times = self.planned({k: op.get(k) for k in ("start", "finish", "duration", "worktime")}, self.NO_TIMES, op.get("milestone") is True, calendar)
         task = self.root("IfcTask", name)
         task.Description, task.IsMilestone = description, op.get("milestone") is True
         if old:
@@ -4341,16 +4532,17 @@ class _Schedules:
         """A task's times (1.58.0): the scheduled start and finish and the duration in whole days, two of which give the third; the
         actual start and finish; and how much is done, 0 to 1. What is null stays and an empty text takes a date off; completion 0
         takes it off, since IFC's Completion is above zero. The IfcTaskTime (IFC2X3's IfcScheduleTimeControl) is made when the task
-        has none. The schedule spans its tasks' new days, and a sequence the days break is noted, not moved."""
+        has none. The schedule spans its tasks' new days, and a sequence the days break is noted, not moved. A duration in working time
+        (1.77.0) stays one when the task gets other days, counted by its work calendar; worktime makes it one, or elapsed time."""
         task = self.one_named(op.get("task"), "task", "IfcTask", "task")
         done = op.get("completion")
         if done is not None and (isinstance(done, bool) or not isinstance(done, (int, float)) or not 0 <= done <= 1):
             raise DataspatiumError("completion is how much of the task is done, 0 to 1 (0.5 is half), not %r" % (done,))
-        values = self.planned(op, self.times(task), bool(task.IsMilestone))
+        values = self.planned(op, self.times(task), bool(task.IsMilestone), self.calendar_for(task))
         if done is not None:
             values["completion"] = float(done) or None
         if not values:
-            raise DataspatiumError("give start, finish, duration, completion, actual_start or actual_finish")
+            raise DataspatiumError("give start, finish, duration, worktime, completion, actual_start or actual_finish")
         self.write_times(task, values)
         for r in list(task.IsSuccessorFrom or ()) + list(task.IsPredecessorTo or ()):
             self.note_sequence(r)
@@ -4381,7 +4573,12 @@ class _Schedules:
             return _whole(float(lag) * self.seconds_per_time(make=False) / 86400.0)
         return _iso_days(lag.LagValue.wrappedValue) if lag.LagValue.is_a("IfcDuration") else None
 
-    def write_lag(self, rel, days):
+    @staticmethod
+    def lag_works(rel):
+        """Whether a sequence's lag counts working time (1.77.0)."""
+        return getattr(getattr(rel, "TimeLag", None), "DurationType", None) == "WORKTIME"
+
+    def write_lag(self, rel, days, worktime=False):
         if self.m.schema == "IFC2X3":  # required there: a number in the project's time unit
             rel.TimeLag = days * 86400.0 / self.seconds_per_time() if days else 0.0
             return
@@ -4389,9 +4586,9 @@ class _Schedules:
         if was is not None and not self.m.get_total_inverses(was):
             self.m.remove(was)
         if days:
-            rel.TimeLag = self.m.create_entity("IfcLagTime", LagValue=self.m.create_entity("IfcDuration", "%sP%dD" % ("-" if days < 0 else "", abs(days))), DurationType="ELAPSEDTIME")
+            rel.TimeLag = self.m.create_entity("IfcLagTime", LagValue=self.m.create_entity("IfcDuration", "%sP%dD" % ("-" if days < 0 else "", abs(days))), DurationType="WORKTIME" if worktime else "ELAPSEDTIME")
 
-    def sequence(self, before, after, kind, lag):
+    def sequence(self, before, after, kind, lag, worktime=False):
         """An IfcRelSequence from one task to another; refused when the second already comes before the first, on any way."""
         import ifcopenshell.guid
         seen, todo = set(), [after]
@@ -4405,7 +4602,7 @@ class _Schedules:
         rel = self.m.create_entity("IfcRelSequence", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingProcess=before, RelatedProcess=after, SequenceType=kind,
                                    **({"TimeLag": 0.0} if self.m.schema == "IFC2X3" else {}))
         if lag:
-            self.write_lag(rel, lag)
+            self.write_lag(rel, lag, worktime)
         return rel
 
     def note_sequence(self, rel):
@@ -4418,16 +4615,24 @@ class _Schedules:
         one, two = self.times(a)[first], self.times(b)[then]
         if not one or not two:
             return
-        days = (datetime.date.fromisoformat(two[:10]) - datetime.date.fromisoformat(one[:10])).days
+        one_day, two_day, extra = datetime.date.fromisoformat(one[:10]), datetime.date.fromisoformat(two[:10]), 1 if kind == "FINISH_START" and not (a.IsMilestone or b.IsMilestone) else 0
+        works = self.works(self.calendar_for(b)) if lag and self.lag_works(rel) else None
+        step = datetime.timedelta(days=1)
+        if works is None:
+            broken = (two_day - one_day).days < lag + extra
+        elif lag < 0:  # a lead of working days: no more of them than that before the day
+            broken = self.count_days(works, two_day, one_day - step * (1 - extra)) > -lag
+        else:  # the working days between the two
+            broken = two_day < one_day + step * extra or self.count_days(works, one_day + step * extra, two_day - step) < lag
         # What follows a task that ends with a day starts the next day; a milestone, and two starts or two finishes, may share the day.
-        if days < lag + (1 if kind == "FINISH_START" and not (a.IsMilestone or b.IsMilestone) else 0):
+        if broken:
             self.note_once("task %r %s %s breaks its sequence %s%s after %r, whose %s is %s" % (
-                _ifc_text(b.Name) or "", then, two[:10], kind, " with %s days' lag" % lag if lag else "", _ifc_text(a.Name) or "", first, one[:10]))
+                _ifc_text(b.Name) or "", then, two[:10], kind, " with %s %sdays' lag" % (lag, "working " if works else "") if lag else "", _ifc_text(a.Name) or "", first, one[:10]))
 
     def op_link_tasks(self, op):
         """The order of two tasks (1.58.0): an IfcRelSequence from `from` to `to` of a type (FINISH_START without one) with a lag in whole
         days (elapsed time, negative for a lead), or the one they have changed in place, keeping its GlobalId; null leaves its type and
-        its lag, and a lag of 0 takes the lag off. With remove true the sequence goes. A circle, and a task and one it is nested in,
+        its lag, and a lag of 0 takes the lag off. worktime (1.77.0) counts the lag in working time, or elapsed; null keeps what it is. With remove true the sequence goes. A circle, and a task and one it is nested in,
         are refused; the tasks' days are not moved, and days that break the sequence are noted."""
         a, b = (self.one_named(op.get(k), k, "IfcTask", "task") for k in ("from", "to"))
         if a == b:
@@ -4436,6 +4641,11 @@ class _Schedules:
         lag = op.get("lag")
         if lag is not None:
             lag = -self.day_count(-lag, "lag") if isinstance(lag, (int, float)) and not isinstance(lag, bool) and lag < 0 else self.day_count(lag, "lag")
+        worktime = op.get("worktime")
+        if worktime not in (None, True, False):
+            raise DataspatiumError("worktime is true, false or null")
+        if worktime and self.m.schema == "IFC2X3":
+            raise DataspatiumError("IFC2X3 does not say that a lag is working time; leave worktime out, or upgrade the model to IFC4 or IFC 4.3")
         rels = [r for r in (a.IsPredecessorTo or ()) if r.RelatedProcess == b]
         if op.get("remove") is True:
             if not rels:
@@ -4455,10 +4665,14 @@ class _Schedules:
                     rel.SequenceType = kind
                     if getattr(rel, "UserDefinedSequenceType", None):
                         rel.UserDefinedSequenceType = None
+                if lag is None and worktime is not None and worktime != self.lag_works(rel):
+                    lag = self.lag_of(rel)
+                    if lag is None:
+                        raise DataspatiumError("the sequence's lag is no number of days; give lag")
                 if lag is not None:
-                    self.write_lag(rel, lag)
+                    self.write_lag(rel, lag, self.lag_works(rel) if worktime is None else worktime)
             else:
-                rel = self.sequence(a, b, kind or "FINISH_START", lag or 0)
+                rel = self.sequence(a, b, kind or "FINISH_START", lag or 0, worktime is True)
             self.note_sequence(rel)
         self.touch(a)
         self.touch(b)
@@ -4467,7 +4681,7 @@ class _Schedules:
         """The model's schedules and tasks as the operations take them (1.58.0), so that an editor reads back what it can change:
         {plans: [{id, name, schedules}], schedules: [{id, name, identification, description, predefined_type, start, finish, plan,
         tasks: its root tasks}], tasks: [{id, name, identification, description, predefined_type, milestone, schedule, parent, start,
-        finish, duration, worktime, completion, actual_start, actual_finish, critical, after: [{task, type, lag}], elements}]}. The
+        finish, duration, worktime, completion, actual_start, actual_finish, critical, after: [{task, type, lag, and worktime true for a lag in working time}], elements}]}. The
         ids are GlobalIds, the days YYYY-MM-DD, durations and lags days (null for one that is no number of days), and elements those
         a task builds or takes down (phase_facts); calendars (1.59.0) are calendar_facts. Read in all three schemas."""
         old = self.m.schema == "IFC2X3"
@@ -4486,7 +4700,7 @@ class _Schedules:
                           "milestone": bool(t.IsMilestone), "schedule": guid(self.schedule_of(t)), "parent": guid(self.nested_in(t)), "start": day(got["start"]), "finish": day(got["finish"]),
                           "duration": got["duration"], "worktime": got["worktime"], "completion": got["completion"], "actual_start": day(got["actual_start"]),
                           "actual_finish": day(got["actual_finish"]), "critical": got["critical"],
-                          "after": [{"task": r.RelatingProcess.GlobalId, "type": r.SequenceType, "lag": self.lag_of(r)} for r in (t.IsSuccessorFrom or ())], "elements": p["elements"]})
+                          "after": [{"task": r.RelatingProcess.GlobalId, "type": r.SequenceType, "lag": self.lag_of(r), **({"worktime": True} if self.lag_works(r) else {})} for r in (t.IsSuccessorFrom or ())], "elements": p["elements"]})
         schedules = [{"id": s.GlobalId, "name": _ifc_text(s.Name), "identification": _ifc_text(s.Identifier if old else s.Identification), "description": _ifc_text(s.Description),
                       "predefined_type": s.WorkControlType if old else s.PredefinedType, "start": day(s.StartTime), "finish": day(s.FinishTime),
                       "plan": guid(plans.get(s.id())), "tasks": [t.GlobalId for t in self.root_tasks(s)]} for s in self.schedules()]
@@ -5692,10 +5906,85 @@ class _Shapes:
             out.update(profile="polygon", outline=[(x * s, y * s) for x, y in pts])
         return out
 
+    # -- the line a lying profile is laid along (1.77.0): IFC's cardinal points at the middle of its width
+    LINES = {"top": 8, "middle": 5, "bottom": 2}
+
+    def profile_span(self, profile):
+        """(how far a profile reaches up, and how far down) from its own origin, in file units; None for one whose sizes are not read."""
+        shape = self.profile_shape(profile)
+        if shape["profile"] == "polygon":
+            ys = [y for _, y in shape["outline"]]
+            return self.u(max(ys)), -self.u(min(ys))
+        half = shape.get("radius") or (shape["y"] / 2.0 if shape.get("y") else None)
+        position = _cs_axes(profile.Position) if half and getattr(profile, "Position", None) is not None else None
+        if not half or position is not None and abs(position[0][0]) < 1.0 - 1e-9:
+            return None
+        middle = position[3][1] if position is not None else 0.0
+        return self.u(half) + middle, self.u(half) - middle
+
+    def line_offset(self, profile, line):
+        """How far up a profile's origin lies from the line that is at its top, middle or bottom, in file units."""
+        reach = self.profile_span(profile)
+        if reach is None:
+            raise DataspatiumError("the profile's height cannot be read, so shape.line has nothing to go by; leave it null")
+        up, down = reach
+        return -up if line == "top" else down if line == "bottom" else (down - up) / 2.0
+
+    def line_of(self, item):
+        """top or bottom when the line an element lies along (through its placement) runs along its profile's top or underside, else middle."""
+        try:
+            m, reach = _cs_axes(item.Position), self.profile_span(item.SweptArea)
+        except Exception:
+            return "middle"
+        at = sum(a * b for a, b in zip(m[3], m[1]))  # the profile's origin, up along its own y
+        if reach is None:
+            return "middle"
+        return next((k for k in ("top", "bottom") if abs(at - self.line_offset(item.SweptArea, k)) <= self.u(1e-5)), "middle")
+
+    def raise_profile(self, item, by):
+        """A swept body moved along its profile's own y, in file units."""
+        if abs(by) < 1e-12:
+            return
+        if item.Position is None:
+            item.Position = self.axis3(0, 0, 0)
+        up = _cs_axes(item.Position)[1]
+        at = ([float(c) for c in item.Position.Location.Coordinates] + [0.0, 0.0, 0.0])[:3]
+        self.set_point(self.own(item, "Position"), "Location", [round(a + c * by, 9) for a, c in zip(at, up)])
+
+    def hold_line(self, item, was, new):
+        """A body that got another profile moved so that the line at its top or underside stays there (line_of before the change)."""
+        line = self.line_of(item) if item.SweptArea == was else None
+        item.SweptArea = new
+        if line in ("top", "bottom") and self.profile_span(new) is not None:
+            self.raise_profile(item, self.line_offset(new, line) - self.line_offset(was, line))
+
+    def set_line(self, e, item, line):
+        """Another part of a lying element's profile laid on its line: the body stays where it is, and the placement, with the Axis, moves."""
+        by = self.line_offset(item.SweptArea, line) - self.line_offset(item.SweptArea, self.line_of(item))
+        if self.line_of(item) == "middle":  # wherever its body lies now
+            m = _cs_axes(item.Position)
+            by = self.line_offset(item.SweptArea, line) - sum(a * b for a, b in zip(m[3], m[1]))
+        up = _cs_turn(_cs_placement(e.ObjectPlacement), _cs_axes(item.Position)[1])
+        world = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0]]
+        borne = [(p, _cs_placement(p)) for p in self.m.get_inverse(e.ObjectPlacement) if p.is_a("IfcLocalPlacement") and p.PlacementRelTo == e.ObjectPlacement]
+        self.raise_profile(item, by)
+        self.shift(e, world, tuple(-c * by for c in up))
+        for p, m in borne:  # what is placed in it stays too
+            self.set_local(p, _cs_compose(_cs_invert(_cs_placement(e.ObjectPlacement)), m))
+        for r in getattr(e, "HasAssociations", None) or ():
+            usage = r.RelatingMaterial if r.is_a("IfcRelAssociatesMaterial") else None
+            if usage is not None and usage.is_a("IfcMaterialProfileSetUsage"):
+                if len(r.RelatedObjects) > 1:
+                    r.RelatedObjects = [x for x in r.RelatedObjects if x != e]
+                    self.associate(e, self.m.create_entity(usage.is_a(), *list(usage)[:1], self.LINES[line], *list(usage)[2:]))
+                else:
+                    self.own(r, "RelatingMaterial").CardinalPoint = self.LINES[line]
+                break
+
     def shape_frame(self, e):
         """An element whose Body is one profile extruded at right angles to it, standing or lying level, as edit_element reads it: its storey's
         absolute matrix S, its body, the matrix M of the body's position and the direction d of its extrusion in the storey's plane, whether
-        it stands (upright), its shape (profile_shape, depth), base (its foot's, a lying one's axis's height above the storey), start and end
+        it stands (upright), its shape (profile_shape, depth; a lying one's line, line_of), base (its foot's, a lying one's line's height above the storey), start and end
         of a lying one's axis (metres) and whether the profile is its type's (typed); else the refusal of cannot."""
         s = self.scale
         whole = next((r.RelatingObject for r in (getattr(e, "Decomposes", None) or ())), None)
@@ -5733,6 +6022,9 @@ class _Shapes:
                "base": (min(centre[2], far[2]) if upright else centre[2]) * s, "typed": any(x.is_a("IfcMaterialProfile") for x in self.m.get_inverse(item.SweptArea))}
         if not upright:
             out.update(start=(centre[0] * s, centre[1] * s), end=(far[0] * s, far[1] * s))
+            shape["line"] = self.line_of(item)
+            if shape["line"] != "middle":
+                out["base"] = (M[3][2] - M[1][2] * self.line_offset(item.SweptArea, shape["line"])) * s
         elif shape["profile"] == "polygon":
             at = [_cs_at(M, (x / s, y / s, 0.0)) for x, y in shape["outline"]]
             out["outline"] = [(q[0] * s, q[1] * s) for q in at]
@@ -5743,17 +6035,24 @@ class _Shapes:
         profile another one (x across and y up a lying one, as create_element's), and depth, its height or length: a standing element grows
         from its foot, a lying one from its start. outline is a standing polygon's corners in the storey's plane; start and end lay a level
         one between two points; base is its foot's height above the storey, a lying one's its axis's. Its GlobalId, type, material, openings
-        and connections stay. A profile that is its type's and a depth its type's layers give are refused: they are the type's to change."""
+        and connections stay. shape.line (1.77.0) is the part of a lying one's profile its line runs along, top, middle or bottom, which base
+        counts to: the element stays where it is, and its line moves. A profile that is its type's and a depth its type's layers give are refused: they are the type's to change."""
         f, u = self.shape_frame(e), self.u
         item, now = f["item"], f["shape"]
         given = op.get("shape") if op.get("shape") is not None else {}
-        if not isinstance(given, dict) or any(k not in ("profile", "x", "y", "radius", "wall", "flange", "fillet", "outer_fillet", "edge_radius", "section", "depth") for k in given):
-            raise DataspatiumError("shape must be {profile, x, y, radius, wall, flange, fillet, outer_fillet, edge_radius, section, depth}, with null for what stays")
+        if not isinstance(given, dict) or any(k not in ("profile", "x", "y", "radius", "wall", "flange", "fillet", "outer_fillet", "edge_radius", "section", "depth", "line") for k in given):
+            raise DataspatiumError("shape must be {profile, x, y, radius, wall, flange, fillet, outer_fillet, edge_radius, section, depth, line}, with null for what stays")
         given = {k: v for k, v in given.items() if v is not None}
         if op.get("shape") is not None and not given:
             raise DataspatiumError("shape gives nothing to change: give the sizes that change, and null for the rest")
-        sizes = {k: v for k, v in given.items() if k != "depth"}
-        label = self.element_label(e)
+        sizes = {k: v for k, v in given.items() if k not in ("depth", "line")}
+        label, line = self.element_label(e), given.get("line")
+        if line is not None:
+            if line not in self.LINES:
+                raise DataspatiumError("shape.line must be top, middle or bottom")
+            if f["upright"]:
+                raise DataspatiumError("%s stands; shape.line is for a lying element, along x" % label)
+            self.line_offset(item.SweptArea, line)
         if (sizes or op.get("outline") is not None) and f["typed"]:
             raise DataspatiumError("the profile of %s is its type's: change it for every element of the type with edit_type, or give it another type with change_type" % label)
         profile = None  # the new shape, checked
@@ -5768,7 +6067,7 @@ class _Shapes:
             if wrong:
                 raise DataspatiumError("a %s profile takes %s and section, not %s" % (kind, ", ".join(self.SHAPE_FIELDS[kind]), ", ".join(wrong)))
             merged = dict(now if kind == now["profile"] else {}, **sizes)
-            merged.update(profile=kind, along="z")
+            merged.update(profile=kind, along="z", line=None)
             if any(k not in ("profile", "section") for k in sizes) and "section" not in sizes:
                 merged["section"] = None  # the designation named the old sizes
             profile = self.element_shape(merged)
@@ -5816,7 +6115,16 @@ class _Shapes:
                 pts = _cs_profile_points(item.SweptArea) if now["profile"] == "polygon" else []
                 mid = [round((min(c) + max(c)) / 2.0, 9) for c in zip(*pts)] if pts else [0.0, 0.0]
                 centre = self.m.createIfcAxis2Placement2D(self.point(*mid), None)
-            self.swap_profile(item, self.profile_def(profile, centre, profile.get("section")))
+            was = item.SweptArea
+            new = self.profile_def(profile, centre, profile.get("section"))
+            if f["upright"]:
+                item.SweptArea = new
+            else:
+                self.hold_line(item, was, new)
+            self.drop(was)
+        if line is not None and line != now.get("line"):
+            self.set_line(e, item, line)
+            f = self.shape_frame(e)
         if growing:
             self.set_shape_depth(e, f, depth)
         if any(laid):
@@ -6590,15 +6898,51 @@ class _CostEdits:
             (theirs if any(x.is_a("IfcElementQuantity") for x in self.m.get_inverse(q)) else own).append(q)
         return own, theirs
 
+    def place_cost_item(self, item, key, given):
+        """A cost item moved, with what is nested in it: last in the item `parent`, last among the root items of `schedule`, or to just before
+        the item `before`."""
+        label = _ifc_text(item.Name) or ""
+        beside = self.one_named(given, key, "IfcCostItem", "cost item") if key == "before" else None
+        home = self.one_named(given, key, "IfcCostSchedule", "cost schedule") if key == "schedule" else self.one_named(given, key, "IfcCostItem", "cost item") if key == "parent" else self.nested_in(beside) or self.cost_schedule_of(beside)
+        if beside == item:
+            raise DataspatiumError("the cost item %r cannot come before itself" % label)
+        if home is None:
+            raise DataspatiumError("the cost item %r is in no cost schedule" % (_ifc_text(beside.Name) or ""))
+        above = home if home.is_a("IfcCostItem") else None
+        while above is not None:
+            if above == item:
+                raise DataspatiumError("the cost item %r cannot be moved into itself or into what is nested in it" % label)
+            above = self.nested_in(above)
+        was = self.nested_in(item) or self.cost_schedule_of(item)
+        for r in list(self.m.get_inverse(item)):
+            if (r.is_a("IfcRelNests") and item in r.RelatedObjects) or (r.is_a("IfcRelAssignsToControl") and item in r.RelatedObjects and r.RelatingControl.is_a("IfcCostSchedule")):
+                left = [o for o in r.RelatedObjects if o != item]
+                if left:
+                    r.RelatedObjects = left
+                else:
+                    self.remove_relation(r)
+        cls, one = ("IfcRelNests", "RelatingObject") if home.is_a("IfcCostItem") else ("IfcRelAssignsToControl", "RelatingControl")
+        if beside is None:
+            self.relate(cls, home, one, "RelatedObjects", [item])
+        else:
+            rel = next(r for r in self.m.get_inverse(beside) if r.is_a(cls) and getattr(r, one) == home and beside in r.RelatedObjects)
+            rel.RelatedObjects = [x for o in rel.RelatedObjects for x in ((item, o) if o == beside else (o,))]
+        for x in dict.fromkeys(x for x in (was, home) if x is not None):
+            self.touch_old(x)
+
     def op_edit_cost_item(self, op):
         """A cost item (1.59.0) changed in place, keeping its GlobalId, its place among the items, the items nested in it and the elements it
         covers: null leaves a field, an empty identification or description takes it off, and values and quantities, as
         create_cost_item takes them, replace the item's (an empty list takes them off). The quantities of elements it covers are theirs:
-        they are taken off with assign_cost."""
+        they are taken off with assign_cost. parent, schedule or before (1.77.0) moves it with what is nested in it: last into another
+        item, last among the root items of a schedule, or to just before an item."""
         import ifcopenshell.guid
         item = self.one_named(op.get("item"), "item", "IfcCostItem", "cost item")
-        if all(op.get(k) is None for k in ("name", "identification", "description", "values", "quantities")):
-            raise DataspatiumError("give name, identification, description, values or quantities")
+        places = [k for k in ("parent", "schedule", "before") if op.get(k) is not None]
+        if not places and all(op.get(k) is None for k in ("name", "identification", "description", "values", "quantities")):
+            raise DataspatiumError("give name, identification, description, values, quantities, or a new place in parent, schedule or before")
+        if len(places) > 1:
+            raise DataspatiumError("give one of parent, schedule and before: an item's schedule follows its place")
         old = self.m.schema == "IFC2X3"
         name = self.own_name(op, "cost item") if op.get("name") is not None else None
         if old and op.get("identification") is not None:
@@ -6607,6 +6951,8 @@ class _CostEdits:
         quantities = self.cost_quantities(op["quantities"]) if op.get("quantities") is not None else None
         if any(a is not None for a, _, _ in values or ()):
             self.currency_set()
+        if places:
+            self.place_cost_item(item, places[0], op[places[0]])
         if quantities is not None and not old:
             own, theirs = self.own_cost_quantities(item)
             if theirs and quantities:
@@ -7001,7 +7347,8 @@ class _CoveringFits:
         keeping their GlobalIds, types and properties: the outline as create_coverings draws it, a flooring on the room's floor, a ceiling's
         underside `height` metres above the floor, under the lowest slab with under_slab, or else where it is, lowered when it would reach
         past the slab or the room's top; with the thickness of their layers, and their base quantities. A wall's cladding (or a wall, whose
-        claddings are taken) is fitted to the wall on the side it lies on (refit_cladding). They are fitted once more after the
+        claddings are taken) is fitted to the wall on the side it lies on (refit_cladding), and insulation or a membrane, or a slab with
+        them, to the slab (refit_on_slab, 1.78.0). They are fitted once more after the
         change set's rooms have followed their walls (fit_coverings)."""
         height = None if op.get("height") is None else _cs_num(op, "height", positive=True)
         under = op.get("under_slab")
@@ -7019,6 +7366,10 @@ class _CoveringFits:
                 mine = [c for c in self.coverings_of(e) + self.parts_of(e) if c.is_a("IfcCovering") and self.covering_kind(c) == "CLADDING"]
                 if not mine:
                     raise DataspatiumError("wall %s has no cladding to update; create_coverings makes one" % self.element_label(e))
+            elif e.is_a("IfcSlab"):  # its insulation and membranes (1.78.0)
+                mine = [c for c in self.coverings_of(e) + self.parts_of(e) if c.is_a("IfcCovering") and self.covering_kind(c) in self.SLAB_COVERINGS]
+                if not mine:
+                    raise DataspatiumError("slab %s has no insulation or membrane to update; create_coverings makes them" % self.element_label(e))
             else:
                 mine = [e]
             if not mine:
@@ -7031,7 +7382,7 @@ class _CoveringFits:
         plans = [self.covering_plan(c, height, under, ctx) for c in found.values()]
         same = [plan["e"] for plan in plans if not self.lay_covering(plan)]
         if same:
-            on = {"wall" if self.covering_kind(c) == "CLADDING" and self.covered_space(c) is None else "room" for c in same}
+            on = {"slab" if self.covering_kind(c) in self.SLAB_COVERINGS else "wall" if self.covering_kind(c) == "CLADDING" and self.covered_space(c) is None else "room" for c in same}
             self.notes.append("%d covering%s fitted the %s already: %s" % (len(same), "" if len(same) == 1 else "s", " or the ".join(sorted(on)), ", ".join(self.element_label(c) for c in same[:10])))
         for i in found:
             self.fitted[i] = (height, under)
@@ -7099,35 +7450,145 @@ class _CoveringFits:
         or as it is, from its lower to its upper edge but never past the wall's body, up under the roof a wall extended to one reaches
         when it followed the roof already, and with under_slab to the wall's whole height."""
         label, m, rep = self.full_label(c), _cs_placement(getattr(c, "ObjectPlacement", None)), getattr(c, "Representation", None)
-        f, items = self.wall_frame(wall), self.solids_of(c)
+        f, items = self.arc_frame(wall) or self.wall_frame(wall), self.solids_of(c)
         rel = _cs_compose(_cs_invert(_cs_placement(wall.ObjectPlacement)), m) if m is not None and self.movable(c) else None
-        solids = [self.clad_solid(i, rel) for i in items] if rel is not None else []
-        if not solids or None in solids or len(getattr(rep, "ShapeOfProduct", None) or ()) > 1:
+        rings = [self.ring_of(i, rel) for i in items] if rel is not None else []
+        lean = self.clad_lean(items[0], rel) if rel is not None and items and None in rings else 0.0  # the wall may lean otherwise now
+        flat = _cs_compose(_cs_invert(self.lean_frame(lean)), rel) if rel is not None and lean is not None else None
+        solids = [] if None not in rings else [self.clad_solid(i, flat) for i in items] if flat is not None else [None]
+        if not (rings and solids == [] or solids and None not in solids) or len(getattr(rep, "ShapeOfProduct", None) or ()) > 1:
             raise DataspatiumError("%s is not drawn as create_coverings draws a wall's cladding (outlines extruded straight out from the wall, not shared with another), so it cannot be fitted in place; delete it and make it anew when the person asks" % label)
-        form, tol = f["form"], self.u(0.0015)
-        near, far = min(x[1] for x in solids), max(x[2] for x in solids)
+        form, tol, arc = f["form"], self.u(0.0015), f["form"]["arc"]
+        cos, sin = math.cos(lean), math.sin(lean)
+        if arc is not None:
+            y0, y1 = (arc["sign"] * (arc["r"] - arc[k]) for k in ("right", "left"))
+        else:
+            y0, y1 = (form[k] * cos - form["base"] * sin if lean else form[k] for k in ("y0", "y1"))
+        if solids:
+            near, far = min(x[1] for x in solids), max(x[2] for x in solids)
+        else:  # rings: how far to the left of the arc the wall's Axis had, whose start is where the wall is placed
+            own = rings[0][0]
+            near, far = sorted(own["sign"] * (math.hypot(*own["c"]) - own[k]) for k in ("right", "left"))
         layers = self.layers_of(c)
         t = layers[0] if layers is not None and layers[0] > 0 else (far - near) * self.scale
         usage = next((r.RelatingMaterial for r in (getattr(c, "HasAssociations", None) or ()) if r.is_a("IfcRelAssociatesMaterial") and r.RelatingMaterial.is_a("IfcMaterialLayerSetUsage")
                       and r.RelatingMaterial.LayerSetDirection == "AXIS2"), None)
-        if self.placed_in(c, wall) or abs(near - form["y1"]) < tol or abs(far - form["y0"]) < tol:
-            side = "left" if near + far > form["y0"] + form["y1"] else "right"
+        same = bool(solids) == (arc is None) and (arc is None or math.dist(rings[0][0]["c"], arc["c"]) < tol)
+        if same and (self.placed_in(c, wall) or abs(near - y1) < tol or abs(far - y0) < tol):
+            side = "left" if near + far > y0 + y1 else "right"
         elif usage is not None:  # placed in the storey, it stayed when the wall moved away: its layers tell the side
             side = "right" if usage.DirectionSense == "POSITIVE" else "left"
+        elif rings and max(abs(near), abs(far)) < 2.0 * abs(y1 - y0) + self.u(t):  # the wall got another curve, or none
+            side = "left" if near + far > 0 else "right"
         else:
-            side = self.outer_side(wall, f, ctx.setdefault("clad", {}), "the wall of %s" % label)
-        low, high, lift, s = f["base"], f["base"] + form["height"], f["rel"][3][2], self.scale
-        bottom, top = min(x[0].bounds[1] for x in solids), max(x[0].bounds[3] for x in solids)
-        if self.wall_clips(wall):  # a level upper edge ends below the roof; any other follows it
+            try:
+                side = self.outer_side(wall, f, ctx.setdefault("clad", {}), "the wall of %s" % label)
+            except DataspatiumError:  # no rooms tell: the face it lies nearest to, within the wall's thickness (1.78.0)
+                if not same or min(abs(near - y1), abs(far - y0)) > abs(y1 - y0):
+                    raise
+                side = "left" if abs(near - y1) < abs(far - y0) else "right"
+        low, high, lift, s = form["base"], form["base"] + form["height"], f["rel"][3][2], self.scale
+        if solids:
+            bottom, top = min(x[0].bounds[1] for x in solids), max(x[0].bounds[3] for x in solids)
+        else:
+            bottom, top = min(r[1] for r in rings), max(r[2] for r in rings)
+        if solids and arc is None and self.wall_clips(wall):  # a level upper edge ends below the roof; any other follows it
             level = sum(abs(b[0] - a[0]) for x in solids for a, b in zip(x[0].exterior.coords, x[0].exterior.coords[1:]) if min(a[1], b[1]) > top - tol)
             under = under or level < 0.5 * (max(x[0].bounds[2] for x in solids) - min(x[0].bounds[0] for x in solids))
+        if lean:  # up along the lean, as heights on the face
+            on = (near if side == "left" else far) * sin
+            bottom, top = bottom * cos - on, top * cos - on
         base = (bottom + lift) * s if bottom > low + tol else None
         upper = (top + lift) * s if top < high - tol and not under else None
         if (bottom if base is not None else low) > (top if upper is not None else high) - self.u(0.01):
             raise DataspatiumError("%s begins at or above the top of its wall %s, so nothing of it is left on the wall" % (label, self.element_label(wall)))
         plan = self.covering_wall(wall, t, None, side, ctx.setdefault("clad", {}), {"base": base, "top": upper})
-        plan.update(e=c, rep=next(r for r in rep.Representations if r.RepresentationIdentifier == "Body"), items=items, solids=solids, thickness=t)
+        plan.update(e=c, rep=next(r for r in rep.Representations if r.RepresentationIdentifier == "Body"), items=items, solids=solids, thickness=t, was=rings, turned=not same or lean != form["slant"] and abs(lean - form["slant"]) > 1e-7)
         return plan
+
+    @staticmethod
+    def clad_lean(item, m):
+        """The angle a flat cladding's solid leans in its wall's coordinates, from the way it is extruded; None when that is along the wall."""
+        d = _cs_unit(_cs_turn(_cs_compose(m, _cs_axes(item.Position)), [float(c) for c in item.ExtrudedDirection.DirectionRatios]))
+        if d is None or abs(d[0]) > 1e-4 or abs(d[1]) < 0.1:
+            return None
+        a = math.atan2(-math.copysign(d[2], d[1] * d[2]), abs(d[1])) if d[2] else 0.0
+        return a if abs(a) > 1e-7 else 0.0
+
+    # -- insulation and membranes on slabs (1.78.0)
+    def on_slab(self, plan, t):
+        """(frame, solids) of a covering_slab plan, t thick in file units: the slab's profile plane turned so that its z points up, at the
+        covering's underside, in the slab's coordinates, and in it one solid for each piece."""
+        from shapely.affinity import scale as stretch
+        n = plan["n"]
+        frame = _cs_compose(plan["f"]["plane"], [[1.0, 0.0, 0.0], [0.0, n, 0.0], [0.0, 0.0, n], [0.0, 0.0, n * plan["z0"]]])
+        return frame, [self.m.createIfcExtrudedAreaSolid(self.covering_profile(stretch(p, 1.0, n, origin=(0, 0)), lambda x, y: (x, y)), self.axis3(0, 0, 0), self.direction(0, 0, 1), t)
+                       for p in plan["pieces"]]
+
+    def refit_on_slab(self, c, kind):
+        """covering_plan of insulation or a membrane: covering_slab's plan on the side of its slab it lies on, as thick as its layers or as it
+        is. The slab is the one it is a part of, or that IfcRelCoversBldgElements relates it to."""
+        label, m, rep, items = self.full_label(c), _cs_placement(getattr(c, "ObjectPlacement", None)), getattr(c, "Representation", None), self.solids_of(c)
+        found = [self.whole_of(c)] + [r.RelatingBuildingElement for r in self.m.get_inverse(c) if r.is_a("IfcRelCoversBldgElements") and c in (r.RelatedCoverings or ())]
+        slab = next((e for e in found if e is not None and e.is_a("IfcSlab")), None)
+        if slab is None:
+            raise DataspatiumError("%s covers no slab, so there is nothing to fit it to; make it anew with create_coverings on the slab" % label)
+        f = self.slab_plane(slab, refuse=False)
+        if m is None or not self.movable(c) or not items or any(i.SweptArea.is_a() not in ("IfcArbitraryClosedProfileDef", "IfcArbitraryProfileDefWithVoids", "IfcRectangleProfileDef") for i in items) \
+                or len(getattr(rep, "ShapeOfProduct", None) or ()) > 1:
+            raise DataspatiumError("%s is not drawn as create_coverings draws it (outlines extruded square to the slab, not shared with another), so it cannot be fitted in place; delete it and make it anew when the person asks" % label)
+        slabbed = [self.lies_on_slab(i, _cs_compose(_cs_invert(f["world"]), m)) for i in items] if f is not None else []
+        layers = self.layers_of(c)
+        usage = next((r.RelatingMaterial for r in (getattr(c, "HasAssociations", None) or ()) if r.is_a("IfcRelAssociatesMaterial") and r.RelatingMaterial.is_a("IfcMaterialLayerSetUsage")
+                      and r.RelatingMaterial.LayerSetDirection == "AXIS3"), None)
+        if usage is not None:  # its exposed face first
+            side = "top" if usage.DirectionSense == "NEGATIVE" else "bottom"
+        elif slabbed and None not in slabbed:
+            n = 1.0 if f["world"][2][2] > 0 else -1.0
+            side = "top" if n * sum(x[1] + x[2] for x in slabbed) / len(slabbed) > n * sum(f["faces"]) else "bottom"
+        else:  # the slab slopes otherwise now: over its middle or under it
+            middle = lambda e: (lambda pts: sum(q[2] for q in pts) / max(1, len(pts)))(self.corners_in(e, _cs_axes(None)))  # noqa: E731
+            side = "top" if middle(c) > middle(slab) else "bottom"
+        t = layers[0] if layers is not None and layers[0] > 0 else float(items[0].Depth) * self.scale
+        return dict(self.covering_slab(slab, t, side), e=c, rep=next(r for r in rep.Representations if r.RepresentationIdentifier == "Body"), items=items, slabbed=slabbed, thickness=t)
+
+    def lies_on_slab(self, item, m):
+        """A covering's solid as (outline in the slab's profile plane, from and to along its normal), file units, m its element's matrix there;
+        None for one not extruded square to the slab."""
+        from shapely.geometry import Polygon
+        p = _cs_compose(m, _cs_axes(item.Position))
+        d = _cs_unit(_cs_turn(p, [float(c) for c in item.ExtrudedDirection.DirectionRatios]))
+        if d is None or abs(d[2]) < 1.0 - 1e-9 or abs(p[2][2]) < 1.0 - 1e-9:
+            return None
+        rings = [_cs_profile_points(item.SweptArea)] + [[q[:2] for q in _topo_curve(c) or ()] for c in getattr(item.SweptArea, "InnerCurves", None) or ()]
+        if any(len(r) < 3 for r in rings):
+            return None
+        flat = [[_cs_at(p, (float(x), float(y), 0.0))[:2] for x, y in r] for r in rings]
+        poly, z = Polygon(flat[0], flat[1:]), sorted((p[3][2], p[3][2] + float(item.Depth) * d[2]))
+        return poly if poly.is_valid else poly.buffer(0), z[0], z[1]
+
+    def lay_on_slab(self, plan):
+        """A slab covering's place, body and quantities as its refit_on_slab has them; whether anything changed."""
+        from shapely.ops import unary_union
+        c, slab, s, t, n = plan["e"], plan["host"], self.scale, self.u(plan["thickness"]), plan["n"]
+        z = sorted((n * plan["z0"], n * (plan["z0"] + t)))
+        old = plan["slabbed"]
+        same = (len(old) == len(plan["pieces"]) and None not in old and all(abs(x[1] - z[0]) * s < 1e-6 and abs(x[2] - z[1]) * s < 1e-6 for x in old)
+                and unary_union([x[0] for x in old]).symmetric_difference(unary_union(plan["pieces"])).area * s * s < 1e-5)
+        if not same:
+            frame, items = self.on_slab(plan, t)
+            world = _cs_compose(_cs_placement(slab.ObjectPlacement), frame)
+            parent = c.ObjectPlacement.PlacementRelTo
+            local = _cs_compose(_cs_invert(_cs_placement(parent)), world)
+            if len(c.ObjectPlacement.PlacesObject) > 1:  # what another shares stays
+                c.ObjectPlacement = self.matrix_placement(parent, local)
+            else:
+                self.set_local(c.ObjectPlacement, local)
+            self.swap_solids(plan["rep"], plan["items"], items)
+            self.touch(c)
+        self.write_qto(c, "Qto_CoveringBaseQuantities", {"Width": ("length", plan["thickness"]), "GrossArea": ("area", plan["gross"] * s * s),
+                                                         "NetArea": ("area", sum(p.area for p in plan["pieces"]) * s * s)})
+        return not same
 
     def clad_place(self, wall, f):
         """A cladding's placement in its wall's own coordinates: relative to the wall as its part (IFC4 and later) or in the storey."""
@@ -7138,8 +7599,10 @@ class _CoveringFits:
         """The solids of a covering_wall plan in the wall's coordinates, and their layers' usage (direction, sense, offset)."""
         t, right = self.u(thickness), plan["side"] == "right"
         start = plan["face"] if right else plan["face"] + t  # extruded toward the wall's right, so the profile's y is up
-        position = self.m.createIfcAxis2Placement3D(self.point(0.0, round(start, 9) + 0.0, 0.0), self.direction(0, -1, 0), self.direction(1, 0, 0))
-        items = [self.m.createIfcExtrudedAreaSolid(self.covering_profile(p, lambda x, z: (x, z)), position, self.direction(0, 0, 1), t) for p in plan["pieces"]]
+        o, n = _cs_at(plan["frame"], (0.0, start, 0.0)) if "frame" in plan else None, _cs_turn(plan["frame"], (0.0, -1.0, 0.0)) if "frame" in plan else None
+        position = self.m.createIfcAxis2Placement3D(self.point(*[round(c, 9) + 0.0 for c in o]), self.direction(*[round(c, 12) + 0.0 for c in n]), self.direction(1, 0, 0)) if o is not None else None
+        items = [self.m.createIfcExtrudedAreaSolid(self.arc_profile(r["arc"]), self.axis3(0, 0, round(r["z0"], 9) + 0.0), self.direction(0, 0, 1), round(r["z1"] - r["z0"], 9)) for r in plan["rings"]] if "rings" in plan else \
+             [self.m.createIfcExtrudedAreaSolid(self.covering_profile(p, lambda x, z: (x, z)), position, self.direction(0, 0, 1), t) for p in plan["pieces"]]
         return items, ("AXIS2", "POSITIVE" if right else "NEGATIVE", plan["face"] - t if right else plan["face"] + t)
 
     def lay_cladding(self, plan):
@@ -7148,8 +7611,12 @@ class _CoveringFits:
         c, wall, s, t = plan["e"], plan["host"], self.scale, self.u(plan["thickness"])
         near = plan["face"] - t if plan["side"] == "right" else plan["face"]
         was, now = unary_union([x[0] for x in plan["solids"]]), unary_union(plan["pieces"])
-        same = (len(plan["pieces"]) == len(plan["items"]) and was.symmetric_difference(now).area * s * s < 1e-5
-                and all(abs(x[1] - near) * s < 1e-6 and abs(x[2] - near - t) * s < 1e-6 for x in plan["solids"]))
+        if "rings" in plan:
+            old, new = ([self.ring_sign(*r) for r in rows] for rows in (plan["was"], [(r["arc"], r["z0"], r["z1"]) for r in plan["rings"]]))
+            same = len(old) == len(new) and all(any(all(abs(p - q) < 2e-6 for p, q in zip(a, b)) for b in old) for a in new)
+        else:
+            same = (not plan["turned"] and len(plan["pieces"]) == len(plan["items"]) and was.symmetric_difference(now).area * s * s < 1e-5
+                    and all(abs(x[1] - near) * s < 1e-6 and abs(x[2] - near - t) * s < 1e-6 for x in plan["solids"]))
         if not same:
             items, usage = self.clad_solids(plan, plan["thickness"])
             if len(c.ObjectPlacement.PlacesObject) > 1:  # what another shares stays
@@ -7178,13 +7645,15 @@ class _CoveringFits:
         space = self.covered_space(c) if kind is not None else None
         if kind == "CLADDING" and space is not None:
             return self.refit_finish(c, space, under, ctx)
+        if kind in self.SLAB_COVERINGS:
+            return self.refit_on_slab(c, kind)
         if kind == "CLADDING":
             wall = self.clad_wall(c)
             if wall is None:
                 raise DataspatiumError("%s covers neither a wall nor a room, so there is nothing to fit it to; make it anew with create_coverings" % label)
             return self.refit_cladding(c, wall, under, ctx)
         if kind not in self.ROOM_COVERINGS:
-            raise DataspatiumError("%s is not a flooring, a ceiling, a room's wall finish or a wall's cladding: update_coverings fits those to their rooms and walls" % label)
+            raise DataspatiumError("%s is not a flooring, a ceiling, a room's wall finish or a wall's cladding, or insulation or a membrane on a slab: update_coverings fits those to their rooms, walls and slabs" % label)
         if space is None:
             raise DataspatiumError("%s covers no room (IfcSpace), so there is nothing to fit it to; make it anew with create_coverings on the room" % label)
         m, rep = _cs_placement(getattr(c, "ObjectPlacement", None)), getattr(c, "Representation", None)
@@ -7213,6 +7682,8 @@ class _CoveringFits:
         that their styles stay; whether anything changed."""
         if "cells" in plan:
             return self.lay_finish(plan)
+        if "slabbed" in plan:
+            return self.lay_on_slab(plan)
         if "solids" in plan:
             return self.lay_cladding(plan)
         from shapely.geometry import Polygon
@@ -9439,8 +9910,9 @@ class _SecondBoundaries:
     MAX_BOUND_THICKNESS = 3.0  # metres: how far behind a face of an element another space's face on it may lie
 
     def second_boundaries(self):
-        """At the end of apply, after the first level: the second level of the spaces compute_space_boundaries named. A space changed
-        otherwise keeps the second level it has, with a note that it is as it was."""
+        """At the end of apply, after the first level: the second level of the spaces compute_space_boundaries named, and since 1.78.0 of
+        those a change reaches that have one as the core writes it (following_seconds). A changed space with another program's
+        second level keeps it, with a note that it is as it was."""
         import ifcopenshell.guid
         wanted = []
         for i in sorted(self.second_level):
@@ -9448,7 +9920,11 @@ class _SecondBoundaries:
                 wanted.append(self.m.by_id(i))
             except RuntimeError:
                 continue  # deleted later in the change set
-        stale = [s for s in (self.space_by_id(i) for i in sorted(self.rebounded - self.second_level)) if s is not None and any(self.is_second(b) for b in s.BoundedBy or ())]
+        follows = self.following_seconds()
+        asked = {s.id() for s in wanted}
+        wanted = sorted(wanted + [s for s in follows if s.id() not in asked], key=lambda s: s.id())
+        ids = {s.id() for s in wanted}
+        stale = [s for s in (self.space_by_id(i) for i in sorted(self.rebounded - ids)) if s is not None and any(self.is_second(b) for b in s.BoundedBy or ())]
         if stale:
             self.notes.append("the second-level boundaries of %d spaces are as they were before the change (%s); write them anew with compute_space_boundaries" % (len(stale), _ifc_list([self.element_label(s) for s in stale])))
         if not wanted:
@@ -9510,11 +9986,50 @@ class _SecondBoundaries:
                     match = next((q for g, q in theirs if self.on_plane(q["poly"], g, f).covers(here)), None)
                     part["rel"].CorrespondingBoundary = match["rel"] if match is not None else None
         count = sum(len(p) for p in parts.values())
-        self.notes.append("%d second-level boundaries of %d spaces" % (count, len(wanted) - len(unread)))
+        if asked:
+            self.notes.append("%d second-level boundaries of %d spaces" % (count, len(wanted) - len(unread)))
+        else:
+            self.notes.append("the second-level boundaries follow the change: %d of %d spaces are worked out anew" % (count, len(wanted) - len(unread)))
         if outside:
             self.notes.append("%d spaces on the other side were not among those given, so the boundaries to them have no CorrespondingBoundary; leave spaces null for all" % len(outside))
         if unread:
             self.notes.append("%s could not be read, so no second-level boundaries were written: the core reads a space in a storey whose body is extruded straight up from a polygon" % _ifc_list([self.element_label(s) for s in unread]))
+
+    def own_second(self, space):
+        """Whether a space has second-level boundaries and all of them are as compute_space_boundaries writes them: named 2ndLevel, 2a or
+        2b, each a part of a plane."""
+        found = [b for b in (space.BoundedBy or ()) if self.is_second(b)]
+        return bool(found) and all(b.Name == "2ndLevel" and b.Description in ("2a", "2b") and b.ConnectionGeometry is not None
+                                   and b.ConnectionGeometry.is_a("IfcConnectionSurfaceGeometry") and b.ConnectionGeometry.SurfaceOnRelatingElement.is_a("IfcCurveBoundedPlane") for b in found)
+
+    def following_seconds(self):
+        """The spaces whose second level follows what the change set did to the first (1.78.0): those of its own form that it wrote anew, and
+        those a wall, a slab or a chain of them joins to these, since one space's face is parted by the next one's; all of that form when a space
+        was deleted. A space without a second level is among them when every other one with a shape has it, such as a new room."""
+        changed = {i for i in self.rebounded if self.space_by_id(i) is not None}
+        gone = any(d["ifc_class"] == "IfcSpace" for d in self.deleted)
+        if not changed and not gone:
+            return []
+        shaped = [s for s in self.m.by_type("IfcSpace") if s.Representation is not None]
+        own = {s.id(): s for s in shaped if self.own_second(s)}
+        if not own:
+            return []
+        if gone:
+            return list(own.values())
+        bare = {s.id(): s for s in shaped if s.id() not in own}
+        if all(i in changed and not any(self.is_second(b) for b in s.BoundedBy or ()) for i, s in bare.items()):
+            own.update(bare)
+        out, todo, seen = {}, [own[i] for i in sorted(changed) if i in own], set()
+        while todo:
+            s = todo.pop()
+            if s.id() in out:
+                continue
+            out[s.id()] = s
+            for e in {b.RelatedBuildingElement for b in s.BoundedBy or () if b.RelatedBuildingElement is not None}:
+                if e.id() not in seen:
+                    seen.add(e.id())
+                    todo += [own[r.RelatingSpace.id()] for r in e.ProvidesBoundaries or () if r.RelatingSpace is not None and r.RelatingSpace.id() in own]
+        return [out[i] for i in sorted(out)]
 
     def space_by_id(self, i):
         try:
@@ -11608,6 +12123,25 @@ class _Pipes:
         world = [m[0], m[1], m[2], [c * s for c in m[3]]]
         return dict(run, e=e, pts=[_cs_at(world, p) for p in run["pts"]], x=_cs_turn(world, run["x"]), world=world)
 
+    def mapped_run(self, e):
+        """world_run of an element whose body is its type's (an IfcMappedItem), read through the map (1.78.0); None for one with a body of
+        its own, or a map that scales or mirrors it. The shape is the type's, so the run is only read, never drawn anew."""
+        from types import SimpleNamespace
+        body = next((r for r in (e.Representation.Representations if getattr(e, "Representation", None) else ()) if (r.RepresentationIdentifier or "") == "Body"), None)
+        item, m = body.Items[0] if body is not None and len(body.Items or ()) == 1 else None, _cs_placement(getattr(e, "ObjectPlacement", None))
+        if item is None or m is None or not item.is_a("IfcMappedItem") or item.MappingTarget.is_a() != "IfcCartesianTransformationOperator3D":
+            return None
+        source, (target, k) = item.MappingSource, _cs_operator(item.MappingTarget)
+        if abs(k - 1.0) > 1e-9 or _cs_dot(_cs_cross(target[0], target[1]), target[2]) < 0:
+            return None
+        items = source.MappedRepresentation.Items
+        run = self.run_of(SimpleNamespace(Representation=SimpleNamespace(Representations=[SimpleNamespace(RepresentationIdentifier="Body", Items=items)])))
+        if run is None:
+            return None
+        world, s = _cs_compose(m, _cs_compose(target, _cs_axes(source.MappingOrigin))), self.scale
+        world = [world[0], world[1], world[2], [c * s for c in world[3]]]
+        return dict(run, e=e, pts=[_cs_at(world, p) for p in run["pts"]], x=_cs_turn(world, run["x"]), world=world)
+
     def write_run(self, run):
         """Draw a run anew along its points as they are now (world_run, changed): the element's placement keeps its axes and goes to the
         first point, its Body and Axis are replaced with the looks of the old body, its other representations stay, and its ports stay
@@ -12477,14 +13011,13 @@ class _Framing:
         IfcBeams with rectangular sections: studs at `spacing` from the wall's start, one at each end, bottom and top plates, and round each
         opening a full stud and a trimmer on each side, a header, a sill under a window, and short studs above and below in step with the
         rest. It lies in one of the wall's layers (layer, its number from the wall's right side; null: the load-bearing one, or the whole wall
-        without layers). The wall keeps its shape."""
+        without layers). Under a roof (extend_walls) the top plates follow its slopes, meeting upright under a ridge, and the studs are cut
+        to them; in a wall that leans the frame leans with it, square in itself (1.78.0). The wall keeps its shape."""
         wall = self.entity(op.get("id"))
         if not wall.is_a("IfcWall"):
             raise DataspatiumError("id must name a wall, not the %s %s" % (wall.is_a(), self.element_label(wall)))
         f = self.wall_frame(wall)
         form = f["form"]
-        if form["roofs"] or f["slant"]:
-            raise DataspatiumError("%s is cut by a roof or leans; its frame has studs of many lengths, which this step does not make" % self.element_label(wall))
         s = self.scale
         W = _cs_placement(wall.ObjectPlacement)
         x0, x1 = sorted((f["line"][0][0] * s, f["line"][1][0] * s))
@@ -12501,7 +13034,53 @@ class _Framing:
             raise DataspatiumError("thickness, a stud's along the wall, must be 0.01 to 0.3 m")
         if spacing < 2.0 * thick or spacing > 5.0:
             raise DataspatiumError("spacing must be from two studs' thickness, %g m, to 5 m, between the studs' middles" % (2.0 * thick))
-        low, high = base + thick, base + height - tops * thick
+        frame, notes = None, []
+        lines = [(base + height, 0.0)]  # what the frame ends under: heights (metres) over x = 0, and their slopes along the wall
+        level = lambda z: z  # noqa: E731  a height on the wall as one in the frame
+        if f["slant"] or form["roofs"]:
+            frame = self.lean_frame(f["slant"])
+            back, sin, cos = _cs_invert(frame), math.sin(f["slant"]), math.cos(f["slant"])
+            x0, x1 = max(form["lo"]) * s, min(form["hi"]) * s  # the body's, as the wall is joined
+            if f["slant"]:  # in a frame that leans as the wall does, within the wall's level foot and top and its slanting ends
+                foot, right = base, (f["line"][0][1] + f["off"]) * s - f["width"] / 2.0
+                y0 += right * cos - foot * sin - right
+                width = width * cos if where == "the whole thickness" else width
+                on = (form["y0"] + form["y1"]) / 2.0 * s * sin + foot * cos
+                level = lambda z: on + (z - foot) / cos  # noqa: E731
+                reach = [y * sin for y in (y0, y0 + width)]
+                base, lines = (foot + max(reach)) / cos, [((foot + height + min(reach)) / cos, 0.0)]
+                for q, n in form["ends"]:
+                    q, n = [c * s for c in _cs_at(back, q)], _cs_turn(back, n)
+                    if abs(n[0]) > 1e-6:
+                        at = [q[0] - (n[1] * (y - q[1]) + n[2] * (z - q[2])) / n[0] for y in (y0, y0 + width) for z in (base, lines[0][0])]
+                        x0, x1 = (max(x0, max(at)), x1) if n[0] > 0 else (x0, min(x1, min(at)))
+                if form["ends"]:
+                    notes.append("the frame is square, so it stands clear of the slanting ends of %s" % self.element_label(wall))
+            for q, n in form["roofs"]:
+                q, n = [c * s for c in _cs_at(back, q)], _cs_turn(back, n)
+                if n[2] > 1e-6:
+                    lines.append((min(_cs_plane_z(q, n, 0.0, y) for y in (y0, y0 + width)), -n[0] / n[2]))
+            for c, g in lines:  # it ends where the roof comes down to its bottom plate
+                if abs(g) > 1e-9:
+                    x = (base + thick + 0.02 + tops * thick * math.hypot(1.0, g) - c) / g
+                    x0, x1 = (max(x0, x), x1) if g > 0 else (x0, min(x1, x))
+            length = x1 - x0
+        under = [(c - tops * thick * math.hypot(1.0, g), g) for c, g in lines]  # the top plates' undersides
+
+        def crests(rows, a, b):
+            """Where the lowest of the lines changes between a and b, with both ends."""
+            near = 0.001  # the wall's own top often just touches the ridge
+            xs = sorted({(d - c) / (g - h) for i, (c, g) in enumerate(rows) for d, h in rows[:i] if abs(g - h) > 1e-9 and a + near < (d - c) / (g - h) < b - near})
+            xs = [x for x, y in zip(xs, xs[1:] + [b]) if y - x > near]
+            least = lambda x: min(rows, key=lambda r: r[0] + r[1] * x)  # noqa: E731
+            xs = [a] + [x for x in xs if least(x - near) is not least(x + near)] + [b]
+            return xs, [least((p + q) / 2.0) for p, q in zip(xs, xs[1:])]
+
+        def head(x, last=None):
+            """The least height of the top plates' underside from x to last, which is at one of the two."""
+            return min(c + g * v for c, g in under for v in (x, x if last is None else last))
+        low = base + thick
+        high = max(head(x) for x in crests(under, x0, x1)[0]) if x1 > x0 else low
         if high - low < 0.1 or length < 2.0 * thick:
             raise DataspatiumError("%s is %.4g m long and %.4g m high, too small for a frame of %g m studs" % (self.element_label(wall), length, height, thick))
         holes = []
@@ -12511,25 +13090,33 @@ class _Framing:
             if box is None:
                 raise DataspatiumError("opening %s in %s is not a box along the wall, so the studs round it cannot be placed" % (self.element_label(o), self.element_label(wall)))
             a, b, z0, z1 = (v * s for v in box)
-            holes.append((max(a, x0), min(b, x1), max(z0, base), min(z1, base + height), o))
+            z0, z1 = level(z0), level(z1)
+            holes.append((max(a, x0), min(b, x1), max(z0, base), min(z1, lines[0][0]), o))
         holes.sort(key=lambda h: h[:4])
         for p, q in zip(holes, holes[1:]):
             if q[0] - p[1] < 2.0 * thick - 1e-6:
                 raise DataspatiumError("openings %s and %s stand %.3g m apart, with no room for the studs between them (%g m)" % (self.element_label(p[4]), self.element_label(q[4]), q[0] - p[1], 2.0 * thick))
-        parts, notes = [], []  # (what, name, x from, x to, z from, z to)
+        parts = []  # (what, name, x from, x to, z from, z to (at the first x), the lines that cut a stud, or a plate's one)
 
-        def stud(name, x, z0, z1):
+        def stud(name, x, z0, z1=None):
+            cuts = []
+            if z1 is None:  # up to the top plates, cut as they slope
+                z1 = max(head(v) for v in crests(under, x, x + thick)[0])
+                cuts = [(c, g) for c, g in under if min(c + g * x, c + g * (x + thick)) < z1 - 1e-6]
             if z1 - z0 > 0.02:
-                parts.append(("STUD", name, x, x + thick, z0, z1))
+                parts.append(("STUD", name, x, x + thick, z0, z1, cuts))
         taken = []
         doors = [(h[0], h[1]) for h in holes if h[2] <= low + 1e-6]
         at = x0
         for a, b in doors + [(x1, x1)]:  # the bottom plate stops at a door
             if a - at > 0.02:
-                parts.append(("PLATE", "Bottom plate", at, a, base, low))
+                parts.append(("PLATE", "Bottom plate", at, a, base, low, []))
             at = b
         for n in range(tops):
-            parts.append(("PLATE", "Top plate", x0, x1, high + n * thick, high + (n + 1) * thick))
+            xs, rows = crests(lines, x0, x1)
+            for a, b, (c, g) in zip(xs, xs[1:], rows):
+                deep, z = thick * math.hypot(1.0, g), c + g * a - tops * thick * math.hypot(1.0, g)
+                parts.append(("PLATE", "Top plate", a, b, z + n * deep, z + (n + 1) * deep, [(c, g)] if abs(g) > 1e-9 else []))
         grid = []
         at = x0
         while at < x1 - thick - 1e-6:
@@ -12540,14 +13127,14 @@ class _Framing:
             left, right = a - x0 >= 2.0 * thick - 1e-6, x1 - b >= 2.0 * thick - 1e-6
             if not (left and right):
                 raise DataspatiumError("opening %s lies less than two studs (%g m) from the end of %s, with no room for the studs beside it" % (self.element_label(o), 2.0 * thick, self.element_label(wall)))
-            top = min(z1 + header, high)
+            top = min(z1 + header, head(a - thick, b + thick))
             over = top - z1 >= 0.02
             for x in (a - 2.0 * thick, b + thick):
-                stud("King stud", x, low, high)
+                stud("King stud", x, low)
             for x in (a - thick, b):
-                stud("Trimmer", x, low, z1 if over else high)
+                stud("Trimmer", x, low, z1 if over else None)
             if over:
-                parts.append(("LINTEL", "Header", a - thick, b + thick, z1, top))
+                parts.append(("LINTEL", "Header", a - thick, b + thick, z1, top, []))
                 if top - z1 < header - 1e-6:
                     notes.append("the header over %s is %.3g m high, what is left under the top plate" % (self.element_label(o), top - z1))
             else:
@@ -12555,12 +13142,12 @@ class _Framing:
             window = z0 > low + 1e-6
             sill = z0 - thick if window and z0 - thick >= low else None
             if sill is not None:
-                parts.append(("PLATE", "Sill", a, b, sill, z0))
+                parts.append(("PLATE", "Sill", a, b, sill, z0, []))
             for x in grid:
                 if x < a - 1e-6 or x + thick > b + 1e-6:
                     continue
                 if over:
-                    stud("Cripple stud", x, top, high)
+                    stud("Cripple stud", x, top)
                 if sill is not None:
                     stud("Cripple stud", x, low, sill)
             taken.append((a - 2.0 * thick, b + 2.0 * thick))
@@ -12568,7 +13155,7 @@ class _Framing:
             last = i == len(grid) - 1
             if any(x < b - 1e-6 and x + thick > a + 1e-6 for a, b in taken) or not last and x + thick > grid[-1] + 1e-6:
                 continue
-            stud("Stud", x, low, high)
+            stud("Stud", x, low)
         if len(parts) > self.MAX_FRAME_PARTS:
             raise DataspatiumError("the frame would have %d parts, at most %d; space the studs wider or split the wall" % (len(parts), self.MAX_FRAME_PARTS))
 
@@ -12577,7 +13164,7 @@ class _Framing:
         whole = self.root("IfcElementAssembly", name.strip())
         self.element_predefined(whole, None, None)
         whole.ObjectPlacement = self.placement(wall.ObjectPlacement.PlacementRelTo, 0, 0, 0)
-        self.set_local(whole.ObjectPlacement, _cs_compose(_cs_invert(_cs_placement(wall.ObjectPlacement.PlacementRelTo)), W))
+        self.set_local(whole.ObjectPlacement, _cs_compose(_cs_invert(_cs_placement(wall.ObjectPlacement.PlacementRelTo)), W if frame is None else _cs_compose(W, frame)))
         self.contain(whole, f["storey"])
         self.register(whole, f["storey"])
         category = str(op.get("material_category") or "").strip().lower() or None
@@ -12585,9 +13172,9 @@ class _Framing:
             raise DataspatiumError("material_category must be one of %s, or null" % ", ".join(self.MATERIAL_CATEGORIES))
         material = str(op.get("material") or "").strip()[:255]
         profiles, members = {}, []
-        for kind, title, a, b, z0, z1 in parts:
+        for kind, title, a, b, z0, z1, cuts in parts:
             standing = kind == "STUD"
-            across = thick if standing else z1 - z0  # a stud's along the wall, a lying part's height
+            across = thick if standing or cuts else z1 - z0  # a stud's along the wall, a lying part's height
             key = (round(across, 6), standing)
             if key not in profiles:
                 centre = self.m.createIfcAxis2Placement2D(self.point(0.0, 0.0), None)
@@ -12604,9 +13191,22 @@ class _Framing:
             origin = ((a + b) / 2.0, middle, z0) if standing else (a, middle, (z0 + z1) / 2.0)
             e.ObjectPlacement = self.placement(whole.ObjectPlacement, *[self.u(v) for v in origin])
             if standing:
-                e.Representation = self.shape(self.solid(profiles[key], (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0), z1 - z0))
+                solid = self.solid(profiles[key], (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0), z1 - z0)
+                planes = [((0.0, 0.0, c + g * origin[0] - z0), (-g, 0.0, 1.0), (1.0, 0.0, g)) for c, g in cuts]
+            elif cuts:  # up along the slope, cut upright at its ends
+                g = cuts[0][1]
+                size = math.hypot(1.0, g)
+                d, past = (1.0 / size, 0.0, g / size), thick * abs(g) + 0.01
+                solid = self.solid(profiles[key], [-past * v for v in d], d, (0.0, 1.0, 0.0), (b - a) * size + 2.0 * past)
+                planes = [((0.0, 0.0, 0.0), (-1.0, 0.0, 0.0), (0.0, 1.0, 0.0)), ((b - a, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0))]
             else:
-                e.Representation = self.shape(self.solid(profiles[key], (0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), b - a))
+                solid, planes = self.solid(profiles[key], (0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), b - a), []
+            for at, n, x in planes:  # what lies on the normal's side goes
+                plane = self.m.createIfcPlane(self.m.createIfcAxis2Placement3D(self.point(*[round(self.u(v), 9) + 0.0 for v in at]), *[self.direction(*[round(v, 12) + 0.0 for v in _cs_unit(d)]) for d in (n, x)]))
+                solid = self.m.createIfcBooleanClippingResult("DIFFERENCE", solid, self.m.createIfcHalfSpaceSolid(plane, False))
+            e.Representation = self.shape(solid)
+            if planes:
+                e.Representation.Representations[0].RepresentationType = "Clipping"
             self.register(e, f["storey"], ref=False)
             members.append(e)
         ifcopenshell.api.aggregate.assign_object(self.m, products=members, relating_object=whole)
@@ -12813,7 +13413,7 @@ class _Rebars:
         e = self.entity(op.get("id"))
         if not e.is_a("IfcElement"):
             raise DataspatiumError("id must name a beam, a column or another element, not the %s" % e.is_a())
-        run = self.world_run(e)
+        run = self.mapped_run(e) or self.world_run(e)
         profile = run["profile"]
         if len(run["pts"]) != 2 or profile.is_a() != "IfcRectangleProfileDef":
             raise DataspatiumError("%s is not a straight element with a rectangular section, which the stirrups go round" % self.element_label(e))
@@ -13873,6 +14473,11 @@ class _Leaders:
         """The leader of a label that stood at the matrix was, drawn anew in the coordinates it has now, so that its line stays where it is."""
         rep, pts = self.leader_of(label)
         now = _cs_placement(label.ObjectPlacement)
+        for i in [i for r in label.Representation.Representations for i in r.Items or () if i.is_a("IfcGeometricSet") and all(c.is_a("IfcCartesianPoint") for c in i.Elements)] if rep is None else ():
+            old = i.Elements  # a sign that is a point (1.78.0)
+            i.Elements = [self.point(*[round(c, 9) + 0.0 for c in _cs_at(_cs_invert(now), _cs_at(was, ([float(v) for v in p.Coordinates] + [0.0])[:3]))]) for p in old]
+            for p in old:
+                self.drop(p)
         if rep is None or all(math.dist(a, b) < 1e-9 for a, b in zip(was, now)):
             return
         new = self.leader_shape(rep.ContextOfItems, now, [_cs_at(was, p) for p in pts])
@@ -13959,6 +14564,118 @@ class _DrawingAxes:
                 old.remove(a)
             out.append(self.put_axis(a, x, context, parent, storey, m))
         self.remove_axes(old)
+        return out
+
+    # -- the signs of a drawing (1.78.0): the drawing's own annotations with a line and, where they say something, a text
+    SIGNS = {"BREAKLINE": "Break line", "REVISION_CLOUD": "Revision cloud", "STAIR_ARROW": "Walking line", "FALL": "Slope", "PLAN_LEVEL": "Level", "SECTION_LEVEL": "Level",
+             "ANGLE": "Angle", "RADIUS": "Radius", "DIAMETER": "Diameter", "LINEWORK": "Line", "HIDDEN_LINE": "Hidden line"}  # ObjectType: the name of one without a text
+
+    def is_sign(self, a):
+        return a.is_a("IfcAnnotation") and str(a.ObjectType or "").upper() in self.SIGNS
+
+    def signs_to_draw(self, given):
+        """create_drawing's and update_drawing's annotations, checked: [{type, points, closed, text, position, extent}], or None."""
+        if given is None:
+            return None
+        if not isinstance(given, (list, tuple)):
+            raise DataspatiumError("annotations must be a list of {type, points, closed, text, position, extent}, or null")
+        if len(given) > LIMITS["max_drawing_annotations"]:
+            raise DataspatiumError("a drawing has at most %d annotations" % LIMITS["max_drawing_annotations"])
+        out, most = [], LIMITS["max_annotation_points"]
+        for i, x in enumerate(given):
+            key = "annotations[%d]" % i
+            if not isinstance(x, dict) or not {"type", "points"} <= set(x) or not set(x) <= {"type", "points", "closed", "text", "position", "extent"}:
+                raise DataspatiumError("%s must be {type, points: [[x, y, z]], closed, text, position: [x, y, z], extent: [width, height]}" % key)
+            kind = str(x["type"] or "").strip().upper()
+            if kind not in self.SIGNS:
+                raise DataspatiumError("%s.type must be %s" % (key, ", ".join(self.SIGNS)))
+            closed = x.get("closed")
+            if closed is not None and not isinstance(closed, bool):
+                raise DataspatiumError("%s.closed must be true or false" % key)
+            points = x["points"]
+            if not isinstance(points, (list, tuple)) or not 1 <= len(points) <= most:
+                raise DataspatiumError("%s.points must be 1 to %d points [x, y, z]" % (key, most))
+            points = [self.drawing_vector(p, "%s.points[%d]" % (key, k)) for k, p in enumerate(points)]
+            if any(math.dist(a, b) < 1e-6 for a, b in zip(points, points[1:])):
+                raise DataspatiumError("%s.points has the same point twice in a row" % key)
+            if closed and len(points) < 3:
+                raise DataspatiumError("%s: a closed line has at least 3 points" % key)
+            if closed and math.dist(points[0], points[-1]) < 1e-6:
+                raise DataspatiumError("%s: a closed line is given without its first point again" % key)
+            text = self.drawing_text(x.get("text"), key + ".text")
+            position, extent = x.get("position"), x.get("extent")
+            if text is None:
+                if position is not None or extent is not None:
+                    raise DataspatiumError("%s: position and extent are the text's; leave them null without one" % key)
+            else:
+                if position is None or extent is None:
+                    raise DataspatiumError("%s: a text needs its position [x, y, z] and its extent [width, height]" % key)
+                position, extent = self.drawing_vector(position, key + ".position"), self.drawing_vector(extent, key + ".extent", 2)
+                if min(extent) <= 0 or max(extent) > self.MAX_DRAWING_EXTENT:
+                    raise DataspatiumError("%s.extent: width and height are more than 0 and at most %g m" % (key, self.MAX_DRAWING_EXTENT))
+            out.append({"type": kind, "points": points + ([points[0]] if closed else []), "text": text, "position": position, "extent": extent})
+        return out
+
+    def put_sign(self, a, given, context, parent, storey, m):
+        """A sign (an IfcAnnotation given or made) placed with the camera's axes at its text, or at its first point, with its line and its
+        text in the drawing's context, contained where the drawing is. Returns it."""
+        made = a is None
+        name = (given["text"] or self.SIGNS[given["type"]])[:self.IFC_TEXT]
+        a = a or self.annotation(name, given["type"])
+        a.Name = name
+        frame, old = self.frame_of(storey or None), a.Representation
+        world = [_cs_at(frame, [self.u(c) for c in p]) for p in given["points"]]
+        at = [m[0], m[1], m[2], _cs_at(frame, [self.u(c) for c in given["position"]]) if given["text"] is not None else world[0]]
+        self.place_at(a, parent, at)
+        if len(world) > 1:
+            shapes = [self.leader_shape(context, at, world)]
+        else:
+            spot = self.point(*[round(c, 9) + 0.0 for c in _cs_at(_cs_invert(at), world[0])])
+            shapes = [self.m.createIfcShapeRepresentation(context, "Annotation", "GeometricSet", [self.m.createIfcGeometricCurveSet([spot])])]
+        if given["text"] is not None:
+            shapes.append(self.m.createIfcShapeRepresentation(context, "Annotation", "Text", [self.m.createIfcTextLiteralWithExtent(
+                given["text"], self.m.createIfcAxis2Placement3D(self.point(0.0, 0.0, 0.0), None, None), "RIGHT", self.m.createIfcPlanarExtent(*[self.u(v) for v in given["extent"]]), "center")]))
+        a.Representation = self.m.createIfcProductDefinitionShape(None, None, shapes)
+        self.drop(old, keep=[r.ContextOfItems for r in (old.Representations if old is not None else ())])
+        if self.container(a) != parent:
+            self.contain(a, parent)
+        if made:
+            self.register(a, parent, ref=False)
+        else:
+            self.touch(a)
+        return a
+
+    def put_signs(self, old, given, context, parent, storey, m):
+        """The drawing's signs replaced: the first given of a type changes the first the drawing has of it, and so on; the rest of the old
+        ones go. Returns them."""
+        old, out = list(old), []
+        for x in given:
+            a = next((o for o in old if str(o.ObjectType).upper() == x["type"]), None)
+            if a is not None:
+                old.remove(a)
+            out.append(self.put_sign(a, x, context, parent, storey, m))
+        self.remove_axes(old)
+        return out
+
+    def sign_facts(self, a, back, r):
+        """What annotations gives of a sign, back the inverse of the drawing's coordinates and r a rounding to metres; {} for another
+        annotation, or one without a line or a point."""
+        if not self.is_sign(a) or a.Representation is None:
+            return {}
+        place, line = _cs_placement(a.ObjectPlacement), self.leader_of(a)[1]
+        if line is None:
+            spots = [c for rep in a.Representation.Representations for i in rep.Items or () if i.is_a("IfcGeometricSet") for c in i.Elements if c.is_a("IfcCartesianPoint")]
+            line = [([float(c) for c in p.Coordinates] + [0.0])[:3] for p in spots[:1]]
+        if not line:
+            return {}
+        at = lambda q: [r(c) for c in _cs_at(back, _cs_at(place, q))]  # noqa: E731
+        closed = len(line) > 3 and math.dist(line[0], line[-1]) < self.u(1e-6)
+        out = {"type": str(a.ObjectType).upper(), "points": [at(q) for q in (line[:-1] if closed else line)], "closed": closed}
+        literal = next(iter(self.literals_of(a)), None)
+        if literal is not None:
+            extent = getattr(literal, "Extent", None)
+            spot = _cs_axes(literal.Placement)[3] if literal.Placement is not None and literal.Placement.is_a("IfcAxis2Placement3D") else [0.0, 0.0, 0.0]
+            out.update({"text": str(literal.Literal), "position": at(spot), "extent": [r(extent.SizeInX), r(extent.SizeInY)] if extent is not None else None})
         return out
 
     def remove_axes(self, axes):
@@ -15034,7 +15751,8 @@ class _Alike:
         has and they lack are copied into them, parts only they have are deleted (with confirm), and those both have get its parts'
         place, shape, type and material, with their openings, doors and windows. Each assembly stays where it stands, turned as it
         is, and a part that has a counterpart keeps its GlobalId, name, property sets, classes and groups. The counterparts are found
-        by where the parts lie, their class, type and name (pair_up). Everything is read first, and a note says how many are changed."""
+        by where the parts lie, their class, type and name (pair_up). One that is a mirror image of it (reflects, 1.78.0) is made its mirror
+        image again, its shapes mirrored as far as mirror_elements mirrors them. Everything is read first, and a note says how many are changed."""
         a = self.assembly_of(op.get("id"))
         t, others = self.alike_to(a)
         if op.get("ids") is not None:
@@ -15048,28 +15766,120 @@ class _Alike:
         if not self.direct_parts(a):
             raise DataspatiumError("%s has no parts, so the others cannot be made like it" % self.full_label(a))
         plans, memo, total = [], {}, {"added": 0, "removed": 0, "moved": 0, "changed": 0}
-        for o in others:
-            f = self.laid_on(a, o)
-            d = dict(self.difference(a, o, f, memo), top=True, look=False)
-            n = dict.fromkeys(total, 0)
-            rest = self.tally(d, n)
-            if rest or any(n.values()):
-                plans.append((d, f))
-            for k in total:
-                total[k] += n[k]
-        if total["added"] > self.MAX_IDS:
-            raise DataspatiumError("at most %d copies in one step; this makes %d: name some of the assemblies in ids" % (self.MAX_IDS, total["added"]))
-        if total["removed"] and op.get("confirm") is not True:
-            raise DataspatiumError("%d parts that %s does not have would be deleted from the others, which needs confirm: true, which the person gives" % (total["removed"], self.full_label(a)))
-        for d, f in plans:
-            copies = {}
-            self.take_after(d, f, copies)
-            self.copy_connections(copies)
-            self.touch(d["o"])
+        reflected = [o for o in others if self.reflects(a, o)]
+        turned = []
+        try:
+            for o in reflected:  # a mirror image is mirrored where it stands, made like a, and mirrored back (1.78.0)
+                turned.append(o)
+                self.reflect(o)
+            for o in others:
+                f = self.laid_on(a, o)
+                d = dict(self.difference(a, o, f, memo), top=True, look=False)
+                n = dict.fromkeys(total, 0)
+                rest = self.tally(d, n)
+                if rest or any(n.values()):
+                    plans.append((d, f))
+                for k in total:
+                    total[k] += n[k]
+            if total["added"] > self.MAX_IDS:
+                raise DataspatiumError("at most %d copies in one step; this makes %d: name some of the assemblies in ids" % (self.MAX_IDS, total["added"]))
+            if total["removed"] and op.get("confirm") is not True:
+                raise DataspatiumError("%d parts that %s does not have would be deleted from the others, which needs confirm: true, which the person gives" % (total["removed"], self.full_label(a)))
+            for d, f in plans:
+                copies = {}
+                self.take_after(d, f, copies)
+                self.copy_connections(copies)
+                self.touch(d["o"])
+        finally:
+            for o in turned:
+                self.reflect(o)
         alike = len(others) - len(plans)
-        self.notes.append("%d of the %d other assemblies of the type %r %s made like %s: %d parts added, %d removed, %d moved and %d changed%s" % (
+        self.notes.append("%d of the %d other assemblies of the type %r %s made like %s: %d parts added, %d removed, %d moved and %d changed%s%s" % (
             len(plans), len(others), _ifc_text(t.Name) or "", "was" if len(plans) == 1 else "were", self.element_label(a), total["added"], total["removed"], total["moved"], total["changed"],
-            "; %d %s alike already" % (alike, "was" if alike == 1 else "were") if alike else ""))
+            "; %d %s alike already" % (alike, "was" if alike == 1 else "were") if alike else "",
+            "; %d %s mirrored and still %s" % ((len(reflected),) + (("is", "is") if len(reflected) == 1 else ("are", "are"))) if reflected else ""))
+
+    # -- mirror images (1.78.0)
+    def lying_points(self, whole):
+        """{part_key: [(x + iy, z)]} of a whole's parts and what stands in their openings, in metres of the world: the middle of a wall's
+        line, of an element's body, or its origin. A mirror image of an element has its middle where the mirror image of the middle is."""
+        out, world = {}, _cs_axes(None)
+
+        def middle(e):
+            if e.is_a("IfcWall"):
+                try:
+                    f = self.wall_frame(e)
+                    m = _cs_placement(self.container(e).ObjectPlacement)
+                    return _cs_at(m, [self.u((f["start"][0] + f["end"][0]) / 2.0), self.u((f["start"][1] + f["end"][1]) / 2.0), 0.0])
+                except (DataspatiumError, AttributeError, TypeError):
+                    pass
+            pts = self.corners_in(e, world)
+            return [sum(p[k] for p in pts) / len(pts) for k in range(3)] if pts else self.lies(e)[3]
+
+        def walk(e):
+            c = middle(e)
+            out.setdefault(self.part_key(e), []).append((complex(c[0], c[1]) * self.scale, c[2] * self.scale))
+            for held in self.below(e).values():
+                for x in held:
+                    walk(x)
+        for p in self.direct_parts(whole):
+            walk(p)
+        return out
+
+    @staticmethod
+    def most_laid(mine, theirs, mirrored):
+        """The most of the points of `mine` that an upright move of them, mirrored or not, lays on those of the same kind in `theirs`."""
+        near = 0.02
+        shared = sorted((k for k in mine if k in theirs), key=lambda k: (len(mine[k]) * len(theirs[k]), str(k)))
+        a = [(k, p) for k in shared for p in mine[k][:3]][:8]
+        best, tried = 0, set()
+        for i, (k, (p, h)) in enumerate(a):
+            for l, (q, g) in a[i + 1:]:
+                if abs(q - p) < 0.1:
+                    continue
+                for p2, h2 in theirs[k][:12]:
+                    for q2, g2 in theirs[l][:12]:
+                        if abs(abs(q2 - p2) - abs(q - p)) > near or abs((g2 - h2) - (g - h)) > near:
+                            continue
+                        u = (q2 - p2) / ((q - p).conjugate() if mirrored else q - p)
+                        u /= abs(u)
+                        t = p2 - u * (p.conjugate() if mirrored else p)
+                        key = (round(u.real, 3), round(u.imag, 3), round(t.real, 2), round(t.imag, 2), round(h2 - h, 2))
+                        if key in tried:
+                            continue
+                        tried.add(key)
+                        hit = 0
+                        for n in shared:
+                            free = list(theirs[n])
+                            for z, up in mine[n]:
+                                at = u * (z.conjugate() if mirrored else z) + t
+                                got = next((x for x in free if abs(x[0] - at) <= near and abs(x[1] - up - h2 + h) <= near), None)
+                                if got is not None:
+                                    free.remove(got)
+                                    hit += 1
+                        best = max(best, hit)
+        return best
+
+    def reflects(self, a, o):
+        """Whether the assembly o is a mirror image of a: mirrored, more of a's parts and doors lie on its own than any move or turn of a
+        lays there. As many either way, as in an assembly that is its own mirror image, is no mirror image. One with assemblies in it is
+        never read as one."""
+        if any(p.is_a("IfcElementAssembly") for w in (a, o) for p in self.direct_parts(w)):
+            return False
+        mine, theirs = self.lying_points(a), self.lying_points(o)
+        return self.most_laid(mine, theirs, True) > self.most_laid(mine, theirs, False)
+
+    def reflect(self, o):
+        """The parts of the assembly o mirrored in the plane through its origin along its own x axis; twice leaves them as they were."""
+        storey = self.container(o)
+        m = _cs_compose(_cs_invert(_cs_placement(storey.ObjectPlacement)), self.lies(o))
+        at, x = [c * self.scale for c in m[3][:2]], m[0]
+        notes, changed = list(self.notes), dict(self.changed)
+        group = []
+        for p in self.direct_parts(o):
+            group += [x_ for x_ in self.with_fillings(p) if x_ not in group]
+        self.mirror_group(group, at, [at[0] + x[0], at[1] + x[1]])
+        self.notes[:], self.changed = notes, changed
 
     def op_release_assemblies(self, op):
         """Assemblies let go of their type (1.71.0), so that update_alike_assemblies leaves them alone: what the type said of them, its
@@ -15346,8 +16156,27 @@ class _SlabSplits:
         hull = MultiPoint([(p[0] * self.scale, p[1] * self.scale) for p in pts]).convex_hull
         return [(hull.distance(p), hull.intersection(p).area) for p in parts]
 
-    def cut_covering(self, c, frame, away):
-        """The part of a covering's solids that does not lie over `away` (an outline in the storey's plane) kept, its quantities with it."""
+    FLAT_PARTS = ("IfcCovering", "IfcPlate", "IfcBuildingElementPart")  # what split_slab divides with the slab, when drawn as outlines extruded
+
+    def divisible(self, e):
+        """Whether split_slab may divide a plate or a building element part that reaches across the line (1.79.0): flat outlines with
+        straight edges, extruded up or down, without openings or parts of its own."""
+        if not any(e.is_a(c) for c in self.FLAT_PARTS) or getattr(e, "HasOpenings", None) or self.direct_parts(e):
+            return False
+        P, items = _cs_placement(getattr(e, "ObjectPlacement", None)), self.solids_of(e)
+        if P is None or not items:
+            return False
+        for item in items:
+            up = _cs_compose(P, _cs_axes(item.Position))[2]
+            pts = _cs_profile_points(item.SweptArea)
+            wide = max((math.dist(a, b) for a in pts for b in pts), default=0.0)
+            if len(pts) < 3 or abs(up[2]) < 0.05 or wide < float(item.Depth):  # an upright one is no layer of the slab
+                return False
+        return True
+
+    def cut_flat(self, c, frame, away):
+        """The part of a covering's, plate's or part's solids that does not lie over `away` (an outline in the storey's plane) kept, a
+        covering's quantities with it; the others' are measured anew at the end of apply, or taken off."""
         from shapely.geometry import Polygon
         P, items, rep = _cs_placement(c.ObjectPlacement), self.solids_of(c), None
         if not items or P is None:
@@ -15388,17 +16217,51 @@ class _SlabSplits:
                     if r.is_a("IfcStyledItem"):
                         self.m.remove(r)
                 self.drop(item)
-        self.write_qto(c, "Qto_CoveringBaseQuantities", {"Width": ("length", deep), "GrossArea": ("area", gross), "NetArea": ("area", net)})
+        if c.is_a("IfcCovering"):
+            self.write_qto(c, "Qto_CoveringBaseQuantities", {"Width": ("length", deep), "GrossArea": ("area", gross), "NetArea": ("area", net)})
+        else:
+            for r in [r for r in (getattr(c, "IsDefinedBy", None) or ()) if r.is_a("IfcRelDefinesByProperties")]:
+                q = r.RelatingPropertyDefinition
+                if q is not None and q.is_a("IfcElementQuantity") and self.base_method(q):
+                    self.remove_set(c, q)
+                    if not c.is_a("IfcPlate"):
+                        self.note_once("the base quantities of the parts divided with the slab were taken off; compute_quantities measures them anew")
         self.touch(c)
         return True
+
+    def drains_of(self, op, falls, parts, label):
+        """The drains of a slab with falls in each of its parts: its own, and those the step adds (1.79.0), each in one of the parts."""
+        more = op.get("drains")
+        if more is not None and not falls:
+            raise DataspatiumError("slab %s has no falls, so it takes no drains: leave drains null" % label)
+        if more is not None and (not isinstance(more, (list, tuple)) or not 1 <= len(more) <= self.MAX_DRAINS):
+            raise DataspatiumError("drains must be 1 to %d [x, y] points" % self.MAX_DRAINS)
+        out = [[], []]
+        for d, own in [(d, True) for d in (falls["falls"]["drains"] if falls else ())] + [(_cs_xy(d, "drains"), False) for d in more or ()]:
+            k = next((i for i, p in enumerate(parts) if p.contains(_cs_shapely_point(d))), None)
+            if k is not None:
+                out[k].append(list(d))
+            elif not own:
+                raise DataspatiumError("the drain at [%g, %g] must lie within one of the parts of slab %s, not on the line or outside it" % (d[0], d[1], label))
+        return out
+
+    def take_clips(self, slab):
+        """What clip_elements clipped a slab by, taken off it for the while (1.79.0): [(what clips it, below, above or None)], oldest first."""
+        out = [(r.RelatedElement, {"BELOW": "below", "ABOVE": "above"}.get(r.Description)) for r in self.clip_rels(slab)]
+        if out:
+            self.op_clip_elements({"ids": [slab.GlobalId], "remove": True})
+        return out
 
     def op_split_slab(self, op):
         """Split a slab of create_slab's form in two along a line, two points in its storey's plane (1.72.0; slab_cut). The larger part keeps
         the slab with its GlobalId; the other becomes a new slab (the step's ref), a copy of it (copy_product: the same name, type,
         material usage, property sets, classes, groups and storey) at the same height, on the same slope. Openings, recesses and parts
         that lie in the new slab move to it with their GlobalIds, doors and windows (rehost); an opening across the line is refused. A
-        covering across it is divided. A slab with falls is drained anew in each part, by the drains that lie there. What was connected
-        to the slab (IfcRelConnectsElements) is connected to the part it stands by, or to both."""
+        covering across it is divided, and so are a plate and a building element part that are flat (1.79.0; divisible); another part
+        across it, such as a beam or a bar, is refused, or stays whole with the slab that keeps its GlobalId (across whole). A slab with
+        falls is drained anew in each part, by the drains that lie there and those the step adds (drains, 1.79.0). A clipped slab is
+        split unclipped and each part clipped again (1.79.0), by the clippers that take something from it, as they stand now. What was
+        connected to the slab (IfcRelConnectsElements) is connected to the part it stands by, or to both."""
         import ifcopenshell.guid
         from shapely.geometry import Polygon
         slab = self.entity(op.get("id"))
@@ -15407,9 +16270,10 @@ class _SlabSplits:
             raise DataspatiumError("%s is a slab of roof %s, whose slabs follow its outline: split_slab splits slabs that are not a roof's" % (self.full_label(slab), self.element_label(self.roof_of(slab))))
         if kind != "slab":
             raise DataspatiumError("%s is not a slab: split_slab splits slabs, and a wall is split with split_wall" % self.full_label(slab))
-        if self.clip_rels(slab):
-            raise DataspatiumError("%s is clipped by %s: take the clipping off with clip_elements (remove) before it is split, and clip the parts again"
-                                   % (self.element_label(slab), ", ".join(self.element_label(r.RelatedElement) for r in self.clip_rels(slab))))
+        whole = op.get("across")
+        if whole not in (None, "whole"):
+            raise DataspatiumError("across must be whole, or null")
+        clips = self.take_clips(slab)
         for x in self.with_fillings(slab):
             self.seat(x)
             self.own_shapes(x)
@@ -15419,12 +16283,12 @@ class _SlabSplits:
         rings = self.slab_cut(slab, [tuple(p) for p in f["outline"]], op.get("line"))
         parts = [Polygon(r) for r in rings]
         edits = [{"outline": [list(p) for p in r]} for r in rings]
+        drains = self.drains_of(op, falls, parts, label)
         if falls:
-            for edit, part in zip(edits, parts):
-                mine = [d for d in falls["falls"]["drains"] if part.contains(_cs_shapely_point(d))]
+            for edit, mine in zip(edits, drains):
                 if not mine:
-                    raise DataspatiumError("slab %s falls toward drains and one of the parts would have none: draw the line between its drains, or make it level first with edit_element (level)" % label)
-                edit["falls"] = dict(falls["falls"], drains=[list(d) for d in mine])
+                    raise DataspatiumError("slab %s falls toward drains and one of the parts would have none: give the part a drain with drains, draw the line between its drains, or make it level first with edit_element (level)" % label)
+                edit["falls"] = dict(falls["falls"], drains=mine)
         # Everything is read before anything changes: which openings and parts go with the new slab.
         plans = {h["opening"].id(): h["plan"] for h in self.slab_holes(slab)}
         later = []
@@ -15443,13 +16307,17 @@ class _SlabSplits:
             if (lies[1][1], -lies[1][0]) > (lies[0][1], -lies[0][0]):
                 later.append(o)
         held = [(p, False) for p in self.direct_parts(slab)] + [(c, True) for r in (getattr(slab, "HasCoverings", None) or ()) for c in (r.RelatedCoverings or ())]
-        stays, goes, both = [], [], []
+        stays, goes, both, kept = [], [], [], []
         for p, by_rel in held:
             lies = self.sides_of(p, frame, parts) or [(0.0, 1.0), (1.0, 0.0)]
             if min(x[1] for x in lies) > 1e-4:
-                if not p.is_a("IfcCovering"):
-                    raise DataspatiumError("%s, a part of slab %s, reaches across the line: take it out with remove_from_assembly or split it first" % (self.full_label(p), label))
-                both.append((p, by_rel))
+                if p.is_a("IfcCovering") or self.divisible(p):
+                    both.append((p, by_rel))
+                elif whole:
+                    stays.append((p, by_rel))
+                    kept.append(p)
+                else:
+                    raise DataspatiumError("%s, a part of slab %s, reaches across the line and is no flat layer that can be divided: give across whole to keep it whole with the slab that keeps its GlobalId, or take it out with remove_from_assembly first" % (self.full_label(p), label))
             elif (lies[1][1], -lies[1][0]) > (lies[0][1], -lies[0][0]):
                 goes.append((p, by_rel))
             else:
@@ -15491,10 +16359,20 @@ class _SlabSplits:
                 for r in [r for r in self.m.get_inverse(twin) if r.is_a("IfcRelCoversBldgElements")]:
                     self.leave_list(r, "RelatedCoverings", twin)
                 self.cover_host(new, twin)
-            if not self.cut_covering(p, frame, rings[1]) or not self.cut_covering(twin, frame, rings[0]):
-                raise DataspatiumError("covering %s would have a strip too narrow to keep on one side of the line; draw the line elsewhere, or delete the covering first" % self.element_label(p))
+            if not self.cut_flat(p, frame, rings[1]) or not self.cut_flat(twin, frame, rings[0]):
+                raise DataspatiumError("%s would have a strip too narrow to keep on one side of the line; draw the line elsewhere, or delete it first" % self.full_label(p))
             self.register(twin, self.container(new), ref=False)
         self.split_connections(slab, new, frame, parts)
+        for by, keep in clips:
+            for x in (slab, new):
+                rep, cuts = self.clippable(x), self.clip_planes(x, by, keep, spare=True) if keep else [(by, s) for s in self.clip_solids(x, by)]
+                if cuts:
+                    self.clip_one(x, rep, cuts, by, keep, spare=True)
+        if clips:
+            self.note_once("the parts of slab %s are clipped again by %s, as it stands now" % (label, ", ".join(dict.fromkeys(self.element_label(by) for by, _ in clips))))
+        if kept:
+            self.note_once("%d part%s across the line stay%s whole with slab %s: %s" % (len(kept), "" if len(kept) == 1 else "s", "s" if len(kept) == 1 else "", label,
+                                                                                       ", ".join(self.element_label(p) for p in kept[:10]) + (" …" if len(kept) > 10 else "")))
         self.touch(slab)
         self.notes.append("slab %s was split: it keeps %.2f m² and the new slab %s has %.2f m²%s" % (
             label, parts[0].area, self.element_label(new), parts[1].area, "; %d opening%s went with it" % (len(later), "" if len(later) == 1 else "s") if later else ""))
@@ -15512,7 +16390,7 @@ class _SlabSplits:
                 continue
             if lies[0][0] > self.BESIDE:
                 setattr(rel, mine, new)
-            else:
+            elif rel.Name != self.CLIPPING:  # one relationship for each half space in the body of what the slab clips (unclipped)
                 self.m.create_entity("IfcRelConnectsElements", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, Name=rel.Name, Description=rel.Description,
                                      **{mine: new, "RelatedElement" if mine == "RelatingElement" else "RelatingElement": other})
             self.touch(other)
@@ -16489,9 +17367,44 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
 
         update_coverings takes a wall's cladding, or the wall, and fits it to the wall as it is now (refit_cladding).
         edit_element that moves a wall names its parts, such as its cladding and framing, among what changed too.
+
+    Since 1.77.0 (catalogue 1.67.0):
+
+        copy_work_schedule {schedule, name, identification, description, predefined_type, progress}
+            a work schedule copied whole, such as a baseline.
+        edit_property_line {id, outline | points, name}
+            a plot's line drawn anew in place, and a boundary's setback lines worked out from it.
+    and new fields:
+        worktime of create_task, set_task_time and link_tasks (planned, calendar_for); parent, schedule and before of edit_cost_item
+        (place_cost_item); follow of transform_elements and edit_element (following, following_ends); shape.line of create_element and
+        edit_element (line_of, set_line); below of create_footings; kind easement, boundary and distances of create_property_line.
+    and a changed behaviour:
+        extend_walls and create_spaces join the walls of the change set first (join_now), and extend_walls mitres a corner under a valley.
+        change_type gives what is drawn with its type's profile or layers the new type's shape (fit_to_type).
+        a task in working time keeps it when its days change, counted by its work calendar.
+
+    Since 1.78.0 (catalogue 1.68.0), with no new operation, a new field:
+        annotations of create_drawing and update_drawing: a drawing's signs, such as a breakline or a level mark (put_signs).
+    and a changed behaviour:
+        create_coverings clads walls that curve or lean, and update_coverings fits those, and what lies on slabs (refit_on_slab).
+        create_wall_framing takes walls under a roof and walls that lean, and create_stirrups a body drawn by the type.
+        compute_space_boundaries' second level follows later changes (following_seconds).
+        copy_elements gives an assembly's parts in several storeys a storey each (storey_by), and update_alike_assemblies keeps a
+        mirrored assembly mirrored.
+        delete_elements takes the drawings' labels that name only what goes along (labels_of).
+        a storey without Elevation gets its height in the topology from its placement over its building's.
+
+    Since 1.79.0 (catalogue 1.69.0):
+
+        across and drains of split_slab
+            a part across the line that is no flat layer kept whole, and further drains for the parts of a slab with falls.
+    and a changed behaviour:
+        split_slab splits a slab that clip_elements clipped, and divides flat plates and parts across the line (divisible).
+        a sliding door type takes a transom and a casing (slide_extras), and the casing on the other side of a lining shallower than the
+        wall is moved to the wall's face (fit_casings).
     """
 
-    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
+    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
@@ -18969,6 +19882,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             raise DataspatiumError("name the storey the rooms are on; storey null goes with rooms null")
         storey = self.storey(named) if named else None
         height = None if op.get("height") is None else _cs_num(op, "height", positive=True)
+        self.join_now("the rooms were read")  # the walls as their joints leave them (1.77.0)
         found = [x for x in _ifc_topology(self.m, storeys={_ifc_text(storey.Name)} if storey is not None else None, shapes=True)
                  if (x["rooms"] or (listed and (x["courtyards"] or any(isinstance(r, dict) and r.get("outline") is not None for r in rooms)))) and (storey is None or x["_storey"].id() == storey.id())]
         if not found:
@@ -20188,12 +21102,198 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         else uses it, else replaced, so that no point is left unused (bSI rule IFC106) and nothing else moves along; a moved wall's
         joins are undone and made anew where it meets other walls (unjoin, join_walls), and the spaces along it are fitted to the
         rooms the walls now enclose or noted (fit_spaces). An opening that moves without its wall must stay within the wall's body
-        (opening_outside)."""
+        (opening_outside). With follow (1.77.0) the walls joined to a moved wall go with it, each along its own line (following)."""
         dx, dy, dz = _cs_num(op, "dx", 0.0), _cs_num(op, "dy", 0.0), _cs_num(op, "dz", 0.0)
         if not (dx or dy or dz):
             raise DataspatiumError("dx, dy and dz are all zero: nothing would move")
+        moved, ends = self.relocating(op, "moved", "move"), []
+        if self.follows(op) and (dx or dy):
+            (dx, dy), ends = self.following(moved, (dx, dy))
+        if self.follows(op) and not ((dx or dy) and any(e.is_a("IfcWall") for e in moved)):
+            self.note_once("follow takes along the walls joined to a wall that moves in the plan; nothing here does")
         d = (self.u(dx), self.u(dy), self.u(dz))
-        self.relocate(self.relocating(op, "moved", "move"), lambda e, plane: self.shift(e, plane, d), "move")
+        self.relocate(moved, lambda e, plane: self.shift(e, plane, d), "move")
+        self.set_ends(ends)
+
+    # -- walls that go with those they are joined to (1.77.0)
+    @staticmethod
+    def follows(op):
+        if op.get("follow") not in (None, True, False):
+            raise DataspatiumError("follow is true, false or null")
+        return op.get("follow") is True
+
+    def plan_walls(self, storey):
+        """The walls of a storey as following reads them (join_wall), their axis ends in the storey's plane in metres (pts); an arc has none."""
+        inverse, out = _cs_invert(_cs_placement(storey.ObjectPlacement)), []
+        for e in _storey_walls(storey):
+            w = self.join_wall(e, False)
+            if w is not None:
+                w["arc_"] = "a" not in w or w.get("arc") is not None
+                w["pts"] = None if w["arc_"] else [tuple(_cs_at(inverse, (p[0] / self.scale, p[1] / self.scale, 0.0))[i] * self.scale for i in (0, 1)) for p in (w["a"], w["b"])]
+                out.append(w)
+        return out
+
+    @staticmethod
+    def alike(p, q):
+        """Whether two lines run the same way, within a degree, so that they cross nowhere of use."""
+        (ax, ay), (bx, by) = [((l[1][0] - l[0][0]) / math.dist(*l), (l[1][1] - l[0][1]) / math.dist(*l)) for l in (p, q)]
+        return abs(ax * by - ay * bx) < 0.02
+
+    @staticmethod
+    def crossing(p, q):
+        (px, py), (qx, qy) = p[0], q[0]
+        ux, uy, vx, vy = p[1][0] - px, p[1][1] - py, q[1][0] - qx, q[1][1] - qy
+        k = ((qx - px) * vy - (qy - py) * vx) / (ux * vy - uy * vx)
+        return (px + ux * k, py + uy * k)
+
+    def end_meets(self, w, k, other):
+        """How the end k of a wall meets another (plan_walls): "corner" at its end, "side" along it, or None; by their join, else where they lie,
+        as join_walls joins them."""
+        if w is other or other["pts"] is None or w["pts"] is None:
+            return None
+        for _, mine, x, theirs in self.path_joins(w["e"]):
+            if x == other["e"] and mine == self.end_type(k):
+                return "side" if theirs == "ATPATH" else "corner"
+        pair = frozenset((w["id"], other["id"]))
+        if pair in self.parted or any(r.Name == self.APART and {r.RelatingElement, r.RelatedElement} == {w["e"], other["e"]}
+                                      for a in ("ConnectedTo", "ConnectedFrom") for r in getattr(w["e"], a, None) or ()):
+            return None
+        p, (a, b) = w["pts"][k], other["pts"]
+        near = min(1.0, max(w["t"], other["t"])) / 2.0 + 0.05
+        if math.dist(p, a) <= near or math.dist(p, b) <= near:
+            return "corner"
+        length = math.dist(a, b)
+        u = ((b[0] - a[0]) / length, (b[1] - a[1]) / length)
+        s = (p[0] - a[0]) * u[0] + (p[1] - a[1]) * u[1]
+        return "side" if 0 < s < length and abs(u[0] * (p[1] - a[1]) - u[1] * (p[0] - a[0])) <= near else None
+
+    def movable_ends(self, w):
+        """Whether edit_wall takes a wall's ends."""
+        try:
+            self.wall_frame(w["e"])
+        except DataspatiumError:
+            return False
+        return True
+
+    def new_ends(self, w, base, now):
+        """The ends of a wall that change, for set_ends; refused when nothing of the wall would be left. base: its line when set_ends runs."""
+        was = w["pts"]
+        u = (was[1][0] - was[0][0], was[1][1] - was[0][1])
+        if (u[0] * (now[1][0] - now[0][0]) + u[1] * (now[1][1] - now[0][1])) / math.hypot(*u) < 0.05:
+            raise DataspatiumError("nothing would be left of wall %s, which is joined to what moves; move it less, or leave follow out" % self.element_label(w["e"]))
+        return {k: [round(c, 9) for c in now[i]] for i, k in enumerate(("start", "end")) if math.dist(base[i], now[i]) > 1e-6}
+
+    def set_ends(self, ends):
+        for e, change in ends:
+            if change:
+                self.edit_wall(e, change)
+                self.touch(e)
+
+    def following(self, moved, d):
+        """What a move by d ([dx, dy] metres) of elements takes along: (the move, [(wall, its new ends)] for set_ends once they have moved). A wall
+        that ends in or against a moved one is drawn or cut along its own line to where the moved one's line then is, and a moved wall's
+        own end stays on the line of the wall it is joined to; a corner that a third wall holds stays. One wall moved alone and held at
+        both ends moves across itself only."""
+        self.join_now("the walls were moved")
+        storeys = {s.id(): s for s in (self.container(e) for e in moved if e.is_a("IfcWall")) if s is not None}
+        ends, stuck = [], []
+        for storey in storeys.values():
+            walls = self.plan_walls(storey)
+            ids = {e.id() for e in moved}
+            group, rest = [w for w in walls if w["id"] in ids and w["pts"]], [w for w in walls if w["id"] not in ids]
+
+            def holds(m, k):
+                return [x for x in rest if x["pts"] and not self.alike(m["pts"], x["pts"]) and
+                        (self.end_meets(m, k, x) or any(self.end_meets(x, j, m) == "corner" and math.dist(x["pts"][j], m["pts"][k]) < math.dist(x["pts"][j], m["pts"][1 - k]) for j in (0, 1)))]
+            held = {m["id"]: (holds(m, 0), holds(m, 1)) for m in group}
+            if len(group) == 1 and sum(1 for e in moved if not e.is_a("IfcFeatureElement") and not getattr(e, "FillsVoids", None)) == 1 and all(held[group[0]["id"]]):
+                a, b = group[0]["pts"]
+                u = ((b[0] - a[0]) / math.dist(a, b), (b[1] - a[1]) / math.dist(a, b))
+                c = u[0] * d[1] - u[1] * d[0]
+                if abs(c) < 1e-6:
+                    raise DataspatiumError("wall %s is held by other walls at both ends and would only move along itself; move it across, or leave follow out" % self.element_label(group[0]["e"]))
+                d = (-u[1] * c, u[0] * c)
+            after = {m["id"]: [(p[0] + d[0], p[1] + d[1]) for p in m["pts"]] for m in group}
+            for w in rest:
+                if w["pts"] is None:
+                    if any(x == m["e"] for m in group for _, _, x, _ in self.path_joins(w["e"])):
+                        stuck.append(w["e"])
+                    continue
+                now = list(w["pts"])
+                for k in (0, 1):
+                    joined = [(m, how) for m in group if not self.alike(w["pts"], m["pts"]) for how in (self.end_meets(w, k, m),) if how]
+                    side = [m for m, how in joined if how == "side"]
+                    if not joined or (not side and any(self.end_meets(w, k, x) == "corner" for x in rest)):
+                        continue  # a corner another wall that stays ends in too keeps its place, and the moved one's own end goes to it
+                    now[k] = self.crossing(w["pts"], after[(side or [joined[0][0]])[0]["id"]])
+                change = self.new_ends(w, w["pts"], now)
+                if change and not self.movable_ends(w):
+                    stuck.append(w["e"])
+                elif change:
+                    ends.append((w["e"], change))
+            for m in group:
+                base = after[m["id"]]
+                now = [self.crossing(base, x[0]["pts"]) if x else base[k] for k, x in enumerate(held[m["id"]])]
+                change = self.new_ends(m, base, now)
+                if change and not self.movable_ends(m):
+                    stuck.append(m["e"])
+                elif change:
+                    ends.insert(0, (m["e"], change))
+        self.note_stuck(stuck)
+        return d, ends
+
+    def note_stuck(self, stuck):
+        if stuck:
+            self.note_once("wall %s is joined to a wall that moved but could not follow it, since its ends cannot be changed" % _ifc_list([self.element_label(e) for e in dict.fromkeys(stuck)], 5))
+
+    def following_ends(self, wall, op):
+        """What new ends of a wall take along: ([(wall, its new ends)] for set_ends once the wall is changed, None) or, for one end drawn out or in
+        along the wall's own line to a corner with one wall, (None, (that wall, the move)), which following then moves with the rest."""
+        self.join_now("the wall was changed")
+        storey = self.container(wall)
+        walls = self.plan_walls(storey) if storey is not None else []
+        w = next((x for x in walls if x["e"] == wall and x["pts"]), None)
+        given = {k: _cs_xy(op[n], n) for k, n in ((0, "start"), (1, "end")) if op.get(n) is not None}
+        if w is None:
+            return [], None
+        given = {k: q for k, q in given.items() if math.dist(q, w["pts"][k]) > 1e-6}
+        rest = [x for x in walls if x is not w]
+        new, stuck = {wall.id(): (w, [given.get(k, w["pts"][k]) for k in (0, 1)])}, []
+        for k, q in given.items():
+            p = w["pts"][k]
+            corner = [x for x in rest if self.end_meets(w, k, x) == "corner"]
+            along = abs((w["pts"][1][0] - w["pts"][0][0]) * (q[1] - p[1]) - (w["pts"][1][1] - w["pts"][0][1]) * (q[0] - p[0])) / math.dist(*w["pts"]) < 5e-4
+            if len(given) == 1 and len(corner) == 1 and along and not self.alike(w["pts"], corner[0]["pts"]) and self.movable_ends(corner[0]):
+                return None, (corner[0]["e"], (q[0] - p[0], q[1] - p[1]))
+            for x in corner:
+                if not self.movable_ends(x):
+                    stuck.append(x["e"])
+                    continue
+                pts = new.get(x["id"], (x, list(x["pts"])))[1]
+                j = 0 if math.dist(x["pts"][0], p) <= math.dist(x["pts"][1], p) else 1
+                new[x["id"]] = (x, [q if i == j else r for i, r in enumerate(pts)])
+        turned = list(new.values())
+        for x in rest:  # what ends against the side of a wall that turned reaches its new line
+            if x["id"] in new or x["pts"] is None:
+                continue
+            now = list(x["pts"])
+            for k in (0, 1):
+                on = next((line for m, line in turned if not self.alike(x["pts"], line) and self.end_meets(x, k, m) == "side"), None)
+                if on is not None:
+                    now[k] = self.crossing(x["pts"], on)
+            if self.new_ends(x, x["pts"], now):
+                if self.movable_ends(x):
+                    new[x["id"]] = (x, now)
+                else:
+                    stuck.append(x["e"])
+        self.note_stuck(stuck)
+        ends = []
+        for x, now in new.values():
+            if math.dist(*now) < 0.05:
+                raise DataspatiumError("nothing would be left of wall %s, which is joined to what moves; move it less, or leave follow out" % self.element_label(x["e"]))
+            if x is not w:
+                ends.append((x["e"], {n: [round(c, 9) for c in now[i]] for i, n in enumerate(("start", "end")) if math.dist(x["pts"][i], now[i]) > 1e-6}))
+        return ends, None
 
     def relocating(self, op, done, verb):
         """The elements of op with what goes along with each (with_fillings), each once, for transform_elements and rotate_elements:
@@ -20203,7 +21303,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             if e.is_a("IfcSpatialStructureElement") and not e.is_a("IfcSpace"):
                 raise DataspatiumError("%s #%d %r is not %s: the site's place and the storeys' heights are the whole project's and change only by agreement with the person; %s the elements on it instead"
                                        % (e.is_a(), e.id(), _ifc_text(getattr(e, "Name", None)) or "", done, verb))
-            for x in self.with_fillings(e):
+            for x in self.with_fillings(e) + (self.setback_lines(e) if e.is_a("IfcAnnotation") else []):  # a boundary's setback lines go with it (1.77.0)
                 if all(x.id() != y.id() for y in moved):
                     moved.append(x)
         for e in moved:
@@ -20476,6 +21576,18 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             raise DataspatiumError("%s lies in no storey, so it has no place in another storey to be copied to" % what)
         return c
 
+    def storey_by(self, stood, home, storey):
+        """The storey of a copy of what stands in `stood`, when its whole goes from the storey `home` to `storey`: as far from it as
+        `stood` is from home, or the nearest to that height in the building, the lower of two as near (1.78.0)."""
+        if stood is None or home is None or stood == home or not stood.is_a("IfcBuildingStorey"):
+            return storey
+        level = _topo_elevation(storey, self.scale) + _topo_elevation(stood, self.scale) - _topo_elevation(home, self.scale)
+        found = min(self.storeys_beside(storey), key=lambda s: (round(abs(_topo_elevation(s, self.scale) - level), 6), _topo_elevation(s, self.scale)))
+        if abs(_topo_elevation(found, self.scale) - level) > 0.01:
+            self.note_once("no storey lies %.4g m over storey %s, so the copies of what stands in %s stand in %s, the nearest" % (
+                level - _topo_elevation(storey, self.scale), self.storey_label(storey), self.storey_label(stood), self.storey_label(found)))
+        return found
+
     def settle_in(self, e, new, storey, copies):
         """Put new, the copy of e, in a storey: contained there (or in the copy of the space e is in), a space
         aggregated in it, and referenced in none of the storeys e is referenced in."""
@@ -20513,8 +21625,11 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             self.note_once("the copies lie where the elements they were copied from lie: move or mirror them next")
         d = (self.u(dx), self.u(dy), self.u(dz))
         top, copies = int(self.m.get_max_id() or 0), {}
+        homed = {}  # by the id of what is copied: the storey its top one lies in
         for e in tops:
+            had = set(copies)
             self.copy_product(e, copies)
+            homed.update((k, homes[e.id()]) for k in copies if k not in had and storey is not None)
         # What is placed in one of them without being its part (a covering in a space, IFC4 and later): in the copy, where it was.
         for e in sorted((x for x in group if x.id() not in copies), key=lambda x: sum(self.placed_in(x, y) for y in group)):
             if e.id() not in copies:
@@ -20542,8 +21657,12 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                             r.PlacementRelTo = spot
                     new.ObjectPlacement = spot
                     self.drop(old)
+            stood = {k: self.container(self.m.by_id(k)) for k in homed}
             for k, new in copies.items():
-                self.settle_in(self.m.by_id(k), new, storey, copies)
+                self.settle_in(self.m.by_id(k), new, self.storey_by(stood.get(k), homed.get(k), storey), copies)
+            for k, home in stood.items():  # a part of a whole over several storeys (1.78.0): as far from the whole's as the original's is
+                if copies[k].is_a("IfcElement") and self.whole_of(self.m.by_id(k)) is not None:
+                    self.set_home(copies[k], self.storey_by(home, homed[k], storey))
         if dx or dy or dz or turns:
             made = list(copies.values())
             for new in made:
@@ -21315,6 +22434,16 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             raise DataspatiumError(self.edit_refusal(e, kind, wrong))
         if "name" in fields and not e.is_a("IfcRoot"):
             raise DataspatiumError("%s #%d has no name to change" % (e.is_a(), e.id()))
+        ends = []
+        if self.follows(op) and not (kind == "wall" and (op.get("start") is not None or op.get("end") is not None)):
+            self.note_once("follow takes along the walls joined to a wall whose start or end changes; nothing here does")
+        if self.follows(op) and kind == "wall" and (op.get("start") is not None or op.get("end") is not None):
+            ends, corner = self.following_ends(e, op)
+            if corner is not None:  # drawn out along its own line: the wall in the corner moves, and this one's end with it
+                self.op_transform_elements({"ids": [corner[0].id()], "dx": corner[1][0], "dy": corner[1][1], "follow": True})
+                op = dict(op, start=None, end=None)
+                fields, measures = [k for k in fields if k not in ("start", "end")], [k for k in measures if k not in ("start", "end")]
+                ends = []
         if measures and self.clip_rels(e):
             raise DataspatiumError("%s is clipped by %s: take the clipping off with clip_elements (remove) before its measures change, and clip it again"
                                    % (self.element_label(e), ", ".join(self.element_label(r.RelatedElement) for r in self.clip_rels(e))))
@@ -21328,6 +22457,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             for _, held in holes:  # openings in a slab or a roof's slabs stay where they lie in the plan (1.33.0), whichever slab is there now
                 for h in held:
                     self.refit_slab_holes(h["opening"].VoidsElements[0].RelatingBuildingElement, [h])
+        self.set_ends(ends)
         if "name" in fields:
             e.Name = str(op["name"]).strip()[:255]
             for rec in self.created:
@@ -21423,7 +22553,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 rel.RelatedObjects = rest
                 continue
             self.m.remove(rel)
-            if material is not None and (material.is_a("IfcMaterialLayerSetUsage") or material.is_a("IfcMaterial")) and self.m.get_total_inverses(material) == 0:
+            if material is not None and material.is_a() in ("IfcMaterialLayerSetUsage", "IfcMaterialProfileSetUsage", "IfcMaterial") and self.m.get_total_inverses(material) == 0:
                 self.m.remove(material)  # not deep: a layer set stays with its type
 
     def wall_frame(self, wall):
@@ -22350,7 +23480,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         IfcRelConnectsElements from the wall to the slab or roof, which replaces one the wall had to another slab or roof. Under a roof
         (an IfcRoof of create_roof's form, or one of its roof slabs, which stands for the roof) the wall's body is clipped along the
         underside of each face that comes below its top, as IFC clips a body: an IfcBooleanClippingResult with an IfcHalfSpaceSolid
-        (fit_to_roof)."""
+        (fit_to_roof). The walls drawn or moved in the change set are joined first (join_now), and two walls that meet end to end under a
+        valley are mitred there (valley_fit), so that each lies under its own face (1.77.0)."""
+        self.join_now("the walls were extended")  # what a joint adds to a wall lies under the roof too (1.77.0)
         slab = self.entity(op.get("to"))
         kind = self.edit_kind(slab)
         if kind in ("roof", "roof slab"):
@@ -22362,7 +23494,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             for w in walls:
                 if self.edit_kind(w) != "wall":
                     raise DataspatiumError("%s #%d %r is not a wall: extend_walls extends walls" % (w.is_a(), w.id(), _ifc_text(getattr(w, "Name", None)) or ""))
-                self.roof_fit(w, roof, faces)  # every wall is checked before any changes
+                self.valley_fit(w, roof, faces)  # every wall is checked before any changes
             for w in walls:
                 self.fit_to_roof(w, roof, faces)
             return
@@ -22392,6 +23524,40 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         for w, height in plan:
             self.edit_wall(w, {"height": height}, fitted=True)
             self.connect_to(w, slab)
+
+    def valley_fit(self, wall, roof, faces):
+        """roof_fit of a wall, which refuses one that a valley crosses. Where that is only the corner of two walls joined end to end, one of
+        them running through it, the corner is mitred along the valley, as each wall is then clipped by the face over it (1.77.0)."""
+        try:
+            return self.roof_fit(wall, roof, faces)
+        except DataspatiumError as refused:
+            ends = [(0 if mine == "ATSTART" else 1, other, 0 if theirs == "ATSTART" else 1) for rel, mine, other, theirs in self.path_joins(wall)
+                    if mine in ("ATSTART", "ATEND") and theirs in ("ATSTART", "ATEND") and rel.Description != "MITRE"]
+            if "crosses a valley" not in str(refused) or not ends or self.edit_kind(wall) != "wall":
+                raise
+            for k, other, m in ends:
+                a, b = self.join_wall(wall, True), self.join_wall(other, True)
+                if self.edit_kind(other) != "wall" or a is None or b is None or a.get("arc") or b.get("arc"):
+                    continue
+                u, v = self.outward(a, k), self.outward(b, m)
+                if abs(u[0] * v[0] + u[1] * v[1]) >= self.JOIN_LINE or not self.valley_at(a["a"] if k == 0 else a["b"], a["t"] + b["t"], faces):
+                    continue
+                self.join_as(wall, k, other, m, "mitre")
+                self.notes.append("walls %s and %s were mitred where they meet under the valley of roof #%d" % (self.element_label(wall), self.element_label(other), roof.id()))
+            return self.roof_fit(wall, roof, faces)
+
+    def valley_at(self, p, near, faces):
+        """Whether two of a roof's faces that slope toward each other meet within near metres of a plan point (metres)."""
+        from shapely.geometry import Point, Polygon
+        here, close = Point(p[0] / self.scale, p[1] / self.scale), []
+        for A, outline in faces:
+            face = Polygon(outline)
+            face = face if face.is_valid else face.buffer(0)
+            if face.distance(here) <= self.u(near):
+                close.append((A, face.centroid))
+        # In a valley each face's middle lies below the other's plane carried on.
+        z = lambda A, q: A[3][2] - (A[2][0] * (q.x - A[3][0]) + A[2][1] * (q.y - A[3][1])) / A[2][2]
+        return any(z(A, r) < z(B, r) - self.u(0.001) and z(B, q) < z(A, q) - self.u(0.001) for i, (A, q) in enumerate(close) for B, r in close[:i])
 
     def connect_to(self, wall, target):
         """Connect a wall to the slab or roof it reaches (extend_walls) with an IfcRelConnectsElements from the wall, in place of one it
@@ -22533,7 +23699,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
 
     def op_create_footings(self, op):
         """A strip footing under each wall of ids (Bonsai's footing along walls, PLAN 15 b): an IfcFooting STRIP_FOOTING in the wall's
-        storey, width wide and depth deep, centred under the wall's body with its top at the wall's base, named name or Footing.
+        storey, width wide and depth deep, centred under the wall's body with its top at the wall's base, or below metres under it (1.77.0),
+        named name or Footing.
         With type (an IfcFootingType whose profile is a rectangle, define_type's) its width and depth are the profile's, it takes the
         type, its body is the profile swept along it with an IfcMaterialProfileSetUsage and an Axis through the profile's centre, as
         IFC4.3 asks of a profiled element (IFC4 and later). Footings of this step whose walls meet are joined as walls are (join_walls):
@@ -22557,6 +23724,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         else:
             width = _cs_num(op, "width", positive=True)
             depth = _cs_num(op, "depth", positive=True)
+        below = _cs_num(op, "below") if op.get("below") is not None else 0.0
+        if not 0.0 <= below <= self.MAX_DEPTH:
+            raise DataspatiumError("below is how far under the wall's base the footing's top lies, 0 to %g m" % self.MAX_DEPTH)
         walls = self.elements(op)
         if len({w.id() for w in walls}) != len(walls):
             raise DataspatiumError("ids must not name a wall twice")
@@ -22575,10 +23745,11 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             storey = f["storey"]
             footing = self.root("IfcFooting", op.get("name") or "Footing")
             footing.ObjectPlacement = self.placement(storey.ObjectPlacement, self.u(a[0]), self.u(a[1]), f["z"], u[0], u[1])
+            top = f["base"] - self.u(below)
             if profile is None:
-                footing.Representation = self.box(self.u(hi - lo), self.u(width), self.u(depth), self.u(lo), self.u(r["off"] - width / 2.0), f["base"] - self.u(depth))
+                footing.Representation = self.box(self.u(hi - lo), self.u(width), self.u(depth), self.u(lo), self.u(r["off"] - width / 2.0), top - self.u(depth))
             else:
-                centre = (self.u(lo), self.u(r["off"]), f["base"] - self.u(depth / 2.0))
+                centre = (self.u(lo), self.u(r["off"]), top - self.u(depth / 2.0))
                 position = self.m.createIfcAxis2Placement3D(self.point(*centre), self.direction(1, 0, 0), self.direction(0, 1, 0))
                 solid = self.m.createIfcExtrudedAreaSolid(profile, position, self.direction(0, 0, 1), self.u(hi - lo))
                 footing.Representation = self.shape(solid)
@@ -23100,12 +24271,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         label = "%s #%d %r" % (wall.is_a(), wall.id(), _ifc_text(getattr(wall, "Name", None)) or "")
         if self.edit_kind(wall) != "wall":
             raise DataspatiumError("%s is not a wall: CLADDING covers walls (IfcWall), FLOORING and CEILING cover spaces" % label)
-        f = self.wall_frame(wall)
+        f = self.arc_frame(wall) or self.wall_frame(wall)
         form = f["form"]
-        if form["slant"]:
-            raise DataspatiumError("%s leans, and CLADDING covers walls that stand upright" % label)
-        x0, x1 = min(form["lo"]), max(form["hi"])
-        low, high = f["base"], f["base"] + form["height"]
+        low, high = form["base"], form["base"] + form["height"]
         lift = f["rel"][3][2]  # the wall's placement above its storey
         base, top = (levels or {}).get("base"), (levels or {}).get("top")
         zb = self.u(base) - lift if base is not None else low
@@ -23117,12 +24285,30 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         external = side is None
         side = side or self.outer_side(wall, f, sides, label)
         t = self.u(thickness)
-        face = form["y0"] if side == "right" else form["y1"]
+        if form["arc"] is not None:
+            return self.covering_arc_wall(wall, f, label, zb, zt, side, external, t)
+        a, foot = form["slant"], form["y0"] if side == "right" else form["y1"]
+        # In the frame of the wall's lean (lean_frame), where its faces stand upright: across is y there, up is z.
+        frame, sin, cos = self.lean_frame(a), math.sin(a), math.cos(a)
+        up = (lambda z, y: (y + (z - form["base"]) * sin / cos) * sin + z * cos) if a else (lambda z, y: z)
+        face = foot * cos - form["base"] * sin if a else foot
+        zb, zt = up(zb, foot), up(zt, foot)
         x0, x1 = (form["lo"][0], form["hi"][0]) if side == "right" else (form["lo"][1], form["hi"][1])
         middle = face - t / 2.0 if side == "right" else face + t / 2.0
-        x0, x1 = self.cladding_run(wall, f, x0, x1, face, -1.0 if side == "right" else 1.0, t, sides)
+        if not a:
+            x0, x1 = self.cladding_run(wall, f, x0, x1, face, -1.0 if side == "right" else 1.0, t, sides)
+        ends = [(_cs_at(_cs_invert(frame), q), _cs_turn(_cs_invert(frame), n)) for q, n in (form["ends"] if a else ())]
+        for _, n in ends:  # a mitred end cuts the cladding too, which reaches past the wall there
+            x0, x1 = (x0 - 4.0 * t, x1) if n[0] > 0 else (x0, x1 + 4.0 * t)
         whole = box(x0, zb, x1, zt)
+        for q, n in ends:
+            at = lambda z: q[0] - (n[1] * (middle - q[1]) + n[2] * (z - q[2])) / n[0]  # noqa: E731, B023
+            edge = [(at(zb), zb), (at(zt), zt)]
+            far = (x1 if n[0] > 0 else x0) + (1.0 if n[0] > 0 else -1.0) * (abs(at(zb) - at(zt)) + x1 - x0 + 1.0)
+            whole = whole.intersection(Polygon([edge[0], (far, zb), (far, zt), edge[1]]).buffer(0))
         for q, n in self.wall_clips(wall):
+            if a:
+                q, n = _cs_at(_cs_invert(frame), q), _cs_turn(_cs_invert(frame), n)
             low = zb - (zt - zb) - 1.0
             a, b = x0 - 1.0, x1 + 1.0
             whole = whole.intersection(Polygon([(a, low), (b, low), (b, _cs_plane_z(q, n, b, middle)), (a, _cs_plane_z(q, n, a, middle))]))
@@ -23135,12 +24321,74 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             if b is None:
                 unread += 1
                 continue
-            net = net.difference(box(b[0], b[2], b[1], b[3]))
+            inside = (form["y0"] + form["y1"]) / 2.0  # an opening in a leaning wall is square to its faces
+            net = net.difference(box(b[0], up(b[2], inside), b[1], up(b[3], inside)))
         pieces = self.covering_pieces(net, self.scale)
         if not pieces:
             raise DataspatiumError("nothing of %s's %s face is left to clad" % (label, side))
         note = ("the cladding of %s covers %d opening%s whose body is not create_opening's box" % (label, unread, "" if unread == 1 else "s")) if unread else None
-        return {"host": wall, "storey": f["storey"], "f": f, "pieces": pieces, "gross": whole.area, "side": side, "face": face, "external": external, "note": note}
+        return {"host": wall, "storey": f["storey"], "f": f, "pieces": pieces, "gross": whole.area, "side": side, "face": face, "external": external, "note": note, "frame": frame}
+
+    @staticmethod
+    def lean_frame(a):
+        """The matrix, in a wall's coordinates, of a frame turned about its x by the angle it leans: its faces stand upright there."""
+        return [[1.0, 0.0, 0.0], [0.0, math.cos(a), -math.sin(a)], [0.0, math.sin(a), math.cos(a)], [0.0, 0.0, 0.0]]
+
+    def covering_arc_wall(self, wall, f, label, zb, zt, side, external, t):
+        """covering_wall for a curved wall (1.78.0): the cladding on a face from end to end of it, in file units, as rings, each {arc: arc_form's
+        arc, z0, z1}: what the openings leave, parted where one begins or ends. An opening's sides are taken at the cladding's middle."""
+        from shapely.geometry import LineString, box
+        form = f["form"]
+        arc = form["arc"]
+        k = 0 if side == "right" else 1  # (right, left)
+        face, back = (arc["right"], arc["left"]) if side == "right" else (arc["left"], arc["right"])
+        out = face + math.copysign(t, face - back)
+        if min(face, out) < self.u(0.01):
+            raise DataspatiumError("the cladding does not fit inside the curve of %s, whose face has a radius of %.3g m" % (label, face * self.scale))
+        middle = (face + out) / 2.0  # lengths along the wall are taken here
+        whole = box(arc["from"][k] * middle, zb, arc["to"][k] * middle, zt)
+        net, unread = whole, 0
+        for v in (getattr(wall, "HasOpenings", None) or ()):
+            if self.is_recess(v.RelatedOpeningElement):
+                continue
+            b = self.opening_box(v.RelatedOpeningElement, wall)
+            if b is None:
+                unread += 1
+                continue
+            mid, half = (b[0] + b[1]) / 2.0 / arc["r"], math.asin(min(1.0, (b[1] - b[0]) / 2.0 / middle))
+            net = net.difference(box((mid - half) * middle, b[2], (mid + half) * middle, b[3]))
+        pieces = self.covering_pieces(net, self.scale)
+        if not pieces:
+            raise DataspatiumError("nothing of %s's %s face is left to clad" % (label, side))
+        ways = sorted({round(c[0], 9) for p in pieces for ring in [p.exterior] + list(p.interiors) for c in ring.coords})
+        rings, radii = [], {"right": out, "left": face} if side == "right" else {"right": face, "left": out}
+        for x0, x1 in zip(ways, ways[1:]):
+            for p in pieces if (x1 - x0) * self.scale > 1e-5 else ():
+                up = p.intersection(LineString([((x0 + x1) / 2.0, zb - 1.0), ((x0 + x1) / 2.0, zt + 1.0)]))  # the strip is as high as its middle
+                for g in getattr(up, "geoms", [up]):
+                    if g.geom_type == "LineString" and not g.is_empty:
+                        rings.append({"arc": dict(arc, **radii, **{"from": (x0 / middle,) * 2, "to": (x1 / middle,) * 2}), "z0": g.bounds[1], "z1": g.bounds[3]})
+        note = ("the cladding of %s covers %d opening%s whose body is not create_opening's box" % (label, unread, "" if unread == 1 else "s")) if unread else None
+        y = lambda r: arc["sign"] * (arc["r"] - r)  # noqa: E731  how far a radius lies to the left of the Axis
+        return {"host": wall, "storey": f["storey"], "f": f, "pieces": pieces, "gross": whole.area, "side": side, "face": y(face), "external": external, "note": note, "rings": rings}
+
+    def ring_sign(self, arc, z0, z1):
+        """What says that two rings are one: their centre, radii, middle and sweep as points, and their heights, in metres."""
+        c, s = arc["c"], self.scale
+        a = [arc["a0"] + arc["sign"] * (arc["from"][0] + (arc["to"][0] - arc["from"][0]) * k) for k in (0.0, 0.5, 1.0)]
+        spots = sorted((c[0] + arc["left"] * math.cos(x), c[1] + arc["left"] * math.sin(x)) for x in a)
+        return [v * s for v in (min(arc["left"], arc["right"]), max(arc["left"], arc["right"]), z0, z1)] + [v * s for p in spots for v in p]
+
+    def ring_of(self, item, m):
+        """An arc's ring of a cladding (clad_solids) in the wall's coordinates, m its element's matrix there: (arc, z0, z1), or None."""
+        p = _cs_compose(m, _cs_axes(item.Position))
+        d, parts = _cs_unit(_cs_turn(p, [float(c) for c in item.ExtrudedDirection.DirectionRatios])), [x for x in _cs_curve_parts(item.SweptArea.OuterCurve) or () if x[0] == "arc"] if item.SweptArea.is_a() == "IfcArbitraryClosedProfileDef" else []
+        if d is None or abs(d[2]) < 0.9999 or p[2][2] < 0.9999 or len(parts) != 2 or math.dist(parts[0][1], parts[1][1]) > 1e-6 * parts[0][2]:
+            return None
+        c, turn = _cs_at(p, (parts[0][1][0], parts[0][1][1], 0.0)), math.atan2(p[0][1], p[0][0])
+        first = parts[0]
+        z = sorted((p[3][2], p[3][2] + float(item.Depth) * d[2]))
+        return {"c": c[:2], "a0": first[3] + turn, "sign": math.copysign(1.0, first[4]), "from": (0.0, 0.0), "to": (abs(first[4]),) * 2, "right": parts[0][2], "left": parts[1][2]}, z[0], z[1]
 
     def cladding_run(self, wall, f, x0, x1, face, out, t, cache):
         """From where to where along a wall (its x, file units) its cladding runs: along the stretch of its face where the walls of
@@ -23190,7 +24438,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         rooms its storey's topology finds, for a wall that topology finds external; a refusal that asks for side otherwise."""
         from shapely.geometry import Point
         from shapely.ops import unary_union
-        storey = f["storey"]
+        storey, arc = f["storey"], f["form"]["arc"]
         if storey.id() not in sides:
             try:
                 rec = next((r for r in _ifc_topology(self.m, storeys={_ifc_text(storey.Name)}, shapes=True) if r["_storey"].id() == storey.id()), None)
@@ -23203,10 +24451,16 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             raise DataspatiumError("the walls of storey %r enclose no room, so the outer face of %s is not known; give side, left or right seen from its start toward its end" % (_ifc_text(storey.Name), label))
         if wall.id() not in external:
             raise DataspatiumError("%s is not an outer wall of the rooms of storey %r; give side, left or right seen from its start toward its end, for the face to clad" % (label, _ifc_text(storey.Name)))
-        a, u, n, length, off = self.wall_line(f)
-        d = f["thickness"] / 2.0 + 0.05
         inside = []
-        for k in (1.0, -1.0):
+        if arc is not None:
+            turn = arc["a0"] + arc["sweep"] / 2.0
+            for face, back in ((arc["left"], arc["right"]), (arc["right"], arc["left"])):
+                r = face + math.copysign(self.u(0.05), face - back)
+                w = _cs_at(_cs_placement(wall.ObjectPlacement), (arc["c"][0] + r * math.cos(turn), arc["c"][1] + r * math.sin(turn), 0.0))
+                inside.append(rooms.contains(Point(w[0] * self.scale, w[1] * self.scale)))
+        a, u, n, length, off = self.wall_line(f) if arc is None else (None,) * 5
+        d = f["thickness"] / 2.0 + 0.05
+        for k in (1.0, -1.0) if arc is None else ():
             x, y = a[0] + u[0] * length / 2.0 + n[0] * (off + k * d), a[1] + u[1] * length / 2.0 + n[1] * (off + k * d)
             w = _cs_at(f["S"], (x / self.scale, y / self.scale, 0.0))
             inside.append(rooms.contains(Point(w[0] * self.scale, w[1] * self.scale)))
@@ -23248,15 +24502,11 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             items, usage = self.clad_solids(plan, thickness)
             gross, net = plan["gross"] * s * s, sum(p.area for p in plan["pieces"]) * s * s
         elif kind in self.SLAB_COVERINGS:
-            from shapely.affinity import scale as stretch
-            f, slab, n = plan["f"], plan["host"], plan["n"]
-            # Its frame: the slab's profile plane turned so that its z points up, at the covering's underside, in the slab's
-            # coordinates; placed in the slab as its part (IFC4 and later) or in its storey (IFC2X3).
-            frame = _cs_compose(f["plane"], [[1.0, 0.0, 0.0], [0.0, n, 0.0], [0.0, 0.0, n], [0.0, 0.0, n * plan["z0"]]])
+            f, slab = plan["f"], plan["host"]
+            frame, items = self.on_slab(plan, t)
+            # Placed in the slab as its part (IFC4 and later) or in its storey (IFC2X3).
             e.ObjectPlacement = (self.matrix_placement(slab.ObjectPlacement, frame) if self.m.schema != "IFC2X3"
                                  else self.matrix_placement(f["storey"].ObjectPlacement, _cs_compose(_cs_invert(f["S"]), _cs_compose(_cs_placement(slab.ObjectPlacement), frame))))
-            items = [self.m.createIfcExtrudedAreaSolid(self.covering_profile(stretch(p, 1.0, n, origin=(0, 0)), lambda x, y: (x, y)), self.axis3(0, 0, 0), self.direction(0, 0, 1), t)
-                     for p in plan["pieces"]]
             # The exposed face first: the top of what lies on the slab, the underside of what lies under it.
             usage = ("AXIS3", "NEGATIVE", t) if plan["side"] == "top" else ("AXIS3", "POSITIVE", 0.0)
             gross, net = plan["gross"] * s * s, sum(p.area for p in plan["pieces"]) * s * s
@@ -23347,6 +24597,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             ids |= {p.id() for p in parts}
             parts += [p for p in costs.get(eid, ()) if p.id() not in ids]
             ids |= {p.id() for p in parts}
+            parts += [p for p in self.labels_of(fillings + parts + [e], ids) if p.id() not in ids]
+            ids |= {p.id() for p in parts}
             for f in fillings + parts + [e]:
                 fid = f.id()
                 loose += self.own_facts(f)
@@ -23394,6 +24646,18 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         self.sweep_left([i for i in left if i])
         self.drop_loose(loose)
         self.keep_objectives(aims)
+
+    def labels_of(self, products, going):
+        """The drawings' labels that name one of the products and nothing that stays (IfcRelAssignsToProduct), which go with it (1.78.0): a
+        text about an element that is no more. A program's other annotations of it stay."""
+        out = {}
+        for p in products:
+            for r in (getattr(p, "ReferencedBy", None) or ()):
+                for a in r.RelatedObjects or ():
+                    if a.id() not in going and a.is_a("IfcAnnotation") and self.of_drawing(a) and not self.is_drawing(a) and self.literals_of(a) \
+                            and all(x.RelatingProduct == p or x.RelatingProduct.id() in going for x in (a.HasAssignments or ()) if x.is_a("IfcRelAssignsToProduct")):
+                        out[a.id()] = a
+        return list(out.values())
 
     # ---- deleting what is no element: resources, cost items and actors: begin --------------------------------------------------
     DELETED_RESOURCES = ("IfcMaterial", "IfcDocumentReference", "IfcDocumentInformation", "IfcClassificationReference", "IfcClassification", "IfcLibraryReference", "IfcLibraryInformation")
@@ -26470,19 +27734,14 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         raise _NotMirrored(p.is_a())
 
     # -- the plot's boundary and setback lines (1.34.0, decision B-146: IfcAnnotation SURVEY, the course's section 127)
-    PROPERTY_LINES = {"boundary": ("PROPERTYLINE", "Property boundary"), "setback": ("SETBACK", "Setback line")}
+    PROPERTY_LINES = {"boundary": ("PROPERTYLINE", "Property boundary"), "setback": ("SETBACK", "Setback line"), "easement": ("EASEMENT", "Easement")}
+    SETBACK = "Setback"  # the Name of the IfcRelAssignsToProduct from a setback line to the boundary it keeps its distances to (1.77.0)
+    SIDE_BEND = math.radians(10.0)  # a boundary turning less than this at a point goes on as the same side
+    SETBACK_REACH = 2.0  # how far from a corner the parallels of its sides may meet, in the larger of the two distances
 
-    def op_create_property_line(self, op):
-        """A plot's boundary or a setback line (the course's section 127, decision B-146): an IfcAnnotation with a ref contained in the
-        IfcSite, placed in the project's coordinates, its 'Annotation' representation a Curve2D polyline in the Plan context's
-        'Annotation' sub-context (PLAN_VIEW): outline closed, or points open. IFC 4.3 gives it PredefinedType SURVEY (survey lines or
-        areas, as a boundary from the cadastral map is); ObjectType says which, PROPERTYLINE or SETBACK, in every schema, since IFC4 and
-        IFC2X3 have no PredefinedType. The site itself gets no representation (buildingSMART's rule SPS008); land_id goes to the
-        site's Pset_LandRegistration.LandID (IFC4 and later; IFC2X3 has no such set, which a note says)."""
+    def property_points(self, op):
+        """(corners in metres, whether they are closed) of a step's outline or points, checked."""
         from shapely.geometry import LineString, Polygon
-        kind = str(op.get("kind") or "boundary").strip().lower()
-        if kind not in self.PROPERTY_LINES:
-            raise DataspatiumError("kind must be boundary or setback")
         outline, points = op.get("outline"), op.get("points")
         if (outline is None) == (points is None):
             raise DataspatiumError("give outline (a closed boundary) or points (an open line), one of them")
@@ -26501,6 +27760,200 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             raise DataspatiumError("the outline crosses itself or encloses no area")
         if not closed and (not LineString(pts).is_simple or LineString(pts).length < self.MIN_WALL):
             raise DataspatiumError("the line crosses itself or is shorter than %g m" % self.MIN_WALL)
+        return pts, closed
+
+    def property_curve(self, e):
+        """The curve of a property line's 'Annotation' representation, or None."""
+        rep = getattr(e, "Representation", None)
+        return next((i for r in (rep.Representations if rep is not None else ()) for i in (r.Items or ()) if i.is_a("IfcPolyline") or i.is_a("IfcIndexedPolyCurve")), None)
+
+    def property_corners(self, e):
+        """(corners in the project's coordinates in metres, whether they are closed) of a property line; None for one that cannot be read."""
+        curve, m = self.property_curve(e), _cs_placement(e.ObjectPlacement) if e.ObjectPlacement is not None else None
+        pts = _topo_curve(curve) if curve is not None else None
+        if not pts or m is None:
+            return None
+        pts = [tuple(round(c * self.scale, 6) for c in _cs_at(m, (x, y, 0.0))[:2]) for x, y in pts]
+        closed = len(pts) > 3 and math.dist(pts[0], pts[-1]) < 1e-4
+        return (pts[:-1] if closed else pts), closed
+
+    def property_line(self, given, key, kinds):
+        """The property line a step names, of one of the kinds."""
+        e = self.entity(given)
+        kind = next((k for k, (object_type, _) in self.PROPERTY_LINES.items() if e.is_a("IfcAnnotation") and str(e.ObjectType or "").upper() == object_type), None)
+        if kind not in kinds:
+            raise DataspatiumError("%s must name a line of create_property_line (%s), not the %s #%d" % (key, " or ".join(kinds), e.is_a(), e.id()))
+        return e, kind
+
+    @staticmethod
+    def tidy_ring(ring):
+        """A ring without points on each other or on a straight line, counter-clockwise."""
+        out, i = [tuple(p) for p in ring], 0
+        while i < len(out) and len(out) > 2:
+            p, a, b = out[i], out[i - 1], out[(i + 1) % len(out)]
+            d = math.dist(a, b)
+            if math.dist(p, b) <= 0.001 or d <= 0.001 or abs((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) / d <= 0.0005:
+                out.pop(i)
+                i = max(0, i - 1)
+            else:
+                i += 1
+        area = sum(a[0] * b[1] - a[1] * b[0] for a, b in zip(out, out[1:] + out[:1]))
+        return out[::-1] if area < 0 else out
+
+    def boundary_sides(self, outline):
+        """The sides of a boundary, each its points from corner to corner, counter-clockwise from the corner drawn first; what only bends, as a
+        curve of many points does, is one side."""
+        ring = self.tidy_ring(outline)
+        n = len(ring)
+        if n < 3:
+            return []
+
+        def turn(i):
+            a, p, b = ring[i - 1], ring[i], ring[(i + 1) % n]
+            u, v = (p[0] - a[0], p[1] - a[1]), (b[0] - p[0], b[1] - p[1])
+            return abs(math.atan2(u[0] * v[1] - u[1] * v[0], u[0] * v[0] + u[1] * v[1]))
+        corners = [i for i in range(n) if turn(i) >= self.SIDE_BEND] or [0]
+        first = next((k for k, i in enumerate(corners) if math.dist(ring[i], outline[0]) <= 0.001), 0)
+        corners = corners[first:] + corners[:first]
+        return [[ring[(a + j) % n] for j in range(((b - a) % n or n) + 1)] for a, b in zip(corners, corners[1:] + corners[:1])]
+
+    def setback_rings(self, outline, distances):
+        """The outlines inside which every side of a boundary keeps its distance (metres, one per side of boundary_sides), the largest first. A
+        distance is counted to the nearest point of the side: along it a parallel, and at a corner the two parallels carried on until they
+        meet, or the larger distance round it as an arc where they would not."""
+        from shapely.geometry import MultiPoint, Polygon
+        from shapely.ops import unary_union
+        runs = []
+        for side, d in zip(self.boundary_sides(outline), distances):
+            for a, b in zip(side, side[1:]):
+                w = math.dist(a, b)
+                u = ((b[0] - a[0]) / w, (b[1] - a[1]) / w)
+                runs.append((a, b, u, (-u[1], u[0]), d))
+        ring, bands = self.tidy_ring(outline), []
+        at = lambda p, n, d: (p[0] + n[0] * d, p[1] + n[1] * d)  # noqa: E731
+        for (a, b, u, n, d), (_, _, v, m, e) in zip(runs, runs[1:] + runs[:1]):
+            if d > 0:
+                bands.append(Polygon([a, b, at(b, n, d), at(a, n, d)]))
+            most, across, meet = max(d, e), u[0] * v[1] - u[1] * v[0], None
+            if not most > 0:
+                continue
+            if abs(across) > 1e-9:  # where the parallels cross, from the corner
+                p = ((v[0] * d - u[0] * e) / across, (v[1] * d - u[1] * e) / across)
+                meet = at(b, p, 1.0) if math.hypot(*p) <= self.SETBACK_REACH * most else None
+            if meet is not None:
+                kite = MultiPoint([b, at(b, n, d), meet, at(b, m, e)]).convex_hull
+                if kite.geom_type == "Polygon":
+                    bands.append(kite)
+            if abs(d - e) > 0.001 or (meet is None and abs(math.atan2(across, u[0] * v[0] + u[1] * v[1])) > 1e-3):
+                step, r = math.pi / 24.0, most / math.cos(math.pi / 48.0)  # just outside the circle round the corner
+                bands.append(Polygon([at(b, (math.cos((i + 0.5) * step), math.sin((i + 0.5) * step)), r) for i in range(48)]))
+        left = Polygon(ring).difference(unary_union(bands)) if bands else Polygon(ring)
+        out = []
+        for part in getattr(left, "geoms", [left]):
+            if part.is_empty or part.geom_type != "Polygon" or part.area < 0.01:
+                continue
+            r = self.tidy_ring([(round(x, 3) + 0.0, round(y, 3) + 0.0) for x, y in list(part.exterior.coords)[:-1]])
+            if len(r) < 3:
+                continue
+            k = min(range(len(r)), key=lambda i: math.dist(r[i], ring[0]))
+            out.append(r[k:] + r[:k])
+        return sorted(out, key=lambda r: -Polygon(r).area)
+
+    def setback_distances(self, given, sides):
+        """create_property_line's distances checked: one for each side, or one for all."""
+        if not isinstance(given, (list, tuple)) or len(given) not in (1, len(sides)):
+            raise DataspatiumError("distances is one distance for all sides of the boundary, or one for each of its %d sides, from the corner drawn first and counter-clockwise" % len(sides))
+        if any(isinstance(d, bool) or not isinstance(d, (int, float)) or not 0 <= d <= self.MAX_DEPTH for d in given) or not any(d > 0 for d in given):
+            raise DataspatiumError("a distance is metres from the side, 0 for none, and at least one is above 0")
+        return [float(d) for d in given] * (len(sides) if len(given) == 1 else 1)
+
+    def setback_lines(self, boundary):
+        """The setback lines that keep their distances to a boundary."""
+        return [o for r in self.m.get_inverse(boundary) if r.is_a("IfcRelAssignsToProduct") and r.RelatingProduct == boundary and r.Name == self.SETBACK for o in r.RelatedObjects]
+
+    def redraw_line(self, e, pts, closed):
+        """A property line's corners written, in the coordinates of its placement."""
+        curve = self.property_curve(e)
+        back = _cs_invert(_cs_placement(e.ObjectPlacement))
+        u = [tuple(round(c, 9) + 0.0 for c in _cs_at(back, (self.u(x), self.u(y), 0.0))[:2]) for x, y in pts]
+        rep = next(r for r in e.Representation.Representations if curve in (r.Items or ()))
+        self.replace_item(rep, curve, self.closed(u) if closed else self.m.createIfcPolyline([self.point(x, y) for x, y in u]))
+        self.touch(e)
+
+    def op_edit_property_line(self, op):
+        """A line of create_property_line drawn anew (1.77.0) in place, keeping its GlobalId: outline (closed) or points (open), and name. The
+        setback lines that keep their distances to a boundary (boundary of create_property_line) are worked out anew from its new sides,
+        each with the distance it had to the side of the same number."""
+        from shapely.geometry import LinearRing, LineString, Polygon
+        e, kind = self.property_line(op.get("id"), "id", tuple(self.PROPERTY_LINES))
+        drawn = op.get("outline") is not None or op.get("points") is not None
+        name = str(op.get("name") or "").strip()[:255] or None
+        if not drawn and name is None:
+            raise DataspatiumError("give outline, points or name")
+        if name:
+            e.Name = name
+            self.touch(e)
+        if not drawn:
+            return
+        was, (pts, closed) = self.property_corners(e), self.property_points(op)
+        if was is None:
+            raise DataspatiumError("the line %s is not drawn as create_property_line draws one, so it cannot be drawn anew" % self.element_label(e))
+        plans = []
+        for line in self.setback_lines(e) if kind == "boundary" else ():
+            held = self.property_corners(line)
+            old, new = self.boundary_sides(was[0]) if was[1] else [], self.boundary_sides(pts) if closed else []
+            if held is None or not held[1] or not old or not new:
+                self.note_once("the setback line %s stays as it was: it is worked out anew only between closed lines" % self.element_label(line))
+                continue
+            kept = [round(LineString(s).distance(LinearRing(held[0])), 3) for s in old]
+            if len(new) != len(old):
+                if max(kept) - min(kept) > 0.002:
+                    self.note_once("the setback line %s stays as it was: the boundary has %d sides and had %d, with distances of their own" % (self.element_label(line), len(new), len(old)))
+                    continue
+                kept = [kept[0]] * len(new)
+            rings = self.setback_rings(pts, kept)
+            if not rings:
+                raise DataspatiumError("the distances of the setback line %s leave nothing inside the new boundary; remove the line first, or draw the boundary otherwise" % self.element_label(line))
+            here = Polygon(held[0])
+            plans.append((line, max(rings, key=lambda r: Polygon(r).intersection(here).area)))
+        self.redraw_line(e, pts, closed)
+        for line, ring in plans:
+            self.redraw_line(line, ring, True)
+        if plans:
+            self.note_once("%d setback lines are worked out anew from the boundary %s" % (len(plans), self.element_label(e)))
+
+    def op_create_property_line(self, op):
+        """A plot's boundary or a setback line (the course's section 127, decision B-146): an IfcAnnotation with a ref contained in the
+        IfcSite, placed in the project's coordinates, its 'Annotation' representation a Curve2D polyline in the Plan context's
+        'Annotation' sub-context (PLAN_VIEW): outline closed, or points open. IFC 4.3 gives it PredefinedType SURVEY (survey lines or
+        areas, as a boundary from the cadastral map is); ObjectType says which, PROPERTYLINE, SETBACK or EASEMENT (1.77.0), in every schema, since IFC4 and
+        IFC2X3 have no PredefinedType. The site itself gets no representation (buildingSMART's rule SPS008); land_id goes to the
+        site's Pset_LandRegistration.LandID (IFC4 and later; IFC2X3 has no such set, which a note says). A setback line may name the
+        boundary it keeps its distances to (1.77.0; an IfcRelAssignsToProduct named Setback), which edit_property_line then works it out
+        from anew, and with distances it is worked out here."""
+        import ifcopenshell.guid
+        kind = str(op.get("kind") or "boundary").strip().lower()
+        if kind not in self.PROPERTY_LINES:
+            raise DataspatiumError("kind must be boundary, setback or easement")
+        boundary = None
+        if op.get("boundary") not in (None, ""):
+            if kind != "setback":
+                raise DataspatiumError("boundary is what a setback line keeps its distances to; leave it null for a line of the kind %s" % kind)
+            boundary, _ = self.property_line(op["boundary"], "boundary", ("boundary",))
+            held = self.property_corners(boundary)
+            if held is None or not held[1]:
+                raise DataspatiumError("the boundary %s is not a closed line" % self.element_label(boundary))
+        if op.get("distances") is not None:
+            if boundary is None or op.get("outline") is not None or op.get("points") is not None:
+                raise DataspatiumError("distances work out a setback line from its boundary: give boundary, and leave outline and points null")
+            rings = self.setback_rings(held[0], self.setback_distances(op["distances"], self.boundary_sides(held[0])))
+            if not rings:
+                raise DataspatiumError("the distances leave nothing inside the boundary")
+            if len(rings) > 1:
+                self.note_once("the distances leave %d areas inside the boundary; the line is drawn round the largest" % len(rings))
+            pts, closed = rings[0], True
+        else:
+            pts, closed = self.property_points(op)
         land = op.get("land_id")
         land = str(land).strip()[:self.IFC_TEXT] if land is not None and str(land).strip() else None
         template = None
@@ -26524,6 +27977,13 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             self.touch(site)
         elif land is not None:
             self.note_once("IFC2X3 has no Pset_LandRegistration, so the land_id %r was left out" % land)
+        if boundary is not None:
+            rel = next((r for r in self.m.get_inverse(boundary) if r.is_a("IfcRelAssignsToProduct") and r.RelatingProduct == boundary and r.Name == self.SETBACK), None)
+            if rel is None:
+                self.m.create_entity("IfcRelAssignsToProduct", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, Name=self.SETBACK, RelatedObjects=[e], RelatingProduct=boundary)
+            else:
+                rel.RelatedObjects = list(rel.RelatedObjects) + [e]
+            self.touch_old(boundary)
         self.register(e, site)
 
     def plan_annotation_context(self):
@@ -26657,7 +28117,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
 
     def drawing_input(self, op, drawing=None):
         """create_drawing's fields (drawing None) or update_drawing's (the drawing's IfcAnnotation), all checked before anything is
-        made: {name, identification, view, scale, camera, volume, storey, members, labels, axes, sheet}. camera is (x, y, z axes, origin) in
+        made: {name, identification, view, scale, camera, volume, storey, members, labels, axes, signs (annotations), sheet}. camera is (x, y, z axes, origin) in
         metres in the coordinates it is given in: x the drawing's right, y its up and z toward the viewer (the view direction
         reversed, as a camera of OpenGL or Blender looks along its -z). storey is the storey, False for the project's coordinates. For
         update_drawing a field left out or null is None, and the drawing keeps it."""
@@ -26760,6 +28220,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                                     "position": self.drawing_vector(label["position"], key + ".position"), "extent": extent,
                                     "leader": self.leader_given(label.get("leader"), key + ".leader")})
         d["axes"] = self.axes_to_draw(op.get("axes"))
+        d["signs"] = self.signs_to_draw(op.get("annotations"))
         sheet = op.get("sheet")
         d["sheet"] = None
         if sheet is not None:
@@ -26895,7 +28356,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             if o == e:
                 continue
             if self.in_context(o, context) or self.only_drawn(o, assigns.RelatingGroup):
-                (labels if self.literals_of(o) else annotations).append(o)
+                (labels if self.literals_of(o) and not self.is_sign(o) else annotations).append(o)
             else:
                 members.append(o)
         associates = next((r for r in (e.HasAssociations or ()) if r.is_a("IfcRelAssociatesDocument") and r.RelatingDocument.is_a("IfcDocumentReference")), None)
@@ -27108,6 +28569,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         self.register(group, ref=False)
         labels = [self.put_label(None, given, context, parent, storey, m) for given in d["labels"] or ()]
         labels += self.put_axes([], d["axes"] or [], context, parent, storey, m)
+        labels += self.put_signs([], d["signs"] or [], context, parent, storey, m)
         assigns = self.m.create_entity("IfcRelAssignsToGroup", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner,
                                        RelatedObjects=[e] + labels + list(d["members"] or ()), RelatingGroup=group)
         self.register(assigns, ref=False)
@@ -27135,7 +28597,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         e = self.drawing_of(op.get("id"))
         d = self.drawing_input(op, e)
         if all(d[k] is None for k in d):
-            raise DataspatiumError("nothing to change: give at least one of name, identification, target_view, target_scale, camera, volume, storey, members, labels, axes and sheet")
+            raise DataspatiumError("nothing to change: give at least one of name, identification, target_view, target_scale, camera, volume, storey, members, labels, axes, annotations and sheet")
         p = self.drawing_parts(e)
         if p["group"] is None or (p["box"] is None and p["body"] is None) or p["information"] is None:
             raise DataspatiumError("the drawing #%d is not one create_drawing makes (its group, its volume or its document is missing)" % e.id())
@@ -27196,12 +28658,14 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         axes, annotations = [a for a in p["annotations"] if self.is_axis(a)], [a for a in p["annotations"] if not self.is_axis(a)]
         if d["axes"] is not None:
             axes = self.put_axes(axes, d["axes"], context, parent, storey, m)
+        signs, annotations = [a for a in annotations if self.is_sign(a)], [a for a in annotations if not self.is_sign(a)]
+        signs = self.put_signs(signs, d["signs"], context, parent, storey, m) if d["signs"] is not None else signs
         # What is in the drawing's sub-context follows it; another program's annotations stay in their own.
-        for a in ([] if d["labels"] is not None else labels) + ([] if d["axes"] is not None else axes) + annotations:
+        for a in ([] if d["labels"] is not None else labels) + ([] if d["axes"] is not None else axes) + ([] if d["signs"] is not None else signs) + annotations:
             if self.in_context(a, p["context"]):
                 for rep in a.Representation.Representations:
                     rep.ContextOfItems = context
-                if a in labels + axes and (d["camera"] is not None or parent != was):
+                if a in labels + axes + signs and (d["camera"] is not None or parent != was):
                     at = _cs_placement(a.ObjectPlacement)
                     self.place_at(a, parent, [m[0], m[1], m[2], at[3]])
                     self.turn_leader(a, at)
@@ -27210,7 +28674,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                     self.touch(a)
         members = d["members"] if d["members"] is not None else p["members"]
         assigns = p["assigns"]
-        assigns.RelatedObjects = list({o.id(): o for o in [e] + labels + axes + annotations + list(members)}.values())
+        assigns.RelatedObjects = list({o.id(): o for o in [e] + labels + axes + signs + annotations + list(members)}.values())
         if d["sheet"] is not None:
             sheet = self.put_sheet(p["information"], d["sheet"])
             self.take_off_sheets(p["information"], [r for r in p["sheets"] if r.RelatingDocument != sheet])
@@ -27671,7 +29135,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         A drawing of Bonsai's is read as it stores it: the volume its block, the view and the scale its EPset_Drawing's (the view may
         be MODEL_VIEW, and the volume is null for a view in perspective), the sheet the one that refers to the drawing's file, a
         label's text the literals', also those of its type, one line each. annotations, only when it has any, are its own annotations
-        without a text (dimensions, markers, lines): [{id (GlobalId), object_type, name}]; axes, only when it has any, are a grid's axes on it
+        without a text of their own (dimensions, markers, lines): [{id (GlobalId), object_type, name}], and for a sign (SIGNS, 1.78.0) what
+        create_drawing's annotations take besides: type, points, closed, and text, position and extent where it has a text; axes, only when it has any, are a grid's axes on it
         (1.68.0), also those Bonsai drew."""
         e = self.drawing_of(drawing) if not hasattr(drawing, "is_a") else drawing
         p = self.drawing_parts(e)
@@ -27705,7 +29170,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         if any(x for _, x in axes):
             facts["axes"] = [x for _, x in axes if x]
         if any(x is None for _, x in axes):
-            facts["annotations"] = [{"id": a.GlobalId, "object_type": a.ObjectType, "name": _ifc_text(a.Name)} for a, x in axes if x is None]
+            facts["annotations"] = [dict({"id": a.GlobalId, "object_type": a.ObjectType, "name": _ifc_text(a.Name)}, **self.sign_facts(a, back, r)) for a, x in axes if x is None]
         return facts
 
     def group_class(self, kind, predefined):
@@ -29453,7 +30918,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         """The transom, the threshold and the casings of a door type (DOOR_EXTRAS) in metres, None for what it has not: the transom's
         underside transom_offset above the floor and as thick as the lining when not given, with a light above it; the threshold as
         deep as the lining and THRESHOLD high when not given, none with threshold_thickness 0; the casings casing_thickness wide on
-        both faces of the lining and casing_depth out from it. 0 takes a transom or the casings away."""
+        both faces of the lining and casing_depth out from it, a sliding door's (1.79.0) on the face its leaf does not run along alone
+        (slide_extras). 0 takes a transom or the casings away."""
         got = {k: _cs_num(op, k, 0.0) if op.get(k) is not None else None for k in self.DOOR_EXTRAS}
         for k, v in got.items():
             if v is not None and v < 0:
@@ -29464,8 +30930,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             at, thick = got["transom_offset"], got["transom_thickness"] if got["transom_thickness"] is not None else lt
             if at is None:
                 raise DataspatiumError("a transom needs transom_offset, the height of its underside above the floor")
-            if sliding:
-                raise DataspatiumError("a sliding door's leaf runs outside its lining, where the light above a transom would not stand: leave transom_offset and transom_thickness null for %s" % operation)
+            if sliding and thick > 2.0 * lt + 1e-9:  # the leaf ends at the transom's underside, and the lining's head must reach down to it
+                raise DataspatiumError("transom_thickness must be at most %g m, twice the lining's thickness, for %s" % (2.0 * lt, operation))
             top = h - thick / 2.0 - 2.0 * self.PANEL_X - 2.0 * fd - 0.05  # the light above has at least 5 cm of glass
             if not 0.01 <= thick <= self.LINING_MAX:
                 raise DataspatiumError("transom_thickness must be 0.01 to %g m, or 0 for no transom" % self.LINING_MAX)
@@ -29484,8 +30950,6 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             raise DataspatiumError("casings need casing_thickness, their width along the wall")
         if wide:
             deep = got["casing_depth"] or self.CASING
-            if sliding:
-                raise DataspatiumError("a sliding door's leaf runs where its casing would lie: leave casing_thickness null for %s" % operation)
             least = max(lt - self.PANEL_X, (out["transom_thickness"] or 0.0) / 2.0 - self.PANEL_X, 0.0) + 0.005  # what of it shows beside the leaf
             if not max(0.01, least) - 1e-9 <= wide <= self.LINING_MAX or deep > 0.2:
                 raise DataspatiumError("casing_thickness must be %.3g to %g m for this lining and casing_depth at most 0.2 m" % (max(0.01, least), self.LINING_MAX))
@@ -29503,11 +30967,83 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 out[a] = out[b] = None
         return out
 
-    def note_casing(self, t, wall, depth, thickness):
-        """A note when a type's casings lie in the wall: they stand on both faces of a lining shallower than the wall."""
-        if self.door_extra_facts(t)["casing_thickness"] and depth < thickness - 0.001:
-            self.note_once("the casing of type %s lies inside wall %s (%.3g m) on one side, since the lining is %.3g m deep; give the type the wall's thickness as lining_depth for casings on both faces"
-                           % (_ifc_text(t.Name), _ifc_text(wall.Name), thickness, depth))
+    def slide_extras(self, rep, d, fd, at):
+        """A sliding door's transom and casing made to stand with its leaf (1.79.0), which IfcOpenShell draws on the lining's near face,
+        from y = -fd to 0, with the light above the transom and a casing there too: the light goes into the lining, flush with its far
+        face, the leaf ends at the transom's underside (at, metres, None without one), and the casing the leaf runs through goes."""
+        items = list(rep.Items)
+        near = self.near_casing(rep, d)
+        if near is not None:
+            rep.Items = [i for i in items if i != near]
+            self.drop(near)
+        if at is None:
+            return
+        for i in rep.Items:
+            if not i.is_a("IfcExtrudedAreaSolid"):
+                continue
+            x, y, z = (float(c) * self.scale for c in i.Position.Location.Coordinates)
+            if y > -1e-6 or y < -fd - 1e-6:
+                continue
+            if z > at:  # the light's frame and glass
+                self.set_point(self.own(i, "Position"), "Location", (self.u(x), self.u(y + d), self.u(z)))
+            elif z < 0.5 and abs(_cs_axes(i.Position)[2][2]) > 0.999:  # a leaf, from over the threshold
+                i.Depth = self.u(at - z)
+
+    def near_casing(self, rep, d):
+        """The casing on the near face of a door's lining d metres deep, as IfcOpenShell draws the two last in the body, or None."""
+        items = list(rep.Items or ())[-2:]
+        if len(items) < 2 or not all(i.is_a("IfcExtrudedAreaSolid") and i.Position is not None for i in items):
+            return None
+        (x0, y0, z0), (x1, y1, z1) = ([float(c) * self.scale for c in i.Position.Location.Coordinates] for i in items)
+        alike = abs(x0 - x1) < 1e-6 and abs(z0 - z1) < 1e-6 and abs(float(items[0].Depth) - float(items[1].Depth)) < self.u(1e-6)
+        return items[0] if alike and x0 < 1e-6 and y0 < -1e-6 and abs(y1 - d) < 1e-6 else None
+
+    def fit_casings(self):
+        """At the end of apply (1.79.0): the casings of the door types whose doors or walls the change set touched. A door stands with its
+        lining flush with one face of its wall, so the casing on the other side of a lining shallower than the wall is moved to the
+        wall's own face, when the type's doors stand in walls of one thickness; of several the thinnest counts, and in the others the
+        casing lies inside the wall, which a note says."""
+        import ifcopenshell.util.element as el
+        types = {}
+        for i in self.reshaped():
+            try:
+                e = self.m.by_id(i)
+            except Exception:
+                continue  # deleted later in the change set
+            doors = [e] if e.is_a("IfcDoor") else [fr.RelatedBuildingElement for r in (getattr(e, "HasOpenings", None) or ()) for fr in (getattr(r.RelatedOpeningElement, "HasFillings", None) or ())] if e.is_a("IfcWall") else []
+            for door in doors:
+                t = el.get_type(door)
+                if t is not None and t.is_a("IfcTypeObject") and door.is_a("IfcDoor"):
+                    types[t.id()] = t
+        for t in types.values():
+            more = self.door_extra_facts(t)
+            rep = next((r.MappedRepresentation for r in (getattr(t, "RepresentationMaps", None) or ()) if (r.MappedRepresentation.RepresentationIdentifier or "") == "Body"), None)
+            depth = self.fill_lining(t, "door")["depth"]
+            if not more["casing_thickness"] or rep is None or not depth:
+                continue
+            near = self.near_casing(rep, depth)
+            if near is None:
+                continue
+            walls = {}
+            for rel in getattr(t, "Types", None) or getattr(t, "ObjectTypeOf", None) or ():
+                for o in rel.RelatedObjects or ():
+                    wall = next((r.RelatingOpeningElement.VoidsElements[0].RelatingBuildingElement for r in (getattr(o, "FillsVoids", None) or ())
+                                 if getattr(r.RelatingOpeningElement, "VoidsElements", None)), None)
+                    wide = (_cs_wall_width(wall) or 0.0) * self.scale if wall is not None and wall.is_a("IfcWall") else 0.0
+                    if wide > 0:
+                        walls[wall.id()] = (wide, wall)
+            if not walls:
+                continue
+            deep = max(depth, min(w for w, _ in walls.values()))
+            x, y, z = (float(c) for c in near.Position.Location.Coordinates)
+            to = self.u(depth - deep - (more["casing_depth"] or 0.0))
+            if abs(to - y) > self.u(1e-6):
+                self.set_point(self.own(near, "Position"), "Location", (x, round(to, 9), z))
+                self.touch(t)
+            for wide, wall in walls.values():
+                if wide > deep + 0.001:
+                    self.note_once("the casing of type %s lies inside wall %s (%.3g m) on one side, since the type's doors stand in walls of different thicknesses, the thinnest %.3g m; give the doors of the thicker wall a type of their own"
+                                   % (_ifc_text(t.Name), _ifc_text(wall.Name), wide, deep))
 
     def door_geometry(self, t, op):
         """A door type's OperationType (one of DOOR_OPERATIONS), its lining and panel properties and IfcOpenShell's door geometry in
@@ -29538,6 +31074,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                                "LiningToPanelOffsetY": u(panel_y), "TransomThickness": 0.0, "CasingThickness": 0.0, "ThresholdOffset": 0.0,
                                "ThresholdThickness": 0.0, **{n: v for n, v in held.items() if v is not None}},
             panel_properties={"PanelDepth": u(fd), "FrameDepth": u(fd), "FrameThickness": u(fd)})
+        if "SLIDING" in operation:
+            self.slide_extras(rep, d, fd, more["transom_offset"] if more["transom_thickness"] else None)
         if not held["ThresholdThickness"]:  # IFC2X3 takes no threshold 0 high, so there none is stated
             held.update({"ThresholdDepth": None} if self.m.schema == "IFC2X3" else {"ThresholdThickness": 0.0})
         how = "NOTDEFINED" if unknown else "SLIDING" if "SLIDING" in operation else "DOUBLE_ACTING" if "DOUBLE_SWING" in operation else "SWINGING"
@@ -29700,9 +31238,6 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 if deep is not None and new_depth > deep + 0.001:
                     self.notes.append("the lining of type %s (%.3g m) is deeper than wall %s (%.3g m), so %s %s stands out of its other face"
                                       % (_ifc_text(t.Name), new_depth, _ifc_text(wall.Name), deep, kind, _ifc_text(o.Name)))
-            wall = next((r.RelatingOpeningElement.VoidsElements[0].RelatingBuildingElement for r in fills if getattr(r.RelatingOpeningElement, "VoidsElements", None)), None) if kind == "door" else None
-            if wall is not None and wall.is_a("IfcWall"):
-                self.note_casing(t, wall, new_depth, (_cs_wall_width(wall) or 0.0) * self.scale)
             self.touch(o)
         self.touch(t)
         if occ:
@@ -29759,8 +31294,6 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         elif depth > thickness + self.u(0.001):
             self.notes.append("the lining of type %s (%.3g m) is deeper than wall %s (%.3g m), so it stands out of the wall's other face"
                               % (name, typed["depth"], _ifc_text(wall.Name), thickness * self.scale))
-        if typed["fill"] == "door":
-            self.note_casing(typed["type"], wall, typed["depth"], thickness * self.scale)
         if side == "left":
             e.ObjectPlacement = self.placement(opening.ObjectPlacement, 0.0, half - depth, 0.0)
         else:
@@ -30048,14 +31581,15 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             if e.is_a("IfcDoor") or e.is_a("IfcWindow"):
                 raise DataspatiumError("%s has its shape from its type: swap_fill gives it another door or window type in its opening" % label)
             kind = self.edit_kind(e)
-            if kind in ("wall", "slab"):
+            old = el.get_type(e)
+            if kind in ("wall", "slab") and not self.keeps_form(e, kind, t):
                 self.op_edit_element({"id": e.id(), "type": t.id()})
                 continue
-            old = el.get_type(e)
             if old is not None and old.id() == t.id():
                 continue
             if old is not None and old.RepresentationMaps and any(i.is_a("IfcMappedItem") for r in ((e.Representation.Representations if e.Representation else ()) or ()) for i in (r.Items or ())):
                 raise DataspatiumError("%s has its shape from its type %r: delete it and make it anew with the type" % (label, _ifc_text(old.Name)))
+            usage = self.fit_to_type(e, t, label)
             self.untype(e)
             rel = next(iter(getattr(t, "Types", None) or getattr(t, "ObjectTypeOf", None) or ()), None)
             if rel is None:
@@ -30063,9 +31597,75 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 self.m.create_entity("IfcRelDefinesByType", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=[e], RelatingType=t)
             else:
                 rel.RelatedObjects = list(rel.RelatedObjects or ()) + [e]
+            if usage is not None:
+                self.associate(e, self.m.create_entity(usage.pop("class"), **usage))
             if getattr(e, "PredefinedType", None) is not None and getattr(t, "PredefinedType", None) not in (None, "NOTDEFINED"):
                 e.PredefinedType = None
             self.touch(e)
+
+    def keeps_form(self, e, kind, t):
+        """Whether change_type gives a wall or slab that is not drawn as create_wall or create_slab draws one the type alone (1.77.0): its
+        thickness is that of the type's layers, or one of the two is not known, which a note says. Another thickness is left to
+        edit_element, which refuses what it cannot draw."""
+        try:
+            self.wall_frame(e) if kind == "wall" else self.slab_frame(e)
+            return False
+        except DataspatiumError:
+            pass
+        layers = self.type_layers(t)
+        total = round(sum(float(x.LayerThickness or 0.0) for x in layers.MaterialLayers or ()) * self.scale, 9) if layers is not None else 0.0
+        own = self.layers_of(e)
+        own = own[0] if own is not None and own[0] > 0 else (_topo_thickness(e, self.scale) if kind == "wall" else None)
+        if total and own and abs(own - total) > LIMITS["type_tolerance"]:
+            return False
+        if total and not own:
+            self.notes.append("%s has a shape of its own whose thickness the app does not read; it kept it with type %r, whose layers are %g m thick" % (self.element_label(e), _ifc_text(t.Name) or "", total))
+        return True
+
+    def fit_to_type(self, e, t, label):
+        """The shape of an element drawn with its type's profile or layers made the new type's (1.77.0): the profile swept along the same line, a
+        footing keeping its top, or the layers' thickness, fitted as edit_type fits it. The arguments of the usage that its material then is
+        given by, or None for an element without one. One whose shape cannot follow keeps it, which a note says."""
+        own = next((r.RelatingMaterial for r in (getattr(e, "HasAssociations", None) or ()) if r.is_a("IfcRelAssociatesMaterial") and r.RelatingMaterial is not None and r.RelatingMaterial.is_a() in
+                    ("IfcMaterialLayerSetUsage", "IfcMaterialProfileSetUsage")), None)
+        if own is None:
+            return None
+        if own.is_a("IfcMaterialLayerSetUsage"):
+            layers = self.type_layers(t)
+            if layers is None:
+                return None
+            total = lambda s: round(sum(float(x.LayerThickness or 0.0) for x in s.MaterialLayers or ()) * self.scale, 9)  # noqa: E731
+            was, now = total(own.ForLayerSet), total(layers)
+            offset = float(own.OffsetFromReferenceLine or 0.0)
+            if was > 0 and abs(now - was) > 1e-9:
+                try:
+                    plan = self.layer_fit(e, own, was, now, label)
+                except DataspatiumError as exc:
+                    self.notes.append("%s kept its shape with type %r: %s" % (label, _ifc_text(t.Name) or "", exc))
+                    return None
+                self.apply_layer_fit(plan)
+                offset = plan["offset"]
+            return {"class": "IfcMaterialLayerSetUsage", "ForLayerSet": layers, "LayerSetDirection": own.LayerSetDirection, "DirectionSense": own.DirectionSense, "OffsetFromReferenceLine": round(offset, 9) + 0.0}
+        profiles, before = self.type_material(t, "IfcMaterialProfileSet"), own.ForProfileSet
+        one = lambda s: s.MaterialProfiles[0].Profile if s is not None and len(s.MaterialProfiles or ()) == 1 else None  # noqa: E731
+        new, was = one(profiles), one(before)
+        if new is None:
+            return None
+        rep, solids = getattr(e, "Representation", None), []
+        if was is not None and len(getattr(rep, "ShapeOfProduct", None) or ()) == 1:
+            solids = [x for r in rep.Representations for i in (r.Items or ()) if not i.is_a("IfcMappedItem") for x in self.m.traverse(i) if x.is_a("IfcSweptAreaSolid") and x.SweptArea == was]
+        if not solids:
+            self.notes.append("%s kept its shape with type %r: it is not drawn with its type's profile" % (label, _ifc_text(t.Name) or ""))
+            return None
+        P = _cs_placement(e.ObjectPlacement)
+        if e.is_a("IfcFooting") and was.is_a("IfcRectangleProfileDef") and new.is_a("IfcRectangleProfileDef") and P is not None and abs(_cs_compose(P, _cs_axes(solids[0].Position))[1][2]) > 1.0 - 1e-6:
+            self.shift(e, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0]], (0.0, 0.0, -(float(new.YDim) - float(was.YDim)) / 2.0))
+        for x in solids:
+            if e.is_a("IfcFooting"):  # it has moved as a whole
+                x.SweptArea = new
+            else:
+                self.hold_line(x, was, new)
+        return {"class": "IfcMaterialProfileSetUsage", "ForProfileSet": profiles, "CardinalPoint": own.CardinalPoint, "ReferenceExtent": own.ReferenceExtent}
 
     # -- a type's layers changed in place, and the elements of its layers with them (1.43.0, catalogue 1.36.0)
     def op_edit_type(self, op):
@@ -30246,7 +31846,10 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         swept = [x for x in self.m.get_inverse(was) if x.is_a("IfcSweptAreaSolid")] if was is not None else []
         item.Profile = new
         for x in swept:
-            x.SweptArea = new
+            if t.is_a("IfcFootingType"):  # moved as a whole below
+                x.SweptArea = new
+            else:
+                self.hold_line(x, was, new)
         users, loose, cut = {x.id() for x in swept}, [], []
         for e in self.type_occurrences(t):
             rep = getattr(e, "Representation", None)
@@ -31582,7 +33185,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         if typ is not None:
             self.relate_type(e, typ)
         if shape["profile"] == "type":
-            self.associate(e, self.m.create_entity("IfcMaterialProfileSetUsage", ForProfileSet=profiles, CardinalPoint=5))
+            self.associate(e, self.m.create_entity("IfcMaterialProfileSetUsage", ForProfileSet=profiles, CardinalPoint=self.LINES[shape.get("line") or "middle"]))
             if path is None:
                 self.profile_axis(e, shape["along"], depth)
         if ports is not None:
@@ -31626,7 +33229,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
 
     def profile_axis(self, e, along, depth):
         """The 'Axis' (Curve3D) IFC4.3 asks of an element with an IfcMaterialProfileSetUsage, beside its body: the line its profile's
-        centre is extruded along (CardinalPoint 5), up from its placement or along its x."""
+        centre, or shape.line, is extruded along (CardinalPoint), up from its placement or along its x."""
         end = self.point(0.0, 0.0, self.u(depth)) if along == "z" else self.point(self.u(depth), 0.0, 0.0)
         line = self.m.createIfcPolyline([self.point(0.0, 0.0, 0.0), end])
         rep = e.Representation
@@ -31686,6 +33289,12 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         out = {"profile": profile, "along": along, "depth": None if shape.get("depth") is None else _cs_num(shape, "depth", positive=True)}
         if out["depth"] is not None and out["depth"] > self.MAX_DEPTH:
             raise DataspatiumError("shape.depth is at most %g m" % self.MAX_DEPTH)
+        if shape.get("line") is not None:  # 1.77.0
+            if shape["line"] not in self.LINES:
+                raise DataspatiumError("shape.line must be top, middle or bottom")
+            if along != "x" or shape.get("path") is not None:
+                raise DataspatiumError("shape.line is the part of a straight, lying profile (along x) that its line runs along; leave it null for one that stands or follows a path")
+            out["line"] = shape["line"]
         if profile == "rectangle":
             out.update(x=_cs_num(shape, "x", positive=True), y=_cs_num(shape, "y", positive=True))
         elif profile == "circle":
@@ -31866,7 +33475,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         if shape["along"] == "z":
             position = self.axis3(0, 0, 0)
         else:  # the profile's x across (the element's y), its y up (z), extruded along the element's x
-            position = self.m.createIfcAxis2Placement3D(self.point(0, 0, 0), self.direction(1, 0, 0), self.direction(0, 1, 0))
+            position = self.m.createIfcAxis2Placement3D(self.point(0, 0, round(self.line_offset(profile, shape["line"]), 9) if shape.get("line") else 0), self.direction(1, 0, 0), self.direction(0, 1, 0))
         return self.shape(self.m.createIfcExtrudedAreaSolid(profile, position, self.direction(0, 0, 1), u(depth)))
 
     def section_profile(self, shape, centre):
@@ -32834,7 +34443,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         becomes a note in the report, and the operations stand."""
         for step, what in ((self.join_walls, "the wall joins"), (self.check_openings, "the check of the openings in the joined walls"),
                            (self.fit_spaces, "the spaces along the moved walls"),
-                           (self.fit_coverings, "the coverings of the rooms"), (self.fit_symbols, "the plan symbols of the doors and windows"), (self.base_quantities, "the base quantities"),
+                           (self.fit_coverings, "the coverings of the rooms"), (self.fit_symbols, "the plan symbols of the doors and windows"),
+                           (self.fit_casings, "the casings of the doors"), (self.base_quantities, "the base quantities"),
                            (self.space_boundaries, "the space boundaries"), (self.tell_rooms, "the reading of the divided rooms"), (self.second_boundaries, "the second-level space boundaries")):
             try:
                 step()
@@ -32902,7 +34512,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             if len(walls) > 1:
                 self.join_storey(walls, max([w["t"] for w in walls if w["t"] <= 1.0] or [0.2]) / 2.0 + 0.05, done)
 
-    def join_now(self):
+    def join_now(self, before="the coverings"):
         """Join the walls this change set has created or moved so far (join_walls) before a step reads their bodies, as
         create_coverings does, rather than at the end of apply: a corner of two walls drawn in the same change set is then closed
         when the step reads it. Walls joined are not joined again at the end; a fault becomes a note, as in finish (1.33.0)."""
@@ -32913,7 +34523,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         except Exception as exc:
             if getattr(exc, "global_id", None):
                 raise
-            self.note_once("the wall joins could not be made before the coverings: %s: %s" % (type(exc).__name__, exc))
+            self.note_once("the wall joins could not be made before %s: %s: %s" % (before, type(exc).__name__, exc))
 
     def join_wall(self, wall, new):
         """A wall as join_walls reads it: its axis in the world's plan in metres, the axis's direction and length, its thickness, its
@@ -33353,9 +34963,11 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
     def thin_covering(self, e, values, sides, net, gross):
         """Width, GrossArea and NetArea of a covering whose thickness is not along its Z (COVERING_KEYS) and has no layers along it:
         the thinnest of its sides when it is at most a quarter of the next, and its volume by that; else the values as they are.
-        sides go from the longest to the shortest, everything in the file's units."""
+        sides go from the longest to the shortest, everything in the file's units. A wall's cladding that curves or leans with it is
+        as thick as its solids are out from the wall (clad_thickness, 1.78.0)."""
         import ifcopenshell.util.element as el
-        thin, width = sides[-1], values.get("Width") or 0.0
+        own, width = self.clad_thickness(e), values.get("Width") or 0.0
+        thin = own or sides[-1]
         if not 0 < thin <= sides[-2] / 4.0 or width <= thin * 1.001 or not net or not gross:
             return values
         material = el.get_material(e)
@@ -33363,6 +34975,23 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             return values
         per = self.unit_scale("VOLUMEUNIT") / (self.scale * self.unit_scale("AREAUNIT"))
         return {**values, "Width": thin, "GrossArea": gross / thin * per, "NetArea": net / thin * per}
+
+    def clad_thickness(self, c):
+        """How thick a wall's cladding is out from the wall, in file units, from its solids: rings', or outlines extruded out from a
+        wall that leans; None for another covering or one whose solids are not all as thick."""
+        wall, m = self.clad_wall(c), _cs_placement(getattr(c, "ObjectPlacement", None))
+        items = self.solids_of(c) if wall is not None and m is not None else ()
+        if not items:
+            return None
+        rel = _cs_compose(_cs_invert(_cs_placement(wall.ObjectPlacement)), m)
+        rings = [self.ring_of(i, rel) for i in items]
+        if None not in rings:
+            deep = [abs(r[0]["left"] - r[0]["right"]) for r in rings]
+        elif any(self.clad_lean(i, rel) is None for i in items):
+            return None
+        else:
+            deep = [float(i.Depth) for i in items]
+        return deep[0] if max(deep) - min(deep) < self.u(1e-6) else None
 
     def filling_quantities(self, e):
         """A door's or window's Width, Height, Area and Perimeter from its OverallWidth and OverallHeight (in metres), for the fillings
@@ -36916,13 +38545,19 @@ def _storey_bounds(storey, scale):
 
 
 def _topo_elevation(storey, scale):
+    """A storey's height in metres above its building's own zero: its Elevation, or without one (IFC 4.3 deprecates it) its placement's
+    height over its building's placement (1.78.0; before, over the world's zero), or over the world's when it is in no building."""
     if storey.Elevation is not None:
         return float(storey.Elevation) * scale
-    try:
-        import ifcopenshell.util.placement as placement
-        return float((getattr(placement, "get_local_placement", None) or placement.get_placement)(storey.ObjectPlacement)[2][3]) * scale  # get_placement since 0.9.1
-    except Exception:
+    own = _cs_placement(storey.ObjectPlacement) if storey.ObjectPlacement is not None else None
+    if own is None:
         return 0.0
+    up, base = storey, None
+    while up is not None and not up.is_a("IfcBuilding"):
+        up = next((r.RelatingObject for r in (getattr(up, "Decomposes", None) or ()) if r.is_a("IfcRelAggregates")), None)
+    if up is not None and up.ObjectPlacement is not None:
+        base = _cs_placement(up.ObjectPlacement)
+    return (float(own[3][2]) - (float(base[3][2]) if base is not None else 0.0)) * scale
 
 
 def _ifc_topology(model, tolerance=None, storeys=None, shapes=False):
@@ -38143,9 +39778,10 @@ MERGE_SAME = 1e-6  # metres (and 1e-9 in a direction): two placements closer tha
 MERGE_SCALE = 1e-9  # two scales closer than this, relatively, are the same: 7 mm in the whole of Sweden's northings
 
 
-def _merge_refuse(code, message):
-    """The ModelOpsError of models that cannot be laid by the map, with a ``code`` a host can put its own words to."""
-    exc = ModelOpsError(message + "; placement=\"origin\" lays the models origin to origin, for a person who knows that they share their coordinates")
+def _merge_refuse(code, message, by_map=True):
+    """The ModelOpsError of models that cannot be merged, with a ``code`` a host can put its own words to; by_map: laid by the map, which
+    placement="origin" does without."""
+    exc = ModelOpsError(message if not by_map else message + "; placement=\"origin\" lays the models origin to origin, for a person who knows that they share their coordinates")
     exc.code = code
     return exc
 
@@ -39378,7 +41014,33 @@ def _merge_party_elements(result, sources, o):
     return out
 
 
-def merge_models(base, others, *, guid_conflict="new", placement="map", named=False, check=True, parties=False):
+MERGE_UNIT_CHOICES = ("same", "convert")  # other units than the base's: refused, or converted in a copy (1.77.0)
+
+
+def _merge_convert(o, base, n):
+    """A copy of another model with its lengths, areas, volumes and angles in the base's units, by set_units' conversion, and what was
+    converted ({"length": ["mm", "m"]}); a ModelOpsError with the code ``units`` for units it cannot convert to or numbers it cannot convert."""
+    import ifcopenshell
+    here, there = _ChangeSet(base), _ChangeSet(ifcopenshell.file.from_string(o.to_string()))
+    done, op = {}, {"tool": "set_units", "convert": True}
+    for name, (kind, _, _) in _ChangeSet.UNIT_KINDS.items():
+        (a, a_name), (b, b_name) = _merge_unit(base, kind), _merge_unit(o, kind)
+        if a is None or b is None or abs(a - b) <= 1e-9 * max(abs(a), abs(b)):
+            continue
+        code = here.unit_code(name, here.project_unit(kind))
+        if code is None:
+            raise _merge_refuse("units", "model %d cannot be converted to the base's %s unit, %s, which set_units does not have; convert the base first" % (n, name, a_name), by_map=False)
+        op[name] = code
+        done[name] = [there.unit_code(name, there.project_unit(kind)) or b_name, code]
+    if done:
+        try:
+            there.op_set_units(op)
+        except ModelOpsError as exc:
+            raise _merge_refuse("units", "model %d cannot be converted to the base's units: %s" % (n, exc), by_map=False) from exc
+    return (there.m if done else o), done
+
+
+def merge_models(base, others, *, guid_conflict="new", placement="map", named=False, check=True, parties=False, units="same"):
     """Merge IFC models into one: a model and its linked models (architecture, structure, building services, each its own file)
     become one file. Returns ``(merged, report)``; ``base`` and ``others`` are not changed. Not an operation of the catalogue.
 
@@ -39428,7 +41090,9 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", named=Fa
     repeated. False, as before, leaves every party on the project.
 
     The schemas must be the same (``schema_identifier``), and the units of length, area, volume and plane angle; a model that
-    differs is refused with a ModelOpsError. With ``check`` the merged model is checked with IfcOpenShell (the schema, and the EXPRESS
+    differs is refused with a ModelOpsError, whose ``code`` is ``units`` for the units. ``units="convert"`` (1.77.0) converts such a
+    model to the base's units instead, in a copy, as set_units does (every number keeps its size), and its record's ``units`` says
+    from what to what; a unit one of the two lacks is still refused. With ``check`` the merged model is checked with IfcOpenShell (the schema, and the EXPRESS
     WHERE, global and UNIQUE rules on what the merge made or changed) and refused when it has anything its inputs do not.
 
     The report: ``inputs``, one record per other model (``input`` counted from 1): ``instances_added``, ``products_added``,
@@ -39436,7 +41100,7 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", named=Fa
     ``replaced_base``, ``relationships_repointed`` (that relate the base's objects), ``relationships_joined``,
     ``relationships_dropped`` (that relate nothing new), ``links_dropped``, ``base_links_removed`` and ``contexts_added``, and for
     each kind of ``named`` its number merged (``materials_merged`` ...);
-    and ``placement``: ``{by, why, rotation, offset, crs, crs_unknown, placements}``, how it was laid (``map`` or ``origin``), why
+    ``units``, what units="convert" converted (``{"length": ["mm", "m"]}``) or None; and ``placement``: ``{by, why, rotation, offset, crs, crs_unknown, placements}``, how it was laid (``map`` or ``origin``), why
     (``moved``, ``same`` already, ``none`` georeferenced or ``chosen``), its turn in degrees and its origin's offset in metres in the
     base's coordinates, the CRS (``crs_unknown`` when one of the two does not name it, which is trusted to be the same) and the
     number of placements recomputed; and ``loads``, None for a model that was not laid anew, else its structural activities in global
@@ -39454,8 +41118,10 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", named=Fa
         raise ModelOpsError("guid_conflict is one of %s, not %r" % (", ".join(MERGE_CHOICES), guid_conflict))
     if placement not in MERGE_PLACEMENTS:
         raise ModelOpsError("placement is one of %s, not %r" % (", ".join(MERGE_PLACEMENTS), placement))
+    if units not in MERGE_UNIT_CHOICES:
+        raise ModelOpsError("units is one of %s, not %r" % (", ".join(MERGE_UNIT_CHOICES), units))
     kinds = _merge_kinds(named)
-    others = list(others)
+    others, converted = list(others), {}
     if not others:
         raise ModelOpsError("give at least one model to merge into the base")
     schema = str(base.schema_identifier).upper()
@@ -39463,14 +41129,17 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", named=Fa
         if str(o.schema_identifier).upper() != schema:
             raise ModelOpsError("model %d is %s and the base %s: only models of the same schema are merged; convert it first"
                                 % (n, o.schema_identifier, base.schema_identifier))
-    units = {kind: _merge_unit(base, kind) for kind in MERGE_UNITS}
+    if units == "convert":
+        for n, o in enumerate(others, 1):
+            others[n - 1], converted[n] = _merge_convert(o, base, n)
+    counted = {kind: _merge_unit(base, kind) for kind in MERGE_UNITS}
     for n, o in enumerate(others, 1):
         for kind in MERGE_UNITS:
-            (a, a_name), (b, b_name) = units[kind], _merge_unit(o, kind)
+            (a, a_name), (b, b_name) = counted[kind], _merge_unit(o, kind)
             if (a is None) != (b is None) or (a is not None and abs(a - b) > 1e-9 * max(abs(a), abs(b))):
-                raise ModelOpsError("model %d has its %s in %s and the base in %s: only models of the same units are merged; convert "
-                                    "it first" % (n, kind[:-4].lower().replace("planeangle", "plane angle"), b_name, a_name))
-    unit = units["LENGTHUNIT"][0] or 1.0
+                raise _merge_refuse("units", "model %d has its %s in %s and the base in %s: only models of the same units are merged; convert "
+                                   "it first" % (n, kind[:-4].lower().replace("planeangle", "plane angle"), b_name, a_name), by_map=False)
+    unit = counted["LENGTHUNIT"][0] or 1.0
     places = []  # each other model's matrix and record, all known before anything is merged
     for n, o in enumerate(others, 1):
         if placement == "map":
@@ -39496,7 +41165,7 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", named=Fa
             told = []
             if parties:
                 o, told = _merge_party_same(o, base)
-            inputs.append({**merger.add(o, n, unit if matrix is not None else None), "placement": record, "loads": loads})
+            inputs.append({**merger.add(o, n, unit if matrix is not None else None), "placement": record, "loads": loads, "units": converted.get(n) or None})
             if parties:
                 inputs[-1]["parties"] = told + _merge_party_elements(result, merger.sources, o)
         report = {"schema": result.schema_identifier, "guid_conflict": guid_conflict, "placement": placement, "named": list(kinds), "inputs": inputs,
@@ -39757,6 +41426,51 @@ def _migrate_carried(old):
     return times, values, lives, whole
 
 
+def _migrate_conversion(old, new):
+    """IFC2X3's map conversion in property sets (ePSet_MapConversion and ePSet_ProjectedCRS), which has classes of its own since IFC4: an
+    IfcProjectedCRS and an IfcMapConversion to it from every parent context (1.77.0), with the values as they are written. The properties
+    taken go from their sets, and a set that then is empty goes too. Without a CRS's name, which IFC4 requires, or with a MapUnit that is
+    not known, the sets stay as they are. {class > class: count} of what became other classes."""
+    import ifcopenshell.api.pset
+    found = _geo_psets(old)
+    said = {k: {n.lower(): v for n, v in found.get(k, (None, {}))[1].items()} for k in ("epset_mapconversion", "epset_projectedcrs")}
+    conv, crs = said["epset_mapconversion"], said["epset_projectedcrs"]
+    unit = " ".join(str(crs.get("mapunit") or "").upper().split())
+    unit = {"METER": "METRE", "M": "METRE", "MILLIMETER": "MILLIMETRE", "MM": "MILLIMETRE", "CENTIMETER": "CENTIMETRE", "CM": "CENTIMETRE"}.get(unit, unit)
+    if not conv or not str(crs.get("name") or "").strip() or (unit and unit not in GEOREF_MAP_UNITS):
+        return {}
+    try:
+        numbers = {n: float(conv[n.lower()]) for n in ("Eastings", "Northings", "OrthogonalHeight", "XAxisAbscissa", "XAxisOrdinate", "Scale") if conv.get(n.lower()) not in (None, "")}
+    except (TypeError, ValueError):
+        return {}
+    late = _ChangeSet(new)
+    names = {n: str(crs[n.lower()]) for n in ("Name", "Description", "GeodeticDatum", "VerticalDatum", "MapProjection", "MapZone") if crs.get(n.lower()) not in (None, "")}
+    if unit == "METRE":
+        names["MapUnit"] = late.metre()
+    elif unit in ("MILLIMETRE", "CENTIMETRE"):
+        names["MapUnit"] = new.create_entity("IfcSIUnit", UnitType="LENGTHUNIT", Prefix=unit[:5], Name="METRE")
+    elif unit:
+        names["MapUnit"] = new.create_entity(
+            "IfcConversionBasedUnit", new.create_entity("IfcDimensionalExponents", 1, 0, 0, 0, 0, 0, 0), "LENGTHUNIT", "US SURVEY FOOT" if unit.startswith("US") else "FOOT",
+            new.create_entity("IfcMeasureWithUnit", new.create_entity("IfcLengthMeasure", GEOREF_MAP_UNITS[unit]), late.metre()))
+    target = new.create_entity("IfcProjectedCRS", **{"GeodeticDatum": "", **names})  # IFC4 requires a datum: an empty one says that none is given
+    contexts = _geo_parent_contexts(new)
+    for context in contexts:
+        new.create_entity("IfcMapConversion", SourceCRS=context, TargetCRS=target, **{"Eastings": 0.0, "Northings": 0.0, "OrthogonalHeight": 0.0, **numbers})
+    taken = {"epset_mapconversion": {n.lower() for n in numbers}, "epset_projectedcrs": {n.lower() for n in names}}
+    for key, (holder, values) in found.items():
+        pset = new.by_id(values["id"])
+        left = [p for p in pset.HasProperties or () if p.Name.lower() not in taken[key]]
+        gone = [p.id() for p in pset.HasProperties or () if p.Name.lower() in taken[key] and new.get_total_inverses(p) == 1]
+        if left:
+            pset.HasProperties = left
+            for i in gone:
+                new.remove(new.by_id(i))
+        else:
+            ifcopenshell.api.pset.remove_pset(new, product=new.by_id(holder.id()), pset=pset)
+    return {"ePSet_MapConversion > IfcMapConversion": len(contexts), "ePSet_ProjectedCRS > IfcProjectedCRS": 1}
+
+
 def _migrate_step(old, schema):
     """A model (which is changed) one schema later: (the new model, {mapped, dropped, lost, unset})."""
     import contextlib
@@ -39825,6 +41539,8 @@ def _migrate_step(old, schema):
     late = _ChangeSet(new)
     for years, ids in lives.items():
         late.set_lives([new.by_id(i) for i in dict.fromkeys(ids)], years)
+    if old.schema == "IFC2X3":
+        mapped.update(_migrate_conversion(old, new))
     for i, cls, q in quantities:  # an IfcMeasureWithUnit in IFC2X3, an IfcPhysicalQuantity since
         r = new.by_id(i)
         if q is not None and q["unit"] is not None:
@@ -39849,7 +41565,7 @@ def migrate_schema(model, schema="IFC4X3_ADD2"):
     Every instance keeps its STEP id and its GlobalId. A class the schema does not have becomes the one it has for it (IfcDoorStyle is
     IfcDoorType, IfcEquipmentElement IfcBuildingElementProxy) or its nearest superclass, a value goes to the attribute that took over,
     IFC2X3's times of a task, values of a cost item and expected service lives go to IfcTaskTime, CostValues and Pset_ServiceLife, and its material property classes become
-    IfcMaterialProperties. A support's -1 and 0 become held and free, a load case an IfcStructuralLoadCase, and the element an analysis
+    IfcMaterialProperties. Its map conversion in ePSet_MapConversion and ePSet_ProjectedCRS becomes IfcMapConversion and IfcProjectedCRS (1.77.0), unless the CRS has no name. A support's -1 and 0 become held and free, a load case an IfcStructuralLoadCase, and the element an analysis
     member stands for its IfcRelAssignsToProduct. What has no place is left out and told, and nothing else is made up: what the new schema requires and the file
     does not say stays empty and is told too, for the schema check finds it.
 
@@ -40008,5 +41724,5 @@ def _header_anonymise(model):
 ChangeSet = _ChangeSet
 topology = _ifc_topology
 __all__ = ["FORM", "__version__", "ModelOpsError", "DataspatiumError", "ChangeSet", "topology", "new_model", "facts", "read_properties", "FACT_CLASSES",
-           "derived_global_id", "catalogue", "entity_attributes", "merge_models", "MERGE_CHOICES", "MERGE_PLACEMENTS", "MERGE_NAMED", "georeference_report", "migrate_schema", "MIGRATE_SCHEMAS",
+           "derived_global_id", "catalogue", "entity_attributes", "merge_models", "MERGE_CHOICES", "MERGE_PLACEMENTS", "MERGE_NAMED", "MERGE_UNIT_CHOICES", "georeference_report", "migrate_schema", "MIGRATE_SCHEMAS",
            "set_header", "header_facts"]

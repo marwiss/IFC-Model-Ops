@@ -131,6 +131,76 @@ class SplitTest(Steps):
         got = sorted((r.RelatingElement.Name, r.RelatedElement == floor) for r in model.by_type("IfcRelConnectsElements") if r.is_a() == "IfcRelConnectsElements")
         self.assertEqual(got, [("East", False), ("Long", False), ("Long", True), ("West", True)])
 
+    def test_clipped(self):
+        """A clipped slab is split unclipped and each part clipped again by what takes something from it, with the same volume."""
+        for schema in ("IFC4X3", "IFC2X3"):
+            _, cs = self.start(slab(), {"tool": "create_slab", "storey": "Plan 2", "outline": [[4, 2], [11, 2], [11, 4], [4, 4]], "thickness": 0.5, "name": "Pit"},
+                               {"tool": "create_slab", "storey": "Plan 2", "outline": [[8.5, 5], [9.5, 5], [9.5, 7], [8.5, 7]], "thickness": 0.5, "name": "Shaft"},
+                               {"tool": "clip_elements", "ids": ["new-1"], "by": "new-2", "keep": None}, {"tool": "clip_elements", "ids": ["new-1"], "by": "new-3", "keep": None}, schema=schema)
+            whole = cs.solid_volume(cs.refs["new-1"])
+            self.assertLess(whole, 12 - 0.5)
+            cs.apply([{"tool": "split_slab", "id": "new-1", "line": [[6, 0], [6, 6]]}])
+            first, new = cs.refs["new-1"], cs.refs["new-4"]
+            self.assertAlmostEqual(cs.solid_volume(first) + cs.solid_volume(new), whole, 6)
+            self.assertEqual([[r.RelatedElement.Name for r in cs.clip_rels(x)] for x in (first, new)], [["Pit"], ["Pit", "Shaft"]])
+            self.assertTrue([n for n in cs.notes if "are clipped again by" in n])
+            cs.apply([{"tool": "clip_elements", "ids": [first.GlobalId, new.GlobalId], "by": None, "keep": None, "remove": True}])
+            self.assertAlmostEqual(cs.solid_volume(first) + cs.solid_volume(new), 12, 6)
+            self.sound(cs)
+
+    def test_clipped_by_a_roof(self):
+        """A thick slab clipped below a roof: each part under the faces that take something from it, and one the roof never reached as it was."""
+        for line in ([[0, 3.5], [10, 3.5]], [[0, 0.6], [10, 0.6]], [[0, 3], [10, 3]], [[4, 0], [4, 6]]):
+            _, cs = self.start(slab(thickness=4, top=4), {"tool": "create_roof", "storey": "Plan 2", "shape": "gable", "outline": BOX, "pitch": 30},
+                               {"tool": "clip_elements", "ids": ["new-1"], "by": "new-2", "keep": "below"})
+            whole = cs.solid_volume(cs.refs["new-1"])
+            cs.apply([{"tool": "split_slab", "id": "new-1", "line": line}])
+            both = [cs.refs["new-1"], cs.refs["new-3"]]
+            self.assertAlmostEqual(sum(cs.solid_volume(x) for x in both), whole, 6)
+            self.sound(cs)
+        _, cs = self.start(slab(), slab([[7, 1], [9, 1], [9, 5], [7, 5]], top=0.1, name="Above"), {"tool": "clip_elements", "ids": ["new-1"], "by": "new-2", "keep": "below"})
+        cs.apply([{"tool": "split_slab", "id": "new-1", "line": [[6, 0], [6, 6]]}])
+        self.assertEqual([len(cs.clip_rels(cs.refs[k])) for k in ("new-1", "new-3")], [1, 1], "a plane goes on past what it is of")
+
+    def test_parts_across(self):
+        """A flat layer across the line is divided, and a beam across it is refused, or kept whole when asked."""
+        import ifcopenshell.util.element as el
+        layer = {"tool": "create_element", "ifc_class": "IfcPlate", "part_of": "new-1", "name": "Layer", "at": None, "rotation": 0,
+                 "shape": {"profile": "polygon", "outline": [[1, 1], [9, 1], [9, 5], [1, 5]], "depth": 0.05}}
+        beam = {"tool": "create_element", "ifc_class": "IfcBeam", "part_of": "new-1", "name": "Rib", "at": [3, 3], "rotation": 0,
+                "shape": {"profile": "rectangle", "x": 0.1, "y": 0.2, "depth": 6, "along": "x"}}
+        for schema in ("IFC4X3", "IFC2X3"):
+            _, cs = self.start(slab(), layer, beam, schema=schema)
+            self.refused(cs, {"tool": "split_slab", "id": "new-1", "line": [[6, 0], [6, 6]]}, "across whole")
+        for schema in ("IFC4X3", "IFC2X3"):
+            _, cs = self.start(slab(), layer, beam, schema=schema)
+            plate, rib, floor = (cs.refs["new-%d" % k] for k in (2, 3, 1))
+            cs.apply([{"tool": "split_slab", "id": "new-1", "line": [[6, 0], [6, 6]], "across": "whole", "drains": None}])
+            new = next(e for e in cs.m.by_type("IfcSlab") if e != floor)
+            self.assertEqual({p.id() for p in cs.direct_parts(floor)}, {plate.id(), rib.id()})
+            twin, = cs.direct_parts(new)
+            self.assertEqual(twin.is_a(), "IfcPlate")
+            self.assertAlmostEqual(cs.solid_volume(plate), 5 * 4 * 0.05, 6)
+            self.assertAlmostEqual(cs.solid_volume(twin), 3 * 4 * 0.05, 6)
+            self.assertAlmostEqual(el.get_pset(plate, "Qto_PlateBaseQuantities")["GrossVolume"], 1.0, 4)
+            self.assertAlmostEqual(el.get_pset(twin, "Qto_PlateBaseQuantities")["GrossVolume"], 0.6, 4)
+            self.assertGreater(min(p[0] for p in cs.world_points(twin)), 5.99)
+            self.assertTrue([n for n in cs.notes if "stays whole" in n and "Rib" in n])
+            self.sound(cs)
+
+    def test_a_drain_for_the_part_without(self):
+        falls = {"drains": [[2, 3]], "fall": 1, "depth": None, "underside": "level"}
+        _, cs = self.start(slab(falls=falls))
+        cut = {"tool": "split_slab", "id": "new-1", "line": [[6, 0], [6, 6]]}
+        for more, words in ((None, "would have none"), ([[6, 3]], "one of the parts"), ([[20, 3]], "one of the parts"), ([], "drains must be")):
+            _, one = self.start(slab(falls=falls))
+            self.refused(one, dict(cut, drains=more), words)
+        cs.apply([dict(cut, drains=[[8, 3]])])
+        self.assertEqual([cs.parameters(cs.refs[k])["falls"]["drains"] for k in ("new-1", "new-2")], [[[2, 3]], [[8, 3]]])
+        self.sound(cs)
+        _, level = self.start(slab())
+        self.refused(level, dict(cut, drains=[[8, 3]]), "has no falls")
+
     def test_refused(self):
         _, cs = self.start(slab(), {"tool": "create_slab_opening", "slab_id": "new-1", "at": [5, 1], "width": 2, "length": 1, "name": "Hole"},
                            {"tool": "create_wall", "storey": "Plan 1", "start": [0, 0], "end": [4, 0], "thickness": 0.2, "height": 2.5},
@@ -201,13 +271,59 @@ class DoorExtrasTest(Steps):
         _, cs = self.door(transom_offset=2.05, transom_thickness=0.06, casing_thickness=0.06, wall=0.3)
         facts = cs.fill_type_facts(cs.refs["new-1"])
         self.assertEqual([facts[k] for k in ("transom_offset", "transom_thickness", "casing_depth", "casing_thickness")], [2.05, 0.06, 0.02, 0.06])
-        self.assertTrue([n for n in cs.notes if "lies inside wall" in n], "the lining is shallower than the wall")
+        self.assertFalse([n for n in cs.notes if "lies inside wall" in n])
+
+    def test_casing_on_the_walls_face(self):
+        """A lining shallower than its wall: its casing on the other side stands on the wall's face, and follows the wall's thickness."""
+        for schema in ("IFC4X3", "IFC2X3"):
+            model, cs = self.door(schema, wall=0.3, casing_thickness=0.06, casing_depth=0.02)
+            t, near = cs.refs["new-1"], lambda: round(self.bounds(model, cs.refs["new-1"])[1], 4)
+            self.assertEqual(near(), -0.17, "a wall of 0.3 round a lining of 0.15 flush with one face")
+            door = next(e for e in model.by_type("IfcDoor"))
+            ys = [p[1] for p in cs.world_points(door)]
+            self.assertAlmostEqual(min(ys), -0.17, 4)
+            self.assertAlmostEqual(max(ys), 0.19, 4)  # the leaf's handle
+            cs.apply([{"tool": "edit_element", "id": "new-2", "thickness": 0.25}])
+            self.assertEqual(near(), -0.12, "the wall is thinner now")
+            self.assertFalse([n for n in cs.notes if "lies inside wall" in n])
+            cs.apply([{"tool": "create_wall", "storey": "Plan 1", "start": [0, 5], "end": [6, 5], "thickness": 0.4, "height": 3, "name": "Thick"},
+                      {"tool": "create_opening", "wall_id": "new-4", "offset": 1, "sill": 0, "fill": "door", "type": "new-1"}])
+            self.assertEqual(near(), -0.12, "the thinnest counts")
+            self.assertTrue([n for n in cs.notes if "lies inside wall Thick" in n])
+            cs.apply([{"tool": "edit_fill_type", "type": "new-1", "lining_depth": 0.25}])
+            self.assertEqual(near(), -0.02)
+            self.sound(cs)
+
+    def test_sliding(self):
+        """A sliding door's light stands in its lining, its leaf ends at the transom, and its one casing is on the other face."""
+        import ifcopenshell.geom
+        import ifcopenshell.util.shape as shape
+        for schema, way in (("IFC4X3", "SLIDING_TO_LEFT"), ("IFC4", "DOUBLE_DOOR_SLIDING"), ("IFC2X3", "SLIDING_TO_RIGHT")):
+            model, cs = self.door(schema, operation=way, transom_offset=2.1, transom_thickness=0.08, casing_thickness=0.07, casing_depth=0.015)
+            t = cs.refs["new-1"]
+            facts = cs.fill_type_facts(t)
+            self.assertEqual([facts[k] for k in ("transom_offset", "transom_thickness", "casing_depth", "casing_thickness")], [2.1, 0.08, 0.015, 0.07], schema)
+            rep, boxes = t.RepresentationMaps[0].MappedRepresentation, []
+            for i in rep.Items:
+                got = ifcopenshell.geom.create_shape(ifcopenshell.geom.settings(), model.createIfcShapeRepresentation(rep.ContextOfItems, "Body", "SweptSolid", [i]))
+                v = shape.get_vertices(got)
+                boxes.append([round(float(c), 3) + 0.0 for c in (*v.min(axis=0), *v.max(axis=0))])
+            leaves = [b for b in boxes if b[1] == -0.035 and b[4] == 0 and b[5] > 2]
+            self.assertEqual({b[5] for b in leaves}, {2.1}, "the leaf ends at the transom's underside")
+            self.assertEqual(len(leaves), 2 if "DOUBLE" in way else 1)
+            self.assertFalse([b for b in boxes if b[2] > 2.1 and b[1] < 0], "nothing of the light outside the lining")
+            self.assertTrue([b for b in boxes if b[2] > 2.1 and b[4] == 0.15 and b[1] == 0.115], "the light's frame is flush with the lining's far face")
+            self.assertEqual([b[1] for b in boxes if b[0] < 0], [0.15], "one casing, on the face away from the leaf")
+            cs.apply([{"tool": "edit_fill_type", "type": "new-1", "operation": "SINGLE_SWING_LEFT"}])
+            self.assertEqual(self.bounds(model, t)[1], -0.015, "casings on both faces again")
+            self.assertEqual(cs.fill_type_facts(t)["casing_thickness"], 0.07)
+            self.sound(cs)
 
     def test_refused(self):
         _, cs = self.door()
         for more, words in (({"transom_offset": 2.45}, "transom_offset must be"), ({"transom_offset": 0.5}, "transom_offset"), ({"transom_thickness": 0.05}, "needs transom_offset"),
-                            ({"casing_depth": 0.01}, "casing_thickness"), ({"casing_thickness": 0.02}, "casing_thickness"), ({"operation": "SLIDING_TO_LEFT", "casing_thickness": 0.07}, "sliding"),
-                            ({"operation": "SLIDING_TO_LEFT", "transom_offset": 2.1}, "sliding")):
+                            ({"casing_depth": 0.01}, "casing_thickness"), ({"casing_thickness": 0.02}, "casing_thickness"),
+                            ({"operation": "SLIDING_TO_LEFT", "transom_offset": 2.1, "transom_thickness": 0.12}, "twice the lining")):
             self.refused(cs, dict({"tool": "edit_fill_type", "type": "new-1"}, **more), words)
         cs.apply([{"tool": "define_type", "kind": "window", "name": "F1", "layers": None, "predefined_type": None}])
         self.refused(cs, {"tool": "edit_fill_type", "type": "new-4", "casing_thickness": 0.07}, "a door type's")

@@ -42,7 +42,7 @@ CONSTANTS = {"max_ids": CS.MAX_IDS, "max_parents": CS.MAX_PARENTS, "max_rooms": 
 VALUE_LISTS = {"roof_shapes": list(CS.ROOF_TYPES), "material_categories": list(CS.MATERIAL_CATEGORIES),
                "layer_roles": list(CS.LAYER_ROLES), "statuses": list(CS.STATUSES), "door_operations": list(CS.DOOR_OPERATIONS),
                "window_partitions": list(CS.WINDOW_PARTITIONS), "element_classes": list(CS.ELEMENT_CLASSES),
-               "drawing_views": list(CS.DRAWING_VIEWS), "document_statuses": list(CS.DOCUMENT_STATUSES),
+               "drawing_views": list(CS.DRAWING_VIEWS), "document_statuses": list(CS.DOCUMENT_STATUSES), "drawing_annotations": list(CS.SIGNS),
                "element_statuses": list(CS.ELEMENT_STATUSES), "task_types": list(CS.TASK_TYPES),
                "spatial_classes": list(CS.SPATIAL_CLASSES), "group_classes": list(CS.GROUP_CLASSES), "flow_directions": list(CS.FLOW_DIRECTIONS),
                "schedule_types": list(CS.SCHEDULE_TYPES), "calendar_types": list(CS.CALENDAR_TYPES), "sequence_types": list(CS.SEQUENCE_TYPES),
@@ -4452,7 +4452,7 @@ class PropertyLineTest(unittest.TestCase):
         for op, words in (({}, "one of them"), ({"outline": self.PLOT, "points": [[0, 0], [1, 0]]}, "one of them"),
                           ({"outline": [[0, 0], [1, 1]]}, "at least three"), ({"points": [[0, 0]]}, "at least two"),
                           ({"outline": [[0, 0], [2, 2], [2, 0], [0, 2]]}, "crosses itself"), ({"points": [[0, 0], [2, 2], [2, 0], [0, 2]]}, "crosses itself"),
-                          ({"points": [[0, 0], [0, 0], [1, 0]]}, "the same"), ({"points": [[0, 0], [1, 0]], "kind": "fence"}, "boundary or setback"),
+                          ({"points": [[0, 0], [0, 0], [1, 0]]}, "the same"), ({"points": [[0, 0], [1, 0]], "kind": "fence"}, "boundary, setback or easement"),
                           ({"points": [[0, 0], [1]]}, "points must be [x, y]")):
             with self.subTest(words):
                 with self.assertRaises(core.ModelOpsError) as caught:
@@ -5708,7 +5708,7 @@ class DrawingTest(unittest.TestCase):
         self.assertIn("no drawing named", str(caught.exception))
 
     def test_other_operations(self):
-        """delete_elements refuses a drawing, and a labelled wall deleted leaves its label without an element; a copy of an element
+        """delete_elements refuses a drawing, and a deleted wall takes the label that names it alone along (1.78.0); a copy of an element
         joins none of its drawings, and copy_building copies no drawing (a view of the original) and says so."""
         model, cs = self.model()
         with self.assertRaises(core.ModelOpsError) as caught:
@@ -5723,7 +5723,7 @@ class DrawingTest(unittest.TestCase):
         self.assertTrue(any("drawings and their labels" in n for n in cs.notes), cs.notes)
         cs.apply([{"tool": "delete_elements", "ids": ["new-1"], "confirm": True}])
         facts = cs.drawing_facts("Plan 1, 1:100")
-        self.assertEqual((facts["members"], facts["labels"][0]["element"], len(facts["labels"])), (None, None, 2))
+        self.assertEqual((facts["members"], [x["element"] for x in facts["labels"]]), (None, [None]))
         self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
         self.assertEqual(rule_errors(model), [])
 

@@ -1366,7 +1366,7 @@
   }
  ],
  "made_with": {
-  "core": "1.76.0",
+  "core": "1.79.0",
   "ifcopenshell": "0.9.0.post1",
   "python": "3.13"
  },
@@ -2938,109 +2938,109 @@
    [
     29,
     1,
-    "IfcSpace",
+    "IfcRelConnectsPathElements",
     "3KjlPpLtc8KhiYRuDwjfDI"
    ],
    [
     29,
     2,
-    "IfcSpace",
+    "IfcRelConnectsPathElements",
     "3Zv1iejV_EDAQRV_P$08bD"
    ],
    [
     29,
     3,
-    "IfcRelAggregates",
+    "IfcRelConnectsPathElements",
     "3tknTWLOU5QPY2x4IYDyYO"
    ],
    [
     29,
     4,
-    "IfcElementQuantity",
+    "IfcRelConnectsPathElements",
     "1kiVfZdI_Age7pFQMzu4Ii"
    ],
    [
     29,
     5,
-    "IfcRelDefinesByProperties",
+    "IfcRelConnectsPathElements",
     "2JtQBBsgI7qQeRQ5p3vxZz"
    ],
    [
     29,
     6,
-    "IfcPropertySet",
+    "IfcRelConnectsPathElements",
     "2DdsgJ05IAVAUJStoKCg88"
    ],
    [
     29,
     7,
-    "IfcRelDefinesByProperties",
+    "IfcRelConnectsPathElements",
     "3G6oDOGYEBmPbATb5KlAXl"
    ],
    [
     29,
     8,
-    "IfcRelSpaceBoundary1stLevel",
+    "IfcRelConnectsPathElements",
     "1PWpAxpK_4nRD37EyuFKa3"
    ],
    [
     29,
     9,
-    "IfcRelSpaceBoundary1stLevel",
+    "IfcRelConnectsPathElements",
     "3aA3n7XecFteVJ_$yGwn0L"
    ],
    [
     29,
     10,
-    "IfcRelSpaceBoundary1stLevel",
+    "IfcRelConnectsPathElements",
     "1ZrioW$DU9QP_B90nMHTpR"
    ],
    [
     29,
     11,
-    "IfcRelSpaceBoundary1stLevel",
+    "IfcRelConnectsPathElements",
     "0fPIkt_xU1geQ_EKPug2YG"
    ],
    [
     29,
     12,
-    "IfcRelSpaceBoundary1stLevel",
+    "IfcRelConnectsPathElements",
     "14AnSGVdo1Nwm2h6IMLZh1"
    ],
    [
     29,
     13,
-    "IfcRelSpaceBoundary1stLevel",
+    "IfcSpace",
     "2xS_KWrdcAv9KZ0szPqvRi"
    ],
    [
     29,
     14,
-    "IfcRelSpaceBoundary1stLevel",
+    "IfcSpace",
     "3SK0UIVik8WQdj00MAEbS3"
    ],
    [
     29,
     15,
-    "IfcRelSpaceBoundary1stLevel",
+    "IfcRelAggregates",
     "2ozTz1lUoBgejHqGQbsB$n"
    ],
    [
     29,
     16,
-    "IfcRelSpaceBoundary1stLevel",
+    "IfcElementQuantity",
     "0kLAC66Kk57Qkjya1qGjTz"
    ],
    [
     29,
     17,
-    "IfcRelSpaceBoundary1stLevel",
+    "IfcRelDefinesByProperties",
     "3mmwVfl5ACHRlYVHK4_yqK"
    ],
    [
     29,
     18,
-    "IfcElementQuantity",
+    "IfcPropertySet",
     "1ZGt5tzWwAdu0s$EIV4NU0"
    ],
    [
@@ -3052,13 +3052,13 @@
    [
     29,
     20,
-    "IfcPropertySet",
+    "IfcRelSpaceBoundary1stLevel",
     "3980eycLQEwA9FD4JJ6r_8"
    ],
    [
     29,
     21,
-    "IfcRelDefinesByProperties",
+    "IfcRelSpaceBoundary1stLevel",
     "31wk6JgCs7Oxk_GWfG3Wsp"
    ],
    [
@@ -3112,14 +3112,86 @@
    [
     29,
     30,
-    "IfcRelSpaceBoundary1stLevel",
+    "IfcElementQuantity",
     "2OFURC2N231vs0MHQdIhVN"
    ],
    [
     29,
     31,
-    "IfcRelSpaceBoundary1stLevel",
+    "IfcRelDefinesByProperties",
     "172d$AuacA6vnu2ramJw2s"
+   ],
+   [
+    29,
+    32,
+    "IfcPropertySet",
+    "3sbTPLsW60lvv4bU$dCUMm"
+   ],
+   [
+    29,
+    33,
+    "IfcRelDefinesByProperties",
+    "3uYf6ZZ6o3nwHyF92TgmDN"
+   ],
+   [
+    29,
+    34,
+    "IfcRelSpaceBoundary1stLevel",
+    "2Q_8cWoPg7c962nK3HAfs7"
+   ],
+   [
+    29,
+    35,
+    "IfcRelSpaceBoundary1stLevel",
+    "1rwTuM7EsFDv9D5UC1quGn"
+   ],
+   [
+    29,
+    36,
+    "IfcRelSpaceBoundary1stLevel",
+    "173mR6VCs0KBuaj6sVb3Fo"
+   ],
+   [
+    29,
+    37,
+    "IfcRelSpaceBoundary1stLevel",
+    "1To$DlopE3Xf32dATxtEz5"
+   ],
+   [
+    29,
+    38,
+    "IfcRelSpaceBoundary1stLevel",
+    "28F5_G7yk1NhhQkp90X5oH"
+   ],
+   [
+    29,
+    39,
+    "IfcRelSpaceBoundary1stLevel",
+    "0McbG90cw6Avl861DJtR1q"
+   ],
+   [
+    29,
+    40,
+    "IfcRelSpaceBoundary1stLevel",
+    "2NOHiLCgY7hRqX4A5bVlpV"
+   ],
+   [
+    29,
+    41,
+    "IfcRelSpaceBoundary1stLevel",
+    "3JtrbjGb2FGRS0WN8VOtIl"
+   ],
+   [
+    29,
+    42,
+    "IfcRelSpaceBoundary1stLevel",
+    "0KAtNT2rsB8QywMVfHLMgq"
+   ],
+   [
+    29,
+    43,
+    "IfcRelSpaceBoundary1stLevel",
+    "0$ewJoPhYD6BnTLxHX18ML"
    ],
    [
     30,
@@ -3418,73 +3490,73 @@
    [
     0,
     1,
-    "IfcRelConnectsPathElements",
+    "IfcElementQuantity",
     "0KbQNVn3U1HPVwx3vbxPG0"
    ],
    [
     0,
     2,
-    "IfcRelConnectsPathElements",
+    "IfcRelDefinesByProperties",
     "0Q$Vxzki_7_QLHQveeL3jt"
    ],
    [
     0,
     3,
-    "IfcRelConnectsPathElements",
+    "IfcElementQuantity",
     "0JdL1n8Kk5BezWmzb4A$Vk"
    ],
    [
     0,
     4,
-    "IfcRelConnectsPathElements",
+    "IfcRelDefinesByProperties",
     "2ug5kIpiMAHAiMG$6cUG1C"
    ],
    [
     0,
     5,
-    "IfcRelConnectsPathElements",
+    "IfcElementQuantity",
     "3kwEnOh3g9JRWTP50$Fjyu"
    ],
    [
     0,
     6,
-    "IfcRelConnectsPathElements",
+    "IfcRelDefinesByProperties",
     "1kLrlD$QgBHQJArheKhgJ5"
    ],
    [
     0,
     7,
-    "IfcRelConnectsPathElements",
+    "IfcElementQuantity",
     "3I5MChr7UEaOcoJ3_gpu$H"
    ],
    [
     0,
     8,
-    "IfcRelConnectsPathElements",
+    "IfcRelDefinesByProperties",
     "0_RcPj$TM4bBqkoKsU0IcP"
    ],
    [
     0,
     9,
-    "IfcRelConnectsPathElements",
+    "IfcElementQuantity",
     "2cN4iLPPE02u9Dcb4MI$1E"
    ],
    [
     0,
     10,
-    "IfcRelConnectsPathElements",
+    "IfcRelDefinesByProperties",
     "3xPU8ly4sDmw8RjKGv_FYU"
    ],
    [
     0,
     11,
-    "IfcRelConnectsPathElements",
+    "IfcElementQuantity",
     "1kt4hs$g2FOw6GZKJd3I8z"
    ],
    [
     0,
     12,
-    "IfcRelConnectsPathElements",
+    "IfcRelDefinesByProperties",
     "2c02fP_5o0QAs3ex7K6IRi"
    ],
    [
@@ -3730,79 +3802,79 @@
    [
     0,
     53,
-    "IfcElementQuantity",
+    "IfcPropertySet",
     "1bvLsUSAw0CwBQOtb1xlcM"
    ],
    [
     0,
     54,
-    "IfcRelDefinesByProperties",
+    "IfcPropertySet",
     "2HomlI5rY3IwFNcqrFWd1V"
    ],
    [
     0,
     55,
-    "IfcElementQuantity",
+    "IfcPropertySet",
     "3Z4j03PTo5MxIFPfgF5Nqs"
    ],
    [
     0,
     56,
-    "IfcRelDefinesByProperties",
+    "IfcPropertySet",
     "2KUE50C8A188HVh4thFwJf"
    ],
    [
     0,
     57,
-    "IfcElementQuantity",
+    "IfcRelDefinesByProperties",
     "07w$YmOAoF9Q06kZGS92_F"
    ],
    [
     0,
     58,
-    "IfcRelDefinesByProperties",
+    "IfcPropertySet",
     "0l1EbTNpYESgsBcnI9dhb3"
    ],
    [
     0,
     59,
-    "IfcElementQuantity",
+    "IfcRelDefinesByProperties",
     "3fuMY_T_U0A8NX2fTAdTDU"
    ],
    [
     0,
     60,
-    "IfcRelDefinesByProperties",
+    "IfcPropertySet",
     "2frib8uv6EfPDJoUovdO1q"
    ],
    [
     0,
     61,
-    "IfcElementQuantity",
+    "IfcRelDefinesByProperties",
     "3vcrq4nk6BIhHBv0iD23Ym"
    ],
    [
     0,
     62,
-    "IfcRelDefinesByProperties",
+    "IfcPropertySet",
     "3b2Ob32LA8HvCAV4pQYNiD"
    ],
    [
     0,
     63,
-    "IfcElementQuantity",
+    "IfcRelDefinesByProperties",
     "1j2mPqk92BVubV1DtXiwZv"
    ],
    [
     0,
     64,
-    "IfcRelDefinesByProperties",
+    "IfcPropertySet",
     "3SZMGXRrY9nvbv5syWpAst"
    ],
    [
     0,
     65,
-    "IfcPropertySet",
+    "IfcRelDefinesByProperties",
     "118cT7GOE88OQ0bZbiABO3"
    ],
    [
@@ -3814,7 +3886,7 @@
    [
     0,
     67,
-    "IfcPropertySet",
+    "IfcRelDefinesByProperties",
     "0$wNCN286CsvDYdt0c7kfp"
    ],
    [
@@ -3936,78 +4008,6 @@
     87,
     "IfcRelDefinesByProperties",
     "0O07Bqf9MEcgzJXISqJCam"
-   ],
-   [
-    0,
-    88,
-    "IfcPropertySet",
-    "3NgJyqt5oFyvvFpAlHm0bz"
-   ],
-   [
-    0,
-    89,
-    "IfcRelDefinesByProperties",
-    "2amaINEYcB4e1fhOtH$1bf"
-   ],
-   [
-    0,
-    90,
-    "IfcPropertySet",
-    "2InRxlRpw7xQCw844weIQT"
-   ],
-   [
-    0,
-    91,
-    "IfcRelDefinesByProperties",
-    "0WMFl0R_I80BbZGWXHxVuU"
-   ],
-   [
-    0,
-    92,
-    "IfcPropertySet",
-    "2tV0KW3bQ22AwNzFrwnqQH"
-   ],
-   [
-    0,
-    93,
-    "IfcRelDefinesByProperties",
-    "1ec_5KdbwC0uB0NX74xuAI"
-   ],
-   [
-    0,
-    94,
-    "IfcPropertySet",
-    "2SDAgFpmY6CP7OsyENiXR6"
-   ],
-   [
-    0,
-    95,
-    "IfcRelDefinesByProperties",
-    "05B0yfTSQ1whV5Sx9zM_WB"
-   ],
-   [
-    0,
-    96,
-    "IfcPropertySet",
-    "178m6$NRgFru2c1NJB8mKm"
-   ],
-   [
-    0,
-    97,
-    "IfcRelDefinesByProperties",
-    "01BM5D2C_9QBAJ2LrsU2EX"
-   ],
-   [
-    0,
-    98,
-    "IfcPropertySet",
-    "2zbQ9ljy_EsQy72UpNjW9_"
-   ],
-   [
-    0,
-    99,
-    "IfcRelDefinesByProperties",
-    "2J$bOgffMDyggno7_u1FO2"
    ]
   ]
  }

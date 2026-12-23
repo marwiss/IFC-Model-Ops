@@ -323,7 +323,6 @@ class LeaningWallTest(GeometryTest):
         self.refused([wall([0, 0], [4, 0], slant=50)], "at most 45 degrees")
         self.refused([wall([0, 0], [4, 0], slant=20), opening("new-1", depth=0.05)], "leans")
         self.refused([wall([0, 0], [4, 0]), opening("new-1", depth=0.05), {"tool": "edit_element", "id": "new-1", "slant": 10}], "recess")
-        self.refused([wall([0, 0], [4, 0], slant=20), {"tool": "create_coverings", "predefined_type": "CLADDING", "ids": ["new-1"], "thickness": 0.02, "side": "left"}], "leans")
 
 
 class CurvedWallTest(GeometryTest):
@@ -415,8 +414,7 @@ class CurvedWallTest(GeometryTest):
         slab = {"tool": "create_slab", "storey": "Plan 2", "outline": [[0, 0], [6, 0], [6, 4], [0, 4]], "thickness": 0.2}
         for step in ({"tool": "split_wall", "id": "new-1", "at": 1}, {"tool": "merge_walls", "ids": ["new-1", "new-2"]},
                      {"tool": "align_walls", "ids": ["new-1"], "to": "new-2", "side": "centre"}, {"tool": "extend_walls", "ids": ["new-1"], "to": "new-3"},
-                     {"tool": "create_footings", "ids": ["new-1"], "width": 0.5, "depth": 0.3, "name": None, "type": None},
-                     {"tool": "create_coverings", "predefined_type": "CLADDING", "ids": ["new-1"], "thickness": 0.02, "side": "left"}):
+                     {"tool": "create_footings", "ids": ["new-1"], "width": 0.5, "depth": 0.3, "name": None, "type": None}):
             with self.subTest(step["tool"]):
                 self.refused([self.arc(), wall([4, 0], [8, 0]), slab, step], "curved")
 
@@ -489,6 +487,24 @@ class PitchedRoofTest(GeometryTest):
             self.assertAlmostEqual(max(p[2] for p in measure(cs.refs[ref])[1]), 3 + 2 * math.tan(math.radians(30)), 2)
             self.assertAlmostEqual(measure(cs.refs[ref])[0], quantities(cs.refs[ref])["NetVolume"], 3)
         self.refused(steps + [{"tool": "extend_walls", "ids": ["new-3"], "to": "new-4"}], "valley")
+
+    def test_corner_in_the_valley(self):
+        """The walls of an L: the corner under the valley is mitred, and walls extended in the step that draws them end as those extended after it (1.77.0)."""
+        c = [[0.15, 0.15], [9.85, 0.15], [9.85, 3.85], [3.85, 3.85], [3.85, 8.85], [0.15, 8.85]]
+        steps = [wall(p, c[(i + 1) % 6], thickness=0.3) for i, p in enumerate(c)] + [self.roof([[0, 0], [10, 0], [10, 4], [4, 4], [4, 9], [0, 9]], [30] * 6)]
+        extend = lambda ids, to: {"tool": "extend_walls", "ids": ids, "to": to}
+        refs = ["new-%d" % (i + 1) for i in range(6)]
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs = made(steps + [extend(refs, "new-7")], schema)
+                self.assertEqual([n for n in cs.notes if "mitred" in n], ["walls new-3 'Wall' and new-4 'Wall' were mitred where they meet under the valley of roof #%d" % cs.refs["new-7"].id()])
+                later, first = made(steps, schema)
+                core.ChangeSet(later).apply([extend([first.refs[r].GlobalId for r in refs], first.refs["new-7"].GlobalId)])
+                for r in refs:
+                    volume, points = measure(cs.refs[r])
+                    self.assertEqual((round(volume, 4), sorted(points)), (round(measure(first.refs[r])[0], 4), sorted(measure(first.refs[r])[1])), r)
+                    self.assertAlmostEqual(volume, quantities(cs.refs[r])["NetVolume"], 2)
+                self.assertEqual(rule_errors(model), [])
 
     def test_typed_and_lifted(self):
         model, cs = made([{"tool": "define_type", "kind": "roof", "name": "Tak", "layers": [{"material": "Wood", "thickness": 0.2}]}, self.roof(self.L, [40, 25, 30, 30, 25, 40], thickness=None, type="new-1")])
@@ -1156,6 +1172,17 @@ class TypeEditTest(GeometryTest):
                 self.sound(model, cs.refs["new-2"])
         self.refused([{"tool": "define_type", "kind": "wall", "name": "W", "predefined_type": None, "layers": layers}], "layer 2: thickness must be greater", "IFC2X3")
         self.refused([{"tool": "define_type", "kind": "wall", "name": "W", "predefined_type": None, "layers": layers[1:2]}], "needs a layer with a thickness")
+
+
+class JoinedFirstTest(unittest.TestCase):
+    def test_rooms_read_the_walls_as_joined(self):
+        """create_spaces after walls of the same change set gives the rooms it gives after them (1.77.0): an inner wall that ends short of the wall's face reaches it."""
+        steps = [wall([0, 0], [6, 0], thickness=0.3), wall([6, 0], [6, 4], thickness=0.3), wall([6, 4], [0, 4], thickness=0.3), wall([0, 4], [0, 0], thickness=0.3), wall([3, 0.18], [3, 3.82], thickness=0.1)]
+        rooms = {"tool": "create_spaces", "storey": "Plan 1", "rooms": None, "height": 2.6, "default_name": "R{n}"}
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, _cs = made(steps + [rooms], schema)
+                self.assertEqual([round(quantities(s)["NetFloorArea"], 4) for s in model.by_type("IfcSpace")], [2.8 * 3.7] * 2)
 
 
 if __name__ == "__main__":

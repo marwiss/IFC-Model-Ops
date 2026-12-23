@@ -259,6 +259,39 @@ class ApplyTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual((result["errors"][0]["code"], result["errors"][0]["field"]), ("validation_error", "steps[0].thickness"))
 
+    def test_types_of_a_library_file(self):
+        """append_type, update_type and lift_type take a type from an .ifc file given with --library (1.78.0)."""
+        lib = self.path("Types.ifc")
+        door = {"tool": "define_type", "kind": "door", "name": "D9"}
+        model = core.new_model()
+        core.ChangeSet(model).apply([door])
+        model.write(lib)
+        guid = model.by_type("IfcDoorType")[0].GlobalId
+        out, again, steps = self.path("out.ifc"), self.path("again.ifc"), self.path("take.json")
+        self.write(steps, [{"tool": "append_type", "library": "Types", "type": "D9"}])
+        code, result = run("apply", self.base, steps, "-o", out, "--library", lib)
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["refs"]["new-1"], guid)
+        self.assertEqual(run("apply", self.base, steps, "--dry-run", "--library", "Mine=" + lib)[1]["errors"][0]["code"], "not_found")
+        e = run("apply", self.base, steps, "--dry-run")[1]["errors"][0]
+        self.assertEqual((e["code"], e["field"]), ("not_found", "steps[0].library"))
+        model.by_guid(guid).Description = "Oak"
+        model.write(lib)
+        self.write(steps, [{"tool": "update_type", "id": guid, "library": "Mine"}])
+        code, result = run("apply", out, steps, "-o", again, "--library", "Mine=" + lib)
+        self.assertEqual(code, 0, result)
+        import ifcopenshell
+        taken = ifcopenshell.open(again)  # held: its instances are gone with it
+        self.assertEqual(taken.by_guid(guid).Description, "Oak")
+        self.write(steps, [{"tool": "lift_type", "library": "Types", "type": guid}])
+        code, result = run("apply", self.base, steps, "-o", again, "--library", lib)
+        self.assertEqual(code, 0, result)
+        taken = ifcopenshell.open(again)
+        self.assertEqual(taken.by_guid(guid).HasContext[0].RelatingContext.is_a(), "IfcProjectLibrary")
+        for given, code in ((["--library", lib, "--library", lib], "usage_error"), (["--library", self.path("none.ifc")], "file_error"), (["--library", "X=" + self.steps], "invalid_path")):
+            got, result = run("apply", self.base, steps, "--dry-run", *given)
+            self.assertEqual((got, result["errors"][0]["code"]), (2, code))
+
     def test_usage_and_file_errors(self):
         code, result = run("apply", self.base, self.steps)
         self.assertEqual((code, result["errors"][0]["code"]), (2, "usage_error"))
@@ -380,6 +413,20 @@ class McpTest(unittest.TestCase):
             self.assertEqual(self.mcp.call("save_model", session=session, path=out)["structuredContent"]["path"], out)
             import ifcopenshell
             self.assertEqual([w.GlobalId for w in ifcopenshell.open(out).by_type("IfcWall")], [applied["refs"]["new-1"]])
+
+            lib = os.path.join(tmp, "types.ifc")
+            types = core.new_model()
+            core.ChangeSet(types).apply([{"tool": "define_type", "kind": "door", "name": "D9"}])
+            types.write(lib)
+            take = [{"tool": "append_type", "library": "Types", "type": "D9"}]
+            for tool in ("preview_changeset", "apply_changeset"):
+                took = self.mcp.call(tool, session=session, steps=take, libraries={"Types": lib})
+                self.assertFalse(took["isError"], took)
+                self.assertEqual(took["structuredContent"]["refs"]["new-1"], types.by_type("IfcDoorType")[0].GlobalId)
+            error = self.mcp.call("apply_changeset", session=session, steps=take, libraries={"Types": out + "x"})["structuredContent"]["error"]
+            self.assertEqual((error["code"], error["field"]), ("invalid_path", "libraries.Types"))
+            error = self.mcp.call("apply_changeset", session=session, steps=take)["structuredContent"]["error"]
+            self.assertEqual((error["code"], error["field"]), ("not_found", "steps[0].library"))
 
             self.assertTrue(self.mcp.call("close_model", session=session)["structuredContent"]["closed"])
             error = self.mcp.call("model_facts", session=session)["structuredContent"]["error"]

@@ -872,6 +872,35 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Cladding that follows its wall** (1.76.0, catalogue 1.66.0): `update_coverings` also fits a wall's IfcCovering CLADDING, named itself
   or by its wall: its length along the wall and past the outer corners, its height, its holes for the openings and its place on the wall's
   face, keeping its GlobalId, type, layers and colours. `under_slab` takes it up to the wall's whole height.
+- **Walls that keep their corners** (1.77.0, catalogue 1.67.0): `follow` in `transform_elements` and `edit_element` takes the walls joined to
+  a moved one along, each along its own line. Walls drawn in a change set are joined before `extend_walls` and `create_spaces` read them,
+  and a corner under a roof's valley is mitred. `change_type` gives columns, beams, footings, coverings and roof slabs the new type's shape.
+- **Beams and footings by their edges** (1.77.0, catalogue 1.67.0): `shape.line` lays a lying profile by its top, middle or bottom, written as
+  the CardinalPoint where the profile is a type's, and `below` puts a strip footing's top under the wall's base.
+- **Schedules in working time** (1.77.0, catalogue 1.67.0): `worktime` counts a task's duration or a sequence's lag in the days its work
+  calendar works, and a task keeps it when it moves. `copy_work_schedule` copies a whole schedule in one step, such as a baseline.
+  `edit_cost_item` moves an item to another item, another schedule or before an item.
+- **The plot's lines** (1.77.0, catalogue 1.67.0): `create_property_line` draws an easement too, and works a setback line out of distances to
+  the boundary's sides. `edit_property_line` draws a line anew in place, and the setback lines of a boundary with it.
+- **Merging and upgrading** (1.77.0): `merge_models(..., units="convert")` converts a model with other units to the base's in a copy; the refusal
+  without it has the code `units`. `migrate_schema` turns IFC2X3's ePSet_MapConversion and ePSet_ProjectedCRS into IfcMapConversion.
+- **Signs on drawings** (1.78.0, catalogue 1.68.0): `annotations` of `create_drawing` and `update_drawing` writes breaklines, revision
+  clouds, stair and fall arrows, level marks, angles, radii, diameters and lines as an IfcAnnotation each, with a text where it has one;
+  `drawing_facts` reads them. A drawing's label that names only elements being deleted goes with them.
+- **Coverings that fit more** (1.78.0, catalogue 1.68.0): `create_coverings` clads walls that curve or lean, and `update_coverings` fits those
+  claddings, and insulation and membranes to their slabs. `compute_quantities` takes their thickness out from the wall.
+- **Frames under a roof** (1.78.0, catalogue 1.68.0): `create_wall_framing` cuts the studs to the roof's slopes, lays the top plates along
+  them, and frames a leaning wall. `create_stirrups` also takes a beam or a column that its type draws.
+- **What follows a change** (1.78.0, catalogue 1.68.0): the second-level space boundaries of `compute_space_boundaries` follow the walls, slabs,
+  openings and rooms. A copied assembly's parts keep each their storey, `update_alike_assemblies` keeps a mirrored assembly mirrored, and a
+  storey without Elevation has its height over its building.
+- **Libraries from the command line** (1.78.0): `--library` of `apply` and `libraries` of the MCP server's change sets open the files that
+  `append_type`, `update_type`, `lift_type` and `append_element` take from.
+- **Splitting what is clipped, built up or drained** (1.79.0, catalogue 1.69.0): `split_slab` splits a slab that `clip_elements` clipped and
+  clips its parts again, divides flat plates and parts across the line, keeps beams and bars whole with `across`, and takes `drains` for
+  a part of a slab with falls that would have none.
+- **Sliding doors with a light above and casings** (1.79.0, catalogue 1.69.0): `define_type` and `edit_fill_type` take a transom and casings
+  for them too, and a casing on the other side of a lining shallower than the wall stands on the wall's face.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
@@ -894,8 +923,8 @@ The command line, `ifc-model-ops` (or `python -m ifc_model_ops_cli`):
     ifc-model-ops ops [--json]                       the catalogue's operations: name, effect and since
     ifc-model-ops describe create_wall               an operation's schema, limits and examples, as JSON
     ifc-model-ops check steps.json                   the steps against the catalogue's schemas and limits, without a model
-    ifc-model-ops apply in.ifc steps.json -o out.ifc [--changeset-id ID] [--dry-run]
-    ifc-model-ops merge base.ifc other.ifc... -o out.ifc [--guid-conflict new|base|other] [--placement map|origin]
+    ifc-model-ops apply in.ifc steps.json -o out.ifc [--changeset-id ID] [--dry-run] [--library [NAME=]types.ifc]...
+    ifc-model-ops merge base.ifc other.ifc... -o out.ifc [--guid-conflict new|base|other] [--placement map|origin] [--units same|convert]
                        [--merge-named all|materials,material_sets,types,classifications]
 
 A steps file is a JSON list of steps, each `{"tool": <operation>, ...its arguments}` as in a change set, or an object with that
@@ -904,7 +933,9 @@ prints JSON: per step what it created (with the ref and the GlobalId), changed a
 findings on its elements; `after_steps` for the work after the steps (joins, quantities); `refs`, each ref's GlobalId; `summary`,
 the classes and counts created, changed and deleted; the core's `notes`; and the findings of the schema check of the whole model.
 `--dry-run` applies in memory and writes nothing. With `--changeset-id` the new GlobalIds are derived from the id, so that a
-replay gives the same ones and a change set applied once is refused the second time. `merge` merges the files with
+replay gives the same ones and a change set applied once is refused the second time. `--library` opens an .ifc file that steps take
+types and elements of (`append_type`, `update_type`, `lift_type`, `append_element`), under NAME or the file's name without .ifc, which
+a step gives in `library` (1.78.0); the file is only read. `merge` merges the files with
 `merge_models` (above), the first as the base and the others in their order, writes the result and prints the report as JSON with
 `ok` and `output`. The exit code is 0 when all went well, 1 when the catalogue or the core refused a step or the models, and 2 for
 a usage or file error. `--version` and `--help` show the attribution.
@@ -915,9 +946,9 @@ alone. Its tools:
 
 - `list_operations` and `describe_operation {name}`: the catalogue.
 - `open_model {path}`: an .ifc file opened in a session; returns the session id, the schema and the storeys.
-- `preview_changeset {session, steps, changeset_id}`: the steps applied to a copy of the model, reported as `apply` reports
-  them; the model stays as it was.
-- `apply_changeset {session, steps, changeset_id}`: the same applied to the session's model, all steps or, when one is refused,
+- `preview_changeset {session, steps, changeset_id, libraries}`: the steps applied to a copy of the model, reported as `apply` reports
+  them; the model stays as it was. `libraries` is {name: path} of the .ifc files that steps name in `library` (1.78.0).
+- `apply_changeset {session, steps, changeset_id, libraries}`: the same applied to the session's model, all steps or, when one is refused,
   none.
 - `save_model {session, path}`: the model written to an .ifc file; `model_facts {session}`: the core's `facts`;
   `close_model {session}`.
