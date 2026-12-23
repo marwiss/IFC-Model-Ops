@@ -264,7 +264,7 @@ def check_operation(op, i, limits, enums):
 
 REF = re.compile(r"^new-([1-9][0-9]*)$")
 # The fields that name an element, as the examples use them.
-NAMING = ("id", "ids", "wall_id", "slab_id", "to", "by", "part_of", "whole", "element", "port", "other", "origin_port", "realizing_element")
+NAMING = ("outlet", "id", "ids", "wall_id", "slab_id", "to", "by", "part_of", "whole", "element", "port", "other", "origin_port", "realizing_element")
 # The operations that repair or rearrange a file another program made: their examples speak of that file, not of the change set's model.
 OTHER_MODEL = ("attach_fill", "rebase_coordinates", "merge_storeys", "edit_storey", "adopt_guids", "renew_guids", "remove_representation", "rebuild_as_extrusion", "merge_stacked",
                "repair_geometry", "move_spatial")
