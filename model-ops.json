@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.55.0",
+  "catalogue": "1.56.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -305,7 +305,8 @@
     "max_longitude": {"value": 180, "unit": "deg", "applies": "both", "where": "set_site: longitude, from -180 to 180"},
     "max_terrain_points": {"value": 100000, "unit": "count", "applies": "both", "where": "create_terrain and create_geographic_element: the points of the terrain, a grid's heights with its nulls counted"},
     "max_terrain_triangles": {"value": 200000, "unit": "count", "applies": "both", "where": "create_terrain and create_geographic_element: the triangles of the terrain"},
-    "max_terrain_slope": {"value": 10, "unit": "ratio", "applies": "both", "where": "cut_terrain: slope, the gradient of the ground round the level as a ratio of rise to run"},
+    "max_terrain_slope": {"value": 10, "unit": "ratio", "applies": "both", "where": "cut_terrain and grade_terrain: slope, the gradient of the ground round the level, or beside the road, as a ratio of rise to run"},
+    "max_terrain_section": {"value": 50, "unit": "count", "applies": "both", "where": "grade_terrain: the points of section"},
     "max_keep": {"value": 100, "unit": "count", "applies": "both", "where": "cut_terrain: keep, the outlines whose ground the band leaves as it is"},
     "max_mesh_points": {"value": 20000, "unit": "count", "applies": "both", "where": "create_existing_building: the points of mesh"},
     "max_mesh_triangles": {"value": 40000, "unit": "count", "applies": "both", "where": "create_existing_building: the triangles of mesh"},
@@ -6290,6 +6291,55 @@
       ]
     },
     {
+      "name": "grade_terrain",
+      "since": "1.56.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Form a terrain (IfcGeographicElement TERRAIN) under and beside a road along a line.",
+      "description": "Form the ground of a terrain (id: create_terrain's ref, or the id or GlobalId of an IfcGeographicElement TERRAIN whose body is one triangulated surface) along a line, in place: it keeps its GlobalId. The line is alignment (an IfcAlignment's name, ref, id or GlobalId, IFC 4.3, with heights), or path ([[x, y, z]] in metres in the project's coordinates, for a drive or a ditch in IFC4 too); give one of them. section [[x, y]] is the ground across the line, metres to the left of it and metres over it, such as the underside of a road's lowest layer, [[-4.2, -0.7], [0, -0.6], [4.2, -0.7]]; its points lie apart across the line. The ground lies as the section from the distance from to the distance to along the line (metres; null: the whole line), and from the section's edges, and past both its ends, a slope of slope (rise over run, 0.667 for 1:1.5) goes up where the ground is higher and down where it is lower, until it meets it. The ground inside is laid anew, a row of points every two metres, against the ground that is left, so that the surface stays closed; outside it the terrain is as it was. The road itself is not made: sweep its layers with create_element's shape.alignment. A note gives the volumes taken away and filled, in all and for the road's own stretch without the slopes past its ends; earthworks true writes them in IFC 4.3 as cut_terrain does, an IfcEarthworksCut and an IfcEarthworksFill with their volumes. Refused where the terrain does not reach, or its ground is taken away (from and to give another stretch), where a slope does not meet the ground within 50 metres, and where a bend is tighter than the road and its slopes are wide.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "grade_terrain"},
+          "id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "alignment": {"type": ["integer", "string", "null"], "minimum": 1, "maxLength": 255},
+          "path": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, "minItems": 2, "maxItems": 500},
+          "from": {"type": ["number", "null"]},
+          "to": {"type": ["number", "null"]},
+          "section": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "minItems": 2, "maxItems": 50},
+          "slope": {"type": "number", "exclusiveMinimum": 0, "maximum": 10},
+          "earthworks": {"type": ["boolean", "null"]}
+        },
+        "required": ["tool", "id", "section", "slope"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {"type": ["integer", "string"]},
+          "alignment": {"type": ["integer", "string", "null"]},
+          "path": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}}},
+          "from": {"type": ["number", "null"]},
+          "to": {"type": ["number", "null"]},
+          "section": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+          "slope": {"type": "number"},
+          "earthworks": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": ["max_outline", "max_terrain_section", "max_terrain_slope", "max_terrain_points", "max_terrain_triangles"],
+      "examples": [
+        {
+          "tool": {"id": "new-36", "path": [[32, 5, 1], [38, 5, 1.1]], "section": [[-1, -0.3], [1, -0.3]], "slope": 0.667},
+          "operation": {"tool": "grade_terrain", "id": "new-36", "path": [[32, 5, 1], [38, 5, 1.1]], "section": [[-1, -0.3], [1, -0.3]], "slope": 0.667}
+        },
+        {
+          "tool": {"id": "1Fq8Wc3xT0vNb6Lr2Hk9sD", "alignment": "Access road", "from": 5, "to": 50, "section": [[-4.2, -0.7], [0, -0.6], [4.2, -0.7]], "slope": 0.667, "earthworks": true},
+          "operation": {"tool": "grade_terrain", "id": "1Fq8Wc3xT0vNb6Lr2Hk9sD", "alignment": "Access road", "from": 5, "to": 50, "section": [[-4.2, -0.7], [0, -0.6], [4.2, -0.7]], "slope": 0.667, "earthworks": true}
+        }
+      ]
+    },
+    {
       "name": "create_building",
       "since": "1.30.0",
       "effect": "create",
@@ -6521,7 +6571,7 @@
       "ref": "none",
       "server": true,
       "summary": "Take properties or quantities of given names out of one set of objects, types, materials or profiles.",
-      "description": "Take the properties (or quantities) named in properties out of the set named pset that each object or type of ids has of its own, never its type's set through it: a set the object shares with other objects is first made its own, so that the others keep theirs, and a set left without properties is removed. Since catalogue 1.43.0 also out of the sets of materials (materials: the model's materials by name, every material of a name, or STEP id) and profiles (profiles: by ProfileName or STEP id), named as set_properties names them, beside or instead of ids; a material's or a profile's set (IfcMaterialProperties, IFC2X3's IfcExtendedMaterialProperties, IfcProfileProperties) is its own alone, and one left without properties is removed. ids, materials, profiles or a mix are given. Each object, type, material and profile named must have its own set of the name holding every name given; otherwise the step is refused. A property of any kind goes, a list, a bounded value, a table, a reference or a complex property too. To change a value write it with set_properties instead; to take a whole set off use remove_psets. Only when the person asked for it in this conversation; confirm must be true to say so, and the person confirms again before approval. A note gives the counts.",
+      "description": "Take the properties (or quantities) named in properties out of the set named pset that each object or type of ids has of its own, never its type's set through it: a set the object shares with other objects is first made its own, so that the others keep theirs, and a set left without properties is removed. Since catalogue 1.43.0 also out of the sets of materials (materials: the model's materials by name, every material of a name, or STEP id) and profiles (profiles: by ProfileName or STEP id), named as set_properties names them, beside or instead of ids; a material's or a profile's set (IfcMaterialProperties, IFC2X3's IfcExtendedMaterialProperties, IfcProfileProperties) is its own alone, and one left without properties is removed. ids, materials, profiles or a mix are given. Each object, type, material and profile named must have its own set of the name holding every name given; otherwise the step is refused. A property of any kind goes, a list, a bounded value, a table, a reference or a complex property too. Since catalogue 1.56.0 quantities are taken out of a set of quantities whatever its name, such as BaseQuantities or a program's own; where an object has a set of properties and one of quantities of the same name, a name that begins with Qto_ and BaseQuantities mean the quantities, any other the properties. To change a value write it with set_properties instead; to take a whole set off use remove_psets. Only when the person asked for it in this conversation; confirm must be true to say so, and the person confirms again before approval. A note gives the counts.",
       "operation": {
         "type": "object",
         "properties": {

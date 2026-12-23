@@ -805,6 +805,11 @@ for every program that models through them: buttons and the mouse, code and AI, 
   of its own, such as a strip footing, a railing, a hedge or a guard rail, but not those with a form or a tool of their own (walls, slabs,
   stairs ...); `corners` of `join_walls` says for single corners which wall runs through, or another joint; and `append_element` takes the
   doors and windows in the element's openings along, with their types.
+- **The ground along a road** (1.65.0, catalogue 1.56.0): `grade_terrain` forms the terrain under a road along an alignment (IFC 4.3) or a
+  `path` in space: its `section` across the line, such as the underside of the lowest layer, and from its edges and past both ends a
+  `slope` up or down to the ground there is. The surface stays closed, is as it was outside, and keeps its GlobalId; notes, and `earthworks`
+  in IFC 4.3, give the cut and the fill. The road's own layers are swept with `create_element`.
+- **Quantities in sets of any name** (1.65.0): `remove_properties` takes quantities out of a set whatever its name, such as `BaseQuantities`.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

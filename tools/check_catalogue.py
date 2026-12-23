@@ -279,7 +279,7 @@ MAKES = {"define_type": "type", "append_type": "type", "lift_type": "type", "def
          "create_load_group": "load_group", "create_structural_load": "load", "create_resource": "resource", "create_objective": "objective"}
 # The kinds a ref may name, by field, and by operation and field where the operation takes fewer or more.
 TAKES = {"type": ("type",)}
-TAKES_BY_OPERATION = {("cut_terrain", "id"): ("terrain",), ("copy_building", "id"): ("building",), ("create_existing_building", "building"): ("building",), ("set_reference_designation", "designations.id"): ("type", "element", "terrain", "building"),
+TAKES_BY_OPERATION = {("cut_terrain", "id"): ("terrain",), ("grade_terrain", "id"): ("terrain",), ("grade_terrain", "alignment"): ("alignment",), ("copy_building", "id"): ("building",), ("create_existing_building", "building"): ("building",), ("set_reference_designation", "designations.id"): ("type", "element", "terrain", "building"),
                       ("update_drawing", "id"): ("annotation",), ("remove_drawing", "id"): ("annotation",),
                       ("create_phase", "sequence_after"): ("phase",), ("assign_phase", "phase"): ("phase",), ("remove_phase", "id"): ("phase",),
                       ("edit_type", "id"): ("type",), ("create_building", "site"): ("site", "spatial"), ("create_grid", "container"): ("site", "building", "spatial"),
