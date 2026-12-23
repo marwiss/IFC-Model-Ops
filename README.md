@@ -974,6 +974,11 @@ for every program that models through them: buttons and the mouse, code and AI, 
   does becomes longer or shorter, and there it stops; before, a segment across the move refused it. The step is refused, with nothing changed,
   when the move reaches equipment, a terminal, something nested in what stays or something another organisation answers for, when a segment would
   be too short, and when a loop would have to go two ways. A note names each pipe whose fall changed.
+- **A wall adds no context to the project** (1.86.1, catalogue 1.75.0): in a file without a Plan context a wall's axis is written in Model/Axis, as
+  before 1.82.0, and in Plan/Axis when the file has one. A Plan context made for the wall changed `IfcProject.RepresentationContexts`, so two
+  people who each drew a wall in the same version got a conflict when their versions were merged. A client gives a new model its Plan
+  context, with Axis and Annotation, from the start with `ChangeSet.new_plan_contexts()`. `create_context`, `create_property_line`, `create_plan_symbols`, `create_dimension` for a level
+  dimension outside a drawing, and `append_type`, `append_element` and `lift_type` of what has a plan representation still make it when it is missing.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
