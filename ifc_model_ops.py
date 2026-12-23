@@ -36110,6 +36110,8 @@ def _ifc_migrator(old, new):
             cls = class_of(element.is_a())
             if element.is_a("IfcQuantityCount") and "IfcQuantityNumber" in here and element.CountValue != int(element.CountValue):
                 cls = "IfcQuantityNumber"
+            if cls == "IfcStructuralLoadGroup" and "IfcStructuralLoadCase" in here and element.PredefinedType == "LOAD_CASE":
+                cls = "IfcStructuralLoadCase"  # a class of its own since IFC4
             return new_file.create_entity(cls, id=element.id())
 
         def old_name(self, was, cls, name):
@@ -36150,7 +36152,10 @@ def _ifc_migrator(old, new):
             held = getattr(element, was) if was else None
             kind = attribute.type_of_attribute()
             kind = kind.declared_type() if hasattr(kind, "declared_type") else None
-            if isinstance(held, (int, float, str)) and kind is not None and kind.as_select_type():  # a plain number that is one of several types now
+            if isinstance(held, (int, float, str)) and hasattr(kind, "as_select_type") and kind.as_select_type():  # a plain number that is one of several types now
+                if element.is_a("IfcBoundaryCondition") and held <= 0:  # IFC2X3's -1 is held and its 0 free, which IFC4 says by a truth value
+                    setattr(new_element, name, new_file.create_entity("IfcBoolean", held < 0))
+                    return
                 typed = next(a for a in source.declaration_by_name(element.is_a()).all_attributes() if a.name() == was).type_of_attribute().declared_type().name()
                 try:
                     setattr(new_element, name, new_file.create_entity(typed, held))
@@ -36161,6 +36166,9 @@ def _ifc_migrator(old, new):
                 if value:
                     lag = new_file.create_entity("IfcDuration", _migrate_duration(value * time_unit))
                     new_element.TimeLag = new_file.create_entity("IfcLagTime", LagValue=lag, DurationType="NOTDEFINED")
+                return
+            if name == "BenchmarkValues" and isinstance(value, ifcopenshell.entity_instance):  # one constraint, a list of them since IFC4
+                new_element.BenchmarkValues = [self.migrate(value, new_file)]
                 return
             try:
                 super().migrate_attribute(attribute, element, new_file, new_element, new_element_schema)
@@ -36264,6 +36272,18 @@ def _migrate_step(old, schema):
     migrator, class_of = _ifc_migrator(old, new)
     source = ifcopenshell.schema_by_name(old.schema_identifier)
     times, values, whole = _migrate_carried(old)
+    stand, axes, quantities, filled = [], [], [], {}  # an analysis model's members: the elements they stand for, and the Axis IFC4 requires
+    if old.schema == "IFC2X3":
+        for r in old.by_type("IfcRelConnectsStructuralElement"):
+            stand.append((r.id(), dict(GlobalId=r.GlobalId, Name=r.Name or "Context", Description=r.Description), r.OwnerHistory.id(), r.RelatedStructuralMember.id(), r.RelatingElement.id()))
+            whole[r.id()] = "IfcRelConnectsStructuralElement > IfcRelAssignsToProduct"
+        cs = _ChangeSet(old)
+        for m in old.by_type("IfcStructuralCurveMember"):
+            shape = cs.shape_of(m)
+            ends = [cs.at_vertex(v) for v in cs.ends_of(shape) if v.is_a("IfcVertexPoint")] if shape is not None and shape.is_a("IfcEdge") else []
+            if len(ends) == 2 and None not in ends and ends[0] != ends[1]:
+                axes.append((m.id(), cs.member_axis_given(None, *ends)))
+        quantities = [(r.id(), r.is_a(), q["quantity"]) for r, q in zip(old.by_type("IfcConstructionResource"), cs.resource_facts()) if r.BaseQuantity is not None]
     dropped, mapped = {}, {}
     # What the new schema has no class for goes first, so that nothing refers to it; a relationship or a shape that then holds nothing
     # goes too. A style assignment's styles are in its items, so it goes unsaid.
@@ -36296,9 +36316,29 @@ def _migrate_step(old, schema):
         new.by_id(i).TaskTime = new.create_entity("IfcTaskTime", **got)
     for i, held in values.items():
         new.by_id(i).CostValues = [new.by_id(j) for j in held]
+    for i, said, owner, member, element in stand:
+        new.create_entity("IfcRelAssignsToProduct", id=i, OwnerHistory=new.by_id(owner), RelatedObjects=[new.by_id(member)], RelatingProduct=new.by_id(element), **said)
+    for i, axis in axes:
+        new.by_id(i).Axis = new.create_entity("IfcDirection", axis)
+    if old.schema == "IFC2X3":
+        for a in new.by_type("IfcStructuralLinearAction") + new.by_type("IfcStructuralPlanarAction"):
+            a.PredefinedType = "CONST"  # an even load is what these classes are since IFC4, and their rule
+    late = _ChangeSet(new)
+    for i, cls, q in quantities:  # an IfcMeasureWithUnit in IFC2X3, an IfcPhysicalQuantity since
+        r = new.by_id(i)
+        if q is not None and q["unit"] is not None:
+            late.write_resource(r, {"quantity": (q["value"], q["unit"])})
+        else:
+            had, r.BaseQuantity = r.BaseQuantity, None
+            late.drop(had)
+            migrator.lose(cls, "BaseQuantity")
+    if axes:
+        filled["IfcStructuralCurveMember.Axis"] = len(axes)
+        if migrator.unset.pop("IfcStructuralCurveMember.Axis", 0) > len(axes):
+            migrator.unset["IfcStructuralCurveMember.Axis"] = sum(1 for m in new.by_type("IfcStructuralCurveMember") if m.Axis is None)
     for k, n in migrator.mapped.items():
         mapped[k] = mapped.get(k, 0) + n
-    return new, {"mapped": mapped, "dropped": dropped, "lost": dict(migrator.lost), "unset": dict(migrator.unset)}
+    return new, {"mapped": mapped, "dropped": dropped, "lost": dict(migrator.lost), "unset": dict(migrator.unset), "filled": filled}
 
 
 def migrate_schema(model, schema="IFC4X3_ADD2"):
@@ -36308,11 +36348,13 @@ def migrate_schema(model, schema="IFC4X3_ADD2"):
     Every instance keeps its STEP id and its GlobalId. A class the schema does not have becomes the one it has for it (IfcDoorStyle is
     IfcDoorType, IfcEquipmentElement IfcBuildingElementProxy) or its nearest superclass, a value goes to the attribute that took over,
     IFC2X3's times of a task and values of a cost item go to IfcTaskTime and CostValues, and its material property classes become
-    IfcMaterialProperties. What has no place is left out and told, and nothing is made up: what the new schema requires and the file
+    IfcMaterialProperties. A support's -1 and 0 become held and free, a load case an IfcStructuralLoadCase, and the element an analysis
+    member stands for its IfcRelAssignsToProduct. What has no place is left out and told, and nothing else is made up: what the new schema requires and the file
     does not say stays empty and is told too, for the schema check finds it.
 
     The report: ``from``, ``schema``, ``steps`` (the schemas passed), ``instances``, ``mapped`` ({class > class: count}), ``dropped``
-    ({class: count}, what has no class there), ``lost`` ({Class.Attribute: count}), ``unset`` ({Class.Attribute: count}) and ``guids``
+    ({class: count}, what has no class there), ``lost`` ({Class.Attribute: count}), ``unset`` ({Class.Attribute: count}), ``filled``
+({Class.Attribute: count}: IfcStructuralCurveMember.Axis, set as create_structural_member sets it when none is given) and ``guids``
     ({before, after, missing: the first 50 gone}).
 
     An earlier schema is refused: what the later one can say, such as IFC 4.3's facilities and alignments or IFC4's tessellated and
@@ -36332,7 +36374,7 @@ def migrate_schema(model, schema="IFC4X3_ADD2"):
     if last < first:
         raise ModelOpsError("a model is not taken back from %s to %s: what only the later schema can say has no place there; export it from the program that made it" % (now, asked))
     guids = {r.GlobalId for r in model.by_type("IfcRoot")}
-    report = {"from": now, "schema": asked, "steps": list(MIGRATE_SCHEMAS[first + 1:last + 1]), "instances": 0, "mapped": {}, "dropped": {}, "lost": {}, "unset": {}}
+    report = {"from": now, "schema": asked, "steps": list(MIGRATE_SCHEMAS[first + 1:last + 1]), "instances": 0, "mapped": {}, "dropped": {}, "lost": {}, "unset": {}, "filled": {}}
     limit = sys.getrecursionlimit()
     sys.setrecursionlimit(max(limit, 20000))
     try:
