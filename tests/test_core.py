@@ -6382,13 +6382,16 @@ class BonsaiOpeningTest(unittest.TestCase):
         self.assertIn("not its own mirror image", str(caught.exception))
 
     def test_not_placed_in_the_wall(self):
-        """An opening placed elsewhere than in its wall is refused as before."""
+        """An opening the file places in the storey instead of in its wall is placed in the wall where it stands (1.66.0; refused before)."""
         model, cs, wall = BonsaiWallTest.model()
         o, _window = self.opening(model, wall)
         o.ObjectPlacement.PlacementRelTo = wall.ObjectPlacement.PlacementRelTo
-        with self.assertRaises(core.ModelOpsError) as caught:
-            cs.apply([{"tool": "edit_element", "id": wall.GlobalId, "end": [4.5, 0]}])
-        self.assertIn("is not placed in the wall", str(caught.exception))
+        where = core._cs_placement(o.ObjectPlacement)
+        cs.apply([{"tool": "edit_element", "id": wall.GlobalId, "end": [4.5, 0]}])
+        self.assertEqual(o.ObjectPlacement.PlacementRelTo, wall.ObjectPlacement)
+        for a, b in zip(core._cs_placement(o.ObjectPlacement), where):
+            for x, y in zip(a, b):
+                self.assertAlmostEqual(x, y, 6)
 
 
 @unittest.skipUnless(HAS_IFCOPENSHELL, "IfcOpenShell is not installed")
