@@ -148,5 +148,98 @@ class PlacedApartTest(unittest.TestCase):
                         self.assertEqual(found[1], found[0])
 
 
+class SharedTest(unittest.TestCase):
+    """What two elements share (a file where what is alike has been written once) stays the other's when one of them changes (1.66.0)."""
+
+    LEVELS = ("shape", "representation", "item", "profile")
+
+    def twins(self, schema, level):
+        """A wall, a column and a slab, each with a twin 20 m away that has the same shape, representations, items or profiles."""
+        model = house(schema)
+        steps = [wall("W", [0, 0], [6, 0]), {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcColumn", "name": "C", "at": [2, 2],
+                                             "shape": {"profile": "rectangle", "x": 0.3, "y": 0.4, "depth": 3}},
+                 {"tool": "create_slab", "storey": "Plan 1", "outline": [[0, 0], [6, 0], [6, 4], [0, 4]], "thickness": 0.2, "name": "S"}]
+        cs = run(model, *steps)
+        ones = [cs.refs["new-%d" % k] for k in (1, 2, 3)]
+        cs = run(model, {"tool": "copy_elements", "ids": [e.id() for e in ones], "dx": 0, "dy": 20, "dz": 0})
+        twins = [cs.refs["new-%d" % k] for k in (1, 2, 3)]
+        for a, b in zip(ones, twins):
+            if level == "shape":
+                b.Representation = a.Representation
+            elif level == "representation":
+                b.Representation.Representations = a.Representation.Representations
+            else:
+                for x, y in zip(a.Representation.Representations, b.Representation.Representations):
+                    if level == "item":
+                        y.Items = x.Items
+                    elif x.RepresentationIdentifier == "Body":
+                        y.Items[0].SweptArea = x.Items[0].SweptArea
+        return model, ones, twins
+
+    def box(self, e):
+        import ifcopenshell.geom
+        settings = ifcopenshell.geom.settings()
+        settings.set("use-world-coords", True)
+        shape = ifcopenshell.geom.create_shape(settings, e)
+        v = shape.geometry.verts
+        return [round(f(v[k::3]), 5) + 0.0 for k in range(3) for f in (min, max)]
+
+    def test_shapes(self):
+        steps = [lambda w, c, s: [{"tool": "edit_element", "id": w, "end": [7, 0], "height": 2.5}],
+                 lambda w, c, s: [{"tool": "edit_element", "id": c, "shape": {"profile": "rectangle", "x": 0.6, "y": 0.4, "depth": 2}}],
+                 lambda w, c, s: [{"tool": "edit_element", "id": s, "outline": [[0, 0], [9, 0], [9, 4], [0, 4]], "thickness": 0.3}],
+                 lambda w, c, s: [{"tool": "split_wall", "id": w, "at": 2}],
+                 lambda w, c, s: [wall("X", [6, 0], [6, 3]), {"tool": "join_walls", "ids": [w, "new-1"], "join": "mitre"}],
+                 lambda w, c, s: [{"tool": "delete_elements", "ids": [w, c, s], "confirm": True}]]
+        for schema in SCHEMAS:
+            for level in self.LEVELS[1 if schema == "IFC2X3" else 0:]:
+                for k, step in enumerate(steps):
+                    with self.subTest("%s %s %d" % (schema, level, k)):
+                        model, ones, twins = self.twins(schema, level)
+                        was, mine = [self.box(e) for e in twins], [self.box(e) for e in ones]
+                        run(model, *step(*[e.GlobalId for e in ones]))
+                        self.assertEqual([self.box(e) for e in twins], was)
+                        if k < 3:
+                            self.assertNotEqual(self.box(ones[k]), mine[k])
+
+    def test_placements(self):
+        for schema in SCHEMAS[1:]:
+            with self.subTest(schema):
+                model, ones, twins = self.twins(schema, "profile")
+                twins[1].ObjectPlacement = ones[1].ObjectPlacement
+                was = self.box(twins[1])
+                run(model, {"tool": "transform_elements", "ids": [ones[1].GlobalId], "dx": 1, "dy": 0, "dz": 0})
+                self.assertEqual(self.box(twins[1]), was)
+                self.assertAlmostEqual(self.box(ones[1])[0], was[0] + 1.0, 5)
+
+    def test_quantities(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, ones, twins = self.twins(schema, "profile")
+                sets = [next(r.RelatingPropertyDefinition for r in e.IsDefinedBy if r.is_a("IfcRelDefinesByProperties")
+                             and r.RelatingPropertyDefinition.Name == "Qto_WallBaseQuantities") for e in (ones[0], twins[0])]
+                sets[1].Quantities = sets[0].Quantities
+                was = el.get_psets(twins[0], qtos_only=True)["Qto_WallBaseQuantities"]["Length"]
+                run(model, {"tool": "edit_element", "id": ones[0].GlobalId, "end": [8, 0]})
+                self.assertEqual(el.get_psets(twins[0], qtos_only=True)["Qto_WallBaseQuantities"]["Length"], was)
+                self.assertAlmostEqual(el.get_psets(ones[0], qtos_only=True)["Qto_WallBaseQuantities"]["Length"], was + 2.0, 6)
+
+
+class TurnedStoreyTest(unittest.TestCase):
+    def test_a_space(self):
+        """A space moves in its storey's plane, as any element does, also where the storey is turned (1.66.0)."""
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model = house(schema)
+                run(model, *ROOM)
+                model.by_type("IfcBuildingStorey")[0].ObjectPlacement.RelativePlacement = model.createIfcAxis2Placement3D(
+                    model.createIfcCartesianPoint((5.0, 0.0, 0.0)), model.createIfcDirection((0.0, 0.0, 1.0)), model.createIfcDirection((0.0, 1.0, 0.0)))
+                space = model.by_type("IfcSpace")[0]
+                before = placement.get_local_placement(space.ObjectPlacement)[:3, 3]
+                run(model, {"tool": "transform_elements", "ids": [space.GlobalId], "dx": 2, "dy": 0, "dz": 0})
+                after = placement.get_local_placement(space.ObjectPlacement)[:3, 3]
+                self.assertEqual([round(float(b - a), 6) + 0.0 for a, b in zip(before, after)], [0.0, 2.0, 0.0])
+
+
 if __name__ == "__main__":
     unittest.main()
