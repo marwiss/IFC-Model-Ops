@@ -969,6 +969,11 @@ for every program that models through them: buttons and the mouse, code and AI, 
   IfcLibraryReference of an IfcLibraryInformation with its name. In it, and since 1.85.0 in `set_document`, a field left out or null keeps what a
   reused reference has, and an empty text takes it off; before, null took it off, so a change set replayed with 1.85.0 keeps more than it did.
 - **The spacing of a handrail's brackets** (1.85.0): given back as `get_parameters` reads it, it adds no bracket.
+- **A move goes on through the network** (1.86.0, catalogue 1.75.0): with `follow`, what is connected to a pipe, duct or cable that moves or is
+  changed goes along through its ports. Fittings, valves and segments that do not lie along the move go along whole, and the first segment that
+  does becomes longer or shorter, and there it stops; before, a segment across the move refused it. The step is refused, with nothing changed,
+  when the move reaches equipment, a terminal, something nested in what stays or something another organisation answers for, when a segment would
+  be too short, and when a loop would have to go two ways. A note names each pipe whose fall changed.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

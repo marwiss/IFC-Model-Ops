@@ -184,8 +184,6 @@ class FollowTest(unittest.TestCase):
     def test_refused(self):
         model, cs, (a, b, c, f, g) = self.run_of_three("IFC4")
         move = lambda e, dx, dy, dz=0, **k: dict({"tool": "transform_elements", "ids": [e.GlobalId], "dx": dx, "dy": dy, "dz": dz, "follow": True}, **k)  # noqa: E731
-        refused(self, model, "runs along (0, 1, 0)", move(b, 0, 0, 1))
-        refused(self, model, "'A' is connected to what moves and cannot be made longer", move(b, 1, 0))
         refused(self, model, "too short to follow", move(b, 0, -2.9))
         cs2 = run(model, {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcFlowTerminal", "at": [4, 6], "name": "Tap", "shape": {"profile": "circle", "radius": 0.1, "depth": 0.2}},
                   {"tool": "create_port", "element": "new-1", "name": "In", "at": [0, 0, 2]})
@@ -215,7 +213,9 @@ class FollowTest(unittest.TestCase):
         self.assertEqual(self.ends(cs, p), [[0, 0, 0], [0, 0, 2.7], [3.5, 0, 2.7]])
         self.assertAlmostEqual(cs.run_of(p)["bend"], 0.1, 6)
         self.meet(cs, (p, q))
-        refused(self, model, "cannot be made longer", {"tool": "transform_elements", "ids": [q.GlobalId], "dx": 0, "dy": 1, "dz": 0, "follow": True})
+        run(model, {"tool": "transform_elements", "ids": [q.GlobalId], "dx": 0, "dy": 1, "dz": 0, "follow": True})  # in none of its stretches: it goes along whole
+        self.assertEqual(self.ends(cs, p), [[0, 1, 0], [0, 1, 2.7], [3.5, 1, 2.7]])
+        self.meet(cs, (p, q))
         self.assertEqual(rule_errors(model), [])
 
     def test_a_tee_goes_along_its_straight_run(self):
@@ -227,6 +227,141 @@ class FollowTest(unittest.TestCase):
         run(model, {"tool": "transform_elements", "ids": [tap.GlobalId], "dx": 1, "dy": 0, "dz": 0, "follow": True})
         self.assertEqual((self.ends(cs, a)[1][0], self.ends(cs, rest)), (3.9, [[4.1, 0, 2], [6, 0, 2]]))
         self.meet(cs, (a, tap, f, rest))
+
+
+def move(e, dx, dy, dz=0, *more):
+    return {"tool": "transform_elements", "ids": [x.GlobalId for x in (e,) + more], "dx": dx, "dy": dy, "dz": dz, "follow": True}
+
+
+class NetworkTest(unittest.TestCase):
+    """A move that goes on through the network until a segment along it takes it up (1.86.0)."""
+    meet, ends = FollowTest.meet, FollowTest.ends
+
+    def chain(self, schema, *lines, closed=False, **shape):
+        """Pipes P1, P2 ... each connected straight to the next, without fittings."""
+        model = house(schema)
+        cs = run(model, *[pipe(pts, dict(TUBE, **shape), cls_of(schema), name="P%d" % i, ports={"flow": "along"}) for i, pts in enumerate(lines, 1)])
+        pipes = [cs.refs["new-%d" % i] for i in range(1, len(lines) + 1)]
+        for a, b in list(zip(pipes, pipes[1:])) + ([(pipes[-1], pipes[0])] if closed else []):
+            run(model, {"tool": "connect_ports", "port": cs.own_ports(a)[1].GlobalId, "other": cs.own_ports(b)[0].GlobalId})
+        return model, cs, pipes
+
+    def test_an_angled_run(self):
+        """What lies across the move goes along whole, with its bends; the first pipe along it takes it up, and what is beyond stays."""
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, c = house(schema), cls_of(schema)
+                lines = [[(0, 0, 2), (0, 3, 2)], [(0, 3, 2), (4, 3, 2)], [(4, 3, 2), (4, 6, 2)], [(4, 6, 2), (8, 6, 2)], [(8, 6, 2), (8, 9, 2)]]
+                cs = run(model, *[pipe(pts, TUBE, c, name="P%d" % i) for i, pts in enumerate(lines, 1)],
+                         *[{"tool": "create_fitting", "kind": "bend", "segments": ["new-%d" % i, "new-%d" % (i + 1)], "radius": 0.15, "name": "F%d" % i} for i in range(1, 5)])
+                all_ = [cs.refs["new-%d" % i] for i in range(1, 10)]
+                p1, p2, p3, p4, p5 = all_[:5]
+                beyond = [self.ends(cs, p5), cs.world_run(p4)["pts"][1]]
+                got = run(model, move(p2, 1, 0))
+                self.assertEqual([self.ends(cs, x) for x in (p1, p3, p4)], [[[1, 0, 2], [1, 2.85, 2]], [[5, 3.15, 2], [5, 5.85, 2]], [[5.15, 6, 2], [7.85, 6, 2]]])
+                self.assertEqual([self.ends(cs, p5), cs.world_run(p4)["pts"][1]], beyond)
+                self.meet(cs, all_)
+                along, = [n for n in got.notes if "went along" in n]
+                self.assertTrue(all("'%s'" % n in along for n in ("P1", "P3", "F1", "F2", "F3")) and "'P4'" not in along and "'F4'" not in along, along)
+                self.assertTrue(any("became longer or shorter" in n and "'P4'" in n for n in got.notes), got.notes)
+                self.assertTrue({x.id() for x in (p1, p2, p3, p4)} <= set(got.changed), got.changed)
+                refused(self, model, "'P4' is connected to what moves and is", move(p2, 2.8, 0))
+                run(model, move(p2, 0, 0, 0.5))  # across every pipe: the whole run rises
+                self.assertEqual({round(z, 6) for x in all_[:5] for _, _, z in cs.world_run(x)["pts"]}, {2.5})
+                self.meet(cs, all_)
+                self.assertEqual(rule_errors(model), [])
+
+    def test_a_tee(self):
+        """A branch drawn out of its line takes the tee and both parts of the main along, and the pipe beyond the main takes it up."""
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, c = house(schema), cls_of(schema)
+                cs = run(model, pipe([(0, 0, 2), (6, 0, 2)], TUBE, c, name="Main", ports={"flow": "along"}), pipe([(3, 2, 2), (3, 0.5, 2)], dict(TUBE, radius=0.03), c, name="Tap"),
+                         pipe([(6, 0, 2), (6, -3, 2)], TUBE, c, name="Riser"),
+                         {"tool": "create_fitting", "kind": "tee", "segments": ["new-1", "new-2"], "length": 0.2})
+                main, tap, riser, tee = (cs.refs["new-%d" % i] for i in (1, 2, 3, 4))
+                rest, = [x for x in model.by_type(c) if x not in (main, tap, riser)]
+                free = lambda e, at: next(p for p in cs.own_ports(e) if math.dist([k * cs.scale for k in core._cs_placement(p.ObjectPlacement)[3]], at) < 1e-6)  # noqa: E731
+                run(model, {"tool": "create_port", "element": riser.GlobalId, "name": "Top", "at": [0, 0, 0]}, {"tool": "connect_ports", "port": free(rest, [6, 0, 2]).GlobalId, "other": "new-1"})
+                run(model, move(tap, 0, 1))
+                self.assertEqual([self.ends(cs, x) for x in (main, rest, riser)], [[[0, 1, 2], [2.9, 1, 2]], [[3.1, 1, 2], [6, 1, 2]], [[6, 1, 2], [6, -3, 2]]])
+                self.meet(cs, (main, tap, riser, tee, rest))
+                self.assertEqual(rule_errors(model), [])
+
+    def test_a_loop(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                square = [[(0, 0, 2), (4, 0, 2)], [(4, 0, 2), (4, 3, 2)], [(4, 3, 2), (0, 3, 2)], [(0, 3, 2), (0, 0, 2)]]
+                model, cs, all_ = self.chain(schema, *square, closed=True)
+                a, b, c, d = all_
+                run(model, move(a, 0, -1))  # the sides take it up
+                self.assertEqual([self.ends(cs, x) for x in (b, c, d)], [[[4, -1, 2], [4, 3, 2]], [[4, 3, 2], [0, 3, 2]], [[0, 3, 2], [0, -1, 2]]])
+                run(model, change(a, end=[5, -1], follow=True))  # the pipe over against it takes it up
+                self.assertEqual([self.ends(cs, x) for x in (b, c, d)], [[[5, -1, 2], [5, 3, 2]], [[5, 3, 2], [0, 3, 2]], [[0, 3, 2], [0, -1, 2]]])
+                run(model, move(a, 1, 0))  # nothing stays, so the whole loop goes
+                self.assertEqual([self.ends(cs, x)[0] for x in all_], [[1, -1, 2], [6, -1, 2], [6, 3, 2], [1, 3, 2]])
+                self.meet(cs, all_)
+                self.assertEqual(rule_errors(model), [])
+                model, cs, all_ = self.chain(schema, [(0, 0, 2), (4, 0, 2)], [(4, 0, 2), (2, 3, 2)], [(2, 3, 2), (0, 0, 2)], closed=True)
+                refused(self, model, "'P3' is connected to both ends of", change(all_[0], end=[5, 0], follow=True))  # it comes round to the end that stays
+
+    def test_equipment_at_the_end(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs, (a, b, c) = self.chain(schema, [(0, 0, 2), (4, 0, 2)], [(4, 0, 2), (4, 3, 2)], [(4, 3, 2), (7, 3, 2)])
+                boiler = run(model, {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcFlowTerminal" if schema == "IFC2X3" else "IfcBoiler", "at": [7.2, 3], "name": "Boiler", "shape": {"profile": "circle", "radius": 0.2, "depth": 2.5}},
+                             {"tool": "create_port", "element": "new-1", "name": "Out", "at": [-0.2, 0, 2]}, {"tool": "connect_ports", "port": "new-2", "other": cs.own_ports(c)[1].GlobalId}).refs["new-1"]
+                was = [self.ends(cs, x) for x in (a, b, c)]
+                refused(self, model, "'Boiler' is connected to what moves and keeps its place", move(a, 0, 1, 0.5))
+                refused(self, model, "'Boiler' is connected to what moves and keeps its place", move(b, 0, 1))
+                self.assertEqual([self.ends(cs, x) for x in (a, b, c)], was)
+                run(model, move(a, 1, 0))  # the last pipe takes it up before the boiler
+                self.assertEqual(self.ends(cs, c), [[5, 3, 2], [7, 3, 2]])
+                run(model, move(b, 0, 1, 0, boiler))
+                self.assertEqual([self.ends(cs, x) for x in (a, b, c)], [[[1, 1, 2], [5, 1, 2]], [[5, 1, 2], [5, 4, 2]], [[5, 4, 2], [7, 4, 2]]])
+                self.meet(cs, (a, b, c, boiler))
+                self.assertEqual(rule_errors(model), [])
+
+    def test_what_another_party_answers_for(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs, (a, b, c) = self.chain(schema, [(0, 0, 2), (4, 0, 2)], [(4, 0, 2), (4, 3, 2)], [(4, 3, 2), (7, 3, 2)])
+                own = lambda name, *ids: {"tool": "assign_actor", "ids": [x.GlobalId for x in ids], "organization": name, "role": "CONTRACTOR", "user_role": None, "remove": None}  # noqa: E731
+                run(model, own("Pipes Ltd", a, b), own("Heat Ltd", c))
+                refused(self, model, "'P3' is connected to what moves and Heat Ltd answers for it", move(a, 1, 0))
+                run(model, move(a, 0, 1))  # P2 lies along it and is their own
+                run(model, own("Pipes Ltd", c), move(a, 1, 0))
+                self.assertEqual(self.ends(cs, c), [[5, 3, 2], [7, 3, 2]])
+                self.meet(cs, (a, b, c))
+                self.assertEqual(rule_errors(model), [])
+
+    def test_a_fall_that_changes_is_told(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs, (a, b, c) = self.chain(schema, [(0, 0, 1), (0, 4, 1)], [(0, 4, 1), (5, 4, 0.95)], [(5, 4, 0.95), (5, 8, 0.91)])
+                got = run(model, move(a, -1.25, 0))
+                self.assertEqual([self.ends(cs, x) for x in (b, c)], [[[-1.25, 4, 1], [5, 4, 0.95]], [[5, 4, 0.95], [5, 8, 0.91]]])
+                self.assertTrue(any("the fall of" in n and "'P2'" in n and "from 10 to 8 per mille" in n for n in got.notes), got.notes)
+                got = run(model, move(c, 0, 1))  # a pipe that goes along whole keeps its fall
+                self.assertEqual((self.ends(cs, b), [n for n in got.notes if "fall" in n]), ([[-1.25, 5, 1], [5, 5, 0.95]], []))
+                self.meet(cs, (a, b, c))
+                self.assertEqual(rule_errors(model), [])
+
+    def test_what_is_in_a_wall_and_what_is_on_the_side(self):
+        model, cs, (a, b, c) = self.chain("IFC4", [(0, 0, 2), (4, 0, 2)], [(4, 0, 2), (4, 3, 2)], [(4, 3, 2), (7, 3, 2)])
+        wall = run(model, {"tool": "create_wall", "storey": "Plan 1", "start": [3, 1.5], "end": [6, 1.5], "height": 3, "thickness": 0.2}).refs["new-1"]
+        run(model, {"tool": "nest_elements", "ids": [b.GlobalId], "host": wall.GlobalId})
+        refused(self, model, "'P2' is connected to what moves and keeps its place", move(a, 1, 0))
+        model, cs, (a, b) = self.chain("IFC4", [(0, 0, 2), (4, 0, 2)], [(4, 0, 2), (6, 0, 2)])
+        tap = run(model, pipe([(3, 0.05, 2), (3, 2, 2)], dict(TUBE, radius=0.02), name="Tap", ports={"flow": "along"})).refs["new-1"]
+        port = run(model, {"tool": "create_port", "element": a.GlobalId, "name": "Side", "at": [3, 0.05, 0]}).refs["new-1"]
+        run(model, {"tool": "connect_ports", "port": port.GlobalId, "other": cs.own_ports(tap)[0].GlobalId})
+        refused(self, model, "'P1' is connected to what moves and is", move(b, -1.5, 0))
+        run(model, move(b, -0.5, 0))
+        self.assertEqual((self.ends(cs, a), self.ends(cs, tap)), ([[0, 0, 2], [3.5, 0, 2]], [[3, 0.05, 2], [3, 2, 2]]))
+        run(model, change(a, base=2.5, follow=True))  # across itself, with what is on its side
+        self.assertEqual((self.ends(cs, b)[0], self.ends(cs, tap)[0]), ([3.5, 0, 2.5], [3, 0.05, 2.5]))
+        self.assertEqual(rule_errors(model), [])
 
 
 def change(e, **fields):
@@ -306,9 +441,13 @@ class LengthTest(unittest.TestCase):
 
     def test_refused(self):
         model, cs, a, b = self.pair("IFC4")
-        refused(self, model, "cannot be made longer", change(a, end=[3.925, 1], follow=True))
+        run(model, change(a, end=[3.925, 1], follow=True))  # the next pipe lies across the way its end goes, and goes along whole
+        self.assertEqual(self.ends(cs, b), [[3.925, 1, 2], [8, 1, 2]])
+        self.meet(cs, (a, b))
         model, cs, all_ = self.run_of_three("IFC4")
-        refused(self, model, "'C' is connected to what moves and cannot be made longer", change(all_[1], end=[5, 3], follow=True))  # the bend there would have to go sideways
+        run(model, change(all_[1], end=[5, 3], follow=True))
+        self.assertEqual((self.ends(cs, all_[0]), self.ends(cs, all_[2])), ([[0, 0, 2], [0, 2.85, 2]], [[5.15, 3.15, 2], [5.15, 6, 2]]))
+        self.meet(cs, all_)
         refused(self, model, "would no longer lie in its line", change(all_[1], end=[4, 3.5], follow=True))
 
 

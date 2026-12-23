@@ -40,7 +40,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.85.0"
+__version__ = "1.86.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -13480,60 +13480,140 @@ class _Pipes:
         return out
 
     def flow_following(self, moved, d, ports=None):
-        """What a move by d (metres, in the project's axes) of distribution elements takes along so that the rest of the run stays where it is:
-        ([the fittings and valves between, which go along whole], [the segments made longer or shorter, as run_of has them after the move]).
-        A segment follows along its own line only, a drawn path in the last stretches of it that the move lies in. With ports (ids) only what
-        is connected to those of the ports of what moves."""
-        ids, along, ends, todo = {e.id() for e in moved}, [], {}, list(moved)
+        """What a move by d (metres, in the project's axes) of distribution elements takes along through the network, so that every connection
+        holds (1.86.0): ([the elements that go along whole], [the segments made longer or shorter, as run_of has them after the move]).
+        The move goes on from port to port. A fitting, a valve and a segment that does not lie along the move go along whole; the first
+        segment along it that stays at its other end becomes longer or shorter (takes_up), and there the move stops. It is refused, with
+        nothing changed, where it reaches what keeps its place (equipment, a terminal, what is nested in or fills something that stays, what
+        another party answers for), a segment too short for it, or, with ports (ids: only what is connected to those of what moves), the
+        moved element itself again at a port that does not move so."""
+        first, along, ends, todo, parties = {e.id() for e in moved}, [], {}, list(moved), set().union(*(self.answering(e) for e in moved))
+        ids = set(first)
         while todo:
             e = todo.pop(0)
             for mine, port, other in self.flow_links(e):
-                if other.id() in ids or ports is not None and mine.id() not in ports and any(e.id() == x.id() for x in moved):
+                if e.id() in first and ports is not None and mine.id() not in ports:
+                    continue
+                if other.id() in ids:
+                    if other.id() in first and e.id() not in first and ports is not None and port.id() not in ports:
+                        raise DataspatiumError(self.TWO_WAYS % (self.full_label(e), self.full_label(other)))
                     continue
                 if other.is_a("IfcFlowSegment"):
-                    run, held = ends.setdefault(other.id(), (self.runnable(other.id(), "what is connected"), set()))
-                    m = _cs_placement(getattr(port, "ObjectPlacement", None))
-                    at = [c * self.scale for c in m[3]] if m is not None else None
-                    end = next((k for k in (0, -1) if at is not None and math.dist(at, run["pts"][k]) < 0.002), None)
-                    if end is None:
-                        raise DataspatiumError("%s is connected to what moves elsewhere than at its ends, so it cannot follow; name it in ids too, or leave follow out" % self.full_label(other))
-                    held.add(end)
-                    if len(held) < 2:
+                    end = self.takes_up(other, port, d)
+                    if end is not None and ends.setdefault(other.id(), end) == end:
                         continue
-                    del ends[other.id()]  # both its ends move: it goes along whole
+                    ends.pop(other.id(), None)  # not along the move, or both its ends move: it goes along whole
                 elif not (other.is_a("IfcFlowFitting") or other.is_a("IfcFlowController")):
-                    raise DataspatiumError("%s is connected to what moves and keeps its place, so the connection would come apart; name it in ids too, or leave follow out" % self.full_label(other))
+                    raise DataspatiumError(self.KEEPS % self.full_label(other))
                 if not self.movable(other):
                     raise DataspatiumError("%s is connected to what moves and has no local placement to move; leave follow out" % self.full_label(other))
                 ids.add(other.id())
                 along.append(other)
                 todo.append(other)
-        for run, held in ends.values():
-            self.stretch_run(run, next(iter(held)), d)
-        return along, [run for run, _ in ends.values()]
+        for x in along:
+            host = self.nest_of(x)
+            if host is not None and host.id() not in ids or getattr(x, "FillsVoids", None):
+                raise DataspatiumError(self.KEEPS % self.full_label(x))
+        for x in along + [self.m.by_id(i) for i in ends]:
+            theirs = self.answering(x)
+            if theirs and not theirs & parties:
+                raise DataspatiumError("%s is connected to what moves and %s answers for it, so it does not go along; name it in ids too, or leave follow out" % (self.full_label(x), " and ".join(sorted(theirs))))
+        runs = [self.runnable(i, "what is connected") for i in ends]
+        for run, end in zip(runs, ends.values()):
+            self.stretch_run(run, end, d)
+        return along, runs
+
+    KEEPS = "%s is connected to what moves and keeps its place, so the connection would come apart; name it in ids too, or leave follow out"
+    TWO_WAYS = "%s is connected to both ends of %s, which do not move alike, so it cannot follow; leave follow out"
+    SLIGHT = 0.1  # the steepest fall of a pipe that still lies along a level move
+
+    def answering(self, e):
+        """The names of the parties that answer for an element (IfcRelAssignsToActor), or for its systems when none does for itself."""
+        def names(x):
+            actors = [r.RelatingActor for r in (getattr(x, "HasAssignments", None) or ()) if r.is_a() == "IfcRelAssignsToActor"]
+            return {_ifc_text(getattr(self.party_of(a.TheActor), "Name", None)) or self.full_label(a) for a in actors}
+        return names(e) or set().union(*(names(r.RelatingGroup) for r in (getattr(e, "HasAssignments", None) or ()) if r.is_a("IfcRelAssignsToGroup")))
+
+    def side_ports(self, run):
+        """[(a port of a world_run elsewhere than at its ends, where it is)]."""
+        at = [(p, _cs_placement(getattr(p, "ObjectPlacement", None))) for p in self.own_ports(run["e"])]
+        at = [(p, [c * self.scale for c in m[3]]) for p, m in at if m is not None]
+        return [(p, x) for p, x in at if min(math.dist(x, run["pts"][k]) for k in (0, -1)) >= 0.002]
+
+    def takes_up(self, e, port, d):
+        """The end (0 or -1) of a segment at a port, when the segment lies along the move d there, so that it can take it up by becoming
+        longer or shorter; None when it has to go along whole."""
+        m = _cs_placement(getattr(port, "ObjectPlacement", None))
+        try:
+            run = self.world_run(e)
+        except DataspatiumError:  # another form, or its type's: it cannot be drawn anew
+            return None
+        if m is None or math.dist(run["pts"][0], run["pts"][-1]) < 1e-6:
+            return None
+        at = [c * self.scale for c in m[3]]
+        end = next((k for k in (0, -1) if math.dist(at, run["pts"][k]) < 0.002), None)
+        return end if end is not None and self.lies_along(run, end, d) is not None else None
+
+    def lies_along(self, run, end, d):
+        """How an end of a world_run follows d: the lengths that its last stretches (as few as the move lies in, three at most) get in their own
+        directions; [] when a straight one with a slight fall follows a level move by its fall, its other end staying; None when it does not
+        lie along it."""
+        pts = run["pts"][::1 if end == 0 else -1]
+        way = [_cs_unit([a[k] - b[k] for k in range(3)]) for a, b in zip(pts, pts[1:])]
+        level = math.hypot(*way[0][:2])
+        falls = (1e-6 < abs(way[0][2]) <= self.SLIGHT * level and abs(d[2]) < 5e-7 and abs(way[0][0] * d[1] - way[0][1] * d[0]) < 5e-4 * level
+                 and not self.side_ports(run))
+        if falls and len(way) == 1:
+            return []
+        parts = next((x for x in (self.along_ways(d, way[:n]) for n in range(1, min(3, len(way)) + 1)) if x is not None), None)
+        return [] if parts is None and falls else parts
 
     def stretch_run(self, run, end, d):
-        """Move an end (0 or -1) of a world_run by d, its last stretches (as few of them as the move lies in, three at most) longer or shorter in
-        their own directions, and refuse a move that is in none of them or leaves too little of one."""
-        label = self.full_label(run["e"])
-        pts = [list(p) for p in run["pts"]][::1 if end == 0 else -1]
+        """Move an end (0 or -1) of a world_run by d as lies_along says, and refuse what leaves too little of a stretch or takes it from under a
+        connected port on its side. run gets fall, (before, after) when that changes, and beyond, the free ports on its side left behind."""
+        parts, old = self.lies_along(run, end, d), run["pts"]
+        pts = [list(p) for p in old][::1 if end == 0 else -1]
         way = [_cs_unit([a[k] - b[k] for k in range(3)]) for a, b in zip(pts, pts[1:])]
-        parts = next((x for x in (self.along_ways(d, way[:n]) for n in range(1, min(3, len(way)) + 1)) if x is not None), None)
-        if parts is None:
-            raise DataspatiumError("%s is connected to what moves and cannot be made longer or shorter to follow, since it runs along (%s) and not that way; "
-                                   "move along it, name it in ids too, or leave follow out" % (label, ", ".join("%.3g" % (round(c, 3) + 0.0) for c in way[0])))
-        for i in range(len(parts)):
-            pts[i] = [pts[i][k] + sum(a * u[k] for a, u in zip(parts[i:], way[i:])) for k in range(3)]
+
+        def fall():
+            return abs(pts[0][2] - pts[1][2]) / math.dist(pts[0][:2], pts[1][:2])
 
         def turn(i):  # what the bend at a corner takes of the stretches it joins
             if run["bend"] is None or not 0 < i < len(pts) - 1:
                 return 0.0
             return run["bend"] * math.tan(math.acos(max(-1.0, min(1.0, _cs_dot(way[i - 1], way[i])))) / 2.0)
+
+        def short(by):
+            raise DataspatiumError("%s is connected to what moves and is %.4g m too short to follow; move it less, or leave follow out" % (self.full_label(run["e"]), by))
+        was = fall() if not parts else None
+        if not parts:
+            pts[0] = [a + b for a, b in zip(pts[0], d)]
         for i in range(len(parts)):
+            pts[i] = [pts[i][k] + sum(a * u[k] for a, u in zip(parts[i:], way[i:])) for k in range(3)]
+        for i in range(max(1, len(parts))):
             left = _cs_dot([pts[i][k] - pts[i + 1][k] for k in range(3)], way[i]) - turn(i) - turn(i + 1)
             if left < self.MIN_RUN:
-                raise DataspatiumError("%s is connected to what moves and is %.4g m too short to follow; move it less, or leave follow out" % (label, self.MIN_RUN - left))
+                short(self.MIN_RUN - left)
+        run["beyond"], sides = [], self.side_ports(run)
         run["pts"] = pts[::1 if end == 0 else -1]
+        for p, at in sides:
+            off = self.from_line(at, run["pts"]) - self.from_line(at, old)
+            if off > 0.001 and self.port_links(p):
+                short(off)
+            if off > 0.001:
+                run["beyond"].append(p)
+        if was is not None:
+            run["fall"] = (was, fall())
+
+    @staticmethod
+    def from_line(p, pts):
+        """How far a point is from a line of points."""
+        out = []
+        for a, b in zip(pts, pts[1:]):
+            u = [y - x for x, y in zip(a, b)]
+            t = max(0.0, min(1.0, _cs_dot([y - x for x, y in zip(a, p)], u) / (_cs_dot(u, u) or 1.0)))
+            out.append(math.dist(p, [x + t * c for x, c in zip(a, u)]))
+        return min(out)
 
     @staticmethod
     def along_ways(d, ways):
@@ -13553,6 +13633,11 @@ class _Pipes:
     def note_flow(self, along, runs):
         if runs:
             self.note_once("%s became longer or shorter to stay connected to what moved" % _ifc_list([self.full_label(x["e"]) for x in runs], 10))
+        for x in runs:
+            if x.get("fall"):
+                self.note_once("the fall of %s changed from %.3g to %.3g per mille; check it" % ((self.full_label(x["e"]),) + tuple(1000.0 * f for f in x["fall"])))
+            if x.get("beyond"):
+                self.note_beyond(x["e"], x["beyond"])
         if along:
             self.note_once("%s went along, connected to what moved" % _ifc_list([self.full_label(x) for x in along], 10))
 
@@ -13607,14 +13692,21 @@ class _Pipes:
             above = _cs_placement(p.ObjectPlacement.PlacementRelTo)
             self.set_local(p.ObjectPlacement, _cs_compose(_cs_invert(above), _cs_compose(E, new)))
         if beyond:
-            self.note_once("%s of %s lies beyond its new end; move it with transform_elements or remove it" % (_ifc_list(["the port %s" % self.element_label(p) for p in beyond], 5), self.full_label(e)))
+            self.note_beyond(e, beyond)
+
+    def note_beyond(self, e, ports):
+        self.note_once("%s of %s lies beyond its new end; move it with transform_elements or remove it" % (_ifc_list(["the port %s" % self.element_label(p) for p in ports], 5), self.full_label(e)))
 
     def shape_follows(self, e, held, moves, turned):
         """What the ends of an element that changes take along (follow of edit_element), checked before anything changes: moves the
         displacements of its foot and its far end (metres, in the project's axes). [(the displacement, the elements that go along whole,
         the segments made longer or shorter)] for flow_following's."""
         at = {k: {p.id() for p, local, _ in held["ports"] if self.held_end(held, local) == k} for k in (0, 1)}
-        going = [(moves[0], at[0] | at[1])] if math.dist(*moves) < 5e-7 else [(moves[k], at[k]) for k in (0, 1)]
+        if math.dist(*moves) < 5e-7:
+            way = _cs_turn(_cs_placement(e.ObjectPlacement), held["body"][1])  # those on its side go with a move across it (place_held_ports)
+            going = [(moves[0], {p.id() for p, _, _ in held["ports"]} if abs(_cs_dot(way, moves[0])) < 5e-7 else at[0] | at[1])]
+        else:
+            going = [(moves[k], at[k]) for k in (0, 1)]
         out, seen = [], set()
         stiff = [x for _, _, x in self.flow_links(e) if not x.is_a("IfcFlowSegment")] if turned else []
         if stiff:
@@ -13625,7 +13717,7 @@ class _Pipes:
             along, runs = self.flow_following([e], d, ports)
             both = [x for x in along + [r["e"] for r in runs] if x.id() in seen]
             if both:
-                raise DataspatiumError("%s is connected to both ends of %s, which do not move alike, so it cannot follow; leave follow out" % (self.full_label(both[0]), self.full_label(e)))
+                raise DataspatiumError(self.TWO_WAYS % (self.full_label(both[0]), self.full_label(e)))
             seen |= {x.id() for x in along} | {r["e"].id() for r in runs}
             out.append((d, along, runs))
         return out
@@ -18874,6 +18966,10 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         requested_by and given_by of set_approval, the organisations that ask for an approval and give it (put_approver).
     and a changed behaviour:
         set_document keeps the fields left out or null on a reference it reuses, and takes off those given as an empty text.
+
+    Since 1.86.0 (catalogue 1.75.0), with no new operation, a changed behaviour:
+        follow of transform_elements and edit_element goes on through the network: what does not lie along the move goes along whole, and the
+        first segment that does takes it up; what keeps its place, or another party answers for, refuses it (flow_following).
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
@@ -22859,8 +22955,8 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         joins are undone and made anew where it meets other walls (unjoin, join_walls), and the spaces along it are fitted to the
         rooms the walls now enclose or noted (fit_spaces). An opening that moves without its wall must stay within the wall's body
         (opening_outside). With follow (1.77.0) the walls joined to a moved wall go with it, each along its own line (following),
-        and since 1.82.0 the segments connected to a pipe, duct or cable that moves get longer or shorter, so that the rest of the run stays
-        (flow_following); without follow a connection that the move pulls apart is noted."""
+        and what is connected to a pipe, duct or cable that moves goes along through the network until a segment along the move takes it up
+        by becoming longer or shorter (flow_following, 1.86.0); without follow a connection that the move pulls apart is noted."""
         dx, dy, dz = _cs_num(op, "dx", 0.0), _cs_num(op, "dy", 0.0), _cs_num(op, "dz", 0.0)
         if not (dx or dy or dz):
             raise DataspatiumError("dx, dy and dz are all zero: nothing would move")
