@@ -3,6 +3,7 @@
 import importlib.util
 import os
 import sys
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -11,6 +12,7 @@ sys.path.insert(0, HERE)
 import ifc_model_ops as core  # noqa: E402
 if importlib.util.find_spec("ifcopenshell") is None:
     raise unittest.SkipTest("needs IfcOpenShell")
+import ifcopenshell.guid  # noqa: E402
 from test_core import rule_errors  # noqa: E402
 from test_geometry import measure  # noqa: E402
 from test_parts import spans, wall  # noqa: E402
@@ -54,6 +56,46 @@ class LayerTest(unittest.TestCase):
                 self.assertEqual(model.by_type("IfcPresentationLayerAssignment"), ())
                 self.assertEqual(spans(b)[0], spans(a)[0])
                 self.assertEqual(rule_errors(model), [])
+
+    def test_styles_go_with_their_layer(self):
+        """The styles of a layer that is emptied or merged away leave with it, unless something else uses them (1.62.0)."""
+        away = ({"tool": "assign_layer", "name": "New"}, {"tool": "assign_layer", "name": "Held"}, {"tool": "assign_layer", "name": None},
+                {"tool": "edit_layer", "layer": "Styled", "name": "Held", "merge": True}, {"tool": "remove_layer", "layer": "Styled"})
+        for schema in SCHEMAS:
+            for op in away:
+                for shared in (False, True):
+                    with self.subTest(schema=schema, op=op, shared=shared):
+                        model = house(schema)
+                        cs = run(model, wall((0, 0), (4, 0)), wall((0, 5), (4, 5)))
+                        a, b = cs.refs["new-1"], cs.refs["new-2"]
+                        style = model.create_entity("IfcCurveStyle", Name="Red", CurveColour=model.create_entity("IfcColourRgb", Red=0.9, Green=0.1, Blue=0.1))
+                        model.create_entity("IfcPresentationLayerWithStyle", Name="Styled", AssignedItems=list(a.Representation.Representations), LayerOn=True, LayerFrozen=False,
+                                            LayerBlocked=False, LayerStyles=[style])
+                        kept = {"LayerStyles": [style]} if shared else {}
+                        model.create_entity("IfcPresentationLayerWithStyle" if shared else "IfcPresentationLayerAssignment", Name="Held", AssignedItems=list(b.Representation.Representations),
+                                            **(dict(kept, LayerOn=True, LayerFrozen=False, LayerBlocked=False) if shared else {}))
+                        run(model, dict(op, ids=[a.GlobalId]) if op["tool"] == "assign_layer" else op)
+                        self.assertNotIn("Styled", layers(model))
+                        self.assertEqual([x.Name for x in model.by_type("IfcCurveStyle")], ["Red"] if shared else [])
+                        self.assertEqual(len([c for c in model.by_type("IfcColourRgb") if round(c.Red, 3) == 0.9 and round(c.Green, 3) == 0.1]), int(shared))
+
+    def test_a_large_layer(self):
+        """The time to put elements on a layer follows the elements, not the elements times what the layer holds (1.62.0)."""
+        model = house("IFC4")
+        cs = run(model, wall((0, 0), (4, 0)))
+        rep = cs.refs["new-1"].Representation.Representations[0]
+        more = [model.create_entity("IfcShapeRepresentation", rep.ContextOfItems, "Body", "SweptSolid", rep.Items) for _ in range(8000)]
+        layer = model.create_entity("IfcPresentationLayerAssignment", Name="Large", AssignedItems=more)
+        ids = []
+        for i in range(400):
+            shape = model.create_entity("IfcShapeRepresentation", rep.ContextOfItems, "Body", "SweptSolid", [model.create_entity("IfcExtrudedAreaSolid", *list(rep.Items[0])[:4])])
+            e = model.create_entity("IfcBuildingElementProxy", GlobalId=ifcopenshell.guid.new(), Representation=model.create_entity("IfcProductDefinitionShape", None, None, [shape]))
+            ids.append(e.GlobalId)
+        change, start = core.ChangeSet(model), time.perf_counter()
+        change.apply([{"tool": "assign_layer", "ids": ids, "name": "Large"}])
+        took = time.perf_counter() - start
+        self.assertEqual(len(layer.AssignedItems), 8400)
+        self.assertLess(took, 1.0, "2.5 s before")
 
     def test_an_item_on_a_layer_and_the_last_one_deleted(self):
         model = house("IFC4")

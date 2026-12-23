@@ -738,6 +738,46 @@ for every program that models through them: buttons and the mouse, code and AI, 
   refused, not redrawn. `ChangeSet.face_facts` tells a form how many faces there are and which are coloured.
 - **Round corners of tubes and angles** (1.61.0, catalogue 1.52.0): `outer_fillet` (OuterFilletRadius) and `edge_radius` (EdgeRadius) beside
   `fillet`, in shapes and types, and in their areas, volumes and surfaces.
+- **Pipes and ducts** (1.62.0, catalogue 1.53.0): `shape.path` also for pipe, duct, cable carrier and cable segments and fittings
+  (IfcFlowSegment and IfcFlowFitting in IFC2X3), with `shape.bend`, true round bends (IfcRevolvedAreaSolid) for beams and members too, and
+  `ports` at the ends. `split_segment` cuts a segment, with or without a gap, and `create_fitting` makes a bend, a transition (also round to
+  rectangular and beside each other) or a tee between segments, moves their ends to it and connects the ports. `define_type` takes the
+  segments', the fittings' and the members' types, with a profile in IFC4 and later. Fittings are drawn for round and rectangular
+  sections. Segments and fittings get their base quantities.
+- **An element of another file** (1.62.0, catalogue 1.53.0): `append_element` copies an occurrence with its own body, openings, ports and
+  parts, under new GlobalIds.
+- **Drawn spaces** (1.62.0, catalogue 1.53.0): `outline` and `height` of `create_spatial` for an IfcSpace or an IfcSpatialZone.
+- **Wall framing** (1.62.0, catalogue 1.53.0): `create_wall_framing` makes studs, plates, headers, trimmers and sills as an
+  IfcElementAssembly in a wall or one of its layers. It does not follow a later change of the wall.
+- **Reinforcing bars** (1.62.0, catalogue 1.53.0): `create_reinforcing_bar` bends a bar along a path, one or several at a spacing, and
+  `create_stirrups` puts closed stirrups with hooks along a rectangular beam or column. The bar mark is the Tag and the name of the
+  IfcReinforcingBarType, which keeps the shape code and its measures as given; the core knows no standard's codes.
+- **Skirtings, kerbs and rails along a line** (1.62.0, catalogue 1.53.0): `shape.path` also takes `IfcCovering`, `IfcKerb` and `IfcRail`, and a
+  kerb and a rail get their length and volume.
+- **Elements in a road or a bridge** (1.62.0, catalogue 1.53.0): `create_element`'s `storey` may be an IFC 4.3 facility or a part of one, by
+  name, GlobalId or ref, so that a model without storeys takes elements.
+- **The errors in the catalogue** (1.62.0): `errors` gives the form of an error (`code`, `message`, `step`, `field`, `hint`) and every code with
+  the hint it gets and where it is raised: by the check of the steps, by the core applying them, by a merge, or by the command line and
+  the MCP server. Both read their hints there, and a client chooses its own words by the code.
+- **One place for the limits** (1.62.0): the core's constants read their values from a table that `tools/operation_fields.py --write` writes from
+  the catalogue's `limits`, as it writes the fields', so the two cannot differ. An approval's status, level and description, and the
+  category of a cost value or a constituent, are now shortened at the catalogue's 200 characters too, with a note.
+- **Alignments** (1.62.0, catalogue 1.53.0): `create_alignment` makes an IfcAlignment (IFC 4.3) of a line in plan, a profile and cant, each with
+  its business segments and the curve they give (IfcCompositeCurve, IfcGradientCurve, IfcSegmentedReferenceCurve). In plan there are line,
+  arc, clothoid, Bloss, cosine, sine, Helmert and Viennese transitions, in the profile gradient, parabola and arc. A radius is positive to the left,
+  and a part begins where the one before ends. `edit_alignment` changes the line in place, and what is placed or swept along it follows.
+  `set_stationing` writes its stations (IfcReferent), with jumps. The curves are written entity by entity, not through IfcOpenShell's own API,
+  and agree with buildingSMART's published test set within 0.01 mm. Cubic transitions and clothoids in the profile are refused, as programs
+  read them differently.
+- **Along an alignment** (1.62.0, catalogue 1.53.0): `place_along` puts elements at a distance or station (IfcLinearPlacement), one or a row,
+  and `shape.alignment` in `create_element` sweeps a profile along a stretch of it (IfcSectionedSolidHorizontal). `follow` tells whether they
+  keep level (plan), rise with the profile or lean with the cant.
+- **Second-level space boundaries** (1.62.0, catalogue 1.53.0): `compute_space_boundaries` with level 2 divides the rooms' faces where what
+  lies behind them changes, for energy calculation: 2a where a room or the outside is behind, 2b where a building element is, each pair
+  tied together (CorrespondingBoundary) and openings to their wall (ParentBoundary). They are computed when asked for; a later change to
+  the building is noted, not followed.
+- **Walls kept apart** (1.62.0, catalogue 1.53.0): `join_walls` with none lasts. The file keeps it as an IfcRelConnectsElements named Apart, and
+  a later join of the two takes it away.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

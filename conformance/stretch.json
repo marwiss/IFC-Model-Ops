@@ -1,0 +1,2341 @@
+{
+ "form": "dataspatium-tools/1",
+ "catalogue": "1.53.0",
+ "name": "stretch",
+ "title": "Sträckan, a railway, a road and a station building",
+ "description": "A track of line, transitions and arc with a profile and cant, its stations with a jump, a ballast bed and a rail swept along it and two masts placed along it, a road whose line is changed in place, and a small building in millimetres beside them, of two rooms with their second-level space boundaries and two walls that are kept apart at their corner.",
+ "base": {
+  "schema": "IFC4X3_ADD2"
+ },
+ "changeset_id": "stretch",
+ "calls": [
+  [
+   "set_units",
+   {
+    "length": "mm",
+    "area": null,
+    "volume": null,
+    "angle": null,
+    "currency": null,
+    "convert": null
+   }
+  ],
+  [
+   "create_storeys_and_grid",
+   {
+    "storeys": [
+     {
+      "name": "Plan 1",
+      "elevation": 0,
+      "description": null,
+      "long_name": null
+     }
+    ],
+    "building": null,
+    "grid": null
+   }
+  ],
+  [
+   "create_alignment",
+   {
+    "name": "Track 1",
+    "description": null,
+    "start": [
+     100,
+     40
+    ],
+    "direction": 15,
+    "horizontal": [
+     {
+      "type": "line",
+      "length": 60,
+      "start_radius": null,
+      "end_radius": null,
+      "gravity_height": null
+     },
+     {
+      "type": "bloss",
+      "length": 40,
+      "start_radius": null,
+      "end_radius": -400,
+      "gravity_height": null
+     },
+     {
+      "type": "arc",
+      "length": 80,
+      "start_radius": -400,
+      "end_radius": null,
+      "gravity_height": null
+     },
+     {
+      "type": "clothoid",
+      "length": 40,
+      "start_radius": -400,
+      "end_radius": null,
+      "gravity_height": null
+     }
+    ],
+    "start_height": 12.5,
+    "vertical": [
+     {
+      "type": "gradient",
+      "length": 90,
+      "start_gradient": 0.004,
+      "end_gradient": null
+     },
+     {
+      "type": "parabola",
+      "length": 50,
+      "start_gradient": null,
+      "end_gradient": -0.006
+     },
+     {
+      "type": "gradient",
+      "length": null,
+      "start_gradient": null,
+      "end_gradient": null
+     }
+    ],
+    "cant": [
+     {
+      "type": "constant",
+      "length": 60,
+      "left": null,
+      "right": null
+     },
+     {
+      "type": "bloss",
+      "length": 40,
+      "left": [
+       0,
+       0.08
+      ],
+      "right": null
+     },
+     {
+      "type": "constant",
+      "length": 80,
+      "left": null,
+      "right": null
+     },
+     {
+      "type": "linear",
+      "length": null,
+      "left": [
+       0.08,
+       0
+      ],
+      "right": null
+     }
+    ],
+    "rail_head_distance": 1.5,
+    "start_station": 12400
+   }
+  ],
+  [
+   "set_stationing",
+   {
+    "id": "Track 1",
+    "referents": [
+     {
+      "distance": 0,
+      "station": 12400,
+      "incoming_station": null,
+      "name": null,
+      "increasing": null
+     },
+     {
+      "distance": 100,
+      "station": 12600,
+      "incoming_station": 12500,
+      "name": null,
+      "increasing": null
+     }
+    ]
+   }
+  ],
+  [
+   "create_spatial",
+   {
+    "ifc_class": "IfcRailway",
+    "parent": null,
+    "name": "Railway",
+    "long_name": null,
+    "description": null,
+    "predefined_type": null,
+    "object_type": null,
+    "usage_type": null,
+    "at": null,
+    "elevation": null,
+    "rotation": null
+   }
+  ],
+  [
+   "create_element",
+   {
+    "storey": "Railway",
+    "ifc_class": "IfcCourse",
+    "predefined_type": null,
+    "object_type": null,
+    "name": "Ballast",
+    "at": null,
+    "z": null,
+    "rotation": null,
+    "shape": {
+     "profile": "polygon",
+     "x": null,
+     "y": null,
+     "radius": null,
+     "path": null,
+     "outline": [
+      [
+       -2.6,
+       -0.9
+      ],
+      [
+       2.6,
+       -0.9
+      ],
+      [
+       1.7,
+       -0.2
+      ],
+      [
+       -1.7,
+       -0.2
+      ]
+     ],
+     "wall": null,
+     "flange": null,
+     "fillet": null,
+     "section": null,
+     "depth": null,
+     "along": "z",
+     "outer_fillet": null,
+     "edge_radius": null,
+     "alignment": {
+      "id": "Track 1",
+      "from": 0,
+      "to": 220,
+      "offset_lateral": null,
+      "offset_vertical": null,
+      "follow": null
+     }
+    },
+    "stair": null,
+    "part_of": null,
+    "host": null
+   }
+  ],
+  [
+   "create_element",
+   {
+    "storey": "Railway",
+    "ifc_class": "IfcRail",
+    "predefined_type": null,
+    "object_type": null,
+    "name": "Left rail",
+    "at": null,
+    "z": null,
+    "rotation": null,
+    "shape": {
+     "profile": "i",
+     "x": 0.15,
+     "y": 0.172,
+     "radius": null,
+     "path": null,
+     "outline": null,
+     "wall": 0.0165,
+     "flange": 0.03,
+     "fillet": null,
+     "section": null,
+     "depth": null,
+     "along": "z",
+     "outer_fillet": null,
+     "edge_radius": null,
+     "alignment": {
+      "id": "Track 1",
+      "from": null,
+      "to": null,
+      "offset_lateral": 0.75,
+      "offset_vertical": -0.086,
+      "follow": "cant"
+     }
+    },
+    "stair": null,
+    "part_of": null,
+    "host": null
+   }
+  ],
+  [
+   "create_element",
+   {
+    "storey": "Plan 1",
+    "ifc_class": "IfcColumn",
+    "predefined_type": null,
+    "object_type": null,
+    "name": "Mast 1",
+    "at": [
+     0,
+     0
+    ],
+    "z": 0,
+    "rotation": 0,
+    "shape": {
+     "profile": "circle",
+     "x": null,
+     "y": null,
+     "radius": 0.15,
+     "path": null,
+     "outline": null,
+     "wall": null,
+     "flange": null,
+     "fillet": null,
+     "section": null,
+     "depth": 7,
+     "along": "z",
+     "outer_fillet": null,
+     "edge_radius": null,
+     "alignment": null
+    },
+    "stair": null,
+    "part_of": null,
+    "host": null
+   }
+  ],
+  [
+   "create_element",
+   {
+    "storey": "Plan 1",
+    "ifc_class": "IfcColumn",
+    "predefined_type": null,
+    "object_type": null,
+    "name": "Mast 2",
+    "at": [
+     1,
+     0
+    ],
+    "z": 0,
+    "rotation": 0,
+    "shape": {
+     "profile": "circle",
+     "x": null,
+     "y": null,
+     "radius": 0.15,
+     "path": null,
+     "outline": null,
+     "wall": null,
+     "flange": null,
+     "fillet": null,
+     "section": null,
+     "depth": 7,
+     "along": "z",
+     "outer_fillet": null,
+     "edge_radius": null,
+     "alignment": null
+    },
+    "stair": null,
+    "part_of": null,
+    "host": null
+   }
+  ],
+  [
+   "place_along",
+   {
+    "ids": [
+     "new-5",
+     "new-6"
+    ],
+    "alignment": "new-1",
+    "distance": 30,
+    "station": null,
+    "spacing": 60,
+    "offset_lateral": -3.2,
+    "offset_vertical": null,
+    "rotation": null,
+    "follow": null
+   }
+  ],
+  [
+   "create_alignment",
+   {
+    "name": "Access road",
+    "description": null,
+    "start": [
+     0,
+     -20
+    ],
+    "direction": 0,
+    "horizontal": [
+     {
+      "type": "line",
+      "length": 25,
+      "start_radius": null,
+      "end_radius": null,
+      "gravity_height": null
+     },
+     {
+      "type": "arc",
+      "length": 30,
+      "start_radius": 60,
+      "end_radius": null,
+      "gravity_height": null
+     }
+    ],
+    "start_height": 10,
+    "vertical": [
+     {
+      "type": "gradient",
+      "length": null,
+      "start_gradient": 0.02,
+      "end_gradient": null
+     }
+    ],
+    "cant": null,
+    "rail_head_distance": null,
+    "start_station": null
+   }
+  ],
+  [
+   "edit_alignment",
+   {
+    "id": "Access road",
+    "name": null,
+    "description": null,
+    "start": null,
+    "direction": null,
+    "horizontal": [
+     {
+      "type": "line",
+      "length": 30,
+      "start_radius": null,
+      "end_radius": null,
+      "gravity_height": null
+     },
+     {
+      "type": "arc",
+      "length": 40,
+      "start_radius": 60,
+      "end_radius": null,
+      "gravity_height": null
+     }
+    ],
+    "start_height": 10.4,
+    "vertical": [
+     {
+      "type": "gradient",
+      "length": 20,
+      "start_gradient": 0.02,
+      "end_gradient": null
+     },
+     {
+      "type": "arc",
+      "length": 20,
+      "start_gradient": null,
+      "end_gradient": -0.01
+     },
+     {
+      "type": "gradient",
+      "length": null,
+      "start_gradient": null,
+      "end_gradient": null
+     }
+    ],
+    "cant": null,
+    "rail_head_distance": null
+   }
+  ],
+  [
+   "create_wall",
+   {
+    "storey": "Plan 1",
+    "start": [
+     0,
+     0
+    ],
+    "end": [
+     8,
+     0
+    ],
+    "thickness": 0.2,
+    "height": 3,
+    "name": "South",
+    "type": null,
+    "base": null,
+    "partition": null,
+    "load_bearing": null,
+    "status": null,
+    "slant": null,
+    "through": null
+   }
+  ],
+  [
+   "create_wall",
+   {
+    "storey": "Plan 1",
+    "start": [
+     8,
+     0
+    ],
+    "end": [
+     8,
+     5
+    ],
+    "thickness": 0.2,
+    "height": 3,
+    "name": "East",
+    "type": null,
+    "base": null,
+    "partition": null,
+    "load_bearing": null,
+    "status": null,
+    "slant": null,
+    "through": null
+   }
+  ],
+  [
+   "create_wall",
+   {
+    "storey": "Plan 1",
+    "start": [
+     8,
+     5
+    ],
+    "end": [
+     0,
+     5
+    ],
+    "thickness": 0.2,
+    "height": 3,
+    "name": "North",
+    "type": null,
+    "base": null,
+    "partition": null,
+    "load_bearing": null,
+    "status": null,
+    "slant": null,
+    "through": null
+   }
+  ],
+  [
+   "create_wall",
+   {
+    "storey": "Plan 1",
+    "start": [
+     0,
+     5
+    ],
+    "end": [
+     0,
+     0
+    ],
+    "thickness": 0.2,
+    "height": 3,
+    "name": "West",
+    "type": null,
+    "base": null,
+    "partition": null,
+    "load_bearing": null,
+    "status": null,
+    "slant": null,
+    "through": null
+   }
+  ],
+  [
+   "create_wall",
+   {
+    "storey": "Plan 1",
+    "start": [
+     4,
+     0
+    ],
+    "end": [
+     4,
+     5
+    ],
+    "thickness": 0.2,
+    "height": 3,
+    "name": "Middle",
+    "type": null,
+    "base": null,
+    "partition": null,
+    "load_bearing": null,
+    "status": null,
+    "slant": null,
+    "through": null
+   }
+  ],
+  [
+   "create_opening",
+   {
+    "wall_id": "new-12",
+    "offset": 2,
+    "width": 0.9,
+    "height": 2.1,
+    "sill": 0,
+    "fill": "door",
+    "name": "Door",
+    "type": null,
+    "side": null,
+    "depth": null
+   }
+  ],
+  [
+   "join_walls",
+   {
+    "ids": [
+     "new-8",
+     "new-9"
+    ],
+    "join": "none",
+    "ends": null
+   }
+  ],
+  [
+   "create_spaces",
+   {
+    "storey": "Plan 1",
+    "rooms": null,
+    "height": 3
+   }
+  ],
+  [
+   "compute_space_boundaries",
+   {
+    "spaces": null,
+    "level": 2
+   }
+  ]
+ ],
+ "steps": [
+  {
+   "tool": "set_units",
+   "length": "mm"
+  },
+  {
+   "tool": "create_storeys_and_grid",
+   "storeys": [
+    {
+     "name": "Plan 1",
+     "elevation": 0
+    }
+   ],
+   "grid": null
+  },
+  {
+   "tool": "create_alignment",
+   "name": "Track 1",
+   "start": [
+    100,
+    40
+   ],
+   "direction": 15,
+   "horizontal": [
+    {
+     "type": "line",
+     "length": 60
+    },
+    {
+     "type": "bloss",
+     "length": 40,
+     "end_radius": -400
+    },
+    {
+     "type": "arc",
+     "length": 80,
+     "start_radius": -400
+    },
+    {
+     "type": "clothoid",
+     "length": 40,
+     "start_radius": -400
+    }
+   ],
+   "start_height": 12.5,
+   "vertical": [
+    {
+     "type": "gradient",
+     "length": 90,
+     "start_gradient": 0.004
+    },
+    {
+     "type": "parabola",
+     "length": 50,
+     "end_gradient": -0.006
+    },
+    {
+     "type": "gradient",
+     "length": null
+    }
+   ],
+   "cant": [
+    {
+     "type": "constant",
+     "length": 60
+    },
+    {
+     "type": "bloss",
+     "length": 40,
+     "left": [
+      0,
+      0.08
+     ]
+    },
+    {
+     "type": "constant",
+     "length": 80
+    },
+    {
+     "type": "linear",
+     "length": null,
+     "left": [
+      0.08,
+      0
+     ]
+    }
+   ],
+   "rail_head_distance": 1.5,
+   "start_station": 12400
+  },
+  {
+   "tool": "set_stationing",
+   "id": "Track 1",
+   "referents": [
+    {
+     "distance": 0,
+     "station": 12400
+    },
+    {
+     "distance": 100,
+     "station": 12600,
+     "incoming_station": 12500
+    }
+   ]
+  },
+  {
+   "tool": "create_spatial",
+   "ifc_class": "IfcRailway",
+   "name": "Railway",
+   "parent": null
+  },
+  {
+   "tool": "create_element",
+   "storey": "Railway",
+   "predefined_type": null,
+   "object_type": null,
+   "name": "Ballast",
+   "at": null,
+   "z": null,
+   "rotation": null,
+   "shape": {
+    "profile": "polygon",
+    "x": null,
+    "y": null,
+    "radius": null,
+    "outline": [
+     [
+      -2.6,
+      -0.9
+     ],
+     [
+      2.6,
+      -0.9
+     ],
+     [
+      1.7,
+      -0.2
+     ],
+     [
+      -1.7,
+      -0.2
+     ]
+    ],
+    "depth": null,
+    "along": "z",
+    "alignment": {
+     "id": "Track 1",
+     "from": 0,
+     "to": 220
+    }
+   },
+   "stair": null,
+   "part_of": null,
+   "host": null,
+   "ifc_class": "IfcCourse"
+  },
+  {
+   "tool": "create_element",
+   "storey": "Railway",
+   "predefined_type": null,
+   "object_type": null,
+   "name": "Left rail",
+   "at": null,
+   "z": null,
+   "rotation": null,
+   "shape": {
+    "profile": "i",
+    "x": 0.15,
+    "y": 0.172,
+    "radius": null,
+    "outline": null,
+    "depth": null,
+    "along": "z",
+    "wall": 0.0165,
+    "flange": 0.03,
+    "alignment": {
+     "id": "Track 1",
+     "offset_lateral": 0.75,
+     "offset_vertical": -0.086,
+     "follow": "cant"
+    }
+   },
+   "stair": null,
+   "part_of": null,
+   "host": null,
+   "ifc_class": "IfcRail"
+  },
+  {
+   "tool": "create_element",
+   "storey": "Plan 1",
+   "predefined_type": null,
+   "object_type": null,
+   "name": "Mast 1",
+   "at": [
+    0,
+    0
+   ],
+   "z": 0,
+   "rotation": 0,
+   "shape": {
+    "profile": "circle",
+    "x": null,
+    "y": null,
+    "radius": 0.15,
+    "outline": null,
+    "depth": 7,
+    "along": "z"
+   },
+   "stair": null,
+   "part_of": null,
+   "host": null,
+   "ifc_class": "IfcColumn"
+  },
+  {
+   "tool": "create_element",
+   "storey": "Plan 1",
+   "predefined_type": null,
+   "object_type": null,
+   "name": "Mast 2",
+   "at": [
+    1,
+    0
+   ],
+   "z": 0,
+   "rotation": 0,
+   "shape": {
+    "profile": "circle",
+    "x": null,
+    "y": null,
+    "radius": 0.15,
+    "outline": null,
+    "depth": 7,
+    "along": "z"
+   },
+   "stair": null,
+   "part_of": null,
+   "host": null,
+   "ifc_class": "IfcColumn"
+  },
+  {
+   "tool": "place_along",
+   "ids": [
+    "new-5",
+    "new-6"
+   ],
+   "alignment": "new-1",
+   "distance": 30,
+   "spacing": 60,
+   "offset_lateral": -3.2
+  },
+  {
+   "tool": "create_alignment",
+   "name": "Access road",
+   "start": [
+    0,
+    -20
+   ],
+   "direction": 0,
+   "horizontal": [
+    {
+     "type": "line",
+     "length": 25
+    },
+    {
+     "type": "arc",
+     "length": 30,
+     "start_radius": 60
+    }
+   ],
+   "start_height": 10,
+   "vertical": [
+    {
+     "type": "gradient",
+     "length": null,
+     "start_gradient": 0.02
+    }
+   ]
+  },
+  {
+   "tool": "edit_alignment",
+   "id": "Access road",
+   "start_height": 10.4,
+   "horizontal": [
+    {
+     "type": "line",
+     "length": 30
+    },
+    {
+     "type": "arc",
+     "length": 40,
+     "start_radius": 60
+    }
+   ],
+   "vertical": [
+    {
+     "type": "gradient",
+     "length": 20,
+     "start_gradient": 0.02
+    },
+    {
+     "type": "arc",
+     "length": 20,
+     "end_gradient": -0.01
+    },
+    {
+     "type": "gradient",
+     "length": null
+    }
+   ]
+  },
+  {
+   "tool": "create_wall",
+   "storey": "Plan 1",
+   "start": [
+    0,
+    0
+   ],
+   "end": [
+    8,
+    0
+   ],
+   "thickness": 0.2,
+   "height": 3,
+   "name": "South"
+  },
+  {
+   "tool": "create_wall",
+   "storey": "Plan 1",
+   "start": [
+    8,
+    0
+   ],
+   "end": [
+    8,
+    5
+   ],
+   "thickness": 0.2,
+   "height": 3,
+   "name": "East"
+  },
+  {
+   "tool": "create_wall",
+   "storey": "Plan 1",
+   "start": [
+    8,
+    5
+   ],
+   "end": [
+    0,
+    5
+   ],
+   "thickness": 0.2,
+   "height": 3,
+   "name": "North"
+  },
+  {
+   "tool": "create_wall",
+   "storey": "Plan 1",
+   "start": [
+    0,
+    5
+   ],
+   "end": [
+    0,
+    0
+   ],
+   "thickness": 0.2,
+   "height": 3,
+   "name": "West"
+  },
+  {
+   "tool": "create_wall",
+   "storey": "Plan 1",
+   "start": [
+    4,
+    0
+   ],
+   "end": [
+    4,
+    5
+   ],
+   "thickness": 0.2,
+   "height": 3,
+   "name": "Middle"
+  },
+  {
+   "tool": "create_opening",
+   "wall_id": "new-12",
+   "offset": 2,
+   "width": 0.9,
+   "height": 2.1,
+   "sill": 0,
+   "fill": "door",
+   "name": "Door"
+  },
+  {
+   "tool": "join_walls",
+   "ids": [
+    "new-8",
+    "new-9"
+   ],
+   "join": "none"
+  },
+  {
+   "tool": "create_spaces",
+   "storey": "Plan 1",
+   "rooms": null,
+   "height": 3,
+   "default_name": null
+  },
+  {
+   "tool": "compute_space_boundaries",
+   "spaces": null,
+   "level": 2
+  }
+ ],
+ "made_with": {
+  "core": "1.62.0",
+  "ifcopenshell": "0.9.0.post1",
+  "python": "3.13"
+ },
+ "facts": {
+  "schema": "IFC4X3_ADD2",
+  "counts": {
+   "IfcAlignment": 2,
+   "IfcAlignmentCant": 1,
+   "IfcAlignmentHorizontal": 2,
+   "IfcAlignmentSegment": 21,
+   "IfcAlignmentVertical": 2,
+   "IfcBuilding": 1,
+   "IfcBuildingStorey": 1,
+   "IfcColumn": 2,
+   "IfcCourse": 1,
+   "IfcDoor": 1,
+   "IfcElementQuantity": 10,
+   "IfcOpeningElement": 1,
+   "IfcPropertySet": 10,
+   "IfcRail": 1,
+   "IfcRailway": 1,
+   "IfcReferent": 2,
+   "IfcRelAggregates": 4,
+   "IfcRelConnectsElements": 1,
+   "IfcRelConnectsPathElements": 5,
+   "IfcRelContainedInSpatialStructure": 2,
+   "IfcRelDefinesByProperties": 20,
+   "IfcRelFillsElement": 1,
+   "IfcRelNests": 8,
+   "IfcRelSpaceBoundary1stLevel": 10,
+   "IfcRelSpaceBoundary2ndLevel": 10,
+   "IfcRelVoidsElement": 1,
+   "IfcSite": 1,
+   "IfcSpace": 2,
+   "IfcWall": 5
+  },
+  "storeys": [
+   [
+    "Plan 1",
+    0.0
+   ]
+  ],
+  "grid": [],
+  "elements": [
+   {
+    "element": "IfcColumn Mast 1",
+    "predefined_type": "NOTDEFINED",
+    "storey": "Plan 1",
+    "type": null,
+    "material": null,
+    "quantities": {
+     "Qto_ColumnBaseQuantities.CrossSectionArea": 0.071,
+     "Qto_ColumnBaseQuantities.GrossSurfaceArea": 6.739,
+     "Qto_ColumnBaseQuantities.GrossVolume": 0.495,
+     "Qto_ColumnBaseQuantities.Length": 7.0,
+     "Qto_ColumnBaseQuantities.NetSurfaceArea": 6.739,
+     "Qto_ColumnBaseQuantities.NetVolume": 0.495,
+     "Qto_ColumnBaseQuantities.OuterSurfaceArea": 6.597
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcColumn Mast 2",
+    "predefined_type": "NOTDEFINED",
+    "storey": "Plan 1",
+    "type": null,
+    "material": null,
+    "quantities": {
+     "Qto_ColumnBaseQuantities.CrossSectionArea": 0.071,
+     "Qto_ColumnBaseQuantities.GrossSurfaceArea": 6.739,
+     "Qto_ColumnBaseQuantities.GrossVolume": 0.495,
+     "Qto_ColumnBaseQuantities.Length": 7.0,
+     "Qto_ColumnBaseQuantities.NetSurfaceArea": 6.739,
+     "Qto_ColumnBaseQuantities.NetVolume": 0.495,
+     "Qto_ColumnBaseQuantities.OuterSurfaceArea": 6.597
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcCourse Ballast",
+    "predefined_type": "NOTDEFINED",
+    "storey": "Railway",
+    "type": null,
+    "material": null,
+    "quantities": {},
+    "properties": {}
+   },
+   {
+    "element": "IfcDoor Door",
+    "predefined_type": "DOOR",
+    "storey": "Plan 1",
+    "type": null,
+    "material": null,
+    "quantities": {
+     "Qto_DoorBaseQuantities.Area": 1.89,
+     "Qto_DoorBaseQuantities.Height": 2.1,
+     "Qto_DoorBaseQuantities.Perimeter": 6.0,
+     "Qto_DoorBaseQuantities.Width": 0.9
+    },
+    "properties": {
+     "Pset_DoorCommon.IsExternal": false
+    }
+   },
+   {
+    "element": "IfcRail Left rail",
+    "predefined_type": "NOTDEFINED",
+    "storey": "Railway",
+    "type": null,
+    "material": null,
+    "quantities": {},
+    "properties": {}
+   },
+   {
+    "element": "IfcWall East",
+    "predefined_type": "SOLIDWALL",
+    "storey": "Plan 1",
+    "type": null,
+    "material": null,
+    "quantities": {
+     "Qto_WallBaseQuantities.GrossFootPrintArea": 0.98,
+     "Qto_WallBaseQuantities.GrossSideArea": 14.7,
+     "Qto_WallBaseQuantities.GrossVolume": 2.94,
+     "Qto_WallBaseQuantities.Height": 3.0,
+     "Qto_WallBaseQuantities.Length": 4.9,
+     "Qto_WallBaseQuantities.NetFootPrintArea": 0.98,
+     "Qto_WallBaseQuantities.NetSideArea": 14.7,
+     "Qto_WallBaseQuantities.NetVolume": 2.94,
+     "Qto_WallBaseQuantities.Width": 0.2
+    },
+    "properties": {
+     "Pset_WallCommon.IsExternal": true
+    }
+   },
+   {
+    "element": "IfcWall Middle",
+    "predefined_type": "SOLIDWALL",
+    "storey": "Plan 1",
+    "type": null,
+    "material": null,
+    "quantities": {
+     "Qto_WallBaseQuantities.GrossFootPrintArea": 0.96,
+     "Qto_WallBaseQuantities.GrossSideArea": 14.4,
+     "Qto_WallBaseQuantities.GrossVolume": 2.88,
+     "Qto_WallBaseQuantities.Height": 3.0,
+     "Qto_WallBaseQuantities.Length": 4.8,
+     "Qto_WallBaseQuantities.NetFootPrintArea": 0.96,
+     "Qto_WallBaseQuantities.NetSideArea": 12.51,
+     "Qto_WallBaseQuantities.NetVolume": 2.502,
+     "Qto_WallBaseQuantities.Width": 0.2
+    },
+    "properties": {
+     "Pset_WallCommon.IsExternal": false
+    }
+   },
+   {
+    "element": "IfcWall North",
+    "predefined_type": "SOLIDWALL",
+    "storey": "Plan 1",
+    "type": null,
+    "material": null,
+    "quantities": {
+     "Qto_WallBaseQuantities.GrossFootPrintArea": 1.64,
+     "Qto_WallBaseQuantities.GrossSideArea": 24.6,
+     "Qto_WallBaseQuantities.GrossVolume": 4.92,
+     "Qto_WallBaseQuantities.Height": 3.0,
+     "Qto_WallBaseQuantities.Length": 8.2,
+     "Qto_WallBaseQuantities.NetFootPrintArea": 1.64,
+     "Qto_WallBaseQuantities.NetSideArea": 24.6,
+     "Qto_WallBaseQuantities.NetVolume": 4.92,
+     "Qto_WallBaseQuantities.Width": 0.2
+    },
+    "properties": {
+     "Pset_WallCommon.IsExternal": true
+    }
+   },
+   {
+    "element": "IfcWall South",
+    "predefined_type": "SOLIDWALL",
+    "storey": "Plan 1",
+    "type": null,
+    "material": null,
+    "quantities": {
+     "Qto_WallBaseQuantities.GrossFootPrintArea": 1.62,
+     "Qto_WallBaseQuantities.GrossSideArea": 24.3,
+     "Qto_WallBaseQuantities.GrossVolume": 4.86,
+     "Qto_WallBaseQuantities.Height": 3.0,
+     "Qto_WallBaseQuantities.Length": 8.1,
+     "Qto_WallBaseQuantities.NetFootPrintArea": 1.62,
+     "Qto_WallBaseQuantities.NetSideArea": 24.3,
+     "Qto_WallBaseQuantities.NetVolume": 4.86,
+     "Qto_WallBaseQuantities.Width": 0.2
+    },
+    "properties": {
+     "Pset_WallCommon.IsExternal": true
+    }
+   },
+   {
+    "element": "IfcWall West",
+    "predefined_type": "SOLIDWALL",
+    "storey": "Plan 1",
+    "type": null,
+    "material": null,
+    "quantities": {
+     "Qto_WallBaseQuantities.GrossFootPrintArea": 0.96,
+     "Qto_WallBaseQuantities.GrossSideArea": 14.4,
+     "Qto_WallBaseQuantities.GrossVolume": 2.88,
+     "Qto_WallBaseQuantities.Height": 3.0,
+     "Qto_WallBaseQuantities.Length": 4.8,
+     "Qto_WallBaseQuantities.NetFootPrintArea": 0.96,
+     "Qto_WallBaseQuantities.NetSideArea": 14.4,
+     "Qto_WallBaseQuantities.NetVolume": 2.88,
+     "Qto_WallBaseQuantities.Width": 0.2
+    },
+    "properties": {
+     "Pset_WallCommon.IsExternal": true
+    }
+   }
+  ],
+  "types": [],
+  "materials": [],
+  "spaces": [
+   {
+    "space": "IfcSpace Room 1",
+    "long_name": null,
+    "storey": "Plan 1",
+    "quantities": {
+     "Qto_SpaceBaseQuantities.GrossFloorArea": 18.24,
+     "Qto_SpaceBaseQuantities.GrossPerimeter": 17.2,
+     "Qto_SpaceBaseQuantities.GrossVolume": 54.72,
+     "Qto_SpaceBaseQuantities.Height": 3.0,
+     "Qto_SpaceBaseQuantities.NetFloorArea": 18.24,
+     "Qto_SpaceBaseQuantities.NetVolume": 54.72
+    },
+    "properties": {
+     "Pset_SpaceCommon.IsExternal": false
+    },
+    "bounded_by": [
+     "IfcDoor Door",
+     "IfcWall Middle",
+     "IfcWall North",
+     "IfcWall South",
+     "IfcWall West"
+    ],
+    "second_level": [
+     [
+      "IfcDoor Door",
+      "2a",
+      "INTERNAL",
+      true
+     ],
+     [
+      "IfcWall Middle",
+      "2a",
+      "INTERNAL",
+      true
+     ],
+     [
+      "IfcWall North",
+      "2a",
+      "EXTERNAL",
+      false
+     ],
+     [
+      "IfcWall South",
+      "2a",
+      "EXTERNAL",
+      false
+     ],
+     [
+      "IfcWall West",
+      "2a",
+      "EXTERNAL",
+      false
+     ]
+    ]
+   },
+   {
+    "space": "IfcSpace Room 2",
+    "long_name": null,
+    "storey": "Plan 1",
+    "quantities": {
+     "Qto_SpaceBaseQuantities.GrossFloorArea": 18.24,
+     "Qto_SpaceBaseQuantities.GrossPerimeter": 17.2,
+     "Qto_SpaceBaseQuantities.GrossVolume": 54.72,
+     "Qto_SpaceBaseQuantities.Height": 3.0,
+     "Qto_SpaceBaseQuantities.NetFloorArea": 18.24,
+     "Qto_SpaceBaseQuantities.NetVolume": 54.72
+    },
+    "properties": {
+     "Pset_SpaceCommon.IsExternal": false
+    },
+    "bounded_by": [
+     "IfcDoor Door",
+     "IfcWall East",
+     "IfcWall Middle",
+     "IfcWall North",
+     "IfcWall South"
+    ],
+    "second_level": [
+     [
+      "IfcDoor Door",
+      "2a",
+      "INTERNAL",
+      true
+     ],
+     [
+      "IfcWall East",
+      "2a",
+      "EXTERNAL",
+      false
+     ],
+     [
+      "IfcWall Middle",
+      "2a",
+      "INTERNAL",
+      true
+     ],
+     [
+      "IfcWall North",
+      "2a",
+      "EXTERNAL",
+      false
+     ],
+     [
+      "IfcWall South",
+      "2a",
+      "EXTERNAL",
+      false
+     ]
+    ]
+   }
+  ],
+  "openings": [
+   [
+    "IfcWall Middle",
+    [
+     "IfcDoor Door"
+    ]
+   ]
+  ],
+  "classification": {},
+  "site": [
+   {
+    "site": "IfcSite Site",
+    "latitude": null,
+    "longitude": null,
+    "elevation": null
+   }
+  ],
+  "georeferencing": [],
+  "alignments": {
+   "lines": [
+    {
+     "name": "Access road",
+     "description": null,
+     "length": 70.0,
+     "start": [
+      0.0,
+      -20.0
+     ],
+     "direction": 0.0,
+     "end": [
+      67.102,
+      -7.153,
+      10.6
+     ],
+     "horizontal": [
+      {
+       "type": "line",
+       "length": 30.0,
+       "start_radius": null,
+       "end_radius": null,
+       "gravity_height": null
+      },
+      {
+       "type": "arc",
+       "length": 40.0,
+       "start_radius": 60.0,
+       "end_radius": 60.0,
+       "gravity_height": null
+      }
+     ],
+     "start_height": 10.4,
+     "vertical": [
+      {
+       "type": "gradient",
+       "length": 20.0,
+       "start_gradient": 0.02,
+       "end_gradient": 0.02
+      },
+      {
+       "type": "arc",
+       "length": 20.0,
+       "start_gradient": 0.02,
+       "end_gradient": -0.01
+      },
+      {
+       "type": "gradient",
+       "length": 30.0,
+       "start_gradient": -0.01,
+       "end_gradient": -0.01
+      }
+     ],
+     "cant": [],
+     "rail_head_distance": null,
+     "referents": []
+    },
+    {
+     "name": "Track 1",
+     "description": null,
+     "length": 220.0,
+     "start": [
+      100.0,
+      40.0
+     ],
+     "direction": 15.0,
+     "end": [
+      316.093,
+      73.349,
+      12.33
+     ],
+     "horizontal": [
+      {
+       "type": "line",
+       "length": 60.0,
+       "start_radius": null,
+       "end_radius": null,
+       "gravity_height": null
+      },
+      {
+       "type": "bloss",
+       "length": 40.0,
+       "start_radius": null,
+       "end_radius": -400.0,
+       "gravity_height": null
+      },
+      {
+       "type": "arc",
+       "length": 80.0,
+       "start_radius": -400.0,
+       "end_radius": -400.0,
+       "gravity_height": null
+      },
+      {
+       "type": "clothoid",
+       "length": 40.0,
+       "start_radius": -400.0,
+       "end_radius": null,
+       "gravity_height": null
+      }
+     ],
+     "start_height": 12.5,
+     "vertical": [
+      {
+       "type": "gradient",
+       "length": 90.0,
+       "start_gradient": 0.004,
+       "end_gradient": 0.004
+      },
+      {
+       "type": "parabola",
+       "length": 50.0,
+       "start_gradient": 0.004,
+       "end_gradient": -0.006
+      },
+      {
+       "type": "gradient",
+       "length": 80.0,
+       "start_gradient": -0.006,
+       "end_gradient": -0.006
+      }
+     ],
+     "cant": [
+      {
+       "type": "constant",
+       "length": 60.0,
+       "left": [
+        0.0,
+        0.0
+       ],
+       "right": [
+        0.0,
+        0.0
+       ]
+      },
+      {
+       "type": "bloss",
+       "length": 40.0,
+       "left": [
+        0.0,
+        0.08
+       ],
+       "right": [
+        0.0,
+        0.0
+       ]
+      },
+      {
+       "type": "constant",
+       "length": 80.0,
+       "left": [
+        0.08,
+        0.08
+       ],
+       "right": [
+        0.0,
+        0.0
+       ]
+      },
+      {
+       "type": "linear",
+       "length": 40.0,
+       "left": [
+        0.08,
+        0.0
+       ],
+       "right": [
+        0.0,
+        0.0
+       ]
+      }
+     ],
+     "rail_head_distance": 1.5,
+     "referents": [
+      {
+       "distance": 0.0,
+       "station": 12400.0,
+       "incoming_station": null,
+       "name": "12+400.000",
+       "increasing": null
+      },
+      {
+       "distance": 100.0,
+       "station": 12600.0,
+       "incoming_station": 12500.0,
+       "name": "12+600.000",
+       "increasing": null
+      }
+     ]
+    }
+   ],
+   "placed": [
+    [
+     "IfcColumn Mast 1",
+     [
+      129.806,
+      44.674,
+      12.62
+     ]
+    ],
+    [
+     "IfcColumn Mast 2",
+     [
+      187.735,
+      59.968,
+      12.86
+     ]
+    ]
+   ]
+  },
+  "global_ids": [
+   [
+    2,
+    1,
+    "IfcBuildingStorey",
+    "0qXvHmFvE3fAv2n3D7p_i2"
+   ],
+   [
+    2,
+    2,
+    "IfcRelAggregates",
+    "0CKptxwaY0PeJyztHfFZAv"
+   ],
+   [
+    3,
+    1,
+    "IfcAlignment",
+    "1WyRgjocQBqxl5WXg6OKiA"
+   ],
+   [
+    3,
+    2,
+    "IfcAlignmentHorizontal",
+    "2_jYL0zcI0buYzwfEtQugV"
+   ],
+   [
+    3,
+    3,
+    "IfcRelNests",
+    "2O4rGXbc2AAOCFL2tyTy8q"
+   ],
+   [
+    3,
+    4,
+    "IfcAlignmentSegment",
+    "3pAfCAg222zxzxByU7DPAV"
+   ],
+   [
+    3,
+    5,
+    "IfcAlignmentSegment",
+    "0XcT3kMYkDJesnC$UvaFDB"
+   ],
+   [
+    3,
+    6,
+    "IfcAlignmentSegment",
+    "1zTvj3FSUF4gHj420udWPD"
+   ],
+   [
+    3,
+    7,
+    "IfcAlignmentSegment",
+    "1NjC6zmHw1rgRd3FsGZ87z"
+   ],
+   [
+    3,
+    8,
+    "IfcAlignmentSegment",
+    "0aW$DFQbo1h98Ursfbc_XM"
+   ],
+   [
+    3,
+    9,
+    "IfcRelNests",
+    "3YbIOISd2CtP$cNVyuCWUV"
+   ],
+   [
+    3,
+    10,
+    "IfcAlignmentVertical",
+    "0Xu5KCSXgDYwjTdgXhJfLW"
+   ],
+   [
+    3,
+    11,
+    "IfcAlignmentSegment",
+    "3nXsOpylA5nxKTj6u3YBhz"
+   ],
+   [
+    3,
+    12,
+    "IfcAlignmentSegment",
+    "3xRYpj0tcFiumpy_2NJQ0i"
+   ],
+   [
+    3,
+    13,
+    "IfcAlignmentSegment",
+    "0XY4AZc9A0UxojCDq5UIEO"
+   ],
+   [
+    3,
+    14,
+    "IfcAlignmentSegment",
+    "2xxTgPh$kB3xqWJ5lVtTl$"
+   ],
+   [
+    3,
+    15,
+    "IfcRelNests",
+    "0eUr2Fni64C8DPsQhABtEm"
+   ],
+   [
+    3,
+    16,
+    "IfcAlignmentCant",
+    "2oJQ36FeMACggeKksfBDxI"
+   ],
+   [
+    3,
+    17,
+    "IfcAlignmentSegment",
+    "134_PY66UFBuvFYnX0HcsR"
+   ],
+   [
+    3,
+    18,
+    "IfcAlignmentSegment",
+    "3b9JZRzaABWRLofw8hxmnk"
+   ],
+   [
+    3,
+    19,
+    "IfcAlignmentSegment",
+    "0ZGewgHrU3x8CWpUyBVgO4"
+   ],
+   [
+    3,
+    20,
+    "IfcAlignmentSegment",
+    "1iat5Ach27GgkRRCQ8$qxJ"
+   ],
+   [
+    3,
+    21,
+    "IfcAlignmentSegment",
+    "2tKdHW03wAFARhJQHSiFEI"
+   ],
+   [
+    3,
+    22,
+    "IfcRelNests",
+    "1PP02bIgYAT8QLq5Bvbzb8"
+   ],
+   [
+    3,
+    23,
+    "IfcReferent",
+    "0TcnYvbRAEBhKDo0PwqEK3"
+   ],
+   [
+    3,
+    24,
+    "IfcPropertySet",
+    "1LKocTkMcBMuM3zNvgN18A"
+   ],
+   [
+    3,
+    25,
+    "IfcRelDefinesByProperties",
+    "2dkazSCg_6V9NQep1EQNvZ"
+   ],
+   [
+    3,
+    26,
+    "IfcRelNests",
+    "0KXJQHHig3$B_Qbr53qqnP"
+   ],
+   [
+    4,
+    1,
+    "IfcReferent",
+    "3erD3$l5sCUxjoeisfQ5YD"
+   ],
+   [
+    4,
+    2,
+    "IfcPropertySet",
+    "23KJ3IHx_CVBvd7latmtFg"
+   ],
+   [
+    4,
+    3,
+    "IfcRelDefinesByProperties",
+    "3WsN$RhRY2oPwTbVBV1qbq"
+   ],
+   [
+    5,
+    1,
+    "IfcRailway",
+    "33eQYvOYw0vhxyuOJKF2Tw"
+   ],
+   [
+    6,
+    1,
+    "IfcCourse",
+    "01zFuZZQYAIvDzjyUm14kA"
+   ],
+   [
+    6,
+    2,
+    "IfcRelContainedInSpatialStructure",
+    "1c1m1z8h27mwIysnq3e$vV"
+   ],
+   [
+    7,
+    1,
+    "IfcRail",
+    "3bjRip0m2DNerUlvtq2ABc"
+   ],
+   [
+    8,
+    1,
+    "IfcColumn",
+    "1fTzvQZlk58wy_QvyI1KIb"
+   ],
+   [
+    8,
+    2,
+    "IfcRelContainedInSpatialStructure",
+    "1OhHqg8iw2nwtYSbvypuvb"
+   ],
+   [
+    9,
+    1,
+    "IfcColumn",
+    "2k48JXkRY5dA$E8i$16I9B"
+   ],
+   [
+    11,
+    1,
+    "IfcAlignment",
+    "0upyg_2f2FH9$qnvOLeEnz"
+   ],
+   [
+    11,
+    2,
+    "IfcAlignmentHorizontal",
+    "177Lz9vs_4yfx6BJJujcIy"
+   ],
+   [
+    11,
+    3,
+    "IfcRelNests",
+    "29WWqlGAU6TBBqxKbgb29m"
+   ],
+   [
+    11,
+    4,
+    "IfcAlignmentSegment",
+    "2aYHZORS217w3VZ7ew10iO"
+   ],
+   [
+    11,
+    5,
+    "IfcAlignmentSegment",
+    "0cV_pd5IA9TwrBp93gC9EY"
+   ],
+   [
+    11,
+    6,
+    "IfcAlignmentSegment",
+    "0WVYM__vw1fuyxG_nTsMjy"
+   ],
+   [
+    11,
+    7,
+    "IfcRelNests",
+    "1IeBOnns21ShnQMKY_gtYL"
+   ],
+   [
+    11,
+    8,
+    "IfcAlignmentVertical",
+    "0AtnrTo$kEBhuRIc3m91oG"
+   ],
+   [
+    11,
+    9,
+    "IfcAlignmentSegment",
+    "1UkwP1ZdA3Le7QduM7D1mt"
+   ],
+   [
+    11,
+    10,
+    "IfcAlignmentSegment",
+    "2w3rHtEP6BXh5B2Qv$z0r_"
+   ],
+   [
+    11,
+    11,
+    "IfcRelNests",
+    "3K1M7EhBo8vAjoecxtK81T"
+   ],
+   [
+    12,
+    1,
+    "IfcAlignmentSegment",
+    "3$_plNIxg60euwrtjmSOqB"
+   ],
+   [
+    12,
+    2,
+    "IfcAlignmentSegment",
+    "1wgzXwz3QE4BmkjMZbSl_F"
+   ],
+   [
+    13,
+    1,
+    "IfcWall",
+    "1EncdD9qo4dftQGd2g$RQ8"
+   ],
+   [
+    14,
+    1,
+    "IfcWall",
+    "0jEtwHNBkBbezpjs4oauVG"
+   ],
+   [
+    15,
+    1,
+    "IfcWall",
+    "0LQBL0PsM2gwW$rvjbag0X"
+   ],
+   [
+    16,
+    1,
+    "IfcWall",
+    "3okOFJddo09vy3RH7d_DUN"
+   ],
+   [
+    17,
+    1,
+    "IfcWall",
+    "3KZEJT30k7dQ$wIgyCzS5H"
+   ],
+   [
+    18,
+    1,
+    "IfcOpeningElement",
+    "1oE8erXbM8Kukwrbso_cmf"
+   ],
+   [
+    18,
+    2,
+    "IfcRelVoidsElement",
+    "3U8IWM7XY2xOWEdkT4DkPD"
+   ],
+   [
+    18,
+    3,
+    "IfcDoor",
+    "1g1JnyZIk0FRszodoPIj$v"
+   ],
+   [
+    18,
+    4,
+    "IfcRelFillsElement",
+    "1KCfNN$AU6Uu8zTi31ZZL$"
+   ],
+   [
+    19,
+    1,
+    "IfcRelConnectsElements",
+    "2jsybYWwU2MvDHwFicrzEv"
+   ],
+   [
+    20,
+    1,
+    "IfcSpace",
+    "0SYIthekoFAui5NL4JvGAQ"
+   ],
+   [
+    20,
+    2,
+    "IfcSpace",
+    "0ojY_IJzQ5AxomlT8$Xvr2"
+   ],
+   [
+    20,
+    3,
+    "IfcRelAggregates",
+    "00Dhwq21Q4$u63iQl5796a"
+   ],
+   [
+    20,
+    4,
+    "IfcElementQuantity",
+    "1FFHRFH3s0Z9Ehn_Cy_o2v"
+   ],
+   [
+    20,
+    5,
+    "IfcRelDefinesByProperties",
+    "26YMvnw1w8BRMmKDKJbuDQ"
+   ],
+   [
+    20,
+    6,
+    "IfcPropertySet",
+    "1E303STE23L8CsFvrIrpd8"
+   ],
+   [
+    20,
+    7,
+    "IfcRelDefinesByProperties",
+    "0UAj4rS6c5$vzgGzgWcb1z"
+   ],
+   [
+    20,
+    8,
+    "IfcRelSpaceBoundary1stLevel",
+    "0JyHd$wdA7EfhgRGOJo0T4"
+   ],
+   [
+    20,
+    9,
+    "IfcRelSpaceBoundary1stLevel",
+    "0JS7PvC1M5MxXfTT1MyQuw"
+   ],
+   [
+    20,
+    10,
+    "IfcRelSpaceBoundary1stLevel",
+    "1bljkQ_kMABQTN8xdGnQq_"
+   ],
+   [
+    20,
+    11,
+    "IfcRelSpaceBoundary1stLevel",
+    "31cYVT2S_BjOf2SZBWUMu8"
+   ],
+   [
+    20,
+    12,
+    "IfcRelSpaceBoundary1stLevel",
+    "3Xl3Pi_hk2eARHwkG$PEXO"
+   ],
+   [
+    20,
+    13,
+    "IfcElementQuantity",
+    "3ayz_lNdMD0uNe8Vlsvj6v"
+   ],
+   [
+    20,
+    14,
+    "IfcRelDefinesByProperties",
+    "2ukABGcPwFCxL_dds4PDdG"
+   ],
+   [
+    20,
+    15,
+    "IfcPropertySet",
+    "0geUNmPzI1mer95EU7_z2c"
+   ],
+   [
+    20,
+    16,
+    "IfcRelDefinesByProperties",
+    "0CSw5LF9o418dAgpUscKpF"
+   ],
+   [
+    20,
+    17,
+    "IfcRelSpaceBoundary1stLevel",
+    "3hPRUtGw2Am9y4H701sX6c"
+   ],
+   [
+    20,
+    18,
+    "IfcRelSpaceBoundary1stLevel",
+    "1cjGNTqCc3q99mxgaWGkad"
+   ],
+   [
+    20,
+    19,
+    "IfcRelSpaceBoundary1stLevel",
+    "2By1M2n1s4ZfTG1O33qtZk"
+   ],
+   [
+    20,
+    20,
+    "IfcRelSpaceBoundary1stLevel",
+    "0GOcdlyCA2tfkkhq2cU_R0"
+   ],
+   [
+    20,
+    21,
+    "IfcRelSpaceBoundary1stLevel",
+    "061Sw9HwM78gQ1VbNvAzH1"
+   ],
+   [
+    0,
+    1,
+    "IfcRelConnectsPathElements",
+    "0byfc5Utc1uQaIG8j4XLkz"
+   ],
+   [
+    0,
+    2,
+    "IfcRelConnectsPathElements",
+    "2ryt0VeH_DYh47d9EwKJj0"
+   ],
+   [
+    0,
+    3,
+    "IfcRelConnectsPathElements",
+    "3sJohbbrw3vgtcE66Ymmsj"
+   ],
+   [
+    0,
+    4,
+    "IfcRelConnectsPathElements",
+    "02y1RWm7QDsB5QZP0H3Fhk"
+   ],
+   [
+    0,
+    5,
+    "IfcRelConnectsPathElements",
+    "2lS5DR8cs4AgvjAHmZIB_U"
+   ],
+   [
+    0,
+    6,
+    "IfcElementQuantity",
+    "25x$6Ud6A6t8ZHuuKf2_aq"
+   ],
+   [
+    0,
+    7,
+    "IfcRelDefinesByProperties",
+    "06XSg3Jv6EURbUtKcrkAkd"
+   ],
+   [
+    0,
+    8,
+    "IfcElementQuantity",
+    "3zFyuroi25ZBVYThkCgk01"
+   ],
+   [
+    0,
+    9,
+    "IfcRelDefinesByProperties",
+    "2kWZIutxMDpuJTcmPl$hft"
+   ],
+   [
+    0,
+    10,
+    "IfcElementQuantity",
+    "2KBCHrnk26Gv3nU2HiarWE"
+   ],
+   [
+    0,
+    11,
+    "IfcRelDefinesByProperties",
+    "2tRLFGyVY5FxcpQxEiRXwI"
+   ],
+   [
+    0,
+    12,
+    "IfcElementQuantity",
+    "2WxS7$T0A0vv1OnFjefisF"
+   ],
+   [
+    0,
+    13,
+    "IfcRelDefinesByProperties",
+    "1copXVvsgFRBG9kx2dXujF"
+   ],
+   [
+    0,
+    14,
+    "IfcElementQuantity",
+    "3BduAAyMQEtgp56_WD3hgl"
+   ],
+   [
+    0,
+    15,
+    "IfcRelDefinesByProperties",
+    "1ymJ3gApE6rvsScPIhJsnh"
+   ],
+   [
+    0,
+    16,
+    "IfcElementQuantity",
+    "0yP9v2Zys8a8V9nNpT6agt"
+   ],
+   [
+    0,
+    17,
+    "IfcRelDefinesByProperties",
+    "0nK88YDN255f$wPsE1yaRX"
+   ],
+   [
+    0,
+    18,
+    "IfcElementQuantity",
+    "1HYfz1zRs21ux$sJsBCE$t"
+   ],
+   [
+    0,
+    19,
+    "IfcRelDefinesByProperties",
+    "1QgcL_cGs8QP$uMaQGNdnp"
+   ],
+   [
+    0,
+    20,
+    "IfcElementQuantity",
+    "1X1kdbB1kF18_5f$k2JQPc"
+   ],
+   [
+    0,
+    21,
+    "IfcRelDefinesByProperties",
+    "1FJ24vNR2F3Ol8GcImoe0S"
+   ],
+   [
+    0,
+    22,
+    "IfcRelSpaceBoundary2ndLevel",
+    "3cW7v0GQ29xPY2oigtunAr"
+   ],
+   [
+    0,
+    23,
+    "IfcRelSpaceBoundary2ndLevel",
+    "2NrE$HTjY8CQ9QpQPXPOWY"
+   ],
+   [
+    0,
+    24,
+    "IfcRelSpaceBoundary2ndLevel",
+    "1wbsqap7YDeg9a79$Ji7y1"
+   ],
+   [
+    0,
+    25,
+    "IfcRelSpaceBoundary2ndLevel",
+    "3l0daY8Qw5aPGpWqFX7trh"
+   ],
+   [
+    0,
+    26,
+    "IfcRelSpaceBoundary2ndLevel",
+    "0ZZzQ4OMo9bx_naeh_HX0D"
+   ],
+   [
+    0,
+    27,
+    "IfcRelSpaceBoundary2ndLevel",
+    "2xLf3yzTAE_B4kpr6IIwQ6"
+   ],
+   [
+    0,
+    28,
+    "IfcRelSpaceBoundary2ndLevel",
+    "0Nz_Jp_KoF4gDtAh45FGLF"
+   ],
+   [
+    0,
+    29,
+    "IfcRelSpaceBoundary2ndLevel",
+    "1XFXFl1E_Dtg_mtR4n$Ive"
+   ],
+   [
+    0,
+    30,
+    "IfcRelSpaceBoundary2ndLevel",
+    "2Ge5GAsvg1XO0j__Jct6fl"
+   ],
+   [
+    0,
+    31,
+    "IfcRelSpaceBoundary2ndLevel",
+    "1bWfjxmi29tAyUmqd924TY"
+   ],
+   [
+    0,
+    32,
+    "IfcPropertySet",
+    "1W62s15pkFjwrxI30WlbgW"
+   ],
+   [
+    0,
+    33,
+    "IfcRelDefinesByProperties",
+    "1UzQUoNJw4jOT5W_Nx4sDZ"
+   ],
+   [
+    0,
+    34,
+    "IfcPropertySet",
+    "0x2OwPYsI1B8FRgljTV1nN"
+   ],
+   [
+    0,
+    35,
+    "IfcRelDefinesByProperties",
+    "3yIYjbJ6I7SAS2HN4v8fP7"
+   ],
+   [
+    0,
+    36,
+    "IfcPropertySet",
+    "2$GYSqmd2EogtMo6FszJjw"
+   ],
+   [
+    0,
+    37,
+    "IfcRelDefinesByProperties",
+    "2RTEBuk5A3SgUmVco0aSub"
+   ],
+   [
+    0,
+    38,
+    "IfcPropertySet",
+    "3_hLwgd86D5ABzHd0jIkoh"
+   ],
+   [
+    0,
+    39,
+    "IfcRelDefinesByProperties",
+    "0FV6hw6HMB6BC$uKmfgCAW"
+   ],
+   [
+    0,
+    40,
+    "IfcPropertySet",
+    "1szC1cheE9ow5pKz0TbIfg"
+   ],
+   [
+    0,
+    41,
+    "IfcRelDefinesByProperties",
+    "1W4BndgqA5SBl3AjohmreY"
+   ],
+   [
+    0,
+    42,
+    "IfcPropertySet",
+    "3i0i63KEg0XO_lYM2ZsI2V"
+   ],
+   [
+    0,
+    43,
+    "IfcRelDefinesByProperties",
+    "255feMCpwFvxY0r1kQmdBh"
+   ]
+  ]
+ }
+}
