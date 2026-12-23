@@ -40,7 +40,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.74.0"
+__version__ = "1.75.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1095,6 +1095,7 @@ OPERATION_FIELDS = {
     "release_assemblies": "ids",
     "split_slab": "id line",
     "reference_elements": "ids structures remove",
+    "set_service_life": "ids years",
 }
 # ---- the operations' fields: end ----
 
@@ -15071,6 +15072,80 @@ class _References:
             self.notes.append("%s is %sreferenced in %s%s" % (self.full_label(e), "not " if remove else "", self.full_label(s), "" if remove else " already"))
 
 
+class _ServiceLives:
+    """How long elements are expected to last (1.75.0, catalogue 1.65.0): from IFC4 the ServiceLifeDuration of Pset_ServiceLife, in
+    IFC2X3, which has no such set, an IfcServiceLife that controls the elements (IfcRelAssignsToControl)."""
+    LIFE_YEAR = 365.25 * 86400  # seconds: IFC2X3 counts a duration in the project's time unit, which has no years
+    MAX_LIFE = 999
+
+    def expected_lives(self, e):
+        """The IfcRelAssignsToControl of an IFC2X3 element that give its expected service life."""
+        return [r for r in (getattr(e, "HasAssignments", None) or ()) if r.is_a("IfcRelAssignsToControl") and r.RelatingControl.is_a("IfcServiceLife")
+                and r.RelatingControl.ServiceLifeType == "EXPECTEDSERVICELIFE"]
+
+    def life_years(self, control):
+        """The years of an IFC2X3 IfcServiceLife, whole when within a thousandth of it (a year of 365 days is one too)."""
+        years = float(control.ServiceLifeDuration) * self.seconds_per_time(make=False) / self.LIFE_YEAR
+        return round(years) if abs(years - round(years)) <= years / 1000 else round(years, 3)
+
+    def op_set_service_life(self, op):
+        """The expected service life in whole years written on elements or types (ids), or with years null taken off them. From IFC4
+        it is the bounds and the set point of ServiceLifeDuration in their own Pset_ServiceLife. In IFC2X3 all of one life share one
+        IfcServiceLife, an element has one expected life, and a type's elements get it, since a control there holds for occurrences."""
+        years = op.get("years")
+        if years is not None and (isinstance(years, bool) or not isinstance(years, (int, float)) or years != int(years) or not 1 <= years <= self.MAX_LIFE):
+            raise DataspatiumError("years must be a whole number from 1 to %d, or null to take the service life off" % self.MAX_LIFE)
+        items = list({e.id(): e for e in self.elements(op)}.values())
+        for e in items:
+            if not e.is_a("IfcTypeProduct") and (not e.is_a("IfcElement") or e.is_a("IfcFeatureElement")):
+                raise DataspatiumError("%s has no service life: elements and their types have, not openings, spaces nor groups" % self.full_label(e))
+        (self.old_lives if self.m.schema == "IFC2X3" else self.set_lives)(items, None if years is None else int(years))
+
+    def set_lives(self, items, years):
+        import ifcopenshell.util.element as el
+        if years is None:
+            having = [e for e in items if "ServiceLifeDuration" in el.get_psets(e, psets_only=True, should_inherit=False).get("Pset_ServiceLife", {})]
+            if not having:
+                raise DataspatiumError("nothing changed: none of the elements has a service life of its own")
+            self.op_remove_properties({"ids": [e.id() for e in having], "pset": "Pset_ServiceLife", "properties": ["ServiceLifeDuration"], "confirm": True})
+            return
+        life = "P%dY" % years
+        self.op_set_properties({"ids": [e.id() for e in items], "pset": "Pset_ServiceLife", "properties": {"ServiceLifeDuration": {"lower": life, "upper": life, "set_point": life}}})
+
+    def old_lives(self, items, years):
+        things = {}
+        for e in items:
+            own = self.type_occurrences(e) if e.is_a("IfcTypeObject") else [e]
+            if not own:
+                raise DataspatiumError("%s has no elements, and IFC2X3 gives a service life to elements, not to types" % self.full_label(e))
+            things.update((x.id(), x) for x in own)
+        if any(e.is_a("IfcTypeObject") for e in items):
+            self.note_once("IFC2X3 gives a service life to elements, not to types: it is set on the elements of the types")
+        left, done = {}, 0
+        for e in things.values():
+            for r in self.expected_lives(e):
+                if years is None or self.life_years(r.RelatingControl) != years:
+                    left[r.RelatingControl.id()] = r.RelatingControl
+                    self.leave_list(r, "RelatedObjects", e)
+                    done += 1
+        if years is None and not done:
+            raise DataspatiumError("nothing changed: none of the elements has a service life of its own")
+        if years is not None:
+            control = next((c for c in self.m.by_type("IfcServiceLife") if c.ServiceLifeType == "EXPECTEDSERVICELIFE" and c.id() not in left and self.life_years(c) == years), None)
+            if control is None:
+                control = next((c for c in left.values() if self.life_years(c) == years), None)
+            if control is None:
+                control = self.root("IfcServiceLife", "%d years" % years)
+                control.ServiceLifeType = "EXPECTEDSERVICELIFE"
+                control.ServiceLifeDuration = years * self.LIFE_YEAR / self.seconds_per_time()
+            self.relate("IfcRelAssignsToControl", control, "RelatingControl", "RelatedObjects", list(things.values()))
+        for c in left.values():
+            if not c.Controls:  # it holds for nothing any more
+                self.remove_relation(c)
+        for e in things.values():
+            self.touch(e)
+
+
 class _SlabSplits:
     """A slab parted along a line (1.72.0, catalogue 1.63.0), with what stands in it, lies on it and is connected to it."""
     MIN_SLAB_PART = 0.01  # square metres: the least part split_slab makes
@@ -15322,7 +15397,7 @@ class _SlabSplits:
             self.touch(other)
 
 
-class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Alignments, _SecondBoundaries, _Structures, _Resources, _Objectives, _Layers, _FaceStyles, _Pipes, _Takeovers, _Framing, _Rebars, _RoomFinishes, _RoomParts, _Earthworks, _Grading, _Leaders, _DrawingAxes, _Pictures, _PlanSymbols, _Arrays, _Wholes, _Alike, _References, _SlabSplits):
+class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Alignments, _SecondBoundaries, _Structures, _Resources, _Objectives, _Layers, _FaceStyles, _Pipes, _Takeovers, _Framing, _Rebars, _RoomFinishes, _RoomParts, _Earthworks, _Grading, _Leaders, _DrawingAxes, _Pictures, _PlanSymbols, _Arrays, _Wholes, _Alike, _References, _ServiceLives, _SlabSplits):
     """Applies a change set to an IfcOpenShell model and reports what it created, changed and deleted.
 
     The operations are the form "dataspatium-tools/1", which Dataregium takes in a change proposal as well; new operations and fields
@@ -16283,6 +16358,11 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             elements and spaces belong to further storeys or other spatial elements beside the one that contains them (_References).
         move_spatial names what the moved element holds among what changed when it stands elsewhere, and rebase_coordinates what has a
         placement or a shape of its own that it wrote.
+
+    Since 1.75.0 (catalogue 1.65.0):
+
+        set_service_life {ids, years}
+            the expected service life of elements and types, in IFC2X3 too, which has no Pset_ServiceLife (_ServiceLives).
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
@@ -39519,12 +39599,19 @@ _MIGRATE_TIMES = (("ScheduleStart", "ScheduleFinish", "ActualStart", "ActualFini
 
 def _migrate_carried(old):
     """What IFC2X3 says by classes IFC4 has no successor of, though IFC4 has the place: a task's times (IfcScheduleTimeControl, IFC4's
-    IfcTaskTime) and a cost item's values (IfcRelAssociatesAppliedValue, IFC4's CostValues). Returns ({task's id: its IfcTaskTime's
-    attributes}, {item's id: [its values' ids]}, the ids of the time controls and the relationships that are carried whole)."""
+    IfcTaskTime), a cost item's values (IfcRelAssociatesAppliedValue, IFC4's CostValues) and an expected service life of whole years
+    (IfcServiceLife, IFC4's Pset_ServiceLife; 1.75.0). Returns ({task's id: its IfcTaskTime's attributes}, {item's id: [its values'
+    ids]}, {years: [elements' ids]}, the ids of the controls and the relationships that are carried whole)."""
     if old.schema != "IFC2X3":
-        return {}, {}, {}
+        return {}, {}, {}, {}
     cs = _ChangeSet(old)
-    times, values, whole = {}, {}, {}
+    times, values, lives, whole = {}, {}, {}, {}
+    for control in old.by_type("IfcServiceLife"):
+        years, rels = cs.life_years(control), [r for r in control.Controls or () if r.is_a("IfcRelAssignsToControl")]
+        things = [x for r in rels for x in r.RelatedObjects]
+        if control.ServiceLifeType == "EXPECTEDSERVICELIFE" and isinstance(years, int) and 1 <= years <= cs.MAX_LIFE and things and all(x.is_a("IfcElement") and not x.is_a("IfcFeatureElement") for x in things):
+            lives.setdefault(years, []).extend(x.id() for x in things)
+            whole.update({control.id(): "IfcServiceLife > Pset_ServiceLife", **{r.id(): "IfcRelAssignsToControl > IfcRelDefinesByProperties" for r in rels}})
     for task in old.by_type("IfcTask"):
         _rel, tt = cs.old_time(task)
         if tt is None:
@@ -39543,7 +39630,7 @@ def _migrate_carried(old):
         for x in items:
             values.setdefault(x.id(), []).append(rel.RelatingAppliedValue.id())
         whole[rel.id()] = "IfcRelAssociatesAppliedValue > IfcCostItem.CostValues"
-    return times, values, whole
+    return times, values, lives, whole
 
 
 def _migrate_step(old, schema):
@@ -39559,7 +39646,7 @@ def _migrate_step(old, schema):
                 item.Styles = list(dict.fromkeys(s for st in item.Styles for s in (st.Styles if st.is_a("IfcPresentationStyleAssignment") else (st,)) if s.id()))
     migrator, class_of = _ifc_migrator(old, new)
     source = ifcopenshell.schema_by_name(old.schema_identifier)
-    times, values, whole = _migrate_carried(old)
+    times, values, lives, whole = _migrate_carried(old)
     stand, axes, quantities, filled = [], [], [], {}  # an analysis model's members: the elements they stand for, and the Axis IFC4 requires
     if old.schema == "IFC2X3":
         for r in old.by_type("IfcRelConnectsStructuralElement"):
@@ -39612,6 +39699,8 @@ def _migrate_step(old, schema):
         for a in new.by_type("IfcStructuralLinearAction") + new.by_type("IfcStructuralPlanarAction"):
             a.PredefinedType = "CONST"  # an even load is what these classes are since IFC4, and their rule
     late = _ChangeSet(new)
+    for years, ids in lives.items():
+        late.set_lives([new.by_id(i) for i in dict.fromkeys(ids)], years)
     for i, cls, q in quantities:  # an IfcMeasureWithUnit in IFC2X3, an IfcPhysicalQuantity since
         r = new.by_id(i)
         if q is not None and q["unit"] is not None:
@@ -39635,7 +39724,7 @@ def migrate_schema(model, schema="IFC4X3_ADD2"):
 
     Every instance keeps its STEP id and its GlobalId. A class the schema does not have becomes the one it has for it (IfcDoorStyle is
     IfcDoorType, IfcEquipmentElement IfcBuildingElementProxy) or its nearest superclass, a value goes to the attribute that took over,
-    IFC2X3's times of a task and values of a cost item go to IfcTaskTime and CostValues, and its material property classes become
+    IFC2X3's times of a task, values of a cost item and expected service lives go to IfcTaskTime, CostValues and Pset_ServiceLife, and its material property classes become
     IfcMaterialProperties. A support's -1 and 0 become held and free, a load case an IfcStructuralLoadCase, and the element an analysis
     member stands for its IfcRelAssignsToProduct. What has no place is left out and told, and nothing else is made up: what the new schema requires and the file
     does not say stays empty and is told too, for the schema check finds it.

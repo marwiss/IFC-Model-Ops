@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.64.0",
+  "catalogue": "1.65.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -15153,6 +15153,43 @@
         {
           "tool": {"ids": ["1Kb0aVn4X7yOeWq2PzLmRt"], "structures": null, "remove": true},
           "operation": {"tool": "reference_elements", "ids": ["1Kb0aVn4X7yOeWq2PzLmRt"], "structures": null, "remove": true}
+        }
+      ]
+    },
+    {
+      "name": "set_service_life",
+      "since": "1.65.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Say how many years elements are expected to last, in every schema.",
+      "description": "Write the expected service life of elements or types (ids or refs) in whole years, 1 to 999, or with years null take it off them. From IFC4 it is ServiceLifeDuration in their own Pset_ServiceLife, its lower bound, upper bound and set point alike; an element's own goes before its type's. IFC2X3 has no such set: there it is an IfcServiceLife that controls the elements (IfcRelAssignsToControl), shared by all of the same life, and a type's elements get it, since a control holds for elements. Openings, spaces and groups are refused. Give only a life that a source or the person states.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "set_service_life"},
+          "ids": {"type": "array", "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "minItems": 1, "maxItems": 500},
+          "years": {"type": ["integer", "null"], "minimum": 1, "maximum": 999}
+        },
+        "required": ["tool", "ids", "years"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {"type": "array", "items": {"type": ["integer", "string"]}},
+          "years": {"type": ["integer", "null"]}
+        }
+      },
+      "limits": ["max_ids"],
+      "examples": [
+        {
+          "tool": {"ids": ["new-12"], "years": 50},
+          "operation": {"tool": "set_service_life", "ids": ["new-12"], "years": 50}
+        },
+        {
+          "tool": {"ids": ["1Kb0aVn4X7yOeWq2PzLmRt"], "years": null},
+          "operation": {"tool": "set_service_life", "ids": ["1Kb0aVn4X7yOeWq2PzLmRt"], "years": null}
         }
       ]
     }

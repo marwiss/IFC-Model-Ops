@@ -867,6 +867,8 @@ for every program that models through them: buttons and the mouse, code and AI, 
   storeys or other spatial elements beside the one that contains it (IfcRelReferencedInSpatialStructure), or takes it out of them.
   `references_of` reads them, with the storeys left to choose. An element that is put in a storey it was referenced in leaves that reference.
   `move_spatial` names what a storey or building took along among what changed, and `rebase_coordinates` what it wrote a new place or shape.
+- **How long elements last** (1.75.0, catalogue 1.65.0): `set_service_life` writes the expected service life of elements and types in years,
+  as Pset_ServiceLife from IFC4 and as an IfcServiceLife that controls the elements in IFC2X3. `migrate_schema` takes the one over to the other.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
