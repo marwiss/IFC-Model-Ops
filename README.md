@@ -884,6 +884,11 @@ for every program that models through them: buttons and the mouse, code and AI, 
   the boundary's sides. `edit_property_line` draws a line anew in place, and the setback lines of a boundary with it.
 - **Merging and upgrading** (1.77.0): `merge_models(..., units="convert")` converts a model with other units to the base's in a copy; the refusal
   without it has the code `units`. `migrate_schema` turns IFC2X3's ePSet_MapConversion and ePSet_ProjectedCRS into IfcMapConversion.
+- **Splitting what is clipped, built up or drained** (1.79.0, catalogue 1.69.0): `split_slab` splits a slab that `clip_elements` clipped and
+  clips its parts again, divides flat plates and parts across the line, keeps beams and bars whole with `across`, and takes `drains` for
+  a part of a slab with falls that would have none.
+- **Sliding doors with a light above and casings** (1.79.0, catalogue 1.69.0): `define_type` and `edit_fill_type` take a transom and casings
+  for them too, and a casing on the other side of a lining shallower than the wall stands on the wall's face.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

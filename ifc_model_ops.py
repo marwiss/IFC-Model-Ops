@@ -40,7 +40,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.78.0"
+__version__ = "1.79.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1095,7 +1095,7 @@ OPERATION_FIELDS = {
     "remove_from_assembly": "ids to",
     "update_alike_assemblies": "id ids confirm",
     "release_assemblies": "ids",
-    "split_slab": "id line",
+    "split_slab": "id line across drains",
     "reference_elements": "ids structures remove",
     "set_service_life": "ids years",
     "copy_work_schedule": "schedule name:200 identification:200 description:200 predefined_type progress",
@@ -3057,7 +3057,6 @@ class _SolidForms:
         gets an IfcRelConnectsElements named Clipping to what clips it. The clipping is of the bodies as they stand: it moves with the
         element and does not follow `by`; its measures change once it is taken off. Gross quantities are the unclipped body's, and
         NetVolume is measured on the clipped one by IfcOpenShell's geometry kernel."""
-        import ifcopenshell.guid
         self.join_now()
         elements = self.elements(op)
         if len({e.id() for e in elements}) != len(elements):
@@ -3091,31 +3090,44 @@ class _SolidForms:
                 raise DataspatiumError("%s is clipped by %s already; take it off first with remove" % (self.element_label(e), self.element_label(by)))
             plan.append((e, rep, self.clip_planes(e, by, keep) if keep else [(by, s) for s in self.clip_solids(e, by)]))
         for e, rep, cuts in plan:
-            before = self.solid_volume(e)
-            old_items = list(rep.Items)
-            for old in old_items:
-                item = old
-                for n, (_, cut) in enumerate(cuts):
-                    if keep:
-                        q, normal, x = cut
-                        plane = self.m.createIfcPlane(self.m.createIfcAxis2Placement3D(self.point(*[round(c, 9) + 0.0 for c in q]), self.direction(*[round(c, 12) + 0.0 for c in normal]),
-                                                                                       self.direction(*[round(c, 12) + 0.0 for c in x])))
-                        item = self.m.createIfcBooleanClippingResult("DIFFERENCE", item, self.m.createIfcHalfSpaceSolid(plane, False))
-                    else:
-                        item = self.m.createIfcBooleanResult("DIFFERENCE", item, cut)
-                self.replace_item(rep, old, item)
-            rep.RepresentationType = self.body_type(rep.Items)
-            after = self.solid_volume(e)
-            if before is None:
-                raise DataspatiumError("the geometry kernel makes no solid of %s, so it cannot be clipped" % self.element_label(e))
-            if after is None or after < 1e-9:
-                raise DataspatiumError("nothing would be left of %s: it lies wholly %s %s" % (self.element_label(e), {"below": "above the underside of", "above": "below the top of"}.get(keep, "inside"), self.element_label(by)))
-            if before - after < 1e-9 * max(1.0, before):
-                raise DataspatiumError("%s takes nothing from %s: they do not overlap" % (self.element_label(by), self.element_label(e)))
-            for clipper in {c.id(): c for c, _ in cuts}.values():
-                self.m.create_entity("IfcRelConnectsElements", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, Name=self.CLIPPING, Description=(keep or "outside").upper(),
-                                     RelatingElement=e, RelatedElement=clipper)
-            self.touch(e)
+            self.clip_one(e, rep, cuts, by, keep)
+
+    def clip_one(self, e, rep, cuts, by, keep, spare=False):
+        """An element's body clipped by the cuts op_clip_elements planned, with the relationship to what clips it. With spare (1.79.0) a
+        clipper that takes nothing from it leaves it as it was, without a relationship, and the answer is False."""
+        import ifcopenshell.guid
+        before = self.solid_volume(e)
+        old_items, made = list(rep.Items), []
+        for old in old_items:
+            item = old
+            for n, (_, cut) in enumerate(cuts):
+                if keep:
+                    q, normal, x = cut
+                    plane = self.m.createIfcPlane(self.m.createIfcAxis2Placement3D(self.point(*[round(c, 9) + 0.0 for c in q]), self.direction(*[round(c, 12) + 0.0 for c in normal]),
+                                                                                   self.direction(*[round(c, 12) + 0.0 for c in x])))
+                    item = self.m.createIfcBooleanClippingResult("DIFFERENCE", item, self.m.createIfcHalfSpaceSolid(plane, False))
+                else:
+                    item = self.m.createIfcBooleanResult("DIFFERENCE", item, cut)
+            self.replace_item(rep, old, item)
+            made.append(item)
+        rep.RepresentationType = self.body_type(rep.Items)
+        after = self.solid_volume(e)
+        if before is None:
+            raise DataspatiumError("the geometry kernel makes no solid of %s, so it cannot be clipped" % self.element_label(e))
+        if after is None or after < 1e-9:
+            raise DataspatiumError("nothing would be left of %s: it lies wholly %s %s" % (self.element_label(e), {"below": "above the underside of", "above": "below the top of"}.get(keep, "inside"), self.element_label(by)))
+        if before - after < 1e-9 * max(1.0, before):
+            if spare:
+                for old, item in zip(old_items, made):
+                    self.replace_item(rep, item, old)
+                rep.RepresentationType = self.body_type(rep.Items)
+                return False
+            raise DataspatiumError("%s takes nothing from %s: they do not overlap" % (self.element_label(by), self.element_label(e)))
+        for clipper in {c.id(): c for c, _ in cuts}.values():
+            self.m.create_entity("IfcRelConnectsElements", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, Name=self.CLIPPING, Description=(keep or "outside").upper(),
+                                 RelatingElement=e, RelatedElement=clipper)
+        self.touch(e)
+        return True
 
     def clip_rels(self, e):
         """The relationships from an element to what clip_elements clipped it by, oldest first."""
@@ -15952,8 +15964,27 @@ class _SlabSplits:
         hull = MultiPoint([(p[0] * self.scale, p[1] * self.scale) for p in pts]).convex_hull
         return [(hull.distance(p), hull.intersection(p).area) for p in parts]
 
-    def cut_covering(self, c, frame, away):
-        """The part of a covering's solids that does not lie over `away` (an outline in the storey's plane) kept, its quantities with it."""
+    FLAT_PARTS = ("IfcCovering", "IfcPlate", "IfcBuildingElementPart")  # what split_slab divides with the slab, when drawn as outlines extruded
+
+    def divisible(self, e):
+        """Whether split_slab may divide a plate or a building element part that reaches across the line (1.79.0): flat outlines with
+        straight edges, extruded up or down, without openings or parts of its own."""
+        if not any(e.is_a(c) for c in self.FLAT_PARTS) or getattr(e, "HasOpenings", None) or self.direct_parts(e):
+            return False
+        P, items = _cs_placement(getattr(e, "ObjectPlacement", None)), self.solids_of(e)
+        if P is None or not items:
+            return False
+        for item in items:
+            up = _cs_compose(P, _cs_axes(item.Position))[2]
+            pts = _cs_profile_points(item.SweptArea)
+            wide = max((math.dist(a, b) for a in pts for b in pts), default=0.0)
+            if len(pts) < 3 or abs(up[2]) < 0.05 or wide < float(item.Depth):  # an upright one is no layer of the slab
+                return False
+        return True
+
+    def cut_flat(self, c, frame, away):
+        """The part of a covering's, plate's or part's solids that does not lie over `away` (an outline in the storey's plane) kept, a
+        covering's quantities with it; the others' are measured anew at the end of apply, or taken off."""
         from shapely.geometry import Polygon
         P, items, rep = _cs_placement(c.ObjectPlacement), self.solids_of(c), None
         if not items or P is None:
@@ -15994,17 +16025,51 @@ class _SlabSplits:
                     if r.is_a("IfcStyledItem"):
                         self.m.remove(r)
                 self.drop(item)
-        self.write_qto(c, "Qto_CoveringBaseQuantities", {"Width": ("length", deep), "GrossArea": ("area", gross), "NetArea": ("area", net)})
+        if c.is_a("IfcCovering"):
+            self.write_qto(c, "Qto_CoveringBaseQuantities", {"Width": ("length", deep), "GrossArea": ("area", gross), "NetArea": ("area", net)})
+        else:
+            for r in [r for r in (getattr(c, "IsDefinedBy", None) or ()) if r.is_a("IfcRelDefinesByProperties")]:
+                q = r.RelatingPropertyDefinition
+                if q is not None and q.is_a("IfcElementQuantity") and self.base_method(q):
+                    self.remove_set(c, q)
+                    if not c.is_a("IfcPlate"):
+                        self.note_once("the base quantities of the parts divided with the slab were taken off; compute_quantities measures them anew")
         self.touch(c)
         return True
+
+    def drains_of(self, op, falls, parts, label):
+        """The drains of a slab with falls in each of its parts: its own, and those the step adds (1.79.0), each in one of the parts."""
+        more = op.get("drains")
+        if more is not None and not falls:
+            raise DataspatiumError("slab %s has no falls, so it takes no drains: leave drains null" % label)
+        if more is not None and (not isinstance(more, (list, tuple)) or not 1 <= len(more) <= self.MAX_DRAINS):
+            raise DataspatiumError("drains must be 1 to %d [x, y] points" % self.MAX_DRAINS)
+        out = [[], []]
+        for d, own in [(d, True) for d in (falls["falls"]["drains"] if falls else ())] + [(_cs_xy(d, "drains"), False) for d in more or ()]:
+            k = next((i for i, p in enumerate(parts) if p.contains(_cs_shapely_point(d))), None)
+            if k is not None:
+                out[k].append(list(d))
+            elif not own:
+                raise DataspatiumError("the drain at [%g, %g] must lie within one of the parts of slab %s, not on the line or outside it" % (d[0], d[1], label))
+        return out
+
+    def take_clips(self, slab):
+        """What clip_elements clipped a slab by, taken off it for the while (1.79.0): [(what clips it, below, above or None)], oldest first."""
+        out = [(r.RelatedElement, {"BELOW": "below", "ABOVE": "above"}.get(r.Description)) for r in self.clip_rels(slab)]
+        if out:
+            self.op_clip_elements({"ids": [slab.GlobalId], "remove": True})
+        return out
 
     def op_split_slab(self, op):
         """Split a slab of create_slab's form in two along a line, two points in its storey's plane (1.72.0; slab_cut). The larger part keeps
         the slab with its GlobalId; the other becomes a new slab (the step's ref), a copy of it (copy_product: the same name, type,
         material usage, property sets, classes, groups and storey) at the same height, on the same slope. Openings, recesses and parts
         that lie in the new slab move to it with their GlobalIds, doors and windows (rehost); an opening across the line is refused. A
-        covering across it is divided. A slab with falls is drained anew in each part, by the drains that lie there. What was connected
-        to the slab (IfcRelConnectsElements) is connected to the part it stands by, or to both."""
+        covering across it is divided, and so are a plate and a building element part that are flat (1.79.0; divisible); another part
+        across it, such as a beam or a bar, is refused, or stays whole with the slab that keeps its GlobalId (across whole). A slab with
+        falls is drained anew in each part, by the drains that lie there and those the step adds (drains, 1.79.0). A clipped slab is
+        split unclipped and each part clipped again (1.79.0), by the clippers that take something from it, as they stand now. What was
+        connected to the slab (IfcRelConnectsElements) is connected to the part it stands by, or to both."""
         import ifcopenshell.guid
         from shapely.geometry import Polygon
         slab = self.entity(op.get("id"))
@@ -16013,9 +16078,10 @@ class _SlabSplits:
             raise DataspatiumError("%s is a slab of roof %s, whose slabs follow its outline: split_slab splits slabs that are not a roof's" % (self.full_label(slab), self.element_label(self.roof_of(slab))))
         if kind != "slab":
             raise DataspatiumError("%s is not a slab: split_slab splits slabs, and a wall is split with split_wall" % self.full_label(slab))
-        if self.clip_rels(slab):
-            raise DataspatiumError("%s is clipped by %s: take the clipping off with clip_elements (remove) before it is split, and clip the parts again"
-                                   % (self.element_label(slab), ", ".join(self.element_label(r.RelatedElement) for r in self.clip_rels(slab))))
+        whole = op.get("across")
+        if whole not in (None, "whole"):
+            raise DataspatiumError("across must be whole, or null")
+        clips = self.take_clips(slab)
         for x in self.with_fillings(slab):
             self.seat(x)
             self.own_shapes(x)
@@ -16025,12 +16091,12 @@ class _SlabSplits:
         rings = self.slab_cut(slab, [tuple(p) for p in f["outline"]], op.get("line"))
         parts = [Polygon(r) for r in rings]
         edits = [{"outline": [list(p) for p in r]} for r in rings]
+        drains = self.drains_of(op, falls, parts, label)
         if falls:
-            for edit, part in zip(edits, parts):
-                mine = [d for d in falls["falls"]["drains"] if part.contains(_cs_shapely_point(d))]
+            for edit, mine in zip(edits, drains):
                 if not mine:
-                    raise DataspatiumError("slab %s falls toward drains and one of the parts would have none: draw the line between its drains, or make it level first with edit_element (level)" % label)
-                edit["falls"] = dict(falls["falls"], drains=[list(d) for d in mine])
+                    raise DataspatiumError("slab %s falls toward drains and one of the parts would have none: give the part a drain with drains, draw the line between its drains, or make it level first with edit_element (level)" % label)
+                edit["falls"] = dict(falls["falls"], drains=mine)
         # Everything is read before anything changes: which openings and parts go with the new slab.
         plans = {h["opening"].id(): h["plan"] for h in self.slab_holes(slab)}
         later = []
@@ -16049,13 +16115,17 @@ class _SlabSplits:
             if (lies[1][1], -lies[1][0]) > (lies[0][1], -lies[0][0]):
                 later.append(o)
         held = [(p, False) for p in self.direct_parts(slab)] + [(c, True) for r in (getattr(slab, "HasCoverings", None) or ()) for c in (r.RelatedCoverings or ())]
-        stays, goes, both = [], [], []
+        stays, goes, both, kept = [], [], [], []
         for p, by_rel in held:
             lies = self.sides_of(p, frame, parts) or [(0.0, 1.0), (1.0, 0.0)]
             if min(x[1] for x in lies) > 1e-4:
-                if not p.is_a("IfcCovering"):
-                    raise DataspatiumError("%s, a part of slab %s, reaches across the line: take it out with remove_from_assembly or split it first" % (self.full_label(p), label))
-                both.append((p, by_rel))
+                if p.is_a("IfcCovering") or self.divisible(p):
+                    both.append((p, by_rel))
+                elif whole:
+                    stays.append((p, by_rel))
+                    kept.append(p)
+                else:
+                    raise DataspatiumError("%s, a part of slab %s, reaches across the line and is no flat layer that can be divided: give across whole to keep it whole with the slab that keeps its GlobalId, or take it out with remove_from_assembly first" % (self.full_label(p), label))
             elif (lies[1][1], -lies[1][0]) > (lies[0][1], -lies[0][0]):
                 goes.append((p, by_rel))
             else:
@@ -16097,10 +16167,19 @@ class _SlabSplits:
                 for r in [r for r in self.m.get_inverse(twin) if r.is_a("IfcRelCoversBldgElements")]:
                     self.leave_list(r, "RelatedCoverings", twin)
                 self.cover_host(new, twin)
-            if not self.cut_covering(p, frame, rings[1]) or not self.cut_covering(twin, frame, rings[0]):
-                raise DataspatiumError("covering %s would have a strip too narrow to keep on one side of the line; draw the line elsewhere, or delete the covering first" % self.element_label(p))
+            if not self.cut_flat(p, frame, rings[1]) or not self.cut_flat(twin, frame, rings[0]):
+                raise DataspatiumError("%s would have a strip too narrow to keep on one side of the line; draw the line elsewhere, or delete it first" % self.full_label(p))
             self.register(twin, self.container(new), ref=False)
         self.split_connections(slab, new, frame, parts)
+        for by, keep in clips:
+            for x in (slab, new):
+                rep = self.clippable(x)
+                self.clip_one(x, rep, self.clip_planes(x, by, keep) if keep else [(by, s) for s in self.clip_solids(x, by)], by, keep, spare=True)
+        if clips:
+            self.note_once("the parts of slab %s are clipped again by %s, as it stands now" % (label, ", ".join(dict.fromkeys(self.element_label(by) for by, _ in clips))))
+        if kept:
+            self.note_once("%d part%s across the line stay%s whole with slab %s: %s" % (len(kept), "" if len(kept) == 1 else "s", "s" if len(kept) == 1 else "", label,
+                                                                                       ", ".join(self.element_label(p) for p in kept[:10]) + (" …" if len(kept) > 10 else "")))
         self.touch(slab)
         self.notes.append("slab %s was split: it keeps %.2f m² and the new slab %s has %.2f m²%s" % (
             label, parts[0].area, self.element_label(new), parts[1].area, "; %d opening%s went with it" % (len(later), "" if len(later) == 1 else "s") if later else ""))
@@ -16118,7 +16197,7 @@ class _SlabSplits:
                 continue
             if lies[0][0] > self.BESIDE:
                 setattr(rel, mine, new)
-            else:
+            elif rel.Name != self.CLIPPING:  # one relationship for each half space in the body of what the slab clips (unclipped)
                 self.m.create_entity("IfcRelConnectsElements", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, Name=rel.Name, Description=rel.Description,
                                      **{mine: new, "RelatedElement" if mine == "RelatingElement" else "RelatingElement": other})
             self.touch(other)
@@ -17110,6 +17189,15 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         extend_walls and create_spaces join the walls of the change set first (join_now), and extend_walls mitres a corner under a valley.
         change_type gives what is drawn with its type's profile or layers the new type's shape (fit_to_type).
         a task in working time keeps it when its days change, counted by its work calendar.
+
+    Since 1.79.0 (catalogue 1.69.0):
+
+        across and drains of split_slab
+            a part across the line that is no flat layer kept whole, and further drains for the parts of a slab with falls.
+    and a changed behaviour:
+        split_slab splits a slab that clip_elements clipped, and divides flat plates and parts across the line (divisible).
+        a sliding door type takes a transom and a casing (slide_extras), and the casing on the other side of a lining shallower than the
+        wall is moved to the wall's face (fit_casings).
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
@@ -30547,7 +30635,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         """The transom, the threshold and the casings of a door type (DOOR_EXTRAS) in metres, None for what it has not: the transom's
         underside transom_offset above the floor and as thick as the lining when not given, with a light above it; the threshold as
         deep as the lining and THRESHOLD high when not given, none with threshold_thickness 0; the casings casing_thickness wide on
-        both faces of the lining and casing_depth out from it. 0 takes a transom or the casings away."""
+        both faces of the lining and casing_depth out from it, a sliding door's (1.79.0) on the face its leaf does not run along alone
+        (slide_extras). 0 takes a transom or the casings away."""
         got = {k: _cs_num(op, k, 0.0) if op.get(k) is not None else None for k in self.DOOR_EXTRAS}
         for k, v in got.items():
             if v is not None and v < 0:
@@ -30558,8 +30647,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             at, thick = got["transom_offset"], got["transom_thickness"] if got["transom_thickness"] is not None else lt
             if at is None:
                 raise DataspatiumError("a transom needs transom_offset, the height of its underside above the floor")
-            if sliding:
-                raise DataspatiumError("a sliding door's leaf runs outside its lining, where the light above a transom would not stand: leave transom_offset and transom_thickness null for %s" % operation)
+            if sliding and thick > 2.0 * lt + 1e-9:  # the leaf ends at the transom's underside, and the lining's head must reach down to it
+                raise DataspatiumError("transom_thickness must be at most %g m, twice the lining's thickness, for %s" % (2.0 * lt, operation))
             top = h - thick / 2.0 - 2.0 * self.PANEL_X - 2.0 * fd - 0.05  # the light above has at least 5 cm of glass
             if not 0.01 <= thick <= self.LINING_MAX:
                 raise DataspatiumError("transom_thickness must be 0.01 to %g m, or 0 for no transom" % self.LINING_MAX)
@@ -30578,8 +30667,6 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             raise DataspatiumError("casings need casing_thickness, their width along the wall")
         if wide:
             deep = got["casing_depth"] or self.CASING
-            if sliding:
-                raise DataspatiumError("a sliding door's leaf runs where its casing would lie: leave casing_thickness null for %s" % operation)
             least = max(lt - self.PANEL_X, (out["transom_thickness"] or 0.0) / 2.0 - self.PANEL_X, 0.0) + 0.005  # what of it shows beside the leaf
             if not max(0.01, least) - 1e-9 <= wide <= self.LINING_MAX or deep > 0.2:
                 raise DataspatiumError("casing_thickness must be %.3g to %g m for this lining and casing_depth at most 0.2 m" % (max(0.01, least), self.LINING_MAX))
@@ -30597,11 +30684,83 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 out[a] = out[b] = None
         return out
 
-    def note_casing(self, t, wall, depth, thickness):
-        """A note when a type's casings lie in the wall: they stand on both faces of a lining shallower than the wall."""
-        if self.door_extra_facts(t)["casing_thickness"] and depth < thickness - 0.001:
-            self.note_once("the casing of type %s lies inside wall %s (%.3g m) on one side, since the lining is %.3g m deep; give the type the wall's thickness as lining_depth for casings on both faces"
-                           % (_ifc_text(t.Name), _ifc_text(wall.Name), thickness, depth))
+    def slide_extras(self, rep, d, fd, at):
+        """A sliding door's transom and casing made to stand with its leaf (1.79.0), which IfcOpenShell draws on the lining's near face,
+        from y = -fd to 0, with the light above the transom and a casing there too: the light goes into the lining, flush with its far
+        face, the leaf ends at the transom's underside (at, metres, None without one), and the casing the leaf runs through goes."""
+        items = list(rep.Items)
+        near = self.near_casing(rep, d)
+        if near is not None:
+            rep.Items = [i for i in items if i != near]
+            self.drop(near)
+        if at is None:
+            return
+        for i in rep.Items:
+            if not i.is_a("IfcExtrudedAreaSolid"):
+                continue
+            x, y, z = (float(c) * self.scale for c in i.Position.Location.Coordinates)
+            if y > -1e-6 or y < -fd - 1e-6:
+                continue
+            if z > at:  # the light's frame and glass
+                self.set_point(self.own(i, "Position"), "Location", (self.u(x), self.u(y + d), self.u(z)))
+            elif z < 0.5 and abs(_cs_axes(i.Position)[2][2]) > 0.999:  # a leaf, from over the threshold
+                i.Depth = self.u(at - z)
+
+    def near_casing(self, rep, d):
+        """The casing on the near face of a door's lining d metres deep, as IfcOpenShell draws the two last in the body, or None."""
+        items = list(rep.Items or ())[-2:]
+        if len(items) < 2 or not all(i.is_a("IfcExtrudedAreaSolid") and i.Position is not None for i in items):
+            return None
+        (x0, y0, z0), (x1, y1, z1) = ([float(c) * self.scale for c in i.Position.Location.Coordinates] for i in items)
+        alike = abs(x0 - x1) < 1e-6 and abs(z0 - z1) < 1e-6 and abs(float(items[0].Depth) - float(items[1].Depth)) < self.u(1e-6)
+        return items[0] if alike and x0 < 1e-6 and y0 < -1e-6 and abs(y1 - d) < 1e-6 else None
+
+    def fit_casings(self):
+        """At the end of apply (1.79.0): the casings of the door types whose doors or walls the change set touched. A door stands with its
+        lining flush with one face of its wall, so the casing on the other side of a lining shallower than the wall is moved to the
+        wall's own face, when the type's doors stand in walls of one thickness; of several the thinnest counts, and in the others the
+        casing lies inside the wall, which a note says."""
+        import ifcopenshell.util.element as el
+        types = {}
+        for i in self.reshaped():
+            try:
+                e = self.m.by_id(i)
+            except Exception:
+                continue  # deleted later in the change set
+            doors = [e] if e.is_a("IfcDoor") else [fr.RelatedBuildingElement for r in (getattr(e, "HasOpenings", None) or ()) for fr in (getattr(r.RelatedOpeningElement, "HasFillings", None) or ())] if e.is_a("IfcWall") else []
+            for door in doors:
+                t = el.get_type(door)
+                if t is not None and t.is_a("IfcTypeObject") and door.is_a("IfcDoor"):
+                    types[t.id()] = t
+        for t in types.values():
+            more = self.door_extra_facts(t)
+            rep = next((r.MappedRepresentation for r in (getattr(t, "RepresentationMaps", None) or ()) if (r.MappedRepresentation.RepresentationIdentifier or "") == "Body"), None)
+            depth = self.fill_lining(t, "door")["depth"]
+            if not more["casing_thickness"] or rep is None or not depth:
+                continue
+            near = self.near_casing(rep, depth)
+            if near is None:
+                continue
+            walls = {}
+            for rel in getattr(t, "Types", None) or getattr(t, "ObjectTypeOf", None) or ():
+                for o in rel.RelatedObjects or ():
+                    wall = next((r.RelatingOpeningElement.VoidsElements[0].RelatingBuildingElement for r in (getattr(o, "FillsVoids", None) or ())
+                                 if getattr(r.RelatingOpeningElement, "VoidsElements", None)), None)
+                    wide = (_cs_wall_width(wall) or 0.0) * self.scale if wall is not None and wall.is_a("IfcWall") else 0.0
+                    if wide > 0:
+                        walls[wall.id()] = (wide, wall)
+            if not walls:
+                continue
+            deep = max(depth, min(w for w, _ in walls.values()))
+            x, y, z = (float(c) for c in near.Position.Location.Coordinates)
+            to = self.u(depth - deep - (more["casing_depth"] or 0.0))
+            if abs(to - y) > self.u(1e-6):
+                self.set_point(self.own(near, "Position"), "Location", (x, round(to, 9), z))
+                self.touch(t)
+            for wide, wall in walls.values():
+                if wide > deep + 0.001:
+                    self.note_once("the casing of type %s lies inside wall %s (%.3g m) on one side, since the type's doors stand in walls of different thicknesses, the thinnest %.3g m; give the doors of the thicker wall a type of their own"
+                                   % (_ifc_text(t.Name), _ifc_text(wall.Name), wide, deep))
 
     def door_geometry(self, t, op):
         """A door type's OperationType (one of DOOR_OPERATIONS), its lining and panel properties and IfcOpenShell's door geometry in
@@ -30632,6 +30791,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                                "LiningToPanelOffsetY": u(panel_y), "TransomThickness": 0.0, "CasingThickness": 0.0, "ThresholdOffset": 0.0,
                                "ThresholdThickness": 0.0, **{n: v for n, v in held.items() if v is not None}},
             panel_properties={"PanelDepth": u(fd), "FrameDepth": u(fd), "FrameThickness": u(fd)})
+        if "SLIDING" in operation:
+            self.slide_extras(rep, d, fd, more["transom_offset"] if more["transom_thickness"] else None)
         if not held["ThresholdThickness"]:  # IFC2X3 takes no threshold 0 high, so there none is stated
             held.update({"ThresholdDepth": None} if self.m.schema == "IFC2X3" else {"ThresholdThickness": 0.0})
         how = "NOTDEFINED" if unknown else "SLIDING" if "SLIDING" in operation else "DOUBLE_ACTING" if "DOUBLE_SWING" in operation else "SWINGING"
@@ -30794,9 +30955,6 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 if deep is not None and new_depth > deep + 0.001:
                     self.notes.append("the lining of type %s (%.3g m) is deeper than wall %s (%.3g m), so %s %s stands out of its other face"
                                       % (_ifc_text(t.Name), new_depth, _ifc_text(wall.Name), deep, kind, _ifc_text(o.Name)))
-            wall = next((r.RelatingOpeningElement.VoidsElements[0].RelatingBuildingElement for r in fills if getattr(r.RelatingOpeningElement, "VoidsElements", None)), None) if kind == "door" else None
-            if wall is not None and wall.is_a("IfcWall"):
-                self.note_casing(t, wall, new_depth, (_cs_wall_width(wall) or 0.0) * self.scale)
             self.touch(o)
         self.touch(t)
         if occ:
@@ -30853,8 +31011,6 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         elif depth > thickness + self.u(0.001):
             self.notes.append("the lining of type %s (%.3g m) is deeper than wall %s (%.3g m), so it stands out of the wall's other face"
                               % (name, typed["depth"], _ifc_text(wall.Name), thickness * self.scale))
-        if typed["fill"] == "door":
-            self.note_casing(typed["type"], wall, typed["depth"], thickness * self.scale)
         if side == "left":
             e.ObjectPlacement = self.placement(opening.ObjectPlacement, 0.0, half - depth, 0.0)
         else:
@@ -34004,7 +34160,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         becomes a note in the report, and the operations stand."""
         for step, what in ((self.join_walls, "the wall joins"), (self.check_openings, "the check of the openings in the joined walls"),
                            (self.fit_spaces, "the spaces along the moved walls"),
-                           (self.fit_coverings, "the coverings of the rooms"), (self.fit_symbols, "the plan symbols of the doors and windows"), (self.base_quantities, "the base quantities"),
+                           (self.fit_coverings, "the coverings of the rooms"), (self.fit_symbols, "the plan symbols of the doors and windows"),
+                           (self.fit_casings, "the casings of the doors"), (self.base_quantities, "the base quantities"),
                            (self.space_boundaries, "the space boundaries"), (self.tell_rooms, "the reading of the divided rooms"), (self.second_boundaries, "the second-level space boundaries")):
             try:
                 step()
