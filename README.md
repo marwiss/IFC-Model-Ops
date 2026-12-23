@@ -905,6 +905,12 @@ for every program that models through them: buttons and the mouse, code and AI, 
   the frames of two walls at a corner do not lie in each other. It follows the slanting ends of a leaning wall, and frames a curved wall.
 - **Mirrored assemblies** (1.80.0, catalogue 1.70.0): `mirror_elements` mirrors an assembly part by part, with the assemblies in it, and
   `update_alike_assemblies` keeps such a mirror image mirrored.
+- **Tasks moved in the plan** (1.81.0, catalogue 1.71.0): `move_task` moves a task with what is nested in it into another task, to a
+  schedule's root or before a task. It keeps its days, sequences and elements.
+- **Setback lines round several areas** (1.81.0, catalogue 1.71.0): one line with a curve for each area the distances leave, which stays
+  with its boundary. `edit_property_line` draws a setback line anew, also from distances, and names or drops its boundary.
+- **Sloping and bent beams by their edges** (1.81.0, catalogue 1.71.0): `shape.line` goes with `shape.path`, and such a beam is drawn anew
+  when its type's profile changes, with the edge where it was.
 - **Replayed change sets name the same elements** (1.82.0, catalogue 1.72.0): a change set replayed with another version of the core finds
   the elements its steps named. `ChangeSet.named` says what each step named, and given back as `written` (`core`, `named`, `kept`), or as
   `written` in the command line's steps file, a step whose GlobalId or STEP id has gone to another element finds its own again or is
