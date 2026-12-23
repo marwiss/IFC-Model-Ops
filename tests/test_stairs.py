@@ -1,0 +1,521 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Flights as parts of their own, stairs of boards and stringers, nested components, wall finishes per room, stair openings from the
+clear height, volumes of earth, leader lines and pictures on a surface, 1.60.0, catalogue 1.51.0."""
+import importlib.util
+import math
+import os
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+import ifc_model_ops as core  # noqa: E402
+if importlib.util.find_spec("ifcopenshell") is None:
+    raise unittest.SkipTest("needs IfcOpenShell")
+import ifcopenshell.util.element as el  # noqa: E402
+from test_core import rule_errors  # noqa: E402
+from test_geometry import measure  # noqa: E402
+from test_parts import near, spans, wall  # noqa: E402
+from test_shapes import SCHEMAS, edit, house, quantity, run  # noqa: E402
+
+STEPS = {"risers": 8, "riser_height": 0.175, "tread_length": 0.28, "width": 1.0}
+
+
+def element(cls, **more):
+    return dict({"tool": "create_element", "ifc_class": cls, "storey": "Plan 1"}, **more)
+
+
+def refused(test, model, words, *ops):
+    with test.assertRaises(core.ModelOpsError) as got:
+        core.ChangeSet(model).apply(list(ops))
+    test.assertIn(words, str(got.exception))
+
+
+class FlightTest(unittest.TestCase):
+    def test_a_stair_of_three_flights(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model = house(schema)
+                part = {"storey": None, "part_of": "new-1"}
+                cs = run(model, element("IfcStair", predefined_type="TWO_QUARTER_TURN_STAIR", at=[1, 1], name="Stair"),
+                         element("IfcStairFlight", at=[1, 1], rotation=0, stair=STEPS, name="First", **part),
+                         element("IfcStairFlight", at=[4, 2], z=1.4, rotation=90, stair=dict(STEPS, risers=4), **part),
+                         element("IfcStairFlight", at=[3, 4], z=2.1, stair=dict(STEPS, risers=4, end=[2, 4], tread_length=None), **part))
+                stair, first, second, third = (cs.refs["new-%d" % n] for n in (1, 2, 3, 4))
+                self.assertEqual([el.get_aggregate(f) for f in (first, second, third)], [stair] * 3)
+                self.assertEqual(stair.ShapeType if schema == "IFC2X3" else stair.PredefinedType, "TWO_QUARTER_TURN_STAIR")
+                near(self, spans(first), ((1, 1 + 7 * 0.28), (0.5, 1.5), (0, 7 * 0.175)))
+                near(self, spans(second)[:2], ((3.5, 4.5), (2, 2 + 3 * 0.28)))
+                near(self, spans(third)[:2], ((2, 3), (3.5, 4.5)))
+                for f in (first, second):
+                    self.assertAlmostEqual(quantity(f, "GrossVolume"), measure(f)[0], 6)
+                values = el.get_pset(stair, "Pset_StairCommon")
+                self.assertEqual((values["NumberOfRiser"], values["NumberOfTreads"]), (16, 13))
+                self.assertNotIn("TreadLength", values)  # the third one's treads are longer
+                self.assertEqual(el.get_pset(second, "Pset_StairFlightCommon")["NumberOfRiser"], 4)
+                self.assertEqual(rule_errors(model), [])
+                rail = run(model, element("IfcRailing", storey=None, part_of=stair.GlobalId, railing={"path": None, "height": 0.9})).refs["new-1"]
+                self.assertIsNotNone(rail.Representation)
+
+    def test_ramp_flights_and_refusals(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model = house(schema)
+                cs = run(model, element("IfcRamp", predefined_type="TWO_STRAIGHT_RUN_RAMP", at=[0, 0]),
+                         element("IfcRampFlight", storey=None, part_of="new-1", at=[0, 0], ramp={"length": 6, "rise": 0.5, "width": 1.3}),
+                         element("IfcRampFlight", at=[7.5, 0], z=0.5, ramp={"length": 6, "rise": 0.5}),
+                         element("IfcStairFlight", at=[0, 5], stair=STEPS))
+                near(self, spans(cs.refs["new-3"]), ((7.5, 13.5), (-0.6, 0.6), (0.5, 1.0)))
+                self.assertIsNone(el.get_aggregate(cs.refs["new-3"]))
+                self.assertEqual(rule_errors(model), [])
+                ramp = cs.refs["new-1"].GlobalId
+                refused(self, model, "is a part of an IfcStair", element("IfcStairFlight", storey=None, part_of=ramp, at=[0, 0], stair=STEPS))
+                refused(self, model, "one flight has no landing or turn", element("IfcStairFlight", at=[0, 0], stair=dict(STEPS, landing=1, turn="left")))
+                refused(self, model, "give part_of, or leave stair.stringers null", element("IfcStairFlight", at=[0, 0], stair=dict(STEPS, stringers={"thickness": 0.04})))
+                refused(self, model, "ramp.rise", element("IfcRampFlight", at=[0, 0], ramp={"length": 1, "rise": 2}))
+
+    def test_a_flight_more_on_a_straight_stair(self):
+        model = house("IFC4")
+        cs = run(model, element("IfcStair", at=[0, 0], stair=dict(STEPS, landing=1)))
+        cs = run(model, element("IfcStairFlight", storey=None, part_of=cs.refs["new-1"].GlobalId, at=[2.96, 0], z=1.4, stair=STEPS))
+        self.assertTrue(any("TWO_STRAIGHT_RUN_STAIR" in n for n in cs.notes), cs.notes)
+
+
+class BoardsTest(unittest.TestCase):
+    def test_treads_risers_and_stringers(self):
+        for schema in SCHEMAS:
+            for turn in (None, 90, 180):
+                with self.subTest("%s %s" % (schema, turn)):
+                    model = house(schema)
+                    st = dict(STEPS, risers=10, landing=1.0, thickness=0.05, tread_thickness=0.04, riser_thickness=0.02, stringers={"thickness": 0.05})
+                    if turn:
+                        st.update(turn="left", angle=turn)
+                    stair = run(model, element("IfcStair", at=[2, 2], rotation=30, stair=st, name="Oak")).refs["new-1"]
+                    flights = [p for p in el.get_parts(stair) if p.is_a("IfcStairFlight")]
+                    beams = [p for p in el.get_parts(stair) if p.is_a("IfcMember")]
+                    self.assertEqual((len(flights), len(beams)), (2, 4) if turn else (1, 2))
+                    n = 5 if turn else 10
+                    self.assertEqual(len(flights[0].Representation.Representations[0].Items), 2 * (n - 1))
+                    volume = (n - 1) * 0.9 * (0.28 * 0.04 + 0.02 * 0.135)
+                    self.assertAlmostEqual(quantity(flights[0], "NetVolume"), volume, 6)
+                    self.assertAlmostEqual(measure(flights[0])[0], volume, 5)
+                    self.assertAlmostEqual(measure(beams[0])[0], quantity(beams[0], "NetVolume"), 5)
+                    self.assertGreater(quantity(beams[0], "Length") + 1e-6, (n - 1) * math.hypot(0.28, 0.175))
+                    self.assertNotIn("WaistThickness", el.get_pset(flights[0], "Pset_StairFlightCommon"))
+                    self.assertEqual(rule_errors(model), [])
+                    # changed, every part keeps its GlobalId
+                    guids = {p.GlobalId for p in el.get_parts(stair)}
+                    edit(model, stair, width=1.2, stair={"risers": 12, "riser_height": 0.17})
+                    self.assertEqual({p.GlobalId for p in el.get_parts(stair)}, guids)
+                    n = 6 if turn else 12
+                    self.assertEqual(len(flights[0].Representation.Representations[0].Items), 2 * (n - 1))
+                    self.assertAlmostEqual(quantity(flights[0], "NetVolume"), (n - 1) * 1.1 * (0.28 * 0.04 + 0.02 * 0.13), 6)
+                    # and into one of a solid flight without stringers
+                    edit(model, stair, stair={"tread_thickness": 0, "thickness": 0.2, "stringers": {"sides": "none"}})
+                    self.assertEqual(len(flights[0].Representation.Representations[0].Items), 1)
+                    self.assertFalse([p for p in el.get_parts(stair) if p.is_a("IfcMember")])
+                    self.assertEqual(rule_errors(model), [])
+
+    def test_railing_form_and_refusals(self):
+        model = house("IFC4")
+        stair = run(model, element("IfcStair", at=[0, 0], stair=dict(STEPS, stringers={"thickness": 0.06, "sides": "left", "depth": 0.3}))).refs["new-1"]
+        cs = core.ChangeSet(model)
+        f = cs.stair_frame(stair)
+        self.assertEqual((f["width"], f["stair"]["stringers"]), (1.0, {"thickness": 0.06, "depth": 0.3, "sides": "left"}))
+        self.assertAlmostEqual(cs.stair_facts(stair)["width"], 1.0)
+        run(model, element("IfcRailing", storey=None, part_of=stair.GlobalId, railing={"path": None, "height": 0.9}))
+        for words, st in (("give tread_thickness too", {"riser_thickness": 0.02}), ("to carry the treads", {"stringers": {"thickness": 0.05, "depth": 0.1}}),
+                          ("leave less than 0.1 m", {"stringers": {"thickness": 0.48}}), ("at least 0.01 m under a riser", {"tread_thickness": 0.17})):
+            refused(self, model, words, element("IfcStair", at=[0, 0], stair=dict(STEPS, **st)))
+
+    def test_nested(self):
+        for schema in SCHEMAS[1:]:
+            with self.subTest(schema):
+                model = house(schema)
+                box = {"profile": "rectangle", "x": 0.6, "y": 0.6, "depth": 0.9}
+                cs = run(model, element("IfcFurniture", at=[2, 2], shape=box), element("IfcSanitaryTerminal", storey=None, nested_in="new-1", at=[2.1, 2.2], z=0.8, shape=dict(box, x=0.3, y=0.3, depth=0.1)),
+                         element("IfcValve", storey=None, nested_in="new-2", at=[2, 2]))
+                unit, basin, tap = (cs.refs["new-%d" % n] for n in (1, 2, 3))
+                self.assertEqual((basin.Nests[0].RelatingObject, tap.Nests[0].RelatingObject), (unit, basin))
+                self.assertFalse(basin.ContainedInStructure)
+                near(self, spans(basin), ((1.95, 2.25), (2.05, 2.35), (0.8, 0.9)))
+                run(model, {"tool": "transform_elements", "ids": [unit.GlobalId], "dx": 1, "dy": 0, "dz": 0})
+                near(self, spans(basin), ((2.95, 3.25), (2.05, 2.35), (0.8, 0.9)))
+                self.assertEqual(rule_errors(model), [])
+        refused(self, house("IFC2X3"), "nested_in needs IFC4", element("IfcSanitaryTerminal", storey=None, nested_in="new-1", at=[0, 0]))
+
+
+BOX = [wall([0, 0], [6, 0]), wall([6, 0], [6, 4]), wall([6, 4], [0, 4]), wall([0, 4], [0, 0])]  # 5.8 by 3.8 m inside
+SPACES = {"tool": "create_spaces", "storey": "Plan 1", "rooms": [{"at": [1, 1], "name": "Bath"}], "height": 2.7}
+
+
+class FinishTest(unittest.TestCase):
+    def room(self, schema, *more):
+        model = house(schema)
+        cs = run(model, *BOX, {"tool": "create_opening", "wall_id": "new-1", "offset": 1, "width": 0.9, "height": 2.1, "fill": None},
+                 {"tool": "create_opening", "wall_id": "new-3", "offset": 2, "width": 1.2, "height": 1.2, "sill": 0.9, "fill": "window"}, SPACES, *more)
+        return model, cs
+
+    def test_a_room_s_walls(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs = self.room(schema, {"tool": "create_coverings", "ids": ["new-7"], "predefined_type": "CLADDING", "thickness": 0.02, "name": "Tiles"})
+                space, tiles = cs.refs["new-7"], cs.refs["new-8"]
+                gross, holes = 2 * (5.8 + 3.8) * 2.7, 0.9 * 2.1 + 1.2 * 1.2
+                self.assertAlmostEqual(quantity(tiles, "GrossArea"), gross, 4)
+                self.assertAlmostEqual(quantity(tiles, "NetArea"), gross - holes, 4)
+                corners = 4 * 0.02 * 0.02 * 2.7  # the mitred corners, which two faces share
+                self.assertAlmostEqual(measure(tiles)[0], (gross - holes) * 0.02 - corners, 4)
+                near(self, spans(tiles), ((0.1, 5.9), (0.1, 3.9), (0, 2.7)))
+                self.assertEqual((tiles.PredefinedType, core.ChangeSet(model).covered_space(tiles)), ("CLADDING", space))
+                self.assertEqual(rule_errors(model), [])
+                # the room grows, and the finish with it
+                run(model, edit_wall(cs.refs["new-1"], [0, 0], [7, 0]), edit_wall(cs.refs["new-2"], [7, 0], [7, 4]), edit_wall(cs.refs["new-3"], [7, 4], [0, 4]),
+                    {"tool": "update_coverings", "ids": [space.GlobalId]})
+                near(self, spans(tiles)[:2], ((0.1, 6.9), (0.1, 3.9)))
+                self.assertAlmostEqual(quantity(tiles, "GrossArea"), gross + 2 * 2.7, 4)
+
+    def test_height_and_ceiling(self):
+        model, cs = self.room("IFC4", {"tool": "create_coverings", "ids": ["new-7"], "predefined_type": "CEILING", "thickness": 0.05, "height": 2.4},
+                              {"tool": "create_coverings", "ids": ["new-7"], "predefined_type": "CLADDING", "thickness": 0.02},
+                              {"tool": "create_coverings", "ids": ["new-7"], "predefined_type": "CLADDING", "thickness": 0.01, "base": 1, "height": 1})
+        near(self, spans(cs.refs["new-9"])[2:], ((0, 2.4),))
+        near(self, spans(cs.refs["new-10"])[2:], ((1, 2),))
+        space = cs.refs["new-7"].GlobalId
+        refused(self, model, "leave side null", {"tool": "create_coverings", "ids": [space], "predefined_type": "CLADDING", "thickness": 0.02, "side": "left"})
+        refused(self, model, "and the room from 0 to 2.4 m", {"tool": "create_coverings", "ids": [space], "predefined_type": "CLADDING", "thickness": 0.02, "height": 2.6})
+
+    def test_a_wall_that_ends_in_the_room(self):
+        """It is finished on both sides and round its end."""
+        model = house("IFC4")
+        cs = run(model, *BOX, wall([3, 0], [3, 2], thickness=0.1), SPACES, {"tool": "create_coverings", "ids": ["new-6"], "predefined_type": "CLADDING", "thickness": 0.02})
+        self.assertAlmostEqual(quantity(cs.refs["new-7"], "NetArea"), (2 * (5.8 + 3.8) + 2 * 1.9) * 2.7, 4)
+
+
+def edit_wall(e, start, end):
+    return {"tool": "edit_element", "id": e.GlobalId, "start": start, "end": end}
+
+
+class StairWellTest(unittest.TestCase):
+    SLAB = {"tool": "create_slab", "storey": "Plan 1", "outline": [[-3, -3], [9, -3], [9, 9], [-3, 9]], "thickness": 0.2}
+
+    def test_from_the_clear_height(self):
+        for schema in SCHEMAS:
+            for turn, begins in ((None, 0.68), (90, 0.68), (180, 0.0)):
+                with self.subTest("%s %s" % (schema, turn)):
+                    model = house(schema)
+                    st = {"risers": 16, "riser_height": 0.175, "tread_length": 0.28, "width": 1.0}
+                    if turn:
+                        st.update(turn="left", angle=turn)
+                    cs = run(model, element("IfcStair", at=[1, 1], stair=st), dict(self.SLAB, top=2.8),
+                             {"tool": "create_slab_opening", "slab_id": "new-2", "stair": "new-1", "clear_height": 2.0, "margin": 0.05})
+                    slab, hole = cs.refs["new-2"], cs.refs["new-3"]
+                    x, y, _ = spans(hole)
+                    self.assertAlmostEqual(x[0], 1 + begins, 4)
+                    if turn is None:
+                        near(self, (x, y), ((1 + begins, 1 + 15 * 0.28), (0.45, 1.55)))
+                        self.assertAlmostEqual(12 * 12 - quantity(slab, "NetArea"), (15 * 0.28 - begins) * 1.1, 3)
+                    self.assertTrue(any("begins 0.68 m from the first riser" in n for n in cs.notes), cs.notes)
+                    self.assertEqual(rule_errors(model), [])
+
+    def test_refusals(self):
+        model = house("IFC4")
+        cs = run(model, element("IfcStair", at=[1, 1], stair=STEPS), dict(self.SLAB, top=4.2))
+        stair, slab = cs.refs["new-1"].GlobalId, cs.refs["new-2"].GlobalId
+        well = {"tool": "create_slab_opening", "slab_id": slab, "stair": stair, "clear_height": 2}
+        refused(self, model, "needs no opening", well)
+        refused(self, model, "clear_height is required", dict(well, clear_height=None))
+        refused(self, model, "leave outline", dict(well, at=[0, 0]))
+        refused(self, model, "give stair too", dict(well, stair=None))
+
+
+class EarthTest(unittest.TestCase):
+    """A slope of 1:10 along x, 20 by 20 m, cut to a level."""
+    GROUND = {"tool": "create_terrain", "grid": {"origin": [0, 0], "step": 2, "rows": [[0.2 * x for x in range(11)]] * 11}}
+    PAD = [[5, 5], [15, 5], [15, 15], [5, 15]]
+
+    def test_volumes(self):
+        for schema in SCHEMAS[1:]:
+            with self.subTest(schema):
+                model = house(schema)
+                works = True if schema.startswith("IFC4X3") else None
+                cs = run(model, self.GROUND, {"tool": "cut_terrain", "id": "new-1", "outline": self.PAD, "level": 1.0, "margin": 0.01, "earthworks": works})
+                # 10 m of slope from 0.5 to 1.5: half is a wedge of 5 by 10 by 0.5 / 2
+                note = next(n for n in cs.notes if "takes" in n)
+                self.assertIn("takes 12.5", note)
+                self.assertIn("fills 12.5", note)
+                if works:
+                    cut, fill = model.by_type("IfcEarthworksCut")[0], model.by_type("IfcEarthworksFill")[0]
+                    self.assertEqual(cut.VoidsElements[0].RelatingBuildingElement, cs.refs["new-1"])
+                    self.assertAlmostEqual(quantity(cut, "UndisturbedVolume"), 12.5, 1)
+                    self.assertAlmostEqual(quantity(fill, "CompactedVolume"), 12.5, 1)
+                    measure(cs.refs["new-1"])
+                    run(model, {"tool": "cut_terrain", "id": cs.refs["new-1"].GlobalId, "outline": [[1, 1], [3, 1], [3, 3], [1, 3]], "level": 0, "earthworks": True})
+                    self.assertEqual(len(model.by_type("IfcEarthworksCut")), 2)
+                self.assertEqual(rule_errors(model), [])
+
+    def test_exact_between_surfaces(self):
+        """The volumes are those between the two surfaces, whatever the band is."""
+        model = house("IFC4")
+        cs = run(model, self.GROUND)
+        ground = cs.refs["new-1"]
+
+        def under():
+            _, _, points, triangles, _ = core.ChangeSet(model).terrain_of(ground)
+            total = 0.0
+            for t in triangles:
+                a, b, c = (points[i] for i in t)
+                total += abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / 6 * (a[2] + b[2] + c[2])
+            return total * cs.scale ** 3
+        for more in ({"slope": 0.5}, {"margin": 2}, {}):
+            before = under()
+            cs2 = core.ChangeSet(model)
+            seen, measured = [], cs2.earth_volumes
+            cs2.earth_volumes = lambda *a: seen.append(measured(*a)) or seen[-1]
+            cs2.apply([dict({"tool": "cut_terrain", "id": ground.GlobalId, "outline": self.PAD, "level": 0.6 + 0.3 * len(more)}, **more)])
+            self.assertAlmostEqual(under() - before, seen[0][1] - seen[0][0], 3)
+
+    def test_refusals(self):
+        old, new = house("IFC4"), house("IFC4X3_ADD2")
+        for model, words, more in ((old, "earthworks needs IFC 4.3", {"level": 1}), (new, "give level too", {})):
+            refused(self, model, words, self.GROUND, dict({"tool": "cut_terrain", "id": "new-1", "outline": self.PAD, "earthworks": True}, **more))
+
+
+class LeaderTest(unittest.TestCase):
+    def test_a_leader_line(self):
+        for schema in SCHEMAS[1:]:
+            with self.subTest(schema):
+                model = house(schema)
+                line = [[2, 2, 1.2], [2.5, 2.5, 1.2], [3, 2.5, 1.2]]
+                label = {"text": "Oak", "position": [2, 2, 1.2], "extent": [0.6, 0.2]}
+                plan = {"tool": "create_drawing", "name": "Plan", "target_view": "PLAN_VIEW", "target_scale": 50, "storey": "Plan 1",
+                        "camera": {"location": [3, 2, 1.2], "axis": [0, 0, -1], "ref_direction": [1, 0, 0]}, "volume": {"width": 8, "height": 6, "near": 0, "far": 1.2},
+                        "labels": [dict(label, leader=line), label]}
+                e = run(model, plan).refs["new-1"]
+
+                def labels():
+                    return core.ChangeSet(model).drawing_facts(e)["labels"]
+                self.assertEqual(labels()[0]["leader"], line)
+                self.assertNotIn("leader", labels()[1])
+                self.assertEqual(rule_errors(model), [])
+                # the drawing turned: the line stays where it is
+                run(model, {"tool": "update_drawing", "id": e.GlobalId, "camera": {"location": [3, 2, 1.2], "axis": [0, 0, -1], "ref_direction": [0, 1, 0]}})
+                near(self, labels()[0]["leader"], line)
+                run(model, {"tool": "update_drawing", "id": e.GlobalId, "labels": [label, dict(label, leader=line[:2])]})
+                self.assertEqual([x.get("leader") for x in labels()], [None, line[:2]])
+                self.assertEqual(len(model.by_type("IfcGeometricCurveSet")), 1)
+                for bad in ([[0, 0, 0]], [[0, 0, 0], [0, 0, 0]], [[0, 0], [1, 1]], [[k, 0, 0] for k in range(21)]):
+                    refused(self, model, "leader", dict(plan, name="B", labels=[dict(label, leader=bad)]))
+
+
+class PictureTest(unittest.TestCase):
+    LAY = {"tool": "set_surface_texture", "id": "new-1", "image": "bilder/orto foto.jpg", "extent": {"origin": [0, 0], "width": 40, "height": 20}}
+
+    def uv(self, e):
+        """{point in the plan: [u, v]} of the surface."""
+        item = e.Representation.Representations[0].Items[0]
+        got = item.HasTextures[0]
+        return {tuple(round(c * 1.0, 6) for c in item.Coordinates.CoordList[i - 1]): got.TexCoords.TexCoordsList[j - 1]
+                for t, k in zip(item.CoordIndex, got.TexCoordIndex) for i, j in zip(t, k)}
+
+    def test_on_a_terrain(self):
+        for schema in SCHEMAS[1:]:
+            with self.subTest(schema):
+                model = house(schema)
+                cs = run(model, EarthTest.GROUND, self.LAY)
+                e, s = cs.refs["new-1"], cs.scale
+                image = model.by_type("IfcImageTexture")[0]
+                self.assertEqual(image.URLReference, "bilder/orto%20foto.jpg")
+                self.assertEqual(rule_errors(model), [])
+                for cut in (None, {"tool": "cut_terrain", "id": e.GlobalId, "outline": EarthTest.PAD, "level": 1.0, "margin": 0.5}):
+                    if cut:
+                        run(model, cut)
+                    for p, (u, v) in self.uv(e).items():
+                        self.assertAlmostEqual(u, p[0] * s / 40, 5)
+                        self.assertAlmostEqual(v, p[1] * s / 20, 5)
+                    self.assertEqual(len(model.by_type("IfcIndexedTriangleTextureMap")), 1)
+                    self.assertEqual(len(model.by_type("IfcImageTexture")), 1)
+                    self.assertEqual(rule_errors(model), [])
+                run(model, dict(self.LAY, id=e.GlobalId, extent=None, coordinates=[[0.5, 0.5]] * len(e.Representation.Representations[0].Items[0].Coordinates.CoordList), repeat=True))
+                self.assertTrue(model.by_type("IfcImageTexture")[0].RepeatS)
+                run(model, {"tool": "set_surface_texture", "id": e.GlobalId, "remove": True})
+                for cls in ("IfcImageTexture", "IfcTextureVertexList", "IfcStyledItem", "IfcSurfaceStyle", "IfcIndexedTriangleTextureMap"):
+                    self.assertEqual(len(model.by_type(cls)), 0, cls)
+
+    def test_refused(self):
+        model = house("IFC4")
+        for bad in ("http://x.se/a.jpg", "data:image/png;base64,AA", "../a.jpg", "a/../../b.png", "/a.png", "C:\\a.png", "%2e%2e/a.png", "file:a.png", "a.svg", "", "a//b.png"):
+            with self.subTest(bad):
+                refused(self, model, "image", EarthTest.GROUND, dict(self.LAY, image=bad))
+        refused(self, model, "beside the surface", EarthTest.GROUND, dict(self.LAY, extent={"origin": [100, 0], "width": 5, "height": 5}))
+        refused(self, model, "give extent", EarthTest.GROUND, dict(self.LAY, extent=None))
+        refused(self, model, "one for each point", EarthTest.GROUND, dict(self.LAY, extent=None, coordinates=[[0, 0]] * 3))
+        refused(self, model, "one triangulated surface", BOX[0], self.LAY)
+        refused(self, house("IFC2X3"), "IFC2X3 has no texture map", BOX[0], self.LAY)
+
+    def test_a_copy_keeps_its_parts_and_looks(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model = house(schema)
+                e = run(model, element("IfcStairFlight", at=[0, 0], stair=dict(STEPS, tread_thickness=0.04, riser_thickness=0.02))).refs["new-1"]
+                items = e.Representation.Representations[0].Items
+                style = model.createIfcSurfaceStyle("Oak", "BOTH", [model.create_entity("IfcSurfaceStyleShading", SurfaceColour=model.createIfcColourRgb(None, 0.5, 0.4, 0.3))])
+                model.createIfcStyledItem(items[0], [model.createIfcPresentationStyleAssignment([style])] if schema == "IFC2X3" else [style], None)
+                cs = run(model, {"tool": "set_shape_aspect", "id": e.GlobalId, "name": "Treads", "items": list(range(1, 8))}, {"tool": "copy_elements", "ids": [e.GlobalId], "dx": 3, "dy": 0, "dz": 0})
+                new = cs.refs["new-1"]
+                aspect, = new.Representation.HasShapeAspects
+                self.assertEqual((aspect.Name, [i.id() for i in aspect.ShapeRepresentations[0].Items]), ("Treads", [i.id() for i in new.Representation.Representations[0].Items[:7]]))
+                self.assertEqual(len(new.Representation.Representations[0].Items[0].StyledByItem), 1) if schema != "IFC2X3" else None
+                self.assertEqual(len(e.Representation.HasShapeAspects), 1)
+                self.assertEqual(rule_errors(model), [])
+                run(model, {"tool": "delete_elements", "ids": [e.GlobalId], "confirm": True})
+                self.assertEqual(len(model.by_type("IfcShapeAspect")), 1)
+
+
+class ClassDescriptionTest(unittest.TestCase):
+    def test_descriptions(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model = house(schema)
+                put = {"tool": "set_classification", "ids": ["new-1"], "system": "House classes", "code": "W1", "name": "Outer wall",
+                       "system_description": "Used under the office's licence", "description": "A wall toward the open air"}
+                cs = run(model, BOX[0], put)
+                self.assertEqual(rule_errors(model), [])
+                if schema == "IFC2X3":
+                    self.assertTrue(any("no description of a classification" in n for n in cs.notes), cs.notes)
+                    continue
+                system, ref = model.by_type("IfcClassification")[0], model.by_type("IfcClassificationReference")[0]
+                self.assertEqual((system.Description, ref.Description), (put["system_description"], put["description"]))
+                cs = run(model, dict(put, ids=[model.by_type("IfcWall")[0].GlobalId], description="Another", system_description=None))
+                self.assertEqual((system.Description, ref.Description, len(model.by_type("IfcClassificationReference"))), (put["system_description"], "Another", 1))
+                self.assertTrue(any("is replaced" in n for n in cs.notes))
+
+
+class PlanSymbolTest(unittest.TestCase):
+    def curves(self, e):
+        """The symbol's curves in metres in the door's coordinates, through its map."""
+        cs = core.ChangeSet(e.file if hasattr(e.file, "by_type") else e.wrapped_data.file)
+        rep, = cs.plan_reps(e)
+        item, = rep.Items
+        if item.is_a("IfcMappedItem"):
+            rep = item.MappingSource.MappedRepresentation
+        self.assertEqual((rep.RepresentationType, rep.ContextOfItems.ContextType, rep.ContextOfItems.TargetView), ("GeometricCurveSet", "Plan", "PLAN_VIEW"))
+        return [[(round(x * cs.scale, 4), round(y * cs.scale, 4)) for x, y in pts] for pts in cs.symbol_points(rep)]
+
+    def test_symbols_follow(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model = house(schema)
+                cs = run(model, *BOX, {"tool": "define_type", "kind": "door", "name": "D1", "operation": "SINGLE_SWING_LEFT", "width": 0.9, "height": 2.1},
+                         {"tool": "create_opening", "wall_id": "new-1", "offset": 1, "type": "new-5"}, {"tool": "create_opening", "wall_id": "new-3", "offset": 1, "type": "new-5"},
+                         {"tool": "create_opening", "wall_id": "new-2", "offset": 1, "width": 1.2, "height": 1.2, "sill": 0.9, "fill": "window"},
+                         {"tool": "create_plan_symbols"})
+                kind, door, other, window = (cs.refs["new-%d" % n] for n in (5, 6, 7, 8))
+                got = self.curves(door)
+                d, r = got[2][0][1], 0.9 - 2 * got[0][1][0]
+                hinge = got[0][1][0]
+                self.assertEqual(got[2], [(hinge, d), (hinge, round(d + r, 4))])
+                self.assertEqual((got[3][0], got[3][-1]), ((hinge, round(d + r, 4)), (round(hinge + r, 4), d)))
+                self.assertEqual(len(kind.RepresentationMaps), 2)
+                self.assertEqual(len(self.curves(window)), 5)
+                self.assertEqual(rule_errors(model), [])
+                # flipped by hand: the other hand's type has the symbol with the hinges on the right
+                run(model, {"tool": "flip_fill", "ids": [door.GlobalId], "flip": "hand"})
+                self.assertNotEqual(el.get_type(door), kind)
+                self.assertEqual(self.curves(door)[2][0][0], round(0.9 - hinge, 4))
+                self.assertEqual(self.curves(other)[2][0][0], hinge)
+                run(model, {"tool": "flip_fill", "ids": [door.GlobalId, window.GlobalId], "flip": "side"})
+                self.assertEqual(self.curves(door)[2][0][0], hinge)
+                # the type made wider, a window made wider, a copy, and a door more
+                run(model, {"tool": "edit_fill_type", "type": kind.GlobalId, "lining_depth": 0.12, "operation": "DOUBLE_DOOR_SINGLE_SWING"}, {"tool": "edit_element", "id": window.GlobalId, "width": 1.5})
+                self.assertEqual(len(self.curves(other)), 6)
+                self.assertEqual(max(p[0] for c in self.curves(other) for p in c), 0.9)
+                self.assertAlmostEqual(self.curves(window)[1][1][0] - self.curves(window)[0][0][0], 1.5, 3)
+                cs = run(model, {"tool": "copy_elements", "ids": [other.GlobalId], "dx": -2, "dy": 0, "dz": 0}, {"tool": "create_opening", "wall_id": BOXES(model)[3], "offset": 1, "type": kind.GlobalId})
+                for e in (cs.refs["new-1"], cs.refs["new-2"]):
+                    self.assertEqual(len(self.curves(e)), 6)
+                self.assertEqual(rule_errors(model), [])
+                self.assertGreater(measure(other)[0], 0)
+                run(model, {"tool": "create_plan_symbols", "remove": True})
+                for cls in ("IfcGeometricCurveSet",):
+                    self.assertEqual(len(model.by_type(cls)), 0)
+                self.assertEqual(rule_errors(model), [])
+
+    def test_operations(self):
+        """Every operation of the catalogue draws, each within reach of the opening."""
+        model = house("IFC4")
+        ops = core.ChangeSet.DOOR_OPERATIONS
+        cs = run(model, *[{"tool": "define_type", "kind": "door", "name": o, "operation": o, "width": 1.0, "height": 2.1} for o in ops], wall([0, 0], [30, 0]),
+                 *[{"tool": "create_opening", "wall_id": "new-%d" % (len(ops) + 1), "offset": 1 + 2 * i, "type": "new-%d" % (i + 1)} for i in range(len(ops))], {"tool": "create_plan_symbols"})
+        counts = {o: len(self.curves(cs.refs["new-%d" % (len(ops) + 2 + i)])) for i, o in enumerate(ops)}
+        self.assertEqual(counts, {"SINGLE_SWING_LEFT": 4, "SINGLE_SWING_RIGHT": 4, "DOUBLE_SWING_LEFT": 6, "DOUBLE_SWING_RIGHT": 6, "DOUBLE_DOOR_SINGLE_SWING": 6,
+                                  "DOUBLE_DOOR_DOUBLE_SWING": 10, "SLIDING_TO_LEFT": 5, "SLIDING_TO_RIGHT": 5, "DOUBLE_DOOR_SLIDING": 8})
+
+    def test_another_program_s_symbol_stays(self):
+        model = house("IFC4")
+        window = run(model, *BOX, {"tool": "create_opening", "wall_id": "new-2", "offset": 1, "width": 1.2, "height": 1.2, "sill": 0.9, "fill": "window"}).refs["new-5"]
+        cs = core.ChangeSet(model)
+        theirs = model.createIfcShapeRepresentation(cs.plan_annotation_context(), "Annotation", "Annotation2D", [cs.annotation_curve([(0.0, 0.0), (1.0, 0.0)])])
+        window.Representation.Representations = list(window.Representation.Representations) + [theirs]
+        cs = run(model, {"tool": "create_plan_symbols"}, {"tool": "edit_element", "id": window.GlobalId, "width": 1.0})
+        self.assertTrue(any("another form" in n for n in cs.notes), cs.notes)
+        self.assertIn(theirs, window.Representation.Representations)
+        run(model, {"tool": "create_plan_symbols", "ids": [window.GlobalId], "replace": True})
+        self.assertEqual(len(self.curves(window)), 5)
+        plain = run(model, {"tool": "create_opening", "wall_id": BOXES(model)[0], "offset": 1, "width": 0.9, "height": 2.1, "fill": "door"}, {"tool": "create_plan_symbols"})
+        self.assertTrue(any("no operation that says" in n for n in plain.notes), plain.notes)
+        refused(self, model, "is no door", {"tool": "create_plan_symbols", "ids": [model.by_type("IfcWall")[0].GlobalId]})
+        refused(self, house("IFC4"), "no doors or windows", {"tool": "create_plan_symbols"})
+
+
+def BOXES(model):
+    return [w.GlobalId for w in sorted(model.by_type("IfcWall"), key=lambda w: w.id())]
+
+
+class ArrayTest(unittest.TestCase):
+    POST = {"profile": "rectangle", "x": 0.1, "y": 0.1, "depth": 2}
+
+    def places(self, model):
+        return sorted(tuple(round(c[0], 3) for c in spans(e)[:2]) for e in model.by_type("IfcMember"))
+
+    def test_a_row_in_an_assembly(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model = house(schema)
+                cs = run(model, element("IfcMember", at=[1, 1], shape=self.POST), {"tool": "create_assembly", "ids": ["new-1"], "name": "Row"},
+                         {"tool": "array_elements", "ids": ["new-1"], "count": 4, "dx": 0.6, "dy": 0, "dz": 0, "assembly": "new-2"})
+                row, first = cs.refs["new-2"], cs.refs["new-1"]
+                self.assertEqual({k: v for k, v in core.ChangeSet(model).array_facts(row).items() if k != "ids"}, {"count": 4, "step": [0.6, 0, 0], "rows": {"count": 1, "step": None}})
+                guids = {e.GlobalId for e in model.by_type("IfcMember")}
+                cs = run(model, {"tool": "edit_array", "id": row.GlobalId, "count": 5, "step": [0.5, 0, 0], "rows": {"count": 2, "step": [0, 3, 0]}})
+                self.assertEqual(self.places(model), sorted((round(0.95 + 0.5 * i, 3), round(0.95 + 3 * j, 3)) for i in range(5) for j in range(2)))
+                self.assertLess(guids, {e.GlobalId for e in model.by_type("IfcMember")})
+                self.assertEqual(len(el.get_parts(row)), 10)
+                self.assertFalse(cs.refs)
+                facts = core.ChangeSet(model).array_facts(row)
+                self.assertEqual((facts["count"], facts["step"], facts["rows"]), (5, [0.5, 0, 0], {"count": 2, "step": [0, 3, 0]}))
+                refused(self, model, "needs confirm", {"tool": "edit_array", "id": row.GlobalId, "count": 2})
+                run(model, {"tool": "edit_array", "id": row.GlobalId, "count": 2, "rows": {"count": 1}, "confirm": True})
+                self.assertEqual(self.places(model), [(0.95, 0.95), (1.45, 0.95)])
+                self.assertIn(first, model.by_type("IfcMember"))
+                self.assertEqual(rule_errors(model), [])
+
+    def test_a_group_and_refusals(self):
+        model = house("IFC4")
+        cs = run(model, element("IfcMember", at=[1, 1], shape=self.POST), {"tool": "create_group", "name": "Posts", "ids": ["new-1"]})
+        group = cs.refs["new-2"]
+        refused(self, model, "step is required", {"tool": "edit_array", "id": group.GlobalId, "count": 3})
+        run(model, {"tool": "edit_array", "id": group.GlobalId, "count": 3, "step": [1, 1, 0]})
+        self.assertEqual(self.places(model), [(0.95, 0.95), (1.95, 1.95), (2.95, 2.95)])
+        self.assertTrue(all(e.ContainedInStructure for e in model.by_type("IfcMember")))
+        self.assertEqual(len(group.IsGroupedBy[0].RelatedObjects), 3)
+        refused(self, model, "already", {"tool": "edit_array", "id": group.GlobalId, "count": 3})
+        refused(self, model, "the same way", {"tool": "edit_array", "id": group.GlobalId, "rows": {"count": 2, "step": [2, 2, 0]}})
+        run(model, {"tool": "transform_elements", "ids": [model.by_type("IfcMember")[1].GlobalId], "dx": 0.3, "dy": 0, "dz": 0})
+        refused(self, model, "even row or grid", {"tool": "edit_array", "id": group.GlobalId, "count": 4})
+        refused(self, model, "must name an assembly", {"tool": "edit_array", "id": model.by_type("IfcMember")[0].GlobalId, "count": 4})
+
+
+if __name__ == "__main__":
+    unittest.main()

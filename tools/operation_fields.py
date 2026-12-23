@@ -16,7 +16,7 @@ END = "# ---- the operations' fields: end ----\n"
 # library has already, and is taken as it is, since a shortened name would find nothing or something else.
 GIVEN = ("name", "long_name", "description", "object_type", "room_type", "number", "designation", "rename", "status", "level", "identifier",
          "identification", "text", "revision", "site_name", "type_name", "vertical_datum", "land_id", "edition", "source",
-         "panel", "mullion", "transom")
+         "panel", "mullion", "transom", "system_description")
 NOT_GIVEN = {("set_group", "name"), ("set_approval", None), ("create_drawing", "sheet"), ("update_drawing", "sheet"),  # found by them
              ("define_pset_template", "properties"), ("set_document", None), ("set_attributes", None), ("remove_representation", None), ("set_responsible_party", None)}
 # those of 255 characters are the core's own already (party_text_length, document_text_length, attribute_length)
