@@ -1034,6 +1034,7 @@ OPERATION_FIELDS = {
     "join_walls": "ids join ends corners(walls join through)",
     "clip_elements": "ids by keep remove",
     "create_work_schedule": "name:200 identification:200 description:200 predefined_type start finish plan",
+    "copy_work_schedule": "schedule name:200 identification:200 description:200 predefined_type progress",
     "create_task": "schedule parent name:200 identification:200 description:200 predefined_type milestone start finish duration worktime after",
     "set_task_time": "task start finish duration worktime completion actual_start actual_finish",
     "link_tasks": "from to type lag worktime remove",
@@ -1047,7 +1048,7 @@ OPERATION_FIELDS = {
     "create_elements": "operation common items",
     "create_geographic_element": "name:200 description:200 object_type:200 predefined_type points triangles outline path width tree(at height crown trunk)",
     "edit_curtain_wall": "id lines(direction line at remove) panels(bay row type ifc_class)",
-    "edit_cost_item": "item name:200 identification:200 description:200 values(amount category:200 unit_basis(value unit)) quantities(name:200 value unit)",
+    "edit_cost_item": "item parent schedule before name:200 identification:200 description:200 values(amount category:200 unit_basis(value unit)) quantities(name:200 value unit)",
     "remove_cost_item": "item nested confirm",
     "create_work_calendar": "name:200 identification:200 description:200 predefined_type work_times(name:200 weekdays hours(start finish) start finish) days_off(name:200 start finish yearly)",
     "edit_work_calendar": "calendar name:200 identification:200 description:200 predefined_type work_times(name:200 weekdays hours(start finish) start finish) days_off(name:200 start finish yearly)",
@@ -4350,6 +4351,103 @@ class _Schedules:
             self.declare(s)
         self.register(s)
 
+    # What a task's time says of the work done and not of the plan, in both forms.
+    DONE = ("ActualDuration", "ActualStart", "ActualFinish", "RemainingTime", "Completion", "StatusTime")
+
+    def op_copy_work_schedule(self, op):
+        """A work schedule copied whole (1.77.0) with a ref, such as a baseline: the schedule with another name and, when given, another
+        identification, description and PredefinedType, and every task in it with its texts, nesting, times, sequences and lags,
+        property sets and work calendar. The elements stay with the original's tasks, and what is done (actual days, completion) is
+        left out unless progress is true. The copy is in the original's work plan, or declared to the project as it."""
+        import ifcopenshell.guid
+        import ifcopenshell.util.element as el
+        source = self.one_named(op.get("schedule"), "schedule", "IfcWorkSchedule", "work schedule")
+        name = self.own_name(op, "work schedule")
+        identification, description = self.own_texts(op, "identification", "description")
+        kind = self.one_of(op, "predefined_type", self.SCHEDULE_TYPES, "IFC's IfcWorkScheduleTypeEnum")
+        if op.get("progress") not in (None, True, False):
+            raise DataspatiumError("progress is true, false or null")
+        if any((_ifc_text(s.Name) or "").lower() == name.lower() for s in self.schedules()):
+            raise DataspatiumError("the model has a work schedule named %r already" % name)
+        m, old, keep = self.m, self.m.schema == "IFC2X3", ["IfcOwnerHistory", "IfcUnit", "IfcMaterial"]
+        deep = lambda x: el.copy_deep(m, x, exclude=keep) if hasattr(x, "is_a") else x  # noqa: E731
+
+        def twin(e):
+            new = m.create_entity(e.is_a(), *list(e))
+            new.GlobalId, new.OwnerHistory = ifcopenshell.guid.new(), self.owner or e.OwnerHistory
+            return new
+        now = self.phase_now()
+        copy = twin(source)
+        copy.Name, copy.Description = name, description if description is not None else source.Description
+        if old:
+            copy.Identifier, copy.CreationDate, copy.WorkControlType = identification or source.Identifier, self.calendar_date(now[:10]), kind or source.WorkControlType
+            copy.StartTime, copy.FinishTime = deep(source.StartTime), deep(source.FinishTime)
+        else:
+            copy.Identification, copy.CreationDate, copy.PredefinedType = identification or source.Identification, now, kind or source.PredefinedType
+        plan = next((r.RelatingObject for r in source.Decomposes or () if r.is_a("IfcRelAggregates")), None)
+        if plan is not None:
+            self.relate("IfcRelAggregates", plan, "RelatingObject", "RelatedObjects", [copy])
+            self.touch_old(plan)
+        else:
+            self.declare(copy)
+        self.register(copy)
+        tasks = sorted(self.every_task(source), key=lambda t: t.id())  # the copies stand in the file as the originals do
+        pairs = [(source, copy)] + [(t, twin(t)) for t in tasks]
+        new = {a.id(): b for a, b in pairs}
+        joined = {}  # the relationships the copies come into with their originals: their calendars and classifications
+        for a, b in pairs:
+            for r in list(getattr(a, "HasAssignments", None) or ()):
+                if r.is_a("IfcRelAssignsToControl") and r.RelatingControl.is_a("IfcWorkCalendar"):
+                    joined.setdefault(r.id(), (r, []))[1].append(b)
+            for r in list(a.HasAssociations or ()):
+                joined.setdefault(r.id(), (r, []))[1].append(b)
+            for r in list(getattr(a, "IsDefinedBy", None) or ()):
+                held = r.RelatingPropertyDefinition if r.is_a("IfcRelDefinesByProperties") else None
+                for p in (held if isinstance(held, (list, tuple)) else (held,) if held is not None else ()):
+                    own = deep(p)
+                    own.GlobalId = ifcopenshell.guid.new()
+                    m.create_entity("IfcRelDefinesByProperties", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner or p.OwnerHistory, RelatedObjects=[b], RelatingPropertyDefinition=own)
+        for r, more in joined.values():
+            r.RelatedObjects = list(r.RelatedObjects) + more
+        roots = self.root_tasks(source)
+        if not old and roots:
+            self.relate("IfcRelAssignsToControl", copy, "RelatingControl", "RelatedObjects", [new[t.id()] for t in roots])
+        outside = 0
+        for t in tasks:
+            b = new[t.id()]
+            inside = [new[x.id()] for x in self.nested_under(t, "IfcTask")]
+            if inside:
+                self.relate("IfcRelNests", b, "RelatingObject", "RelatedObjects", inside)
+            time_ = self.old_time(t)[1] if old else t.TaskTime
+            if time_ is not None:
+                time_ = deep(time_)
+                if old:
+                    time_.GlobalId = ifcopenshell.guid.new()
+                if op.get("progress") is not True:
+                    for k in self.DONE:
+                        was = getattr(time_, k)
+                        setattr(time_, k, None)
+                        if hasattr(was, "is_a"):
+                            self.drop_when(was)
+            if op.get("progress") is not True:
+                b.Status = None
+            if old:
+                if time_ is not None or t in roots:
+                    self.assign_task(copy, b).TimeForTask = time_
+            else:
+                b.TaskTime = time_
+            for r in t.IsSuccessorFrom or ():
+                if r.RelatingProcess.id() in new:
+                    rel = twin(r)
+                    rel.RelatingProcess, rel.RelatedProcess, rel.TimeLag = new[r.RelatingProcess.id()], b, deep(r.TimeLag)
+                else:
+                    outside += 1
+            outside += sum(1 for r in t.IsPredecessorTo or () if r.RelatedProcess.id() not in new)
+            self.register(b, ref=False)
+        if outside:
+            self.note_once("%d sequences to tasks of other schedules are not copied" % outside)
+        self.touch_old(source)
+
     def op_create_task(self, op):
         """A task of a work schedule (1.58.0) with a ref: an IfcTask of the name, its Identification, Description and PredefinedType, a
         milestone or not, with its scheduled days (planned). It is a root task of the schedule (IfcRelAssignsToControl; without one
@@ -6690,15 +6788,51 @@ class _CostEdits:
             (theirs if any(x.is_a("IfcElementQuantity") for x in self.m.get_inverse(q)) else own).append(q)
         return own, theirs
 
+    def place_cost_item(self, item, key, given):
+        """A cost item moved, with what is nested in it: last in the item `parent`, last among the root items of `schedule`, or to just before
+        the item `before`."""
+        label = _ifc_text(item.Name) or ""
+        beside = self.one_named(given, key, "IfcCostItem", "cost item") if key == "before" else None
+        home = self.one_named(given, key, "IfcCostSchedule", "cost schedule") if key == "schedule" else self.one_named(given, key, "IfcCostItem", "cost item") if key == "parent" else self.nested_in(beside) or self.cost_schedule_of(beside)
+        if beside == item:
+            raise DataspatiumError("the cost item %r cannot come before itself" % label)
+        if home is None:
+            raise DataspatiumError("the cost item %r is in no cost schedule" % (_ifc_text(beside.Name) or ""))
+        above = home if home.is_a("IfcCostItem") else None
+        while above is not None:
+            if above == item:
+                raise DataspatiumError("the cost item %r cannot be moved into itself or into what is nested in it" % label)
+            above = self.nested_in(above)
+        was = self.nested_in(item) or self.cost_schedule_of(item)
+        for r in list(self.m.get_inverse(item)):
+            if (r.is_a("IfcRelNests") and item in r.RelatedObjects) or (r.is_a("IfcRelAssignsToControl") and item in r.RelatedObjects and r.RelatingControl.is_a("IfcCostSchedule")):
+                left = [o for o in r.RelatedObjects if o != item]
+                if left:
+                    r.RelatedObjects = left
+                else:
+                    self.remove_relation(r)
+        cls, one = ("IfcRelNests", "RelatingObject") if home.is_a("IfcCostItem") else ("IfcRelAssignsToControl", "RelatingControl")
+        if beside is None:
+            self.relate(cls, home, one, "RelatedObjects", [item])
+        else:
+            rel = next(r for r in self.m.get_inverse(beside) if r.is_a(cls) and getattr(r, one) == home and beside in r.RelatedObjects)
+            rel.RelatedObjects = [x for o in rel.RelatedObjects for x in ((item, o) if o == beside else (o,))]
+        for x in dict.fromkeys(x for x in (was, home) if x is not None):
+            self.touch_old(x)
+
     def op_edit_cost_item(self, op):
         """A cost item (1.59.0) changed in place, keeping its GlobalId, its place among the items, the items nested in it and the elements it
         covers: null leaves a field, an empty identification or description takes it off, and values and quantities, as
         create_cost_item takes them, replace the item's (an empty list takes them off). The quantities of elements it covers are theirs:
-        they are taken off with assign_cost."""
+        they are taken off with assign_cost. parent, schedule or before (1.77.0) moves it with what is nested in it: last into another
+        item, last among the root items of a schedule, or to just before an item."""
         import ifcopenshell.guid
         item = self.one_named(op.get("item"), "item", "IfcCostItem", "cost item")
-        if all(op.get(k) is None for k in ("name", "identification", "description", "values", "quantities")):
-            raise DataspatiumError("give name, identification, description, values or quantities")
+        places = [k for k in ("parent", "schedule", "before") if op.get(k) is not None]
+        if not places and all(op.get(k) is None for k in ("name", "identification", "description", "values", "quantities")):
+            raise DataspatiumError("give name, identification, description, values, quantities, or a new place in parent, schedule or before")
+        if len(places) > 1:
+            raise DataspatiumError("give one of parent, schedule and before: an item's schedule follows its place")
         old = self.m.schema == "IFC2X3"
         name = self.own_name(op, "cost item") if op.get("name") is not None else None
         if old and op.get("identification") is not None:
@@ -6707,6 +6841,8 @@ class _CostEdits:
         quantities = self.cost_quantities(op["quantities"]) if op.get("quantities") is not None else None
         if any(a is not None for a, _, _ in values or ()):
             self.currency_set()
+        if places:
+            self.place_cost_item(item, places[0], op[places[0]])
         if quantities is not None and not old:
             own, theirs = self.own_cost_quantities(item)
             if theirs and quantities:
@@ -16591,7 +16727,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         edit_element that moves a wall names its parts, such as its cladding and framing, among what changed too.
     """
 
-    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
+    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).

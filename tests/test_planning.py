@@ -151,6 +151,36 @@ class ScheduleTest(Case):
         self.refused(old, {"tool": "set_task_time", "task": "Walls", "duration": 3, "worktime": True}, "IFC2X3 does not say")
         self.refused(old, {"tool": "link_tasks", "from": "Walls", "to": "Slabs", "lag": 1, "worktime": True}, "IFC2X3 does not say")
 
+    def test_copied(self):
+        """copy_work_schedule keeps a plan as a baseline: its tasks with nesting, days, order and calendar, without elements or progress (1.77.0)."""
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                new = schema != "IFC2X3"
+                model, cs = self.start(schema, self.OPS + [
+                    {"tool": "link_tasks", "from": "Walls", "to": "Slabs", "type": "START_START", "lag": 3}, {"tool": "set_task_time", "task": "Walls", "completion": 0.5, "actual_start": "2027-04-02"},
+                    {"tool": "create_wall", "storey": "Plan 1", "start": [0, 0], "end": [4, 0], "height": 3, "thickness": 0.2}]
+                    + ([{"tool": "assign_phase", "ids": ["new-6"], "phase": "Walls"}, {"tool": "create_work_calendar", "name": "Week", "work_times": [{"weekdays": [1, 2]}]}, {"tool": "assign_work_calendar", "calendar": "Week", "ids": ["new-1", "new-3"]}] if new else []))
+                cs = core.ChangeSet(model)
+                cs.apply([{"tool": "copy_work_schedule", "schedule": "Main", "name": "Baseline 1", "identification": "B1", "predefined_type": "BASELINE"},
+                          {"tool": "copy_work_schedule", "schedule": "Main", "name": "As it is", "progress": True}])
+                self.assertEqual(rule_errors(model), [])
+                facts = cs.schedule_facts()
+                names = {t["id"]: t["name"] for t in facts["tasks"]}
+                at = {s["name"]: s for s in facts["schedules"]}
+                self.assertEqual([(s["identification"], s["predefined_type"], s["start"], s["finish"]) for s in at.values()],
+                                 [("MS", "PLANNED", "2027-04-01", "2027-05-31"), ("B1", "BASELINE", "2027-04-01", "2027-05-31"), ("MS", "PLANNED", "2027-04-01", "2027-05-31")])
+                keys = ("name", "identification", "milestone", "start", "finish", "duration", "completion", "actual_start")
+                rows = lambda s: [[t[k] for k in keys] + [names.get(t["parent"]), [(names[a["task"]], a["type"], a["lag"]) for a in t["after"]]] for t in facts["tasks"] if t["schedule"] == at[s]["id"]]  # noqa: E731
+                self.assertEqual(rows("As it is"), rows("Main"))
+                self.assertEqual(rows("Baseline 1"), [[None if i in (6, 7) else v for i, v in enumerate(r)] for r in rows("Main")])
+                self.assertEqual(len({t["id"] for t in facts["tasks"]}), 12)
+                self.assertEqual({at[s]["name"] for s in at if any(t["elements"] for t in facts["tasks"] if t["schedule"] == at[s]["id"])}, {"Main"} if new else set())
+                if new:
+                    self.assertEqual(len(facts["calendars"][0]["assigned"]), 6)
+                cs.apply([{"tool": "set_task_time", "task": cs.refs["new-1"].GlobalId and next(t["id"] for t in facts["tasks"] if t["name"] == "Walls" and t["schedule"] == at["Baseline 1"]["id"]), "start": "2027-03-01"}])
+                self.assertEqual([t["start"] for t in cs.schedule_facts()["tasks"] if t["name"] == "Walls"], ["2027-04-01", "2027-03-01", "2027-04-01"], "the times are the copy's own")
+                self.refused(cs, {"tool": "copy_work_schedule", "schedule": "Main", "name": "baseline 1"}, "already")
+
     def test_links(self):
         for schema in SCHEMAS:
             with self.subTest(schema):
@@ -349,6 +379,29 @@ class CostEditTest(Case):
                     self.refused(cs, {"tool": "edit_cost_item", "item": guid, "identification": "1"}, "no identification")
                 self.refused(cs, {"tool": "edit_cost_item", "item": guid}, "give name")
                 self.assertEqual(rule_errors(model), [])
+
+    def test_place(self):
+        """An item moved with what is nested in it, into another item, to a schedule's root or before an item (1.77.0)."""
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs = self.start(schema, self.OPS + [{"tool": "create_cost_schedule", "name": "Other", "identification": "K2"}])
+
+                def tree():
+                    facts = cs.cost_facts()
+                    items = {x["id"]: x for x in facts["items"]}
+                    below = lambda ids: [(items[i]["name"], below(items[i]["items"])) if items[i]["items"] else items[i]["name"] for i in ids]  # noqa: E731
+                    return {s["name"]: below(s["items"]) for s in facts["schedules"]}
+                for place, there in (({"parent": "Roof"}, {"Estimate": ["Walls", ("Roof", [("Outer", ["Mortar"])])], "Other": []}),
+                                     ({"before": "Walls"}, {"Estimate": [("Outer", ["Mortar"]), "Walls", "Roof"], "Other": []}),
+                                     ({"before": "Roof", "name": "Outer"}, {"Estimate": ["Walls", ("Outer", ["Mortar"]), "Roof"], "Other": []}),
+                                     ({"schedule": "Other"}, {"Estimate": ["Walls", "Roof"], "Other": [("Outer", ["Mortar"])]}),
+                                     ({"parent": "Walls"}, {"Estimate": [("Walls", [("Outer", ["Mortar"])]), "Roof"], "Other": []})):
+                    cs.apply([{"tool": "edit_cost_item", "item": "Outer", **place}])
+                    self.assertEqual(tree(), there, place)
+                    self.assertEqual(rule_errors(model), [])
+                for place, words in (({"parent": "Mortar"}, "into itself"), ({"parent": "Outer"}, "into itself"), ({"before": "Mortar"}, "into itself"), ({"before": "Outer"}, "before itself"),
+                                     ({"parent": "Roof", "schedule": "Other"}, "give one of")):
+                    self.refused(cs, {"tool": "edit_cost_item", "item": "Outer", **place}, words)
 
     def test_the_elements_quantities_stay(self):
         model, cs = self.start("IFC4", self.OPS + [{"tool": "create_wall", "storey": "Plan 1", "start": [0, 0], "end": [4, 0], "height": 2, "thickness": 0.2},

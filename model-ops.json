@@ -10806,13 +10806,16 @@
       "effect": "change",
       "ref": "none",
       "server": true,
-      "summary": "Change a cost item in place: its name, texts, unit prices and own quantities.",
-      "description": "A cost item (item: its GlobalId, id, ref or name when only one has it) changed in place, keeping its GlobalId, its place among the items, the items nested in it and the elements it covers. null leaves a field. name is its new name; an empty identification or description takes it off. values and quantities are as create_cost_item takes them and replace all the item had of its own; an empty list takes them off. The quantities of the elements it covers (assign_cost's quantity_name) stay and are theirs: take them off with assign_cost's remove before giving the item its own. IFC2X3 has no identification and no quantities of an item.",
+      "summary": "Change a cost item in place: its place, name, texts, unit prices and own quantities.",
+      "description": "A cost item (item: its GlobalId, id, ref or name when only one has it) changed in place, keeping its GlobalId, its place among the items, the items nested in it and the elements it covers. null leaves a field. name is its new name; an empty identification or description takes it off. values and quantities are as create_cost_item takes them and replace all the item had of its own; an empty list takes them off. The quantities of the elements it covers (assign_cost's quantity_name) stay and are theirs: take them off with assign_cost's remove before giving the item its own. IFC2X3 has no identification and no quantities of an item. Since catalogue 1.67.0 an item is moved with everything nested in it by one of parent (the cost item it comes last in), schedule (the cost schedule whose root items it comes last among) and before (the item it comes just before, in that item's place in the tree). An item cannot be moved into itself.",
       "operation": {
         "type": "object",
         "properties": {
           "tool": {"const": "edit_cost_item"},
           "item": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "parent": {"type": ["integer", "string", "null"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "schedule": {"type": ["integer", "string", "null"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "before": {"type": ["integer", "string", "null"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
           "name": {"type": ["string", "null"], "maxLength": 200, "pattern": "\\S"},
           "identification": {"type": ["string", "null"], "maxLength": 200},
           "description": {"type": ["string", "null"], "maxLength": 200},
@@ -10865,6 +10868,9 @@
         "type": "object",
         "properties": {
           "item": {"type": ["integer", "string"]},
+          "parent": {"type": ["integer", "string", "null"]},
+          "schedule": {"type": ["integer", "string", "null"]},
+          "before": {"type": ["integer", "string", "null"]},
           "name": {"type": ["string", "null"]},
           "identification": {"type": ["string", "null"]},
           "description": {"type": ["string", "null"]},
@@ -15196,6 +15202,47 @@
         {
           "tool": {"ids": ["1Kb0aVn4X7yOeWq2PzLmRt"], "years": null},
           "operation": {"tool": "set_service_life", "ids": ["1Kb0aVn4X7yOeWq2PzLmRt"], "years": null}
+        }
+      ]
+    },
+    {
+      "name": "copy_work_schedule",
+      "since": "1.67.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Copy a whole work schedule with its tasks, such as to keep it as a baseline.",
+      "description": "Copy a work schedule (schedule: its GlobalId, id, ref or name) whole under another name, in one step: its tasks with their texts, nesting, milestones, scheduled days, durations, sequences with their lags, property sets and work calendars. predefined_type is the copy's (BASELINE for the plan kept as it stood), and null keeps the original's, as identification and description do. The elements stay with the original's tasks alone, and what has been done (actual days, completion) is left out unless progress is true. Sequences to tasks of other schedules are not copied, which a note says. The ref is the new schedule.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "copy_work_schedule"},
+          "schedule": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+          "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "identification": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 200},
+          "predefined_type": {"type": ["string", "null"], "enum": ["ACTUAL", "BASELINE", "PLANNED", "NOTDEFINED", null], "x-enum": "schedule_types"},
+          "progress": {"type": ["boolean", "null"]}
+        },
+        "required": ["tool", "schedule", "name"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "schedule": {"type": ["integer", "string"]},
+          "name": {"type": "string"},
+          "identification": {"type": ["string", "null"]},
+          "description": {"type": ["string", "null"]},
+          "predefined_type": {"type": ["string", "null"], "enum": ["ACTUAL", "BASELINE", "PLANNED", "NOTDEFINED", null], "x-enum": "schedule_types"},
+          "progress": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": ["text_length"],
+      "examples": [
+        {
+          "tool": {"schedule": "new-69", "name": "Baseline 1", "identification": "B1", "description": null, "predefined_type": "BASELINE", "progress": null},
+          "operation": {"tool": "copy_work_schedule", "schedule": "new-69", "name": "Baseline 1", "identification": "B1", "predefined_type": "BASELINE"}
         }
       ]
     }
