@@ -796,6 +796,10 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **What a property names outlives it** (1.63.0): the material, time series or classification reference a reference property names stays
   in the model when the set goes, as it does when the property alone goes; and an enumeration's values are read without space around them,
   which 15 of IfcOpenShell's enumerations for IFC2X3 have.
+- **Nothing left behind** (1.64.0): what only the removed had goes with it, however deep, wherever an operation removes an object, a type, a
+  set, a property or a relationship: the properties in a complex property and the quantities in a complex quantity, their units and
+  enumerations, a connection's geometry, a support's conditions and coordinate system, a sequence's lag, a wall's projections, an unused
+  profile's curves. What others have, and what a reference only names, stays.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

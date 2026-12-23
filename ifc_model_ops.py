@@ -39,7 +39,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.63.0"
+__version__ = "1.64.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1867,7 +1867,7 @@ class _WallForms:
         """Take the join of two walls apart: their relationship goes and the ends it cut are square at their axes' ends; how many went."""
         found = [(rel, mine, theirs) for rel, mine, other, theirs in self.path_joins(a) if other.id() == b.id()]
         for rel, mine, theirs in found:
-            self.m.remove(rel)
+            self.remove_relation(rel)
             for w, t in ((a, mine), (b, theirs)):
                 if t in ("ATSTART", "ATEND"):
                     self.draw_out(w, 0 if t == "ATSTART" else 1)
@@ -1982,7 +1982,7 @@ class _WallForms:
         for w, end in ((a, k), (b, m)):
             for rel, mine, other, theirs in self.path_joins(w):
                 if other.id() in (a.id(), b.id()):
-                    self.m.remove(rel)
+                    self.remove_relation(rel)
             if end is not None:
                 self.draw_out(w, end)
         ra, rb = self.join_wall(a, True), self.join_wall(b, True)
@@ -3544,7 +3544,6 @@ class _SolidForms:
         their GlobalIds, materials and property sets; a part more is made and one too many deleted."""
         import ifcopenshell.api.aggregate
         import ifcopenshell.api.pset
-        import ifcopenshell.api.root
         import ifcopenshell.util.element as el
         f = self.stair_frame(stair)
         given = op.get("stair")
@@ -3671,7 +3670,7 @@ class _SolidForms:
         self.refs.pop(records[0]["ref"], None)
         self.n_created -= 1
         for x in [q for _, q in pairs] + [new]:
-            ifcopenshell.api.root.remove_product(self.m, product=x)
+            self.remove_object(x)
         if gone:
             self.op_delete_elements({"ids": [p.GlobalId for p in gone], "confirm": True})
         rails = [p for p in self.parts_of(stair) if p.is_a("IfcRailing")]
@@ -4284,10 +4283,7 @@ class _Schedules:
             if not rels:
                 raise DataspatiumError("no sequence goes from %r to %r" % (_ifc_text(a.Name) or "", _ifc_text(b.Name) or ""))
             for r in rels:
-                was = r.TimeLag
                 self.remove_relation(r)
-                if hasattr(was, "is_a") and not self.m.get_total_inverses(was):
-                    self.m.remove(was)
         else:
             for x, y in ((a, b), (b, a)):
                 above = self.nested_in(x)
@@ -8525,10 +8521,9 @@ class _Alignments:
 
     def leave_object(self, x):
         """Remove a layout, a segment or a referent with its property sets and its place in the nests; an empty nest goes too."""
-        import ifcopenshell.api.pset
         for r in list(x.IsDefinedBy or ()):
             if r.is_a("IfcRelDefinesByProperties") and len(r.RelatedObjects or ()) == 1 and r.RelatingPropertyDefinition.is_a("IfcPropertySet"):
-                ifcopenshell.api.pset.remove_pset(self.m, product=x, pset=r.RelatingPropertyDefinition)
+                self.remove_set(x, r.RelatingPropertyDefinition)
         placement = x.ObjectPlacement
         for r in list(self.m.get_inverse(x)):
             if r.is_a("IfcRelationship"):
@@ -10046,9 +10041,7 @@ class _Structures:
         for e in parts:
             for r in list(self.m.get_inverse(e)):
                 if any(r.is_a(c) for c in ("IfcRelConnectsStructuralMember", "IfcRelConnectsStructuralActivity")) or (self.m.schema == "IFC2X3" and r.is_a("IfcRelConnectsStructuralElement")):
-                    condition = getattr(r, "AppliedCondition", None)
                     self.remove_relation(r)
-                    self.drop(condition)
                 elif r.is_a("IfcStructuralAnalysisModel") and e in (r.LoadedBy or ()):
                     r.LoadedBy = [g for g in r.LoadedBy if g != e] or None
                     if r.id() not in ids:
@@ -11362,13 +11355,12 @@ class _Pipes:
     def part_run(self, run, i, a, b):
         """Cut a run (runnable) on its stretch i: it ends at a, and its copy, which is returned as a run, goes from b to the old end, with
         the ports that lie there."""
-        import ifcopenshell.api.root
         e, pts = run["e"], run["pts"]
         frames = self.run_frames(pts, run["x"])
         ports = self.own_ports(e)
         copy = self.copy_product(e, {})
         for p in self.own_ports(copy):
-            ifcopenshell.api.root.remove_product(self.m, product=p)
+            self.remove_object(p)
         new = self.world_run(copy)
         new["was"] = (new["pts"][0], new["pts"][-1])
         middle = [(a[k] + b[k]) / 2.0 for k in range(3)]
@@ -18398,7 +18390,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 if end is not None and mine != self.end_type(end):
                     continue
                 self.note_kind(rel)
-                self.m.remove(rel)
+                self.remove_relation(rel)
                 if theirs in ("ATSTART", "ATEND"):
                     todo.append((other, 0 if theirs == "ATSTART" else 1))
             if end is not None:
@@ -19549,7 +19541,6 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         (copy_product: the same name, type, material usage, property sets, classes, groups and storey) without its openings. Each
         opening lies wholly on one side of the split: those beyond it move to the new wall with their doors and windows, keeping their
         place and GlobalIds (rehost), and one across it is refused. The two walls are joined anew where they meet."""
-        import ifcopenshell.api.root
         wall = self.entity(op.get("id"))
         if self.edit_kind(wall) != "wall":
             raise DataspatiumError("%s #%d %r is not a wall: split_wall splits walls" % (wall.is_a(), wall.id(), _ifc_text(getattr(wall, "Name", None)) or ""))
@@ -19586,8 +19577,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         for rel in list(getattr(new, "HasOpenings", None) or ()):  # the copy's openings: the wall's own move over instead
             o = rel.RelatedOpeningElement
             for fr in list(getattr(o, "HasFillings", None) or ()):
-                ifcopenshell.api.root.remove_product(self.m, product=fr.RelatedBuildingElement)
-            ifcopenshell.api.root.remove_product(self.m, product=o)
+                self.remove_object(fr.RelatedBuildingElement)
+            self.remove_object(o)
         for o in later:
             self.rehost(o, wall, new)
         beyond = [other.id() for _rel, mine, other, _theirs in self.path_joins(wall) if mine == "ATEND"]
@@ -19612,7 +19603,6 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         reaches over both; the second's openings move to it with their doors and windows, keeping their place and GlobalIds
         (rehost), and the second is deleted with its own property sets, classes and groups. A wall that runs the other way is
         refused: mirror it first across its own axis (mirror_elements) so that its layers lie on the same side."""
-        import ifcopenshell.api.root
         ids = op.get("ids")
         if not isinstance(ids, (list, tuple)) or len(ids) != 2:
             raise DataspatiumError("ids must be two walls: the one that stays, then the one merged into it")
@@ -19666,7 +19656,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         gone = b.id()  # a deleted instance has no id to ask for
         self.moving_wall(b)
         self.unjoin(b)
-        ifcopenshell.api.root.remove_product(self.m, product=b)
+        self.remove_object(b)
         self.edit_wall(a, {"start": start, "end": end})
         for other in beyond:
             self.pass_kind(gone, a.id(), other)
@@ -19781,7 +19771,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         import ifcopenshell.guid
         for r in list(getattr(wall, "ConnectedTo", None) or ()):
             if r.is_a() == "IfcRelConnectsElements" and r.RelatedElement is not None and (r.RelatedElement.is_a("IfcSlab") or r.RelatedElement.is_a("IfcRoof")):
-                self.m.remove(r)
+                self.remove_relation(r)
         if target is not None:
             self.m.create_entity("IfcRelConnectsElements", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingElement=wall, RelatedElement=target)
         self.touch(wall)
@@ -20196,7 +20186,6 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         """Assemblies dissolved: their parts contained in the assembly's storey again, their placements made relative to the storey's,
         keeping where they lie, and the assembly removed with its IfcRelAggregates (its type stays, for purge_unused). An assembly
         that is a part of a whole, or that an opening voids, is refused."""
-        import ifcopenshell.api.root
         import ifcopenshell.guid
         for a in [self.assembly_of(x.id()) for x in self.elements(op)]:
             label = "assembly #%d %r" % (a.id(), _ifc_text(a.Name) or "")
@@ -20221,7 +20210,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 self.touch(p)
             self.deleted.append(self.record(a, storey))
             self.changed.pop(a.id(), None)
-            ifcopenshell.api.root.remove_product(self.m, product=a)
+            self.remove_object(a)
 
     def op_array_elements(self, op):
         """A row of `count` elements along a line: each element given and count - 1 copies of it, the k-th moved k times (dx, dy, dz)
@@ -20666,7 +20655,6 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         they are put in `container` or, without one, in the nearest container that may hold them (move_contents), and keep their
         place in the world. Without a choice a spatial element that holds something else than what goes anyway (a space its
         coverings) is refused, where it left its contents without a container before; the parts of a whole go with it as before."""
-        import ifcopenshell.api.root
         if op.get("confirm") is not True:
             raise DataspatiumError("deleting needs confirm: true, which the person gives")
         targets = list({e.id(): e for e in self.elements(op)}.values())
@@ -20743,7 +20731,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 f = self.m.by_id(fid)
             except RuntimeError:
                 continue  # removed with a product before it (an opening with its wall)
-            ifcopenshell.api.root.remove_product(self.m, product=f)  # with its space boundaries (IfcOpenShell's remove_boundary)
+            self.remove_object(f, sweep=False)  # with its space boundaries (IfcOpenShell's remove_boundary)
         for rel in list(self.m.by_type("IfcRelAssignsToProcess")):  # 1.39.0: a phase's assignment left without elements goes
             if not rel.RelatedObjects:
                 self.remove_relation(rel)
@@ -20754,13 +20742,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 self.deleted.append(rec)
                 self.changed.pop(hid, None)
                 left.append(holder.ObjectPlacement.id() if holder.ObjectPlacement is not None else 0)
-                ifcopenshell.api.root.remove_product(self.m, product=holder)
+                self.remove_object(holder)
         self.sweep_left([i for i in left if i])
-        for i in dict.fromkeys(loose):
-            try:
-                self.drop(self.m.by_id(i))
-            except Exception:
-                continue  # removed with what it belonged to
+        self.drop_loose(loose)
         self.keep_objectives(aims)
 
     # ---- deleting what is no element: resources, cost items and actors: begin --------------------------------------------------
@@ -20769,13 +20753,10 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
     @staticmethod
     def own_facts(e):
         """The ids of the resources an actor, a cost item or a cost schedule names (its organisation, its values), dropped after it
-        when nothing else has them. Another object's go with IfcOpenShell's remove_product, but for the quantities of an element's sets,
-        which it leaves in IFC2X3 (1.63.0)."""
-        quantities = [q.id() for r in (getattr(e, "IsDefinedBy", None) or ()) if r.is_a("IfcRelDefinesByProperties") and r.RelatingPropertyDefinition.is_a("IfcElementQuantity")
-                      for q in r.RelatingPropertyDefinition.Quantities] if e.file.schema == "IFC2X3" else []
+        when nothing else has them. Another object's go with it (remove_object)."""
         if not any(e.is_a(c) for c in ("IfcActor", "IfcControl", "IfcGroup", "IfcStructuralItem", "IfcStructuralActivity", "IfcResource")):
-            return quantities
-        out = quantities
+            return []
+        out = []
         for v in e.get_info(recursive=False).values():
             for x in v if isinstance(v, (list, tuple)) else (v,):
                 if hasattr(x, "is_a") and x.id() and not x.is_a("IfcRoot") and not x.is_a("IfcOwnerHistory"):
@@ -20856,7 +20837,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                             v = self.m.by_id(i)
                         except Exception:
                             continue
-                        if not any(v.is_a(c) for c in self.DELETED_RESOURCES):
+                        if v.is_a("IfcProperty"):
+                            self.drop_property(v)
+                        elif not any(v.is_a(c) for c in self.DELETED_RESOURCES):
                             self.drop(v)
             for o in {o.id(): o for o in users}.values():
                 self.touch(o) if o.is_a("IfcRoot") else self._step_touched.add(o.id())
@@ -24268,7 +24251,6 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         goes. labels replace the labels in order, the first label given changing the first label the drawing has; [] removes them.
         members replace the elements grouped with it; [] leaves none, so that it shows what lies in its volume. A sheet given moves
         the drawing's document onto that sheet (off the one it was on)."""
-        import ifcopenshell.api.root
         import ifcopenshell.guid
         self.drawing_schema()
         e = self.drawing_of(op.get("id"))
@@ -24313,7 +24295,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 kept.append(self.put_label(labels[i] if i < len(labels) else None, given, context, parent, storey, m))
             for a in labels[len(d["labels"]):]:
                 self.deleted.append(self.record(a))
-                ifcopenshell.api.root.remove_product(self.m, product=a)
+                self.remove_object(a)
             labels = kept
         else:
             for a in labels:
@@ -24341,7 +24323,6 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         """A drawing removed (1.37.0) with what is its own: its labels and their relationships, its group, its document's
         information, reference and association, its place on a sheet (a sheet without drawings goes, unless something else refers
         to it) and its sub-context when nothing else uses it. The elements it showed stay."""
-        import ifcopenshell.api.root
         self.drawing_schema()
         if op.get("confirm") is not True:
             raise DataspatiumError("confirm must be true: remove a drawing only when the person asked for it")
@@ -24349,11 +24330,12 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         p = self.drawing_parts(e)
         for a in p["labels"]:
             self.deleted.append(self.record(a))
-            ifcopenshell.api.root.remove_product(self.m, product=a)
+            self.remove_object(a)
         if p["assigns"] is not None:
             self.m.remove(p["assigns"])
         if p["group"] is not None:
             self.deleted.append(self.record(p["group"]))
+            self.detach(p["group"])
             self.m.remove(p["group"])
         if p["associates"] is not None:
             self.m.remove(p["associates"])
@@ -24363,7 +24345,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             if x is not None and not self.m.get_total_inverses(x):
                 self.m.remove(x)
         self.deleted.append(self.record(e))
-        ifcopenshell.api.root.remove_product(self.m, product=e)
+        self.remove_object(e)
         self.drop_context(p["context"])
 
     MAX_LINE_WIDTH = 10.0  # millimetres on the sheet: a curve's or a hatch line's width
@@ -24697,9 +24679,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 self.touch(group)
                 return
             self.set_served(group, [])
-            if rel is not None:
-                self.m.remove(rel)
             self.deleted.append(self.record(group))
+            self.detach(group)
             self.m.remove(group)
             return
         cls = self.group_class(kind, predefined)
@@ -26476,17 +26457,17 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         merged = {k: v for k, v in merged.items() if v is not None}
         old_depth = facts["lining_depth"] or 0.0
         # The old lining and panel properties go; the geometry functions write them anew.
-        import ifcopenshell.api.pset
         import ifcopenshell.util.element as el
         defs = [p for p in (getattr(t, "HasPropertySets", None) or ()) if p.is_a() in self.FILL_DEFINITIONS]
         if defs:
             t.HasPropertySets = [p for p in t.HasPropertySets if p not in defs] or None
             for p in defs:
-                self.m.remove(p)
+                if not self.pset_used(p):
+                    self.drop_pset(p)
         for name in self.FILL_SETS:
             got = el.get_pset(t, name)
             if got and got.get("id"):
-                ifcopenshell.api.pset.remove_pset(self.m, product=t, pset=self.m.by_id(got["id"]))
+                self.remove_set(t, self.m.by_id(got["id"]))
         if kind == "door":
             self.door_geometry(t, merged)
         else:
@@ -26776,7 +26757,6 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
     def op_update_type(self, op):
         """The model's type made as the library's of the same GlobalId is now (see the class's notes), keeping its GlobalId."""
         import ifcopenshell.api.material
-        import ifcopenshell.api.pset
         import ifcopenshell.util.element as el
         t = self.entity(op.get("id"))
         if not t.is_a("IfcTypeObject"):
@@ -26790,10 +26770,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 setattr(t, attr, getattr(lt, attr))
         top = int(self.m.get_max_id() or 0)
         for p in list(getattr(t, "HasPropertySets", None) or ()):
-            if p.is_a("IfcPropertySet"):
-                ifcopenshell.api.pset.remove_pset(self.m, product=t, pset=p)
-            else:
-                t.HasPropertySets = [x for x in (t.HasPropertySets or ()) if x != p]
+            self.remove_set(t, p)
         t.HasPropertySets = list(t.HasPropertySets or ()) + [self.m.add(p) for p in (lt.HasPropertySets or ())] or None
         old = el.get_material(t)
         new = el.get_material(lt)
@@ -27665,7 +27642,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 classes = self.FILL_SETS.get(p.is_a())
                 if classes and not any(x.is_a(c) for c in classes if _ifc_declaration(self.schema_def(), c) is not None):
                     self.note_once("%s: its %s, which only a door or a window has, was left out" % (label, p.is_a()))
-                    ifcopenshell.api.pset.remove_pset(self.m, product=x, pset=p)
+                    self.remove_set(x, p)
                 continue
             name = str(getattr(p, "Name", None) or "")
             template = known.get(name.lower())
@@ -27675,7 +27652,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 p = ifcopenshell.api.pset.unshare_pset(self.m, products=[x], pset=p)[0]
             if p.is_a("IfcElementQuantity"):
                 self.note_once("%s: %s is not a quantity set of %s, so it was left out" % (label, name, x.is_a()))
-                ifcopenshell.api.pset.remove_pset(self.m, product=x, pset=p)
+                self.remove_set(x, p)
                 continue
             moved, dropped = {}, []
             for prop in list(p.HasProperties or ()) if p.is_a("IfcPropertySet") else ():
@@ -27690,7 +27667,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 p.HasProperties = [q for q in (p.HasProperties or ()) if q.id() != prop.id()]
                 dest.HasProperties = list(dest.HasProperties or ()) + [prop]
                 moved.setdefault(target, []).append(key)
-            ifcopenshell.api.pset.remove_pset(self.m, product=x, pset=p)
+            self.remove_set(x, p)
             said = ["%s moved to %s" % (", ".join(keys), target) for target, keys in moved.items()]
             if dropped:
                 said.append("%s left out, since IFC has no place for %s on an %s" % (", ".join(dropped), "it" if len(dropped) == 1 else "them", x.is_a()))
@@ -27710,7 +27687,6 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
     def op_purge_unused(self, op):
         """What nothing uses removed (see the class's notes); the person confirms it, as delete_elements."""
         import ifcopenshell.api.material
-        import ifcopenshell.api.root
         if op.get("confirm") is not True:
             raise DataspatiumError("purging needs confirm: true, which the person gives")
         counts = {"types": 0, "material sets": 0, "materials": 0, "profiles": 0}
@@ -27734,7 +27710,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                         self.m.remove(rel)
                     if ref.is_a("IfcLibraryReference"):
                         self.drop_unused(ref)
-            ifcopenshell.api.root.remove_product(self.m, product=t)
+            self.remove_object(t)
             counts["types"] += 1
         sets = ("IfcMaterialLayerSet", "IfcMaterialProfileSet", "IfcMaterialConstituentSet", "IfcMaterialList")
         own = ("IfcMaterialLayer", "IfcMaterialProfile", "IfcMaterialConstituent", "IfcMaterialProperties", "IfcMaterialDefinitionRepresentation", "IfcExternalReferenceRelationship")
@@ -27757,12 +27733,13 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 continue
             if any(i.is_a(k) for i in self.m.get_inverse(x) for k in ("IfcMaterialLayer", "IfcMaterialProfile", "IfcMaterialConstituent")):
                 continue
+            for s in [i for i in self.m.get_inverse(x) if i.is_a() in ("IfcMaterialProperties", "IfcExtendedMaterialProperties")]:
+                self.resource_set(x, s)  # remove_material leaves what is in a complex property
             ifcopenshell.api.material.remove_material(self.m, material=x)
             counts["materials"] += 1
-        for x in list(self.m.by_type("IfcProfileDef")):
-            if not self.m.get_total_inverses(x):
-                self.m.remove(x)
-                counts["profiles"] += 1
+        for i in [x.id() for x in self.m.by_type("IfcProfileDef") if not self.m.get_total_inverses(x)]:
+            self.drop(self.m.by_id(i))  # with its curves and the profiles only it is made of (1.64.0)
+            counts["profiles"] += 1
         self.notes.append("purge_unused removed %d types, %d material sets, %d materials and %d profiles"
                           % (counts["types"], counts["material sets"], counts["materials"], counts["profiles"])
                           + (", and %d distribution ports and %d relationships without objects" % (ports, empty) if ports or empty else ""))
@@ -27778,14 +27755,13 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         each listed as deleted; then the relationships of EMPTY_RELATIONS that relate no object, such as a program leaves when it
         deletes what they related, and the property set an empty IfcRelDefinesByProperties held when nothing else has it. Returns
         (ports, relationships) removed."""
-        import ifcopenshell.api.root
         ports = 0
         for p in list(self.m.by_type("IfcDistributionPort")):
             if any(r.is_a(k) for r in self.m.get_inverse(p) for k in ("IfcRelNests", "IfcRelConnectsPorts", "IfcRelConnectsPortToElement")):
                 continue
             self.deleted.append(self.record(p))
             self.changed.pop(p.id(), None)
-            ifcopenshell.api.root.remove_product(self.m, product=p)
+            self.remove_object(p)
             ports += 1
         empty, held = 0, {}
         for cls, attribute in self.EMPTY_RELATIONS:
@@ -27802,11 +27778,77 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 self.drop_pset(pset)
         return ports, empty
 
+    # What a relationship may have of its own beside its owner history (1.64.0): a connection's or a boundary's geometry, a support's or
+    # an eccentricity's conditions and directions, and the lag of a sequence.
+    RELATION_FACTS = ("ConnectionGeometry", "InterferenceGeometry", "ConnectionConstraint", "AppliedCondition", "AdditionalConditions", "ConditionCoordinateSystem", "TimeLag")
+
+    def relation_facts(self, rel):
+        """The ids of what a relationship has of RELATION_FACTS."""
+        return [v.id() for k in self.RELATION_FACTS for v in [getattr(rel, k, None)] if hasattr(v, "is_a") and v.id()]
+
+    def drop_loose(self, ids):
+        """What of the ids is left in the file and nothing uses removed with what only it uses (drop)."""
+        for i in dict.fromkeys(ids):
+            try:
+                x = self.m.by_id(i)
+            except Exception:
+                continue  # removed with what it belonged to
+            self.drop(x, keep=(self.owner,) if self.owner is not None else ())
+
     def remove_relation(self, rel):
-        """A relationship removed, and its owner history when nothing else has it (never the change set's own)."""
-        history = getattr(rel, "OwnerHistory", None)
+        """A relationship removed, with what only it had (RELATION_FACTS, 1.64.0) and its owner history when nothing else has it (never
+        the change set's own)."""
+        history, own = getattr(rel, "OwnerHistory", None), self.relation_facts(rel)
         self.m.remove(rel)
+        self.drop_loose(own)
         self.drop_history(history)
+
+    def remove_set(self, e, pset):
+        """A property or quantity set taken off an object or a type and, when nothing else has it, removed with all that is in it
+        (1.64.0): IfcOpenShell's remove_pset leaves the properties in a complex property, IFC2X3's quantities, and the units."""
+        self.take_pset_off(e, pset)
+        if not self.pset_used(pset):
+            self.drop_pset(pset)
+
+    def leave_sets(self, e):
+        """An object or a type about to be removed taken off its property and quantity sets, those nothing else has removed (1.64.0)."""
+        held = []
+        for rel in list(getattr(e, "IsDefinedBy", None) or ()):
+            if rel.is_a("IfcRelDefinesByProperties"):
+                rest, sets = [o for o in rel.RelatedObjects or () if o != e], rel.RelatingPropertyDefinition
+                if rest:
+                    rel.RelatedObjects = rest
+                else:
+                    held += list(sets) if isinstance(sets, (list, tuple)) else [sets] if sets is not None else []
+                    self.remove_relation(rel)
+        if getattr(e, "HasPropertySets", None):
+            held += e.HasPropertySets
+            e.HasPropertySets = None
+        for pset in {p.id(): p for p in held}.values():
+            if not self.pset_used(pset):
+                self.drop_pset(pset)
+
+    def remove_object(self, e, sweep=True):
+        """An object or a type removed with what only it had (1.64.0), the one definition: IfcOpenShell's remove_product, which takes its
+        shape, its openings, its ports and its relationships, and what that leaves: all in its sets (leave_sets), its projections,
+        what its relationships had of their own (RELATION_FACTS), its placement and the relationships left without an end (sweep_left;
+        sweep false when the caller does that itself after many)."""
+        import ifcopenshell.api.root
+        rels = [r for r in self.m.get_inverse(e) if r.is_a("IfcRelationship")]
+        for r in rels:
+            if r.is_a("IfcRelProjectsElement") and r.RelatingElement == e:
+                self.remove_object(r.RelatedFeatureElement)
+        with_it = [r.RelatedOpeningElement for r in getattr(e, "HasOpenings", None) or ()] + [p for r in rels for p in (
+            r.RelatedObjects if r.is_a("IfcRelNests") and r.RelatingObject == e else [r.RelatingPort] if r.is_a("IfcRelConnectsPortToElement") and r.RelatedElement == e else ()) if p.is_a("IfcDistributionPort")]
+        placement = getattr(e, "ObjectPlacement", None)
+        rels = [r for x in [e] + with_it for r in self.m.get_inverse(x) if r.is_a("IfcRelationship") and not r.is_a("IfcRelDefinesByProperties")]
+        left, own = [r.id() for r in rels] + ([placement.id()] if placement is not None else []), [i for r in rels for i in self.relation_facts(r)]
+        for x in [e] + with_it:
+            self.leave_sets(x)
+        ifcopenshell.api.root.remove_product(self.m, product=e)
+        if sweep:
+            self.sweep_left(left)
+        self.drop_loose(own)
 
     def drop_history(self, history):
         """An owner history nothing has any more removed with what only it uses (its user, application, people and organisations),
@@ -27825,23 +27867,16 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 return True
         return False
 
-    def referred(self, pset):
-        """What the reference properties of a set name (IfcPropertyReferenceValue: a material, a time series, a classification reference
-        ...), also those inside its complex properties: the model's own, which outlives the property."""
-        out, todo = set(), self.set_properties_of(pset)
-        while todo:
-            p = todo.pop()
-            if p.is_a("IfcComplexProperty"):
-                todo.extend(p.HasProperties or ())
-            elif p.is_a("IfcPropertyReferenceValue") and p.PropertyReference is not None:
-                out.add(p.PropertyReference)
-        return out
+    def named_by(self, pset):
+        """What a predefined set only names (IFC2X3's IfcFluidFlowProperties and their like: a material, a time series ...): the model's
+        own, which outlives the set."""
+        return {x for x in self.m.traverse(pset) if x.is_a("IfcMaterial") or x.is_a("IfcTimeSeries") or x.is_a("IfcExternalReference") or x.is_a("IfcDocumentInformation")}
 
     def drop_pset(self, pset):
         """A property set (or quantity set) nothing has any more removed with its properties (those no other set has), taken out of
         the IfcRelDefinesByTemplate that related it to its template (removed when it relates nothing else), and its owner history
         when nothing else has it. The template itself stays: it is the project's definition, and so does what a reference property
-        names (referred), as drop_property leaves it."""
+        names (drop_property)."""
         import ifcopenshell.util.element
         for x in list(self.m.get_inverse(pset)):
             if x.is_a("IfcRelDefinesByTemplate"):
@@ -27859,8 +27894,16 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                     self.remove_relation(x)
             elif x.is_a("IfcTypeObject"):
                 x.HasPropertySets = [p for p in (x.HasPropertySets or ()) if p != pset] or None
-        if not self.m.get_total_inverses(pset):
-            ifcopenshell.util.element.remove_deep2(self.m, pset, do_not_delete=self.referred(pset) | ({self.owner} if self.owner is not None else set()))
+        if self.m.get_total_inverses(pset):
+            return
+        if pset.is_a() in ("IfcPropertySet", "IfcElementQuantity"):
+            props, history = self.set_properties_of(pset), pset.OwnerHistory
+            self.m.remove(pset)
+            for p in props:
+                self.drop_property(p)
+            self.drop_history(history)
+        else:  # a predefined set, such as a door's lining or a reinforcement's sections
+            ifcopenshell.util.element.remove_deep2(self.m, pset, do_not_delete=self.named_by(pset) | ({self.owner} if self.owner is not None else set()))
 
     # -- tidying what another program wrote (1.36.0, catalogue 1.32.0; phase K8: the faults the course's Bonsai files showed)
     MAX_PSETS = LIMITS["max_psets"]  # remove_psets' names in one step
@@ -28007,11 +28050,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             rels = (getattr(pset, "DefinesOccurrence", None) or getattr(pset, "PropertyDefinitionOf", None) or ())
             if not e.is_a("IfcTypeObject") and sum(len(r.RelatedObjects or ()) for r in rels) > 1:
                 pset = ifcopenshell.api.pset.unshare_pset(self.m, products=[e], pset=pset)[0]
-            if pset.is_a("IfcElementQuantity"):
-                ifcopenshell.api.pset.edit_qto(self.m, qto=pset, properties={n: None for n in wanted})
-                left = pset.Quantities
-            else:
-                left = self.take_properties(pset, wanted)
+            left = self.take_properties(pset, wanted)
             if not left:
                 self.take_pset_off(e, pset)
                 if not self.pset_used(pset):
@@ -28033,11 +28072,11 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         return []
 
     def take_properties(self, pset, names):
-        """The properties of the names taken out of a property set (an IfcPropertySet, a material's or a profile's set), each
+        """The properties of the names taken out of a set (an IfcPropertySet, an IfcElementQuantity, a material's or a profile's set), each
         removed where no other set holds it (drop_property), whatever its kind (1.50.0; IfcOpenShell's edit_pset takes out only
         single and enumerated values). Returns the properties left; a set left without any keeps its last ones for its owner to
         remove it, since IFC's sets hold at least one."""
-        field = next(f for f in ("HasProperties", "Properties", "ExtendedProperties") if hasattr(pset, f))
+        field = next(f for f in ("HasProperties", "Quantities", "Properties", "ExtendedProperties") if hasattr(pset, f))
         held = list(getattr(pset, field, None) or ())
         gone = [p for p in held if str(p.Name) in names]
         left = [p for p in held if p not in gone]
@@ -30867,17 +30906,36 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                                     HasProperties=[self.make_property(k, v) for k, v in inner.items()])
 
     def drop_property(self, prop):
-        """A property the set held under a name now written anew, removed when nothing else holds it: a complex property with the
-        properties in it, never what a reference names."""
+        """A property or a quantity its set holds no more, removed when nothing else holds it: a complex one with those in it, with
+        its enumeration (1.50.0) and its units (1.64.0) when no other has them, never what a reference names. What only says something
+        of it (RESOURCE_RELATIONS) lets go of it first."""
+        self.leave_statements(prop)
         if self.m.get_total_inverses(prop) > 0:
             return
-        inner = list(prop.HasProperties or ()) if prop.is_a("IfcComplexProperty") else []
-        enumeration = prop.EnumerationReference if prop.is_a("IfcPropertyEnumeratedValue") else None
+        inner = list(getattr(prop, "HasProperties", None) or getattr(prop, "HasQuantities", None) or ())
+        own = [v.id() for k in ("EnumerationReference", "Unit", "DefiningUnit", "DefinedUnit") for v in [getattr(prop, k, None)] if v is not None]
         self.m.remove(prop)
         for p in inner:
             self.drop_property(p)
-        if enumeration is not None and self.m.get_total_inverses(enumeration) == 0:  # since 1.50.0 its enumeration too, when no other has it
-            self.m.remove(enumeration)
+        self.drop_loose(own)
+
+    # The relationships of resources that say something of a property (its class, approval, constraint, what it depends on), by the
+    # attributes that may name it; one that says nothing of anything any more goes (1.64.0).
+    RESOURCE_RELATIONS = ("IfcExternalReferenceRelationship", "IfcResourceApprovalRelationship", "IfcResourceConstraintRelationship", "IfcPropertyDependencyRelationship",
+                          "IfcApprovalPropertyRelationship", "IfcPropertyConstraintRelationship")
+
+    def leave_statements(self, prop):
+        """A property that nothing but RESOURCE_RELATIONS has any more taken out of them."""
+        users = list(self.m.get_inverse(prop))
+        if not users or any(u.is_a() not in self.RESOURCE_RELATIONS for u in users):
+            return
+        for u in users:
+            many = next((k for k, v in u.get_info(recursive=False).items() if isinstance(v, tuple) and prop in v), None)
+            rest = [x for x in getattr(u, many) if x != prop] if many else []
+            if rest:
+                setattr(u, many, rest)
+            else:
+                self.m.remove(u)
 
     def put_properties(self, e, template, name, values):
         """Checked values on one element or type, or (1.48.0) a material or a profile: a Qto_ set as an IfcElementQuantity (add_qto,
@@ -32330,7 +32388,6 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         them; the storeys of the others reference it (IfcRelReferencedInSpatialStructure). The others' openings with their doors and
         windows, and their coverings, go to it with their GlobalIds; the others are deleted, and the notes name them and the
         properties in which they differed. A gap, an overlap, a clipped or another shape is refused."""
-        import ifcopenshell.api.root
         import ifcopenshell.util.element as el
         self.confirmed(op, "merging elements, which deletes all but the lowest,")
         read = self.stacked(list({e.id(): e for e in self.elements(op)}.values()))
@@ -32369,7 +32426,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 self.set_local(q, _cs_compose(_cs_invert(_cs_placement(low.ObjectPlacement)), world))
             left += [x.id() for x in self.m.get_inverse(b) if x.is_a("IfcRelationship")] + [b.ObjectPlacement.id()]
         for i in ids:
-            ifcopenshell.api.root.remove_product(self.m, product=self.m.by_id(i))
+            self.remove_object(self.m.by_id(i))
         self.sweep_left(left)
         add, position = self.u(top - was), _cs_axes(item.Position)
         d = _cs_unit(_cs_turn(position, [float(c) for c in item.ExtrudedDirection.DirectionRatios]))
