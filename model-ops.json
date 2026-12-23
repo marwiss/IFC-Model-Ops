@@ -317,7 +317,8 @@
     "max_drawing_extent": {"value": 10000, "unit": "m", "applies": "both", "where": "create_drawing and update_drawing: the view volume's width, height and far, and a label's extent"},
     "max_revisions": {"value": 50, "unit": "count", "applies": "both", "where": "set_revisions: the revisions of one document"},
     "max_labels": {"value": 500, "unit": "count", "applies": "both", "where": "create_drawing and update_drawing: labels"},
-    "max_dimension_points": {"value": 100, "unit": "count", "applies": "both", "where": "create_dimension: points, at least 2"},
+    "max_drawing_axes": {"value": 500, "unit": "count", "applies": "both", "where": "create_drawing and update_drawing: axes"},
+    "max_dimension_points": {"value": 100, "unit": "count", "applies": "both", "where": "create_dimension: points, at least 2; create_drawing and update_drawing: the points of an axis"},
     "max_property_values": {"value": 250, "unit": "count", "applies": "both", "where": "set_properties: the values of a list value ({\"list\": [...]}), of each of a table's two lists (defining, defined) and of an enumeration's values given as a list"},
     "entity_text_length": {"value": 10000, "unit": "characters", "applies": "both", "where": "set_entity_attributes: a text of a STRING other than an IfcLabel or an IfcIdentifier (attribute_length), such as an IfcText, also in a list or a typed value, and a BINARY's bits (catalogue 1.44.0)"},
     "max_entity_values": {"value": 10000, "unit": "count", "applies": "both", "where": "set_entity_attributes: the values of one step, each attribute's value that is not null, each list and each item of a list counted, a typed value as its value (catalogue 1.44.0)"},
@@ -6865,8 +6866,8 @@
       "effect": "create",
       "ref": "one",
       "server": true,
-      "summary": "Store a plan, section or elevation in the model as IFC holds a drawing: its camera, view volume, scale, labels and sheet.",
-      "description": "A drawing as IFC provides for one, as Bonsai stores it but without a property set of its own: an IfcAnnotation named name (unique among the model's drawings, without a slash) with ObjectType DRAWING (and PredefinedType USERDEFINED in IFC 4.3), placed at the camera: camera.location [x, y, z] in metres, camera.axis the direction it looks in and camera.ref_direction the drawing's right (made square to the axis), so that the annotation's local x is the drawing's right, its y the drawing's up and its z points back toward the viewer, as a camera of OpenGL or Blender looks along its -z. Its 'Box' representation is the view volume, an IfcBoundingBox volume.width by volume.height across the view, centred on the camera, from volume.near to volume.far metres in front of it: the face at near is the cut plane, the face at far the depth seen. It lies in the Annotation sub-context of the model context whose TargetView is target_view (PLAN_VIEW, SECTION_VIEW, ELEVATION_VIEW or REFLECTED_PLAN_VIEW) and whose TargetScale is 1/target_scale (target_scale 100 for 1:100), one sub-context for each view and scale, shared by every drawing of them. storey (a name, building/storey or a GlobalId) puts the drawing in that storey, its camera and labels in the storey's coordinates (x and y in its plane, z up from it); null puts it in the IfcSite, in the project's coordinates. An IfcGroup of ObjectType DRAWING and the drawing's name groups the drawing with its labels by an IfcRelAssignsToGroup, and with members, the elements (ids or refs) the drawing shows, only when that selection differs from what lies in its volume; null when it shows what lies there. Each label is an IfcAnnotation of ObjectType TEXT with an IfcTextLiteralWithExtent (its text, extent [width, height] in metres, centred at position [x, y, z] in the drawing's plane) in the same sub-context, assigned to the element it names (element, optional) by an IfcRelAssignsToProduct. The drawing as a document is an IfcDocumentInformation (Scope DRAWING, Identification identification, null: the name) that an IfcDocumentReference refers to, associated with the drawing by an IfcRelAssociatesDocument. sheet puts it on a sheet, an IfcDocumentInformation of Scope SHEET found by its identification or made, with its name, revision and status (IfcDocumentStatusEnum; null keeps what it has), which relates the documents of the drawings on it by an IfcDocumentInformationRelationship. IFC2X3 is refused: upgrade the model first. Answers the ref of the drawing; the group, the labels and the relationships are listed as created with their GlobalIds. Since catalogue 1.51.0 a label can have a leader: leader is 2 to 20 points [x, y, z] in the drawing's coordinates, as position is, from the label to what it points at, written as a curve (IfcIndexedPolyCurve in an IfcGeometricCurveSet, representation 'Annotation', GeometricSet) in the same IfcAnnotation as the text; null for none.",
+      "summary": "Store a plan, section or elevation in the model as IFC holds a drawing: its camera, view volume, scale, labels, grid axes and sheet.",
+      "description": "A drawing as IFC provides for one, as Bonsai stores it but without a property set of its own: an IfcAnnotation named name (unique among the model's drawings, without a slash) with ObjectType DRAWING (and PredefinedType USERDEFINED in IFC 4.3), placed at the camera: camera.location [x, y, z] in metres, camera.axis the direction it looks in and camera.ref_direction the drawing's right (made square to the axis), so that the annotation's local x is the drawing's right, its y the drawing's up and its z points back toward the viewer, as a camera of OpenGL or Blender looks along its -z. Its 'Box' representation is the view volume, an IfcBoundingBox volume.width by volume.height across the view, centred on the camera, from volume.near to volume.far metres in front of it: the face at near is the cut plane, the face at far the depth seen. It lies in the Annotation sub-context of the model context whose TargetView is target_view (PLAN_VIEW, SECTION_VIEW, ELEVATION_VIEW or REFLECTED_PLAN_VIEW) and whose TargetScale is 1/target_scale (target_scale 100 for 1:100), one sub-context for each view and scale, shared by every drawing of them. storey (a name, building/storey or a GlobalId) puts the drawing in that storey, its camera and labels in the storey's coordinates (x and y in its plane, z up from it); null puts it in the IfcSite, in the project's coordinates. An IfcGroup of ObjectType DRAWING and the drawing's name groups the drawing with its labels by an IfcRelAssignsToGroup, and with members, the elements (ids or refs) the drawing shows, only when that selection differs from what lies in its volume; null when it shows what lies there. Each label is an IfcAnnotation of ObjectType TEXT with an IfcTextLiteralWithExtent (its text, extent [width, height] in metres, centred at position [x, y, z] in the drawing's plane) in the same sub-context, assigned to the element it names (element, optional) by an IfcRelAssignsToProduct. The drawing as a document is an IfcDocumentInformation (Scope DRAWING, Identification identification, null: the name) that an IfcDocumentReference refers to, associated with the drawing by an IfcRelAssociatesDocument. sheet puts it on a sheet, an IfcDocumentInformation of Scope SHEET found by its identification or made, with its name, revision and status (IfcDocumentStatusEnum; null keeps what it has), which relates the documents of the drawings on it by an IfcDocumentInformationRelationship. IFC2X3 is refused: upgrade the model first. Answers the ref of the drawing; the group, the labels and the relationships are listed as created with their GlobalIds. Since catalogue 1.51.0 a label can have a leader: leader is 2 to 20 points [x, y, z] in the drawing's coordinates, as position is, from the label to what it points at, written as a curve (IfcIndexedPolyCurve in an IfcGeometricCurveSet, representation 'Annotation', GeometricSet) in the same IfcAnnotation as the text; null for none. Since catalogue 1.59.0 axes are the lines of a grid's axes on the drawing, as Bonsai stores them: each {grid (an IfcGrid by its name, GlobalId, id or ref), tag (the AxisTag of one of its axes), points (2 to max_dimension_points [x, y, z] in the drawing's coordinates, as a label's position is; an arc by points along it)} is an IfcAnnotation of ObjectType GRID named by the tag, its line a curve (IfcIndexedPolyCurve in an IfcGeometricCurveSet) in the drawing's sub-context, in the drawing's group and assigned to the grid by an IfcRelAssignsToProduct whose Name is the tag, since IFC relates a product to the grid and not to its axis. They are the drawing's own, never members: the grid itself is not to be among members for its axes to be drawn, as Bonsai then leaves its axes out.",
       "operation": {
         "type": "object",
         "properties": {
@@ -6927,6 +6928,20 @@
                 "leader": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, "minItems": 2, "maxItems": 20}
               },
               "required": ["text", "position", "extent"],
+              "additionalProperties": false
+            },
+            "maxItems": 500
+          },
+          "axes": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "grid": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+                "tag": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+                "points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, "minItems": 2, "maxItems": 100}
+              },
+              "required": ["grid", "tag", "points"],
               "additionalProperties": false
             },
             "maxItems": 500
@@ -6993,6 +7008,17 @@
               }
             }
           },
+          "axes": {
+            "type": ["array", "null"],
+            "items": {
+              "type": ["object"],
+              "properties": {
+                "grid": {"type": ["integer", "string", "null"]},
+                "tag": {"type": ["string", "null"]},
+                "points": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}}}
+              }
+            }
+          },
           "sheet": {
             "type": ["object", "null"],
             "properties": {
@@ -7008,14 +7034,14 @@
           }
         }
       },
-      "limits": ["max_drawing_scale", "max_drawing_extent", "max_labels", "max_ids", "text_length"],
+      "limits": ["max_drawing_scale", "max_drawing_extent", "max_labels", "max_drawing_axes", "max_dimension_points", "max_ids", "text_length"],
       "examples": [
         {
-          "tool": {"name": "Plan 1, 1:100", "identification": "A-40-1-101", "target_view": "PLAN_VIEW", "target_scale": 100, "camera": {"location": [6, 4, 1.2], "axis": [0, 0, -1], "ref_direction": [1, 0, 0]}, "volume": {"width": 24, "height": 18, "near": 0, "far": 1.2}, "storey": "Building/Plan 1", "members": null, "labels": [{"element": "new-4", "text": "Outer wall 1", "position": [6, -0.6, 1.2], "extent": [2.4, 0.3]}], "sheet": {"identification": "A-40-1-101", "name": "Plans", "revision": "A", "status": "DRAFT"}},
+          "tool": {"name": "Plan 1, 1:100", "identification": "A-40-1-101", "target_view": "PLAN_VIEW", "target_scale": 100, "camera": {"location": [6, 4, 1.2], "axis": [0, 0, -1], "ref_direction": [1, 0, 0]}, "volume": {"width": 24, "height": 18, "near": 0, "far": 1.2}, "storey": "Building/Plan 1", "members": null, "labels": [{"element": "new-4", "text": "Outer wall 1", "position": [6, -0.6, 1.2], "extent": [2.4, 0.3]}], "axes": null, "sheet": {"identification": "A-40-1-101", "name": "Plans", "revision": "A", "status": "DRAFT"}},
           "operation": {"tool": "create_drawing", "name": "Plan 1, 1:100", "identification": "A-40-1-101", "target_view": "PLAN_VIEW", "target_scale": 100, "camera": {"location": [6, 4, 1.2], "axis": [0, 0, -1], "ref_direction": [1, 0, 0]}, "volume": {"width": 24, "height": 18, "near": 0, "far": 1.2}, "storey": "Building/Plan 1", "labels": [{"element": "new-4", "text": "Outer wall 1", "position": [6, -0.6, 1.2], "extent": [2.4, 0.3]}], "sheet": {"identification": "A-40-1-101", "name": "Plans", "revision": "A", "status": "DRAFT"}}
         },
         {
-          "tool": {"name": "Section A-A", "identification": null, "target_view": "SECTION_VIEW", "target_scale": 50, "camera": {"location": [6, -10, 3], "axis": [0, 1, 0], "ref_direction": [1, 0, 0]}, "volume": {"width": 20, "height": 10, "near": 10, "far": 14}, "storey": null, "members": ["new-4", "new-5", "new-6"], "labels": null, "sheet": {"identification": "A-40-1-102", "name": "Sections", "revision": null, "status": null}},
+          "tool": {"name": "Section A-A", "identification": null, "target_view": "SECTION_VIEW", "target_scale": 50, "camera": {"location": [6, -10, 3], "axis": [0, 1, 0], "ref_direction": [1, 0, 0]}, "volume": {"width": 20, "height": 10, "near": 10, "far": 14}, "storey": null, "members": ["new-4", "new-5", "new-6"], "labels": null, "axes": null, "sheet": {"identification": "A-40-1-102", "name": "Sections", "revision": null, "status": null}},
           "operation": {"tool": "create_drawing", "name": "Section A-A", "target_view": "SECTION_VIEW", "target_scale": 50, "camera": {"location": [6, -10, 3], "axis": [0, 1, 0], "ref_direction": [1, 0, 0]}, "volume": {"width": 20, "height": 10, "near": 10, "far": 14}, "members": ["new-4", "new-5", "new-6"], "sheet": {"identification": "A-40-1-102", "name": "Sections", "revision": null, "status": null}}
         }
       ]
@@ -7026,8 +7052,8 @@
       "effect": "change",
       "ref": "none",
       "server": true,
-      "summary": "Change a drawing in place, keeping its GlobalIds: its name, view, scale, camera, volume, storey, members, labels or sheet.",
-      "description": "Change a drawing that create_drawing made (id: the GlobalId, id or ref of its IfcAnnotation or its IfcGroup, or its name) in place, keeping the GlobalIds of its annotation, group, labels and relationships. Each field is as create_drawing takes it; a field left out or null keeps its value, where the drawing is in the model too: a storey alone moves the drawing and its labels into that storey where they stand. A new target_view or target_scale moves its volume and labels into that sub-context, and the one it leaves goes when nothing else uses it. name renames the annotation, the group and the document; identification the document. labels replace its labels in order, the first given changing its first label (a label beyond them is removed, one more is made); [] removes them all. members replace the elements grouped with it; [] leaves none, so that it shows what lies in its volume. sheet moves its document onto that sheet and off the one it was on, which goes when it holds no drawing and nothing else refers to it. Give at least one field besides id. Since catalogue 1.58.0 a drawing that Bonsai made can be changed too, and is then written IFC's way: its view volume gets the IfcBoundingBox create_drawing writes, in the sub-context of its view and scale (read from its EPset_Drawing), beside the solid Bonsai opens its camera from, and both that solid and EPset_Drawing are kept in step, it is contained in its storey or the site, and its sheet relates its document; its own texts, dimensions and markers stay as they are, but for the texts that labels replaces. One in perspective needs volume, and one whose view is none of target_view's needs target_view. Since catalogue 1.51.0 a label's leader is given as in create_drawing: labels replaces each label whole, so one given without leader loses its line, and a new camera or storey leaves the lines where they are.",
+      "summary": "Change a drawing in place, keeping its GlobalIds: its name, view, scale, camera, volume, storey, members, labels, grid axes or sheet.",
+      "description": "Change a drawing that create_drawing made (id: the GlobalId, id or ref of its IfcAnnotation or its IfcGroup, or its name) in place, keeping the GlobalIds of its annotation, group, labels and relationships. Each field is as create_drawing takes it; a field left out or null keeps its value, where the drawing is in the model too: a storey alone moves the drawing and its labels into that storey where they stand. A new target_view or target_scale moves its volume and labels into that sub-context, and the one it leaves goes when nothing else uses it. name renames the annotation, the group and the document; identification the document. labels replace its labels in order, the first given changing its first label (a label beyond them is removed, one more is made); [] removes them all. members replace the elements grouped with it; [] leaves none, so that it shows what lies in its volume. sheet moves its document onto that sheet and off the one it was on, which goes when it holds no drawing and nothing else refers to it. Give at least one field besides id. Since catalogue 1.58.0 a drawing that Bonsai made can be changed too, and is then written IFC's way: its view volume gets the IfcBoundingBox create_drawing writes, in the sub-context of its view and scale (read from its EPset_Drawing), beside the solid Bonsai opens its camera from, and both that solid and EPset_Drawing are kept in step, it is contained in its storey or the site, and its sheet relates its document; its own texts, dimensions and markers stay as they are, but for the texts that labels replaces. One in perspective needs volume, and one whose view is none of target_view's needs target_view. Since catalogue 1.51.0 a label's leader is given as in create_drawing: labels replaces each label whole, so one given without leader loses its line, and a new camera or storey leaves the lines where they are. Since catalogue 1.59.0 axes replace the drawing's axes, given as in create_drawing: one of the same grid and tag keeps its GlobalId, the others go, and [] removes them all, also those Bonsai drew. They stay where they are when the camera, the view or the scale changes, so give them anew when they should follow.",
       "operation": {
         "type": "object",
         "description": "a field besides id is not null.",
@@ -7090,6 +7116,20 @@
                 "leader": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, "minItems": 2, "maxItems": 20}
               },
               "required": ["text", "position", "extent"],
+              "additionalProperties": false
+            },
+            "maxItems": 500
+          },
+          "axes": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "grid": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
+                "tag": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+                "points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, "minItems": 2, "maxItems": 100}
+              },
+              "required": ["grid", "tag", "points"],
               "additionalProperties": false
             },
             "maxItems": 500
@@ -7157,6 +7197,17 @@
               }
             }
           },
+          "axes": {
+            "type": ["array", "null"],
+            "items": {
+              "type": ["object"],
+              "properties": {
+                "grid": {"type": ["integer", "string", "null"]},
+                "tag": {"type": ["string", "null"]},
+                "points": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}}}
+              }
+            }
+          },
           "sheet": {
             "type": ["object", "null"],
             "properties": {
@@ -7172,14 +7223,14 @@
           }
         }
       },
-      "limits": ["max_drawing_scale", "max_drawing_extent", "max_labels", "max_ids", "text_length"],
+      "limits": ["max_drawing_scale", "max_drawing_extent", "max_labels", "max_drawing_axes", "max_dimension_points", "max_ids", "text_length"],
       "examples": [
         {
-          "tool": {"id": "new-46", "name": null, "identification": null, "target_view": null, "target_scale": 50, "camera": null, "volume": null, "storey": null, "members": null, "labels": null, "sheet": {"identification": "A-40-1-102", "name": "Sections", "revision": null, "status": null}},
+          "tool": {"id": "new-46", "name": null, "identification": null, "target_view": null, "target_scale": 50, "camera": null, "volume": null, "storey": null, "members": null, "labels": null, "axes": null, "sheet": {"identification": "A-40-1-102", "name": "Sections", "revision": null, "status": null}},
           "operation": {"tool": "update_drawing", "id": "new-46", "target_scale": 50, "sheet": {"identification": "A-40-1-102", "name": "Sections", "revision": null, "status": null}}
         },
         {
-          "tool": {"id": "Section A-A", "name": null, "identification": null, "target_view": null, "target_scale": null, "camera": null, "volume": null, "storey": null, "members": [], "labels": [{"element": "new-5", "text": "Wall", "position": [6, 0, 1.5], "extent": [1, 0.25]}], "sheet": null},
+          "tool": {"id": "Section A-A", "name": null, "identification": null, "target_view": null, "target_scale": null, "camera": null, "volume": null, "storey": null, "members": [], "labels": [{"element": "new-5", "text": "Wall", "position": [6, 0, 1.5], "extent": [1, 0.25]}], "axes": null, "sheet": null},
           "operation": {"tool": "update_drawing", "id": "Section A-A", "members": [], "labels": [{"element": "new-5", "text": "Wall", "position": [6, 0, 1.5], "extent": [1, 0.25]}]}
         }
       ]

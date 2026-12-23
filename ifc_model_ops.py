@@ -922,6 +922,7 @@ LIMITS = {
     "max_drawing_extent": 10000,
     "max_revisions": 50,
     "max_labels": 500,
+    "max_drawing_axes": 500,
     "max_dimension_points": 100,
     "max_property_values": 250,
     "entity_text_length": 10000,
@@ -993,8 +994,8 @@ OPERATION_FIELDS = {
     "compute_quantities": "ids",
     "tidy_owner_history": "anonymise confirm",
     "tidy_relations": "confirm",
-    "create_drawing": "name:200 identification:200 target_view target_scale camera(location axis ref_direction) volume(width height near far) storey members labels(element text:200 position extent leader) sheet(identification name revision status)",
-    "update_drawing": "id name:200 identification:200 target_view target_scale camera(location axis ref_direction) volume(width height near far) storey members labels(element text:200 position extent leader) sheet(identification name revision status)",
+    "create_drawing": "name:200 identification:200 target_view target_scale camera(location axis ref_direction) volume(width height near far) storey members labels(element text:200 position extent leader) axes(grid tag points) sheet(identification name revision status)",
+    "update_drawing": "id name:200 identification:200 target_view target_scale camera(location axis ref_direction) volume(width height near far) storey members labels(element text:200 position extent leader) axes(grid tag points) sheet(identification name revision status)",
     "set_revisions": "document revisions(revision:200 date description:200)",
     "remove_drawing": "id confirm",
     "set_material_style": "material target_view target_scale curve(colour width) hatching(angle spacing colour width) fill remove surface(colour transparency reflectance roughness) remove_surface",
@@ -13435,6 +13436,106 @@ class _Leaders:
             self.drop(i)
 
 
+class _DrawingAxes:
+    """The axes of a grid drawn on a drawing (1.68.0, catalogue 1.59.0): an IfcAnnotation of ObjectType GRID for each, the drawing's own,
+    assigned to the IfcGrid by an IfcRelAssignsToProduct whose Name is the axis's tag. IFC has no relation from a product to an
+    IfcGridAxis; Bonsai knows an axis on a drawing by this one and draws the others itself."""
+
+    MAX_DRAWING_AXES = LIMITS["max_drawing_axes"]
+    AXIS = "GRID"  # the ObjectType of an axis on a drawing
+
+    def axes_to_draw(self, given):
+        """create_drawing's and update_drawing's axes, checked: [{grid: IfcGrid, tag, points}], or None. A tag is given as many times as
+        the grid has axes of it at most."""
+        if given is None:
+            return None
+        if not isinstance(given, (list, tuple)):
+            raise DataspatiumError("axes must be a list of {grid, tag, points}, or null")
+        if len(given) > self.MAX_DRAWING_AXES:
+            raise DataspatiumError("a drawing has at most %d axes" % self.MAX_DRAWING_AXES)
+        out, left = [], {}
+        for i, x in enumerate(given):
+            key = "axes[%d]" % i
+            if not isinstance(x, dict) or set(x) != {"grid", "tag", "points"}:
+                raise DataspatiumError("%s must be {grid, tag, points: [[x, y, z]]}" % key)
+            grid, tag = self.grid_named(x["grid"]), self.drawing_text(x["tag"], key + ".tag", required=True)
+            tags = left.setdefault(grid.id(), [str(a.AxisTag or "").strip() for d in ("UAxes", "VAxes", "WAxes") for a in getattr(grid, d, None) or ()])
+            if tag not in tags:
+                raise DataspatiumError("%s: grid %r has no axis %r%s" % (key, _ifc_text(grid.Name) or "", tag, " that is not given already" if any(o["grid"] == grid and o["tag"] == tag for o in out) else "; it has %s" % self.grid_tags(grid)))
+            tags.remove(tag)
+            points = x["points"]
+            if not isinstance(points, (list, tuple)) or not 2 <= len(points) <= self.MAX_DIMENSION_POINTS:
+                raise DataspatiumError("%s.points must be 2 to %d points [x, y, z]" % (key, self.MAX_DIMENSION_POINTS))
+            points = [self.drawing_vector(p, "%s.points[%d]" % (key, k)) for k, p in enumerate(points)]
+            if any(math.dist(a, b) < 1e-6 for a, b in zip(points, points[1:])):
+                raise DataspatiumError("%s.points has the same point twice in a row" % key)
+            out.append({"grid": grid, "tag": tag, "points": points})
+        return out
+
+    @staticmethod
+    def grid_relations(a):
+        return [r for r in (a.HasAssignments or ()) if r.is_a("IfcRelAssignsToProduct") and r.RelatingProduct is not None and r.RelatingProduct.is_a("IfcGrid")]
+
+    def is_axis(self, a):
+        return a.is_a("IfcAnnotation") and str(a.ObjectType or "").upper() == self.AXIS
+
+    def put_axis(self, a, given, context, parent, storey, m):
+        """An axis (an IfcAnnotation given or made) with its line in the drawing's context, placed at the camera m, contained where the
+        drawing is and assigned to its grid by the axis's tag. Returns it."""
+        import ifcopenshell.guid
+        made = a is None
+        a = a or self.annotation(given["tag"], self.AXIS)
+        a.Name = given["tag"]
+        self.place_at(a, parent, m)
+        frame, old = self.frame_of(storey or None), a.Representation
+        a.Representation = self.m.createIfcProductDefinitionShape(None, None, [self.leader_shape(context, m, [_cs_at(frame, [self.u(c) for c in p]) for p in given["points"]])])
+        self.drop(old, keep=[r.ContextOfItems for r in (old.Representations if old is not None else ())])
+        if self.container(a) != parent:
+            self.contain(a, parent)
+        rels = self.grid_relations(a)
+        if rels:
+            rels[0].Name = given["tag"]
+        else:
+            rel = self.m.create_entity("IfcRelAssignsToProduct", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, Name=given["tag"], RelatedObjects=[a], RelatingProduct=given["grid"])
+            self.register(rel, ref=False)
+        if made:
+            self.register(a, parent, ref=False)
+        else:
+            self.touch(a)
+        return a
+
+    def put_axes(self, old, given, context, parent, storey, m):
+        """The drawing's axes replaced: one of the same grid and tag changed in place, the rest of the old ones gone. Returns them."""
+        old, out = list(old), []
+        for x in given:
+            a = next((o for o in old if any(r.RelatingProduct == x["grid"] and r.Name == x["tag"] and len(r.RelatedObjects) == 1 for r in self.grid_relations(o))), None)
+            if a is not None:
+                old.remove(a)
+            out.append(self.put_axis(a, x, context, parent, storey, m))
+        self.remove_axes(old)
+        return out
+
+    def remove_axes(self, axes):
+        for a in axes:
+            self.deleted.append(self.record(a))
+            self.remove_object(a)
+
+    def axes_drawn(self, grid, tag):
+        """What draws an axis of a grid on the drawings: [(relationship, annotation)]."""
+        return [(r, o) for r in self.m.get_inverse(grid) if r.is_a("IfcRelAssignsToProduct") and r.RelatingProduct == grid and r.Name == tag
+                for o in r.RelatedObjects if self.is_axis(o)]
+
+    def axis_facts(self, a, back, r):
+        """An axis of a drawing as axes gives it, back the inverse of the drawing's coordinates and r a rounding to metres; None for one
+        without its grid or its line."""
+        rel = next(iter(self.grid_relations(a)), None)
+        line = self.leader_of(a)[1] if self.is_axis(a) and rel is not None and rel.Name and a.Representation is not None else None
+        if line is None:
+            return None
+        place = _cs_placement(a.ObjectPlacement)
+        return {"grid": rel.RelatingProduct.GlobalId, "tag": rel.Name, "points": [[r(c) for c in _cs_at(back, _cs_at(place, q))] for q in line]}
+
+
 class _Pictures:
     """A picture on an element's surface, and what a copied shape takes along of its original's look (1.60.0, catalogue 1.51.0)."""
 
@@ -14050,7 +14151,7 @@ class _Arrays:
             self._step_touched.add(holder.id())
 
 
-class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Alignments, _SecondBoundaries, _Structures, _Resources, _Objectives, _Layers, _FaceStyles, _Pipes, _Takeovers, _Framing, _Rebars, _RoomFinishes, _Earthworks, _Grading, _Leaders, _Pictures, _PlanSymbols, _Arrays):
+class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Alignments, _SecondBoundaries, _Structures, _Resources, _Objectives, _Layers, _FaceStyles, _Pipes, _Takeovers, _Framing, _Rebars, _RoomFinishes, _Earthworks, _Grading, _Leaders, _DrawingAxes, _Pictures, _PlanSymbols, _Arrays):
     """Applies a change set to an IfcOpenShell model and reports what it created, changed and deleted.
 
     The operations are the form "dataspatium-tools/1", which Dataregium takes in a change proposal as well; new operations and fields
@@ -14861,6 +14962,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             the cut and the fill as IfcEarthworksCut and IfcEarthworksFill with their volumes, IFC 4.3 (_Earthworks).
         labels[].leader of create_drawing and update_drawing
             a line from a label to what it names (_Leaders).
+        axes of create_drawing and update_drawing (1.68.0, catalogue 1.59.0)
+            a grid's axes drawn on the drawing, as Bonsai stores them (_DrawingAxes).
         set_surface_texture {id, image, extent | coordinates, repeat, remove}
             a picture on a surface, as an orthophoto on the terrain (_Pictures).
         set_classification {system_description, description}
@@ -23672,6 +23775,11 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 raise DataspatiumError("%s must be one of %s" % (where, self.GRID_CHANGES))
         # Everything is checked: change the grid.
         moved = []
+        drawn = [(x["rename"], self.axes_drawn(g, x["axis"].AxisTag)) for x in axes if x["axis"] is not None and x["rename"] is not None]
+        self.remove_axes([o for a in removed for _, o in self.axes_drawn(g, a.AxisTag)])
+        for tag, on in drawn:  # an axis on a drawing is known by its tag
+            for r, o in on:
+                r.Name = o.Name = tag
         for x in axes:
             a = x["axis"]
             if a is None:  # added, and perhaps moved after: drawn where it ends up
@@ -25025,7 +25133,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
 
     def drawing_input(self, op, drawing=None):
         """create_drawing's fields (drawing None) or update_drawing's (the drawing's IfcAnnotation), all checked before anything is
-        made: {name, identification, view, scale, camera, volume, storey, members, labels, sheet}. camera is (x, y, z axes, origin) in
+        made: {name, identification, view, scale, camera, volume, storey, members, labels, axes, sheet}. camera is (x, y, z axes, origin) in
         metres in the coordinates it is given in: x the drawing's right, y its up and z toward the viewer (the view direction
         reversed, as a camera of OpenGL or Blender looks along its -z). storey is the storey, False for the project's coordinates. For
         update_drawing a field left out or null is None, and the drawing keeps it."""
@@ -25127,6 +25235,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 d["labels"].append({"element": element, "text": self.drawing_text(label["text"], key + ".text", required=True),
                                     "position": self.drawing_vector(label["position"], key + ".position"), "extent": extent,
                                     "leader": self.leader_given(label.get("leader"), key + ".leader")})
+        d["axes"] = self.axes_to_draw(op.get("axes"))
         sheet = op.get("sheet")
         d["sheet"] = None
         if sheet is not None:
@@ -25473,6 +25582,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         group.ObjectType = self.DRAWING
         self.register(group, ref=False)
         labels = [self.put_label(None, given, context, parent, storey, m) for given in d["labels"] or ()]
+        labels += self.put_axes([], d["axes"] or [], context, parent, storey, m)
         assigns = self.m.create_entity("IfcRelAssignsToGroup", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner,
                                        RelatedObjects=[e] + labels + list(d["members"] or ()), RelatingGroup=group)
         self.register(assigns, ref=False)
@@ -25500,7 +25610,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         e = self.drawing_of(op.get("id"))
         d = self.drawing_input(op, e)
         if all(d[k] is None for k in d):
-            raise DataspatiumError("nothing to change: give at least one of name, identification, target_view, target_scale, camera, volume, storey, members, labels and sheet")
+            raise DataspatiumError("nothing to change: give at least one of name, identification, target_view, target_scale, camera, volume, storey, members, labels, axes and sheet")
         p = self.drawing_parts(e)
         if p["group"] is None or (p["box"] is None and p["body"] is None) or p["information"] is None:
             raise DataspatiumError("the drawing #%d is not one create_drawing makes (its group, its volume or its document is missing)" % e.id())
@@ -25558,12 +25668,15 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 self.deleted.append(self.record(a))
                 self.remove_object(a)
             labels = kept
+        axes, annotations = [a for a in p["annotations"] if self.is_axis(a)], [a for a in p["annotations"] if not self.is_axis(a)]
+        if d["axes"] is not None:
+            axes = self.put_axes(axes, d["axes"], context, parent, storey, m)
         # What is in the drawing's sub-context follows it; another program's annotations stay in their own.
-        for a in ([] if d["labels"] is not None else labels) + p["annotations"]:
+        for a in ([] if d["labels"] is not None else labels) + ([] if d["axes"] is not None else axes) + annotations:
             if self.in_context(a, p["context"]):
                 for rep in a.Representation.Representations:
                     rep.ContextOfItems = context
-                if a in labels and (d["camera"] is not None or parent != was):
+                if a in labels + axes and (d["camera"] is not None or parent != was):
                     at = _cs_placement(a.ObjectPlacement)
                     self.place_at(a, parent, [m[0], m[1], m[2], at[3]])
                     self.turn_leader(a, at)
@@ -25572,7 +25685,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                     self.touch(a)
         members = d["members"] if d["members"] is not None else p["members"]
         assigns = p["assigns"]
-        assigns.RelatedObjects = list({o.id(): o for o in [e] + labels + p["annotations"] + list(members)}.values())
+        assigns.RelatedObjects = list({o.id(): o for o in [e] + labels + axes + annotations + list(members)}.values())
         if d["sheet"] is not None:
             sheet = self.put_sheet(p["information"], d["sheet"])
             self.take_off_sheets(p["information"], [r for r in p["sheets"] if r.RelatingDocument != sheet])
@@ -25894,7 +26007,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         A drawing of Bonsai's is read as it stores it: the volume its block, the view and the scale its EPset_Drawing's (the view may
         be MODEL_VIEW, and the volume is null for a view in perspective), the sheet the one that refers to the drawing's file, a
         label's text the literals', also those of its type, one line each. annotations, only when it has any, are its own annotations
-        without a text (dimensions, markers, lines): [{id (GlobalId), object_type, name}]."""
+        without a text (dimensions, markers, lines): [{id (GlobalId), object_type, name}]; axes, only when it has any, are a grid's axes on it
+        (1.68.0), also those Bonsai drew."""
         e = self.drawing_of(drawing) if not hasattr(drawing, "is_a") else drawing
         p = self.drawing_parts(e)
         at = self.container(e)
@@ -25923,8 +26037,11 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 "storey": storey.GlobalId if storey is not None else None,
                 "members": [x.GlobalId for x in p["members"]] or None, "labels": labels,
                 "sheet": {"identification": sheet.Identification, "name": sheet.Name, "revision": sheet.Revision, "status": sheet.Status} if sheet is not None else None}
-        if p["annotations"]:
-            facts["annotations"] = [{"id": a.GlobalId, "object_type": a.ObjectType, "name": _ifc_text(a.Name)} for a in p["annotations"]]
+        axes = [(a, self.axis_facts(a, back, r)) for a in p["annotations"]]
+        if any(x for _, x in axes):
+            facts["axes"] = [x for _, x in axes if x]
+        if any(x is None for _, x in axes):
+            facts["annotations"] = [{"id": a.GlobalId, "object_type": a.ObjectType, "name": _ifc_text(a.Name)} for a, x in axes if x is None]
         return facts
 
     def group_class(self, kind, predefined):
