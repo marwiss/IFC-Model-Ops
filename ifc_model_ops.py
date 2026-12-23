@@ -42,7 +42,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.100.0"
+__version__ = "1.101.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -10459,7 +10459,7 @@ class _Alignments:
     def op_set_stationing(self, op):
         """The stations of an alignment, all of them: referents is a list of {distance along the line, station there, incoming_station
         where the station jumps, name, increasing false where the stations fall along the line}, written as IfcReferent STATION with
-        Pset_Stationing, nested in the alignment in the order of their distances and placed on its line. A referent there before at
+        Pset_Stationing, nested in the alignment in the order of their distances, placed on its line and related to it (position). A referent there before at
         the same distance keeps its GlobalId, as does the n-th when none is; an empty list takes them all away."""
         self.needs_alignments("set_stationing")
         e = self.alignment(op.get("id"))
@@ -10493,7 +10493,8 @@ class _Alignments:
         offset_vertical over it, at right angles to it. follow says what they lean with: "plan" (the default) stands them plumb,
         "profile" leans them with the gradient and "cant" with the track's cant too. Their x axis lies along the line, turned
         `rotation` degrees counter-clockwise. The placement carries its CartesianPosition, for programs that do not follow the line,
-        and is written anew when the line changes. What was placed in an element follows it."""
+        and is written anew when the line changes. What was placed in an element follows it. Since 1.101.0 an IfcRelPositions relates
+        them to the alignment (position); they stay contained where they were."""
         self.needs_alignments("place_along")
         elements = self.elements(op)
         if len({e.id() for e in elements}) != len(elements):
@@ -10521,8 +10522,11 @@ class _Alignments:
             if e.is_a("IfcWall") and self.path_joins(e):
                 raise DataspatiumError("%s is joined to other walls, which it would leave; place_along places elements that stand by themselves" % self.full_label(e))
         for i, e in enumerate(elements):
-            self.put_along(e, a, line, min(max(first + i * (spacing or 0.0), 0.0), line.length), follow, lateral, vertical, turn)
+            d = min(max(first + i * (spacing or 0.0), 0.0), line.length)
+            self.put_along(e, a, line, d, follow, lateral, vertical, turn)
+            self.unposition(e, a, d)
             self.touch(e)
+        self.position(a, elements)
 
     # -- reading
     def needs_alignments(self, tool):
@@ -11257,9 +11261,43 @@ class _Alignments:
             ifcopenshell.api.pset.edit_pset(self.m, pset=pset, properties={k: v for k, v in values.items() if v is not None or k in there}, should_purge=True)
             out.append(one)
         self.nest_order(e, out)
+        self.position(e, out)
         for x in had:
             if x["entity"] not in out:
                 self.leave_object(x["entity"])
+
+    # What stands along an alignment is related to it by one IfcRelPositions (1.101.0): the placement says where it stands, the relationship
+    # that it is the line that places it, which also a program that does not follow the line can read. An element stays contained in its
+    # storey, site or part of a facility: buildingSMART's checks in force, SPS005 and SPS007, ask for that containment. SPS006, which is
+    # turned off, asks for a reference in the spatial structure beside the relationship; one to where the element is contained already
+    # would say nothing more. ALB005, turned off too, asks for the relationship of the stations.
+    def position(self, a, products):
+        """Relate products to the alignment that places them, in the one IfcRelPositions it has."""
+        import ifcopenshell.guid
+        rels = sorted((r for r in self.m.get_inverse(a) if r.is_a("IfcRelPositions") and r.RelatingPositioningElement == a), key=lambda r: r.id())
+        there = {p.id() for r in rels for p in r.RelatedProducts or ()}
+        new = [p for p in products if p.id() not in there]
+        if new and rels:
+            rels[0].RelatedProducts = list(rels[0].RelatedProducts or ()) + new
+        elif new:
+            self.m.create_entity("IfcRelPositions", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingPositioningElement=a, RelatedProducts=new)
+
+    def unposition(self, e, a=None, d=None):
+        """Take a product out of the IfcRelPositions of what no longer places it, but for the alignment a and a referent of a at the
+        distance d, metres; an empty relationship goes. Whether there was one."""
+        at = {r["entity"].id(): r["distance"] for r in self.referents_of(a)} if a is not None else {}
+        out = False
+        for r in list(getattr(e, "PositionedRelativeTo", None) or ()):
+            x = r.RelatingPositioningElement
+            if x == a or (at.get(x.id()) is not None and abs(at[x.id()] - d) < 1e-3):
+                continue
+            rest = [p for p in r.RelatedProducts or () if p != e]
+            if rest:
+                r.RelatedProducts = rest
+            else:
+                self.remove_relation(r)
+            out = True
+        return out
 
     def linear_placement(self, line, curves, d, follow, lateral=0.0, vertical=0.0):
         """An IfcLinearPlacement at the distance d along the line, with its CartesianPosition. "plan" gives the Axis, plumb, and "cant"
@@ -11661,6 +11699,8 @@ class _Alignments:
                 self.drop(pl)
             if stayed:
                 self.notes.append("%d elements stood along the alignment %r; they keep their places without it" % (stayed, _ifc_text(e.Name)))
+            for r in [r for r in self.m.get_inverse(e) if r.is_a("IfcRelPositions") and r.RelatingPositioningElement == e]:
+                self.remove_relation(r)
             for r in self.referents_of(e):
                 self.leave_object(r["entity"])
             for layout in self.alignment_layouts(e):
