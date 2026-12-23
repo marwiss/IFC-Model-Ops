@@ -1,9 +1,9 @@
 {
  "form": "dataspatium-tools/1",
- "catalogue": "1.51.0",
+ "catalogue": "1.52.0",
  "name": "planering",
  "title": "Planering, the time, cost and basis of a small work",
- "description": "Two walls and a boiler without a shape in a model in millimetres, a plan context with a footprint sub-context and true north, the work schedule with a task in two parts, their order and a milestone, a budget whose items follow the walls' net side area or have a quantity of their own, and the organisations that answer for the model, the walls and the boiler. Since 1.59.0 also two columns made in one step and one of them changed, a glass wall whose grid is changed, the calendar the schedule works by, and a cost item changed. Since 1.60.0 it also has a door moved to another wall, a room whose flooring and ceiling are fitted to it, and a boiler of two constituents. It also has a stair of boards between stringers with a second flight, a row of columns changed in a group, the door's plan symbol, and the finish of the room's walls.",
+ "description": "Two walls and a boiler without a shape in a model in millimetres, a plan context with a footprint sub-context and true north, the work schedule with a task in two parts, their order and a milestone, a budget whose items follow the walls' net side area or have a quantity of their own, and the organisations that answer for the model, the walls and the boiler. Since 1.59.0 also two columns made in one step and one of them changed, a glass wall whose grid is changed, the calendar the schedule works by, and a cost item changed. Since 1.60.0 it also has a door moved to another wall, a room whose flooring and ceiling are fitted to it, and a boiler of two constituents. It also has a stair of boards between stringers with a second flight, a row of columns changed in a group, the door's plan symbol, and the finish of the room's walls. Since 1.61.0 a spiral stair with its railing and a stair that winds through its turn stand beside it, its walls lie on a layer, and a square tube has round corners.",
  "base": {
   "schema": "IFC4X3_ADD2"
  },
@@ -809,6 +809,157 @@
     "height": 2.1,
     "name": "Tiles"
    }
+  ],
+  [
+   "create_element",
+   {
+    "storey": "Plan 1",
+    "predefined_type": null,
+    "object_type": null,
+    "z": 0,
+    "rotation": 0,
+    "shape": null,
+    "stair": {
+     "risers": 16,
+     "riser_height": 0.17,
+     "thickness": 0.2,
+     "landing": null,
+     "tread_length": null,
+     "width": 0.9,
+     "turn": "right",
+     "tread_thickness": 0.05,
+     "spiral": {
+      "inner_radius": 0.1,
+      "angle": 360,
+      "column": 0.1
+     }
+    },
+    "part_of": null,
+    "host": null,
+    "ifc_class": "IfcStair",
+    "name": "Spiral stair",
+    "at": [
+     12,
+     2
+    ]
+   }
+  ],
+  [
+   "create_element",
+   {
+    "storey": null,
+    "predefined_type": null,
+    "object_type": null,
+    "z": 0,
+    "rotation": 0,
+    "shape": null,
+    "stair": null,
+    "part_of": "new-28",
+    "host": null,
+    "at": null,
+    "ifc_class": "IfcRailing",
+    "name": "Spiral railing",
+    "railing": {
+     "path": null,
+     "height": 0.9,
+     "rail": 0.04,
+     "spacing": 1,
+     "panel": null,
+     "sides": "left",
+     "inset": 0.05
+    }
+   }
+  ],
+  [
+   "create_element",
+   {
+    "storey": "Plan 1",
+    "predefined_type": null,
+    "object_type": null,
+    "z": 0,
+    "rotation": 0,
+    "shape": null,
+    "stair": {
+     "risers": 16,
+     "riser_height": 0.17,
+     "thickness": 0.2,
+     "landing": null,
+     "tread_length": 0.26,
+     "width": 0.9,
+     "turn": "left",
+     "angle": 90,
+     "first": 6,
+     "winders": 3
+    },
+    "part_of": null,
+    "host": null,
+    "ifc_class": "IfcStair",
+    "name": "Winding stair",
+    "at": [
+     14,
+     1
+    ]
+   }
+  ],
+  [
+   "edit_element",
+   {
+    "id": "new-30",
+    "stair": {
+     "first": 5,
+     "winders": 4
+    }
+   }
+  ],
+  [
+   "assign_layer",
+   {
+    "ids": [
+     "new-3",
+     "new-4"
+    ],
+    "name": "A-WALL",
+    "description": "Walls"
+   }
+  ],
+  [
+   "edit_layer",
+   {
+    "layer": "A-WALL",
+    "name": "A-WALL-EXT"
+   }
+  ],
+  [
+   "create_element",
+   {
+    "storey": "Plan 1",
+    "predefined_type": null,
+    "object_type": null,
+    "z": 0,
+    "rotation": 0,
+    "stair": null,
+    "part_of": null,
+    "host": null,
+    "ifc_class": "IfcColumn",
+    "name": "Tube",
+    "at": [
+     10,
+     6
+    ],
+    "shape": {
+     "profile": "rectangle_hollow",
+     "x": 0.1,
+     "y": 0.1,
+     "radius": null,
+     "outline": null,
+     "wall": 0.01,
+     "fillet": 0.015,
+     "outer_fillet": 0.025,
+     "section": "KKR 100x100x10",
+     "depth": 2.7,
+     "along": "z"
+    }
+   }
   ]
  ],
  "steps": [
@@ -1381,10 +1532,147 @@
    "thickness": 0.01,
    "height": 2.1,
    "name": "Tiles"
+  },
+  {
+   "tool": "create_element",
+   "storey": "Plan 1",
+   "predefined_type": null,
+   "object_type": null,
+   "z": 0,
+   "rotation": 0,
+   "shape": null,
+   "stair": {
+    "risers": 16,
+    "riser_height": 0.17,
+    "thickness": 0.2,
+    "landing": null,
+    "tread_length": null,
+    "width": 0.9,
+    "turn": "right",
+    "tread_thickness": 0.05,
+    "spiral": {
+     "inner_radius": 0.1,
+     "angle": 360,
+     "column": 0.1
+    }
+   },
+   "part_of": null,
+   "host": null,
+   "ifc_class": "IfcStair",
+   "name": "Spiral stair",
+   "at": [
+    12,
+    2
+   ]
+  },
+  {
+   "tool": "create_element",
+   "storey": null,
+   "predefined_type": null,
+   "object_type": null,
+   "z": 0,
+   "rotation": 0,
+   "shape": null,
+   "stair": null,
+   "part_of": "new-28",
+   "host": null,
+   "at": null,
+   "ifc_class": "IfcRailing",
+   "name": "Spiral railing",
+   "railing": {
+    "path": null,
+    "height": 0.9,
+    "rail": 0.04,
+    "spacing": 1,
+    "panel": null,
+    "sides": "left",
+    "inset": 0.05
+   }
+  },
+  {
+   "tool": "create_element",
+   "storey": "Plan 1",
+   "predefined_type": null,
+   "object_type": null,
+   "z": 0,
+   "rotation": 0,
+   "shape": null,
+   "stair": {
+    "risers": 16,
+    "riser_height": 0.17,
+    "thickness": 0.2,
+    "landing": null,
+    "tread_length": 0.26,
+    "width": 0.9,
+    "turn": "left",
+    "angle": 90,
+    "first": 6,
+    "winders": 3
+   },
+   "part_of": null,
+   "host": null,
+   "ifc_class": "IfcStair",
+   "name": "Winding stair",
+   "at": [
+    14,
+    1
+   ]
+  },
+  {
+   "tool": "edit_element",
+   "id": "new-30",
+   "stair": {
+    "first": 5,
+    "winders": 4
+   }
+  },
+  {
+   "tool": "assign_layer",
+   "ids": [
+    "new-3",
+    "new-4"
+   ],
+   "name": "A-WALL",
+   "description": "Walls"
+  },
+  {
+   "tool": "edit_layer",
+   "layer": "A-WALL",
+   "name": "A-WALL-EXT"
+  },
+  {
+   "tool": "create_element",
+   "storey": "Plan 1",
+   "predefined_type": null,
+   "object_type": null,
+   "z": 0,
+   "rotation": 0,
+   "stair": null,
+   "part_of": null,
+   "host": null,
+   "ifc_class": "IfcColumn",
+   "name": "Tube",
+   "at": [
+    10,
+    6
+   ],
+   "shape": {
+    "profile": "rectangle_hollow",
+    "x": 0.1,
+    "y": 0.1,
+    "radius": null,
+    "outline": null,
+    "wall": 0.01,
+    "fillet": 0.015,
+    "outer_fillet": 0.025,
+    "section": "KKR 100x100x10",
+    "depth": 2.7,
+    "along": "z"
+   }
   }
  ],
  "made_with": {
-  "core": "1.60.0",
+  "core": "1.61.0",
   "ifcopenshell": "0.9.0.post1",
   "python": "3.13"
  },
@@ -1394,17 +1682,18 @@
    "IfcBoiler": 1,
    "IfcBuilding": 1,
    "IfcBuildingStorey": 1,
-   "IfcColumn": 5,
+   "IfcColumn": 7,
    "IfcCovering": 3,
    "IfcCurtainWall": 1,
    "IfcDoor": 1,
-   "IfcElementQuantity": 42,
+   "IfcElementQuantity": 47,
    "IfcMaterial": 4,
    "IfcMember": 18,
    "IfcOpeningElement": 1,
    "IfcPlate": 8,
-   "IfcPropertySet": 4,
-   "IfcRelAggregates": 6,
+   "IfcPropertySet": 9,
+   "IfcRailing": 1,
+   "IfcRelAggregates": 8,
    "IfcRelAssignsToActor": 3,
    "IfcRelAssignsToControl": 4,
    "IfcRelAssignsToGroup": 1,
@@ -1412,7 +1701,7 @@
    "IfcRelConnectsPathElements": 1,
    "IfcRelContainedInSpatialStructure": 2,
    "IfcRelDeclares": 1,
-   "IfcRelDefinesByProperties": 46,
+   "IfcRelDefinesByProperties": 56,
    "IfcRelFillsElement": 1,
    "IfcRelNests": 1,
    "IfcRelSequence": 2,
@@ -1420,8 +1709,8 @@
    "IfcRelVoidsElement": 1,
    "IfcSite": 1,
    "IfcSpace": 1,
-   "IfcStair": 1,
-   "IfcStairFlight": 2,
+   "IfcStair": 3,
+   "IfcStairFlight": 4,
    "IfcWall": 2,
    "IfcWindow": 1
   },
@@ -1524,6 +1813,40 @@
      "Qto_ColumnBaseQuantities.NetSurfaceArea": 3.74,
      "Qto_ColumnBaseQuantities.NetVolume": 0.3,
      "Qto_ColumnBaseQuantities.OuterSurfaceArea": 3.5
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcColumn Spiral stair 2",
+    "predefined_type": "COLUMN",
+    "storey": "Plan 1",
+    "type": null,
+    "material": null,
+    "quantities": {
+     "Qto_ColumnBaseQuantities.CrossSectionArea": 0.031,
+     "Qto_ColumnBaseQuantities.GrossSurfaceArea": 1.772,
+     "Qto_ColumnBaseQuantities.GrossVolume": 0.085,
+     "Qto_ColumnBaseQuantities.Length": 2.72,
+     "Qto_ColumnBaseQuantities.NetSurfaceArea": 1.772,
+     "Qto_ColumnBaseQuantities.NetVolume": 0.085,
+     "Qto_ColumnBaseQuantities.OuterSurfaceArea": 1.709
+    },
+    "properties": {}
+   },
+   {
+    "element": "IfcColumn Tube",
+    "predefined_type": "NOTDEFINED",
+    "storey": "Plan 1",
+    "type": null,
+    "material": null,
+    "quantities": {
+     "Qto_ColumnBaseQuantities.CrossSectionArea": 0.003,
+     "Qto_ColumnBaseQuantities.GrossSurfaceArea": 0.971,
+     "Qto_ColumnBaseQuantities.GrossVolume": 0.009,
+     "Qto_ColumnBaseQuantities.Length": 2.7,
+     "Qto_ColumnBaseQuantities.NetSurfaceArea": 0.971,
+     "Qto_ColumnBaseQuantities.NetVolume": 0.009,
+     "Qto_ColumnBaseQuantities.OuterSurfaceArea": 0.964
     },
     "properties": {}
    },
@@ -2022,6 +2345,37 @@
     "properties": {}
    },
    {
+    "element": "IfcRailing Spiral railing",
+    "predefined_type": "NOTDEFINED",
+    "storey": "Plan 1",
+    "type": null,
+    "material": null,
+    "quantities": {
+     "Qto_RailingBaseQuantities.Length": 6.488
+    },
+    "properties": {
+     "Pset_RailingCommon.Diameter": 40.0,
+     "Pset_RailingCommon.Height": 900.0
+    }
+   },
+   {
+    "element": "IfcStair Spiral stair",
+    "predefined_type": "SPIRAL_STAIR",
+    "storey": "Plan 1",
+    "type": null,
+    "material": null,
+    "quantities": {},
+    "properties": {
+     "Pset_StairCommon.NumberOfRiser": 16.0,
+     "Pset_StairCommon.NumberOfTreads": 15.0,
+     "Pset_StairCommon.RiserHeight": 170.0,
+     "Pset_StairCommon.TreadLength": 230.383,
+     "Pset_StairCommon.TreadLengthAtInnerSide": 41.888,
+     "Pset_StairCommon.TreadLengthAtOffset": 230.383,
+     "Pset_StairCommon.WalkingLineOffset": 450.0
+    }
+   },
+   {
     "element": "IfcStair Stair",
     "predefined_type": "STRAIGHT_RUN_STAIR",
     "storey": "Plan 1",
@@ -2033,6 +2387,22 @@
      "Pset_StairCommon.NumberOfTreads": 14.0,
      "Pset_StairCommon.RiserHeight": 170.0,
      "Pset_StairCommon.TreadLength": 270.0
+    }
+   },
+   {
+    "element": "IfcStair Winding stair",
+    "predefined_type": "QUARTER_WINDING_STAIR",
+    "storey": "Plan 1",
+    "type": null,
+    "material": null,
+    "quantities": {},
+    "properties": {
+     "Pset_StairCommon.NumberOfRiser": 16.0,
+     "Pset_StairCommon.NumberOfTreads": 15.0,
+     "Pset_StairCommon.RiserHeight": 170.0,
+     "Pset_StairCommon.TreadLength": 260.0,
+     "Pset_StairCommon.WaistThickness": 200.0,
+     "Pset_StairCommon.WalkingLineOffset": 450.0
     }
    },
    {
@@ -2054,6 +2424,26 @@
     }
    },
    {
+    "element": "IfcStairFlight Spiral stair 1",
+    "predefined_type": "SPIRAL",
+    "storey": "Plan 1",
+    "type": null,
+    "material": null,
+    "quantities": {
+     "Qto_StairFlightBaseQuantities.GrossVolume": 0.156,
+     "Qto_StairFlightBaseQuantities.NetVolume": 0.156
+    },
+    "properties": {
+     "Pset_StairFlightCommon.NumberOfRiser": 16.0,
+     "Pset_StairFlightCommon.NumberOfTreads": 15.0,
+     "Pset_StairFlightCommon.RiserHeight": 170.0,
+     "Pset_StairFlightCommon.TreadLength": 230.383,
+     "Pset_StairFlightCommon.TreadLengthAtInnerSide": 41.888,
+     "Pset_StairFlightCommon.TreadLengthAtOffset": 230.383,
+     "Pset_StairFlightCommon.WalkingLineOffset": 450.0
+    }
+   },
+   {
     "element": "IfcStairFlight Stair 1",
     "predefined_type": "STRAIGHT",
     "storey": "Plan 1",
@@ -2068,6 +2458,25 @@
      "Pset_StairFlightCommon.NumberOfTreads": 7.0,
      "Pset_StairFlightCommon.RiserHeight": 170.0,
      "Pset_StairFlightCommon.TreadLength": 270.0
+    }
+   },
+   {
+    "element": "IfcStairFlight Winding stair 1",
+    "predefined_type": "WINDER",
+    "storey": "Plan 1",
+    "type": null,
+    "material": null,
+    "quantities": {
+     "Qto_StairFlightBaseQuantities.GrossVolume": 0.583,
+     "Qto_StairFlightBaseQuantities.NetVolume": 0.583
+    },
+    "properties": {
+     "Pset_StairFlightCommon.NumberOfRiser": 16.0,
+     "Pset_StairFlightCommon.NumberOfTreads": 15.0,
+     "Pset_StairFlightCommon.RiserHeight": 170.0,
+     "Pset_StairFlightCommon.TreadLength": 260.0,
+     "Pset_StairFlightCommon.WaistThickness": 200.0,
+     "Pset_StairFlightCommon.WalkingLineOffset": 450.0
     }
    },
    {
@@ -3119,6 +3528,162 @@
     "3$Al08z7g3Fe2QoRGmgN5q"
    ],
    [
+    46,
+    1,
+    "IfcStair",
+    "1SbruQ$ws7uv8v8AGDaO1S"
+   ],
+   [
+    46,
+    2,
+    "IfcStairFlight",
+    "3V2jNyfzQCGh9UyBQ3U582"
+   ],
+   [
+    46,
+    3,
+    "IfcColumn",
+    "0NzTkqeP6A0vJODGgdjlLw"
+   ],
+   [
+    46,
+    4,
+    "IfcRelAggregates",
+    "1Ds5O7AosBjep990juzIFc"
+   ],
+   [
+    46,
+    5,
+    "IfcPropertySet",
+    "1B0KJTezU0LPPnmIIiRWFL"
+   ],
+   [
+    46,
+    6,
+    "IfcRelDefinesByProperties",
+    "176czjypI5JQT4BMHQRmvL"
+   ],
+   [
+    46,
+    7,
+    "IfcPropertySet",
+    "3CJxkFC7w3vQRHTu9ZtBJd"
+   ],
+   [
+    46,
+    8,
+    "IfcRelDefinesByProperties",
+    "2OvfKMMHc6Xe3v0sSRwoRb"
+   ],
+   [
+    47,
+    1,
+    "IfcRailing",
+    "1nrjrzrHQ889Jgn2Fhsn5w"
+   ],
+   [
+    47,
+    2,
+    "IfcPropertySet",
+    "20XI9b3fEBMeVjzNj37_vs"
+   ],
+   [
+    47,
+    3,
+    "IfcRelDefinesByProperties",
+    "3ZxoPFWWQ2Agly9RN$ehuI"
+   ],
+   [
+    48,
+    1,
+    "IfcStair",
+    "2QNK_6u_6CK9M2sj8yGv3i"
+   ],
+   [
+    48,
+    2,
+    "IfcStairFlight",
+    "0ZX8c3aF_C49z7gSJ47LKk"
+   ],
+   [
+    48,
+    3,
+    "IfcRelAggregates",
+    "396lSyW9_DMAZouzSU$ANI"
+   ],
+   [
+    48,
+    4,
+    "IfcPropertySet",
+    "0yeJa9B8EAfgZnTN61YMEf"
+   ],
+   [
+    48,
+    5,
+    "IfcRelDefinesByProperties",
+    "11zkZ$6ZME69qClGf9tcSQ"
+   ],
+   [
+    48,
+    6,
+    "IfcPropertySet",
+    "2DXaLeAP2FjhTaCR2O$EYt"
+   ],
+   [
+    48,
+    7,
+    "IfcRelDefinesByProperties",
+    "08d6ZPoMI7uw9lGs$KwLAZ"
+   ],
+   [
+    49,
+    1,
+    null,
+    "1tS0TwLMAEDv8_uQthjmHD"
+   ],
+   [
+    49,
+    2,
+    null,
+    "2AWmMNLYQAaATvd6hiqdf9"
+   ],
+   [
+    49,
+    3,
+    null,
+    "1XJsoTUjoBPeY29xY$5E$Y"
+   ],
+   [
+    49,
+    4,
+    null,
+    "1nB2XcSDc4HO09jWgzFG9r"
+   ],
+   [
+    49,
+    5,
+    null,
+    "20XgDzMK69zx1g$5FsU2sQ"
+   ],
+   [
+    49,
+    6,
+    null,
+    "36nXDpDWE7rOgJO4H8H08D"
+   ],
+   [
+    49,
+    7,
+    null,
+    "2RSTa1lBADFBg5WMKWqIHL"
+   ],
+   [
+    52,
+    1,
+    "IfcColumn",
+    "3S0G_VenM4MfC1hFBd2vo4"
+   ],
+   [
     0,
     1,
     "IfcElementQuantity",
@@ -3549,6 +4114,66 @@
     72,
     "IfcRelDefinesByProperties",
     "2VfQpbXnI6hQQ4Bnf6drIA"
+   ],
+   [
+    0,
+    73,
+    "IfcElementQuantity",
+    "1PnNMSFvUEORdxAvhjLHnr"
+   ],
+   [
+    0,
+    74,
+    "IfcRelDefinesByProperties",
+    "1VqjlrBPgE6BLZijn6DG1c"
+   ],
+   [
+    0,
+    75,
+    "IfcElementQuantity",
+    "00e48xAN6Fl8WHKIKVZZvv"
+   ],
+   [
+    0,
+    76,
+    "IfcRelDefinesByProperties",
+    "0Nr3vBfJ_7IOpBgfIGPesq"
+   ],
+   [
+    0,
+    77,
+    "IfcElementQuantity",
+    "0JbksW4jEDMwGUrvpZBqjQ"
+   ],
+   [
+    0,
+    78,
+    "IfcRelDefinesByProperties",
+    "3NbYIoblsAwuF8b3f3_2Qt"
+   ],
+   [
+    0,
+    79,
+    "IfcElementQuantity",
+    "0ydMJgMc2FaevJpd87rCc7"
+   ],
+   [
+    0,
+    80,
+    "IfcRelDefinesByProperties",
+    "2uCzBHI$61mBaYE4XCIj4U"
+   ],
+   [
+    0,
+    81,
+    "IfcElementQuantity",
+    "1w1pNBqMI11vtZA5nuJeTt"
+   ],
+   [
+    0,
+    82,
+    "IfcRelDefinesByProperties",
+    "0Oz92FF6o88R98psqsqrpL"
    ]
   ]
  }

@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.51.0",
+  "catalogue": "1.52.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -15,6 +15,9 @@
     "examples": "The examples of all operations, taken in the catalogue's order, are one change set: a ref new-n in an example names what an earlier example created. An example that names an element of another model by its GlobalId or STEP id, takes a type from a library, or makes rooms (create_spaces) is not of that change set, and its refs are not counted."
   },
   "limits": {
+    "max_faces": {"value": 100000, "unit": "count", "applies": "both", "where": "set_face_style: the faces named in one step"},
+    "max_winders": {"value": 20, "unit": "count", "applies": "both", "where": "create_element and edit_element: the winding steps of a turn (stair.winders)"},
+    "max_spiral": {"value": 1080, "unit": "deg", "applies": "both", "where": "create_element and edit_element: how far a spiral stair turns (stair.spiral.angle)"},
     "max_leader": {"value": 20, "unit": "count", "applies": "both", "where": "create_drawing and update_drawing: the points of a label's leader"},
     "max_flights": {"value": 50, "unit": "count", "applies": "both", "where": "create_element for an IfcStairFlight or IfcRampFlight: the flights of its stair or ramp"},
     "max_constituents": {"value": 50, "unit": "count", "applies": "both", "where": "set_constituents: constituents"},
@@ -44,7 +47,7 @@
       "value": 500,
       "unit": "count",
       "applies": "both",
-      "where": "ids of set_properties, set_classification, assign, transform_elements, rotate_elements, mirror_elements, copy_elements, delete_elements, set_document, set_group, set_approval, change_type, set_reference_designation (its designations), align_walls, extend_walls, create_footings, change_class, set_attributes (its items), create_assembly, remove_assembly, array_elements (its ids, and the copies of one step), create_coverings, create_plan_symbols, set_constituents, flip_fill, update_coverings, set_status, assign_phase, add_to_assembly and create_group (its ids); the items of create_elements; materials and profiles of set_properties, materials of set_classification and remove_classification, remove_psets, remove_properties and set_quantities; storeys of create_grid"
+      "where": "ids of set_properties, set_classification, assign, transform_elements, rotate_elements, mirror_elements, copy_elements, delete_elements, set_document, set_group, set_approval, change_type, set_reference_designation (its designations), align_walls, extend_walls, create_footings, change_class, set_attributes (its items), create_assembly, remove_assembly, array_elements (its ids, and the copies of one step), create_coverings, assign_layer, create_plan_symbols, set_constituents, flip_fill, update_coverings, set_status, assign_phase, add_to_assembly and create_group (its ids); the items of create_elements; materials and profiles of set_properties, materials of set_classification and remove_classification, remove_psets, remove_properties and set_quantities; storeys of create_grid"
     },
     "max_parents": {
       "value": 16,
@@ -787,7 +790,7 @@
       "ref": "one",
       "server": true,
       "summary": "Define a wall, slab, roof, covering, column, beam, footing, railing, door, window or curtain wall type.",
-      "description": "Define a type before the elements that use it. kind is wall (an IfcWallType), slab (an IfcSlabType), roof (an IfcSlabType ROOF for the roof slabs of create_roof) or covering (an IfcCoveringType), each with its material layers; or column, beam, footing, railing, door, window or curtain_wall (an IfcColumnType, IfcBeamType, IfcFootingType, IfcRailingType, IfcDoorType, IfcWindowType or IfcCurtainWallType; IfcDoorStyle and IfcWindowStyle in IFC2X3) with layers null and, when known, its material as material and material_category. name is the type's name, such as YV1. layers are its material layers, each {material, thickness in metres, category, role}: for a wall from its right side to its left as seen from its start toward its end (so the outside first when the outer walls run counter-clockwise), for a slab, a roof or a covering from the top down (a cladding from its outer face in). category (and material_category) is the material's IFC category (concrete, steel, aluminium, block, brick, stone, wood, glass, gypsum, plastic or earth) and role the layer's (load_bearing, insulation, inner_finish or outer_finish); give them only when known, else null. predefined_type is the type's PredefinedType from its class's list, such as SOLIDWALL or PARTITIONING for a wall, FLOOR or BASESLAB for a slab, FLOORING, CEILING or CLADDING for a covering, PAD_FOOTING or STRIP_FOOTING for a footing and HANDRAIL or GUARDRAIL for a railing (null: FLOOR for a slab, COLUMN, BEAM, DOOR and WINDOW, NOTDEFINED for the others; a roof type is ROOF). A door type has operation, its OperationType: SINGLE_SWING_LEFT (the default), SINGLE_SWING_RIGHT, DOUBLE_SWING_LEFT, DOUBLE_SWING_RIGHT, DOUBLE_DOOR_SINGLE_SWING, DOUBLE_DOOR_DOUBLE_SWING, SLIDING_TO_LEFT, SLIDING_TO_RIGHT or DOUBLE_DOOR_SLIDING, LEFT with the hinges on the left as seen in the direction it opens. A window type has partitioning, its PartitioningType: SINGLE_PANEL (the default), DOUBLE_PANEL_VERTICAL, DOUBLE_PANEL_HORIZONTAL, TRIPLE_PANEL_VERTICAL, TRIPLE_PANEL_HORIZONTAL, TRIPLE_PANEL_BOTTOM, TRIPLE_PANEL_TOP, TRIPLE_PANEL_LEFT or TRIPLE_PANEL_RIGHT. Both have width and height in metres (null: 0.9 × 2.1 for a door, 1.2 × 1.2 for a window) and lining_depth, the depth of the lining across the wall (at least 0.05 m, the default; the wall's thickness fills the reveal), and get their geometry from these. A curtain wall type's material and material_category are its frame's, the mullions' and transoms' (null: Aluminium), panel_material is its panels' glass (null: Glass), member_width and member_depth the members' width in the façade and depth across it (null: 0.05 and 0.15 m), transom_width and transom_depth the transoms' when they differ from the mullions' (null: member_width and member_depth) and panel_thickness the panels' (null: 0.03 m, less than both depths); predefined_type stays null, and the app gives its panels an IfcPlateType CURTAIN_PANEL and its mullions and transoms an IfcMemberType MULLION of its name, with a second one of ElementType TRANSOM for transoms of their own size. A column or beam type can carry its profile as profile, a rectangle, a circle or a section with the fields of create_element's shape (IFC4 and later; null otherwise); its elements then take it with create_element's shape {profile: type, depth, along}. Answers the ref of the type, which create_wall, create_slab, create_roof, create_element and create_opening take as type; put shared properties on the type with set_properties and its ref. A layer's role may also be a text of the person's own, and a membrane's thickness 0 (IFC4 and later; at least one layer has a thickness) (catalogue 1.48.0).",
+      "description": "Define a type before the elements that use it. kind is wall (an IfcWallType), slab (an IfcSlabType), roof (an IfcSlabType ROOF for the roof slabs of create_roof) or covering (an IfcCoveringType), each with its material layers; or column, beam, footing, railing, door, window or curtain_wall (an IfcColumnType, IfcBeamType, IfcFootingType, IfcRailingType, IfcDoorType, IfcWindowType or IfcCurtainWallType; IfcDoorStyle and IfcWindowStyle in IFC2X3) with layers null and, when known, its material as material and material_category. name is the type's name, such as YV1. layers are its material layers, each {material, thickness in metres, category, role}: for a wall from its right side to its left as seen from its start toward its end (so the outside first when the outer walls run counter-clockwise), for a slab, a roof or a covering from the top down (a cladding from its outer face in). category (and material_category) is the material's IFC category (concrete, steel, aluminium, block, brick, stone, wood, glass, gypsum, plastic or earth) and role the layer's (load_bearing, insulation, inner_finish or outer_finish); give them only when known, else null. predefined_type is the type's PredefinedType from its class's list, such as SOLIDWALL or PARTITIONING for a wall, FLOOR or BASESLAB for a slab, FLOORING, CEILING or CLADDING for a covering, PAD_FOOTING or STRIP_FOOTING for a footing and HANDRAIL or GUARDRAIL for a railing (null: FLOOR for a slab, COLUMN, BEAM, DOOR and WINDOW, NOTDEFINED for the others; a roof type is ROOF). A door type has operation, its OperationType: SINGLE_SWING_LEFT (the default), SINGLE_SWING_RIGHT, DOUBLE_SWING_LEFT, DOUBLE_SWING_RIGHT, DOUBLE_DOOR_SINGLE_SWING, DOUBLE_DOOR_DOUBLE_SWING, SLIDING_TO_LEFT, SLIDING_TO_RIGHT or DOUBLE_DOOR_SLIDING, LEFT with the hinges on the left as seen in the direction it opens. A window type has partitioning, its PartitioningType: SINGLE_PANEL (the default), DOUBLE_PANEL_VERTICAL, DOUBLE_PANEL_HORIZONTAL, TRIPLE_PANEL_VERTICAL, TRIPLE_PANEL_HORIZONTAL, TRIPLE_PANEL_BOTTOM, TRIPLE_PANEL_TOP, TRIPLE_PANEL_LEFT or TRIPLE_PANEL_RIGHT. Both have width and height in metres (null: 0.9 × 2.1 for a door, 1.2 × 1.2 for a window) and lining_depth, the depth of the lining across the wall (at least 0.05 m, the default; the wall's thickness fills the reveal), and get their geometry from these. A curtain wall type's material and material_category are its frame's, the mullions' and transoms' (null: Aluminium), panel_material is its panels' glass (null: Glass), member_width and member_depth the members' width in the façade and depth across it (null: 0.05 and 0.15 m), transom_width and transom_depth the transoms' when they differ from the mullions' (null: member_width and member_depth) and panel_thickness the panels' (null: 0.03 m, less than both depths); predefined_type stays null, and the app gives its panels an IfcPlateType CURTAIN_PANEL and its mullions and transoms an IfcMemberType MULLION of its name, with a second one of ElementType TRANSOM for transoms of their own size. A column or beam type can carry its profile as profile, a rectangle, a circle or a section with the fields of create_element's shape (IFC4 and later; null otherwise); its elements then take it with create_element's shape {profile: type, depth, along}. Answers the ref of the type, which create_wall, create_slab, create_roof, create_element and create_opening take as type; put shared properties on the type with set_properties and its ref. A layer's role may also be a text of the person's own, and a membrane's thickness 0 (IFC4 and later; at least one layer has a thickness) (catalogue 1.48.0). Since catalogue 1.52.0 profile takes outer_fillet, the outer corners' radius of rectangle_hollow, and edge_radius, that of the ends of an l's legs.",
       "operation": {
         "type": "object",
         "description": "wall, slab, roof and covering have layers and the rest layers null; a roof type's predefined_type is ROOF or null and a curtain wall type's NOTDEFINED or null. material_category comes with material. A door has operation, width, height and lining_depth, a window partitioning, width, height and lining_depth, and a curtain wall member_width, member_depth, transom_width, transom_depth and panel_thickness (less than member_depth and transom_depth) and may have panel_material; no other kind has these.",
@@ -920,7 +923,9 @@
               "wall": {"type": ["number", "null"], "exclusiveMinimum": 0},
               "flange": {"type": ["number", "null"], "exclusiveMinimum": 0},
               "fillet": {"type": ["number", "null"], "exclusiveMinimum": 0},
-              "section": {"type": ["string", "null"], "maxLength": 60}
+              "section": {"type": ["string", "null"], "maxLength": 60},
+              "outer_fillet": {"type": ["number", "null"], "exclusiveMinimum": 0},
+              "edge_radius": {"type": ["number", "null"], "exclusiveMinimum": 0}
             },
             "required": ["profile"],
             "additionalProperties": false
@@ -1004,7 +1009,9 @@
               "wall": {"type": ["number", "null"]},
               "flange": {"type": ["number", "null"]},
               "fillet": {"type": ["number", "null"]},
-              "section": {"type": ["string", "null"]}
+              "section": {"type": ["string", "null"]},
+              "outer_fillet": {"type": ["number", "null"]},
+              "edge_radius": {"type": ["number", "null"]}
             },
             "required": ["profile", "x", "y", "radius", "wall", "flange", "fillet", "section"],
             "additionalProperties": false
@@ -1846,7 +1853,7 @@
       "ref": "one",
       "server": true,
       "summary": "Add a building element without a tool of its own, a stair, a straight ramp, a railing or a curtain wall.",
-      "description": "Add a building element that has no tool of its own, of the most specific IFC class (since catalogue 1.49.0 any concrete IfcElement class of the file's schema): IfcColumn, IfcBeam, IfcMember, IfcFooting, IfcPile, IfcCovering, IfcRailing, IfcChimney, IfcShadingDevice, IfcSanitaryTerminal, IfcFurniture (IfcFurnishingElement in IFC2X3), IfcStair for a straight stair, IfcRamp for a straight ramp or IfcCurtainWall for a glass façade; IfcBuildingElementProxy only when no class says what it is. predefined_type is a value of the class's list (search_ifc_class gives them), such as COLUMN; BEAM or LINTEL; STUD or RAFTER; PAD_FOOTING or STRIP_FOOTING; BORED or DRIVEN; FLOORING, CEILING, CLADDING, ROOFING or INSULATION; HANDRAIL, GUARDRAIL or BALUSTRADE; JALOUSIE or AWNING; WASHHANDBASIN or TOILETPAN; TABLE or BED; null for NOTDEFINED or the type's, and USERDEFINED only with object_type. type is the ref of a define_type step of the class's kind (column, beam, footing, covering, railing or curtain_wall) or a type's GlobalId or id. at is [x, y] metres in the storey's plane, z metres above the storey and rotation degrees counter-clockwise from x. shape is the body: profile rectangle (x by y metres), circle (radius) or polygon (outline, [x, y] corners in the storey's plane; at and rotation are then ignored), extruded depth metres. A steel or timber section is IFC's own profile: i (an I or H section: x the flanges' width, y the depth, wall the web's thickness, flange the flanges'), u (a channel, as i), t (a tee, as i with one flange), l (an angle: x and y the legs, wall their thickness), rectangle_hollow (a rectangular tube, x by y, wall its thickness) or circle_hollow (a round tube, radius outside, wall); fillet is the root radius or null, and section the designation, such as HEA 200, IPE 300 or VKR 100x100x5, with its sizes as the standard tables give them in metres (the core looks up no tables); leave wall, flange, fillet and section out or null for the other profiles. With a column or beam type that carries a profile (define_type profile), give shape {profile: type, depth, along} and the element takes the type's profile, IFC's own way. along z (the default) stands the profile in the plan centred on at and extrudes it up from z: a column, footing, pile, covering, chimney, sanitary terminal or furniture (give a footing or a pile a negative z to reach down). along x lays the profile across, centred on a line at height z, and extrudes it from at in the direction of rotation, x its width and y its height: a beam, member or railing. A covering with a type takes its depth from the type's layers, so leave depth null. part_of (a ref, GlobalId or id) makes the element a part of a whole, such as a railing of a stair: aggregated in it and on its storey, not in the storey itself, so leave storey null. host (only for IfcCovering) is the element or space it covers. For IfcStair shape is null and stair is the flight: risers (the number of risers, from 2), riser_height and tread_length in metres, width (default 1), thickness (the waist at right angles to the slope, at least riser_height; default 0.2) and landing (the length in metres of a landing at the top, or null); at is the foot of the first riser's middle and rotation the direction it rises, and the last riser is the front edge of the landing or of the floor above. With turn left or right it is a quarter-turn stair (predefined_type QUARTER_TURN_STAIR or null): its first `first` risers (null: half of them; at least two in each flight) rise to a square landing as wide as the flights, and the rest rise from that landing's left or right side, turned a quarter that way; landing then follows the second flight. With angle 180 as well it is a half-turn stair (predefined_type HALF_TURN_STAIR or null): the landing is as long as the flights are wide and twice as wide, and the rest rise from its near edge back beside the first flight, on its left or right; angle 90 or null is the quarter turn. Since catalogue 1.34.0 risers and riser_height may be null: the stair then rises rise metres (null: to the storey above, from z), with the fewest risers no higher than max_riser (null: 0.18), or with risers or riser_height as given (a riser_height must divide the rise); tread_length null takes 2R + G = 0.63 m (Blondel's step), and end, an [x, y] point for a straight stair, puts its top (the last riser) there: the stair rises from at toward end (rotation null) and, with tread_length null, its treads share the run. A rise given with both risers and riser_height must be their product. The stair gets Pset_StairCommon (risers, treads, riser height, tread length and, in IFC4 and later, waist thickness), its flights Pset_StairFlightCommon, and a note states its measures (risers, treads, rise, run, 2R + G and pitch) for the checks. For IfcRamp shape and stair are null and ramp is the flight: length (metres on the plan, at most max_ramp_length) and rise (metres, less than the length), width (default 1.2), thickness (at right angles to the slope, default 0.2) and landing (the length in metres of a landing at the top, or null); at is the foot of the ramp's middle and rotation the direction it rises; the slope is stated in Pset_RampFlightCommon, and whether it is allowed (such as at most 1:12) is for the checks to say. For an IfcRailing along an edge, such as a slab's, a balcony's or a stair opening's, at, rotation and shape are null and railing is its run: path, [x, y] points in the storey's plane (two or more; end on the first point to close it around), height of the rail's top above z (default 1.1, at most max_railing_height), rail, the top rail's width and depth (default 0.05), spacing, the most between posts (default 1.2), and panel, the thickness of a panel under the rail between the posts (such as 0.01 for glass), or null for none; the app makes the rail, a post at every point and between them, and the panel in one body, with the path as its axis, Pset_RailingCommon.Height and its length in Qto_RailingBaseQuantities. Since catalogue 1.34.0 a railing part_of a stair takes path null to follow the stair: sides is left, right or both (null: both) as the stair rises, inset the metres from the flight's side to the rail's centre (null: 0.05); its rail, round and rail across, runs at height above the nosings' line on the flights and above the landings round their outer edges (straight across the inner corner of a turn), its posts stand on the treads and landings at most spacing apart, and panel fills under the rail as on an edge; Pset_RailingCommon has Height and Diameter, and the length along the slope is in Qto_RailingBaseQuantities. Whether the openings are small enough is for the checks to say. For IfcCurtainWall at, z, rotation, shape and stair are null and curtain is the façade, along its axis as a wall is: start and end [x, y] metres in the storey's plane, height (default 3) and base metres above the storey (default 0), and its even grid: bays, the number of bays along it, or bay_width, the most a bay is wide in metres, and rows or row_height up it the same way (both null: 1.5 m); predefined_type is null. The app makes its mullions and transoms (IfcMember MULLION) and its glass panels (IfcPlate CURTAIN_PANEL) as its parts, with the sizes and materials of its type (define_type curtain_wall; without one 0.05 × 0.15 m aluminium and 0.03 m glass), and sets its IsExternal from the topology, where it counts as a wall: let it meet the walls on their lines, as walls meet. Answers the ref of the element. Since catalogue 1.45.0 also IfcPlate (a flat plate or sheet: SHEET, CURTAIN_PANEL, in IFC 4.3 BASE_PLATE, GUSSET_PLATE and more), IfcBuildingElementPart (a part of a built element, such as a layer of insulation or a precast panel: INSULATION, PRECASTPANEL; no PredefinedType and no type in IFC2X3) and IfcMechanicalFastener (a bolt, screw, dowel, nail plate or anchor bolt: BOLT, SCREW, DOWEL, NAILPLATE, ANCHORBOLT ...; no PredefinedType in IFC2X3), each with a shape as a column's or a beam's, mostly as a part of a whole (part_of), such as an insulation layer of a wall or a bolt of a frame. Since catalogue 1.48.0 an IfcBeam or IfcMember may bend: shape.path is the polyline its profile's centre follows, [x, y] or [x, y, z] metres in the storey's plane and above the storey (z 0 when left out), ending on the first point to close it round; at, z, rotation, shape.depth and shape.along are then null, and the profile stands upright, x across and y up. The stretches meet in mitres, each bend level or in one vertical plane, at most 150 degrees. Its length, and for a profile that is symmetric about the bends its volume and surface, are in its base quantities. Since catalogue 1.49.0 ifc_class may be any concrete IfcElement class of the file's schema, such as IfcBoiler, IfcValve, IfcPipeSegment, IfcTransportElement, IfcElementAssembly, IfcGeographicElement or IfcVirtualElement (search_ifc_class finds them), and shape may be null for all but IfcStair, IfcRamp and IfcCurtainWall: the element then has the shape of its type (the type's representation maps), or a place alone, at null being the storey's origin. An IfcWall, IfcSlab, IfcRoof, IfcDoor or IfcWindow made here is the element and its shape alone; create_wall, create_slab, create_roof and create_opening make them with their layers, joints and openings. Refused with the reason: an opening or another feature of an element, a StandardCase or ElementedCase class, an abstract class, and a class whose required attributes are not taken (IfcReinforcingBar in IFC2X3). Since catalogue 1.51.0 a flight is made as a part of its own: IfcStairFlight with stair (risers, riser_height, tread_length, rise, max_riser, end, width and thickness as for a stair; no landing, turn, first or angle) or IfcRampFlight with ramp (length, rise, width, thickness), its foot at `at` and z in the storey's plane, rising in the direction of rotation, with a ref, as a part_of an IfcStair or IfcRamp or in the storey by itself; it gets Pset_StairFlightCommon or Pset_RampFlightCommon, and a stair's Pset_StairCommon counts its flights together. The stair or ramp they are parts of can be made without any: IfcStair or IfcRamp with predefined_type given (such as TWO_QUARTER_TURN_STAIR, THREE_QUARTER_TURN_STAIR or TWO_STRAIGHT_RUN_RAMP) and shape, stair and ramp null; its landings are create_slab's with part_of. Since catalogue 1.51.0 too a stair or a stair flight can be of boards: tread_thickness (null: a solid flight with its waist) makes each tread a board of that thickness, riser_thickness a board under each tread from the one below (null: an open stair), and stringers {thickness, depth, sides} an IfcMember STRINGER (IFC2X3: ObjectType Stringer) on the left, the right or both (null) sides of each flight, within the stair's width, its upper edge along the nosings and depth at right angles to the slope (null: at least 0.25 m and enough to carry the treads); they are parts of the stair, so a flight with stringers needs part_of. thickness is then only the landings'. A railing's posts are drawn in its body (railing.spacing). nested_in (a ref, GlobalId or id; IFC4 and later, refused in IFC2X3) makes the element a component nested in another element (IfcRelNests), such as a basin in a unit or a valve in a boiler, as nest_elements does: give one of nested_in, part_of and host, and leave storey null.",
+      "description": "Add a building element that has no tool of its own, of the most specific IFC class (since catalogue 1.49.0 any concrete IfcElement class of the file's schema): IfcColumn, IfcBeam, IfcMember, IfcFooting, IfcPile, IfcCovering, IfcRailing, IfcChimney, IfcShadingDevice, IfcSanitaryTerminal, IfcFurniture (IfcFurnishingElement in IFC2X3), IfcStair for a straight stair, IfcRamp for a straight ramp or IfcCurtainWall for a glass façade; IfcBuildingElementProxy only when no class says what it is. predefined_type is a value of the class's list (search_ifc_class gives them), such as COLUMN; BEAM or LINTEL; STUD or RAFTER; PAD_FOOTING or STRIP_FOOTING; BORED or DRIVEN; FLOORING, CEILING, CLADDING, ROOFING or INSULATION; HANDRAIL, GUARDRAIL or BALUSTRADE; JALOUSIE or AWNING; WASHHANDBASIN or TOILETPAN; TABLE or BED; null for NOTDEFINED or the type's, and USERDEFINED only with object_type. type is the ref of a define_type step of the class's kind (column, beam, footing, covering, railing or curtain_wall) or a type's GlobalId or id. at is [x, y] metres in the storey's plane, z metres above the storey and rotation degrees counter-clockwise from x. shape is the body: profile rectangle (x by y metres), circle (radius) or polygon (outline, [x, y] corners in the storey's plane; at and rotation are then ignored), extruded depth metres. A steel or timber section is IFC's own profile: i (an I or H section: x the flanges' width, y the depth, wall the web's thickness, flange the flanges'), u (a channel, as i), t (a tee, as i with one flange), l (an angle: x and y the legs, wall their thickness), rectangle_hollow (a rectangular tube, x by y, wall its thickness) or circle_hollow (a round tube, radius outside, wall); fillet is the root radius or null, and section the designation, such as HEA 200, IPE 300 or VKR 100x100x5, with its sizes as the standard tables give them in metres (the core looks up no tables); leave wall, flange, fillet and section out or null for the other profiles. With a column or beam type that carries a profile (define_type profile), give shape {profile: type, depth, along} and the element takes the type's profile, IFC's own way. along z (the default) stands the profile in the plan centred on at and extrudes it up from z: a column, footing, pile, covering, chimney, sanitary terminal or furniture (give a footing or a pile a negative z to reach down). along x lays the profile across, centred on a line at height z, and extrudes it from at in the direction of rotation, x its width and y its height: a beam, member or railing. A covering with a type takes its depth from the type's layers, so leave depth null. part_of (a ref, GlobalId or id) makes the element a part of a whole, such as a railing of a stair: aggregated in it and on its storey, not in the storey itself, so leave storey null. host (only for IfcCovering) is the element or space it covers. For IfcStair shape is null and stair is the flight: risers (the number of risers, from 2), riser_height and tread_length in metres, width (default 1), thickness (the waist at right angles to the slope, at least riser_height; default 0.2) and landing (the length in metres of a landing at the top, or null); at is the foot of the first riser's middle and rotation the direction it rises, and the last riser is the front edge of the landing or of the floor above. With turn left or right it is a quarter-turn stair (predefined_type QUARTER_TURN_STAIR or null): its first `first` risers (null: half of them; at least two in each flight) rise to a square landing as wide as the flights, and the rest rise from that landing's left or right side, turned a quarter that way; landing then follows the second flight. With angle 180 as well it is a half-turn stair (predefined_type HALF_TURN_STAIR or null): the landing is as long as the flights are wide and twice as wide, and the rest rise from its near edge back beside the first flight, on its left or right; angle 90 or null is the quarter turn. Since catalogue 1.34.0 risers and riser_height may be null: the stair then rises rise metres (null: to the storey above, from z), with the fewest risers no higher than max_riser (null: 0.18), or with risers or riser_height as given (a riser_height must divide the rise); tread_length null takes 2R + G = 0.63 m (Blondel's step), and end, an [x, y] point for a straight stair, puts its top (the last riser) there: the stair rises from at toward end (rotation null) and, with tread_length null, its treads share the run. A rise given with both risers and riser_height must be their product. The stair gets Pset_StairCommon (risers, treads, riser height, tread length and, in IFC4 and later, waist thickness), its flights Pset_StairFlightCommon, and a note states its measures (risers, treads, rise, run, 2R + G and pitch) for the checks. For IfcRamp shape and stair are null and ramp is the flight: length (metres on the plan, at most max_ramp_length) and rise (metres, less than the length), width (default 1.2), thickness (at right angles to the slope, default 0.2) and landing (the length in metres of a landing at the top, or null); at is the foot of the ramp's middle and rotation the direction it rises; the slope is stated in Pset_RampFlightCommon, and whether it is allowed (such as at most 1:12) is for the checks to say. For an IfcRailing along an edge, such as a slab's, a balcony's or a stair opening's, at, rotation and shape are null and railing is its run: path, [x, y] points in the storey's plane (two or more; end on the first point to close it around), height of the rail's top above z (default 1.1, at most max_railing_height), rail, the top rail's width and depth (default 0.05), spacing, the most between posts (default 1.2), and panel, the thickness of a panel under the rail between the posts (such as 0.01 for glass), or null for none; the app makes the rail, a post at every point and between them, and the panel in one body, with the path as its axis, Pset_RailingCommon.Height and its length in Qto_RailingBaseQuantities. Since catalogue 1.34.0 a railing part_of a stair takes path null to follow the stair: sides is left, right or both (null: both) as the stair rises, inset the metres from the flight's side to the rail's centre (null: 0.05); its rail, round and rail across, runs at height above the nosings' line on the flights and above the landings round their outer edges (straight across the inner corner of a turn), its posts stand on the treads and landings at most spacing apart, and panel fills under the rail as on an edge; Pset_RailingCommon has Height and Diameter, and the length along the slope is in Qto_RailingBaseQuantities. Whether the openings are small enough is for the checks to say. For IfcCurtainWall at, z, rotation, shape and stair are null and curtain is the façade, along its axis as a wall is: start and end [x, y] metres in the storey's plane, height (default 3) and base metres above the storey (default 0), and its even grid: bays, the number of bays along it, or bay_width, the most a bay is wide in metres, and rows or row_height up it the same way (both null: 1.5 m); predefined_type is null. The app makes its mullions and transoms (IfcMember MULLION) and its glass panels (IfcPlate CURTAIN_PANEL) as its parts, with the sizes and materials of its type (define_type curtain_wall; without one 0.05 × 0.15 m aluminium and 0.03 m glass), and sets its IsExternal from the topology, where it counts as a wall: let it meet the walls on their lines, as walls meet. Answers the ref of the element. Since catalogue 1.45.0 also IfcPlate (a flat plate or sheet: SHEET, CURTAIN_PANEL, in IFC 4.3 BASE_PLATE, GUSSET_PLATE and more), IfcBuildingElementPart (a part of a built element, such as a layer of insulation or a precast panel: INSULATION, PRECASTPANEL; no PredefinedType and no type in IFC2X3) and IfcMechanicalFastener (a bolt, screw, dowel, nail plate or anchor bolt: BOLT, SCREW, DOWEL, NAILPLATE, ANCHORBOLT ...; no PredefinedType in IFC2X3), each with a shape as a column's or a beam's, mostly as a part of a whole (part_of), such as an insulation layer of a wall or a bolt of a frame. Since catalogue 1.48.0 an IfcBeam or IfcMember may bend: shape.path is the polyline its profile's centre follows, [x, y] or [x, y, z] metres in the storey's plane and above the storey (z 0 when left out), ending on the first point to close it round; at, z, rotation, shape.depth and shape.along are then null, and the profile stands upright, x across and y up. The stretches meet in mitres, each bend level or in one vertical plane, at most 150 degrees. Its length, and for a profile that is symmetric about the bends its volume and surface, are in its base quantities. Since catalogue 1.49.0 ifc_class may be any concrete IfcElement class of the file's schema, such as IfcBoiler, IfcValve, IfcPipeSegment, IfcTransportElement, IfcElementAssembly, IfcGeographicElement or IfcVirtualElement (search_ifc_class finds them), and shape may be null for all but IfcStair, IfcRamp and IfcCurtainWall: the element then has the shape of its type (the type's representation maps), or a place alone, at null being the storey's origin. An IfcWall, IfcSlab, IfcRoof, IfcDoor or IfcWindow made here is the element and its shape alone; create_wall, create_slab, create_roof and create_opening make them with their layers, joints and openings. Refused with the reason: an opening or another feature of an element, a StandardCase or ElementedCase class, an abstract class, and a class whose required attributes are not taken (IfcReinforcingBar in IFC2X3). Since catalogue 1.51.0 a flight is made as a part of its own: IfcStairFlight with stair (risers, riser_height, tread_length, rise, max_riser, end, width and thickness as for a stair; no landing, turn, first or angle) or IfcRampFlight with ramp (length, rise, width, thickness), its foot at `at` and z in the storey's plane, rising in the direction of rotation, with a ref, as a part_of an IfcStair or IfcRamp or in the storey by itself; it gets Pset_StairFlightCommon or Pset_RampFlightCommon, and a stair's Pset_StairCommon counts its flights together. The stair or ramp they are parts of can be made without any: IfcStair or IfcRamp with predefined_type given (such as TWO_QUARTER_TURN_STAIR, THREE_QUARTER_TURN_STAIR or TWO_STRAIGHT_RUN_RAMP) and shape, stair and ramp null; its landings are create_slab's with part_of. Since catalogue 1.51.0 too a stair or a stair flight can be of boards: tread_thickness (null: a solid flight with its waist) makes each tread a board of that thickness, riser_thickness a board under each tread from the one below (null: an open stair), and stringers {thickness, depth, sides} an IfcMember STRINGER (IFC2X3: ObjectType Stringer) on the left, the right or both (null) sides of each flight, within the stair's width, its upper edge along the nosings and depth at right angles to the slope (null: at least 0.25 m and enough to carry the treads); they are parts of the stair, so a flight with stringers needs part_of. thickness is then only the landings'. A railing's posts are drawn in its body (railing.spacing). nested_in (a ref, GlobalId or id; IFC4 and later, refused in IFC2X3) makes the element a component nested in another element (IfcRelNests), such as a basin in a unit or a valve in a boiler, as nest_elements does: give one of nested_in, part_of and host, and leave storey null. Since catalogue 1.52.0 a stair is also a spiral (stair.spiral: SPIRAL_STAIR, or CURVED_RUN_STAIR when predefined_type says so) or winds through its turn (stair.winders: QUARTER_WINDING_STAIR or HALF_WINDING_STAIR), and a railing without a path follows it. Since catalogue 1.52.0 shape.outer_fillet is the outer corners' radius of rectangle_hollow and shape.edge_radius that of the ends of an l's legs: the standard tables give both, and without them a thick cold-formed tube (KKR) is up to 18 percent too large in area.",
       "operation": {
         "type": "object",
         "description": "An IfcStair has at and stair (predefined_type STRAIGHT_RUN_STAIR or null); an IfcRamp has at and ramp, with shape and stair null (predefined_type STRAIGHT_RUN_RAMP or null), and only an IfcRamp carries ramp; an IfcCurtainWall has curtain and part_names, with at, z, rotation, shape, stair, part_of and host null (predefined_type NOTDEFINED, USERDEFINED or null); every other class has shape, and at unless the shape is a polygon. host is for an IfcCovering. USERDEFINED needs object_type.",
@@ -1942,14 +1949,16 @@
               "along": {
                 "type": "string",
                 "enum": ["z", "x"]
-              }
+              },
+              "outer_fillet": {"type": ["number", "null"], "exclusiveMinimum": 0},
+              "edge_radius": {"type": ["number", "null"], "exclusiveMinimum": 0}
             },
             "required": ["profile", "x", "y", "radius", "outline", "depth", "along"],
             "additionalProperties": false
           },
           "stair": {
             "type": ["object", "null"],
-            "description": "thickness is at least riser_height. turn and first (catalogue 1.13.0) make a quarter-turn stair: first is from 2 to risers - 2, and only with turn. angle (catalogue 1.16.0) 180 makes it a half-turn stair; 90 or null a quarter turn, and only with turn. Since catalogue 1.34.0 risers, riser_height and tread_length may be null, rise is risers × riser_height when all three are given, max_riser only with risers and riser_height null, and end only for a straight stair, with rotation null.",
+            "description": "thickness is at least riser_height. turn and first (catalogue 1.13.0) make a quarter-turn stair: first is from 2 to risers - 2, and only with turn. angle (catalogue 1.16.0) 180 makes it a half-turn stair; 90 or null a quarter turn, and only with turn. Since catalogue 1.34.0 risers, riser_height and tread_length may be null, rise is risers × riser_height when all three are given, max_riser only with risers and riser_height null, and end only for a straight stair, with rotation null. Since catalogue 1.52.0 spiral makes a spiral stair: at is its centre, rotation the way it rises at its foot, turn left (also null) or right the way it turns, width the distance from inner_radius to outer_radius (one of them), angle in degrees or tread_length on the walking line in the middle of the width, and column a round column's radius (0 or null for none). winders, only with turn, are the steps that wind through the turn instead of its landing, first the risers before them (from 1). Neither goes with riser_thickness or stringers.",
             "properties": {
               "risers": {
                 "type": ["integer", "null"],
@@ -1964,7 +1973,7 @@
                 "type": ["number", "null"],
                 "exclusiveMinimum": 0
               },
-              "width": {"type": "number", "exclusiveMinimum": 0},
+              "width": {"type": ["number", "null"], "exclusiveMinimum": 0},
               "thickness": {"type": "number", "exclusiveMinimum": 0},
               "landing": {
                 "type": ["number", "null"],
@@ -1974,10 +1983,7 @@
                 "type": ["string", "null"],
                 "enum": ["left", "right", null]
               },
-              "first": {
-                "type": ["integer", "null"],
-                "minimum": 2
-              },
+              "first": {"type": ["integer", "null"], "minimum": 1},
               "angle": {
                 "type": ["integer", "null"],
                 "enum": [90, 180, null]
@@ -1998,7 +2004,9 @@
               },
               "tread_thickness": {"type": ["number", "null"], "exclusiveMinimum": 0},
               "riser_thickness": {"type": ["number", "null"], "exclusiveMinimum": 0},
-              "stringers": {"type": ["object", "null"], "properties": {"thickness": {"type": ["number", "null"], "exclusiveMinimum": 0}, "depth": {"type": ["number", "null"], "exclusiveMinimum": 0}, "sides": {"type": ["string", "null"], "enum": ["left", "right", "both", null], "x-enum": "stringer_sides"}}, "required": ["thickness"], "additionalProperties": false}
+              "stringers": {"type": ["object", "null"], "properties": {"thickness": {"type": ["number", "null"], "exclusiveMinimum": 0}, "depth": {"type": ["number", "null"], "exclusiveMinimum": 0}, "sides": {"type": ["string", "null"], "enum": ["left", "right", "both", null], "x-enum": "stringer_sides"}}, "required": ["thickness"], "additionalProperties": false},
+              "spiral": {"type": ["object", "null"], "properties": {"inner_radius": {"type": "number", "minimum": 0.01, "maximum": 50}, "outer_radius": {"type": ["number", "null"], "exclusiveMinimum": 0}, "angle": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 1080}, "column": {"type": ["number", "null"], "minimum": 0}}, "required": ["inner_radius"], "additionalProperties": false},
+              "winders": {"type": ["integer", "null"], "minimum": 2, "maximum": 20}
             },
             "required": ["risers", "riser_height", "tread_length", "width", "thickness", "landing"],
             "additionalProperties": false
@@ -2199,7 +2207,9 @@
               },
               "along": {
                 "type": ["string", "null"]
-              }
+              },
+              "outer_fillet": {"type": ["number", "null"]},
+              "edge_radius": {"type": ["number", "null"]}
             },
             "required": ["profile", "x", "y", "radius", "outline", "depth", "along"],
             "additionalProperties": false
@@ -2216,9 +2226,7 @@
               "tread_length": {
                 "type": ["number", "null"]
               },
-              "width": {
-                "type": ["number", "null"]
-              },
+              "width": {"type": ["number", "null"]},
               "thickness": {
                 "type": ["number", "null"]
               },
@@ -2246,7 +2254,9 @@
               },
               "tread_thickness": {"type": ["number", "null"]},
               "riser_thickness": {"type": ["number", "null"]},
-              "stringers": {"type": ["object", "null"], "properties": {"thickness": {"type": ["number", "null"]}, "depth": {"type": ["number", "null"]}, "sides": {"type": ["string", "null"]}}}
+              "stringers": {"type": ["object", "null"], "properties": {"thickness": {"type": ["number", "null"]}, "depth": {"type": ["number", "null"]}, "sides": {"type": ["string", "null"]}}},
+              "spiral": {"type": ["object", "null"], "properties": {"inner_radius": {"type": "number"}, "outer_radius": {"type": ["number", "null"]}, "angle": {"type": ["number", "null"]}, "column": {"type": ["number", "null"]}}},
+              "winders": {"type": ["integer", "null"]}
             },
             "required": ["risers", "riser_height", "tread_length", "width", "thickness", "landing"],
             "additionalProperties": false
@@ -3829,7 +3839,7 @@
       "ref": "none",
       "server": true,
       "summary": "Change a wall, slab, opening, roof, stair, terrain, column, beam, plate or footing in place, keeping its GlobalId.",
-      "description": "Change an existing element in place, keeping its GlobalId: id is its id, GlobalId or ref, and every other field is null to keep it. A wall takes start and end ([x, y] metres in its storey's plane), thickness, height and type; its openings keep their place along it while its direction stays the same (else their offset from its start), the app joins it anew with the walls it meets, and the spaces along it follow the rooms the walls then enclose (the report names one they no longer enclose). A slab takes outline (its [x, y] corners in metres), thickness and type, its top staying where it is. An opening, or the door or window in it, takes offset (metres from the wall's start), width, height and sill; the opening and its door or window change together and must stay within the wall. A roof takes pitch, overhang and base (the eaves' height above the storey), and its roof slabs follow. Any element takes name. A typed wall or slab takes its thickness from its type, so give another wall or slab type (define_type) to change it. get_parameters reads an element's current measures. Change elements with this instead of deleting and recreating them. A mitred end of a wall stays mitred where that end and the wall's direction stay, and is cut square where it moves (catalogue 1.48.0; join_walls mitres it again). A straight wall also takes slant, the degrees it leans toward its left (negative toward its right, 0 upright; catalogue 1.48.0), and its openings, doors and windows lean with it. A curved wall also takes through, a point its arc goes by between start and end (catalogue 1.48.0); an end moved alone keeps how far the arc turns. A straight wall takes no through, nor a curved one slant. Since catalogue 1.48.0 a roof (not gambrel or mansard) also takes outline, its [x, y] corners in metres without the overhang, and pitches, a pitch for each side of its outline in order, null for a gable, as create_roof's; a roof whose sides differ needs pitches with a new outline. The IfcRoof and its slabs keep their GlobalIds, a slab is added or taken away where the faces are more or fewer, roof lights stay where they lie in the plan and dormers where they stand; a change of the face under a dormer is refused. A slab whose top slopes takes outline (over the same plane), thickness and type as a level one, and slope as create_slab's makes any slab's top slope that way (catalogue 1.48.0). An opening in a slab takes outline, its corners in metres in the storey's plane, and a recess, in a slab or a wall, depth, metres from the face it is cut from. A stair of create_element takes start (alone it moves the stair, whose direction stays), end (a straight one's; the run is shared between its treads), width, base (its foot's height above the storey) and stair, its other measures as create_element's, null to keep: risers or riser_height alone keeps the rise, landing 0 takes the top landing away and turn straight the turn. The stair and the flights and landings it still has keep their GlobalIds; a railing along it does not follow. A terrain takes heights, [x, y, z] points in metres in the project's plan and height: a point the ground has there is moved to the height, else one is put in (catalogue 1.48.0). A slab also takes top, its top's height above the storey (catalogue 1.48.0). Since catalogue 1.50.0 a wall also takes base, its foot's height above the storey: its top stays unless height is given with it, and its openings stay where they are, so none may lie below the new foot. And any other element whose body is one profile extruded at right angles to it, standing or lying level (a column, beam, member, plate, footing, pile, covering and the like), takes shape: the sizes of its profile that change, or with profile another profile with its sizes, and depth, its height or length, null for what stays (x across and y up a lying one, as in create_element). A standing one grows from its foot and takes base, its foot's height above the storey, and a polygon's outline, its corners in the storey's plane; a lying one grows from its start and takes start and end, the ends of its axis in the storey's plane, and base, its axis's height. New sizes without section take the old designation off. A profile that is its type's, a thickness its type's layers give and a shape mapped from its type are the type's to change (edit_type, change_type); one that slopes or runs along a path, and parts of a curtain wall (edit_curtain_wall), stair, ramp or roof, are refused. A slab also takes falls, create_slab's {drains, fall, depth, underside}: its top falls toward the drains from edges that stay where its top was, whether it was level, sloped or had falls; outline, thickness and type then keep the falls, and level true makes it level at its edges' height again. A slab whose type has layers needs underside parallel, and one with a recess takes no falls. A curved wall takes straight true: it runs straight from its start to its end, given or not, and its openings, doors and windows keep their size and the share of its length they stood at. Since catalogue 1.51.0 stair takes tread_thickness, riser_thickness and stringers too: 0 for tread_thickness makes the flights solid, 0 for riser_thickness opens the stair, and stringers.sides none takes the stringers away; the flights and stringers that stay keep their GlobalIds.",
+      "description": "Change an existing element in place, keeping its GlobalId: id is its id, GlobalId or ref, and every other field is null to keep it. A wall takes start and end ([x, y] metres in its storey's plane), thickness, height and type; its openings keep their place along it while its direction stays the same (else their offset from its start), the app joins it anew with the walls it meets, and the spaces along it follow the rooms the walls then enclose (the report names one they no longer enclose). A slab takes outline (its [x, y] corners in metres), thickness and type, its top staying where it is. An opening, or the door or window in it, takes offset (metres from the wall's start), width, height and sill; the opening and its door or window change together and must stay within the wall. A roof takes pitch, overhang and base (the eaves' height above the storey), and its roof slabs follow. Any element takes name. A typed wall or slab takes its thickness from its type, so give another wall or slab type (define_type) to change it. get_parameters reads an element's current measures. Change elements with this instead of deleting and recreating them. A mitred end of a wall stays mitred where that end and the wall's direction stay, and is cut square where it moves (catalogue 1.48.0; join_walls mitres it again). A straight wall also takes slant, the degrees it leans toward its left (negative toward its right, 0 upright; catalogue 1.48.0), and its openings, doors and windows lean with it. A curved wall also takes through, a point its arc goes by between start and end (catalogue 1.48.0); an end moved alone keeps how far the arc turns. A straight wall takes no through, nor a curved one slant. Since catalogue 1.48.0 a roof (not gambrel or mansard) also takes outline, its [x, y] corners in metres without the overhang, and pitches, a pitch for each side of its outline in order, null for a gable, as create_roof's; a roof whose sides differ needs pitches with a new outline. The IfcRoof and its slabs keep their GlobalIds, a slab is added or taken away where the faces are more or fewer, roof lights stay where they lie in the plan and dormers where they stand; a change of the face under a dormer is refused. A slab whose top slopes takes outline (over the same plane), thickness and type as a level one, and slope as create_slab's makes any slab's top slope that way (catalogue 1.48.0). An opening in a slab takes outline, its corners in metres in the storey's plane, and a recess, in a slab or a wall, depth, metres from the face it is cut from. A stair of create_element takes start (alone it moves the stair, whose direction stays), end (a straight one's; the run is shared between its treads), width, base (its foot's height above the storey) and stair, its other measures as create_element's, null to keep: risers or riser_height alone keeps the rise, landing 0 takes the top landing away and turn straight the turn. The stair and the flights and landings it still has keep their GlobalIds; a railing along it does not follow. A terrain takes heights, [x, y, z] points in metres in the project's plan and height: a point the ground has there is moved to the height, else one is put in (catalogue 1.48.0). A slab also takes top, its top's height above the storey (catalogue 1.48.0). Since catalogue 1.50.0 a wall also takes base, its foot's height above the storey: its top stays unless height is given with it, and its openings stay where they are, so none may lie below the new foot. And any other element whose body is one profile extruded at right angles to it, standing or lying level (a column, beam, member, plate, footing, pile, covering and the like), takes shape: the sizes of its profile that change, or with profile another profile with its sizes, and depth, its height or length, null for what stays (x across and y up a lying one, as in create_element). A standing one grows from its foot and takes base, its foot's height above the storey, and a polygon's outline, its corners in the storey's plane; a lying one grows from its start and takes start and end, the ends of its axis in the storey's plane, and base, its axis's height. New sizes without section take the old designation off. A profile that is its type's, a thickness its type's layers give and a shape mapped from its type are the type's to change (edit_type, change_type); one that slopes or runs along a path, and parts of a curtain wall (edit_curtain_wall), stair, ramp or roof, are refused. A slab also takes falls, create_slab's {drains, fall, depth, underside}: its top falls toward the drains from edges that stay where its top was, whether it was level, sloped or had falls; outline, thickness and type then keep the falls, and level true makes it level at its edges' height again. A slab whose type has layers needs underside parallel, and one with a recess takes no falls. A curved wall takes straight true: it runs straight from its start to its end, given or not, and its openings, doors and windows keep their size and the share of its length they stood at. Since catalogue 1.51.0 stair takes tread_thickness, riser_thickness and stringers too: 0 for tread_thickness makes the flights solid, 0 for riser_thickness opens the stair, and stringers.sides none takes the stringers away; the flights and stringers that stay keep their GlobalIds. Since catalogue 1.52.0 stair takes spiral and winders as create_element's, what is not given of spiral kept; winders 0 gives the turn its landing back, and turn straight makes it one straight flight. The foot stays when a stair becomes a spiral or stops being one, though start is a spiral's centre. Since catalogue 1.52.0 shape takes outer_fillet, the outer corners' radius of rectangle_hollow, and edge_radius, that of the ends of an l's legs.",
       "operation": {
         "type": "object",
         "description": "At least one field besides id; besides name, the fields of one kind of element: a wall start, end, through or straight (true; a curved one), thickness, height, slant (a straight one), base and type; a slab outline, thickness, one of slope, falls and level (true), top and type; an opening, door or window offset, width, height and sill; a recess in a wall depth too; an opening in a slab outline and, a recess, depth; a roof outline, pitch or pitches, overhang and base; a stair start, end, width, base and stair; a terrain heights; an element of one extruded profile, such as a column, beam, plate or footing, shape, base, outline (a standing polygon) and start and end (a lying one).",
@@ -3881,10 +3891,10 @@
           "pitches": {"type": "array", "items": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 75}, "minItems": 3, "maxItems": 100},
           "slope": {"type": "object", "properties": {"direction": {"type": "number"}, "angle": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 60}, "rise": {"type": ["number", "null"], "exclusiveMinimum": 0}, "at": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 2, "maxItems": 2}}, "required": ["direction", "angle", "rise", "at"], "additionalProperties": false},
           "depth": {"type": "number", "exclusiveMinimum": 0},
-          "stair": {"type": "object", "properties": {"risers": {"type": ["integer", "null"], "minimum": 2, "maximum": 60}, "riser_height": {"type": ["number", "null"], "exclusiveMinimum": 0}, "tread_length": {"type": ["number", "null"], "exclusiveMinimum": 0}, "thickness": {"type": "number", "exclusiveMinimum": 0}, "landing": {"type": ["number", "null"], "minimum": 0}, "turn": {"type": ["string", "null"], "enum": ["left", "right", "straight", null]}, "first": {"type": ["integer", "null"], "minimum": 2}, "angle": {"type": ["integer", "null"], "enum": [90, 180, null]}, "rise": {"type": ["number", "null"], "exclusiveMinimum": 0}, "max_riser": {"type": ["number", "null"], "exclusiveMinimum": 0}, "tread_thickness": {"type": ["number", "null"], "minimum": 0}, "riser_thickness": {"type": ["number", "null"], "minimum": 0}, "stringers": {"type": ["object", "null"], "properties": {"thickness": {"type": ["number", "null"], "exclusiveMinimum": 0}, "depth": {"type": ["number", "null"], "exclusiveMinimum": 0}, "sides": {"type": ["string", "null"], "enum": ["left", "right", "both", "none", null], "x-enum": "stringer_sides_edited"}}, "additionalProperties": false}}, "additionalProperties": false},
+          "stair": {"type": "object", "properties": {"risers": {"type": ["integer", "null"], "minimum": 2, "maximum": 60}, "riser_height": {"type": ["number", "null"], "exclusiveMinimum": 0}, "tread_length": {"type": ["number", "null"], "exclusiveMinimum": 0}, "thickness": {"type": "number", "exclusiveMinimum": 0}, "landing": {"type": ["number", "null"], "minimum": 0}, "turn": {"type": ["string", "null"], "enum": ["left", "right", "straight", null]}, "first": {"type": ["integer", "null"], "minimum": 1}, "angle": {"type": ["integer", "null"], "enum": [90, 180, null]}, "rise": {"type": ["number", "null"], "exclusiveMinimum": 0}, "max_riser": {"type": ["number", "null"], "exclusiveMinimum": 0}, "tread_thickness": {"type": ["number", "null"], "minimum": 0}, "riser_thickness": {"type": ["number", "null"], "minimum": 0}, "stringers": {"type": ["object", "null"], "properties": {"thickness": {"type": ["number", "null"], "exclusiveMinimum": 0}, "depth": {"type": ["number", "null"], "exclusiveMinimum": 0}, "sides": {"type": ["string", "null"], "enum": ["left", "right", "both", "none", null], "x-enum": "stringer_sides_edited"}}, "additionalProperties": false}, "spiral": {"type": ["object", "null"], "properties": {"inner_radius": {"type": ["number", "null"], "minimum": 0.01, "maximum": 50}, "outer_radius": {"type": ["number", "null"], "exclusiveMinimum": 0}, "angle": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 1080}, "column": {"type": ["number", "null"], "minimum": 0}}, "additionalProperties": false}, "winders": {"type": ["integer", "null"], "minimum": 0, "maximum": 20}}, "additionalProperties": false},
           "heights": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, "minItems": 1, "maxItems": 100},
           "top": {"type": "number"},
-          "shape": {"type": "object", "properties": {"profile": {"type": ["string", "null"], "enum": ["rectangle", "circle", "i", "l", "u", "t", "rectangle_hollow", "circle_hollow", null]}, "x": {"type": ["number", "null"], "exclusiveMinimum": 0}, "y": {"type": ["number", "null"], "exclusiveMinimum": 0}, "radius": {"type": ["number", "null"], "exclusiveMinimum": 0}, "wall": {"type": ["number", "null"], "exclusiveMinimum": 0}, "flange": {"type": ["number", "null"], "exclusiveMinimum": 0}, "fillet": {"type": ["number", "null"], "exclusiveMinimum": 0}, "section": {"type": ["string", "null"], "maxLength": 60}, "depth": {"type": ["number", "null"], "exclusiveMinimum": 0}}, "additionalProperties": false},
+          "shape": {"type": "object", "properties": {"profile": {"type": ["string", "null"], "enum": ["rectangle", "circle", "i", "l", "u", "t", "rectangle_hollow", "circle_hollow", null]}, "x": {"type": ["number", "null"], "exclusiveMinimum": 0}, "y": {"type": ["number", "null"], "exclusiveMinimum": 0}, "radius": {"type": ["number", "null"], "exclusiveMinimum": 0}, "wall": {"type": ["number", "null"], "exclusiveMinimum": 0}, "flange": {"type": ["number", "null"], "exclusiveMinimum": 0}, "fillet": {"type": ["number", "null"], "exclusiveMinimum": 0}, "section": {"type": ["string", "null"], "maxLength": 60}, "depth": {"type": ["number", "null"], "exclusiveMinimum": 0}, "outer_fillet": {"type": ["number", "null"], "exclusiveMinimum": 0}, "edge_radius": {"type": ["number", "null"], "exclusiveMinimum": 0}}, "additionalProperties": false},
           "falls": {"type": "object", "description": "Of fall and depth one is null; not with slope.", "properties": {"drains": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "minItems": 1, "maxItems": 50}, "fall": {"type": ["number", "null"], "exclusiveMinimum": 0}, "depth": {"type": ["number", "null"], "exclusiveMinimum": 0}, "underside": {"type": ["string", "null"], "enum": ["level", "parallel", null]}}, "required": ["drains", "fall", "depth", "underside"], "additionalProperties": false},
           "level": {"const": true},
           "straight": {"const": true}
@@ -3948,10 +3958,10 @@
           "pitches": {"type": ["array", "null"], "items": {"type": ["number", "null"]}},
           "slope": {"type": ["object", "null"], "properties": {"direction": {"type": ["number", "null"]}, "angle": {"type": ["number", "null"]}, "rise": {"type": ["number", "null"]}, "at": {"type": ["array", "null"], "items": {"type": "number"}}}, "required": ["direction", "angle", "rise", "at"], "additionalProperties": false},
           "depth": {"type": ["number", "null"]},
-          "stair": {"type": ["object", "null"], "properties": {"risers": {"type": ["integer", "null"]}, "riser_height": {"type": ["number", "null"]}, "tread_length": {"type": ["number", "null"]}, "thickness": {"type": ["number", "null"]}, "landing": {"type": ["number", "null"]}, "turn": {"type": ["string", "null"]}, "first": {"type": ["integer", "null"]}, "angle": {"type": ["integer", "null"]}, "rise": {"type": ["number", "null"]}, "max_riser": {"type": ["number", "null"]}, "tread_thickness": {"type": ["number", "null"]}, "riser_thickness": {"type": ["number", "null"]}, "stringers": {"type": ["object", "null"], "properties": {"thickness": {"type": ["number", "null"]}, "depth": {"type": ["number", "null"]}, "sides": {"type": ["string", "null"]}}}}, "additionalProperties": false},
+          "stair": {"type": ["object", "null"], "properties": {"risers": {"type": ["integer", "null"]}, "riser_height": {"type": ["number", "null"]}, "tread_length": {"type": ["number", "null"]}, "thickness": {"type": ["number", "null"]}, "landing": {"type": ["number", "null"]}, "turn": {"type": ["string", "null"]}, "first": {"type": ["integer", "null"]}, "angle": {"type": ["integer", "null"]}, "rise": {"type": ["number", "null"]}, "max_riser": {"type": ["number", "null"]}, "tread_thickness": {"type": ["number", "null"]}, "riser_thickness": {"type": ["number", "null"]}, "stringers": {"type": ["object", "null"], "properties": {"thickness": {"type": ["number", "null"]}, "depth": {"type": ["number", "null"]}, "sides": {"type": ["string", "null"]}}}, "spiral": {"type": ["object", "null"], "properties": {"inner_radius": {"type": ["number", "null"]}, "outer_radius": {"type": ["number", "null"]}, "angle": {"type": ["number", "null"]}, "column": {"type": ["number", "null"]}}}, "winders": {"type": ["integer", "null"]}}, "additionalProperties": false},
           "heights": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}}},
           "top": {"type": ["number", "null"]},
-          "shape": {"type": ["object", "null"], "properties": {"profile": {"type": ["string", "null"], "enum": ["rectangle", "circle", "i", "l", "u", "t", "rectangle_hollow", "circle_hollow", null]}, "x": {"type": ["number", "null"]}, "y": {"type": ["number", "null"]}, "radius": {"type": ["number", "null"]}, "wall": {"type": ["number", "null"]}, "flange": {"type": ["number", "null"]}, "fillet": {"type": ["number", "null"]}, "section": {"type": ["string", "null"]}, "depth": {"type": ["number", "null"]}}, "additionalProperties": false},
+          "shape": {"type": ["object", "null"], "properties": {"profile": {"type": ["string", "null"], "enum": ["rectangle", "circle", "i", "l", "u", "t", "rectangle_hollow", "circle_hollow", null]}, "x": {"type": ["number", "null"]}, "y": {"type": ["number", "null"]}, "radius": {"type": ["number", "null"]}, "wall": {"type": ["number", "null"]}, "flange": {"type": ["number", "null"]}, "fillet": {"type": ["number", "null"]}, "section": {"type": ["string", "null"]}, "depth": {"type": ["number", "null"]}, "outer_fillet": {"type": ["number", "null"]}, "edge_radius": {"type": ["number", "null"]}}, "additionalProperties": false},
           "falls": {"type": ["object", "null"], "properties": {"drains": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}}}, "fall": {"type": ["number", "null"]}, "depth": {"type": ["number", "null"]}, "underside": {"type": ["string", "null"]}}, "required": ["drains", "fall", "depth", "underside"], "additionalProperties": false},
           "level": {"type": ["boolean", "null"]},
           "straight": {"type": ["boolean", "null"]}
@@ -4020,6 +4030,36 @@
             "base": null
           },
           "operation": {"tool": "edit_element", "id": "2O2Fr$t4X7Zf8NOew3FLOH", "name": "Wall 12"}
+        },
+        {
+          "tool": {
+            "id": "1Fq8Wc3xT0vNb6Lr2Hk9sD",
+            "width": 0.9,
+            "stair": {
+              "spiral": {"inner_radius": 0.1, "angle": 360, "column": 0.1},
+              "tread_thickness": 0.05
+            }
+          },
+          "operation": {
+            "tool": "edit_element",
+            "id": "1Fq8Wc3xT0vNb6Lr2Hk9sD",
+            "width": 0.9,
+            "stair": {
+              "spiral": {"inner_radius": 0.1, "angle": 360, "column": 0.1},
+              "tread_thickness": 0.05
+            }
+          }
+        },
+        {
+          "tool": {
+            "id": "1Fq8Wc3xT0vNb6Lr2Hk9sD",
+            "stair": {"turn": "left", "angle": 90, "first": 6, "winders": 3}
+          },
+          "operation": {
+            "tool": "edit_element",
+            "id": "1Fq8Wc3xT0vNb6Lr2Hk9sD",
+            "stair": {"turn": "left", "angle": 90, "first": 6, "winders": 3}
+          }
         }
       ]
     },
@@ -7337,7 +7377,7 @@
       "ref": "none",
       "server": true,
       "summary": "Change a type's layers, or a column, beam or footing type's profile and material, its name or predefined type in place, and its elements with it.",
-      "description": "Change a layered type (id: its GlobalId, id or ref; a wall, slab, roof or covering type, or any type whose material is an IfcMaterialLayerSet) in place, as Bonsai edits one, keeping its GlobalId and its layer set. name renames it (and its layer set when that has its name); predefined_type is its PredefinedType from its class's list (a roof type stays ROOF, a slab type does not become one); layers is the full new list of its layers in define_type's form and order, each {material, thickness in metres, category, role}: for a wall from its right side to its left, for a slab, a roof or a covering from the top down (a cladding from its outer face in). The layers are written into the set in place, materials found or made by name as define_type does; null keeps what the type has. When the layers' thickness changes, every element whose layer set usage uses them is fitted to it, and its usage keeps the layers' place about its reference line or plane (OffsetFromReferenceLine scaled in proportion, DirectionSense as it is: a centred wall stays centred, a wall drawn from one face keeps that face), a covering keeping the face against what it covers instead: walls as edit_element changes their thickness (also walls drawn by Bonsai, squared first, with openings that must reach through the new thickness already; create_opening's openings follow), slabs of create_slab's form as edit_element does, and other elements (roof slabs, coverings, slabs drawn by other programs) by their extrusions, whose openings must reach through the new body already. Every element is checked first: when one cannot take the new thickness the step is refused, naming it and why, and nothing changes. An element of the type without a layer set usage of its layers keeps its body, which a note says. Doors and windows are edit_fill_type's; a type that shares its layer set with another type is refused. Since catalogue 1.48.0 a layer whose role is left out keeps the role the set's layer of that material has (null takes it away), and a column, beam or footing type takes name, predefined_type, profile (define_type's, IFC4 and later), material and material_category instead of layers: every element drawn with the type's profile gets the new one, a footing under a wall keeping its top, and an element with a shape of its own keeps it, which a note says.",
+      "description": "Change a layered type (id: its GlobalId, id or ref; a wall, slab, roof or covering type, or any type whose material is an IfcMaterialLayerSet) in place, as Bonsai edits one, keeping its GlobalId and its layer set. name renames it (and its layer set when that has its name); predefined_type is its PredefinedType from its class's list (a roof type stays ROOF, a slab type does not become one); layers is the full new list of its layers in define_type's form and order, each {material, thickness in metres, category, role}: for a wall from its right side to its left, for a slab, a roof or a covering from the top down (a cladding from its outer face in). The layers are written into the set in place, materials found or made by name as define_type does; null keeps what the type has. When the layers' thickness changes, every element whose layer set usage uses them is fitted to it, and its usage keeps the layers' place about its reference line or plane (OffsetFromReferenceLine scaled in proportion, DirectionSense as it is: a centred wall stays centred, a wall drawn from one face keeps that face), a covering keeping the face against what it covers instead: walls as edit_element changes their thickness (also walls drawn by Bonsai, squared first, with openings that must reach through the new thickness already; create_opening's openings follow), slabs of create_slab's form as edit_element does, and other elements (roof slabs, coverings, slabs drawn by other programs) by their extrusions, whose openings must reach through the new body already. Every element is checked first: when one cannot take the new thickness the step is refused, naming it and why, and nothing changes. An element of the type without a layer set usage of its layers keeps its body, which a note says. Doors and windows are edit_fill_type's; a type that shares its layer set with another type is refused. Since catalogue 1.48.0 a layer whose role is left out keeps the role the set's layer of that material has (null takes it away), and a column, beam or footing type takes name, predefined_type, profile (define_type's, IFC4 and later), material and material_category instead of layers: every element drawn with the type's profile gets the new one, a footing under a wall keeping its top, and an element with a shape of its own keeps it, which a note says. Since catalogue 1.52.0 profile takes outer_fillet, the outer corners' radius of rectangle_hollow, and edge_radius, that of the ends of an l's legs.",
       "operation": {
         "type": "object",
         "properties": {
@@ -7361,7 +7401,7 @@
             "minItems": 1,
             "maxItems": 20
           },
-          "profile": {"type": "object", "properties": {"profile": {"type": "string", "enum": ["rectangle", "circle", "i", "l", "u", "t", "rectangle_hollow", "circle_hollow"]}, "x": {"type": ["number", "null"], "exclusiveMinimum": 0}, "y": {"type": ["number", "null"], "exclusiveMinimum": 0}, "radius": {"type": ["number", "null"], "exclusiveMinimum": 0}, "wall": {"type": ["number", "null"], "exclusiveMinimum": 0}, "flange": {"type": ["number", "null"], "exclusiveMinimum": 0}, "fillet": {"type": ["number", "null"], "exclusiveMinimum": 0}, "section": {"type": ["string", "null"], "maxLength": 60}}, "required": ["profile"], "additionalProperties": false},
+          "profile": {"type": "object", "properties": {"profile": {"type": "string", "enum": ["rectangle", "circle", "i", "l", "u", "t", "rectangle_hollow", "circle_hollow"]}, "x": {"type": ["number", "null"], "exclusiveMinimum": 0}, "y": {"type": ["number", "null"], "exclusiveMinimum": 0}, "radius": {"type": ["number", "null"], "exclusiveMinimum": 0}, "wall": {"type": ["number", "null"], "exclusiveMinimum": 0}, "flange": {"type": ["number", "null"], "exclusiveMinimum": 0}, "fillet": {"type": ["number", "null"], "exclusiveMinimum": 0}, "section": {"type": ["string", "null"], "maxLength": 60}, "outer_fillet": {"type": ["number", "null"], "exclusiveMinimum": 0}, "edge_radius": {"type": ["number", "null"], "exclusiveMinimum": 0}}, "required": ["profile"], "additionalProperties": false},
           "material": {"type": "string", "maxLength": 200, "pattern": "\\S"},
           "material_category": {"type": ["string", "null"], "enum": ["concrete", "steel", "aluminium", "block", "brick", "stone", "wood", "glass", "gypsum", "plastic", "earth", null], "x-enum": "material_categories"}
         },
@@ -7387,7 +7427,7 @@
               }
             }
           },
-          "profile": {"type": ["object", "null"], "properties": {"profile": {"type": ["string", "null"]}, "x": {"type": ["number", "null"]}, "y": {"type": ["number", "null"]}, "radius": {"type": ["number", "null"]}, "wall": {"type": ["number", "null"]}, "flange": {"type": ["number", "null"]}, "fillet": {"type": ["number", "null"]}, "section": {"type": ["string", "null"]}}, "required": ["profile", "x", "y", "radius", "wall", "flange", "fillet", "section"], "additionalProperties": false},
+          "profile": {"type": ["object", "null"], "properties": {"profile": {"type": ["string", "null"]}, "x": {"type": ["number", "null"]}, "y": {"type": ["number", "null"]}, "radius": {"type": ["number", "null"]}, "wall": {"type": ["number", "null"]}, "flange": {"type": ["number", "null"]}, "fillet": {"type": ["number", "null"]}, "section": {"type": ["string", "null"]}, "outer_fillet": {"type": ["number", "null"]}, "edge_radius": {"type": ["number", "null"]}}, "required": ["profile", "x", "y", "radius", "wall", "flange", "fillet", "section"], "additionalProperties": false},
           "material": {"type": ["string", "null"]},
           "material_category": {"type": ["string", "null"]}
         }
@@ -11483,6 +11523,266 @@
             "tool": "edit_array",
             "id": "3Jq0aWc5T8RfLm2VxZsN7e",
             "rows": {"count": 3, "step": [0, 4, 0]}
+          }
+        }
+      ]
+    },
+    {
+      "name": "assign_layer",
+      "since": "1.52.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Put elements on a presentation layer, or take them off their layers.",
+      "description": "Put the shapes of elements, and of their parts, on the presentation layer of a name (IfcPresentationLayerAssignment, which programs show, hide and export by, such as the layers of a CAD standard), made when the model has none of that name, and off the layers they were on. name null takes them off every layer. description and identifier are the layer's own, null to leave them. A layer says how things are shown and grouped in a drawing program; what a thing is belongs in its class, type and classification.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "assign_layer"
+          },
+          "ids": {
+            "type": "array",
+            "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+            "minItems": 1,
+            "maxItems": 500
+          },
+          "name": {"type": ["string", "null"], "maxLength": 255},
+          "description": {"type": ["string", "null"], "maxLength": 255},
+          "identifier": {"type": ["string", "null"], "maxLength": 255}
+        },
+        "required": ["tool", "ids"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {"type": ["integer", "string"]}
+          },
+          "name": {"type": ["string", "null"]},
+          "description": {"type": ["string", "null"]},
+          "identifier": {"type": ["string", "null"]}
+        }
+      },
+      "limits": ["max_ids"],
+      "examples": [
+        {
+          "tool": {
+            "ids": ["new-4"],
+            "name": "A-WALL",
+            "description": "Walls",
+            "identifier": null
+          },
+          "operation": {
+            "tool": "assign_layer",
+            "ids": ["new-4"],
+            "name": "A-WALL",
+            "description": "Walls"
+          }
+        },
+        {
+          "tool": {
+            "ids": ["new-6"],
+            "name": "0",
+            "description": null,
+            "identifier": null
+          },
+          "operation": {
+            "tool": "assign_layer",
+            "ids": ["new-6"],
+            "name": "0"
+          }
+        },
+        {
+          "tool": {
+            "ids": ["3Hd9pLs2W7Cn0bQyV4rXeG"],
+            "name": null,
+            "description": null,
+            "identifier": null
+          },
+          "operation": {
+            "tool": "assign_layer",
+            "ids": ["3Hd9pLs2W7Cn0bQyV4rXeG"]
+          }
+        }
+      ]
+    },
+    {
+      "name": "edit_layer",
+      "since": "1.52.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Rename a presentation layer, or change its description or identifier.",
+      "description": "Change a presentation layer found by its name (layer): a new name, description or identifier, null to leave as it is and an empty text to take a description or an identifier away. The name of another layer is refused unless merge is true, which makes one layer of the two. What lies on the layer stays on it.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "edit_layer"
+          },
+          "layer": {"type": "string", "maxLength": 255},
+          "name": {"type": ["string", "null"], "maxLength": 255},
+          "description": {"type": ["string", "null"], "maxLength": 255},
+          "identifier": {"type": ["string", "null"], "maxLength": 255},
+          "merge": {"type": ["boolean", "null"]}
+        },
+        "required": ["tool", "layer"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "layer": {"type": "string"},
+          "name": {"type": ["string", "null"]},
+          "description": {"type": ["string", "null"]},
+          "identifier": {"type": ["string", "null"]},
+          "merge": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": [],
+      "examples": [
+        {
+          "tool": {
+            "layer": "A-WALL",
+            "name": "A-WALL-EXT",
+            "description": null,
+            "identifier": null,
+            "merge": null
+          },
+          "operation": {
+            "tool": "edit_layer",
+            "layer": "A-WALL",
+            "name": "A-WALL-EXT"
+          }
+        },
+        {
+          "tool": {
+            "layer": "0",
+            "name": "A-WALL-EXT",
+            "description": null,
+            "identifier": null,
+            "merge": true
+          },
+          "operation": {
+            "tool": "edit_layer",
+            "layer": "0",
+            "name": "A-WALL-EXT",
+            "merge": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "remove_layer",
+      "since": "1.52.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Take a presentation layer away; what lies on it stays.",
+      "description": "Remove a presentation layer by its name (layer). The elements on it stay as they are, on no layer.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "remove_layer"
+          },
+          "layer": {"type": "string", "maxLength": 255}
+        },
+        "required": ["tool", "layer"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "layer": {"type": "string"}
+        }
+      },
+      "limits": [],
+      "examples": [
+        {
+          "tool": {
+            "layer": "A-WALL-EXT"
+          },
+          "operation": {
+            "tool": "remove_layer",
+            "layer": "A-WALL-EXT"
+          }
+        }
+      ]
+    },
+    {
+      "name": "set_face_style",
+      "since": "1.52.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Colour single faces of a tessellated body or a faceted brep.",
+      "description": "Give single faces of an element's body, or of a type's for every element of the type, a colour of their own: faces are numbers from 1 through the triangles or polygons of an IfcTriangulatedFaceSet or IfcPolygonalFaceSet, or the faces of an IfcFacetedBrep, in the order of the Body and its items; null is every face. colour is #rrggbb and transparency 0 (opaque, also null) to 1. A face set gets an IfcIndexedColourMap with an IfcColourRgbList, whose one opacity holds for all its faces, a brep an IfcStyledItem on each IfcFace. remove true takes the faces' colours off again. A body made from measures, such as an extruded wall, column or slab, has no faces of its own and is refused, and is not redrawn, since its measures would be lost; so is an element that shows its type's shape, whose type takes the colour. Face sets are IFC4 and later, breps also IFC2X3.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "set_face_style"
+          },
+          "id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "faces": {
+            "type": ["array", "null"],
+            "items": {"type": "integer", "minimum": 1},
+            "minItems": 1,
+            "maxItems": 100000
+          },
+          "colour": {"type": ["string", "null"], "pattern": "^#[0-9A-Fa-f]{6}$"},
+          "transparency": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+          "remove": {"type": ["boolean", "null"]}
+        },
+        "required": ["tool", "id"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {"type": ["integer", "string"]},
+          "faces": {
+            "type": ["array", "null"],
+            "items": {"type": "integer"}
+          },
+          "colour": {"type": ["string", "null"]},
+          "transparency": {"type": ["number", "null"]},
+          "remove": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": ["max_faces"],
+      "examples": [
+        {
+          "tool": {
+            "id": "1Fq8Wc3xT0vNb6Lr2Hk9sD",
+            "faces": [1, 2],
+            "colour": "#b03a2e",
+            "transparency": null,
+            "remove": null
+          },
+          "operation": {
+            "tool": "set_face_style",
+            "id": "1Fq8Wc3xT0vNb6Lr2Hk9sD",
+            "faces": [1, 2],
+            "colour": "#b03a2e"
+          }
+        },
+        {
+          "tool": {
+            "id": "1Fq8Wc3xT0vNb6Lr2Hk9sD",
+            "faces": null,
+            "colour": null,
+            "transparency": null,
+            "remove": true
+          },
+          "operation": {
+            "tool": "set_face_style",
+            "id": "1Fq8Wc3xT0vNb6Lr2Hk9sD",
+            "remove": true
           }
         }
       ]

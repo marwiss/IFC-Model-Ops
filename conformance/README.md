@@ -12,7 +12,8 @@ them, a boiler without a shape, and the project's units, contexts and true north
 glass wall whose grid is changed in place, and the calendar the schedule works by. Since 1.60.0 it
 has a door moved to another wall and turned, a drawn room whose flooring and ceiling are fitted to it, the boiler's constituents and a
 named part of a shape, and a stair of boards with a second flight, a row of columns changed in a group, the plan symbol of the door
-and the finish of the walls of the room as well.
+and the finish of the walls of the room as well. Since 1.61.0 it has a spiral stair with its railing, a stair that winds through its turn, walls
+on a presentation layer and a square tube with round corners.
 
 ## The form of a case
 
