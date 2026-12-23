@@ -398,7 +398,7 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Every kind of property, on materials and profiles too** (1.48.0, catalogue 1.41.0): `set_properties` writes a property as the
   kind its template names (IfcSimplePropertyTemplate.TemplateType), and a set of one's own takes each kind as well: a single value
   as before (an IfcComplexNumber as `[real, imaginary]`), an enumeration's value or a list of them, a bounded value
-  `{"lower", "upper", "set_point"}` (IfcPropertyBoundedValue; no set point in IFC2X3), a list `{"list": [...]}`
+  `{"lower", "upper", "set_point"}` (IfcPropertyBoundedValue, at least one of them; no set point in IFC2X3), a list `{"list": [...]}`
   (IfcPropertyListValue, one measure), a table `{"defining": [...], "defined": [...]}` (IfcPropertyTableValue, the template's
   PrimaryMeasureType the defining values', its SecondaryMeasureType the defined values'), a reference `{"material": name or id}`
   or `{"reference": id}` (IfcPropertyReferenceValue) to what the model has and IFC lets a property name, of the template's class,
@@ -979,6 +979,16 @@ for every program that models through them: buttons and the mouse, code and AI, 
   people who each drew a wall in the same version got a conflict when their versions were merged. A client gives a new model its Plan
   context, with Axis and Annotation, from the start with `ChangeSet.new_plan_contexts()`. `create_context`, `create_property_line`, `create_plan_symbols`, `create_dimension` for a level
   dimension outside a drawing, and `append_type`, `append_element` and `lift_type` of what has a plan representation still make it when it is missing.
+- **Round openings** (1.87.0, catalogue 1.76.0): `create_opening` and `create_slab_opening` take `diameter`, for a round opening or recess
+  with an IfcCircleProfileDef. In a wall `offset` and `sill` are where the square around the circle starts, in a slab `at` is its centre;
+  in a sloping slab it is drawn in straight pieces. `edit_element` takes `diameter` too, the net quantities lose the circle, and a wall
+  that moves, bends, leans or changes its thickness keeps it as it keeps a box. A circle through a wall that another program drew is read so too.
+- **Pipes, ducts and cables that turn** (1.87.0, catalogue 1.76.0): `rotate_elements` takes `follow`, and `edit_element`'s follows a pipe that
+  turns too. A connected segment keeps its line where the turned one can meet it with at most a quarter of its length gained or lost, else
+  it goes along through the network. A round bend between them keeps its GlobalId and radius and gets the new angle, and where two ran on in
+  one line a bend is put in. A tee, a transition, a valve or equipment that would no longer lie in the line refuses the step, unless it is
+  named too. Without `follow` a note tells what no longer meets.
+- **A set point alone** (1.87.0): `set_properties` writes a bounded value with only `set_point`, in IFC4 and later.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

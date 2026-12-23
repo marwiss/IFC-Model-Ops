@@ -442,13 +442,140 @@ class LengthTest(unittest.TestCase):
     def test_refused(self):
         model, cs, a, b = self.pair("IFC4")
         run(model, change(a, end=[3.925, 1], follow=True))  # the next pipe lies across the way its end goes, and goes along whole
-        self.assertEqual(self.ends(cs, b), [[3.925, 1, 2], [8, 1, 2]])
+        self.assertEqual((self.ends(cs, b)[0][1], self.ends(cs, b)[1]), (1, [8, 1, 2]))  # a bend is put in where they ran on in one line (1.87.0)
         self.meet(cs, (a, b))
+        self.assertEqual(len(model.by_type("IfcPipeFitting")), 1)
         model, cs, all_ = self.run_of_three("IFC4")
         run(model, change(all_[1], end=[5, 3], follow=True))
         self.assertEqual((self.ends(cs, all_[0]), self.ends(cs, all_[2])), ([[0, 0, 2], [0, 2.85, 2]], [[5.15, 3.15, 2], [5.15, 6, 2]]))
         self.meet(cs, all_)
-        refused(self, model, "would no longer lie in its line", change(all_[1], end=[4, 3.5], follow=True))
+        run(model, change(all_[1], end=[4.85, 3.5], follow=True))  # it turns: the bends get their new angle, and the next pipe keeps its line
+        self.assertEqual([self.ends(cs, x)[k][:1] for x, k in ((all_[0], 0), (all_[0], 1), (all_[2], 0), (all_[2], 1))], [[0], [0], [5.15], [5.15]])
+        self.meet(cs, all_)
+
+
+def turn(e, angle, about, *more, follow=True):
+    return {"tool": "rotate_elements", "ids": [x.GlobalId for x in (e,) + more], "angle": angle, "about": list(about), "follow": follow}
+
+
+class TurnTest(unittest.TestCase):
+    """What is connected to a pipe that turns (P-1567, 1.87.0)."""
+    run_of_three, ends, pair = FollowTest.run_of_three, FollowTest.ends, LengthTest.pair
+
+    def meet(self, cs, elements):
+        """As FollowTest.meet, and the connected ports turned alike."""
+        FollowTest.meet(self, cs, elements)
+        for e in elements:
+            for p, q, _ in cs.flow_links(e):
+                a, b = (core._cs_placement(x.ObjectPlacement) for x in (p, q))
+                if {p.FlowDirection, q.FlowDirection} == {"SOURCE", "SINK"}:
+                    self.assertLess(math.dist(a[2], b[2]), 1e-6)
+
+    def test_the_bends_get_their_new_angle(self):
+        t = 2 * math.tan(math.radians(10))
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs, all_ = self.run_of_three(schema)
+                a, b, c, f, g = all_
+                ids = [x.GlobalId for x in all_]
+                got = run(model, turn(b, 10, (2, 3)))
+                near = 0.15 * math.tan(math.radians(40))
+                for x, k, y in ((a, 1, 3 - t - near), (c, 0, 3 + t + near)):
+                    self.assertAlmostEqual(self.ends(cs, x)[k][1], y, 5)
+                self.assertEqual([self.ends(cs, a)[0], self.ends(cs, c)[1], self.ends(cs, a)[1][0], self.ends(cs, c)[0][0]], [[0, 0, 2], [4, 6, 2], 0, 4])
+                self.assertAlmostEqual(cs.world_run(b)["length"], 4 / math.cos(math.radians(10)) - 2 * near, 5)
+                self.meet(cs, all_)
+                for x in (f, g):
+                    self.assertAlmostEqual(cs.world_run(x)["length"], 0.15 * math.radians(80), 6)
+                    self.assertAlmostEqual(volume(x), RING * 0.15 * math.radians(80), delta=RING * 0.006)
+                self.assertEqual([x.GlobalId for x in all_], ids)
+                self.assertTrue(any("'F1'" in n and "turns 80 degrees, 90 before" in n for n in got.notes), got.notes)
+                self.assertTrue({x.id() for x in all_} <= set(got.changed))
+                self.assertEqual(rule_errors(model), [])
+                run(model, turn(b, -10, (2, 3)))
+                self.assertEqual([self.ends(cs, x) for x in (a, b, c)], [[[0, 0, 2], [0, 2.85, 2]], [[0.15, 3, 2], [3.85, 3, 2]], [[4, 3.15, 2], [4, 6, 2]]])
+                got = run(model, turn(a, 30, (0, 0), b, c, f, g))
+                self.assertEqual(got.notes, [])
+                self.meet(cs, all_)
+
+    def test_a_bend_is_put_in(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs, a, b = self.pair(schema)
+                got = run(model, turn(b, 30, (3.925, 0)))
+                f, = [e for e in model.by_type("IfcFlowFitting")]
+                self.assertEqual((f.is_a(), self.ends(cs, a)[0], self.ends(cs, a)[1][1]), ("IfcFlowFitting" if schema == "IFC2X3" else "IfcPipeFitting", [0, 0, 2], 0))
+                self.assertAlmostEqual(self.ends(cs, a)[1][0], 3.925 - 0.15 * math.tan(math.radians(15)), 5)
+                self.meet(cs, (a, b, f))
+                self.assertEqual([len(cs.flow_links(x)) for x in (a, b, f)], [1, 1, 2])
+                self.assertTrue(any("was put in between" in n for n in got.notes), got.notes)
+                self.assertNotIn("new-1", got.refs)
+                self.assertEqual(rule_errors(model), [])
+                model, cs, a, b = self.pair(schema)
+                run(model, turn(b, 30, (5.925, 0)))  # about a point in it: the next pipe cannot meet it in its own line, and goes along
+                y = -2 * math.sin(math.radians(30))
+                self.assertAlmostEqual(self.ends(cs, a)[0][1], y, 5)
+                self.assertAlmostEqual(self.ends(cs, a)[0][0], 2 - 2 * math.cos(math.radians(30)), 5)
+                self.meet(cs, (a, b) + tuple(model.by_type("IfcFlowFitting")))
+
+    def test_about_a_riser(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, c = house(schema), cls_of(schema)
+                cs = run(model, {"tool": "create_element", "storey": "Plan 1", "ifc_class": c, "at": [1, 1], "z": 0, "name": "Riser", "shape": dict(DUCT, x=0.2, y=0.4, depth=2.0), "ports": {"flow": "along"}},
+                         pipe([(1, 1, 2), (4, 1, 2)], DUCT, c, name="Out"), {"tool": "create_fitting", "kind": "bend", "segments": ["new-1", "new-2"], "radius": 0.3, "name": "F"})
+                r, o, f = (cs.refs["new-%d" % i] for i in (1, 2, 3))
+                was = self.ends(cs, r), volume(f)
+                run(model, turn(r, 45, (1, 1), o))  # the bend between them goes along
+                self.meet(cs, (r, o, f))
+                self.assertEqual(self.ends(cs, r), was[0])
+                self.assertAlmostEqual(volume(f), was[1], 6)
+                self.assertAlmostEqual(self.ends(cs, o)[1][0], 1 + 3 * math.cos(math.radians(45)), 5)
+                self.assertEqual(rule_errors(model), [])
+                refused(self, model, "section", turn(o, 45, (1, 1)))  # the change set is refused, and this model thrown away
+                model = house(schema)
+                cs = run(model, {"tool": "create_element", "storey": "Plan 1", "ifc_class": c, "at": [1, 1], "z": 0, "name": "Riser", "shape": dict(TUBE, depth=2.0), "ports": {"flow": "along"}},
+                         pipe([(1, 1, 2), (4, 1, 2)], TUBE, c, name="Out"), {"tool": "create_fitting", "kind": "bend", "segments": ["new-1", "new-2"], "radius": 0.15, "name": "F"})
+                r, o, f = (cs.refs["new-%d" % i] for i in (1, 2, 3))
+                was = self.ends(cs, r)
+                got = run(model, turn(o, 90, (1, 1)))
+                self.meet(cs, (r, o, f))
+                self.assertEqual((self.ends(cs, r), self.ends(cs, o)), (was, [[1, 1.15, 2], [1, 4, 2]]))
+                self.assertEqual(got.notes, [])
+
+    def test_refused(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, c = house(schema), cls_of(schema)
+                cs = run(model, pipe([(0, 0, 2), (6, 0, 2)], TUBE, c, name="Main"), pipe([(3, 2, 2), (3, 0.5, 2)], dict(TUBE, radius=0.03), c, name="Tap"),
+                         {"tool": "create_fitting", "kind": "tee", "segments": ["new-1", "new-2"], "length": 0.2, "name": "T"})
+                tap = cs.refs["new-2"]
+                refused(self, model, "'T', connected to it, would no longer lie in its line", turn(tap, 10, (3, 0)))
+                got = run(model, turn(tap, 10, (3, 0), follow=False))
+                self.assertTrue(any("'T'" in n and "no longer meets what moved" in n for n in got.notes), got.notes)
+                got = run(model, turn(run(model, {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcColumn", "at": [9, 9], "shape": {"profile": "circle", "radius": 0.2, "depth": 2.5}}).refs["new-1"], 10, (0, 0)))
+                self.assertTrue(any("nothing here does" in n for n in got.notes), got.notes)
+                model, cs, a, b = self.pair(schema)
+                refused(self, model, "bend turns 0.5 to", turn(b, 170, (3.925, 0)))
+                model, cs, a, b = self.pair(schema)
+                cs2 = run(model, {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcFlowTerminal" if schema == "IFC2X3" else "IfcBoiler", "at": [8.2, 0], "name": "Boiler", "shape": {"profile": "circle", "radius": 0.2, "depth": 2.5}},
+                          {"tool": "create_port", "element": "new-1", "name": "Out", "at": [-0.2, 0, 2]}, {"tool": "connect_ports", "port": "new-2", "other": cs.own_ports(b)[1].GlobalId})
+                refused(self, model, "'Boiler' is connected to what moves and keeps its place", turn(b, 10, (3.925, 0)))
+                boiler = cs2.refs["new-1"]
+                run(model, turn(b, 10, (3.925, 0), boiler))
+                FollowTest.meet(self, cs, (a, b, boiler) + tuple(model.by_type("IfcFlowFitting")))
+
+    def test_edited(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs, all_ = self.run_of_three(schema)
+                a, b, c, f, g = all_
+                run(model, change(b, end=[3.85, 4], follow=True))
+                self.meet(cs, all_)
+                self.assertEqual([self.ends(cs, a)[1][0], self.ends(cs, c)[0][0], self.ends(cs, c)[1]], [0, 4, [4, 6, 2]])
+                run_b = cs.world_run(b)["pts"]
+                self.assertAlmostEqual((run_b[1][1] - run_b[0][1]) / (run_b[1][0] - run_b[0][0]), 1 / 3.7, 6)  # the line that was given
+                self.assertEqual(rule_errors(model), [])
 
 
 class FlowTest(unittest.TestCase):

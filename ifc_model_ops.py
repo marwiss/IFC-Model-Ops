@@ -40,7 +40,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.86.1"
+__version__ = "1.87.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1017,7 +1017,7 @@ OPERATION_FIELDS = {
     "create_wall": "storey start end thickness height name:200 type base partition load_bearing status slant through like",
     "create_slab": "storey outline thickness name:200 type load_bearing status part_of slope(direction angle rise at) falls(drains fall depth underside) top",
     "create_roof": "storey shape outline pitch overhang thickness ridge base name:200 type status lower_pitch break direction pitches",
-    "create_opening": "wall_id offset width height sill fill name:200 type side depth",
+    "create_opening": "wall_id offset width height sill fill name:200 type side depth diameter",
     "create_element": "storey ifc_class predefined_type object_type:200 name:200 at z rotation shape(profile x y radius path outline wall flange fillet section depth along line outer_fillet edge_radius bend alignment(id from to offset_lateral offset_vertical follow)) stair(risers riser_height tread_length width thickness landing turn first angle rise max_riser end tread_thickness riser_thickness stringers(thickness depth sides) spiral(inner_radius outer_radius angle column) winders) part_of host type curtain(start end height base bays bay_width rows row_height) part_names(panel:60 mullion:60 transom:60) ramp(length rise width thickness landing) railing(path height rail spacing panel sides inset wall(side distance start end rise)) nested_in ports(flow system_type)",
     "create_spaces": "storey rooms(at index name:200 long_name:200 number:60 room_type:200 external outline) height default_name",
     "split_space": "id rooms(number:60 name:200)",
@@ -1027,7 +1027,7 @@ OPERATION_FIELDS = {
     "remove_classification": "ids materials profiles system code name",
     "assign": "ids storey material category container",
     "set_material": "material category density resource(library version:200 date library_uri code name:200 uri) rename:200 description:200",
-    "edit_element": "id name:200 start end outline thickness height width offset sill base pitch overhang type slant through pitches slope(direction angle rise at) depth stair(risers riser_height tread_length thickness landing turn first angle rise max_riser tread_thickness riser_thickness stringers(thickness depth sides) spiral(inner_radius outer_radius angle column) winders) heights top shape(profile x y radius wall flange fillet section depth line outer_fillet edge_radius) falls(drains fall depth underside) level follow straight railing(path height rail spacing wall(side distance start end rise))",
+    "edit_element": "id name:200 start end outline thickness height width diameter offset sill base pitch overhang type slant through pitches slope(direction angle rise at) depth stair(risers riser_height tread_length thickness landing turn first angle rise max_riser tread_thickness riser_thickness stringers(thickness depth sides) spiral(inner_radius outer_radius angle column) winders) heights top shape(profile x y radius wall flange fillet section depth line outer_fillet edge_radius) falls(drains fall depth underside) level follow straight railing(path height rail spacing wall(side distance start end rise))",
     "transform_elements": "ids dx dy dz follow",
     "delete_elements": "ids confirm contents container",
     "set_site": "latitude longitude elevation crs eastings northings rotation site_name:200 vertical_datum:60",
@@ -1039,7 +1039,7 @@ OPERATION_FIELDS = {
     "update_type": "id library",
     "change_type": "ids type",
     "purge_unused": "confirm",
-    "rotate_elements": "ids angle about",
+    "rotate_elements": "ids angle about follow",
     "mirror_elements": "ids start end",
     "copy_elements": "ids dx dy dz angle about storeys",
     "lift_type": "library type",
@@ -1058,7 +1058,7 @@ OPERATION_FIELDS = {
     "array_elements": "ids count dx dy dz assembly",
     "remove_assembly": "ids",
     "create_coverings": "ids predefined_type type thickness height side name:200 base top",
-    "create_slab_opening": "slab_id outline at width length depth side name:200 stair clear_height margin",
+    "create_slab_opening": "slab_id outline at width length depth side name:200 stair clear_height margin diameter",
     "define_type_from_element": "id name:200",
     "create_separation_line": "storey start end name:200",
     "create_terrain": "grid(origin step rows) points triangles name:200",
@@ -1415,6 +1415,35 @@ def _cs_curve_corners(curve):
     if len(out) > 2 and math.dist(out[0][:2], out[-1][:2]) < 1e-6 * max(1.0, abs(out[0][0]), abs(out[0][1])):
         out.pop()
     return out
+
+
+def _cs_circle_corners(profile):
+    """An IfcCircleProfileDef's outline as two corners with a half turn from each to the other."""
+    m, r = _cs_axes(getattr(profile, "Position", None)), float(profile.Radius)
+    e, n, w, s = (tuple(_cs_at(m, (x * r, y * r, 0.0))[:2]) for x, y in ((1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)))
+    return [e + n, w + s]
+
+
+def _cs_profile_corners(profile):
+    """A profile's outline as corners with their arcs (_cs_curve_corners), a circle's as _cs_circle_corners; None for one of another kind."""
+    return _cs_circle_corners(profile) if profile.is_a() == "IfcCircleProfileDef" else _cs_curve_corners(getattr(profile, "OuterCurve", None))
+
+
+def _cs_whole_circle(corners):
+    """(centre, radius) of an outline that is one circle, drawn as two arcs; None for another."""
+    if len(corners) != 2 or any(len(c) != 4 for c in corners):
+        return None
+    (_, _, one), (_, _, two) = _cs_sides(corners)
+    if one is None or two is None or math.dist(one[0], two[0]) > 1e-6 * one[1] or abs(one[1] - two[1]) > 1e-6 * one[1] or abs(abs(one[3] + two[3]) - 2.0 * math.pi) > 1e-6:
+        return None
+    return one[0], one[1]
+
+
+def _cs_ellipse(x0, z0, x1, z1, n=32):
+    """The ellipse within a box as a polygon of n sides (shapely) with the ellipse's own area."""
+    from shapely.geometry import Polygon
+    k = math.sqrt(2.0 * math.pi / n / math.sin(2.0 * math.pi / n)) / 2.0
+    return Polygon([((x0 + x1) / 2.0 + k * (x1 - x0) * math.cos(2.0 * math.pi * i / n), (z0 + z1) / 2.0 + k * (z1 - z0) * math.sin(2.0 * math.pi * i / n)) for i in range(n)])
 
 
 def _cs_outline_sizes(corners):
@@ -2143,9 +2172,9 @@ class _WallForms:
         a = form["slant"]
         if abs(rel[0][0] - 1.0) > 1e-6 or abs(rel[2][1] - math.sin(a)) > 1e-6 or abs(rel[2][2] - math.cos(a)) > 1e-6:
             return None
-        at = [float(c) for c in item.SweptArea.Position.Location.Coordinates]
-        p, half = _cs_at(rel, (at[0], at[1], _cs_axes(item.Position)[3][2])), float(item.SweptArea.XDim) / 2.0
-        return p[0] - half, p[0] + half, p[2], p[2] + float(item.Depth) * math.cos(a)
+        (x0, x1), z = item["x"], item["z"]
+        p, half = _cs_at(rel, ((x0 + x1) / 2.0, sum(item["y"]) / 2.0, z[0])), (x1 - x0) / 2.0
+        return p[0] - half, p[0] + half, p[2], p[2] + (z[1] - z[0]) * math.cos(a)
 
     def through_arc(self, w, p, tol):
         """(how far off, along) of the point p (metres, the world's plan) from a curved wall's Axis, along in metres from its start; None
@@ -2550,18 +2579,15 @@ class _WallForms:
         """Lay an opening of a curved wall, as create_opening drew it, at offset metres along it, width metres wide and z up."""
         m, (y0, y1) = self.arc_opening(arc, offset, width, z)
         self.set_local(opening.ObjectPlacement, m)
-        p = self.own(self.wall_box(opening), "SweptArea")
-        p.XDim, p.YDim = round(self.u(width), 9), round(y1 - y0, 9)
-        self.set_point(self.own(p, "Position"), "Location", (round(self.u(width) / 2.0, 9), round((y0 + y1) / 2.0, 9)))
+        self.set_hole(self.hole(opening), x=(0.0, self.u(width)), y=(y0, y1))
 
     def arc_opening_box(self, form, rel, item):
         """opening_box for a curved wall: the opening's extent along the wall's Axis, by its middle, and up (file units)."""
-        arc, p = form["arc"], item.SweptArea
-        mid = _cs_at(rel, (float(p.Position.Location.Coordinates[0]), 0.0, 0.0))
+        arc, (x0, x1), z = form["arc"], item["x"], item["z"]
+        mid = _cs_at(rel, ((x0 + x1) / 2.0, 0.0, 0.0))
         a = arc["sign"] * (math.atan2(mid[1] - arc["c"][1], mid[0] - arc["c"][0]) - arc["a0"])
-        along, half = (a % (2.0 * math.pi)) * arc["r"], float(p.XDim) / 2.0
-        z0 = rel[3][2] + _cs_axes(item.Position)[3][2]
-        return along - half, along + half, z0, z0 + float(item.Depth)
+        along, half = (a % (2.0 * math.pi)) * arc["r"], (x1 - x0) / 2.0
+        return along - half, along + half, rel[3][2] + z[0], rel[3][2] + z[1]
 
     @staticmethod
     def arc_outline(arc):
@@ -2610,6 +2636,14 @@ class _WallForms:
                 return values
             x = (box[1] - box[0]) * s / 2.0
             strip = 2.0 * (under(high, x) - under(low, x))
+            if self.hole(rel.RelatedOpeningElement)["round"]:  # as strips across the wall, each as wide as the circle at its height (Simpson's rule)
+                mid, turn = (box[2] + box[3]) / 2.0 * s, lambda z: math.asin(max(-1.0, min(1.0, z / x)))  # noqa: E731, B023
+                t0, t1 = turn(z0 * s - mid), turn(z1 * s - mid)
+                step = (t1 - t0) / 200.0
+                for i in range(201):
+                    c = x * math.cos(t0 + i * step)
+                    cut += step / 3.0 * (1.0 if i in (0, 200) else 4.0 if i % 2 else 2.0) * 2.0 * (under(high, c) - under(low, c)) * c
+                continue
             cut += strip * max(0.0, min(z1, box[3]) - max(z0, box[2])) * s
             if box[2] <= z0 + 1e-9 and box[3] >= z1 - 1e-9:
                 through += strip
@@ -2646,7 +2680,7 @@ class _WallForms:
             box = self.opening_box(o, wall)
             if box is None or self.is_recess(o):
                 return values
-            net = net.difference(rectangle(box[0], (box[2] - z0) / cos, box[1], (box[3] - z0) / cos))
+            net = net.difference(self.hole_side(o, box[0], (box[2] - z0) / cos, box[1], (box[3] - z0) / cos, 720))
         values.update({"NetSideArea": ("area", net.area * s * s), "NetVolume": ("volume", net.area * s * s * width)})
         if not (getattr(wall, "HasOpenings", None) or ()):
             values["NetFootprintArea"] = ("area", foot)
@@ -4059,18 +4093,21 @@ class _SolidForms:
         self.touch(slab)
 
     def edit_slab_opening(self, opening, slab, op):
-        """edit_element on an opening create_slab_opening made: outline ([x, y] corners in metres in the storey's plane) and, for a recess,
+        """edit_element on an opening create_slab_opening made: outline ([x, y] corners in metres in the storey's plane), a round one's diameter about its centre and, for a recess,
         its depth from the face it is cut from."""
         from shapely.geometry import Polygon
-        wrong = [k for k in self.EDITS["opening"] if op.get(k) is not None and k not in ("outline", "depth")]
+        wrong = [k for k in self.EDITS["opening"] if op.get(k) is not None and k not in ("outline", "depth", "diameter")]
         if wrong:
-            raise DataspatiumError("opening %s is in a slab, so it takes outline, depth or name, not %s" % (self.element_label(opening), ", ".join(wrong)))
+            raise DataspatiumError("opening %s is in a slab, so it takes outline, diameter, depth or name, not %s" % (self.element_label(opening), ", ".join(wrong)))
         h = next((h for h in self.slab_holes(slab) if h["opening"].id() == opening.id()), None)
         if h is None:
             raise self.cannot(opening, "it is not an opening of create_slab_opening's form in a slab the app reads", "create_slab_opening")
         f = self.slab_plane(slab)
-        if op.get("outline") is not None:
-            h["plan"] = self.slab_opening_plan({"outline": op["outline"]})
+        if op.get("outline") is not None or op.get("diameter") is not None:
+            circle = _cs_whole_circle(h["plan"])
+            if op.get("diameter") is not None and (circle is None or op.get("outline") is not None):
+                raise DataspatiumError("opening %s %s" % (self.element_label(opening), "is not round: give outline, not diameter" if circle is None else "takes outline or diameter, not both"))
+            h["plan"] = self.slab_opening_plan({"outline": op["outline"]} if op.get("outline") is not None else {"at": list(circle[0]), "diameter": op["diameter"]})
             local = Polygon(_cs_chords(self.plane_outline(f, h["plan"])))
             if not local.is_valid or local.area * self.scale ** 2 < 1e-6:
                 raise DataspatiumError("the opening's outline crosses itself or encloses no area")
@@ -4087,19 +4124,16 @@ class _SolidForms:
 
     def edit_recess(self, f, op):
         """The depth of a recess in a wall (opening_frame), from the face it is cut from."""
-        opening, wall, item, form = f["opening"], f["wall"], f["item"], f["form"]
+        opening, wall, hole, form = f["opening"], f["wall"], f["hole"], f["form"]
         if not self.is_recess(opening):
             raise DataspatiumError("opening %s goes through the wall and has no depth; delete it and make a recess with create_opening instead" % self.element_label(opening))
         depth = self.u(_cs_num(op, "depth", positive=True))
         if depth >= form["y1"] - form["y0"] - self.u(0.001):
             raise DataspatiumError("a recess %g m deep does not stop inside wall %s, %g m thick" % (op["depth"], self.element_label(wall), (form["y1"] - form["y0"]) * self.scale))
         y = _cs_compose(_cs_invert(_cs_placement(wall.ObjectPlacement)), _cs_placement(opening.ObjectPlacement))[3][1]
-        profile = self.own(item, "SweptArea")
-        cx, cy = [float(c) for c in profile.Position.Location.Coordinates][:2]
-        lo, hi = y + cy - float(profile.YDim) / 2.0, y + cy + float(profile.YDim) / 2.0
+        lo, hi = y + hole["y"][0], y + hole["y"][1]
         lo, hi = (form["y1"] - depth, hi) if hi > form["y1"] else (lo, form["y0"] + depth)
-        profile.YDim = round(hi - lo, 9)
-        self.set_point(self.own(profile, "Position"), "Location", (cx, round((lo + hi) / 2.0 - y, 9)))
+        self.set_hole(hole, y=(lo - y, hi - y))
 
 
     # -- form changes: stairs and terrains (P-74)
@@ -6668,7 +6702,7 @@ class _Shapes:
             if not f["upright"]:
                 raise DataspatiumError("%s lies, so it takes start and end; outline is a standing element's" % label)
             corners = self.shape_outline(op["outline"])
-        held, going, follow = self.ports_held(e, item), [], self.follows(op)
+        held, going, joints, follow = self.ports_held(e, item), [], [], self.follows(op)
         if follow and held["ports"]:
             up = 0.0 if base is None else base - f["base"]
             if f["upright"]:
@@ -6678,7 +6712,7 @@ class _Shapes:
                 a, b = (start, end) if any(laid) else (f["start"], [p + c * (depth - f["depth"]) for p, c in zip(f["end"], f["d"])])
                 moves = [[q[0] - p[0], q[1] - p[1], up] for p, q in ((f["start"], a), (f["end"], b))]
                 turned = abs((b[0] - a[0]) * f["d"][1] - (b[1] - a[1]) * f["d"][0]) > 1e-6 or (b[0] - a[0]) * f["d"][0] + (b[1] - a[1]) * f["d"][1] < 0
-            going = self.shape_follows(e, held, [_cs_turn(f["S"], d) for d in moves], turned)
+            going, joints = self.shape_follows(e, held, [_cs_turn(f["S"], d) for d in moves], turned)
         # The step is checked; now the element changes.
         if corners is not None:
             back = _cs_invert(f["M"])
@@ -6712,6 +6746,9 @@ class _Shapes:
         if held["ports"]:
             self.place_held_ports(e, item, held)
             self.carry_along(going)
+            for j in joints:
+                self.make_joint(j)
+            self.note_joints(joints)
             self.ends_apart(e, held, follow)
         self.touch(e)
 
@@ -7521,7 +7558,7 @@ class _FormsBack:
         for rel in getattr(wall, "HasOpenings", None) or ():
             o = rel.RelatedOpeningElement
             box = self.opening_box(o, wall)
-            if box is None or self.wall_box(o) is None or not self.placed_in(o, wall) or self.is_recess(o):
+            if box is None or not self.placed_in(o, wall) or self.is_recess(o):
                 raise DataspatiumError("opening %s in wall %s is not one create_opening made through it, so it does not follow the wall; ask the person what to do with it" % (self.element_label(o), label))
             width, z0, z1 = (box[1] - box[0]) * self.scale, box[2] * self.scale, box[3] * self.scale
             at = sense * ((box[0] + box[1]) / 2.0 - x0) * self.scale * length / was - width / 2.0
@@ -7547,7 +7584,7 @@ class _FormsBack:
             self.set_foot(form["item"], foot)
         self.replace_item(f["axis_rep"], f["axis_item"], self.arc_curve(arc["c"], arc["r"], arc["a0"], arc["sweep"]))
         for o, at, width, z, _ in placed:
-            before, loose, low = _cs_placement(o.ObjectPlacement), self.loose_fillings(o), _cs_axes(self.wall_box(o).Position)[3][2]
+            before, loose, low = _cs_placement(o.ObjectPlacement), self.loose_fillings(o), self.hole(o)["z"][0]
             self.set_arc_opening(o, arc, at, width, z - low * self.scale)
             self.follow(o, before, loose)
             for x in [r.RelatedBuildingElement for r in (getattr(o, "HasFillings", None) or ())]:
@@ -7601,12 +7638,9 @@ class _FormsBack:
         rep, axis = next((r, i) for r in wall.Representation.Representations if (r.RepresentationIdentifier or "") == "Axis" for i in r.Items)
         self.replace_item(rep, axis, self.m.createIfcPolyline([self.point(0.0, 0.0), self.point(round(u(length), 9), 0.0)]))
         for o, at, width, z, _ in placed:
-            before, loose, b = _cs_placement(o.ObjectPlacement), self.loose_fillings(o), self.wall_box(o)
-            low = _cs_axes(b.Position)[3][2]
-            self.set_local(o.ObjectPlacement, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [u(at), u(off), u(z) - low]])
-            p = self.own(b, "SweptArea")
-            p.XDim, p.YDim = round(u(width), 9), round(u(thickness + 0.04), 9)
-            self.set_point(self.own(p, "Position"), "Location", (round(u(width / 2.0), 9), 0.0))
+            before, loose, b = _cs_placement(o.ObjectPlacement), self.loose_fillings(o), self.hole(o)
+            self.set_local(o.ObjectPlacement, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [u(at), u(off), u(z) - b["z"][0]]])
+            self.set_hole(b, x=(0.0, u(width)), y=(-u(thickness / 2.0 + 0.02), u(thickness / 2.0 + 0.02)))
             self.follow(o, before, loose)
             for x in [r.RelatedBuildingElement for r in (getattr(o, "HasFillings", None) or ())]:
                 self.slid.add(x.id())
@@ -7970,7 +8004,7 @@ class _FillMoves:
         if not to.is_a("IfcWall") or self.edit_kind(to) != "wall":
             raise DataspatiumError("wall_id must name a wall, not %s %s" % (to.is_a(), self.element_label(to)))
         f = self.opening_frame(e)
-        opening, wall, item, fillings = f["opening"], f["wall"], f["item"], f["fillings"]
+        opening, wall, fillings = f["opening"], f["wall"], f["fillings"]
         if to.id() == wall.id():
             given = {k: op[k] for k in ("offset", "sill") if op.get(k) is not None}
             if not given:
@@ -7995,12 +8029,11 @@ class _FillMoves:
         thick = form["y1"] - form["y0"] if arc is None else None
         frame, half = self.fill_frame_in(opening, wall)
         flush = [self.flush_side(x, frame, half) for x in fillings]
-        body = item.SweptArea
-        cx, cy = [float(c) for c in body.Position.Location.Coordinates][:2]
-        lift = _cs_axes(item.Position)[3][2]
+        hole = self.hole(opening)
+        lift = hole["z"][0]
         if recess:
             rel = _cs_compose(_cs_invert(_cs_placement(wall.ObjectPlacement)), _cs_placement(opening.ObjectPlacement))
-            lo, hi = rel[3][1] + cy - float(body.YDim) / 2.0, rel[3][1] + cy + float(body.YDim) / 2.0
+            lo, hi = rel[3][1] + hole["y"][0], rel[3][1] + hole["y"][1]
             left = hi > f["form"]["y1"] - self.u(0.001)
             depth = f["form"]["y1"] - lo if left else hi - f["form"]["y0"]
             if depth >= thick - self.u(0.001):
@@ -8016,16 +8049,14 @@ class _FillMoves:
             self.set_arc_opening(opening, arc, offset, f["width"], sill - lift * s)
         else:
             middle = (form["y0"] + form["y1"]) / 2.0
-            at = (self.u(offset) - (cx - float(body.XDim) / 2.0), self.u(sill) - lift * math.cos(form["slant"]))
+            at = (self.u(offset) - hole["x"][0], self.u(sill) - lift * math.cos(form["slant"]))
             self.set_local(pl, self.lean_opening(form, at[0], 0.0, at[1]) if special else [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [at[0], middle, at[1]]])
-            p = self.own(item, "SweptArea")
             if recess:
                 y0, y1 = (thick / 2.0 - depth, thick / 2.0 + margin) if left else (-thick / 2.0 - margin, depth - thick / 2.0)
             else:
                 across = thick * math.cos(form["slant"]) / 2.0 + margin
                 y0, y1 = -across, across
-            p.YDim = round(y1 - y0, 9)
-            self.set_point(self.own(p, "Position"), "Location", (cx, round((y0 + y1) / 2.0, 9)))
+            self.set_hole(hole, y=(y0, y1))
         # What fills it goes along, flush with the face it was flush with.
         for x, m in loose:
             self.set_local(x.ObjectPlacement, _cs_compose(_cs_invert(_cs_placement(x.ObjectPlacement.PlacementRelTo)), _cs_compose(_cs_placement(pl), m)))
@@ -8063,12 +8094,12 @@ class _FillMoves:
         goes through it."""
         W, O = _cs_placement(getattr(wall, "ObjectPlacement", None)), _cs_placement(getattr(opening, "ObjectPlacement", None))
         form = self.wall_form(wall) if wall.is_a("IfcWall") else None
-        item = self.wall_box(opening)
+        item = self.hole(opening)
         box = self.opening_box(opening, wall) if form is not None and item is not None else None
         if box is not None and form["arc"] is not None:
             arc = form["arc"]
             y = arc["sign"] * (arc["r"] - (arc["left"] + arc["right"]) / 2.0)
-            return _cs_compose(O, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [float(item.SweptArea.Position.Location.Coordinates[0]), y, _cs_axes(item.Position)[3][2]]]), abs(arc["left"] - arc["right"]) / 2.0
+            return _cs_compose(O, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [sum(item["x"]) / 2.0, y, item["z"][0]]]), abs(arc["left"] - arc["right"]) / 2.0
         if box is not None:
             x, half = (box[0] + box[1]) / 2.0, (form["y1"] - form["y0"]) / 2.0
             if form["slant"]:
@@ -13510,18 +13541,26 @@ class _Pipes:
                 ids.add(other.id())
                 along.append(other)
                 todo.append(other)
-        for x in along:
-            host = self.nest_of(x)
-            if host is not None and host.id() not in ids or getattr(x, "FillsVoids", None):
-                raise DataspatiumError(self.KEEPS % self.full_label(x))
-        for x in along + [self.m.by_id(i) for i in ends]:
-            theirs = self.answering(x)
-            if theirs and not theirs & parties:
-                raise DataspatiumError("%s is connected to what moves and %s answers for it, so it does not go along; name it in ids too, or leave follow out" % (self.full_label(x), " and ".join(sorted(theirs))))
+        self.may_go_along(along, ids, parties)
+        self.may_change([self.m.by_id(i) for i in ends], parties)
         runs = [self.runnable(i, "what is connected") for i in ends]
         for run, end in zip(runs, ends.values()):
             self.stretch_run(run, end, d)
         return along, runs
+
+    def may_go_along(self, along, ids, parties):
+        """Refuse to take along what is nested in or fills something that stays, or what another party answers for."""
+        for x in along:
+            host = self.nest_of(x)
+            if host is not None and host.id() not in ids or getattr(x, "FillsVoids", None):
+                raise DataspatiumError(self.KEEPS % self.full_label(x))
+        self.may_change(along, parties)
+
+    def may_change(self, elements, parties):
+        for x in elements:
+            theirs = self.answering(x)
+            if theirs and not theirs & parties:
+                raise DataspatiumError("%s is connected to what moves and %s answers for it, so it does not go along; name it in ids too, or leave follow out" % (self.full_label(x), " and ".join(sorted(theirs))))
 
     KEEPS = "%s is connected to what moves and keeps its place, so the connection would come apart; name it in ids too, or leave follow out"
     TWO_WAYS = "%s is connected to both ends of %s, which do not move alike, so it cannot follow; leave follow out"
@@ -13699,28 +13738,225 @@ class _Pipes:
 
     def shape_follows(self, e, held, moves, turned):
         """What the ends of an element that changes take along (follow of edit_element), checked before anything changes: moves the
-        displacements of its foot and its far end (metres, in the project's axes). [(the displacement, the elements that go along whole,
-        the segments made longer or shorter)] for flow_following's."""
+        displacements of its foot and its far end (metres, in the project's axes). ([(the displacement, the elements that go along whole,
+        the segments made longer or shorter)] for flow_following's, the joints where a segment turns (turning_joint))."""
         at = {k: {p.id() for p, local, _ in held["ports"] if self.held_end(held, local) == k} for k in (0, 1)}
         if math.dist(*moves) < 5e-7:
             way = _cs_turn(_cs_placement(e.ObjectPlacement), held["body"][1])  # those on its side go with a move across it (place_held_ports)
             going = [(moves[0], {p.id() for p, _, _ in held["ports"]} if abs(_cs_dot(way, moves[0])) < 5e-7 else at[0] | at[1])]
         else:
             going = [(moves[k], at[k]) for k in (0, 1)]
+        joints = []
+        if turned:
+            E, s = _cs_placement(e.ObjectPlacement), self.scale
+            o, way, depth = held["body"]
+            ends = [[c * s + m for c, m in zip(_cs_at(E, [a + w * t for a, w in zip(o, way)]), by)] for t, by in zip((0.0, depth), moves)]
+            for p, q, other in self.flow_links(e):
+                if other.is_a("IfcFlowSegment") and not (e.is_a("IfcFlowSegment") and self.in_line(e, p, other, q)):
+                    continue  # its end goes with this one's, at whatever angle
+                j = self.turning_joint(e, p, q, other, {e.id()})
+                k = next((k for k in (0, 1) if p.id() in at[k]), None)
+                if k is None:
+                    raise DataspatiumError(self.STIFF % (self.full_label(e), self.full_label(other)))
+                out = _cs_unit([a - b for a, b in zip(ends[k], ends[1 - k])])
+                self.place_joint(j, ends[k], out, math.dist(*ends) if j["bend"] is not None else None)
+                joints.append(j)
+                going = [(d, ports - {p.id()}) for d, ports in going] + [(j["d"], {p.id()})]
+        return self.joints_follow([e], going, joints), joints
+
+    def joints_follow(self, moved, going, joints):
+        """[(d, along, runs)] of flow_following for each (d, ports) of going, refused where two of them, or one and a joint, reach the same."""
         out, seen = [], set()
-        stiff = [x for _, _, x in self.flow_links(e) if not x.is_a("IfcFlowSegment")] if turned else []
-        if stiff:
-            raise DataspatiumError("%s turns, and %s, connected to it, would no longer lie in its line; leave follow out, or make the fitting anew" % (self.full_label(e), self.full_label(stiff[0])))
         for d, ports in going:
-            if math.hypot(*d) < 5e-7:
+            if d is None or not ports or math.hypot(*d) < 5e-7:
                 continue
-            along, runs = self.flow_following([e], d, ports)
+            along, runs = self.flow_following(moved, d, ports)
             both = [x for x in along + [r["e"] for r in runs] if x.id() in seen]
             if both:
-                raise DataspatiumError(self.TWO_WAYS % (self.full_label(both[0]), self.full_label(e)))
+                raise DataspatiumError(self.TWO_WAYS % (self.full_label(both[0]), self.full_label(moved[0])))
             seen |= {x.id() for x in along} | {r["e"].id() for r in runs}
             out.append((d, along, runs))
+        whole = {x.id() for _, along, _ in out for x in along}
+        for j in joints:
+            if j["d"] is None and j["b"].id() in whole:
+                raise DataspatiumError(self.TWO_WAYS % (self.full_label(j["b"]), self.full_label(moved[0])))
         return out
+
+    # -- joints where a segment turns (P-1567, 1.87.0)
+    STIFF = "%s turns, and %s, connected to it, would no longer lie in its line; name it in ids too where there are ids, leave follow out, or make the fitting anew"
+    MEETS = 0.25  # how much of its length what turns may gain or lose at an end to meet a segment that keeps its line
+
+    def port_place(self, p):
+        """Where a port is (project's coordinates, metres), or None."""
+        m = _cs_placement(getattr(p, "ObjectPlacement", None))
+        return None if m is None else [c * self.scale for c in m[3]]
+
+    def port_end(self, run, port):
+        """The end (0 or -1) of a world_run at a port, or None."""
+        at = self.port_place(port)
+        return None if at is None else next((k for k in (0, -1) if math.dist(at, run["pts"][k]) < 0.002), None)
+
+    def round_bend(self, e):
+        """The world_run of a fitting drawn as one round bend, as create_fitting draws it; None for anything else."""
+        if not e.is_a("IfcFlowFitting"):
+            return None
+        try:
+            run = self.world_run(e)
+        except DataspatiumError:
+            return None
+        return run if run["bend"] is not None and len(run["pts"]) == 3 else None
+
+    def in_line(self, a, pa, b, pb):
+        """Whether two segments connected at these ports run on in one line there."""
+        ways = []
+        for e, p in ((a, pa), (b, pb)):
+            try:
+                run = self.world_run(e)
+            except DataspatiumError:
+                return False
+            end = self.port_end(run, p)
+            if end is None:
+                return False
+            ways.append(self.run_outward(run, end))
+        return self.straight_on(*ways)
+
+    @staticmethod
+    def straight_on(da, db):
+        """Whether two outward directions that meet make a turn of less than half a degree, which needs no bend."""
+        return _cs_dot(da, db) < -math.cos(math.radians(0.5))
+
+    def turning_joint(self, e, p, q, other, ids):
+        """Where e, one of those that turn (ids), is connected at its port p to the port q of another that does not turn: the segments a, which
+        turns, and b, which does not, the ends i and j where they meet, the bend between them (None when they meet without one), the corner
+        of their lines, reach (from it to a's end) and straight, whether they run on in one line. Refused for what cannot be bent."""
+        a, pa, b, pb, bend = e, p, other, q, None
+        if e.is_a("IfcFlowSegment") and not other.is_a("IfcFlowSegment"):
+            bend = self.round_bend(other)
+            far = [x for x in self.flow_links(other) if x[2].id() != e.id()] if bend is not None else []
+            b, pb = (far[0][2], far[0][1]) if len(far) == 1 else (None, None)
+        elif other.is_a("IfcFlowSegment") and not e.is_a("IfcFlowSegment"):
+            bend = self.round_bend(e)
+            near = [x for x in self.flow_links(e) if x[2].id() != other.id()] if bend is not None else []
+            a, pa = (near[0][2], near[0][1]) if len(near) == 1 and near[0][2].id() in ids else (None, None)
+        if any(x is None or not x.is_a("IfcFlowSegment") for x in (a, b)):
+            keeps = not (other.is_a("IfcFlowFitting") or other.is_a("IfcFlowController") or other.is_a("IfcFlowSegment"))
+            raise DataspatiumError(self.KEEPS % self.full_label(other) if keeps else self.STIFF % (self.full_label(e), self.full_label(other)))
+        ra, rb = self.runnable(a.id(), "what turns"), self.runnable(b.id(), "what is connected")
+        i, k = self.port_end(ra, pa), self.port_end(rb, pb)
+        if i is None or k is None:
+            raise DataspatiumError(self.STIFF % (self.full_label(e), self.full_label(other)))
+        corner = bend["pts"][1] if bend is not None else ra["pts"][i]
+        return {"a": a, "b": b, "i": i, "j": k, "port": p, "bend": bend, "fitting": None if bend is None else other if a is e else e, "corner": corner, "reach": math.dist(corner, ra["pts"][i]),
+                "straight": bend is None and self.straight_on(self.run_outward(ra, i), self.run_outward(rb, k)), "lengths": (ra["length"], rb["length"]),
+                "first": bend is None or math.dist(bend["pts"][0], ra["pts"][i]) <= math.dist(bend["pts"][-1], ra["pts"][i]), "d": None}
+
+    def place_joint(self, j, end, out, length):
+        """Where a joint comes when a's end goes to `end`, running outward along `out`: b keeps its line where a's new line meets it with no more
+        than MEETS of a's length gained or lost (d None; length None: never), else b goes along by j["d"]."""
+        corner = [c + j["reach"] * w for c, w in zip(end, out)]
+        if length is not None:
+            b = self.world_run(j["b"])
+            far, way = b["pts"][1 if j["j"] == 0 else -2], self.run_outward(b, j["j"])
+            got = self.meeting(end, out, b["pts"][j["j"]], way)
+            if got is not None and got[0] <= self.AXIS_GAP:
+                at = [(x + y) / 2.0 for x, y in zip(got[1], got[2])]
+                turn = math.acos(max(-1.0, min(1.0, -_cs_dot(out, way))))
+                room = (j["bend"]["bend"] if j["bend"] is not None else 0.0) * math.tan(min(turn, math.radians(self.MAX_PATH_TURN)) / 2.0) + self.MIN_RUN
+                if abs(_cs_dot([x - y for x, y in zip(at, corner)], out)) <= self.MEETS * length and _cs_dot([x - y for x, y in zip(at, far)], way) > room:
+                    return
+        d = [x - y for x, y in zip(corner, j["corner"])]
+        j["d"] = d if math.hypot(*d) >= 5e-7 else None
+
+    def make_joint(self, j):
+        """A joint made anew when a has turned and b has gone along or kept its line: their ends meet where their lines do, the bend between them
+        keeps its GlobalId and its radius and gets the new angle, and a bend is put in where they ran on in one line before."""
+        a, b, i, k, fitting = self.runnable(j["a"].id()), self.runnable(j["b"].id()), j["i"], j["j"], j["fitting"]
+        da, db = self.run_outward(a, i), self.run_outward(b, k)
+        la, lb = self.full_label(j["a"]), self.full_label(j["b"])
+        if fitting is None:
+            if self.straight_on(da, db):
+                if math.dist(a["pts"][i], b["pts"][k]) > self.AXIS_GAP:
+                    raise DataspatiumError("%s would no longer meet %s, though they are connected; leave follow out" % (lb, la))
+                return
+            got = self.meeting(a["pts"][i], da, b["pts"][k], db)
+            if got is None or got[0] > self.AXIS_GAP:
+                raise DataspatiumError("%s would no longer meet %s, though they are connected; leave follow out" % (lb, la))
+            corner = [(x + y) / 2.0 for x, y in zip(got[1], got[2])]
+            for run, end in ((a, i), (b, k)):
+                if math.dist(run["pts"][end], corner) > 1e-6:
+                    self.cut_run(run, end, corner)
+                    self.write_run(run)
+            if j["straight"]:
+                e = self.make_fitting({"kind": "bend"}, "bend", [a, b], False)
+                self.note_once("%s was put in between %s and %s, which ran on in one line before" % (self.full_label(e), la, lb))
+        else:
+            runs = [(a, i), (b, k)] if j["first"] else [(b, k), (a, i)]
+            got = self.fit_bend({"radius": j["bend"]["bend"]}, [x for x, _ in runs], [n for _, n in runs], j["bend"]["profile"])
+            before = math.degrees(math.acos(max(-1.0, min(1.0, _cs_dot(*[_cs_unit([y - x for x, y in zip(p, q)]) for p, q in zip(j["bend"]["pts"], j["bend"]["pts"][1:])])))))
+            for run, end, point in got["ends"]:
+                self.cut_run(run, end, point)
+                self.write_run(run)
+            pl = fitting.ObjectPlacement
+            frame = [list(v) for v in got["frame"]] + [[self.u(c) for c in got["at"]]]
+            self.set_local(pl, _cs_compose(_cs_invert(_cs_placement(pl.PlacementRelTo)), frame))
+            back = _cs_invert(frame[:3] + [list(got["at"])])
+            self.redraw(fitting.Representation, got["draw"](lambda p: _cs_at(back, p), lambda v: _cs_turn(back, v)))
+            for p, _, other in self.flow_links(fitting):
+                run, _, point = got["ends"][0 if other.id() == got["ends"][0][0]["e"].id() else 1]
+                if self.movable(p):
+                    self.set_local(p.ObjectPlacement, _cs_compose(_cs_invert(_cs_placement(p.ObjectPlacement.PlacementRelTo)), _cs_placement(p.ObjectPlacement)[:3] + [[self.u(c) for c in point]]))
+                    way = self.port_way(run["e"], point)
+                    self.aim_port(p, ([-c for c in way[0]], way[1]) if way else None)
+            self.touch(fitting)
+            after = math.degrees(got["angle"])
+            if abs(after - before) > 0.01:
+                self.note_once("%s was made anew with its radius and turns %.3g degrees, %.3g before" % (self.full_label(fitting), after, before))
+
+    def note_joints(self, joints):
+        changed = {}
+        for j in joints:
+            for e, was in zip((j["a"], j["b"]), j["lengths"]):
+                if abs(self.world_run(e)["length"] - was) > 0.0005:
+                    changed[e.id()] = self.full_label(e)
+        if changed:
+            self.note_once("%s became longer or shorter to meet what they are connected to" % _ifc_list(list(changed.values()), 10))
+
+    def turning_ports(self, flow, T):
+        """The links (element, port, the port it is connected to, the element that is on) from elements that turn by T (a matrix in metres) to
+        others, where the port does not keep both its place and its direction."""
+        ids, out = {e.id() for e in flow}, []
+        for e in flow:
+            for p, q, other in self.flow_links(e):
+                at = self.port_place(p)
+                way = self.port_way(e, at) if at is not None and other.id() not in ids else None
+                if other.id() not in ids and not (way is not None and math.dist(at, _cs_at(T, at)) < 0.0005 and math.dist(way[0], _cs_turn(T, way[0])) < 1e-6):
+                    out.append((e, p, q, other))
+        return out
+
+    def turn_following(self, flow, T):
+        """What a turn T (a matrix in metres) of distribution elements takes along (follow of rotate_elements): ([the elements that turn with
+        them: fittings and valves connected to nothing else, and segments between them], [(d, along, runs)], the joints). What is connected
+        keeps its line where the turned segment can meet it (place_joint), else goes along through the network (flow_following)."""
+        parties, added, ids, grew = set().union(*(self.answering(e) for e in flow)), [], {e.id() for e in flow}, True
+        while grew:
+            grew = False
+            for _, _, _, other in self.turning_ports(flow + added, T):
+                links = self.flow_links(other)
+                held = other.is_a("IfcFlowFitting") or other.is_a("IfcFlowController") or other.is_a("IfcFlowSegment") and len(links) > 1
+                if held and other.id() not in ids and self.movable(other) and all(x.id() in ids for _, _, x in links):
+                    ids.add(other.id())
+                    added.append(other)
+                    grew = True
+        self.may_go_along(added, ids, parties)
+        joints, going = [], []
+        for e, p, q, other in self.turning_ports(flow + added, T):
+            j = self.turning_joint(e, p, q, other, ids)
+            run = self.world_run(j["a"])
+            self.place_joint(j, _cs_at(T, run["pts"][j["i"]]), _cs_turn(T, self.run_outward(run, j["i"])), math.dist(run["pts"][j["i"]], run["pts"][1 if j["i"] == 0 else -2]))
+            joints.append(j)
+            going.append((j["d"], {p.id()}))
+        self.may_change([x for j in joints for x in (j["b"], j["fitting"]) if x is not None and x.id() not in ids], parties)
+        return added, self.joints_follow(flow + added, going, joints), joints
 
     def carry_along(self, going):
         """The elements and segments of shape_follows moved and drawn anew."""
@@ -13855,6 +14091,10 @@ class _Pipes:
         for key, only in (("radius", ("bend",)), ("length", ("transition", "tee"))):
             if op.get(key) is not None and kind not in only:
                 raise DataspatiumError("%s is for a %s; leave it null for a %s" % (key, " or a ".join(only), kind))
+        self.make_fitting(op, kind, runs)
+
+    def make_fitting(self, op, kind, runs, ref=True):
+        """The fitting of create_fitting between runs (runnable); without a ref when another operation puts it in."""
         first = runs[0]["e"]
         cls = next((v for k, v in self.FITTING_CLASSES.items() if first.is_a(k)), "IfcFlowFitting")
         if self.m.schema != "IFC2X3" and cls == "IfcFlowFitting":
@@ -13885,7 +14125,7 @@ class _Pipes:
         e.Representation = self.m.createIfcProductDefinitionShape(None, None, got["draw"](lambda p: _cs_at(back, p), lambda v: _cs_turn(turned, v)))
         if box is not None:
             self.contain(e, box)
-        self.register(e, box)
+        self.register(e, box, ref=ref)
         if typ is not None:
             self.relate_type(e, typ)
         self.fitting_like(e, first, typ)
@@ -13908,6 +14148,7 @@ class _Pipes:
             ends.append((run, port, point, ("In", "Out", "Branch")[n]))
         for run, port, point, name in ends:
             self.fit_port(e, run, port, point, name)
+        return e
 
     def fitting_like(self, e, segment, typ):
         """The fitting's material (its type's, or the segment's own material when it is one) and its groups and systems, as the segment's."""
@@ -13973,9 +14214,10 @@ class _Pipes:
         a, b = [p[k] + d[k] * s for k in range(3)], [q[k] + e[k] * t for k in range(3)]
         return math.dist(a, b), a, b
 
-    def fit_bend(self, op, runs):
+    def fit_bend(self, op, runs, ends=None, profile=None):
+        """A round bend between two runs, at the ends given or those nearest each other, with a profile of its own or a copy of the first's."""
         a, b = runs
-        i, j = self.near_ends(a, b)
+        i, j = ends or self.near_ends(a, b)
         da, db = self.run_outward(a, i), self.run_outward(b, j)
         got = self.meeting(a["pts"][i], da, b["pts"][j], db)
         labels = "%s and %s" % (self.element_label(a["e"]), self.element_label(b["e"]))
@@ -14005,8 +14247,8 @@ class _Pipes:
         for run, e, p in ((a, i, start), (b, j, end)):
             self.cut_run(dict(run), e, p)
         import ifcopenshell.util.element as el
-        return {"at": start, "frame": (da, xa, y), "ends": [(a, i, start), (b, j, end)],
-                "draw": lambda P, V: self.run_shape([P(start), P(corner), P(end)], V(xa), el.copy_deep(self.m, a["profile"]), radius)}
+        return {"at": start, "frame": (da, xa, y), "ends": [(a, i, start), (b, j, end)], "angle": angle,
+                "draw": lambda P, V: self.run_shape([P(start), P(corner), P(end)], V(xa), profile or el.copy_deep(self.m, a["profile"]), radius)}
 
     def fit_transition(self, op, runs):
         a, b = runs
@@ -18974,6 +19216,13 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
     Since 1.86.1 (catalogue 1.75.0), a changed behaviour:
         a wall's Axis is written in Plan/Axis only when the file has a Plan context, else in Model/Axis (wall_axis_context); a client gives a
         new model its Plan context from the start with new_plan_contexts.
+
+    Since 1.87.0 (catalogue 1.76.0), with no new operation, new fields:
+        diameter of create_opening, create_slab_opening and edit_element, a round opening or recess with an IfcCircleProfileDef (hole, bore).
+        follow of rotate_elements: what is connected to a pipe that turns meets it still (turn_following, make_joint).
+    and changed behaviours:
+        follow of edit_element, for a pipe that turns, gives a bend its new angle and puts one in where two ran on in one line.
+        set_properties writes a bounded value of a set point alone (IFC4 and later).
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
@@ -20729,8 +20978,12 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         if typed is not None:
             fill = typed["fill"]
         offset = _cs_num(op, "offset", 0.0)
-        width = typed["width"] if typed else _cs_num(op, "width", 0.9, positive=True)
-        height = typed["height"] if typed else _cs_num(op, "height", 2.1, positive=True)
+        bore = _cs_num(op, "diameter", positive=True) if op.get("diameter") is not None else None
+        if bore is not None and (fill or op.get("width") is not None or op.get("height") is not None):
+            raise DataspatiumError("a round opening holds no door or window; leave fill and type null, or give width and height instead of diameter" if fill else "give diameter for a round opening, or width and height, not both")
+        width = bore or (typed["width"] if typed else _cs_num(op, "width", 0.9, positive=True))
+        height = bore or (typed["height"] if typed else _cs_num(op, "height", 2.1, positive=True))
+        draw = self.box if bore is None else lambda w, across, h, x, y, z: self.bore(w, y, y + across)  # noqa: E731
         sill = _cs_num(op, "sill", 0.0)
         thickness = self.wall_thickness(wall)
         storey = self.container(wall)
@@ -20749,12 +21002,12 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
             opening.ObjectPlacement = self.placement(wall.ObjectPlacement, self.u(offset), cy if recess is None else 0, self.u(sill))
         margin = self.u(0.02)
         if special and form["arc"] is not None:
-            opening.Representation = self.box(self.u(width), span[1] - span[0], self.u(height), 0, span[0], 0)
+            opening.Representation = draw(self.u(width), span[1] - span[0], self.u(height), 0, span[0], 0)
         elif recess is None:
-            opening.Representation = self.box(self.u(width), thickness + 2 * margin, self.u(height), 0, -thickness / 2.0 - margin, 0)
+            opening.Representation = draw(self.u(width), thickness + 2 * margin, self.u(height), 0, -thickness / 2.0 - margin, 0)
         else:  # from the face on its side into the wall, and out past that face as an opening through reaches past both
             depth, face, left = recess
-            opening.Representation = self.box(self.u(width), depth + margin, self.u(height), 0, face - depth if left else face - margin, 0)
+            opening.Representation = draw(self.u(width), depth + margin, self.u(height), 0, face - depth if left else face - margin, 0)
         if recess is not None and self.m.schema == "IFC2X3":
             opening.ObjectType = "Recess"  # IFC2X3 has no PredefinedType here; its documentation names the kind in ObjectType
         self.predefined(opening, "RECESS" if recess else "OPENING")
@@ -20887,17 +21140,22 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
 
     def slab_opening_plan(self, op):
         """create_slab_opening's outline as (x, y) corners in metres in the storey's plane: outline, or the rectangle from at (its
-        corner of the least x and y) width along x and length along y."""
+        corner of the least x and y) width along x and length along y, or the circle diameter across about at (1.87.0), as two arcs."""
         outline, at = op.get("outline"), op.get("at")
         if op.get("clear_height") is not None or op.get("margin") is not None:
             raise DataspatiumError("clear_height and margin are for the opening of a stair: give stair too")
+        if op.get("diameter") is not None:
+            if at is None or outline is not None or op.get("width") is not None or op.get("length") is not None:
+                raise DataspatiumError("a round opening takes at, its centre, and diameter; leave outline, width and length null")
+            (x, y), r = _cs_xy(at, "at"), _cs_num(op, "diameter", positive=True) / 2.0
+            return [(x + r, y, x, y + r), (x - r, y, x, y - r)]
         if outline is not None and (at is not None or op.get("width") is not None or op.get("length") is not None):
             raise DataspatiumError("give outline, or at with width and length, not both")
         if outline is not None:
             pts = self.outline_corners(outline)
             while len(pts) > 1 and pts[-1][:2] == pts[0][:2]:
                 pts.pop()
-            if len({p[:2] for p in pts}) < 3:
+            if len({p[:2] for p in pts}) < 3 and _cs_whole_circle(pts) is None:
                 raise DataspatiumError("an outline needs at least three different corners")
             if len(pts) > self.MAX_OUTLINE:
                 raise DataspatiumError("an outline has at most %d corners" % self.MAX_OUTLINE)
@@ -21001,7 +21259,11 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         P = f["plane"]
         position = self.m.createIfcAxis2Placement3D(self.point(*[round(c, 9) for c in _cs_at(P, (0.0, 0.0, w0))]),
                                                     self.direction(*[round(c, 12) for c in P[2]]), self.direction(*[round(c, 12) for c in P[0]]))
-        profile = self.m.createIfcArbitraryClosedProfileDef("AREA", None, self.outline_curve(local))
+        circle = _cs_whole_circle(local)
+        if circle is not None:
+            profile = self.m.createIfcCircleProfileDef("AREA", None, self.m.createIfcAxis2Placement2D(self.point(*[round(c, 9) for c in circle[0]]), None), round(circle[1], 9))
+        else:
+            profile = self.m.createIfcArbitraryClosedProfileDef("AREA", None, self.outline_curve(local))
         return self.m.createIfcExtrudedAreaSolid(profile, position, self.direction(0, 0, 1), round(w1 - w0, 9))
 
     def slab_holes(self, slab):
@@ -21032,7 +21294,7 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         return out
 
     def slab_hole(self, opening, slab, f):
-        """(outline, w0, w1) of an opening in a slab (slab_plane f) whose body is one profile with straight edges extruded at right
+        """(outline, w0, w1) of an opening in a slab (slab_plane f) whose body is one profile with straight edges, or a circle, extruded at right
         angles to the slab's profile plane: the outline (shapely, in the plane's coordinates) and the stretch along the plane's normal
         it fills, in file units; None for another form."""
         from shapely.geometry import Polygon
@@ -21047,7 +21309,8 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         d = _cs_unit(_cs_turn(X, [float(c) for c in item.ExtrudedDirection.DirectionRatios]))
         if d is None or abs(abs(X[2][2]) - 1.0) > 1e-6 or abs(abs(d[2]) - 1.0) > 1e-6:
             return None
-        pts = [_cs_at(X, (x, y, 0.0)) for x, y in _cs_profile_points(item.SweptArea)]
+        flat = _cs_chords(_cs_circle_corners(item.SweptArea)) if item.SweptArea.is_a() == "IfcCircleProfileDef" else _cs_profile_points(item.SweptArea)
+        pts = [_cs_at(X, (x, y, 0.0)) for x, y in flat]
         if len(pts) < 3:
             return None
         poly = Polygon([(p[0], p[1]) for p in pts])
@@ -21060,7 +21323,7 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
     def hole_corners(self, opening, f):
         """The corners, with its arcs, of an opening that slab_hole reads, in the plane of the slab's profile; None for one without arcs."""
         item = next(r for r in opening.Representation.Representations if r.RepresentationIdentifier == "Body").Items[0]
-        corners = _cs_curve_corners(getattr(item.SweptArea, "OuterCurve", None))
+        corners = _cs_profile_corners(item.SweptArea)
         if not corners or not _cs_curved(corners):
             return None
         X = _cs_compose(_cs_invert(f["world"]), _cs_compose(_cs_placement(opening.ObjectPlacement), _cs_axes(item.Position)))
@@ -23224,13 +23487,37 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         their storey's plane), as transform_elements moves them: a door or a window turns with its opening and its wall, what is
         placed in another turned element follows it, the spatial structure is refused, a turned wall is joined anew and the spaces
         along it fitted, and an opening that turns without its wall must stay within it (relocate). The placement is turned, so the
-        shape stays the element's own."""
+        shape stays the element's own. With follow (1.87.0) what is connected to a pipe, duct or cable that turns stays connected: it keeps
+        its line where the turned one can meet it by becoming longer or shorter, else it goes along through the network; bends get their
+        new angle, and a bend is put in where two ran on in one line (turn_following); without follow what no longer meets is noted."""
         angle = _cs_num(op, "angle", unit="degrees")
         if not math.isfinite(angle) or abs(math.remainder(angle, 360.0)) < 1e-9:
             raise DataspatiumError("angle is a whole turn: nothing would turn")
         about = _cs_xy(op.get("about"), "about")
         a, c = math.radians(angle), (self.u(about[0]), self.u(about[1]))
-        self.relocate(self.relocating(op, "turned", "turn"), lambda e, plane: self.turn(e, plane, c, a), "turn")
+        moved, follow = self.relocating(op, "turned", "turn"), self.follows(op)
+        flow = [e for e in moved if e.is_a("IfcDistributionElement") and not e.is_a("IfcPort")]
+        added, going, joints, base = [], [], [], self.plane_of(flow[0]) if flow else None
+        if flow:
+            m = base[:3] + [[x * self.scale for x in base[3]]]
+            T = _cs_compose(m, _cs_compose([[math.cos(a), math.sin(a), 0.0], [-math.sin(a), math.cos(a), 0.0], [0.0, 0.0, 1.0],
+                                            [about[0] - math.cos(a) * about[0] + math.sin(a) * about[1], about[1] - math.sin(a) * about[0] - math.cos(a) * about[1], 0.0]], _cs_invert(m)))
+            if follow:
+                added, going, joints = self.turn_following(flow, T)
+            else:
+                self.note_apart(moved, {p.id() for _, p, _, _ in self.turning_ports(flow, T)})
+        if follow and not any(self.flow_links(e) for e in flow):
+            self.note_once("follow takes along what is connected to a pipe, duct or cable that turns; nothing here does")
+        extra = added + [p for e in flow + added for p in self.own_ports(e) if self.movable(p) and not self.placed_in(p, e)]  # placed in the storey by another program
+        extra = [e for e in extra if all(e.id() != x.id() for x in moved)]
+        own = {e.id() for e in extra}
+        self.relocate(moved + extra, lambda e, plane: self.turn(e, base if e.id() in own else plane, c, a), "turn")
+        if added:
+            self.note_once("%s went along, connected to what turned" % _ifc_list([self.full_label(x) for x in added], 10))
+        self.carry_along(going)
+        for j in joints:
+            self.make_joint(j)
+        self.note_joints(joints)
 
     def turn(self, e, plane, centre, angle):
         """Turn e's placement (movable) by angle (radians, counter-clockwise) about the vertical line through centre, a point (file
@@ -24087,11 +24374,11 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
     def opening_outside(self, opening, wall):
         """How an opening of create_opening's form (opening_box) reaches out of its wall's body of create_wall's form (wall_box): past
         its ends, above its top or below its base, or off its thickness; None when it lies within, or when either is of another form."""
-        form, item = self.wall_form(wall), self.wall_box(opening)
+        form, item = self.wall_form(wall), self.hole(opening)
         box = self.opening_box(opening, wall) if form is not None and item is not None else None
         if box is None:
             return None
-        s, tol, q = self.scale, self.u(0.001), item.SweptArea
+        s, tol = self.scale, self.u(0.001)
         if form["arc"] is None:
             x0, x1, y0, y1 = min(form["lo"]), max(form["hi"]), form["y0"], form["y1"]
         else:
@@ -24100,7 +24387,7 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         z0, z1 = form["base"], form["base"] + form["height"]
         cy = (y0 + y1) / 2.0 if form["arc"] is None else 0.0
         rel = _cs_compose(_cs_invert(_cs_placement(wall.ObjectPlacement)), _cs_placement(opening.ObjectPlacement))
-        oy = rel[3][1] + float(q.Position.Location.Coordinates[1])
+        oy = rel[3][1] + sum(item["y"]) / 2.0
         label = "wall #%d %r" % (wall.id(), _ifc_text(wall.Name) or "")
         if box[0] < x0 - tol or box[1] > x1 + tol:
             return "reach past the ends of %s (%.4g to %.4g m along it, whose body runs from %.4g to %.4g m)" % (label, box[0] * s, box[1] * s, x0 * s, x1 * s)
@@ -24108,7 +24395,7 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
             return "reach above or below %s (%.4g to %.4g m up in a body from %.4g to %.4g m)" % (label, box[2] * s, box[3] * s, z0 * s, z1 * s)
         if form["arc"] is not None or form["slant"] != 0.0:
             return None  # an opening of a curved or a leaning wall is laid through it (arc_opening, lean_opening)
-        low, high = oy - float(q.YDim) / 2.0 > y0 + tol, oy + float(q.YDim) / 2.0 < y1 - tol
+        low, high = rel[3][1] + item["y"][0] > y0 + tol, rel[3][1] + item["y"][1] < y1 - tol
         if self.is_recess(opening) and low and high:
             return "no longer reach a face of %s, %.4g m off its axis" % (label, (oy - cy) * s)
         if not self.is_recess(opening) and (low or high):
@@ -24353,9 +24640,9 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
 
     # -- edit_element (recommendation 7 of the Praxi study, 17 of the native IFC study)
     EDITS = {"wall": ("start", "end", "through", "thickness", "height", "slant", "base", "straight", "type"), "slab": ("outline", "thickness", "slope", "falls", "level", "top", "type"),
-             "opening": ("offset", "width", "height", "sill", "outline", "depth"), "stair": ("start", "end", "width", "base", "stair"), "terrain": ("heights",), "roof": ("outline", "pitch", "pitches", "overhang", "base"), "handrail": ("railing",),
+             "opening": ("offset", "width", "height", "sill", "outline", "depth", "diameter"), "stair": ("start", "end", "width", "base", "stair"), "terrain": ("heights",), "roof": ("outline", "pitch", "pitches", "overhang", "base"), "handrail": ("railing",),
              "shape": ("shape", "outline", "start", "end", "base")}
-    EDIT_FIELDS = ("name", "start", "end", "through", "thickness", "height", "slant", "type", "outline", "slope", "top", "offset", "width", "sill", "depth", "stair", "heights", "pitch", "pitches", "overhang", "base", "shape", "straight", "falls", "level", "railing")
+    EDIT_FIELDS = ("name", "start", "end", "through", "thickness", "height", "slant", "type", "outline", "slope", "top", "offset", "width", "sill", "depth", "stair", "heights", "pitch", "pitches", "overhang", "base", "shape", "straight", "falls", "level", "railing", "diameter")
 
     def op_edit_element(self, op):
         """Change an existing element in place and keep its GlobalId. The fields given (not null) must be name or those of the element's
@@ -24592,7 +24879,7 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         plan, faces = [], {}
         for rel in getattr(wall, "HasOpenings", None) or ():
             o = rel.RelatedOpeningElement
-            box, item, opl = self.opening_box(o, wall), self.wall_box(o), getattr(o, "ObjectPlacement", None)
+            box, item, opl = self.opening_box(o, wall), self.hole(o), getattr(o, "ObjectPlacement", None)
             inside = self.movable(o) and opl.PlacementRelTo is not None and opl.PlacementRelTo.id() == wall.ObjectPlacement.id()
             label = "opening #%d %r" % (o.id(), _ifc_text(o.Name) or "")
             if box is None or item is None:  # of another form, as Bonsai draws one (1.42.0): it moves with the wall as it is
@@ -24610,7 +24897,7 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
             if self.is_recess(o) and item is not None:  # the side of the wall's middle it is cut from, so it keeps its face and depth
                 if slant:
                     raise DataspatiumError("%s is a recess, which is cut only in a wall that stands upright; leave slant null, or ask the person what to do with it" % label)
-                faces[o.id()] = 1.0 if oy + float(item.SweptArea.Position.Location.Coordinates[1]) > middle else -1.0
+                faces[o.id()] = 1.0 if oy + sum(item["y"]) / 2.0 > middle else -1.0
             nx, ny = ox, oy
             if moving and mirror:  # its box runs as far from the new start as it ran from the old end
                 sense = 1.0 if line[1][0] >= line[0][0] else -1.0
@@ -24664,9 +24951,7 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
             if lie is not None:
                 now = self.wall_form(wall)
                 self.set_local(o.ObjectPlacement, self.lean_opening(now, lie[0], 0.0, lie[1]))
-                q = self.own(item, "SweptArea")
-                q.YDim = round(self.u(thickness + 2.0 * 0.02), 9)
-                self.set_point(self.own(q, "Position"), "Location", (float(q.Position.Location.Coordinates[0]), 0.0))
+                self.set_hole(item, y=(-self.u(thickness / 2.0 + 0.02), self.u(thickness / 2.0 + 0.02)))
                 self.follow(o, before, loose)
                 self.touch(o)
                 continue
@@ -24674,17 +24959,11 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
                 self.set_point(self.own(o.ObjectPlacement, "RelativePlacement"), "Location", [round(c, 9) for c in at])
                 self.follow(o, before, loose)
             if resizing and item is not None and self.is_recess(o):  # as deep as it was, from the face it was cut from
-                q = self.own(item, "SweptArea")
-                c = [float(v) for v in q.Position.Location.Coordinates]
-                c[1] += faces[o.id()] * (self.u(thickness) - self.u(f["thickness"])) / 2.0 + across
-                self.set_point(self.own(q, "Position"), "Location", [round(v, 9) for v in c])
+                k = faces[o.id()] * (self.u(thickness) - self.u(f["thickness"])) / 2.0 + across
+                self.set_hole(item, y=(item["y"][0] + k, item["y"][1] + k))
             elif resizing and item is not None:  # create_opening's box through the wall: as much wider, and across with its middle
-                q = self.own(item, "SweptArea")
-                q.YDim = round(float(q.YDim) + self.u(thickness) - self.u(f["thickness"]), 9)
-                if abs(across) > 1e-12:
-                    c = [float(v) for v in q.Position.Location.Coordinates]
-                    c[1] += across
-                    self.set_point(self.own(q, "Position"), "Location", [round(v, 9) for v in c])
+                k = (self.u(thickness) - self.u(f["thickness"])) / 2.0
+                self.set_hole(item, y=(item["y"][0] - k + across, item["y"][1] + k + across))
             if moving or resizing:
                 self.touch(o)
         if typ is not None:
@@ -24869,7 +25148,7 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
 
     def opening_frame(self, e):
         """An opening of create_opening's form in a wall of create_wall's form, or the door or window in it, as edit_element reads it:
-        the opening, its wall, its body (wall_box), its doors and windows, its offset from the wall's start, width, sill above the
+        the opening, its wall, its body (hole), its doors and windows, its offset from the wall's start, width, sill above the
         wall's base and height (metres), and the extent of the wall's body along it and up (bx0, bx1, bz0, bz1, metres); else the refusal
         of cannot."""
         s = self.scale
@@ -24878,7 +25157,7 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
             raise self.cannot(e, "it fills no opening", "create_opening")
         wall = next((r.RelatingBuildingElement for r in (getattr(opening, "VoidsElements", None) or ())), None)
         box = self.opening_box(opening, wall) if wall is not None else None
-        item, form = self.wall_box(opening), (self.wall_form(wall) if wall is not None else None)
+        item, form = self.hole(opening), (self.wall_form(wall) if wall is not None else None)
         if wall is None or not wall.is_a("IfcWall") or box is None or item is None or form is None or not self.movable(opening):
             raise self.cannot(e, "it is not an opening of create_opening's form in a wall of create_wall's form", "create_opening")
         if form["arc"] is not None:  # along the arc
@@ -24886,7 +25165,7 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         else:
             bx0, bx1 = min(form["lo"]), max(form["hi"])
         bz, cos = form["base"], math.cos(form["slant"])
-        return {"opening": opening, "wall": wall, "item": item, "form": form, "cos": cos, "fillings": [r.RelatedBuildingElement for r in (getattr(opening, "HasFillings", None) or ())],
+        return {"opening": opening, "wall": wall, "hole": item, "round": item["round"], "form": form, "cos": cos, "fillings": [r.RelatedBuildingElement for r in (getattr(opening, "HasFillings", None) or ())],
                 "offset": box[0] * s, "width": (box[1] - box[0]) * s, "sill": box[2] * s, "height": (box[3] - box[2]) * s / cos,
                 "bx0": bx0 * s, "bx1": bx1 * s, "bz0": bz * s, "bz1": (bz + form["height"]) * s}
 
@@ -24901,8 +25180,8 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
 
     def edit_opening(self, e, op):
         """edit_element on an opening (opening_frame) or the door or window in it: offset (metres from the wall's start, along it), sill
-        (above the wall's base), width and height, the opening and its doors and windows together; the opening must stay within the
-        wall's body. A door or window placed in the opening follows it (one placed elsewhere is moved as much), and their bodies,
+        (above the wall's base), width and height, or a round one's diameter, about its middle unless offset or sill says otherwise, the
+        opening and its doors and windows together; the opening must stay within the wall's body. A door or window placed in the opening follows it (one placed elsewhere is moved as much), and their bodies,
         OverallWidth and OverallHeight take the new size; a door or window that moved bounds the spaces whose edge it then stands on
         (fit_spaces)."""
         host = next((r.RelatingBuildingElement for r in (getattr(e, "VoidsElements", None) or ())), None)
@@ -24913,17 +25192,24 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         f = self.opening_frame(e)
         if op.get("depth") is not None:
             self.edit_recess(f, op)
-            if all(op.get(k) is None for k in ("offset", "width", "height", "sill")):
+            if all(op.get(k) is None for k in ("offset", "width", "height", "sill", "diameter")):
                 self.touch(f["opening"])
                 self.touch(f["wall"])
                 return
-        opening, wall, item, fillings = f["opening"], f["wall"], f["item"], f["fillings"]
+        opening, wall, fillings = f["opening"], f["wall"], f["fillings"]
         offset, width, sill, height = f["offset"], f["width"], f["sill"], f["height"]
+        if op.get("diameter") is not None:
+            if not f["round"] or op.get("width") is not None or op.get("height") is not None:
+                raise DataspatiumError("opening %s %s" % (self.element_label(opening), "takes diameter or width and height, not both" if f["round"] else "is not round: give width and height, not diameter"))
+            d = _cs_num(op, "diameter", positive=True)
+            op = dict(op, width=d, height=d, **{k: v + (width - d) / 2.0 * c for k, v, c in (("offset", offset, 1.0), ("sill", sill, f["cos"])) if op.get(k) is None})
+        elif f["round"] and (op.get("width") is not None or op.get("height") is not None):
+            raise DataspatiumError("opening %s is round: give diameter, not width and height" % self.element_label(opening))
         new = {k: (_cs_num(op, k, positive=k in ("width", "height")) if op.get(k) is not None else v)
                for k, v in (("offset", offset), ("width", width), ("sill", sill), ("height", height))}
         self.check_within(e, f, new)
         resize = abs(new["width"] - width) > 1e-9 or abs(new["height"] - height) > 1e-9
-        boxes = [item]
+        boxes = []
         for x in fillings:
             b = self.wall_box(x)
             if resize and b is None:
@@ -24943,6 +25229,8 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
             self.follow(opening, before, loose)
             self.slid.update(x.id() for x in fillings)  # the spaces they bound (fit_spaces)
         if resize:
+            h = self.hole(opening)
+            self.set_hole(h, x=(h["x"][0], h["x"][0] + self.u(new["width"])), z=(h["z"][0], h["z"][0] + self.u(new["height"])))
             for b in boxes:
                 self.resize_box(b, self.u(new["width"]), self.u(new["height"]))
             for x in fillings:
@@ -25140,7 +25428,7 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         """What edit_element reads of an element, for the read tool get_parameters: its id, GlobalId, class, name and kind (wall, slab,
         opening, roof, or null when edit_element can change only its name), and its kind's measures in metres and degrees: a wall's start
         and end in its storey's plane, thickness, height and type; a slab's outline, thickness and type; an opening's (also for its door
-        or window) wall, offset, width, height and sill; a roof's shape, pitch, overhang, base, thickness and direction. A note says why an element of another
+        or window) wall, offset, width and height (a round one's diameter, 1.87.0) and sill; a roof's shape, pitch, overhang, base, thickness and direction. A note says why an element of another
         form has no measures."""
         import ifcopenshell.util.element as el
         kind = self.edit_kind(e)
@@ -25174,13 +25462,18 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
                     if h is None:
                         raise self.cannot(e, "it is not an opening of create_slab_opening's form in a slab the app reads", "create_slab_opening")
                     out.update(slab=host.id(), outline=[[r6(v) for v in p] for p in h["plan"]], depth=None if h["depth"] is None else r6(h["depth"] * self.scale), side=None if h["kind"] == "through" else h["kind"])
+                    circle = _cs_whole_circle(h["plan"])
+                    if circle is not None:
+                        out.update(at=[r6(v) for v in circle[0]], diameter=r6(2.0 * circle[1]))
                     return out
                 f = self.opening_frame(e)
                 if self.is_recess(f["opening"]) and f["form"]["arc"] is None:
-                    y = _cs_compose(_cs_invert(_cs_placement(f["wall"].ObjectPlacement)), _cs_placement(f["opening"].ObjectPlacement))[3][1] + float(f["item"].SweptArea.Position.Location.Coordinates[1])
-                    half, y0, y1 = float(f["item"].SweptArea.YDim) / 2.0, f["form"]["y0"], f["form"]["y1"]
-                    out.update(depth=r6((min(y + half, y1) - max(y - half, y0)) * self.scale), side="left" if y + half > y1 else "right")
+                    y = _cs_compose(_cs_invert(_cs_placement(f["wall"].ObjectPlacement)), _cs_placement(f["opening"].ObjectPlacement))[3][1]
+                    low, high, y0, y1 = y + f["hole"]["y"][0], y + f["hole"]["y"][1], f["form"]["y0"], f["form"]["y1"]
+                    out.update(depth=r6((min(high, y1) - max(low, y0)) * self.scale), side="left" if high > y1 else "right")
                 out.update(wall=f["wall"].id(), offset=r6(f["offset"]), width=r6(f["width"]), height=r6(f["height"]), sill=r6(f["sill"]))
+                if f["round"]:
+                    out.update(diameter=out["width"], width=None, height=None)
             elif kind == "roof":
                 f = self.roof_plan(e)
                 at = _cs_moved(f["outline"], lambda x, y: tuple(r6(c * self.scale) for c in _cs_at(f["rel"], (x / self.scale, y / self.scale, 0.0))[:2]))
@@ -25262,7 +25555,7 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
             o = rel.RelatedOpeningElement
             label = "opening #%d %r" % (o.id(), _ifc_text(o.Name) or "")
             box = self.opening_box(o, wall)
-            own = box is not None and self.wall_box(o) is not None
+            own = box is not None
             box = box or self.opening_extent(o, wall)  # one of another form by the bounds of its corners (1.42.0)
             if box is None:
                 raise DataspatiumError("%s in wall #%d is not a box along the wall, so which part it goes with cannot be told; ask the person what to do with it" % (label, wall.id()))
@@ -26268,7 +26561,7 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
                 unread += 1
                 continue
             inside = (form["y0"] + form["y1"]) / 2.0  # an opening in a leaning wall is square to its faces
-            net = net.difference(box(b[0], up(b[2], inside), b[1], up(b[3], inside)))
+            net = net.difference(self.hole_side(o, b[0], up(b[2], inside), b[1], up(b[3], inside)))
         pieces = self.covering_pieces(net, self.scale)
         if not pieces:
             raise DataspatiumError("nothing of %s's %s face is left to clad" % (label, side))
@@ -26302,7 +26595,7 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
                 unread += 1
                 continue
             mid, half = (b[0] + b[1]) / 2.0 / arc["r"], math.asin(min(1.0, (b[1] - b[0]) / 2.0 / middle))
-            net = net.difference(box((mid - half) * middle, b[2], (mid + half) * middle, b[3]))
+            net = net.difference(self.hole_side(v.RelatedOpeningElement, (mid - half) * middle, b[2], (mid + half) * middle, b[3]))
         pieces = self.covering_pieces(net, self.scale)
         if not pieces:
             raise DataspatiumError("nothing of %s's %s face is left to clad" % (label, side))
@@ -37588,23 +37881,89 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
                 return values
             w = max(0.0, min(x1, box[1]) - max(x0, box[0])) * s
             h = max(0.0, min(z1, box[3]) - max(z0, box[2])) * s
+            hole = self.hole(rel.RelatedOpeningElement)
+            side_cut = w * h
+            if hole["round"]:
+                from shapely.geometry import box as rectangle
+                side_cut = self.hole_side(rel.RelatedOpeningElement, box[0], box[2], box[1], box[3], 720).intersection(rectangle(x0, z0, x1, z1)).area * s * s
+                if abs(side_cut - math.pi / 4.0 * w * h) < 1e-5 * w * h:
+                    side_cut = math.pi / 4.0 * w * h  # the whole circle, without the polygon's rounding
             if self.is_recess(rel.RelatedOpeningElement):  # only its volume within the wall's thickness: the side stays whole
                 o = rel.RelatedOpeningElement
                 oy = _cs_compose(_cs_invert(_cs_placement(wall.ObjectPlacement)), _cs_placement(o.ObjectPlacement))[3][1]
-                oy += float(self.wall_box(o).SweptArea.Position.Location.Coordinates[1])
-                half, qh = deep / 2.0, float(self.wall_box(o).SweptArea.YDim) / 2.0
-                hollow += w * h * max(0.0, min(cy + half, oy + qh) - max(cy - half, oy - qh)) * s
+                hollow += side_cut * max(0.0, min(cy + deep / 2.0, oy + hole["y"][1]) - max(cy - deep / 2.0, oy + hole["y"][0])) * s
                 continue
-            cut += w * h
-            if box[2] <= z0 + 1e-9 and box[3] >= z1 - 1e-9:
+            cut += side_cut
+            if box[2] <= z0 + 1e-9 and box[3] >= z1 - 1e-9 and not hole["round"]:
                 through += w * width
         values.update({"NetFootprintArea": ("area", foot - through), "NetSideArea": ("area", side - cut), "NetVolume": ("volume", (side - cut) * width - hollow)})
         return values
 
-    def opening_box(self, opening, wall):
-        """(x0, x1, z0, z1) of an opening's body in its wall's coordinates, in file units, when it is a box along the wall (wall_box);
+    @staticmethod
+    def hole(opening):
+        """The body of an opening as create_opening draws it in a wall: a box along it (wall_box) or, since 1.87.0, a circle extruded across
+        it: {"item", "round", "x", "y", "z": (from, to) along the wall, across it and up, in the opening's own coordinates, file units};
         None for another form."""
-        item = self.wall_box(opening)
+        item = _ChangeSet.wall_box(opening)
+        if item is not None:
+            q, low = item.SweptArea, _cs_axes(item.Position)[3][2]
+            cx, cy = [float(c) for c in q.Position.Location.Coordinates][:2]
+            hx, hy = float(q.XDim) / 2.0, float(q.YDim) / 2.0
+            return {"item": item, "round": False, "x": (cx - hx, cx + hx), "y": (cy - hy, cy + hy), "z": (low, low + float(item.Depth))}
+        rep = getattr(opening, "Representation", None)
+        bodies = [r for r in (rep.Representations if rep is not None else ()) if (r.RepresentationIdentifier or "") == "Body"]
+        items = list(bodies[0].Items or ()) if len(bodies) == 1 else []
+        item = items[0] if len(items) == 1 else None
+        if item is None or item.is_a() != "IfcExtrudedAreaSolid" or item.SweptArea.is_a() != "IfcCircleProfileDef":
+            return None
+        m = _cs_axes(item.Position)
+        d = _cs_unit(_cs_turn(m, [float(c) for c in item.ExtrudedDirection.DirectionRatios]))
+        if d is None or abs(abs(d[1]) - 1.0) > 1e-9 or abs(abs(m[2][1]) - 1.0) > 1e-9:
+            return None
+        c, r = _cs_at(m, _cs_axes(getattr(item.SweptArea, "Position", None))[3]), float(item.SweptArea.Radius)
+        ends = sorted((c[1], c[1] + d[1] * float(item.Depth)))
+        return {"item": item, "round": True, "x": (c[0] - r, c[0] + r), "y": tuple(ends), "z": (c[2] - r, c[2] + r)}
+
+    def set_hole(self, h, x=None, y=None, z=None):
+        """The body of an opening (hole) drawn to other extents (from, to), file units; what is None stays. A circle's size is its extent along
+        the wall, and it keeps its lowest point when z is None."""
+        item, x, y = h["item"], x or h["x"], y or h["y"]
+        if not h["round"]:
+            q = self.own(item, "SweptArea")
+            q.XDim, q.YDim = round(x[1] - x[0], 9), round(y[1] - y[0], 9)
+            self.set_point(self.own(q, "Position"), "Location", (round((x[0] + x[1]) / 2.0, 9), round((y[0] + y[1]) / 2.0, 9)))
+            if z is not None:
+                item.Depth = round(z[1] - z[0], 9)
+            return
+        r = (x[1] - x[0]) / 2.0
+        low = h["z"][0] if z is None else z[0]
+        m = _cs_axes(item.Position)
+        end = 0 if _cs_turn(m, [float(c) for c in item.ExtrudedDirection.DirectionRatios])[1] > 0 else 1  # where the extrusion begins
+        was = (sum(h["x"]) / 2.0, h["y"][end], sum(h["z"]) / 2.0)
+        now = (x[0] + r, y[end], low + r)
+        if abs(r - (h["x"][1] - h["x"][0]) / 2.0) > 1e-12:
+            self.own(item, "SweptArea").Radius = round(r, 9)
+        self.set_point(self.own(item, "Position"), "Location", [round(a + b - c, 9) for a, b, c in zip(m[3], now, was)])
+        item.Depth = round(y[1] - y[0], 9)
+
+    def bore(self, d, y0, y1):
+        """A circle d across, lying in the box that starts at 0 along x and up, extruded across from y1 to y0 (file units)."""
+        r = round(d / 2.0, 9)
+        position = self.m.createIfcAxis2Placement3D(self.point(r, round(y1, 9), r), self.direction(0, -1, 0), self.direction(1, 0, 0))
+        profile = self.m.createIfcCircleProfileDef("AREA", None, self.m.createIfcAxis2Placement2D(self.point(0, 0), None), r)
+        return self.shape(self.m.createIfcExtrudedAreaSolid(profile, position, self.direction(0, 0, 1), round(y1 - y0, 9)))
+
+    def hole_side(self, opening, x0, z0, x1, z1, n=32):
+        """The side of an opening that hole reads, as a polygon (shapely) in the plane of its wall: its box, or a round one's circle, which is
+        an ellipse where a curved wall is laid out flat."""
+        from shapely.geometry import box as rectangle
+        h = self.hole(opening)
+        return _cs_ellipse(x0, z0, x1, z1, n) if h is not None and h["round"] else rectangle(x0, z0, x1, z1)
+
+    def opening_box(self, opening, wall):
+        """(x0, x1, z0, z1) of an opening's body in its wall's coordinates, in file units, when it is a box along the wall or a circle across
+        it (hole), whose box it then is; None for another form."""
+        item = self.hole(opening)
         mw, mo = _cs_placement(getattr(wall, "ObjectPlacement", None)), _cs_placement(getattr(opening, "ObjectPlacement", None))
         if item is None or mw is None or mo is None:
             return None
@@ -37614,9 +37973,7 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
             return self.special_opening_box(item, wall, rel, form)
         if abs(rel[0][0] - 1.0) > 1e-6 or abs(rel[2][2] - 1.0) > 1e-6:
             return None
-        cx, half = rel[3][0] + float(item.SweptArea.Position.Location.Coordinates[0]), float(item.SweptArea.XDim) / 2.0
-        z0 = rel[3][2] + _cs_axes(item.Position)[3][2]
-        return cx - half, cx + half, z0, z0 + float(item.Depth)
+        return rel[3][0] + item["x"][0], rel[3][0] + item["x"][1], rel[3][2] + item["z"][0], rel[3][2] + item["z"][1]
 
     def opening_extent(self, opening, wall):
         """(x0, x1, z0, z1, y0, y1) of an opening's body of another form than create_opening's in its wall's coordinates, file units
@@ -38194,10 +38551,10 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
 
     def bounds(self, where, measure, value):
         """A bounded value's {attribute: value}: lower, upper and set_point (each optional, null for none) as single values of the
-        measure, at least a lower or an upper bound, the lower not above the upper, and no set point in IFC2X3 (it came with IFC4)."""
+        measure, at least one of them (a set point alone since 1.87.0), the lower not above the upper, and no set point in IFC2X3 (it came with IFC4)."""
         given = {k: value.get(k) for k in ("lower", "upper", "set_point") if value.get(k) is not None}
-        if "lower" not in given and "upper" not in given:
-            raise DataspatiumError("%s: a bounded value needs a lower or an upper bound, or both" % where)
+        if not given:
+            raise DataspatiumError("%s: a bounded value needs a lower bound, an upper bound or a set point" % where)
         if "set_point" in given and self.m.schema == "IFC2X3":
             raise DataspatiumError("%s: IFC2X3's bounded value has no set point (SetPointValue came with IFC4); leave set_point out" % where)
         if measure is None:

@@ -337,10 +337,12 @@ class PropertyKindsTest(unittest.TestCase):
                      "is a single value in the template Pset_WallCommon, not a list of values")
         self.refused(cs, {"tool": "set_properties", "ids": [chamber], "pset": "Pset_DistributionChamberElementTypeManhole", "properties": {"WallMaterial": {"reference": m.by_type("IfcPerson")[0].id() if m.by_type("IfcPerson") else m.create_entity("IfcPerson", FamilyName="Example").id()}}},
                      "names an IfcMaterialDefinition in its template, not an IfcPerson")
-        for props, words in (({"lower": 0.7, "upper": 0.2}, "the lower bound 0.7 is above the upper 0.2"), ({"set_point": 0.4}, "needs a lower or an upper bound"),
+        for props, words in (({"lower": 0.7, "upper": 0.2}, "the lower bound 0.7 is above the upper 0.2"), ({"lower": None}, "needs a lower bound, an upper bound or a set point"),
                              ({"lower": 0.2, "upper": 2}, "0 to 1 (IfcNormalisedRatioMeasure)"), ({"lower": 0.2, "list": [1]}, "a value given as an object is one of")):
             with self.subTest(words):
                 self.refused(cs, {"tool": "set_properties", "ids": [wall], "pset": "Pset_EnvironmentalCondition", "properties": {"ReferenceAirRelativeHumidity": props}}, words)
+        cs.apply([{"tool": "set_properties", "ids": [wall], "pset": "Pset_EnvironmentalCondition", "properties": {"ReferenceAirRelativeHumidity": {"set_point": 0.4}}}])
+        self.assertEqual(core.read_properties(m, x["IfcWall"]), {"Pset_EnvironmentalCondition": {"ReferenceAirRelativeHumidity": {"set_point": 0.4}}}, "a set point alone (1.87.0)")
         for props, words in (({"defining": [1, 2], "defined": [1.0]}, "two lists of equal length"), ({"defining": [1, 1], "defined": [1.0, 0.9]}, "each defining value is given once"),
                              ({"defining": [1, 2], "defined": [1.0, 0]}, "above zero")):
             with self.subTest(words):
