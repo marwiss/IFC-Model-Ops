@@ -40,7 +40,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.91.0"
+__version__ = "1.92.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1134,8 +1134,9 @@ OPERATION_FIELDS = {
     "move_opening": "id wall_id offset sill",
     "flip_fill": "ids flip",
     "swap_fill": "id fill type width height sill side name:200",
-    "update_coverings": "ids height under_slab from_foot",
+    "update_coverings": "ids height under_slab from_foot thickness",
     "set_constituents": "set name:200 description:200 constituents(name:200 material fraction category:200 description:200) ids",
+    "set_clearance": "id box(x y depth at) name:200",
     "set_shape_aspect": "id name:200 description:200 items remove",
     "set_surface_texture": "id image extent(origin width height rotation) coordinates repeat remove",
     "create_plan_symbols": "ids replace remove",
@@ -8486,9 +8487,16 @@ class _CoveringFits:
         foot = op.get("from_foot")
         if foot not in (None, True, False):
             raise DataspatiumError("from_foot must be true, false or null")
+        thickness = None if op.get("thickness") is None else _cs_num(op, "thickness", positive=True)  # 1.92.0
+        if thickness is not None and thickness > self.MAX_LAYERS_THICKNESS:
+            raise DataspatiumError("thickness is at most %g m" % self.MAX_LAYERS_THICKNESS)
         found = {}
         for e in self.elements(op):
-            if e.is_a("IfcSpace"):
+            if self.flowing(e):
+                mine = self.insulations(e)
+                if not mine:
+                    raise DataspatiumError("%s has no insulation to update; create_coverings makes it" % self.full_label(e))
+            elif e.is_a("IfcSpace"):
                 mine = [c for c in self.coverings_of(e) if c.is_a("IfcCovering") and self.covering_kind(c) in self.ROOM_COVERINGS + ("CLADDING",)]
             elif self.edit_kind(e) == "wall":
                 mine = [c for c in self.coverings_of(e) + self.parts_of(e) if c.is_a("IfcCovering") and self.covering_kind(c) == "CLADDING"]
@@ -8507,12 +8515,16 @@ class _CoveringFits:
             raise DataspatiumError("height and under_slab are for ceilings, and none is given; a flooring lies on the room's floor and a cladding on its wall")
         if foot and not any(self.covering_kind(c) == "CLADDING" and self.covered_space(c) is None for c in found.values()):
             raise DataspatiumError("from_foot is for claddings on walls, and none is given")
-        self.join_now()
-        ctx = dict(self.bound_context(), from_foot=foot)
+        other = next((c for c in found.values() if self.covering_kind(c) != "INSULATION" or self.insulated(c) is None), None)
+        if thickness is not None and other is not None:
+            raise DataspatiumError("thickness is for insulation round pipes and ducts, not for %s, which is as thick as its layers or as it was made" % self.full_label(other))
+        if other is not None:
+            self.join_now()
+        ctx = dict(self.bound_context() if other is not None else {}, from_foot=foot, thickness=thickness)
         plans = [self.covering_plan(c, height, under, ctx) for c in found.values()]
         same = [plan["e"] for plan in plans if not self.lay_covering(plan)]
         if same:
-            on = {"slab" if self.covering_kind(c) in self.SLAB_COVERINGS else "wall" if self.covering_kind(c) == "CLADDING" and self.covered_space(c) is None else "room" for c in same}
+            on = {"pipe or duct" if self.insulated(c) is not None else "slab" if self.covering_kind(c) in self.SLAB_COVERINGS else "wall" if self.covering_kind(c) == "CLADDING" and self.covered_space(c) is None else "room" for c in same}
             self.notes.append("%d covering%s fitted the %s already: %s" % (len(same), "" if len(same) == 1 else "s", " or the ".join(sorted(on)), ", ".join(self.element_label(c) for c in same[:10])))
         for i in found:
             self.fitted[i] = (height, under, foot)
@@ -8782,6 +8794,9 @@ class _CoveringFits:
         space = self.covered_space(c) if kind is not None else None
         if kind == "CLADDING" and space is not None:
             return self.refit_finish(c, space, under, ctx)
+        around = self.insulated(c) if kind == "INSULATION" else None
+        if around is not None:
+            return self.refit_insulation(c, around, ctx.get("thickness"))
         if kind in self.SLAB_COVERINGS:
             return self.refit_on_slab(c, kind)
         if kind == "CLADDING":
@@ -8817,6 +8832,8 @@ class _CoveringFits:
     def lay_covering(self, plan):
         """A flooring's or a ceiling's body, place and quantities made as its plan (covering_plan) has them, its solids changed in place so
         that their styles stay; whether anything changed."""
+        if "around" in plan:
+            return self.lay_insulation(plan)
         if "cells" in plan:
             return self.lay_finish(plan)
         if "slabbed" in plan:
@@ -13995,6 +14012,7 @@ class _Pipes:
                     self.set_local(p.ObjectPlacement, _cs_compose(_cs_invert(_cs_placement(p.ObjectPlacement.PlacementRelTo)), _cs_placement(p.ObjectPlacement)[:3] + [[self.u(c) for c in point]]))
                     way = self.port_way(run["e"], point)
                     self.aim_port(p, ([-c for c in way[0]], way[1]) if way else None)
+            self.insulate_anew(fitting, got)
             self.touch(fitting)
             after = math.degrees(got["angle"])
             if abs(after - before) > 0.01:
@@ -14052,7 +14070,7 @@ class _Pipes:
         for d, along, runs in going:
             for x in along:
                 self.seat(x)
-            loose = [p for x in along for p in self.own_ports(x) if self.movable(p) and not self.placed_in(p, x)]
+            loose = [p for x in along for p in self.own_ports(x) if self.movable(p) and not self.placed_in(p, x)] + self.laid_round(along)
             by = tuple(self.u(c) for c in d)
             if along or loose:
                 self.relocate(along + loose, lambda x, plane, by=by: self.shift(x, world, by), "move")
@@ -14395,6 +14413,13 @@ class _Pipes:
         walls = (sa["wall"], sb["wall"]) if sa["wall"] is not None and sb["wall"] is not None else None
         rounds = (sa["round"], sb["round"])
 
+        def cover(P, V, t):  # insulation round it, t metres thick, which may be placed by another frame (1.92.0)
+            sizes = ((sa["x"], sa["y"], 0.0, 0.0, 0.0), (size[0], size[1], off[0], off[1], length))
+            place = lambda p: P([start[k] + p[0] * x[k] + p[1] * y[k] + p[2] * d[k] for k in range(3)])  # noqa: E731
+            outer, inner = ([[place(p) for p in self.loop(rounds, n, hx + more, hy + more, ox, oy, z)] for n, (hx, hy, ox, oy, z) in enumerate(sizes)] for more in (t, 0.0))
+            faces = self.between(outer[0], outer[1]) + self.between(inner[1], inner[0]) + self.between(inner[0], outer[0]) + self.between(outer[1], inner[1])
+            return [self.m.createIfcShapeRepresentation(self.body(), "Body", "Brep", [self.facets_brep(faces)])]
+
         def draw(P, V):
             loops = lambda less: [self.loop(rounds, n, hx - less[n], hy - less[n], ox, oy, z) for n, (hx, hy, ox, oy, z) in enumerate(((sa["x"], sa["y"], 0.0, 0.0, 0.0), (size[0], size[1], off[0], off[1], length)))]  # noqa: E731
             outer, inner = loops((0.0, 0.0)), loops(walls) if walls else None
@@ -14406,7 +14431,7 @@ class _Pipes:
             axis = self.m.createIfcPolyline([self.point(0.0, 0.0, 0.0), self.point(*[round(self.u(c), 9) + 0.0 for c in (off[0], off[1], length)])])
             return [self.m.createIfcShapeRepresentation(self.body(), "Body", "Brep", [self.facets_brep(faces)]), self.m.createIfcShapeRepresentation(self.axis_context(), "Axis", "Curve3D", [axis])]
         # its own z runs along it, x and y as the first section's
-        return {"at": start, "frame": (x, y, d), "ends": [(a, None if self.end_port(a["e"], start) is None else i, start), (b, j, end)], "draw": draw}
+        return {"at": start, "frame": (x, y, d), "ends": [(a, None if self.end_port(a["e"], start) is None else i, start), (b, j, end)], "draw": draw, "cover": cover}
 
     def loop(self, rounds, n, hx, hy, ox, oy, z):
         """A section's outline in a transition's own coordinates, counter-clockwise seen against its direction: four corners between two
@@ -14511,7 +14536,7 @@ class _Pipes:
             arms = [t["arm"](P, V, hollow) for t in both]
             lines = [self.axis_line(P, *pair) for pair in ((one["at"], one["stop"]), (one["foot"], one["tip"]), (two["foot"], two["tip"]))]
             return [self.m.createIfcShapeRepresentation(self.body(), "Body", "CSG", self.one_body(hollow, run, arms)), self.m.createIfcShapeRepresentation(self.axis_context(), "Axis", "Curve3D", lines)]
-        return dict(one, ends=one["ends"] + two["ends"][-1:], draw=draw)
+        return dict(one, ends=one["ends"] + two["ends"][-1:], draw=draw, cover=lambda P, V, t: self.tee_cover(P, V, t, one["through"], [one["branch"], two["branch"]]))
 
     def one_body(self, hollow, run, arms):
         """The items of a tee or a cross: all are IfcBooleanResults, as the representation type CSG asks, so a run that no branch opens into is
@@ -14628,6 +14653,8 @@ class _Pipes:
             lines = [self.axis_line(P, start, stop), self.axis_line(P, foot, tip)]
             return [self.m.createIfcShapeRepresentation(self.body(), "Body", "CSG", self.one_body(hollow, run, [arm(P, V, hollow)])), self.m.createIfcShapeRepresentation(self.axis_context(), "Axis", "Curve3D", lines)]
         out.update(draw=draw, run=run_, bore=bore, arm=arm, hollow=hollow, reach=reach, foot=foot, u=u, stop=stop, tip=tip)
+        out.update(through=(sa, x, d, start, 2.0 * reach), branch=(sb, bx, u, foot, leg))
+        out["cover"] = lambda P, V, t: self.tee_cover(P, V, t, out["through"], [out["branch"]])
         return out
 
     @staticmethod
@@ -15090,8 +15117,7 @@ class _Networks:
                 self.set_local(p.ObjectPlacement, _cs_compose(_cs_invert(_cs_placement(p.ObjectPlacement.PlacementRelTo)), _cs_placement(p.ObjectPlacement)[:3] + [[self.u(c) for c in point]]))
                 way = self.port_way(o, point)
                 self.aim_port(p, ([-c for c in way[0]], way[1]) if way else None)
-        for c in self.coverings_of(f) + [p for p in self.parts_of(f) if p.is_a("IfcCovering")]:
-            self.note_once("%s covers %s, which was made anew, and keeps its form; draw it anew or delete it" % (self.full_label(c), self.full_label(f)))
+        self.insulate_anew(f, got)
         self.touch(f)
 
     # -- another section
@@ -15284,6 +15310,7 @@ class _Networks:
         self.fit_port(f, run, port, at, "Out")
         mine = self.flow_port(f, "In", point, self.OTHER_WAY.get(far.FlowDirection or "", "NOTDEFINED"), getattr(far, "SystemType", None), (d, x))
         self.link_ports(far, mine)
+        self.insulate_like(f, e)
         return f
 
     def end_stub(self, link):
@@ -15676,6 +15703,310 @@ class _Networks:
                 if max(a[2], b[2]) + half <= z + 1e-6 < max(c[2], d[2]) + half - 1e-6 or min(a[2], b[2]) - half >= z - 1e-6 > min(c[2], d[2]) - half + 1e-6:
                     raise DataspatiumError("%s would lie at %.3f to %.3f m and go through the floor of %s at %.3f m; give a smaller fall, or name fewer segments" % (
                         self.full_label(run["e"]), min(c[2], d[2]), max(c[2], d[2]), self.storey_label(st), z))
+
+
+class _Insulation:
+    """What is round an installation (1.92.0): insulation drawn round segments and fittings, an IfcCovering INSULATION each, and the free space
+    that an element needs for its use and care, its shape's Clearance."""
+
+    PAST = 0.01  # metres that what is cut out of a tee's insulation goes past its ends, so that no two faces lie in one plane
+
+    @staticmethod
+    def flowing(e):
+        return e.is_a("IfcFlowSegment") or e.is_a("IfcFlowFitting")
+
+    def insulations(self, e):
+        """The insulation round a segment or a fitting: its parts (IFC4 and later), or what IfcRelCoversBldgElements relates to it."""
+        found = {c.id(): c for c in self.parts_of(e) + self.coverings_of(e) if c.is_a("IfcCovering") and self.covering_kind(c) == "INSULATION"}
+        return list(found.values())
+
+    def insulated(self, c):
+        """The segment or fitting that a covering lies round; None for another covering."""
+        found = [self.whole_of(c)] + [r.RelatingBuildingElement for r in self.m.get_inverse(c) if r.is_a("IfcRelCoversBldgElements") and c in (r.RelatedCoverings or ())]
+        return next((e for e in found if e is not None and self.flowing(e)), None)
+
+    def insulation_thickness(self, c):
+        """How thick insulation round something is, in metres: its layers, its pipe's wall, or its Width; None when nothing tells."""
+        layers = self.layers_of(c)
+        if layers is not None and layers[0] > 0:
+            return layers[0]
+        run = self.run_of(c)
+        wall = getattr(run["profile"], "WallThickness", None) if run is not None else None
+        return round(float(wall) * self.scale, 9) if wall else self.width_of(c)
+
+    def laid_round(self, moved):
+        """What covers segments and fittings that move and is neither placed in them nor among them (IFC2X3), which goes with them."""
+        ids, out = {e.id() for e in moved}, []
+        for e in moved:
+            for c in self.insulations(e) if self.flowing(e) else ():
+                if c.id() not in ids and self.movable(c) and not self.placed_in(c, e):
+                    ids.add(c.id())
+                    out.append(c)
+        return out
+
+    def tube(self, s, t):
+        """A hollow profile round a section (section), t metres thick."""
+        size = {"profile": "circle_hollow", "radius": s["x"] + t} if s["round"] else {"profile": "rectangle_hollow", "x": 2.0 * (s["x"] + t), "y": 2.0 * (s["y"] + t)}
+        return self.run_profile(dict(size, wall=t))
+
+    def drawn_joint(self, e, kind):
+        """What fit_<kind> finds for a transition, a tee or a cross that is there, from what it is connected to."""
+        links = self.flow_links(e)
+        stubs = {k[1].id(): self.end_stub(k) for k in links if not k[2].is_a("IfcFlowSegment")}
+        stubs = {k: v for k, v in stubs.items() if v is not None}
+        links = self.straight_links(links) or links
+        if kind == "transition":
+            links = sorted(links, key=lambda x: x[2].is_a("IfcFlowSegment"))
+        op = {} if kind == "transition" else {"length": math.dist(*(self.port_place(k[0]) for k in links[:2]))}
+        return getattr(self, "fit_" + kind)(op, [self.joint_run(k, stubs)[0] for k in links])
+
+    def insulation_shape(self, e, t, got=None):
+        """The representations of insulation t metres thick round a segment or a fitting, in its own coordinates. got is what fit_<kind> found when
+        it was drawn just now."""
+        label, kind = self.full_label(e), None if e.is_a("IfcFlowSegment") else self.joint_kind(e)
+        run = self.run_of(e)
+        try:
+            if run is not None:
+                s = self.section(run["profile"], label)
+                if kind != "cap":
+                    return self.run_shape(run["pts"], run["x"], self.tube(s, t), run["bend"], run.get("off", 0.0))
+                pts = run["pts"]
+                world = [_cs_at(self.metres(e), p) for p in pts]
+                at = self.port_place(self.flow_links(e)[0][0])
+                if math.dist(at, world[-1]) < math.dist(at, world[0]):
+                    pts = pts[::-1]
+                d = _cs_unit([b - a for a, b in zip(*pts)])
+                items = [self.solid(self.tube(s, t), pts[0], d, run["x"], math.dist(*pts)), self.solid(self.full_section(s, -t), pts[1], d, run["x"], t)]
+                return [self.m.createIfcShapeRepresentation(self.body(), "Body", "SweptSolid", items)]
+            if kind not in ("transition", "tee", "cross"):
+                raise DataspatiumError("it is not drawn as create_element and create_fitting draw segments and fittings, or not connected, so its form cannot be read")
+            got = got or self.drawn_joint(e, kind)
+            back = _cs_invert(self.metres(e))
+            return got["cover"](lambda p: _cs_at(back, p), lambda v: _cs_turn(back[:3] + [[0.0, 0.0, 0.0]], v), t)
+        except DataspatiumError as why:
+            raise DataspatiumError("%s cannot get insulation %g mm thick: %s" % (label, round(1000.0 * t, 2), why))
+
+    def metres(self, e):
+        """The placement of an element in the project, in metres."""
+        m = _cs_placement(e.ObjectPlacement)
+        return m[:3] + [[c * self.scale for c in m[3]]]
+
+    def tee_cover(self, P, V, t, run, branches):
+        """The insulation of a tee or a cross: what is round the run and its branches, less the run and the branches. Each is (section, x, d, from,
+        length)."""
+        def rod(part, less, past):
+            s, x, d, at, long = part
+            return self.solid(self.full_section(s, less), P([a - past * c for a, c in zip(at, d)]), V(d), V(x), long + 2.0 * past)
+        body = rod(run, -t, 0.0)
+        for b in branches:
+            body = self.m.createIfcBooleanResult("UNION", body, rod(b, -t, 0.0))
+        body = self.m.createIfcBooleanResult("DIFFERENCE", body, rod(run, 0.0, self.PAST))
+        for s, x, d, at, long in branches:
+            body = self.m.createIfcBooleanResult("DIFFERENCE", body, rod((s, x, d, at, long + self.PAST), 0.0, 0.0))
+        return [self.m.createIfcShapeRepresentation(self.body(), "Body", "CSG", [body])]
+
+    def insulation_plan(self, e, t):
+        """What create_coverings makes round a segment or a fitting, refused when there is insulation already."""
+        label = self.full_label(e)
+        have = self.insulations(e)
+        if have:
+            raise DataspatiumError("%s has insulation already, %s; change its thickness with update_coverings" % (label, self.full_label(have[0])))
+        if not self.movable(e):
+            raise DataspatiumError("%s has no placement of its own, so nothing can be placed round it" % label)
+        return {"around": e, "thickness": t}
+
+    def make_insulation(self, plan, typ, name, ref=True):
+        """The covering of an insulation_plan. Its layers are its type's: a round one has no direction for an IfcMaterialLayerSetUsage."""
+        host, t = plan["around"], plan["thickness"]
+        shapes = self.insulation_shape(host, t)
+        c, box = self.root("IfcCovering", name), self.container(host)
+        self.element_predefined(c, typ, "INSULATION")
+        above = host.ObjectPlacement if self.m.schema != "IFC2X3" or box is None else box.ObjectPlacement
+        c.ObjectPlacement = self.matrix_placement(above, _cs_compose(_cs_invert(_cs_placement(above)), _cs_placement(host.ObjectPlacement)))
+        c.Representation = self.m.createIfcProductDefinitionShape(None, None, shapes)
+        if box is not None:
+            self.contain(c, box)
+        self.cover_host(host, c)
+        self.register(c, box, ref=ref)
+        if typ is not None:
+            self.relate_type(c, typ)
+        self.write_qto(c, "Qto_CoveringBaseQuantities", self.insulation_quantities(host, t))
+        return c
+
+    def insulation_quantities(self, host, t):
+        """Width, and round what has one section also the area of what it covers, GrossArea and NetArea."""
+        out, run = {"Width": ("length", t)}, self.run_of(host)
+        if run is not None:
+            s = self.section(run["profile"], self.element_label(host))
+            area = (2.0 * math.pi * s["x"] if s["round"] else 4.0 * (s["x"] + s["y"])) * run["length"]
+            if host.is_a("IfcFlowFitting") and self.joint_kind(host) == "cap":
+                area += math.pi * s["x"] ** 2 if s["round"] else 4.0 * s["x"] * s["y"]
+            out.update(GrossArea=("area", area), NetArea=("area", area))
+        return out
+
+    def refit_insulation(self, c, host, thickness):
+        """covering_plan of insulation round a segment or a fitting: thickness metres, or as thick as it is."""
+        label, now = self.full_label(c), self.insulation_thickness(c)
+        layers = self.layers_of(c)
+        if thickness is not None and layers is not None and layers[0] > 0 and abs(layers[0] - thickness) > LIMITS["type_tolerance"]:
+            raise DataspatiumError("%s gets its thickness, %g m, from the layers of its type; change the type (edit_type) or give it another (change_type)" % (label, layers[0]))
+        t = thickness if thickness is not None else now
+        if t is None:
+            raise DataspatiumError("nothing tells how thick %s is; give thickness" % label)
+        if getattr(c, "Representation", None) is None or not self.movable(c):
+            raise DataspatiumError("%s has no shape or placement of its own to change; delete it and make it anew" % label)
+        return {"e": c, "around": host, "thickness": t, "was": now}
+
+    def lay_insulation(self, plan, got=None):
+        """Insulation drawn anew round what it lies on; whether anything changed."""
+        c, host, t = plan["e"], plan["around"], plan["thickness"]
+        mine, theirs = self.run_of(c), self.run_of(host)
+        if plan["was"] is not None and abs(plan["was"] - t) < 1e-7 and got is None and self.insulation_fits(c, host, t, mine, theirs):
+            return False
+        self.own_shape(c)
+        self.seat(c)
+        self.redraw(c.Representation, self.insulation_shape(host, t, got))
+        pl = c.ObjectPlacement
+        self.set_local(pl, _cs_compose(_cs_invert(_cs_placement(pl.PlacementRelTo)), _cs_placement(host.ObjectPlacement)))
+        self.write_qto(c, "Qto_CoveringBaseQuantities", self.insulation_quantities(host, t))
+        self.touch(c)
+        return True
+
+    def insulation_fits(self, c, host, t, mine, theirs):
+        """Whether insulation of the right thickness lies round its host as that is now. A tee's, a transition's or a cap's is drawn anew with it."""
+        if theirs is None or mine is None:
+            return theirs is None or self.joint_kind(host) == "cap"
+        try:
+            a, b = self.world_run(c, "covering"), self.world_run(host)
+            s, o = self.section(a["profile"], ""), self.section(b["profile"], "")
+        except DataspatiumError:
+            return False
+        ends = [(p, q) for p, q in zip(a["pts"], b["pts"])]
+        return (len(a["pts"]) == len(b["pts"]) and all(math.dist(p, q) < 1e-5 for p, q in ends) and s["round"] == o["round"]
+                and max(abs(s[k] - t - o[k]) for k in ("x", "y")) < 1e-6 and (a["bend"] is None or abs(a["bend"] - (b["bend"] or 0.0)) < 1e-6))
+
+    def insulate_anew(self, f, got=None):
+        """What covers a fitting that was drawn anew: its insulation is too, and anything else keeps its form, which a note says."""
+        kinds = {"IfcRevolvedAreaSolid", "IfcBooleanResult", "IfcFacetedBrep", "IfcExtrudedAreaSolid"}
+        mine = {c.id() for c in self.insulations(f)}
+        for c in {c.id(): c for c in self.coverings_of(f) + [p for p in self.parts_of(f) if p.is_a("IfcCovering")]}.values():
+            drawn = False
+            if c.id() in mine and self.insulation_thickness(c) is not None and self.movable(c) and {i.is_a() for i in self.solids_in(c)} <= kinds:
+                try:
+                    self.lay_insulation(self.refit_insulation(c, f, None), got or {})
+                    drawn = True
+                except DataspatiumError:  # too thick for the bend, say
+                    pass
+            if not drawn:
+                self.note_once("%s covers %s, which was made anew, and keeps its form; draw it anew or delete it" % (self.full_label(c), self.full_label(f)))
+
+    @staticmethod
+    def solids_in(e):
+        return [i for r in (e.Representation.Representations if getattr(e, "Representation", None) else ()) if (r.RepresentationIdentifier or "") == "Body" for i in (r.Items or ())]
+
+    def insulate_like(self, f, e):
+        """A fitting that a step put at the end of a segment gets insulation as thick as the segment's and of its type."""
+        import ifcopenshell.util.element as el
+        for c in self.insulations(e)[:1]:
+            t = self.insulation_thickness(c)
+            if t is not None and self.run_of(c) is not None:
+                try:
+                    self.make_insulation(self.insulation_plan(f, t), el.get_type(c), _ifc_text(c.Name) or "Insulation", False)
+                except DataspatiumError as why:
+                    self.note_once(str(why))
+
+    # -- the free space round an element
+    CLEARANCE = "Clearance"
+
+    def clearance_context(self):
+        """The sub-context of the Clearance representations (Model/Clearance/MODEL_VIEW), made when the file has none."""
+        subs = [c for c in self.m.by_type("IfcGeometricRepresentationSubContext") if (c.ContextIdentifier or "") == self.CLEARANCE and (c.ContextType or "Model") == "Model"]
+        if subs:
+            return subs[0]
+        import ifcopenshell.api.context
+        return ifcopenshell.api.context.add_context(self.m, context_type="Model", context_identifier=self.CLEARANCE, target_view="MODEL_VIEW", parent=self.model_context())
+
+    def clearance_of(self, e):
+        """The element's Clearance as set_clearance takes it: {box: {x, y, depth, at}, name}, box null for another form; None without one."""
+        shape = getattr(e, "Representation", None)
+        rep = next((r for r in (shape.Representations if shape is not None else ()) if (r.RepresentationIdentifier or "") == self.CLEARANCE), None)
+        if rep is None:
+            return None
+        aspect = self.clearance_aspect(shape)
+        out, items, s = {"box": None, "name": _ifc_text(aspect.Name) if aspect is not None else None}, list(rep.Items or ()), self.scale
+        if len(items) == 1 and items[0].is_a() == "IfcExtrudedAreaSolid" and items[0].SweptArea.is_a() == "IfcRectangleProfileDef":
+            i = items[0]
+            m = _cs_compose(_cs_axes(i.Position), _cs_axes(getattr(i.SweptArea, "Position", None)))
+            d = [float(c) for c in i.ExtrudedDirection.DirectionRatios]
+            if m[2][2] > 1.0 - 1e-9 and abs(d[0]) + abs(d[1]) < 1e-9 and d[2] > 0 and max(abs(m[0][0]), abs(m[0][1])) > 1.0 - 1e-9:
+                x, y = float(i.SweptArea.XDim) * s, float(i.SweptArea.YDim) * s
+                x, y = (x, y) if abs(m[0][0]) > 0.5 else (y, x)
+                out["box"] = {"x": round(x, 6), "y": round(y, 6), "depth": round(float(i.Depth) * s, 6), "at": [round(c * s, 6) + 0.0 for c in m[3]]}
+        return out
+
+    def clearance_aspect(self, shape):
+        """The aspect that names a shape's Clearance: one whose representations are all of that."""
+        return next((a for a in (getattr(shape, "HasShapeAspects", None) or ()) if a.ShapeRepresentations and all((r.RepresentationIdentifier or "") == self.CLEARANCE for r in a.ShapeRepresentations)), None)
+
+    def op_set_clearance(self, op):
+        """The free space an element needs for its use and care, a box in the element's own axes (1.92.0): x and y wide, depth high, at the middle
+        of its underside. IFC's own place for it is a representation of the element's shape with the identifier Clearance, beside its Body, which may
+        lie in another's Clearance but not in another's Body; name is an IfcShapeAspect's. box null takes it away."""
+        e = self.entity(op.get("id"))
+        label = self.full_label(e)
+        if self.m.schema == "IFC2X3":
+            raise DataspatiumError("IFC2X3 has no Clearance among its representations; the free space round an element is written in IFC4 and later")
+        if not e.is_a("IfcElement") or e.is_a("IfcFeatureElement"):
+            raise DataspatiumError("id must name an element, such as a boiler, a fan or a door, not the %s" % label)
+        if not self.movable(e):
+            raise DataspatiumError("%s has no placement of its own, so the space cannot be placed by it" % label)
+        have, box = self.clearance_of(e), op.get("box")
+        name = str(op.get("name") or "").strip()[:255] or None
+        if box is None:
+            if name is not None:
+                raise DataspatiumError("name goes with box; leave it null to take the space away")
+            if have is None:
+                raise DataspatiumError("%s has no such space to take away" % label)
+        else:
+            if not isinstance(box, dict) or set(box) - {"x", "y", "depth", "at"}:
+                raise DataspatiumError("box must be {x, y, depth, at}, or null to take the space away")
+            x, y, depth = (_cs_num(box, k, positive=True) for k in ("x", "y", "depth"))
+            at = box.get("at")
+            if not isinstance(at, (list, tuple)) or len(at) != 3 or not all(isinstance(c, (int, float)) and not isinstance(c, bool) and math.isfinite(c) for c in at):
+                raise DataspatiumError("box.at must be [x, y, z], the middle of the space's underside in the element's own axes, in metres")
+            if max(x, y, depth, *(abs(c) for c in at)) > self.MAX_DEPTH:
+                raise DataspatiumError("the space is at most %g m to each side" % self.MAX_DEPTH)
+        self.own_shape(e)
+        shape = e.Representation
+        if shape is not None:
+            aspect = self.clearance_aspect(shape)
+            if aspect is not None:
+                name = name or (_ifc_text(aspect.Name) if box is not None else None)
+                self.drop_aspect(aspect)
+            old = [r for r in shape.Representations if (r.RepresentationIdentifier or "") == self.CLEARANCE]
+            rest = [r for r in shape.Representations if (r.RepresentationIdentifier or "") != self.CLEARANCE]
+            if box is None and not rest:
+                e.Representation = None
+                self.drop_shape(shape)
+                self.touch(e)
+                return
+            if old and rest:
+                shape.Representations = rest
+                for r in old:
+                    self.drop(r, keep=[r.ContextOfItems])
+        if box is not None:
+            profile = self.run_profile({"profile": "rectangle", "x": x, "y": y})
+            ctx = self.clearance_context()
+            solid = self.solid(profile, [float(c) for c in at], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], depth)
+            rep = self.m.createIfcShapeRepresentation(ctx, self.CLEARANCE, "SweptSolid", [solid])
+            if shape is None:
+                shape = e.Representation = self.m.createIfcProductDefinitionShape(None, None, [rep])
+            else:
+                shape.Representations = [r for r in shape.Representations if (r.RepresentationIdentifier or "") != self.CLEARANCE] + [rep]
+            if name is not None:
+                self.m.create_entity("IfcShapeAspect", Name=name, ProductDefinitional=False, PartOfProductDefinitionShape=shape,
+                                     ShapeRepresentations=[self.m.createIfcShapeRepresentation(ctx, self.CLEARANCE, "SweptSolid", [solid])])
+        self.touch(e)
 
 
 class _Takeovers:
@@ -19360,7 +19691,7 @@ class _SlabSplits:
             self.touch(other)
 
 
-class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _NestedHeld, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Alignments, _SecondBoundaries, _Structures, _Resources, _Objectives, _Layers, _FaceStyles, _Pipes, _Networks, _Takeovers, _Framing, _Rebars, _RoomFinishes, _RoomParts, _Earthworks, _Grading, _Leaders, _DrawingAxes, _Pictures, _PlanSymbols, _Arrays, _Wholes, _Alike, _References, _ServiceLives, _SlabSplits):
+class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _NestedHeld, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Alignments, _SecondBoundaries, _Structures, _Resources, _Objectives, _Layers, _FaceStyles, _Pipes, _Networks, _Insulation, _Takeovers, _Framing, _Rebars, _RoomFinishes, _RoomParts, _Earthworks, _Grading, _Leaders, _DrawingAxes, _Pictures, _PlanSymbols, _Arrays, _Wholes, _Alike, _References, _ServiceLives, _SlabSplits):
     """Applies a change set to an IfcOpenShell model and reports what it created, changed and deleted.
 
     The operations are the form "dataspatium-tools/1", which Dataregium takes in a change proposal as well; new operations and fields
@@ -20453,6 +20784,12 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         turn of a segment in horizontal of create_alignment and edit_alignment, a corner in plan where the segment begins.
     and a changed behaviour:
         edit_alignment with a new start or direction moves and turns the line as it is, where it made a line with corners smooth.
+
+    Since 1.92.0 (catalogue 1.80.0) (_Insulation):
+        set_clearance {id, box, name}: the free space an element needs, the Clearance representation of its shape.
+        create_coverings' INSULATION round pipe, duct and cable segments and fittings, and update_coverings' thickness for it.
+    and a changed behaviour:
+        insulation round a fitting that is made anew is drawn anew with it, and a transition that resize_run puts in at an insulated segment gets some.
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
@@ -24773,6 +25110,7 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
             for x in self.with_fillings(e) + (self.setback_lines(e) if e.is_a("IfcAnnotation") else []):  # a boundary's setback lines go with it (1.77.0)
                 if all(x.id() != y.id() for y in moved):
                     moved.append(x)
+        moved += self.laid_round(moved)
         for e in moved:
             if not self.movable(e):
                 along = getattr(e, "ObjectPlacement", None) is not None and e.ObjectPlacement.is_a("IfcLinearPlacement")
@@ -24885,6 +25223,7 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
                     if x.id() not in inside:
                         inside.add(x.id())
                         todo.append(x)
+        group += self.laid_round(group)
         self.mirror_group([e for e in group if e.id() not in inside], a, b)
 
     def mirror_whole(self, whole, plane, reflection, a, b):
@@ -26847,6 +27186,13 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
                 out["note"] = "edit_element changes only the name of a %s" % e.is_a()
         except DataspatiumError as exc:
             out.update(kind=None, note=str(exc))
+        if e.is_a("IfcCovering") and out.get("thickness") is None:  # 1.92.0: what update_coverings changes
+            thick = self.insulation_thickness(e)
+            if thick is not None:
+                out["thickness"] = r6(thick)
+        space = self.clearance_of(e) if e.is_a("IfcElement") else None
+        if space is not None:
+            out["clearance"] = space
         return out
 
     @staticmethod
@@ -27701,6 +28047,13 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
             if None not in levels.values() and levels["top"] - levels["base"] < 0.01:
                 raise DataspatiumError("top must lie at least 0.01 m above base")
         name = str(op.get("name") or "").strip()[:255] or (_ifc_text(typ.Name) if typ is not None and typ.Name else kind.capitalize())
+        round_ = [e for e in hosts if self.flowing(e)] if kind == "INSULATION" else []  # segments and fittings (1.92.0)
+        if round_ and side is not None:
+            raise DataspatiumError("side is the face of a slab; insulation goes round %s, so leave side null" % self.full_label(round_[0]))
+        if round_ and len(round_) == len(hosts):
+            for plan in [self.insulation_plan(e, thickness) for e in hosts]:
+                self.make_insulation(plan, typ, name)
+            return
         for e in hosts:
             if (self.edit_kind(e) != "wall" and not e.is_a("IfcSpace")) if kind == "CLADDING" else not e.is_a("IfcSlab") if kind in self.SLAB_COVERINGS else not e.is_a("IfcSpace"):
                 break  # refused below, before anything is joined
@@ -27711,10 +28064,12 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
             raise DataspatiumError("side is the face of a wall: a room's walls are finished on the faces toward it, so leave side null")
         plans = [self.finish_plan(e, thickness, ctx, levels["base"], levels["top"], height) if kind == "CLADDING" and e.is_a("IfcSpace") else
                  self.covering_wall(e, thickness, height, side, sides, levels) if kind == "CLADDING" else
-                 self.covering_slab(e, thickness, side or "top") if kind in self.SLAB_COVERINGS else self.covering_space(e, kind, thickness, height, ctx)
+                 self.insulation_plan(e, thickness) if e in round_ else self.covering_slab(e, thickness, side or "top") if kind in self.SLAB_COVERINGS else self.covering_space(e, kind, thickness, height, ctx)
                  for e in hosts]
         for plan in plans:
-            if "cells" in plan:
+            if "around" in plan:
+                self.make_insulation(plan, typ, name)
+            elif "cells" in plan:
                 self.make_finish(plan, typ, name)
             else:
                 self.make_covering(plan, kind, typ, layers, thickness, name)
@@ -39203,6 +39558,10 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
                 name = "Qto_DoorBaseQuantities" if e.is_a("IfcDoor") else "Qto_WindowBaseQuantities"
                 for key, value in (self.filling_quantities(e) or {}).items():
                     sets.setdefault(name, {}).setdefault(key, value)
+            around = self.insulated(e) if e.is_a("IfcCovering") and self.covering_kind(e) == "INSULATION" else None
+            thick = self.insulation_thickness(e) if around is not None else None
+            if thick is not None:  # its sides do not tell how thick it is, nor its volume what it covers (1.92.0)
+                sets["Qto_CoveringBaseQuantities"] = self.insulation_quantities(around, thick)
             wrote = False
             for name, values in sets.items():
                 shared = [r.RelatingPropertyDefinition for r in self.qto_rels(e, name) if len(r.RelatedObjects or ()) > 1]
@@ -46136,6 +46495,35 @@ IfcUnitaryControlElement IfcUnitaryControlElementType IfcUnitaryEquipment IfcUni
 IfcVibrationIsolatorType IfcVoidingFeature IfcWall IfcWallType IfcWasteTerminal IfcWasteTerminalType IfcWindow IfcWindowLiningProperties IfcWindowPanelProperties
 IfcWindowType IfcZone""".split())
 RV_REFERRERS = ("IfcStyledItem", "IfcMapConversion", "IfcPresentationLayerAssignment", "IfcIndexedColourMap", "IfcMaterialProperties", "IfcShapeAspect")  # what nothing refers to
+RV_NO_VALUES = frozenset("""IfcAbsorbedDoseMeasure IfcAccelerationMeasure IfcAmountOfSubstanceMeasure IfcAngularVelocityMeasure IfcAreaDensityMeasure IfcBinary
+IfcContextDependentMeasure IfcCurvatureMeasure IfcDescriptiveMeasure IfcDoseEquivalentMeasure IfcElectricChargeMeasure IfcElectricConductanceMeasure
+IfcElectricResistanceMeasure IfcIlluminanceMeasure IfcInductanceMeasure IfcIntegerCountRateMeasure IfcKinematicViscosityMeasure IfcLinearForceMeasure
+IfcLinearMomentMeasure IfcLinearStiffnessMeasure IfcLuminousIntensityDistributionMeasure IfcLuminousIntensityMeasure IfcMagneticFluxDensityMeasure
+IfcMagneticFluxMeasure IfcMassPerLengthMeasure IfcModulusOfLinearSubgradeReactionMeasure IfcModulusOfRotationalSubgradeReactionMeasure
+IfcModulusOfSubgradeReactionMeasure IfcMomentOfInertiaMeasure IfcRadioActivityMeasure IfcRotationalMassMeasure IfcRotationalStiffnessMeasure
+IfcSectionModulusMeasure IfcSectionalAreaIntegralMeasure IfcShearModulusMeasure IfcSolidAngleMeasure IfcSoundPowerLevelMeasure IfcSoundPressureLevelMeasure
+IfcTemperatureGradientMeasure IfcTemperatureRateOfChangeMeasure IfcThermalAdmittanceMeasure IfcTime IfcWarpingConstantMeasure IfcWarpingMomentMeasure""".split())
+# What the view's schema takes out of an entity it has: the attribute stands there and is to be empty. Units of single values are turned first.
+RV_EMPTY = {
+    "IfcDoorLiningProperties": ("ShapeAspectStyle",), "IfcDoorPanelProperties": ("ShapeAspectStyle",), "IfcWindowLiningProperties": ("ShapeAspectStyle",),
+    "IfcWindowPanelProperties": ("ShapeAspectStyle",), "IfcDoorType": ("ParameterTakesPrecedence",), "IfcWindowType": ("ParameterTakesPrecedence",),
+    "IfcElementAssembly": ("AssemblyPlace",), "IfcMechanicalFastener": ("NominalDiameter", "NominalLength"), "IfcMechanicalFastenerType": ("NominalDiameter", "NominalLength"),
+    "IfcPhysicalComplexQuantity": ("Quality", "Usage"), "IfcPile": ("ConstructionType",), "IfcRelAssigns": ("RelatedObjectsType",),
+    "IfcRelConnectsPorts": ("RealizingElement",), "IfcStairFlight": ("NumberOfRisers", "NumberOfTreads", "RiserHeight", "TreadLength"), "IfcTelecomAddress": ("PagerNumber",),
+    "IfcReinforcingElement": ("SteelGrade",), "IfcReinforcingBar": ("NominalDiameter", "CrossSectionArea", "BarLength", "BarSurface"),
+    "IfcReinforcingBarType": ("NominalDiameter", "CrossSectionArea", "BarLength", "BarSurface", "BendingShapeCode", "BendingParameters"),
+    "IfcReinforcingMesh": ("MeshLength", "MeshWidth", "LongitudinalBarNominalDiameter", "TransverseBarNominalDiameter", "LongitudinalBarCrossSectionArea",
+                           "TransverseBarCrossSectionArea", "LongitudinalBarSpacing", "TransverseBarSpacing"),
+    "IfcReinforcingMeshType": ("MeshLength", "MeshWidth", "LongitudinalBarNominalDiameter", "TransverseBarNominalDiameter", "LongitudinalBarCrossSectionArea",
+                               "TransverseBarCrossSectionArea", "LongitudinalBarSpacing", "TransverseBarSpacing", "BendingShapeCode", "BendingParameters"),
+    "IfcTendon": ("NominalDiameter", "CrossSectionArea", "TensionForce", "PreStress", "FrictionCoefficient", "AnchorageSlip", "MinCurvatureRadius"),
+    "IfcTendonType": ("NominalDiameter", "CrossSectionArea", "SheathDiameter"),
+}
+RV_UNITS = {  # the attributes that hold values, and the unit that goes with them
+    "IfcPropertySingleValue": ((("NominalValue",), "Unit"),), "IfcPropertyBoundedValue": ((("UpperBoundValue", "LowerBoundValue", "SetPointValue"), "Unit"),),
+    "IfcPropertyListValue": ((("ListValues",), "Unit"),), "IfcPropertyEnumeration": ((("EnumerationValues",), "Unit"),),
+    "IfcPropertyTableValue": ((("DefiningValues",), "DefiningUnit"), (("DefinedValues",), "DefinedUnit")), "IfcPropertyEnumeratedValue": ((("EnumerationValues",), None),),
+}
 RV_FOOTPRINTS = ("IfcBuilding", "IfcBuildingStorey", "IfcGrid", "IfcSite", "IfcSpace")
 VIEWS = ("ReferenceView", "DesignTransferView")
 
@@ -46161,7 +46549,205 @@ class _ReferenceCopy:
         if e.id() not in self.left[kind]:
             self.left[kind].append(e.id())
 
+    # -- values
+    def si(self, unit):
+        """What one of a unit is in SI's units, with kilogram for mass, and how far its zero is from theirs; None for money and what has no such size."""
+        import ifcopenshell.util.unit
+        if unit.is_a("IfcSIUnit"):
+            size = (ifcopenshell.util.unit.get_prefix_multiplier(unit.Prefix) if unit.Prefix else 1.0) ** {"SQUARE_METRE": 2, "CUBIC_METRE": 3}.get(unit.Name, 1)
+            return (size * 1e-3 if unit.Name == "GRAM" else size), 273.15 if unit.Name == "DEGREE_CELSIUS" else 0.0
+        if unit.is_a() == "IfcConversionBasedUnit":
+            of = self.si(unit.ConversionFactor.UnitComponent)
+            return None if of is None or of[1] else (float(unit.ConversionFactor.ValueComponent.wrappedValue) * of[0], 0.0)
+        if unit.is_a("IfcDerivedUnit"):
+            size = 1.0
+            for e in unit.Elements:
+                of = self.si(e.Unit)
+                if of is None:
+                    return None
+                size *= of[0] ** e.Exponent
+            return size, 0.0
+        return None
+
+    def plain_unit(self, unit):
+        """SI's unit of the same kind as a unit."""
+        if unit.is_a("IfcDerivedUnit"):
+            return self.m.create_entity("IfcDerivedUnit", Elements=[self.m.create_entity("IfcDerivedUnitElement", Unit=self.plain_unit(e.Unit), Exponent=e.Exponent) for e in unit.Elements],
+                                        UnitType=unit.UnitType, UserDefinedType=unit.UserDefinedType)
+        if unit.is_a("IfcConversionBasedUnit"):
+            return self.plain_unit(unit.ConversionFactor.UnitComponent)
+        return self.m.create_entity("IfcSIUnit", UnitType=unit.UnitType, Prefix="KILO" if unit.Name == "GRAM" else None, Name=unit.Name)
+
+    def default_unit(self, unit, make=False):
+        """The unit the project has for the same kind; make puts SI's there when it has none, which is what a reader has to assume without it."""
+        held = next((p.UnitsInContext for p in self.m.by_type("IfcProject") if p.UnitsInContext is not None), None)
+        if held is None:
+            return None
+        kind = lambda u: (getattr(u, "UnitType", None), getattr(u, "UserDefinedType", None))  # noqa: E731
+        mine = next((u for u in held.Units if kind(u) == kind(unit) and u.is_a("IfcMonetaryUnit") == unit.is_a("IfcMonetaryUnit")), None)
+        if mine is None and make and self.si(unit) is not None:
+            mine = self.plain_unit(unit)
+            held.Units = tuple(held.Units) + (mine,)
+        return mine
+
+    def in_default(self, unit):
+        """A function from numbers in a unit to numbers in the project's, or None when there is none."""
+        mine = self.default_unit(unit, True)
+        if mine is None:
+            return None
+        if unit.is_a("IfcMonetaryUnit"):
+            return (lambda v: v) if mine.Currency == unit.Currency else None
+        a, b = self.si(unit), self.si(mine)
+        if a is None or b is None:
+            return None
+        return (lambda v: v) if a == b else lambda v: float("%.12g" % ((v * a[0] + a[1] - b[1]) / b[0]))
+
+    def measure(self, unit):
+        """The measure that says a number is in the unit's kind, for a value written as a bare number."""
+        import ifcopenshell
+        import ifcopenshell.util.unit
+        if not hasattr(self, "measures"):
+            self.measures = {}
+            for d in ifcopenshell.schema_by_name(self.m.schema_identifier).declarations():
+                n = d.name()
+                if n.endswith("Measure") and not re.match("Ifc(Positive|NonNegative)", n) and n not in RV_NO_VALUES and d.as_type_declaration() is not None:
+                    try:
+                        self.measures.setdefault(ifcopenshell.util.unit.get_measure_unit_type(n), n)
+                    except Exception:
+                        continue
+        return self.measures.get(getattr(unit, "UnitType", None))
+
+    def turned(self, value, turn, unit):
+        """A value in the project's unit, as the measure of its kind."""
+        v, kind = value.wrappedValue, value.is_a()
+        if isinstance(v, (bool, str, bytes, tuple)) or v is None:
+            return value
+        if not kind.endswith("Measure") or kind in ("IfcCountMeasure", "IfcNumericMeasure", "IfcRatioMeasure"):
+            kind = self.measure(unit) or kind
+            if unit.is_a("IfcMonetaryUnit"):
+                kind = "IfcMonetaryMeasure"
+        return self.m.create_entity(kind, turn(float(v)))
+
+    def values(self):
+        """Values in the project's units, since the view's properties and quantities have no unit of their own, and of the types it has."""
+        import ifcopenshell.util.unit
+        rows = [(p, names, unit) for c, held in RV_UNITS.items() for p in self.m.by_type(c) for names, unit in held]
+        many = lambda v: v if isinstance(v, tuple) else (v,)  # noqa: E731
+
+        def write(p, name, turn):
+            now = getattr(p, name)
+            if now is not None:
+                new = [turn(v) for v in many(now)]
+                setattr(p, name, new if isinstance(now, tuple) else new[0])
+        for p, names, held in rows:
+            lacking = [v for n in names for v in many(getattr(p, n)) if v is not None and v.is_a() in RV_NO_VALUES]
+            unit = getattr(p, held) if held else p.EnumerationReference.Unit if p.EnumerationReference is not None else None
+            if lacking:  # a number keeps its unit, told in words, where the view has no measure for it
+                kind = lacking[0].is_a()
+                words = kind in ("IfcTime", "IfcBinary", "IfcDescriptiveMeasure")
+                for n in names:
+                    write(p, n, lambda v: self.m.create_entity("IfcLabel", str(v.wrappedValue)) if words else self.m.create_entity("IfcReal", float(v.wrappedValue)) if v.is_a() == kind else v)
+                if not words and hasattr(p, "Description") and not p.Description:
+                    said = kind
+                    try:
+                        of = unit or ifcopenshell.util.unit.get_project_unit(self.m, ifcopenshell.util.unit.get_measure_unit_type(kind))
+                        said = "%s, %s" % (kind, ifcopenshell.util.unit.get_unit_symbol(of)) if of is not None else kind
+                    except Exception:
+                        pass
+                    p.Description = said
+                self.tell(self.changed, "value type")
+            elif unit is not None:
+                turn = self.in_default(unit)
+                if turn is None:
+                    self.leave("other unit", p)
+                    continue
+                for n in names:
+                    write(p, n, lambda v: self.turned(v, turn, unit))
+                if held:
+                    self.tell(self.changed, "unit")
+        for p, _, held in rows:
+            if held and getattr(p, held) is not None and p.id() not in self.left.get("other unit", ()):
+                setattr(p, held, None)
+        for q in self.m.by_type("IfcPhysicalSimpleQuantity"):
+            if q.Unit is not None:
+                turn = self.in_default(q.Unit)
+                if turn is None:
+                    self.leave("other unit", q)
+                    continue
+                q[3] = turn(float(q[3]))
+                q.Unit = None
+                self.tell(self.changed, "unit")
+
+    def sets_apart(self):
+        """A relationship of several property sets at once as one of each."""
+        for r in self.m.by_type("IfcRelDefinesByProperties"):
+            held = r.RelatingPropertyDefinition
+            if held is not None and held.is_a("IfcPropertySetDefinitionSet"):
+                every = tuple(held.wrappedValue)
+                r.RelatingPropertyDefinition = every[0]
+                for n, d in enumerate(every[1:], 1):
+                    self.m.create_entity("IfcRelDefinesByProperties", GlobalId=derived_global_id(r.GlobalId, 0, n), OwnerHistory=r.OwnerHistory, Name=r.Name, Description=r.Description,
+                                         RelatedObjects=r.RelatedObjects, RelatingPropertyDefinition=d)
+                self.tell(self.changed, "property sets")
+
+    def empty(self):
+        """Empty the attributes the view takes out. A stair flight's steps, which IFC4 has in Pset_StairFlightCommon, are written there first."""
+        import ifcopenshell.util.element as el
+        for f in self.m.by_type("IfcStairFlight"):
+            has = el.get_pset(f, "Pset_StairFlightCommon") or {}
+            told = [("NumberOfRiser", "IfcCountMeasure", f.NumberOfRisers), ("NumberOfTreads", "IfcCountMeasure", f.NumberOfTreads),
+                    ("RiserHeight", "IfcPositiveLengthMeasure", f.RiserHeight), ("TreadLength", "IfcPositiveLengthMeasure", f.TreadLength)]
+            made = [self.m.create_entity("IfcPropertySingleValue", Name=n, NominalValue=self.m.create_entity(k, v)) for n, k, v in told if v is not None and has.get(n) is None]
+            if not made:
+                continue
+            own = next((r for r in f.IsDefinedBy if r.RelatingPropertyDefinition.is_a("IfcPropertySet") and r.RelatingPropertyDefinition.Name == "Pset_StairFlightCommon"), None)
+            if own is not None and len(own.RelatedObjects) == 1:
+                own.RelatingPropertyDefinition.HasProperties = tuple(own.RelatingPropertyDefinition.HasProperties) + tuple(made)
+            elif own is None:
+                made = self.m.create_entity("IfcPropertySet", GlobalId=derived_global_id(f.GlobalId, 0, 1), OwnerHistory=f.OwnerHistory, Name="Pset_StairFlightCommon", HasProperties=made)
+                self.m.create_entity("IfcRelDefinesByProperties", GlobalId=derived_global_id(f.GlobalId, 0, 2), OwnerHistory=f.OwnerHistory, RelatedObjects=[f], RelatingPropertyDefinition=made)
+            else:
+                continue  # a set shared with other flights says nothing of this one alone
+            self.tell(self.changed, "steps")
+        for c, names in RV_EMPTY.items():
+            for e in self.m.by_type(c):
+                for n in names:
+                    if getattr(e, n) is not None:
+                        setattr(e, n, None)
+                        if n != "RelatedObjectsType" and c != "IfcStairFlight":
+                            self.tell(self.removed, "%s.%s" % (c, n))
+        for s in self.m.by_type("IfcSurfaceStyleRendering"):
+            if s.SpecularHighlight is not None and s.SpecularHighlight.is_a("IfcSpecularRoughness"):
+                s.SpecularHighlight = None
+                self.tell(self.removed, "IfcSpecularRoughness")
+
     # -- shapes
+    def footprint(self, rep):
+        """Turn the lines of a footprint to the view's curve; whether all of it is what the view has."""
+        def line(c):
+            if not c.is_a("IfcPolyline"):
+                return c
+            pts = [tuple(float(v) for v in p.Coordinates) for p in c.Points]
+            ring = len(pts) > 3 and pts[0] == pts[-1]
+            if ring:
+                pts.pop()
+            held = self.m.create_entity("IfcCartesianPointList%dD" % len(pts[0]), pts)
+            parts = [self.m.create_entity("IfcLineIndex", list(range(1, len(pts) + 1)) + [1])] if ring else None
+            return self.m.createIfcIndexedPolyCurve(held, parts, None)
+        flat = list(rep.Items or ())
+        inner = [e for i in flat if i.is_a("IfcGeometricSet") for e in i.Elements]
+        has = lambda e: e.is_a("IfcPolyline") or e.is_a() in RV_CLASSES and not e.is_a("IfcSurface")  # noqa: E731
+        if not flat or not all(has(e) for e in inner + flat):
+            return False
+        n = sum(1 for e in inner + flat if e.is_a("IfcPolyline"))
+        for i in flat:
+            if i.is_a("IfcGeometricSet") and any(e.is_a("IfcPolyline") for e in i.Elements):
+                i.Elements = [line(e) for e in i.Elements]
+        if any(i.is_a("IfcPolyline") for i in flat):
+            rep.Items = [i if i.is_a("IfcGeometricSet") else line(i) for i in flat]
+        self.tell(self.changed, "footprint", n)
+        return True
+
     def curve(self, corners):
         """A closed IfcIndexedPolyCurve through corners, an arc from one of four numbers (_cs_corner)."""
         flat, parts = [], []
@@ -46256,11 +46842,11 @@ class _ReferenceCopy:
                 out.append((self.m.createIfcTriangulatedFaceSet(self.m.createIfcCartesianPointList3D(points), None, closed, index, None), style if style is not None and style.is_a("IfcSurfaceStyle") else None))
         return out
 
-    def swept(self, item):
-        """Turn a swept solid's profile; whether the item is one the view has."""
+    def swept(self, item, extruded=False):
+        """Turn a swept solid's profile; whether the item is one the view has, where an opening's is extruded and never revolved."""
         if item.is_a("IfcTessellatedFaceSet"):
             return "Tessellation"
-        if item.is_a() in ("IfcExtrudedAreaSolid", "IfcRevolvedAreaSolid"):
+        if item.is_a("IfcExtrudedAreaSolid") or item.is_a("IfcRevolvedAreaSolid") and not extruded:
             p = self.profile(item.SweptArea)
             if p is not None:
                 item.SweptArea = p
@@ -46278,7 +46864,7 @@ class _ReferenceCopy:
 
     def body(self, rep, product=None):
         """Turn a body representation: its items' profiles, or triangles for what is not swept so; whether all of it could be."""
-        kinds = [self.swept(i) for i in rep.Items or ()]
+        kinds = [self.swept(i, product is not None and product.is_a("IfcOpeningElement")) for i in rep.Items or ()]
         if kinds and None not in kinds and len(set(kinds)) == 1:
             rep.RepresentationType = kinds[0]
             return True
@@ -46357,14 +46943,14 @@ class _ReferenceCopy:
                         r.RepresentationIdentifier = "Reference"
                         self.tell(self.changed, "opening shape")
                         keep.append(r)
-                elif name in ("Body", "Reference"):
+                elif name in ("Body", "Reference") or name == "Clearance" and p.is_a("IfcDistributionElement"):
                     if r.id() not in done:
                         if any(i.is_a("IfcSweptDiskSolid") for i in r.Items or ()) and p.is_a("IfcReinforcingElement") and all(i.Directrix.is_a("IfcIndexedPolyCurve") for i in r.Items):
                             r.RepresentationType = "AdvancedSweptSolid"
                         else:
                             self.body(r, p)
                     keep.append(r)
-                elif name in ("Box", "CoG") or name == "FootPrint" and any(p.is_a(c) for c in RV_FOOTPRINTS) and all(i.is_a() in RV_CLASSES for i in r.Items or ()):
+                elif name in ("Box", "CoG") or name == "FootPrint" and any(p.is_a(c) for c in RV_FOOTPRINTS) and self.footprint(r):
                     keep.append(r)
                 else:
                     self.tell(self.removed, "representation %s" % name)
@@ -46377,7 +46963,7 @@ class _ReferenceCopy:
             for source in t.RepresentationMaps or ():
                 rep = source.MappedRepresentation
                 used = any(i.is_a("IfcMappedItem") for i in self.m.get_inverse(source))
-                if self.said(rep) == "Body" and (self.map(source) or used):
+                if (self.said(rep) == "Body" or self.said(rep) == "Clearance" and t.is_a("IfcDistributionElementType")) and (self.map(source) or used):
                     keep.append(source)
                 else:
                     self.tell(self.removed, "representation %s" % self.said(rep))
@@ -46537,6 +47123,9 @@ class _ReferenceCopy:
 
     def run(self):
         self.looks()
+        self.sets_apart()
+        self.values()
+        self.empty()
         self.materials()
         self.classes()
         self.sweep()
@@ -46650,7 +47239,7 @@ def to_view(model, view="ReferenceView"):
 
     ReferenceView is the Reference View 1.2: openings are cut out of the bodies and their own shape is a 'Reference', bodies are triangles, or
     swept solids where the profile is lines and arcs, layers and profiles are material constituents, and what the view has no class for
-    is left out. DesignTransferView is the model as it is, with its parameters, layers and Boolean operations: version 1.1 of that view is a
+    is left out. The view's schema also empties attributes and leaves out measures: values are written in the project's units, and what has no place is told. DesignTransferView is the model as it is, with its parameters, layers and Boolean operations: version 1.1 of that view is a
     draft whose text and list of entities buildingSMART has not published, so the copy is checked against nothing.
 
     The report: ``view``, ``header`` (the view the header names, notYetAssigned when none can be), ``why`` (why not), ``changed`` and

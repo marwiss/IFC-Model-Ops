@@ -314,7 +314,7 @@ TAKES_BY_OPERATION = {("cut_terrain", "id"): ("terrain",), ("grade_terrain", "id
                       **{(op, "objective"): ("objective",) for op in ("edit_objective", "assign_objective", "remove_objective")},
                       **{(op, "ids"): ("element", "type", "terrain", "phase", "spatial", "group", "building", "site", "storey") for op in ("create_objective", "assign_objective")},
                       ("set_service_life", "ids"): ("element", "type", "terrain"),
-                      ("set_constituents", "ids"): ("element", "type"), ("set_shape_aspect", "id"): ("element", "type"),
+                      ("set_constituents", "ids"): ("element", "type"), ("set_shape_aspect", "id"): ("element", "type"), ("set_clearance", "id"): ("element",),
                       ("assign_cost", "ids"): ("element", "terrain", "phase", "spatial"), ("assign_actor", "ids"): ("element", "terrain", "phase", "spatial", "group", "building", "site", "storey")}
 ELEMENTS = ("element", "terrain")
 # The operations whose refs may name anything a ref names: set_entity_attributes changes any instance and refers to any.

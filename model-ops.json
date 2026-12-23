@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.79.0",
+  "catalogue": "1.80.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -6118,8 +6118,8 @@
       "effect": "create",
       "ref": "per_item",
       "server": true,
-      "summary": "Cover rooms with a flooring or a ceiling, walls' outer faces with cladding, or slabs with insulation or a membrane (IfcCovering).",
-      "description": "Make a covering (IfcCovering) for each space or wall given (ids: ids, GlobalIds or refs), such as a room's floor finish and ceiling, or a facade's cladding. predefined_type FLOORING or CEILING covers spaces (IfcSpace), CLADDING covers walls that create_wall made; null takes the type's when it is one of the three. type (null: none) is a covering type (IfcCoveringType, such as define_type's covering): the coverings take it, their thickness is its layers' (thickness null, or the same) and they get its layers as an IfcMaterialLayerSetUsage with the first layer at the exposed face (a flooring's top, a ceiling's underside, a cladding's outside); a type of FLOORING, CEILING or CLADDING carries the kind and must be the one asked for. Without a type thickness (metres) is required. A flooring or ceiling takes the space's own outline less the footprints of its storey's walls, so it reaches the walls' faces: a flooring lies on the space's floor, thickness up; a ceiling's underside is height metres above the floor, or with height null it hangs under the lowest slab above that covers at least half of it (the space's top without one). A cladding lies on the wall's outer face, the side away from the rooms its storey's walls enclose, or on side (left or right seen from the wall's start toward its end; needed for a wall that bounds no room or bounds rooms on both sides), from the wall's base up its height (or height metres), with holes where its openings go through (recesses stay covered) and under the roof a wall reaches by extend_walls; it runs along the face over the end faces of walls joined to it, and past the corner at the wall's end by its thickness where the face turns away, so that walls drawn one after another clad each outer corner once. The covering covers its host as IFC prescribes: in IFC4 and later it is contained in the space (IfcRelContainedInSpatialStructure) or is a part of the wall (IfcRelAggregates), since IfcRelCoversSpaces and IfcRelCoversBldgElements are deprecated there (buildingSMART's rule IFC102); in IFC2X3 it is contained in the storey and related by IfcRelCoversSpaces or IfcRelCoversBldgElements. Each gets Qto_CoveringBaseQuantities (Width, GrossArea, NetArea), and a cladding on the outer face Pset_CoveringCommon.IsExternal true. Deleting the space or the wall deletes its coverings. The covering does not follow later changes of the room, the wall or the slab by itself; update_coverings fits it again. Each space or wall given gets a ref to its covering, in the order given. Since catalogue 1.29.0 the walls drawn or moved earlier in the same change set are joined before the step reads them, so a cladding goes round their outer corners as it does on walls joined in an earlier change set, and a cladding stops where another wall stands in front of the face, such as the walls beside a wall set back in a recess, or an outer wall that turns away where the face runs on in line with an inner wall. Since catalogue 1.29.0 a cladding can also lie between two levels: base and top, metres above the wall's storey (null: the wall's base and its top, or base plus height), which must lie on the wall's body, such as a sheet metal band along the top of a basement wall; it is a covering with its quantities, IsExternal and its type's layers like any other, with holes only where openings go through it. top and height are not given together, and base and top are for CLADDING only. Since catalogue 1.29.0 predefined_type INSULATION or MEMBRANE covers slabs (IfcSlab, a roof's slabs too, as create_slab and create_roof draw them): the covering lies on the slab's top, or with side bottom under its underside, thickness metres at right angles to the slab, as large as that face less the openings through the slab (create_slab_opening's; recesses stay covered), such as insulation on a floor slab or under a roof's slab, or an underlay on a roof's slab. It is a part of the slab (IfcRelAggregates) in IFC4 and later, and in IFC2X3 contained in the storey and related by IfcRelCoversBldgElements; it gets Qto_CoveringBaseQuantities and its type's layers with the first layer at the exposed face, and no IsExternal, which the person sets. height, base and top are not for these. Since catalogue 1.51.0 update_coverings fits a flooring or a ceiling to its room again, keeping its GlobalId. Since catalogue 1.51.0 CLADDING also covers rooms: with spaces (IfcSpace) in ids each gets one covering, the finish on the walls round it (tiles, panelling, wallpaper on boards), thickness into the room along every face of its outline that a wall stands behind, with mitred corners and with holes where openings go through the walls (recesses stay covered; a side open to another room gets none). It goes from the floor, or base metres above the storey, to the underside of the room's ceiling (its CEILING covering, the slab above or the space's top), or to top metres above the storey or height metres above its lower edge, so that tiles 2 m high are height 2. side is not for rooms. It is contained in the space (IFC2X3: IfcRelCoversSpaces), gets Qto_CoveringBaseQuantities (Width, GrossArea and NetArea of the wall faces) and takes a type's thickness and material from the type. update_coverings fits it to its room again. Since catalogue 1.68.0 CLADDING also covers walls that curve, as rings between the openings, and walls that lean, square to their faces.",
+      "summary": "Cover rooms with a flooring or a ceiling, walls' outer faces with cladding, slabs with insulation or a membrane, or pipes and ducts with insulation (IfcCovering).",
+      "description": "Make a covering (IfcCovering) for each space or wall given (ids: ids, GlobalIds or refs), such as a room's floor finish and ceiling, or a facade's cladding. predefined_type FLOORING or CEILING covers spaces (IfcSpace), CLADDING covers walls that create_wall made; null takes the type's when it is one of the three. type (null: none) is a covering type (IfcCoveringType, such as define_type's covering): the coverings take it, their thickness is its layers' (thickness null, or the same) and they get its layers as an IfcMaterialLayerSetUsage with the first layer at the exposed face (a flooring's top, a ceiling's underside, a cladding's outside); a type of FLOORING, CEILING or CLADDING carries the kind and must be the one asked for. Without a type thickness (metres) is required. A flooring or ceiling takes the space's own outline less the footprints of its storey's walls, so it reaches the walls' faces: a flooring lies on the space's floor, thickness up; a ceiling's underside is height metres above the floor, or with height null it hangs under the lowest slab above that covers at least half of it (the space's top without one). A cladding lies on the wall's outer face, the side away from the rooms its storey's walls enclose, or on side (left or right seen from the wall's start toward its end; needed for a wall that bounds no room or bounds rooms on both sides), from the wall's base up its height (or height metres), with holes where its openings go through (recesses stay covered) and under the roof a wall reaches by extend_walls; it runs along the face over the end faces of walls joined to it, and past the corner at the wall's end by its thickness where the face turns away, so that walls drawn one after another clad each outer corner once. The covering covers its host as IFC prescribes: in IFC4 and later it is contained in the space (IfcRelContainedInSpatialStructure) or is a part of the wall (IfcRelAggregates), since IfcRelCoversSpaces and IfcRelCoversBldgElements are deprecated there (buildingSMART's rule IFC102); in IFC2X3 it is contained in the storey and related by IfcRelCoversSpaces or IfcRelCoversBldgElements. Each gets Qto_CoveringBaseQuantities (Width, GrossArea, NetArea), and a cladding on the outer face Pset_CoveringCommon.IsExternal true. Deleting the space or the wall deletes its coverings. The covering does not follow later changes of the room, the wall or the slab by itself; update_coverings fits it again. Each space or wall given gets a ref to its covering, in the order given. Since catalogue 1.29.0 the walls drawn or moved earlier in the same change set are joined before the step reads them, so a cladding goes round their outer corners as it does on walls joined in an earlier change set, and a cladding stops where another wall stands in front of the face, such as the walls beside a wall set back in a recess, or an outer wall that turns away where the face runs on in line with an inner wall. Since catalogue 1.29.0 a cladding can also lie between two levels: base and top, metres above the wall's storey (null: the wall's base and its top, or base plus height), which must lie on the wall's body, such as a sheet metal band along the top of a basement wall; it is a covering with its quantities, IsExternal and its type's layers like any other, with holes only where openings go through it. top and height are not given together, and base and top are for CLADDING only. Since catalogue 1.29.0 predefined_type INSULATION or MEMBRANE covers slabs (IfcSlab, a roof's slabs too, as create_slab and create_roof draw them): the covering lies on the slab's top, or with side bottom under its underside, thickness metres at right angles to the slab, as large as that face less the openings through the slab (create_slab_opening's; recesses stay covered), such as insulation on a floor slab or under a roof's slab, or an underlay on a roof's slab. It is a part of the slab (IfcRelAggregates) in IFC4 and later, and in IFC2X3 contained in the storey and related by IfcRelCoversBldgElements; it gets Qto_CoveringBaseQuantities and its type's layers with the first layer at the exposed face, and no IsExternal, which the person sets. height, base and top are not for these. Since catalogue 1.51.0 update_coverings fits a flooring or a ceiling to its room again, keeping its GlobalId. Since catalogue 1.51.0 CLADDING also covers rooms: with spaces (IfcSpace) in ids each gets one covering, the finish on the walls round it (tiles, panelling, wallpaper on boards), thickness into the room along every face of its outline that a wall stands behind, with mitred corners and with holes where openings go through the walls (recesses stay covered; a side open to another room gets none). It goes from the floor, or base metres above the storey, to the underside of the room's ceiling (its CEILING covering, the slab above or the space's top), or to top metres above the storey or height metres above its lower edge, so that tiles 2 m high are height 2. side is not for rooms. It is contained in the space (IFC2X3: IfcRelCoversSpaces), gets Qto_CoveringBaseQuantities (Width, GrossArea and NetArea of the wall faces) and takes a type's thickness and material from the type. update_coverings fits it to its room again. Since catalogue 1.68.0 CLADDING also covers walls that curve, as rings between the openings, and walls that lean, square to their faces. Since catalogue 1.80.0 INSULATION also goes round pipe, duct and cable segments and fittings (IfcFlowSegment, IfcFlowFitting): each gets one covering, `thickness` metres outside its section, along a segment's whole line with its bends, round a bend, a transition, a tee, a cross and over a cap as create_fitting draws them. It is a part of what it goes round (IFC2X3: IfcRelCoversBldgElements), takes a type's material and thickness from the type, and gets Qto_CoveringBaseQuantities: Width, and the area it covers where what it covers has one section. It goes along when that is moved, cut, lengthened or resized. What has insulation already is refused, and update_coverings changes its thickness; height, side, base and top are null.",
       "operation": {
         "type": "object",
         "properties": {
@@ -11688,8 +11688,8 @@
       "effect": "change",
       "ref": "none",
       "server": true,
-      "summary": "Fit floorings and ceilings to their rooms again, claddings to their walls, and insulation and membranes to their slabs.",
-      "description": "Fit floorings and ceilings (IfcCovering FLOORING and CEILING, as create_coverings makes them) to their rooms as the rooms are now, in place: ids names the coverings, or rooms (IfcSpace), whose floorings and ceilings are then all taken. Each keeps its GlobalId, type, properties and colours; its outline becomes the room's less the walls in it, its thickness its layers' (without layers what it was), and Qto_CoveringBaseQuantities is measured anew. A flooring lies on the room's floor. A ceiling keeps the level it hangs at, lowered with a note when it would reach past the slab above or the room's top; height gives its underside in metres above the floor instead, and under_slab true hangs it under the lowest slab above, or at the room's top without one, as create_coverings does with height null. In a change set that also moves walls the coverings follow the rooms once those have followed the walls. Coverings that fit already are left alone, which a note says. Ones not drawn as create_coverings draws them are refused. Since catalogue 1.68.0 insulation and membranes on slabs are fitted too (ids names them, or the slab): to the slab's outline, openings, slope and thickness, on the side they lie on. A wall's cladding (CLADDING on an IfcWall; ids names it, or the wall, whose claddings are then all taken) is fitted to the wall on the side it lies on: along the face as it is now and past its outer corners, with holes where the openings go through, between its lower and upper edge but never past the wall, under the roof the wall is extended to when it followed one before, and with under_slab true up to the wall's top; a cladding that began at the foot of a wall whose foot the same change set lowers (edit_element base) goes down with it, and with from_foot true a cladding begins at its wall's foot now, also when the foot was lowered before; take the claddings of the walls that meet a moved wall too, since their ends move. A room's wall finish (CLADDING covering a space) is fitted too: it keeps its lower and upper edge, never past the ceiling, and with under_slab true it reaches up to it; height is for ceilings only. Since catalogue 1.68.0 the claddings of walls that curve or lean are fitted too, also when the wall got another curve or lean. Since catalogue 1.72.0 what is nested in a covering (lamps, detectors) keeps its place in the plan and follows the face it sits on.",
+      "summary": "Fit floorings and ceilings to their rooms again, claddings to their walls, insulation and membranes to their slabs, and insulation to its pipes and ducts.",
+      "description": "Fit floorings and ceilings (IfcCovering FLOORING and CEILING, as create_coverings makes them) to their rooms as the rooms are now, in place: ids names the coverings, or rooms (IfcSpace), whose floorings and ceilings are then all taken. Each keeps its GlobalId, type, properties and colours; its outline becomes the room's less the walls in it, its thickness its layers' (without layers what it was), and Qto_CoveringBaseQuantities is measured anew. A flooring lies on the room's floor. A ceiling keeps the level it hangs at, lowered with a note when it would reach past the slab above or the room's top; height gives its underside in metres above the floor instead, and under_slab true hangs it under the lowest slab above, or at the room's top without one, as create_coverings does with height null. In a change set that also moves walls the coverings follow the rooms once those have followed the walls. Coverings that fit already are left alone, which a note says. Ones not drawn as create_coverings draws them are refused. Since catalogue 1.68.0 insulation and membranes on slabs are fitted too (ids names them, or the slab): to the slab's outline, openings, slope and thickness, on the side they lie on. A wall's cladding (CLADDING on an IfcWall; ids names it, or the wall, whose claddings are then all taken) is fitted to the wall on the side it lies on: along the face as it is now and past its outer corners, with holes where the openings go through, between its lower and upper edge but never past the wall, under the roof the wall is extended to when it followed one before, and with under_slab true up to the wall's top; a cladding that began at the foot of a wall whose foot the same change set lowers (edit_element base) goes down with it, and with from_foot true a cladding begins at its wall's foot now, also when the foot was lowered before; take the claddings of the walls that meet a moved wall too, since their ends move. A room's wall finish (CLADDING covering a space) is fitted too: it keeps its lower and upper edge, never past the ceiling, and with under_slab true it reaches up to it; height is for ceilings only. Since catalogue 1.68.0 the claddings of walls that curve or lean are fitted too, also when the wall got another curve or lean. Since catalogue 1.72.0 what is nested in a covering (lamps, detectors) keeps its place in the plan and follows the face it sits on. Since catalogue 1.80.0 insulation round pipe, duct and cable segments and fittings (ids names it, or the segment or fitting) is drawn anew round them, and thickness (metres) makes it another thickness; it is refused for other coverings, and for one whose type's layers give its thickness.",
       "operation": {
         "type": "object",
         "properties": {
@@ -11704,7 +11704,8 @@
           },
           "height": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 200},
           "under_slab": {"type": ["boolean", "null"]},
-          "from_foot": {"type": ["boolean", "null"]}
+          "from_foot": {"type": ["boolean", "null"]},
+          "thickness": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 5}
         },
         "required": ["tool", "ids"],
         "additionalProperties": false
@@ -11718,11 +11719,25 @@
           },
           "height": {"type": ["number", "null"]},
           "under_slab": {"type": ["boolean", "null"]},
-          "from_foot": {"type": ["boolean", "null"]}
+          "from_foot": {"type": ["boolean", "null"]},
+          "thickness": {"type": ["number", "null"]}
         }
       },
       "limits": ["max_ids", "max_depth"],
       "examples": [
+        {
+          "tool": {
+            "ids": ["3vB2YO$MX4xv5uCqZZG05x"],
+            "height": null,
+            "under_slab": null,
+            "thickness": 0.05
+          },
+          "operation": {
+            "tool": "update_coverings",
+            "ids": ["3vB2YO$MX4xv5uCqZZG05x"],
+            "thickness": 0.05
+          }
+        },
         {
           "tool": {
             "ids": ["2kXq7Tn0b4Bv9sWcR1dYpL"],
@@ -11861,6 +11876,87 @@
               {"name": "Framing", "material": "Oak"},
               {"name": "Panel", "material": "Triple glazing"}
             ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "set_clearance",
+      "since": "1.80.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Say how much free space an element needs for its use and care, such as in front of a boiler or a fan.",
+      "description": "Write the free space that an element (id) needs for its use, service and care as IFC has it: a representation of its shape with the identifier Clearance, beside its Body, which may lie in the Clearance of another element but not in its Body (IFC4 and later; IFC2X3 has none, and is refused). box is the space, in metres and in the element's own axes, so it moves and turns with it: x and y are its sides along the element's x and y, depth its height along the element's z, and at [x, y, z] the middle of its underside. name says what the space is for (an IfcShapeAspect), null for none. A second call puts another space in the place of the first, and box null takes it away. The element's body, quantities and opening are not touched. get_parameters gives the space back as clearance. The sizes are the manufacturer's or a rule's: never guess them.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "set_clearance"
+          },
+          "id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "box": {
+            "type": ["object", "null"],
+            "properties": {
+              "x": {"type": "number", "exclusiveMinimum": 0, "maximum": 200},
+              "y": {"type": "number", "exclusiveMinimum": 0, "maximum": 200},
+              "depth": {"type": "number", "exclusiveMinimum": 0, "maximum": 200},
+              "at": {"type": "array", "items": {"type": "number", "minimum": -200, "maximum": 200}, "minItems": 3, "maxItems": 3}
+            },
+            "required": ["x", "y", "depth", "at"],
+            "additionalProperties": false
+          },
+          "name": {"type": ["string", "null"], "maxLength": 200}
+        },
+        "required": ["tool", "id", "box"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {"type": ["integer", "string"]},
+          "box": {
+            "type": ["object", "null"],
+            "properties": {
+              "x": {"type": "number"},
+              "y": {"type": "number"},
+              "depth": {"type": "number"},
+              "at": {
+                "type": "array",
+                "items": {"type": "number"}
+              }
+            },
+            "required": ["x", "y", "depth", "at"],
+            "additionalProperties": false
+          },
+          "name": {"type": ["string", "null"]}
+        }
+      },
+      "limits": ["max_depth", "text_length"],
+      "examples": [
+        {
+          "tool": {
+            "id": "2O2Fr$t4X7Zf8NOew3FLOH",
+            "box": {"x": 0.8, "y": 1.0, "depth": 2.0, "at": [0, -0.75, 0]},
+            "name": "Service"
+          },
+          "operation": {
+            "tool": "set_clearance",
+            "id": "2O2Fr$t4X7Zf8NOew3FLOH",
+            "box": {"x": 0.8, "y": 1.0, "depth": 2.0, "at": [0, -0.75, 0]},
+            "name": "Service"
+          }
+        },
+        {
+          "tool": {
+            "id": "2O2Fr$t4X7Zf8NOew3FLOH",
+            "box": null,
+            "name": null
+          },
+          "operation": {
+            "tool": "set_clearance",
+            "id": "2O2Fr$t4X7Zf8NOew3FLOH",
+            "box": null
           }
         }
       ]

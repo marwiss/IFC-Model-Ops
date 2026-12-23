@@ -1018,6 +1018,16 @@ for every program that models through them: buttons and the mouse, code and AI, 
   line has a corner, whoever drew it. A new `start` or `direction` moves and turns the line as it is; before, it made such a line smooth
   without a word, up to tens of metres from where it lay. A new `horizontal` without `turn` in its place says which corners went.
   `grade_terrain` mitres the ground at a corner as at a path's, up to 120 degrees, and a profile swept past a corner is noted.
+- **Insulation and free space** (1.92.0, catalogue 1.80.0):
+  - `create_coverings` with `INSULATION` goes round pipe, duct and cable segments, bends, transitions, tees, crosses and caps, one IfcCovering each, a
+    part of what it goes round (IFC2X3: IfcRelCoversBldgElements). `update_coverings` takes a `thickness` for it, and it is drawn anew with a fitting
+    that is. A transition that `resize_run` puts in at an insulated segment gets some too.
+  - `set_clearance` writes the free space an element needs for its use and care as its shape's `Clearance`, a box in the element's own axes (IFC4 and
+    later).
+- **A copy after Reference View by the view's own schema** (1.92.0): values are written in the project's units, since the view's properties and
+  quantities have no unit of their own, and a measure the view lacks becomes a number whose description says what it was. The attributes the view
+  empties are emptied (a stair flight's steps are written in Pset_StairFlightCommon first), several property sets in one relationship get one each,
+  lines in a footprint become indexed curves, and the free space round equipment stays. The report counts each.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
