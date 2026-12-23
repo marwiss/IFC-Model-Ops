@@ -61,9 +61,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   (installed as `ifc_model_ops.json` beside the module), which `ifc_model_ops.catalogue()` reads. It has no dependencies: install
   IfcOpenShell yourself (the core is tested with 0.9.0.post1 and 0.9.1). Lock a tag, for example with uv:
 
-      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.63.0"
+      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.66.0"
 
-  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.63.0"`. The licence's attribution
+  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.66.0"`. The licence's attribution
   (below) applies to every program that installs it.
 - **A material's class** (1.8.0, catalogue 1.4.0): `set_classification` and `remove_classification` take `materials`, the names
   of the model's materials, beside `ids` or instead of them. IfcRelAssociatesClassification relates no resource, and
@@ -809,6 +809,10 @@ for every program that models through them: buttons and the mouse, code and AI, 
   `path` in space: its `section` across the line, such as the underside of the lowest layer, and from its edges and past both ends a
   `slope` up or down to the ground there is. The surface stays closed, is as it was outside, and keeps its GlobalId; notes, and `earthworks`
   in IFC 4.3, give the cut and the fill. The road's own layers are swept with `create_element`.
+- **The analysis model in its building's coordinates** (1.66.0, catalogue 1.57.0): nodes, members, axes, supports and global loads are read
+  and written in the coordinates of the building the model serves, also where the file places the model apart from it or turned.
+- **What copies are to each other** (1.66.0): elements copied together keep the joints, the walls kept apart, the coverings and the controls
+  their originals have to each other. Openings, fillings, parts and ports that a file places in the storey go along with their element.
 - **Quantities in sets of any name** (1.65.0): `remove_properties` takes quantities out of a set whatever its name, such as `BaseQuantities`.
 - **The catalogue's lengths and counts everywhere** (1.67.0): a reinforcing bar's mark and shape code, a load group's purpose, a layer's
   role, a quantity's method, a cost's category in a resource and a material's version are shortened to 200 characters with a note, as
@@ -868,7 +872,7 @@ alone. Its tools:
 example with Claude Code `claude mcp add ifc-model-ops -- ifc-model-ops-mcp` where the package is installed, or without
 installing it:
 
-    uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.63.0" ifc-model-ops-mcp
+    uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.66.0" ifc-model-ops-mcp
 
 Errors, in both, are objects `{code, message, step, field, hint}`. `code` is one of `validation_error`, `unknown_operation`,
 `limit_exceeded` (a limit of the catalogue, named in the hint), `not_found`, `model_error`, `already_applied`, `invalid_path`,

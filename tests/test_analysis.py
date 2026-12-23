@@ -98,6 +98,67 @@ class StructureTest(unittest.TestCase):
         self.assertEqual(f["loads"]["Even"]["force"], [0, 0, -4.5])
         self.assertEqual(f["nodes"]["B"]["support"]["rz"], 50)
 
+    def test_a_model_placed_apart_from_its_building(self):
+        """The building stands moved and turned on its site, and the file's analysis model has coordinates of its own: what is given and
+        read is in the building, and what is written lies where it says in the world."""
+        import ifcopenshell.util.placement as placement
+        at = getattr(placement, "get_local_placement", None) or placement.get_placement
+        for schema in SCHEMAS:
+            for turn, origin in ((90, (100.0, 50.0, 2.0)), (30, (0.0, 0.0, 0.0)), (0, (0.0, 7.0, 0.0))):
+                with self.subTest(schema, turn=turn):
+                    model, old = house(schema), schema == "IFC2X3"
+                    b = model.by_type("IfcBuilding")[0]
+                    axes = lambda o, deg: model.createIfcAxis2Placement3D(model.createIfcCartesianPoint(o), model.createIfcDirection((0.0, 0.0, 1.0)),  # noqa: E731
+                                                                          model.createIfcDirection((math.cos(math.radians(deg)), math.sin(math.radians(deg)), 0.0)))
+                    b.ObjectPlacement = model.createIfcLocalPlacement(None, axes((10.0, 20.0, 1.0), 15))
+                    run(model, op("create_structural_model", name="Frame"), op("create_structural_connection", name="A", at=[0, 0, 0]))
+                    # Another program's model: its placement in the world, and a node at its own origin.
+                    own = model.createIfcLocalPlacement(None, axes(origin, 15 + turn))
+                    node = model.by_type("IfcStructuralPointConnection")[0]
+                    was, node.ObjectPlacement = node.ObjectPlacement, own
+                    if old:
+                        model.remove(was)
+                    if not old:
+                        model.by_type("IfcStructuralAnalysisModel")[0].SharedPlacement = own
+                    world = lambda e, v: [sum(at(e.ObjectPlacement)[i][k] * c for k, c in enumerate(tuple(v.VertexGeometry.Coordinates) + (1.0,))) for i in range(3)]  # noqa: E731
+                    home = at(b.ObjectPlacement)
+                    inside = lambda p: [sum(home[k][i] * (p[k] - home[k][3]) for k in range(3)) for i in range(3)]  # noqa: E731
+                    first = facts(model)["nodes"]["A"]["at"]
+                    for got, want in zip(first, inside(origin)):
+                        self.assertAlmostEqual(got, want, 6)
+                    roller = dict(PIN, y=False)
+                    held = PIN if old and turn == 30 else roller
+                    run(model, op("edit_structural_item", id=node.GlobalId, at=[1, 2, 3], support=held),
+                        op("create_structural_member", name="Beam", start=[1, 2, 3], end=[6, 2, 3], axis=[0, 1, 1]),
+                        op("create_structural_member", name="Slab", outline=[[1, 2, 3], [6, 2, 3], [6, 5, 3]], thickness=0.2),
+                        op("create_load_group", name="Wind"),
+                        op("create_structural_load", on="new-1", group="Wind", name="Side", force=[2, 1, -3]),
+                        op("create_structural_load", on="new-1", group="Wind", name="Own", force=[0, 0, -1], coordinates="local"))
+                    self.assertEqual(rule_errors(model), [])
+                    f = facts(model)
+                    self.assertEqual(f["nodes"]["A"]["at"], [1, 2, 3])
+                    self.assertEqual(f["nodes"]["A"]["support"], held)
+                    self.assertEqual(len(f["nodes"]), 2, "the beam took the node there was")
+                    beam = f["members"]["Beam"]
+                    self.assertEqual((beam["start"], beam["end"]), ([1, 2, 3], [6, 2, 3]))
+                    for got, want in zip(beam["axis"] or (), (0, math.sqrt(0.5), math.sqrt(0.5))):
+                        self.assertAlmostEqual(got, want, 6)
+                    self.assertEqual(f["members"]["Slab"]["outline"], [[1, 2, 3], [6, 2, 3], [6, 5, 3]])
+                    self.assertEqual(f["loads"]["Side"]["force"], [2, 1, -3])
+                    self.assertEqual(f["loads"]["Own"]["force"], [0, 0, -1])
+                    # In the world: the node where the building says, and the force along the building's axes.
+                    lies = inside(world(node, node.Representation.Representations[0].Items[0]))
+                    for got, want in zip(lies, (1, 2, 3)):
+                        self.assertAlmostEqual(got, want, 6)
+                    load = next(a for a in model.by_type("IfcStructuralAction") if a.Name == "Side")
+                    v, frame = [load.AppliedLoad.LinearForceX, load.AppliedLoad.LinearForceY, load.AppliedLoad.LinearForceZ], at(load.ObjectPlacement)
+                    v = [sum(frame[i][k] * v[k] for k in range(3)) for i in range(3)]
+                    for got, want in zip([sum(home[k][i] * v[k] for k in range(3)) for i in range(3)], (2000, 1000, -3000)):
+                        self.assertAlmostEqual(got, want, 3)
+                    if old and turn == 30:
+                        with self.assertRaises(core.DataspatiumError):
+                            run(model, op("edit_structural_item", id=node.GlobalId, support=roller))
+
     def test_units_changed_afterwards(self):
         model = house("IFC4X3_ADD2")
         run(model, *frame(), op("create_structural_load", on="new-6", group="Snow", name="Rising", force=[0, 0, -1], end_force=[0, 0, -3]))
