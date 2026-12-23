@@ -50,6 +50,10 @@ SAME = {
     ("create_plan_symbols", "replace"): "there is no other program's symbol to replace",
     ("edit_alignment", "start_height"): "the alignment has it already",
     ("add_to_assembly", "move"): "they are parts of no whole yet, so there is none to leave",
+    ("edit_fill_type", "operation"): "the type has it already",
+    ("edit_fill_type", "lining_depth"): "the type has it already",
+    ("edit_fill_type", "lining_thickness"): "the type has it already",
+    ("edit_fill_type", "frame_depth"): "the type has it already",
 }
 REF = re.compile(r"#(\d+)(?=[,)])")
 GUID = re.compile(r"'[0-3][0-9A-Za-z_$]{21}'")
