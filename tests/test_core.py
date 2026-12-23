@@ -6004,7 +6004,7 @@ class ShapesTest(unittest.TestCase):
 
     def test_roof_over_an_outline(self):
         """create_roof follows an outline that is not a rectangle along x and y: flat and shed over an L, hip over a hexagon and a
-        triangle, a gable turned by direction; a hip over an L still covers its bounding box. edit_element changes such a roof too, and
+        triangle, a gable turned by direction; a hip over an L too (1.82.0). edit_element changes such a roof too, and
         walls reach up under it."""
         import ifcopenshell.util.element as el
         L = [[0, 0], [10, 0], [10, 4], [4, 4], [4, 9], [0, 9]]
@@ -6025,7 +6025,7 @@ class ShapesTest(unittest.TestCase):
                           roof("hip", [[20, 0], [26, 0], [23, 5]], "Triangle"), roof("gable", turned, "Turned", direction=30),
                           roof("hip", [[p[0] + 40, p[1]] for p in L], "Box")])
                 slabs = {r.Name: [o for rel in r.IsDecomposedBy for o in rel.RelatedObjects] for r in model.by_type("IfcRoof")}
-                self.assertEqual({k: len(v) for k, v in slabs.items()}, {"Flat": 1, "Shed": 1, "Hexagon": 6, "Triangle": 3, "Turned": 2, "Box": 4})
+                self.assertEqual({k: len(v) for k, v in slabs.items()}, {"Flat": 1, "Shed": 1, "Hexagon": 6, "Triangle": 3, "Turned": 2, "Box": 6})
                 from shapely.geometry import Polygon
                 wide = Polygon(L).buffer(0.5, join_style=2)
                 self.assertAlmostEqual(_shape(slabs["Flat"][0])[1], wide.area * 0.25, 4, "the L widened by the overhang")
@@ -6035,8 +6035,6 @@ class ShapesTest(unittest.TestCase):
                 for s in slabs["Turned"]:
                     falls = core._cs_unit([float(c) for c in s.Representation.Representations[0].Items[0].Position.Axis.DirectionRatios])
                     self.assertAlmostEqual(abs(falls[0] * math.cos(a) + falls[1] * math.sin(a)), 0.0, 9, "the ridge along the given direction")
-                self.assertIn("the roof's outline is not a rectangle along x and y (6 corners) nor convex, so the hip roof covers its bounding box; "
-                              "give a convex outline, or make one roof for each rectangle of it", cs.notes)
                 self.assertEqual((cs.parameters(cs.refs["new-3"])["shape"], len(cs.parameters(cs.refs["new-3"])["outline"])), ("hip", 6))
                 self.assertEqual(rule_errors(model), [])
                 hexa = cs.refs["new-3"]

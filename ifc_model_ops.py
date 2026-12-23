@@ -2709,6 +2709,128 @@ class _SolidForms:
             faces.append(((-nx, -ny), [(x, y, ((x - ax) * nx + (y - ay) * ny) * tan) for x, y in corners], pitches[k]))
         return faces
 
+    # -- roofs over outlines with inner corners, and two pitches over any outline (P-1371, 1.82.0)
+    @staticmethod
+    def roof_ring(pts):
+        """An outline without its doubled corners and those on a straight line."""
+        ring = [p for i, p in enumerate(pts) if math.dist(p, pts[i - 1]) > 1e-9]
+        turns = lambda a, b, c: abs((b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0])) > 1e-9 * max(1.0, math.dist(a, b) * math.dist(b, c))
+        return [p for i, p in enumerate(ring) if turns(ring[i - 1], p, ring[(i + 1) % len(ring)])]
+
+    def gable_sides(self, ring, shape, ridge=None):
+        """The sides of a right-angled outline (roof_ring) that a gable or gambrel roof ends in with a gable, by index from the side after the
+        first corner: of a rectangle the two shorter ones, or those across `ridge` (x or y); of one with inner corners the end of each wing,
+        a side between two outer corners beside a side with an inner one, the shorter of two such beside each other. Refused for an
+        outline whose wings and ends that does not tell."""
+        n = len(ring)
+        sides = [(b[0] - a[0], b[1] - a[1]) for a, b in zip(ring, ring[1:] + ring[:1])]
+        size = [math.hypot(*u) for u in sides]
+        cross = [(sides[i - 1][0] * sides[i][1] - sides[i - 1][1] * sides[i][0]) / (size[i - 1] * size[i]) for i in range(n)]  # at the corner i
+        if any(abs(c) < 0.9998 for c in cross):
+            raise DataspatiumError("a %s roof goes over %s; make a hip or mansard roof there, or one roof for each part of it" % (
+                shape, "a convex outline, or one with inner corners and right angles only" if shape == "gable" else "an outline with right angles only"))
+        way = 1.0 if sum(cross) > 0 else -1.0
+        inner = [c * way < 0 for c in cross]
+        if not any(inner):
+            if ridge is not None:
+                along = 0 if ridge == "x" else 1
+                first = max((0, 1), key=lambda i: abs(sides[i][1 - along]) / size[i])
+            else:
+                first = 0 if size[0] < size[1] else 1
+            return {first, first + 2}
+        if ridge is not None:
+            raise DataspatiumError("each wing of an outline with inner corners has a ridge of its own, so leave ridge and direction null for its %s roof" % shape)
+        touches = [inner[i] or inner[(i + 1) % n] for i in range(n)]
+        ends = {i for i in range(n) if not touches[i] and (touches[i - 1] or touches[(i + 1) % n])}
+        for i in sorted(ends):
+            j = (i + 1) % n
+            if i in ends and j in ends:
+                ends.discard(j if size[i] <= size[j] else i)
+        if not ends:
+            raise DataspatiumError("the outline has no wing that ends between two outer corners, so a %s roof has no gable there; make a hip or mansard roof" % shape)
+        return ends
+
+    def outline_faces(self, op, pts, shape, pitch, overhang, ridge):
+        """create_roof's faces over an outline as pitched_faces gives them: a hip roof's or a mansard's from every side, a gable roof's or a
+        gambrel's from the sides that are not gable_sides. A gambrel and a mansard (tiered) are parted at the break, `break` metres in
+        from the eaves, the lower face at lower_pitch and the upper at pitch, so that neighbours meet in one line at one height."""
+        ring = self.roof_ring(pts)
+        if len(ring) < 3:
+            raise DataspatiumError("the roof's outline must be a polygon that does not cross itself, of at least 0.01 m²")
+        gables = self.gable_sides(ring, shape, ridge) if shape in ("gable", "gambrel") else ()
+        tiered = shape in ("gambrel", "mansard")
+        square = self.squared(ring)
+        if square is not None and abs(square[0]) > 1e-9:  # drawn along its own axes, where its corners are right to the last digit, and turned back
+            angle, own = square
+            c, t = math.cos(angle), math.sin(angle)
+            back = lambda x, y: (x * c - y * t, x * t + y * c)
+            ox, oy = min(p[0] for p in own), min(p[1] for p in own)
+            x0, y0 = min(p[0] for p in ring), min(p[1] for p in ring)
+            out = []
+            for fall, corners, deg in self.faces_from(op, own, gables, tiered, pitch, overhang):
+                out.append((back(*fall), [(x - x0, y - y0, z) for (x, y), z in ((back(x + ox, y + oy), z) for x, y, z in corners)], deg))
+            return out
+        return self.faces_from(op, ring, gables, tiered, pitch, overhang)
+
+    @staticmethod
+    def squared(ring):
+        """(the turn in radians, the outline turned back by it) of a right-angled outline, each side then exactly along x or y; None for
+        another outline."""
+        n = len(ring)
+        a, b = max(zip(ring, ring[1:] + ring[:1]), key=lambda e: round(math.dist(*e), 6))
+        angle = math.remainder(math.atan2(b[1] - a[1], b[0] - a[0]), math.pi / 2.0)
+        c, s = math.cos(angle), math.sin(angle)
+        own = [(x * c + y * s, y * c - x * s) for x, y in ring] if abs(angle) > 1e-9 else list(ring)
+        out = [list(p) for p in own]
+        for i in range(n):
+            p, q = own[i], own[(i + 1) % n]
+            flat = 0 if abs(q[0] - p[0]) < abs(q[1] - p[1]) else 1  # the coordinate the side keeps
+            if abs(q[flat] - p[flat]) > 1e-4:
+                return None
+            out[i][flat] = out[(i + 1) % n][flat] = round((p[flat] + q[flat]) / 2.0, 7)
+        return angle, [tuple(p) for p in out]
+
+    def faces_from(self, op, ring, gables, tiered, pitch, overhang):
+        """The faces of outline_faces over a clean outline, rising from every side but the gables."""
+        faces = self.pitched_faces({"pitches": [None if i in gables else 45.0 if tiered else pitch for i in range(len(ring))]}, ring, overhang)
+        if not tiered:
+            return faces
+        # At 45 degrees a corner's height is how far in from its eaves it lies.
+        from shapely.geometry import Polygon
+        half = max(z for _, corners, _ in faces for _, _, z in corners)
+        lower, inset = self.roof_break(op, pitch, half)
+        steep, gentle, out = math.tan(math.radians(lower)), math.tan(math.radians(pitch)), []
+        for tier in (0, 1):
+            for fall, corners, _ in faces:
+                x0, y0, z0 = corners[0]
+                k = z0 + fall[0] * x0 + fall[1] * y0  # how far in: k - fall . p
+                far = 10.0 + 4.0 * max(abs(v) for c in corners for v in c)
+                m = (fall[0] * (k - inset), fall[1] * (k - inset))
+                side = far if tier == 0 else -far
+                t = (-fall[1] * far, fall[0] * far)
+                box = Polygon([(m[0] + t[0], m[1] + t[1]), (m[0] - t[0], m[1] - t[1]), (m[0] - t[0] + fall[0] * side, m[1] - t[1] + fall[1] * side), (m[0] + t[0] + fall[0] * side, m[1] + t[1] + fall[1] * side)])
+                part = Polygon([c[:2] for c in corners]).intersection(box)
+                for g in getattr(part, "geoms", [part]):
+                    if g.geom_type != "Polygon" or g.area < 1e-6:
+                        continue
+                    edge = list(g.exterior.coords)[:-1]
+                    if not g.exterior.is_ccw:
+                        edge.reverse()
+                    edge = [(round(x, 8) + 0.0, round(y, 8) + 0.0) for i, (x, y) in enumerate(edge) if math.dist((x, y), edge[i - 1]) > 1e-7]
+                    depth = lambda x, y: k - fall[0] * x - fall[1] * y
+                    out.append((fall, [(x, y, depth(x, y) * steep if tier == 0 else inset * steep + (depth(x, y) - inset) * gentle) for x, y in edge], lower if tier == 0 else pitch))
+        return out
+
+    def roof_break(self, op, pitch, half):
+        """(lower_pitch in degrees, break in metres) of a gambrel or mansard roof whose faces reach `half` metres in from the eaves."""
+        lower = _cs_num(op, "lower_pitch", 60.0, unit="degrees")
+        if not pitch < lower <= 85.0:
+            raise DataspatiumError("lower_pitch must be steeper than pitch (%g degrees) and at most 85 degrees" % pitch)
+        inset = _cs_num(op, "break", round(half / 3.0, 3), positive=True)
+        if inset > half - 0.05:
+            raise DataspatiumError("break must leave at least 0.05 m to the middle of the roof: less than %g m, not %g" % (round(half - 0.05, 3), inset))
+        return lower, inset
+
     def faces_over(self, wall, f, roof, faces, grads):
         """The indices of the roof's faces a wall stands under, for a roof with valleys, where the lowest of all its planes is not its
         underside: those over the wall's foot (and, leaning, what it leans over). A wall under a valley is refused, since a body is
@@ -3515,9 +3637,8 @@ class _SolidForms:
             made = self.pitched_faces({"pitches": pitches}, ring, overhang)
         else:
             poly = self.roof_outline(ring, shape, (0.0, 0.0))
-            if poly is None:
-                raise DataspatiumError("a gable roof goes over a convex outline; give pitches, one per side with null for a gable, for one with inner corners")
-            made = [(f, c, pitch) for f, c, _ in self.roof_outline_faces(poly, shape, math.radians(pitch), overhang, p["direction"])]
+            made = self.outline_faces(op, ring, shape, pitch, overhang, None) if poly is None else [
+                (f, c, pitch) for f, c, _ in self.roof_outline_faces(poly, shape, math.radians(pitch), overhang, p["direction"])]
         # The new faces in the roof's old coordinates, and the slab each one keeps.
         new = []
         for fall, corners, deg in made:
@@ -17677,6 +17798,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
     Since 1.82.0 (catalogue 1.72.0), with no new operation, a new field:
         source of set_service_life: where the years come from, in the property's own text (service_lives reads both).
     and a changed behaviour:
+        create_roof follows outlines with inner corners, and draws gambrel and mansard roofs over other outlines than rectangles (outline_faces).
         follow of transform_elements takes along what is connected to a pipe, duct or cable by ports (flow_following).
         a new wall's Axis is written in the context Plan/Axis (wall_axis_context); beams, columns and runs keep Model/Axis.
         the walls' joins that a step makes before their turn get the GlobalIds they had before 1.77.0 (settle_joins), and ``named`` and
@@ -18883,7 +19005,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         thickness at right angles is the given one, and neighbouring faces meet in the vertical planes through the ridge and the hips
         without a gap or an overlap. A gambrel or mansard roof (1.18.0) has two tiers of faces (_cs_roof_tiers): the lower ones rise at
         lower_pitch (default 60 degrees, steeper than pitch) from the eaves to the break, `break` metres in (default a third of half the
-        shorter span), and the upper ones at pitch (default 25 degrees) from there. With pitches (1.57.0) a hip roof has a slope per side
+        shorter span), and the upper ones at pitch (default 25 degrees) from there. Over another outline than a rectangle a hip or a
+        mansard roof rises from every side and a gable or gambrel roof has a gable at the end of each wing (outline_faces, 1.82.0). With pitches (1.57.0) a hip roof has a slope per side
         of its outline, which need not be convex, and gables where they are null (pitched_faces)."""
         import ifcopenshell.api.aggregate
         op, typ = self.with_type(op, "roof")
@@ -18925,30 +19048,24 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             raise DataspatiumError("give an outline: storey %r has no walls whose shape the app can read" % _ifc_text(storey.Name))
         if pts is None and direction is not None:
             pts = [(extent[0], extent[1]), (extent[2], extent[1]), (extent[2], extent[3]), (extent[0], extent[3])]
+        drawn = False  # over the outline itself by outline_faces
         if pts is not None and pitches is None and (direction is not None or not _cs_rectangle(pts)):
-            # catalogue 1.34.0: the roof follows the outline itself, in any direction (roof_outline_faces); a hip roof over an
-            # outline that is not convex, and gambrel and mansard roofs, still cover its bounding box.
+            # catalogue 1.34.0: the roof follows the outline itself, in any direction (roof_outline_faces); since 1.82.0 also a gable or hip
+            # roof over an outline with inner corners, and a gambrel or mansard roof (outline_faces).
             polygon = self.roof_outline(pts, shape, extent)
-            if polygon is None:
-                self.notes.append("the roof's outline is not a rectangle along x and y (%d corners)%s, so the %s roof covers its bounding box%s"
-                                  % (len(pts), " nor convex" if shape in ("gable", "hip") else "", shape,
-                                     "; give a convex outline, or make one roof for each rectangle of it" if shape in ("gable", "hip") else ""))
+            drawn = polygon is None
+            if drawn and direction is not None:
+                raise DataspatiumError("each wing of an outline with inner corners has a ridge of its own, so leave ridge and direction null for its %s roof" % shape)
         x0, y0, x1, y1 = extent
         length, width = x1 - x0, y1 - y0
         if min(length, width) < LIMITS["roof_min_span"]:
             raise DataspatiumError("the roof must span at least %g m along x and along y, not %.3g x %.3g m" % (LIMITS["roof_min_span"], length, width))
         base = _cs_num(op, "base", 2.7 if top is None else top)
-        pitched = self.pitched_faces(op, pts, overhang) if pitches is not None else None
-        form = "FREEFORM" if pitched is not None and any(p is None for p in pitches) else self.ROOF_TYPES[shape]
+        pitched = self.pitched_faces(op, pts, overhang) if pitches is not None else self.outline_faces(op, pts, shape, pitch, overhang, ridge) if drawn else None
+        form = "FREEFORM" if pitches is not None and any(p is None for p in pitches) else self.ROOF_TYPES[shape]
         inset, lower = None, pitch
-        if tiered:
-            half = (min(length, width) if shape == "mansard" or ridge is None else width if ridge == "x" else length) / 2.0
-            lower = _cs_num(op, "lower_pitch", 60.0, unit="degrees")
-            if not pitch < lower <= 85.0:
-                raise DataspatiumError("lower_pitch must be steeper than pitch (%g degrees) and at most 85 degrees" % pitch)
-            inset = _cs_num(op, "break", round(half / 3.0, 3), positive=True)
-            if inset > half - 0.05:
-                raise DataspatiumError("break must leave at least 0.05 m to the middle of the roof: less than %g m, not %g" % (round(half - 0.05, 3), inset))
+        if tiered and not drawn:
+            lower, inset = self.roof_break(op, pitch, (min(length, width) if shape == "mansard" or ridge is None else width if ridge == "x" else length) / 2.0)
         name = op.get("name") or "Roof"
         roof = self.root("IfcRoof", name)
         roof.ObjectPlacement = self.placement(storey.ObjectPlacement, self.u(x0), self.u(y0), self.u(base))
@@ -18989,7 +19106,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
     def roof_outline(self, pts, shape, extent):
         """The outline a roof follows (catalogue 1.34.0), a shapely polygon in metres relative to its bounding box's lower corner (the
         roof's placement) without corners on a straight line: for a flat or shed roof any simple outline, for a gable or hip roof a
-        convex one; None for another, which then covers its bounding box. An outline that crosses itself is refused."""
+        convex one; None for another, which outline_faces draws. An outline that crosses itself is refused."""
         from shapely.geometry import Polygon
         if shape in ("gambrel", "mansard"):
             return None
