@@ -7334,7 +7334,8 @@ class _CoveringFits:
         keeping their GlobalIds, types and properties: the outline as create_coverings draws it, a flooring on the room's floor, a ceiling's
         underside `height` metres above the floor, under the lowest slab with under_slab, or else where it is, lowered when it would reach
         past the slab or the room's top; with the thickness of their layers, and their base quantities. A wall's cladding (or a wall, whose
-        claddings are taken) is fitted to the wall on the side it lies on (refit_cladding). They are fitted once more after the
+        claddings are taken) is fitted to the wall on the side it lies on (refit_cladding), and insulation or a membrane, or a slab with
+        them, to the slab (refit_on_slab, 1.78.0). They are fitted once more after the
         change set's rooms have followed their walls (fit_coverings)."""
         height = None if op.get("height") is None else _cs_num(op, "height", positive=True)
         under = op.get("under_slab")
@@ -7352,6 +7353,10 @@ class _CoveringFits:
                 mine = [c for c in self.coverings_of(e) + self.parts_of(e) if c.is_a("IfcCovering") and self.covering_kind(c) == "CLADDING"]
                 if not mine:
                     raise DataspatiumError("wall %s has no cladding to update; create_coverings makes one" % self.element_label(e))
+            elif e.is_a("IfcSlab"):  # its insulation and membranes (1.78.0)
+                mine = [c for c in self.coverings_of(e) + self.parts_of(e) if c.is_a("IfcCovering") and self.covering_kind(c) in self.SLAB_COVERINGS]
+                if not mine:
+                    raise DataspatiumError("slab %s has no insulation or membrane to update; create_coverings makes them" % self.element_label(e))
             else:
                 mine = [e]
             if not mine:
@@ -7364,7 +7369,7 @@ class _CoveringFits:
         plans = [self.covering_plan(c, height, under, ctx) for c in found.values()]
         same = [plan["e"] for plan in plans if not self.lay_covering(plan)]
         if same:
-            on = {"wall" if self.covering_kind(c) == "CLADDING" and self.covered_space(c) is None else "room" for c in same}
+            on = {"slab" if self.covering_kind(c) in self.SLAB_COVERINGS else "wall" if self.covering_kind(c) == "CLADDING" and self.covered_space(c) is None else "room" for c in same}
             self.notes.append("%d covering%s fitted the %s already: %s" % (len(same), "" if len(same) == 1 else "s", " or the ".join(sorted(on)), ", ".join(self.element_label(c) for c in same[:10])))
         for i in found:
             self.fitted[i] = (height, under)
@@ -7432,35 +7437,145 @@ class _CoveringFits:
         or as it is, from its lower to its upper edge but never past the wall's body, up under the roof a wall extended to one reaches
         when it followed the roof already, and with under_slab to the wall's whole height."""
         label, m, rep = self.full_label(c), _cs_placement(getattr(c, "ObjectPlacement", None)), getattr(c, "Representation", None)
-        f, items = self.wall_frame(wall), self.solids_of(c)
+        f, items = self.arc_frame(wall) or self.wall_frame(wall), self.solids_of(c)
         rel = _cs_compose(_cs_invert(_cs_placement(wall.ObjectPlacement)), m) if m is not None and self.movable(c) else None
-        solids = [self.clad_solid(i, rel) for i in items] if rel is not None else []
-        if not solids or None in solids or len(getattr(rep, "ShapeOfProduct", None) or ()) > 1:
+        rings = [self.ring_of(i, rel) for i in items] if rel is not None else []
+        lean = self.clad_lean(items[0], rel) if rel is not None and items and None in rings else 0.0  # the wall may lean otherwise now
+        flat = _cs_compose(_cs_invert(self.lean_frame(lean)), rel) if rel is not None and lean is not None else None
+        solids = [] if None not in rings else [self.clad_solid(i, flat) for i in items] if flat is not None else [None]
+        if not (rings and solids == [] or solids and None not in solids) or len(getattr(rep, "ShapeOfProduct", None) or ()) > 1:
             raise DataspatiumError("%s is not drawn as create_coverings draws a wall's cladding (outlines extruded straight out from the wall, not shared with another), so it cannot be fitted in place; delete it and make it anew when the person asks" % label)
-        form, tol = f["form"], self.u(0.0015)
-        near, far = min(x[1] for x in solids), max(x[2] for x in solids)
+        form, tol, arc = f["form"], self.u(0.0015), f["form"]["arc"]
+        cos, sin = math.cos(lean), math.sin(lean)
+        if arc is not None:
+            y0, y1 = (arc["sign"] * (arc["r"] - arc[k]) for k in ("right", "left"))
+        else:
+            y0, y1 = (form[k] * cos - form["base"] * sin if lean else form[k] for k in ("y0", "y1"))
+        if solids:
+            near, far = min(x[1] for x in solids), max(x[2] for x in solids)
+        else:  # rings: how far to the left of the arc the wall's Axis had, whose start is where the wall is placed
+            own = rings[0][0]
+            near, far = sorted(own["sign"] * (math.hypot(*own["c"]) - own[k]) for k in ("right", "left"))
         layers = self.layers_of(c)
         t = layers[0] if layers is not None and layers[0] > 0 else (far - near) * self.scale
         usage = next((r.RelatingMaterial for r in (getattr(c, "HasAssociations", None) or ()) if r.is_a("IfcRelAssociatesMaterial") and r.RelatingMaterial.is_a("IfcMaterialLayerSetUsage")
                       and r.RelatingMaterial.LayerSetDirection == "AXIS2"), None)
-        if self.placed_in(c, wall) or abs(near - form["y1"]) < tol or abs(far - form["y0"]) < tol:
-            side = "left" if near + far > form["y0"] + form["y1"] else "right"
+        same = bool(solids) == (arc is None) and (arc is None or math.dist(rings[0][0]["c"], arc["c"]) < tol)
+        if same and (self.placed_in(c, wall) or abs(near - y1) < tol or abs(far - y0) < tol):
+            side = "left" if near + far > y0 + y1 else "right"
         elif usage is not None:  # placed in the storey, it stayed when the wall moved away: its layers tell the side
             side = "right" if usage.DirectionSense == "POSITIVE" else "left"
+        elif rings and max(abs(near), abs(far)) < 2.0 * abs(y1 - y0) + self.u(t):  # the wall got another curve, or none
+            side = "left" if near + far > 0 else "right"
         else:
-            side = self.outer_side(wall, f, ctx.setdefault("clad", {}), "the wall of %s" % label)
-        low, high, lift, s = f["base"], f["base"] + form["height"], f["rel"][3][2], self.scale
-        bottom, top = min(x[0].bounds[1] for x in solids), max(x[0].bounds[3] for x in solids)
-        if self.wall_clips(wall):  # a level upper edge ends below the roof; any other follows it
+            try:
+                side = self.outer_side(wall, f, ctx.setdefault("clad", {}), "the wall of %s" % label)
+            except DataspatiumError:  # no rooms tell: the face it lies nearest to, within the wall's thickness (1.78.0)
+                if not same or min(abs(near - y1), abs(far - y0)) > abs(y1 - y0):
+                    raise
+                side = "left" if abs(near - y1) < abs(far - y0) else "right"
+        low, high, lift, s = form["base"], form["base"] + form["height"], f["rel"][3][2], self.scale
+        if solids:
+            bottom, top = min(x[0].bounds[1] for x in solids), max(x[0].bounds[3] for x in solids)
+        else:
+            bottom, top = min(r[1] for r in rings), max(r[2] for r in rings)
+        if solids and arc is None and self.wall_clips(wall):  # a level upper edge ends below the roof; any other follows it
             level = sum(abs(b[0] - a[0]) for x in solids for a, b in zip(x[0].exterior.coords, x[0].exterior.coords[1:]) if min(a[1], b[1]) > top - tol)
             under = under or level < 0.5 * (max(x[0].bounds[2] for x in solids) - min(x[0].bounds[0] for x in solids))
+        if lean:  # up along the lean, as heights on the face
+            on = (near if side == "left" else far) * sin
+            bottom, top = bottom * cos - on, top * cos - on
         base = (bottom + lift) * s if bottom > low + tol else None
         upper = (top + lift) * s if top < high - tol and not under else None
         if (bottom if base is not None else low) > (top if upper is not None else high) - self.u(0.01):
             raise DataspatiumError("%s begins at or above the top of its wall %s, so nothing of it is left on the wall" % (label, self.element_label(wall)))
         plan = self.covering_wall(wall, t, None, side, ctx.setdefault("clad", {}), {"base": base, "top": upper})
-        plan.update(e=c, rep=next(r for r in rep.Representations if r.RepresentationIdentifier == "Body"), items=items, solids=solids, thickness=t)
+        plan.update(e=c, rep=next(r for r in rep.Representations if r.RepresentationIdentifier == "Body"), items=items, solids=solids, thickness=t, was=rings, turned=not same or lean != form["slant"] and abs(lean - form["slant"]) > 1e-7)
         return plan
+
+    @staticmethod
+    def clad_lean(item, m):
+        """The angle a flat cladding's solid leans in its wall's coordinates, from the way it is extruded; None when that is along the wall."""
+        d = _cs_unit(_cs_turn(_cs_compose(m, _cs_axes(item.Position)), [float(c) for c in item.ExtrudedDirection.DirectionRatios]))
+        if d is None or abs(d[0]) > 1e-4 or abs(d[1]) < 0.1:
+            return None
+        a = math.atan2(-math.copysign(d[2], d[1] * d[2]), abs(d[1])) if d[2] else 0.0
+        return a if abs(a) > 1e-7 else 0.0
+
+    # -- insulation and membranes on slabs (1.78.0)
+    def on_slab(self, plan, t):
+        """(frame, solids) of a covering_slab plan, t thick in file units: the slab's profile plane turned so that its z points up, at the
+        covering's underside, in the slab's coordinates, and in it one solid for each piece."""
+        from shapely.affinity import scale as stretch
+        n = plan["n"]
+        frame = _cs_compose(plan["f"]["plane"], [[1.0, 0.0, 0.0], [0.0, n, 0.0], [0.0, 0.0, n], [0.0, 0.0, n * plan["z0"]]])
+        return frame, [self.m.createIfcExtrudedAreaSolid(self.covering_profile(stretch(p, 1.0, n, origin=(0, 0)), lambda x, y: (x, y)), self.axis3(0, 0, 0), self.direction(0, 0, 1), t)
+                       for p in plan["pieces"]]
+
+    def refit_on_slab(self, c, kind):
+        """covering_plan of insulation or a membrane: covering_slab's plan on the side of its slab it lies on, as thick as its layers or as it
+        is. The slab is the one it is a part of, or that IfcRelCoversBldgElements relates it to."""
+        label, m, rep, items = self.full_label(c), _cs_placement(getattr(c, "ObjectPlacement", None)), getattr(c, "Representation", None), self.solids_of(c)
+        found = [self.whole_of(c)] + [r.RelatingBuildingElement for r in self.m.get_inverse(c) if r.is_a("IfcRelCoversBldgElements") and c in (r.RelatedCoverings or ())]
+        slab = next((e for e in found if e is not None and e.is_a("IfcSlab")), None)
+        if slab is None:
+            raise DataspatiumError("%s covers no slab, so there is nothing to fit it to; make it anew with create_coverings on the slab" % label)
+        f = self.slab_plane(slab, refuse=False)
+        if m is None or not self.movable(c) or not items or any(i.SweptArea.is_a() not in ("IfcArbitraryClosedProfileDef", "IfcArbitraryProfileDefWithVoids", "IfcRectangleProfileDef") for i in items) \
+                or len(getattr(rep, "ShapeOfProduct", None) or ()) > 1:
+            raise DataspatiumError("%s is not drawn as create_coverings draws it (outlines extruded square to the slab, not shared with another), so it cannot be fitted in place; delete it and make it anew when the person asks" % label)
+        slabbed = [self.lies_on_slab(i, _cs_compose(_cs_invert(f["world"]), m)) for i in items] if f is not None else []
+        layers = self.layers_of(c)
+        usage = next((r.RelatingMaterial for r in (getattr(c, "HasAssociations", None) or ()) if r.is_a("IfcRelAssociatesMaterial") and r.RelatingMaterial.is_a("IfcMaterialLayerSetUsage")
+                      and r.RelatingMaterial.LayerSetDirection == "AXIS3"), None)
+        if usage is not None:  # its exposed face first
+            side = "top" if usage.DirectionSense == "NEGATIVE" else "bottom"
+        elif slabbed and None not in slabbed:
+            n = 1.0 if f["world"][2][2] > 0 else -1.0
+            side = "top" if n * sum(x[1] + x[2] for x in slabbed) / len(slabbed) > n * sum(f["faces"]) else "bottom"
+        else:  # the slab slopes otherwise now: over its middle or under it
+            middle = lambda e: (lambda pts: sum(q[2] for q in pts) / max(1, len(pts)))(self.corners_in(e, _cs_axes(None)))  # noqa: E731
+            side = "top" if middle(c) > middle(slab) else "bottom"
+        t = layers[0] if layers is not None and layers[0] > 0 else float(items[0].Depth) * self.scale
+        return dict(self.covering_slab(slab, t, side), e=c, rep=next(r for r in rep.Representations if r.RepresentationIdentifier == "Body"), items=items, slabbed=slabbed, thickness=t)
+
+    def lies_on_slab(self, item, m):
+        """A covering's solid as (outline in the slab's profile plane, from and to along its normal), file units, m its element's matrix there;
+        None for one not extruded square to the slab."""
+        from shapely.geometry import Polygon
+        p = _cs_compose(m, _cs_axes(item.Position))
+        d = _cs_unit(_cs_turn(p, [float(c) for c in item.ExtrudedDirection.DirectionRatios]))
+        if d is None or abs(d[2]) < 1.0 - 1e-9 or abs(p[2][2]) < 1.0 - 1e-9:
+            return None
+        rings = [_cs_profile_points(item.SweptArea)] + [[q[:2] for q in _topo_curve(c) or ()] for c in getattr(item.SweptArea, "InnerCurves", None) or ()]
+        if any(len(r) < 3 for r in rings):
+            return None
+        flat = [[_cs_at(p, (float(x), float(y), 0.0))[:2] for x, y in r] for r in rings]
+        poly, z = Polygon(flat[0], flat[1:]), sorted((p[3][2], p[3][2] + float(item.Depth) * d[2]))
+        return poly if poly.is_valid else poly.buffer(0), z[0], z[1]
+
+    def lay_on_slab(self, plan):
+        """A slab covering's place, body and quantities as its refit_on_slab has them; whether anything changed."""
+        from shapely.ops import unary_union
+        c, slab, s, t, n = plan["e"], plan["host"], self.scale, self.u(plan["thickness"]), plan["n"]
+        z = sorted((n * plan["z0"], n * (plan["z0"] + t)))
+        old = plan["slabbed"]
+        same = (len(old) == len(plan["pieces"]) and None not in old and all(abs(x[1] - z[0]) * s < 1e-6 and abs(x[2] - z[1]) * s < 1e-6 for x in old)
+                and unary_union([x[0] for x in old]).symmetric_difference(unary_union(plan["pieces"])).area * s * s < 1e-5)
+        if not same:
+            frame, items = self.on_slab(plan, t)
+            world = _cs_compose(_cs_placement(slab.ObjectPlacement), frame)
+            parent = c.ObjectPlacement.PlacementRelTo
+            local = _cs_compose(_cs_invert(_cs_placement(parent)), world)
+            if len(c.ObjectPlacement.PlacesObject) > 1:  # what another shares stays
+                c.ObjectPlacement = self.matrix_placement(parent, local)
+            else:
+                self.set_local(c.ObjectPlacement, local)
+            self.swap_solids(plan["rep"], plan["items"], items)
+            self.touch(c)
+        self.write_qto(c, "Qto_CoveringBaseQuantities", {"Width": ("length", plan["thickness"]), "GrossArea": ("area", plan["gross"] * s * s),
+                                                         "NetArea": ("area", sum(p.area for p in plan["pieces"]) * s * s)})
+        return not same
 
     def clad_place(self, wall, f):
         """A cladding's placement in its wall's own coordinates: relative to the wall as its part (IFC4 and later) or in the storey."""
@@ -7471,8 +7586,10 @@ class _CoveringFits:
         """The solids of a covering_wall plan in the wall's coordinates, and their layers' usage (direction, sense, offset)."""
         t, right = self.u(thickness), plan["side"] == "right"
         start = plan["face"] if right else plan["face"] + t  # extruded toward the wall's right, so the profile's y is up
-        position = self.m.createIfcAxis2Placement3D(self.point(0.0, round(start, 9) + 0.0, 0.0), self.direction(0, -1, 0), self.direction(1, 0, 0))
-        items = [self.m.createIfcExtrudedAreaSolid(self.covering_profile(p, lambda x, z: (x, z)), position, self.direction(0, 0, 1), t) for p in plan["pieces"]]
+        o, n = _cs_at(plan["frame"], (0.0, start, 0.0)) if "frame" in plan else None, _cs_turn(plan["frame"], (0.0, -1.0, 0.0)) if "frame" in plan else None
+        position = self.m.createIfcAxis2Placement3D(self.point(*[round(c, 9) + 0.0 for c in o]), self.direction(*[round(c, 12) + 0.0 for c in n]), self.direction(1, 0, 0)) if o is not None else None
+        items = [self.m.createIfcExtrudedAreaSolid(self.arc_profile(r["arc"]), self.axis3(0, 0, round(r["z0"], 9) + 0.0), self.direction(0, 0, 1), round(r["z1"] - r["z0"], 9)) for r in plan["rings"]] if "rings" in plan else \
+             [self.m.createIfcExtrudedAreaSolid(self.covering_profile(p, lambda x, z: (x, z)), position, self.direction(0, 0, 1), t) for p in plan["pieces"]]
         return items, ("AXIS2", "POSITIVE" if right else "NEGATIVE", plan["face"] - t if right else plan["face"] + t)
 
     def lay_cladding(self, plan):
@@ -7481,8 +7598,12 @@ class _CoveringFits:
         c, wall, s, t = plan["e"], plan["host"], self.scale, self.u(plan["thickness"])
         near = plan["face"] - t if plan["side"] == "right" else plan["face"]
         was, now = unary_union([x[0] for x in plan["solids"]]), unary_union(plan["pieces"])
-        same = (len(plan["pieces"]) == len(plan["items"]) and was.symmetric_difference(now).area * s * s < 1e-5
-                and all(abs(x[1] - near) * s < 1e-6 and abs(x[2] - near - t) * s < 1e-6 for x in plan["solids"]))
+        if "rings" in plan:
+            old, new = ([self.ring_sign(*r) for r in rows] for rows in (plan["was"], [(r["arc"], r["z0"], r["z1"]) for r in plan["rings"]]))
+            same = len(old) == len(new) and all(any(all(abs(p - q) < 2e-6 for p, q in zip(a, b)) for b in old) for a in new)
+        else:
+            same = (not plan["turned"] and len(plan["pieces"]) == len(plan["items"]) and was.symmetric_difference(now).area * s * s < 1e-5
+                    and all(abs(x[1] - near) * s < 1e-6 and abs(x[2] - near - t) * s < 1e-6 for x in plan["solids"]))
         if not same:
             items, usage = self.clad_solids(plan, plan["thickness"])
             if len(c.ObjectPlacement.PlacesObject) > 1:  # what another shares stays
@@ -7511,13 +7632,15 @@ class _CoveringFits:
         space = self.covered_space(c) if kind is not None else None
         if kind == "CLADDING" and space is not None:
             return self.refit_finish(c, space, under, ctx)
+        if kind in self.SLAB_COVERINGS:
+            return self.refit_on_slab(c, kind)
         if kind == "CLADDING":
             wall = self.clad_wall(c)
             if wall is None:
                 raise DataspatiumError("%s covers neither a wall nor a room, so there is nothing to fit it to; make it anew with create_coverings" % label)
             return self.refit_cladding(c, wall, under, ctx)
         if kind not in self.ROOM_COVERINGS:
-            raise DataspatiumError("%s is not a flooring, a ceiling, a room's wall finish or a wall's cladding: update_coverings fits those to their rooms and walls" % label)
+            raise DataspatiumError("%s is not a flooring, a ceiling, a room's wall finish or a wall's cladding, or insulation or a membrane on a slab: update_coverings fits those to their rooms, walls and slabs" % label)
         if space is None:
             raise DataspatiumError("%s covers no room (IfcSpace), so there is nothing to fit it to; make it anew with create_coverings on the room" % label)
         m, rep = _cs_placement(getattr(c, "ObjectPlacement", None)), getattr(c, "Representation", None)
@@ -7546,6 +7669,8 @@ class _CoveringFits:
         that their styles stay; whether anything changed."""
         if "cells" in plan:
             return self.lay_finish(plan)
+        if "slabbed" in plan:
+            return self.lay_on_slab(plan)
         if "solids" in plan:
             return self.lay_cladding(plan)
         from shapely.geometry import Polygon
@@ -23979,12 +24104,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         label = "%s #%d %r" % (wall.is_a(), wall.id(), _ifc_text(getattr(wall, "Name", None)) or "")
         if self.edit_kind(wall) != "wall":
             raise DataspatiumError("%s is not a wall: CLADDING covers walls (IfcWall), FLOORING and CEILING cover spaces" % label)
-        f = self.wall_frame(wall)
+        f = self.arc_frame(wall) or self.wall_frame(wall)
         form = f["form"]
-        if form["slant"]:
-            raise DataspatiumError("%s leans, and CLADDING covers walls that stand upright" % label)
-        x0, x1 = min(form["lo"]), max(form["hi"])
-        low, high = f["base"], f["base"] + form["height"]
+        low, high = form["base"], form["base"] + form["height"]
         lift = f["rel"][3][2]  # the wall's placement above its storey
         base, top = (levels or {}).get("base"), (levels or {}).get("top")
         zb = self.u(base) - lift if base is not None else low
@@ -23996,12 +24118,30 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         external = side is None
         side = side or self.outer_side(wall, f, sides, label)
         t = self.u(thickness)
-        face = form["y0"] if side == "right" else form["y1"]
+        if form["arc"] is not None:
+            return self.covering_arc_wall(wall, f, label, zb, zt, side, external, t)
+        a, foot = form["slant"], form["y0"] if side == "right" else form["y1"]
+        # In the frame of the wall's lean (lean_frame), where its faces stand upright: across is y there, up is z.
+        frame, sin, cos = self.lean_frame(a), math.sin(a), math.cos(a)
+        up = (lambda z, y: (y + (z - form["base"]) * sin / cos) * sin + z * cos) if a else (lambda z, y: z)
+        face = foot * cos - form["base"] * sin if a else foot
+        zb, zt = up(zb, foot), up(zt, foot)
         x0, x1 = (form["lo"][0], form["hi"][0]) if side == "right" else (form["lo"][1], form["hi"][1])
         middle = face - t / 2.0 if side == "right" else face + t / 2.0
-        x0, x1 = self.cladding_run(wall, f, x0, x1, face, -1.0 if side == "right" else 1.0, t, sides)
+        if not a:
+            x0, x1 = self.cladding_run(wall, f, x0, x1, face, -1.0 if side == "right" else 1.0, t, sides)
+        ends = [(_cs_at(_cs_invert(frame), q), _cs_turn(_cs_invert(frame), n)) for q, n in (form["ends"] if a else ())]
+        for _, n in ends:  # a mitred end cuts the cladding too, which reaches past the wall there
+            x0, x1 = (x0 - 4.0 * t, x1) if n[0] > 0 else (x0, x1 + 4.0 * t)
         whole = box(x0, zb, x1, zt)
+        for q, n in ends:
+            at = lambda z: q[0] - (n[1] * (middle - q[1]) + n[2] * (z - q[2])) / n[0]  # noqa: E731, B023
+            edge = [(at(zb), zb), (at(zt), zt)]
+            far = (x1 if n[0] > 0 else x0) + (1.0 if n[0] > 0 else -1.0) * (abs(at(zb) - at(zt)) + x1 - x0 + 1.0)
+            whole = whole.intersection(Polygon([edge[0], (far, zb), (far, zt), edge[1]]).buffer(0))
         for q, n in self.wall_clips(wall):
+            if a:
+                q, n = _cs_at(_cs_invert(frame), q), _cs_turn(_cs_invert(frame), n)
             low = zb - (zt - zb) - 1.0
             a, b = x0 - 1.0, x1 + 1.0
             whole = whole.intersection(Polygon([(a, low), (b, low), (b, _cs_plane_z(q, n, b, middle)), (a, _cs_plane_z(q, n, a, middle))]))
@@ -24014,12 +24154,74 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             if b is None:
                 unread += 1
                 continue
-            net = net.difference(box(b[0], b[2], b[1], b[3]))
+            inside = (form["y0"] + form["y1"]) / 2.0  # an opening in a leaning wall is square to its faces
+            net = net.difference(box(b[0], up(b[2], inside), b[1], up(b[3], inside)))
         pieces = self.covering_pieces(net, self.scale)
         if not pieces:
             raise DataspatiumError("nothing of %s's %s face is left to clad" % (label, side))
         note = ("the cladding of %s covers %d opening%s whose body is not create_opening's box" % (label, unread, "" if unread == 1 else "s")) if unread else None
-        return {"host": wall, "storey": f["storey"], "f": f, "pieces": pieces, "gross": whole.area, "side": side, "face": face, "external": external, "note": note}
+        return {"host": wall, "storey": f["storey"], "f": f, "pieces": pieces, "gross": whole.area, "side": side, "face": face, "external": external, "note": note, "frame": frame}
+
+    @staticmethod
+    def lean_frame(a):
+        """The matrix, in a wall's coordinates, of a frame turned about its x by the angle it leans: its faces stand upright there."""
+        return [[1.0, 0.0, 0.0], [0.0, math.cos(a), -math.sin(a)], [0.0, math.sin(a), math.cos(a)], [0.0, 0.0, 0.0]]
+
+    def covering_arc_wall(self, wall, f, label, zb, zt, side, external, t):
+        """covering_wall for a curved wall (1.78.0): the cladding on a face from end to end of it, in file units, as rings, each {arc: arc_form's
+        arc, z0, z1}: what the openings leave, parted where one begins or ends. An opening's sides are taken at the cladding's middle."""
+        from shapely.geometry import LineString, box
+        form = f["form"]
+        arc = form["arc"]
+        k = 0 if side == "right" else 1  # (right, left)
+        face, back = (arc["right"], arc["left"]) if side == "right" else (arc["left"], arc["right"])
+        out = face + math.copysign(t, face - back)
+        if min(face, out) < self.u(0.01):
+            raise DataspatiumError("the cladding does not fit inside the curve of %s, whose face has a radius of %.3g m" % (label, face * self.scale))
+        middle = (face + out) / 2.0  # lengths along the wall are taken here
+        whole = box(arc["from"][k] * middle, zb, arc["to"][k] * middle, zt)
+        net, unread = whole, 0
+        for v in (getattr(wall, "HasOpenings", None) or ()):
+            if self.is_recess(v.RelatedOpeningElement):
+                continue
+            b = self.opening_box(v.RelatedOpeningElement, wall)
+            if b is None:
+                unread += 1
+                continue
+            mid, half = (b[0] + b[1]) / 2.0 / arc["r"], math.asin(min(1.0, (b[1] - b[0]) / 2.0 / middle))
+            net = net.difference(box((mid - half) * middle, b[2], (mid + half) * middle, b[3]))
+        pieces = self.covering_pieces(net, self.scale)
+        if not pieces:
+            raise DataspatiumError("nothing of %s's %s face is left to clad" % (label, side))
+        ways = sorted({round(c[0], 9) for p in pieces for ring in [p.exterior] + list(p.interiors) for c in ring.coords})
+        rings, radii = [], {"right": out, "left": face} if side == "right" else {"right": face, "left": out}
+        for x0, x1 in zip(ways, ways[1:]):
+            for p in pieces if (x1 - x0) * self.scale > 1e-5 else ():
+                up = p.intersection(LineString([((x0 + x1) / 2.0, zb - 1.0), ((x0 + x1) / 2.0, zt + 1.0)]))  # the strip is as high as its middle
+                for g in getattr(up, "geoms", [up]):
+                    if g.geom_type == "LineString" and not g.is_empty:
+                        rings.append({"arc": dict(arc, **radii, **{"from": (x0 / middle,) * 2, "to": (x1 / middle,) * 2}), "z0": g.bounds[1], "z1": g.bounds[3]})
+        note = ("the cladding of %s covers %d opening%s whose body is not create_opening's box" % (label, unread, "" if unread == 1 else "s")) if unread else None
+        y = lambda r: arc["sign"] * (arc["r"] - r)  # noqa: E731  how far a radius lies to the left of the Axis
+        return {"host": wall, "storey": f["storey"], "f": f, "pieces": pieces, "gross": whole.area, "side": side, "face": y(face), "external": external, "note": note, "rings": rings}
+
+    def ring_sign(self, arc, z0, z1):
+        """What says that two rings are one: their centre, radii, middle and sweep as points, and their heights, in metres."""
+        c, s = arc["c"], self.scale
+        a = [arc["a0"] + arc["sign"] * (arc["from"][0] + (arc["to"][0] - arc["from"][0]) * k) for k in (0.0, 0.5, 1.0)]
+        spots = sorted((c[0] + arc["left"] * math.cos(x), c[1] + arc["left"] * math.sin(x)) for x in a)
+        return [v * s for v in (min(arc["left"], arc["right"]), max(arc["left"], arc["right"]), z0, z1)] + [v * s for p in spots for v in p]
+
+    def ring_of(self, item, m):
+        """An arc's ring of a cladding (clad_solids) in the wall's coordinates, m its element's matrix there: (arc, z0, z1), or None."""
+        p = _cs_compose(m, _cs_axes(item.Position))
+        d, parts = _cs_unit(_cs_turn(p, [float(c) for c in item.ExtrudedDirection.DirectionRatios])), [x for x in _cs_curve_parts(item.SweptArea.OuterCurve) or () if x[0] == "arc"] if item.SweptArea.is_a() == "IfcArbitraryClosedProfileDef" else []
+        if d is None or abs(d[2]) < 0.9999 or p[2][2] < 0.9999 or len(parts) != 2 or math.dist(parts[0][1], parts[1][1]) > 1e-6 * parts[0][2]:
+            return None
+        c, turn = _cs_at(p, (parts[0][1][0], parts[0][1][1], 0.0)), math.atan2(p[0][1], p[0][0])
+        first = parts[0]
+        z = sorted((p[3][2], p[3][2] + float(item.Depth) * d[2]))
+        return {"c": c[:2], "a0": first[3] + turn, "sign": math.copysign(1.0, first[4]), "from": (0.0, 0.0), "to": (abs(first[4]),) * 2, "right": parts[0][2], "left": parts[1][2]}, z[0], z[1]
 
     def cladding_run(self, wall, f, x0, x1, face, out, t, cache):
         """From where to where along a wall (its x, file units) its cladding runs: along the stretch of its face where the walls of
@@ -24069,7 +24271,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         rooms its storey's topology finds, for a wall that topology finds external; a refusal that asks for side otherwise."""
         from shapely.geometry import Point
         from shapely.ops import unary_union
-        storey = f["storey"]
+        storey, arc = f["storey"], f["form"]["arc"]
         if storey.id() not in sides:
             try:
                 rec = next((r for r in _ifc_topology(self.m, storeys={_ifc_text(storey.Name)}, shapes=True) if r["_storey"].id() == storey.id()), None)
@@ -24082,10 +24284,16 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             raise DataspatiumError("the walls of storey %r enclose no room, so the outer face of %s is not known; give side, left or right seen from its start toward its end" % (_ifc_text(storey.Name), label))
         if wall.id() not in external:
             raise DataspatiumError("%s is not an outer wall of the rooms of storey %r; give side, left or right seen from its start toward its end, for the face to clad" % (label, _ifc_text(storey.Name)))
-        a, u, n, length, off = self.wall_line(f)
-        d = f["thickness"] / 2.0 + 0.05
         inside = []
-        for k in (1.0, -1.0):
+        if arc is not None:
+            turn = arc["a0"] + arc["sweep"] / 2.0
+            for face, back in ((arc["left"], arc["right"]), (arc["right"], arc["left"])):
+                r = face + math.copysign(self.u(0.05), face - back)
+                w = _cs_at(_cs_placement(wall.ObjectPlacement), (arc["c"][0] + r * math.cos(turn), arc["c"][1] + r * math.sin(turn), 0.0))
+                inside.append(rooms.contains(Point(w[0] * self.scale, w[1] * self.scale)))
+        a, u, n, length, off = self.wall_line(f) if arc is None else (None,) * 5
+        d = f["thickness"] / 2.0 + 0.05
+        for k in (1.0, -1.0) if arc is None else ():
             x, y = a[0] + u[0] * length / 2.0 + n[0] * (off + k * d), a[1] + u[1] * length / 2.0 + n[1] * (off + k * d)
             w = _cs_at(f["S"], (x / self.scale, y / self.scale, 0.0))
             inside.append(rooms.contains(Point(w[0] * self.scale, w[1] * self.scale)))
@@ -24127,15 +24335,11 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             items, usage = self.clad_solids(plan, thickness)
             gross, net = plan["gross"] * s * s, sum(p.area for p in plan["pieces"]) * s * s
         elif kind in self.SLAB_COVERINGS:
-            from shapely.affinity import scale as stretch
-            f, slab, n = plan["f"], plan["host"], plan["n"]
-            # Its frame: the slab's profile plane turned so that its z points up, at the covering's underside, in the slab's
-            # coordinates; placed in the slab as its part (IFC4 and later) or in its storey (IFC2X3).
-            frame = _cs_compose(f["plane"], [[1.0, 0.0, 0.0], [0.0, n, 0.0], [0.0, 0.0, n], [0.0, 0.0, n * plan["z0"]]])
+            f, slab = plan["f"], plan["host"]
+            frame, items = self.on_slab(plan, t)
+            # Placed in the slab as its part (IFC4 and later) or in its storey (IFC2X3).
             e.ObjectPlacement = (self.matrix_placement(slab.ObjectPlacement, frame) if self.m.schema != "IFC2X3"
                                  else self.matrix_placement(f["storey"].ObjectPlacement, _cs_compose(_cs_invert(f["S"]), _cs_compose(_cs_placement(slab.ObjectPlacement), frame))))
-            items = [self.m.createIfcExtrudedAreaSolid(self.covering_profile(stretch(p, 1.0, n, origin=(0, 0)), lambda x, y: (x, y)), self.axis3(0, 0, 0), self.direction(0, 0, 1), t)
-                     for p in plan["pieces"]]
             # The exposed face first: the top of what lies on the slab, the underside of what lies under it.
             usage = ("AXIS3", "NEGATIVE", t) if plan["side"] == "top" else ("AXIS3", "POSITIVE", 0.0)
             gross, net = plan["gross"] * s * s, sum(p.area for p in plan["pieces"]) * s * s
@@ -34523,9 +34727,11 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
     def thin_covering(self, e, values, sides, net, gross):
         """Width, GrossArea and NetArea of a covering whose thickness is not along its Z (COVERING_KEYS) and has no layers along it:
         the thinnest of its sides when it is at most a quarter of the next, and its volume by that; else the values as they are.
-        sides go from the longest to the shortest, everything in the file's units."""
+        sides go from the longest to the shortest, everything in the file's units. A wall's cladding that curves or leans with it is
+        as thick as its solids are out from the wall (clad_thickness, 1.78.0)."""
         import ifcopenshell.util.element as el
-        thin, width = sides[-1], values.get("Width") or 0.0
+        own, width = self.clad_thickness(e), values.get("Width") or 0.0
+        thin = own or sides[-1]
         if not 0 < thin <= sides[-2] / 4.0 or width <= thin * 1.001 or not net or not gross:
             return values
         material = el.get_material(e)
@@ -34533,6 +34739,23 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             return values
         per = self.unit_scale("VOLUMEUNIT") / (self.scale * self.unit_scale("AREAUNIT"))
         return {**values, "Width": thin, "GrossArea": gross / thin * per, "NetArea": net / thin * per}
+
+    def clad_thickness(self, c):
+        """How thick a wall's cladding is out from the wall, in file units, from its solids: rings', or outlines extruded out from a
+        wall that leans; None for another covering or one whose solids are not all as thick."""
+        wall, m = self.clad_wall(c), _cs_placement(getattr(c, "ObjectPlacement", None))
+        items = self.solids_of(c) if wall is not None and m is not None else ()
+        if not items:
+            return None
+        rel = _cs_compose(_cs_invert(_cs_placement(wall.ObjectPlacement)), m)
+        rings = [self.ring_of(i, rel) for i in items]
+        if None not in rings:
+            deep = [abs(r[0]["left"] - r[0]["right"]) for r in rings]
+        elif any(self.clad_lean(i, rel) is None for i in items):
+            return None
+        else:
+            deep = [float(i.Depth) for i in items]
+        return deep[0] if max(deep) - min(deep) < self.u(1e-6) else None
 
     def filling_quantities(self, e):
         """A door's or window's Width, Height, Area and Perimeter from its OverallWidth and OverallHeight (in metres), for the fillings

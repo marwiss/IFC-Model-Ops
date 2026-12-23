@@ -206,10 +206,10 @@ class CoveringTest(unittest.TestCase):
 
     def test_refused(self):
         model, wall_2, space, floor, ceiling = self.rooms("IFC4")
-        slab = run(model, {"tool": "create_slab", "outline": [[20, 0], [22, 0], [22, 2], [20, 2]], "thickness": 0.2}, {"tool": "create_coverings", "ids": ["new-1"], "predefined_type": "INSULATION", "thickness": 0.1}).refs["new-2"]
+        run(model, {"tool": "create_slab", "outline": [[20, 0], [22, 0], [22, 2], [20, 2]], "thickness": 0.2}, {"tool": "create_coverings", "ids": ["new-1"], "predefined_type": "INSULATION", "thickness": 0.1})
         run(model, {"tool": "create_spaces", "storey": "Plan 1", "rooms": [{"name": "Out", "outline": [[20, 0], [22, 0], [22, 2], [20, 2]]}], "height": 2.7})
         other = [s for s in model.by_type("IfcSpace") if s != space][0]
-        for op, why in (({"ids": [slab.GlobalId]}, "not a flooring"), ({"ids": [wall_2.GlobalId]}, "no cladding to update"), ({"ids": [other.GlobalId]}, "no flooring, ceiling or wall finish"), ({"ids": [floor.GlobalId], "height": 2}, "for ceilings"),
+        for op, why in (({"ids": [wall_2.GlobalId]}, "no cladding to update"), ({"ids": [other.GlobalId]}, "no flooring, ceiling or wall finish"), ({"ids": [floor.GlobalId], "height": 2}, "for ceilings"),
                         ({"ids": [ceiling.GlobalId], "height": 2, "under_slab": True}, "not both")):
             with self.assertRaisesRegex(core.DataspatiumError, why):
                 run(model, dict({"tool": "update_coverings"}, **op))
