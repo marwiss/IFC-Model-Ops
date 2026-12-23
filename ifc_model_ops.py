@@ -39,7 +39,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.64.0"
+__version__ = "1.65.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -910,6 +910,7 @@ LIMITS = {
     "max_terrain_points": 100000,
     "max_terrain_triangles": 200000,
     "max_terrain_slope": 10,
+    "max_terrain_section": 50,
     "max_keep": 100,
     "max_mesh_points": 20000,
     "max_mesh_triangles": 40000,
@@ -979,6 +980,7 @@ OPERATION_FIELDS = {
     "create_separation_line": "storey start end name:200",
     "create_terrain": "grid(origin step rows) points triangles name:200",
     "cut_terrain": "id outline level slope margin within keep earthworks",
+    "grade_terrain": "id alignment path from to section slope earthworks",
     "create_building": "name:200 long_name:200 description:200 at elevation rotation site",
     "create_existing_building": "name:200 outline base height top status building roof(shape eaves ridge_along) mesh(points triangles)",
     "create_property_line": "outline points kind name:200 land_id:200",
@@ -12796,6 +12798,11 @@ class _Earthworks:
         s = self.scale ** 3
         return cut * s, fill * s
 
+    @staticmethod
+    def cubic(*volumes):
+        """Volumes as a note writes them: four figures, and whole cubic metres from a thousand."""
+        return tuple("%.4g" % v if v < 1000 else "%.0f" % v for v in volumes)
+
     def note_earth(self, terrain, volumes, write):
         """The volumes in a note and, with cut_terrain's earthworks, in the model (IFC 4.3): an IfcEarthworksCut that voids the terrain, with
         its UndisturbedVolume, and an IfcEarthworksFill in the site, with its CompactedVolume, each only when it has any. They have a
@@ -12803,7 +12810,7 @@ class _Earthworks:
         import ifcopenshell.api.feature
         cut, fill = volumes
         label = self.full_label(terrain)
-        self.notes.append("the cut in %s takes %.4g m³ of ground away and fills %.4g m³, between the surfaces before and after it (no swelling or compaction counted)" % (label, cut, fill))
+        self.notes.append("the cut in %s takes %s m³ of ground away and fills %s m³, between the surfaces before and after it (no swelling or compaction counted)" % ((label,) + self.cubic(cut, fill)))
         if not write:
             return
         site, name = self.container(terrain) or self.site(), _ifc_text(terrain.Name) or "Terrain"
@@ -12820,6 +12827,351 @@ class _Earthworks:
                 self.contain(e, site)
             self.register(e, site, ref=False)
             self.write_qto(e, qto, {quantity: ("volume", value)})
+
+
+class _Grading:
+    """The ground formed under and beside a road along a line (1.65.0, catalogue 1.56.0)."""
+
+    MAX_SECTION = LIMITS["max_terrain_section"]  # grade_terrain's section, corners
+    GRADE_STEP = 2.0  # metres along the line from one row of points to the next
+    GRADE_ROWS = 5000
+    GRADE_FAR = 50.0  # metres that a slope is followed to meet the ground
+    GRADE_LEAST = 0.02  # metres from the section's edge to where the ground begins, where they meet at once
+
+    def op_grade_terrain(self, op):
+        """Form a terrain (terrain_of) along a line, in place, keeping its GlobalId: under the section [[x, y]], metres to the left of the line
+        and over it, the ground lies as the section says from one distance along the line to another, and from its edges, and past both
+        its ends, a slope of `slope` (rise over run) goes up or down until it meets the ground (grade_spokes). The surface inside the line where the slopes meet
+        the ground is cut out (terrain_split) and a new one is laid in its place, point for point against what is left (grade_mesh), so
+        that the terrain stays closed and is as it was outside. The line is an alignment's (IFC 4.3), or a path [[x, y, z]] in the
+        project's coordinates. The volumes are measured between the two surfaces (earth_volumes), those past the ends told by
+        themselves, and earthworks writes them as cut_terrain does (note_earth)."""
+        from shapely.geometry import Polygon
+        from shapely.prepared import prep
+        e = self.entity(op.get("id"))
+        rep, item, points, triangles, flags = self.terrain_of(e)
+        frame = _cs_placement(e.ObjectPlacement)
+        if frame is None or abs(frame[2][2] - 1.0) > 1e-9:
+            raise DataspatiumError("terrain #%d is not placed upright; the line cannot be read in the project's plan" % e.id())
+        section, slope, works = op.get("section"), op.get("slope"), op.get("earthworks")
+        if not isinstance(section, (list, tuple)) or not 2 <= len(section) <= self.MAX_SECTION:
+            raise DataspatiumError("section must be 2 to %d points [x, y], metres to the left of the line and over it" % self.MAX_SECTION)
+        section = sorted(_cs_xy(p, "section") for p in section)
+        if any(b[0] - a[0] < 0.01 for a, b in zip(section, section[1:])):
+            raise DataspatiumError("the points of section lie at least 0.01 m apart across the line: the ground has one height at each place")
+        if not _terrain_number(slope) or not 0 < slope <= self.MAX_TERRAIN_SLOPE:
+            raise DataspatiumError("slope must be a number greater than 0 and at most %g" % self.MAX_TERRAIN_SLOPE)
+        if works not in (None, True, False):
+            raise DataspatiumError("earthworks must be true, false or null")
+        if works and self.m.schema != "IFC4X3":
+            raise DataspatiumError("earthworks needs IFC 4.3: %s has no IfcEarthworksCut or IfcEarthworksFill; leave it null, and a note gives the volumes" % self.m.schema)
+        back = _cs_invert(frame)
+        turn = lambda v: tuple(sum(v[i] * back[i][k] for i in range(2)) for k in range(2))
+        rows, sides = [], []
+        places, stops = self.grade_line(op)
+        for x, y, z, left in places:
+            rows.append([tuple(_cs_at(back, [self.u(x + left[0] * a), self.u(y + left[1] * a), self.u(z + b)])) for a, b in section])
+            sides.append(turn(left))
+        far = [k for k, f in enumerate(flags) if f != -2]
+        ground = _GroundIndex(points, [triangles[k] for k in far], self.u(1.0))
+        spokes = self.grade_spokes(rows, sides, slope, ground, stops)
+        ring = [s["toe"] for s in spokes]
+        shape = Polygon([p[:2] for p in ring])
+        if not shape.is_valid or not shape.exterior.is_ccw:
+            raise DataspatiumError("the slopes run into each other, as inside a bend tighter than they are wide; give a steeper slope, or another stretch")
+        near = prep(shape.buffer(self.u(0.001)))
+        x0, y0, x1, y1 = shape.bounds
+        apart, close = [], []
+        for k, t in enumerate(triangles):
+            xs, ys = [points[i][0] for i in t], [points[i][1] for i in t]
+            off = max(xs) < x0 - self.u(0.01) or min(xs) > x1 + self.u(0.01) or max(ys) < y0 - self.u(0.01) or min(ys) > y1 + self.u(0.01)
+            (apart if off or not near.intersects(Polygon(list(zip(xs, ys)))) else close).append(k)
+        out, out_flags = [triangles[k] for k in apart], [flags[k] for k in apart]
+        points, close, close_flags = self.grade_opened(points, [triangles[k] for k in close], [flags[k] for k in close], shape, rows[0][0])
+        points, close, close_flags, inside = self.terrain_split(points, close, close_flags, [p[:2] for p in ring])
+        if any(close_flags[k] == -2 for k in inside):
+            raise DataspatiumError("the road crosses ground of terrain #%d that is taken away; give another stretch (from and to)" % e.id())
+        was = [close[k] for k in sorted(inside)]
+        points, road, ends = self.grade_mesh(points, was, rows, spokes, shape.area)
+        volumes = [self.grade_volumes(points, was, new) for new in (road, ends)]
+        for n, t in enumerate(close):
+            if n not in inside:
+                out.append(t)
+                out_flags.append(close_flags[n])
+        triangles, flags = out + road + ends, out_flags + [0] * (len(road) + len(ends))
+        self.note_earth(e, tuple(a + b for a, b in zip(*volumes)), works)
+        self.notes.append("of that the road's own stretch takes %s m³ away and fills %s m³, and the slopes past its two ends the rest" % self.cubic(*volumes[0]))
+        triangles, flags = self.terrain_tidy(points, triangles, flags)
+        points, triangles = self.terrain_compact(points, triangles)
+        if len(points) > self.MAX_TERRAIN_POINTS or len(triangles) > self.MAX_TERRAIN_TRIANGLES:
+            raise DataspatiumError("the terrain would have more than %d points or %d triangles; form a shorter stretch" % (self.MAX_TERRAIN_POINTS, self.MAX_TERRAIN_TRIANGLES))
+        new = self.terrain_item(points, triangles, flags)
+        self.retexture(item, new)
+        self.replace_item(rep, item, new)
+        self.lay_picture(new)
+        self.touch(e)
+
+    def grade_line(self, op):
+        """The places of grade_terrain's rows, GRADE_STEP apart, as (x, y, z, the vector to the line's left of a metre across it) in metres in the
+        project's coordinates, and their distances along it: along an alignment, or along a path, at whose corners the vector is as long as the mitre is."""
+        given, path = op.get("alignment"), op.get("path")
+        if (given is None) == (path is None):
+            raise DataspatiumError("give one of alignment and path, the line that the ground is formed along")
+        if path is None:
+            self.needs_alignments("grade_terrain with an alignment")
+            a = self.alignment(given)
+            line = self.alignment_line(a)
+            if not line.profile:
+                raise DataspatiumError("the alignment %r has no heights, and the ground is formed at its height; give it start_height and vertical with edit_alignment" % _ifc_text(a.Name))
+            length = line.length
+        else:
+            if not isinstance(path, (list, tuple)) or not 2 <= len(path) <= self.MAX_OUTLINE or any(not isinstance(p, (list, tuple)) or len(p) != 3 or not all(_terrain_number(v) for v in p) for p in path):
+                raise DataspatiumError("path must be 2 to %d points [x, y, z] in metres" % self.MAX_OUTLINE)
+            legs = [math.dist(a[:2], b[:2]) for a, b in zip(path, path[1:])]
+            if min(legs) < 0.1:
+                raise DataspatiumError("two points of path in a row lie less than 0.1 m apart in plan")
+            length = sum(legs)
+        start, end = _cs_num(op, "from", 0.0), _cs_num(op, "to", length)
+        if start < 0 or end > length + 1e-3 or end - start < 0.1:
+            raise DataspatiumError("from %g to %g m is not a stretch of the line, which is %g m long" % (start, end, round(length, 3)))
+        end = min(end, length)
+        step = max(self.GRADE_STEP, (end - start) / self.GRADE_ROWS)
+        even = lambda a, b: [a + (b - a) * k / max(1, math.ceil((b - a) / step - 1e-9)) for k in range(max(1, math.ceil((b - a) / step - 1e-9)))]
+        if path is None:
+            stops = even(start, end) + [end]
+            out = []
+            for d in stops:
+                m = line.frame(d, "plan")
+                out.append((m[3][0], m[3][1], m[3][2], (m[1][0], m[1][1])))
+        else:
+            heads = [math.atan2(b[1] - a[1], b[0] - a[0]) for a, b in zip(path, path[1:])]
+            out, stops, at = [], [], 0.0
+            for n, (a, b) in enumerate(zip(path, path[1:])):
+                low, high = max(start, at), min(end, at + legs[n])
+                if high - low > 1e-6:
+                    for d in even(low, high) + ([high] if high >= end - 1e-6 else []):
+                        k = (d - at) / legs[n]
+                        turn, head = 0.0, heads[n]
+                        other = n - 1 if k < 1e-9 and d > start and n else n + 1 if k > 1 - 1e-9 and d < end and n + 1 < len(heads) else None
+                        if other is not None:
+                            turn = (heads[n] - heads[other] + math.pi) % (2 * math.pi) - math.pi
+                            head -= turn / 2.0
+                        if abs(turn) > math.radians(120):
+                            raise DataspatiumError("the path turns back on itself at [%g, %g]; round it with more points" % tuple(path[n][:2]))
+                        w = 1.0 / math.cos(turn / 2.0)
+                        out.append(tuple(a[q] + (b[q] - a[q]) * k for q in range(3)) + ((-math.sin(head) * w, math.cos(head) * w),))
+                        stops.append(d)
+                at += legs[n]
+        return out, stops
+
+    def grade_spokes(self, rows, sides, slope, ground, stops):
+        """Round the section's rows, counter-clockwise seen from above, the slope's lines from its edge to the ground: [{row, col, toe, end}], toe
+        where the line meets the ground, end whether it lies past one of the line's ends. At each corner of an end the lines fan out."""
+        def unit(v):
+            n = math.hypot(*v)
+            return (v[0] / n, v[1] / n), slope / n  # a mitre is longer than the slope is wide
+
+        last, width, out = len(rows) - 1, len(rows[0]) - 1, []
+
+        def spoke(row, col, way, rate, end):
+            p = rows[row][col]
+            toe = self.grade_toe(p, way, rate, ground)
+            if isinstance(toe, str):
+                raise DataspatiumError(toe % ("%.4g m along the line" % stops[row]))
+            out.append({"row": row, "col": col, "toe": toe, "end": end})
+        for row, side, cols in ((last, -1.0, range(width + 1)), (0, 1.0, range(width, -1, -1))):
+            # one long side, on the right going forward and then on the left coming back, and the end it leads to
+            order = range(last + 1) if side < 0 else range(last, -1, -1)
+            for r in order:
+                way, rate = unit((side * sides[r][0], side * sides[r][1]))
+                spoke(r, cols[0], way, rate, False)
+            a = math.atan2(way[1], way[0])
+            fan = [a + math.pi / 2.0 * k / 4 for k in range(1, 4)]
+            for w in fan:
+                spoke(row, cols[0], (math.cos(w), math.sin(w)), slope, True)
+            for c in cols:
+                spoke(row, c, (math.cos(a + math.pi / 2.0), math.sin(a + math.pi / 2.0)), slope, True)
+            for w in fan:
+                spoke(row, cols[-1], (math.cos(w + math.pi / 2.0), math.sin(w + math.pi / 2.0)), slope, True)
+        return out
+
+    def grade_toe(self, p, way, rate, ground):
+        """Where a slope from the point p meets the ground (x, y, z), or why it does not, a text with a place in it."""
+        first = ground.at(p[0], p[1])
+        if first is None:
+            return "the terrain does not reach under the road %s; give from and to where it does"
+        sign = 1.0 if first > p[2] else -1.0
+
+        def over(t):
+            z = ground.at(p[0] + way[0] * t, p[1] + way[1] * t)
+            return None if z is None else sign * (z - p[2]) - rate * t
+        low, high, step = 0.0, None, self.u(0.25)
+        if abs(first - p[2]) > self.u(1e-6):
+            for k in range(1, int(self.GRADE_FAR / 0.25) + 1):
+                left = over(step * k)
+                if left is None:
+                    return "the terrain ends before the slope beside the road meets it %s; give from and to where it reaches further, or a steeper slope"
+                if left <= 0.0:
+                    high = step * k
+                    break
+                low = step * k
+            if high is None:
+                return "the slope beside the road does not meet the ground within " + "%g" % self.GRADE_FAR + " m %s; give a steeper slope or another stretch"
+            for _ in range(30):
+                mid = (low + high) / 2.0
+                left = over(mid)
+                low, high = (mid, high) if left is not None and left > 0.0 else (low, mid)
+        t = max(low, self.u(self.GRADE_LEAST))
+        x, y = p[0] + way[0] * t, p[1] + way[1] * t
+        z = ground.at(x, y)
+        if z is None:
+            return "the terrain ends before the slope beside the road meets it %s; give from and to where it reaches further, or a steeper slope"
+        return (x, y, z)
+
+    def grade_opened(self, points, triangles, flags, shape, inner):
+        """The triangles with one that holds the whole of shape parted at a point in it, so that terrain_split need not leave a hole in one."""
+        from shapely.geometry import Point, Polygon
+        for k, t in enumerate(triangles):
+            corners = [points[i] for i in t]
+            if Polygon([c[:2] for c in corners]).contains(shape):
+                points = list(points) + [(inner[0], inner[1], _terrain_plane(*corners)(inner[0], inner[1]))]
+                n = len(points) - 1
+                return points, triangles[:k] + triangles[k + 1:] + [(t[m], t[(m + 1) % 3], n) for m in range(3)], flags[:k] + flags[k + 1:] + [flags[k]] * 3
+        return points, triangles, flags
+
+    def grade_mesh(self, points, was, rows, spokes, area):
+        """(points, the road's triangles, its ends' triangles) of the new ground in place of the triangles `was`: the section's rows, and from each two of the
+        slope's lines (spokes) to the stretch of the old ground's edge between them, corner by corner, so that no crack is left."""
+        points = list(points)
+
+        def size(ring):
+            return sum(ring[k - 1][0] * ring[k][1] - ring[k][0] * ring[k - 1][1] for k in range(len(ring))) / 2.0
+        edges = {(t[m], t[(m + 1) % 3]) for t in was for m in range(3)}
+        after = {a: b for a, b in edges if (b, a) not in edges}
+        loop = []
+        if after:
+            loop, i = [next(iter(after))], None
+            while after and i != loop[0]:
+                i = after.get(loop[-1] if i is None else i)
+                if i is None or i == loop[0] or len(loop) > len(after):
+                    break
+                loop.append(i)
+        covered = sum(size([points[i] for i in t]) for t in was)
+        if len(loop) != sum((b, a) not in edges for a, b in edges) or abs(covered - area) > 1e-3 * area:
+            raise DataspatiumError("the ground under the road has a hole or lies in two layers; give another stretch (from and to)")
+        near, snap, at = self.u(3e-4), len(loop), []
+        start = min(range(len(loop)), key=lambda n: math.dist(points[loop[n]][:2], spokes[0]["toe"][:2]))
+        n = 0
+        for s in spokes:
+            while n < snap and math.dist(points[loop[(start + n) % snap]][:2], s["toe"][:2]) > near:
+                n += 1
+            if n >= snap:
+                raise DataspatiumError("the slopes beside the road cannot be laid against the ground; give another slope or stretch")
+            at.append(n)
+        at.append(snap)
+        first = len(points)
+        wide = len(rows[0])
+        points += [p for row in rows for p in row]
+        road, ends = [], []
+        fold = DataspatiumError("the line bends tighter than the road and its slopes are wide; give a narrower section, a steeper slope or a wider bend")
+        for r in range(len(rows) - 1):
+            for c in range(wide - 1):
+                a, b = first + r * wide + c, first + (r + 1) * wide + c
+                for t in ((a, b, b + 1), (a, b + 1, a + 1)):
+                    if size([points[i] for i in t]) < self.u(1e-4) ** 2:
+                        raise fold
+                    road.append(t)
+        for k, s in enumerate(spokes):
+            t = spokes[(k + 1) % len(spokes)]
+            one, two = (first + x["row"] * wide + x["col"] for x in (s, t))
+            ring = [one] + [loop[(start + n) % snap] for n in range(at[k], at[k + 1] + 1)] + ([two] if two != one else [])
+            if len(ring) < 3:
+                continue
+            corners = [points[i] for i in ring]
+            try:
+                cut = _terrain_ears(corners)
+            except DataspatiumError:
+                raise fold from None
+            whole = size(corners)
+            if whole <= 0 or abs(sum(size([corners[i] for i in x]) for x in cut) - whole) > 1e-6 * whole + self.u(1e-4) ** 2:
+                raise fold
+            (ends if s["end"] or t["end"] else road).extend(tuple(ring[i] for i in x) for x in cut)
+        if abs(sum(size([points[i] for i in t]) for t in road + ends) - covered) > 1e-4 * covered:
+            raise fold
+        return points, road, ends
+
+    def grade_volumes(self, points, was, new):
+        """(cut, fill) in m³ between two surfaces that are not of the same triangles: earth_volumes over their pieces."""
+        old = _GroundIndex(points, was, self.u(1.0))
+        before, after, pieces, tiny = [], [], [], self.u(1e-4) ** 2
+        for t in new:
+            mine = [points[i] for i in t]
+            top = _terrain_plane(*mine)
+            for k in old.beside(mine):
+                theirs = old.corners(k)
+                if abs((theirs[1][0] - theirs[0][0]) * (theirs[2][1] - theirs[0][1]) - (theirs[1][1] - theirs[0][1]) * (theirs[2][0] - theirs[0][0])) < tiny:
+                    continue
+                piece = [p[:2] for p in mine]
+                for m in range(3):  # the piece inside each edge of theirs, counter-clockwise
+                    a, b = theirs[m], theirs[(m + 1) % 3]
+                    off = [(b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) for p in piece]
+                    kept = []
+                    for i, p in enumerate(piece):
+                        q, d, f = piece[i - 1], off[i], off[i - 1]
+                        if (d < 0) != (f < 0):
+                            kept.append((q[0] + (p[0] - q[0]) * f / (f - d), q[1] + (p[1] - q[1]) * f / (f - d)))
+                        if d >= 0:
+                            kept.append(p)
+                    piece = kept
+                    if len(piece) < 3:
+                        break
+                if len(piece) < 3:
+                    continue
+                under, n = _terrain_plane(*theirs), len(before)
+                before += [(x, y, under(x, y)) for x, y in piece]
+                after += [(x, y, top(x, y)) for x, y in piece]
+                pieces += [(n, n + i, n + i + 1) for i in range(1, len(piece) - 1)]
+        return self.earth_volumes(before, after, pieces, [0] * len(pieces))
+
+
+class _GroundIndex:
+    """The triangles of a terrain by place, for the ground's height at a point (the highest where two lie over each other)."""
+
+    def __init__(self, points, triangles, metre):
+        self.points, self.triangles, self.cells = points, triangles, {}
+        xs, ys = [points[i][0] for t in triangles for i in t], [points[i][1] for t in triangles for i in t]
+        span = max(max(xs) - min(xs), max(ys) - min(ys)) if xs else metre
+        self.size = max(span / max(1.0, min(512.0, math.sqrt(len(triangles) / 2.0))), metre * 0.01)
+        for k, t in enumerate(triangles):
+            for key in self.keys([points[i] for i in t]):
+                self.cells.setdefault(key, []).append(k)
+
+    def keys(self, corners):
+        cell = lambda v: math.floor(v / self.size)
+        xs, ys = [p[0] for p in corners], [p[1] for p in corners]
+        return [(i, j) for i in range(cell(min(xs)), cell(max(xs)) + 1) for j in range(cell(min(ys)), cell(max(ys)) + 1)]
+
+    def corners(self, k):
+        return [self.points[i] for i in self.triangles[k]]
+
+    def beside(self, corners):
+        """The triangles in the cells that corners reach."""
+        return sorted({k for key in self.keys(corners) for k in self.cells.get(key, ())})
+
+    def at(self, x, y):
+        """The ground's height, None where there is none."""
+        top = None
+        for k in self.cells.get((math.floor(x / self.size), math.floor(y / self.size)), ()):
+            a, b, c = self.corners(k)
+            d = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+            if not d:
+                continue
+            u = ((x - a[0]) * (c[1] - a[1]) - (y - a[1]) * (c[0] - a[0])) / d
+            v = ((b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0])) / d
+            if u >= -1e-9 and v >= -1e-9 and u + v <= 1 + 1e-9:
+                z = a[2] + u * (b[2] - a[2]) + v * (c[2] - a[2])
+                top = z if top is None else max(top, z)
+        return top
 
 
 class _Leaders:
@@ -13485,7 +13837,7 @@ class _Arrays:
             self._step_touched.add(holder.id())
 
 
-class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Alignments, _SecondBoundaries, _Structures, _Resources, _Objectives, _Layers, _FaceStyles, _Pipes, _Takeovers, _Framing, _Rebars, _RoomFinishes, _Earthworks, _Leaders, _Pictures, _PlanSymbols, _Arrays):
+class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Alignments, _SecondBoundaries, _Structures, _Resources, _Objectives, _Layers, _FaceStyles, _Pipes, _Takeovers, _Framing, _Rebars, _RoomFinishes, _Earthworks, _Grading, _Leaders, _Pictures, _PlanSymbols, _Arrays):
     """Applies a change set to an IfcOpenShell model and reports what it created, changed and deleted.
 
     The operations are the form "dataspatium-tools/1", which Dataregium takes in a change proposal as well; new operations and fields
@@ -14368,6 +14720,13 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             for single corners the wall that runs through, or another joint than the step's.
         append_element
             takes the doors and windows in the element's openings along.
+
+    Since 1.65.0 (catalogue 1.56.0):
+
+        grade_terrain {id, alignment, path, from, to, section, slope, earthworks}
+            the ground formed under a road along a line, with slopes to the ground beside it (_Grading).
+        remove_properties {pset}
+            finds quantities in a set of any name.
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective")
@@ -28294,7 +28653,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         Since 1.50.0 properties are taken out of the sets of materials (materials: their names or STEP ids) and profiles (profiles:
         their ProfileNames or STEP ids) as set_properties writes them (property_holders), beside or instead of ids; such a set is
         its material's or its profile's alone, and one left empty goes (resource_set). A property of every kind is taken out
-        (take_properties), a list, a bounded value, a table, a reference or a complex property too."""
+        (take_properties), a list, a bounded value, a table, a reference or a complex property too. Since 1.65.0 a set of quantities
+        is found whatever its name (set_named)."""
         import ifcopenshell.api.pset
         import ifcopenshell.util.element as el
         if op.get("confirm") is not True:
@@ -28314,16 +28674,15 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                                    "taken out of their own sets, never the whole model's")
         objects, resources = self.property_holders(op, None, "")
         named = self.by_name_only(op, resources)
-        qto = name.lower().startswith("qto_")
         having = {named[x.id()] for x in resources if x.id() in named and el.get_psets(x, psets_only=True, should_inherit=False).get(name)}
         found = []
         for e in objects + resources:
             if e in objects and not e.is_a("IfcObjectDefinition"):
                 raise DataspatiumError("#%d is an %s: properties are taken out of the sets of objects, types, materials and profiles" % (e.id(), e.is_a()))
-            own = el.get_psets(e, psets_only=not qto, qtos_only=qto, should_inherit=False).get(name)
-            if (not own or not own.get("id")) and named.get(e.id()) in having:
+            own = self.set_named(e, name)
+            if own is None and named.get(e.id()) in having:
                 continue  # another of its name has the set
-            if not own or not own.get("id"):
+            if own is None:
                 raise DataspatiumError("#%d %s has no set of its own named %s" % (e.id(), e.is_a(), name))
             pset = self.m.by_id(own["id"])
             held = {str(p.Name) for p in self.set_properties_of(pset)}
@@ -28353,6 +28712,18 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         on = [e for e, _ in found if e in resources]
         self.notes.append("remove_properties took %s out of %s of %s and removed %d sets left empty"
                           % (", ".join(wanted), name, self.holders_label(objects_found, on), removed))
+
+    @staticmethod
+    def set_named(e, name):
+        """An object's or a type's own set of a name (el.get_psets' fact of it), or None: of properties or of quantities, whatever its name says
+        (1.65.0). Where it has one of each, the name tells: Qto_ and BaseQuantities the quantities, any other the properties."""
+        import ifcopenshell.util.element as el
+        kinds = ({"psets_only": True}, {"qtos_only": True})
+        for kind in kinds[::-1] if name.lower().startswith("qto_") or name == "BaseQuantities" else kinds:
+            own = el.get_psets(e, should_inherit=False, **kind).get(name)
+            if own and own.get("id"):
+                return own
+        return None
 
     @staticmethod
     def set_properties_of(pset):

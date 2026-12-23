@@ -105,6 +105,30 @@ class LeftoversTest(unittest.TestCase):
                     self.nothing_left(m, before, [oak] if way != "unused" else [])
                     self.assertEqual(tuple(tuple(m.by_type(c)) for c in ("IfcProperty", "IfcPhysicalQuantity", "IfcPropertyEnumeration")), ((), (), ()))
 
+    def test_quantities_in_a_set_of_any_name(self):
+        """remove_properties finds quantities whatever the set is named (1.65.0), and with a set of each kind of one name the name tells."""
+        import ifcopenshell.api.pset
+        import ifcopenshell.util.element as el
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                m, e = self.new(schema)
+                for name in ("BaseQuantities", "Mått"):
+                    qto = ifcopenshell.api.pset.add_qto(m, product=e, name=name)
+                    ifcopenshell.api.pset.edit_qto(m, qto=qto, properties={"Length": 2.0, "Height": 3.0})
+                    pset = ifcopenshell.api.pset.add_pset(m, product=e, name=name + " p")  # the api makes no second set of a name
+                    ifcopenshell.api.pset.edit_pset(m, pset=pset, properties={"Length": "a", "Height": "b"})
+                    pset.Name = name
+                take = lambda name, *names: core.ChangeSet(m).apply([{"tool": "remove_properties", "ids": [e.GlobalId], "pset": name, "properties": list(names), "confirm": True}])
+                held = lambda: {(n, k): sorted(set(v) - {"id"}) for k in ("p", "q") for n, v in el.get_psets(e, psets_only=k == "p", qtos_only=k == "q").items()}
+                take("BaseQuantities", "Length")
+                take("Mått", "Length")
+                self.assertEqual(held(), {("BaseQuantities", "p"): ["Height", "Length"], ("BaseQuantities", "q"): ["Height"], ("Mått", "p"): ["Height"], ("Mått", "q"): ["Height", "Length"]})
+                take("Mått", "Height")
+                take("Mått", "Height", "Length")
+                take("BaseQuantities", "Height")
+                self.assertEqual(held(), {("BaseQuantities", "p"): ["Height", "Length"]})
+                self.assertEqual(len(m.by_type("IfcElementQuantity")) + len(m.by_type("IfcPhysicalQuantity")), 0)
+
     def test_what_others_have_stays(self):
         for schema in SCHEMAS:
             with self.subTest(schema):
