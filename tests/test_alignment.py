@@ -185,6 +185,100 @@ class LineTest(Close):
         self.assertTrue(any("breaks where vertical segment 2" in n for n in cs.notes), cs.notes)
 
 
+class CornerTest(Close):
+    """A line that turns at a point in plan (P-1158, 1.91.0): IFC joins its segments there with the transition CONTINUOUS."""
+    PLAN = [{"type": "line", "length": 50}, {"type": "line", "length": 40, "turn": 30}, {"type": "arc", "length": 30, "start_radius": 100}, {"type": "line", "length": 20, "turn": -45}]
+    LEVEL = {"start_height": 10, "vertical": [{"type": "gradient", "length": None, "start_gradient": 0.02}]}
+    END = (227.98605, 239.40781, 12.8)
+    TURNS = [None, 30, None, -45]
+
+    def line(self, milli=False, **fields):
+        model = model_in(milli)
+        cs = run(model, alignment(plan=self.PLAN, **dict({"direction": 0}, **self.LEVEL, **fields)))
+        return model, model.by_type("IfcAlignment")[0], cs
+
+    def turns(self, model):
+        return [g.get("turn") for g in core.ChangeSet(model).alignment_facts("Line")["horizontal"]]
+
+    def test_written_and_read(self):
+        for milli in (False, True):
+            model, a, cs = self.line(milli)
+            self.assertTrue(any("corner in plan where these horizontal segments begin: 2 (30°), 4 (-45°)" in n for n in cs.notes), cs.notes)
+            curve = cs.alignment_curves_of(a)["plan"]
+            self.assertEqual([s.Transition for s in curve.Segments], ["CONTINUOUS", "CONTSAMEGRADIENT", "CONTINUOUS", "CONTSAMEGRADIENTSAMECURVATURE", "DISCONTINUOUS"])
+            facts = core.ChangeSet(model).alignment_facts("Line")
+            self.near(facts["end"], self.END)
+            self.assertEqual(self.turns(model), self.TURNS)
+            line = cs.alignment_line(a)
+            for d, (o, x, _, _) in zip((0, 30, 60, 100, 125, 139), frames(cs.alignment_curves_of(a)["profile"], (0, 30, 60, 100, 125, 139))):
+                self.near(o, line.frame(d)[3], 1e-5, d)
+                self.near(x, line.frame(d)[0], 1e-5, d)
+            self.assertEqual(rule_errors(model), [])
+
+    def test_every_edit_keeps_the_corners(self):
+        moved = (self.END[0] + 1, self.END[1], self.END[2])
+        for words, fields, end in (("moved", {"start": [101, 200]}, moved), ("turned", {"direction": 90}, (100 - (self.END[1] - 200), 200 + self.END[0] - 100, 12.8)),
+                                   ("lifted", {"start_height": 11}, (*self.END[:2], 13.8)), ("named", {"description": "Path"}, self.END),
+                                   ("levelled", {"vertical": [{"type": "gradient", "length": None, "start_gradient": 0}]}, (*self.END[:2], 10)),
+                                   ("canted", {"cant": [{"type": "constant", "length": None}], "rail_head_distance": 1.5}, self.END), ("given back", None, self.END)):
+            with self.subTest(words):
+                model, a, _ = self.line()
+                run(model, {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcColumn", "at": [0, 0], "shape": {"profile": "circle", "radius": 0.1, "depth": 6}},
+                    {"tool": "place_along", "ids": ["new-1"], "alignment": "Line", "distance": 140})
+                given = fields if fields is not None else {"horizontal": core.ChangeSet(model).alignment_facts("Line")["horizontal"]}
+                run(model, dict({"tool": "edit_alignment", "id": "Line"}, **given))
+                self.near(core.ChangeSet(model).alignment_facts("Line")["end"], end)
+                self.assertEqual(self.turns(model), self.TURNS)
+                self.near(placed(model.by_type("IfcColumn")[0])[0], end, 1e-4, "what stands along it follows")
+                self.assertEqual(rule_errors(model), [])
+                self.assertEqual(self.unused(model), [])
+
+    def test_a_gap_of_another_program_is_moved_as_it_is(self):
+        model, a, _ = self.line()
+        third = model.by_type("IfcAlignmentHorizontalSegment")[2]
+        third.StartPoint = model.createIfcCartesianPoint([third.StartPoint.Coordinates[0], third.StartPoint.Coordinates[1] + 0.25])
+        run(model, {"tool": "edit_alignment", "id": "Line", "start": [0, 0]})
+        rows = core.ChangeSet(model).alignment_parameters(a)["horizontal"]
+        self.near((rows[2]["x"], rows[2]["y"]), (84.641016, 20.25))
+
+    def test_a_viennese_bend_after_a_corner(self):
+        model = model_in()
+        plan = [{"type": "line", "length": 50}, {"type": "line", "length": 50, "turn": 20}, {"type": "viennese", "length": 80, "end_radius": 400, "gravity_height": 1.8}]
+        cant = [{"type": "constant", "length": 100}, {"type": "viennese", "length": 80, "right": [0, 0.1]}]
+        cs = run(model, alignment(plan=plan, start_height=0, vertical=[{"type": "gradient", "length": None, "start_gradient": 0}], cant=cant, rail_head_distance=1.5))
+        end = cs.alignment_facts("Line")["end"]
+        self.assertEqual(self.turns(model), [None, 20, None])
+        run(model, {"tool": "edit_alignment", "id": "Line", "cant": [cant[0], dict(cant[1], right=[0, 0.15])]})
+        self.assertEqual(self.turns(model), [None, 20, None])
+        run(model, {"tool": "edit_alignment", "id": "Line", "cant": cant})
+        self.near(core.ChangeSet(model).alignment_facts("Line")["end"], end)
+
+    def test_a_smooth_line_in_its_place_is_said(self):
+        model, _, _ = self.line()
+        cs = run(model, {"tool": "edit_alignment", "id": "Line", "horizontal": [{"type": "line", "length": 140}]})
+        self.assertTrue(any("the new ones give no turn: 2 (30°), 4 (-45°)" in n for n in cs.notes), cs.notes)
+        cs = run(model, {"tool": "edit_alignment", "id": "Line", "horizontal": [{"type": "line", "length": 140}]})
+        self.assertFalse(any("corner" in n for n in cs.notes), cs.notes)
+
+    def test_a_rounding_is_no_corner(self):
+        model, a, _ = self.line()
+        third = model.by_type("IfcAlignmentHorizontalSegment")[2]
+        third.StartDirection = third.StartDirection + 5e-5
+        self.assertEqual([t is None for t in self.turns(model)], [True, False, True, False])
+
+    def test_a_profile_swept_past_a_corner(self):
+        model, _, _ = self.line()
+        cs = run(model, {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcCourse", "name": "Course", "shape": {"profile": "rectangle", "x": 4, "y": 1, "alignment": {"id": "Line", "to": 80}}})
+        self.assertTrue(any("past a corner of the line, 50 m along it" in n for n in cs.notes), cs.notes)
+        cs = run(model, {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcCourse", "name": "Next", "shape": {"profile": "rectangle", "x": 4, "y": 1, "alignment": {"id": "Line", "from": 50, "to": 80}}})
+        self.assertFalse(any("corner" in n for n in cs.notes), cs.notes)
+
+    def test_refusals(self):
+        line = {"type": "line", "length": 10}
+        refused(self, model_in(), "a turn is between two segments", straight(horizontal=[dict(line, turn=10)]))
+        refused(self, model_in(), "-180 to 180", straight(horizontal=[line, dict(line, turn=200)]))
+
+
 class EditTest(Close):
     def track(self, milli=False, **fields):
         model = model_in(milli)

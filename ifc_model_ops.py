@@ -40,7 +40,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.90.0"
+__version__ = "1.91.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1153,8 +1153,8 @@ OPERATION_FIELDS = {
     "create_wall_framing": "id spacing thickness layer top_plates header name:200 material material_category",
     "create_reinforcing_bar": "storey path diameter mandrel mark:200 shape_code:200 parameters count spacing direction surface predefined_type material part_of name:200",
     "create_stirrups": "id spacing diameter mandrel mark:200 shape_code:200 parameters cover hook start end surface predefined_type material part_of name:200",
-    "create_alignment": "name:255 description:255 start direction horizontal(type length start_radius end_radius gravity_height) start_height vertical(type length start_gradient end_gradient) cant(type length left right) rail_head_distance start_station",
-    "edit_alignment": "id name:255 description:255 start direction horizontal(type length start_radius end_radius gravity_height) start_height vertical(type length start_gradient end_gradient) cant(type length left right) rail_head_distance",
+    "create_alignment": "name:255 description:255 start direction horizontal(type length start_radius end_radius gravity_height turn) start_height vertical(type length start_gradient end_gradient) cant(type length left right) rail_head_distance start_station",
+    "edit_alignment": "id name:255 description:255 start direction horizontal(type length start_radius end_radius gravity_height turn) start_height vertical(type length start_gradient end_gradient) cant(type length left right) rail_head_distance",
     "set_stationing": "id referents(distance station incoming_station name:255 increasing)",
     "place_along": "ids alignment distance station spacing offset_lateral offset_vertical rotation follow",
     "compute_space_boundaries": "spaces level",
@@ -9905,6 +9905,13 @@ def _al_in_cant(c, x):
     return tuple(a + (b - a) * f for a, b in (c["left"], c["right"]))
 
 
+def _al_turn(a, b):
+    """The angle in radians at which segment b in plan goes on from a's end, positive to the left; 0 for a kind not drawn here."""
+    if any(g["k0"] != g["k1"] and g["type"] not in _AL_LAWS for g in (a, b)):
+        return 0.0
+    return math.remainder(b["direction"] - _al_heading(a, a["length"]), 2 * math.pi)
+
+
 def _al_holding(parts, d):
     """The segment that holds the distance d, or None: the last that begins at or before it."""
     at = None
@@ -9914,6 +9921,9 @@ def _al_holding(parts, d):
     return at if at is not None and d <= at["from"] + at["length"] + 1e-6 else None
 
 
+AL_CORNER = 1e-4  # radians: a smaller turn between two segments is another program's rounding and no corner
+
+
 class _AlignmentLine:
     """The line of an alignment as `parameters` gives it: its length and the frame at a distance along it, in metres."""
 
@@ -9921,6 +9931,10 @@ class _AlignmentLine:
         self.spec = spec
         self.plan, self.profile, self.cant, self.rail = spec["horizontal"], spec["vertical"], spec["cant"], spec["rail"]
         self.length = sum(g["length"] for g in self.plan)
+
+    def corners(self):
+        """Where the line turns at a point in plan: [(the segment's number from 1, the distance along the line, the turn in radians)]."""
+        return [(i + 1, g["from"], g["turn"]) for i, g in enumerate(self.plan) if i and abs(g.get("turn") or 0.0) > AL_CORNER]
 
     def frame(self, d, follow="profile", lateral=0.0, vertical=0.0):
         """The matrix (x, y, z axes and origin) at the distance d: x along the line, y to its left, z up. follow: "plan" leaves x level
@@ -9969,8 +9983,9 @@ class _Alignments:
         """An IfcAlignment from its design parameters, with a ref, aggregated in the project (IFC 4.3's own place for it) and named in
         the first site it crosses through no other relationship. `start` [x, y] is its first point in the project's coordinates and
         `direction` its heading there, degrees counter-clockwise from x. horizontal is its segments in plan, each beginning where and
-        as the one before it ends: {type, length, start_radius, end_radius, gravity_height}, a radius positive to the left and null
-        for straight; an arc takes one radius. vertical is its segments in profile from start_height: {type, length (level, along the
+        as the one before it ends: {type, length, start_radius, end_radius, gravity_height, turn}, a radius positive to the left and
+        null for straight; an arc takes one radius. turn (1.91.0) is a corner where the segment begins, the degrees it goes to the
+        left of the way the one before ended, null for none. vertical is its segments in profile from start_height: {type, length (level, along the
         line in plan), start_gradient, end_gradient}, a gradient as a ratio (0.02 is two per cent up) and start_gradient the one the
         segment before ended with when null; the last length may be null, the rest of the line. cant is {type, length, left, right},
         left and right the [start, end] heights of the rails over the line, with rail_head_distance between them. The layouts are
@@ -10002,7 +10017,7 @@ class _Alignments:
     def op_edit_alignment(self, op):
         """Change an alignment in place: a new name or description, and the parts of its line that are given, start, direction,
         horizontal, start_height, vertical, cant and rail_head_distance as create_alignment takes them, each list whole and null to
-        leave it. An empty vertical or cant takes that layout away. The alignment, its layouts and as many segments as remain keep
+        leave it. A new start or direction moves and turns the line as it is, corners and all. An empty vertical or cant takes that layout away. The alignment, its layouts and as many segments as remain keep
         their GlobalIds; the stations and what is placed or swept along the line stay at their distances and follow it, and a line
         made shorter than one of them is refused."""
         self.needs_alignments("edit_alignment")
@@ -10167,6 +10182,8 @@ class _Alignments:
             if key in ("vertical", "cant"):
                 out[key].sort(key=lambda g: g["from"])
         self.sway_alignment(out)
+        for i, g in enumerate(out["horizontal"]):
+            g["turn"] = _al_turn(out["horizontal"][i - 1], g) if i else 0.0
         return out
 
     @staticmethod
@@ -10185,7 +10202,7 @@ class _Alignments:
     def alignment_facts(self, ref):
         """An alignment for a form: what create_alignment and set_stationing would be given to make it, in metres, degrees and ratios
         ({id, guid, name, description, length, start, direction, horizontal, start_height, vertical, cant, rail_head_distance,
-        referents}), with end [x, y, z]. Reads alone."""
+        referents}), with end [x, y, z]. A segment has turn only where the line has a corner (1.91.0). Reads alone."""
         e = self.alignment(ref)
         spec = self.alignment_parameters(e)
         line = _AlignmentLine(spec)
@@ -10194,10 +10211,12 @@ class _Alignments:
         radius = lambda k: None if not k else r(1.0 / k)
         first = spec["horizontal"][0] if spec["horizontal"] else None
         end = line.frame(line.length)[3] if first else None
+        turns = {n: turn for n, _, turn in line.corners()}
         return {"id": e.id(), "guid": e.GlobalId, "name": _ifc_text(e.Name), "description": _ifc_text(e.Description), "length": r(line.length),
                 "start": [r(first["x"]), r(first["y"])] if first else None, "direction": r(math.degrees(first["direction"])) if first else None,
                 "end": [r(c) for c in end] if first else None,
-                "horizontal": [{"type": names[0][g["type"]], "length": r(g["length"]), "start_radius": radius(g["k0"]), "end_radius": radius(g["k1"]), "gravity_height": r(g["gravity"]) or None} for g in spec["horizontal"]],
+                "horizontal": [dict({"type": names[0][g["type"]], "length": r(g["length"]), "start_radius": radius(g["k0"]), "end_radius": radius(g["k1"]), "gravity_height": r(g["gravity"]) or None},
+                                    **({"turn": r(math.degrees(turns[i + 1]))} if i + 1 in turns else {})) for i, g in enumerate(spec["horizontal"])],
                 "start_height": r(spec["vertical"][0]["height"]) if spec["vertical"] else None,
                 "vertical": [{"type": names[1][v["type"]], "length": r(v["length"]), "start_gradient": r(v["g0"], 9), "end_gradient": r(v["g1"], 9)} for v in spec["vertical"]],
                 "cant": [{"type": names[2][c["type"]], "length": r(c["length"]), "left": [r(x) for x in c["left"]], "right": [r(x) for x in c["right"]]} for c in spec["cant"]],
@@ -10228,7 +10247,8 @@ class _Alignments:
         return out
 
     def alignment_plan(self, op, old):
-        """The segments in plan, each beginning where and as the one before it ends."""
+        """The segments in plan, each beginning where the one before it ends and as it does, but for a turn. Those there before are
+        moved and turned as they are, so that a corner or a gap another program left in the line stays."""
         first = old["horizontal"][0] if old and old["horizontal"] else None
         if op.get("start") is None and first is None:
             raise DataspatiumError("start is required: [x, y] of the first point, in the project's coordinates")
@@ -10237,8 +10257,11 @@ class _Alignments:
         rows = []
         if op.get("horizontal") is None and old:
             rows = [dict(g) for g in old["horizontal"]]
-            if op.get("start") is None and op.get("direction") is None:
-                return rows
+            by = a - first["direction"]
+            for g in rows if op.get("start") is not None or op.get("direction") is not None else ():
+                dx, dy = g["x"] - first["x"], g["y"] - first["y"]
+                g.update(x=x + math.cos(by) * dx - math.sin(by) * dy, y=y + math.sin(by) * dx + math.cos(by) * dy, direction=g["direction"] + by)
+            return rows
         else:
             for where, kind, length, g in self.alignment_segments(op, "horizontal", self.ALIGNMENT_PLAN):
                 k = []
@@ -10260,14 +10283,28 @@ class _Alignments:
                 gravity = 0.0 if g.get("gravity_height") is None else _cs_num(g, "gravity_height")
                 if gravity and kind != "VIENNESEBEND":
                     raise DataspatiumError("%s: gravity_height is for a viennese bend, which curves after the track's centre of gravity" % where)
-                rows.append({"type": kind, "length": length, "k0": k[0], "k1": k[1], "gravity": gravity})
+                turn = 0.0 if g.get("turn") is None else _cs_num(g, "turn", unit="degrees")
+                if turn and not rows:
+                    raise DataspatiumError("%s: a turn is between two segments; direction is the way the first one goes" % where)
+                if abs(turn) > 180:
+                    raise DataspatiumError("%s: turn is degrees to the left of the segment before, -180 to 180, not %g" % (where, turn))
+                rows.append({"type": kind, "length": length, "k0": k[0], "k1": k[1], "gravity": gravity, "turn": math.radians(turn)})
         if not rows:
             raise DataspatiumError("horizontal needs at least one segment")
-        return self.chained_plan(rows, x, y, a)
+        self.chained_plan(rows, x, y, a)
+        named = lambda corners: ", ".join("%d (%g°)" % (n, round(math.degrees(turn), 3)) for n, _, turn in corners)
+        corners = _AlignmentLine({"horizontal": rows, "vertical": [], "cant": [], "rail": None}).corners()
+        lost = _AlignmentLine(old).corners() if old and old["horizontal"] and not corners else []
+        if corners:
+            self.notes.append("the line has a corner in plan where these horizontal segments begin: %s" % named(corners))
+        elif lost:
+            self.notes.append("the line had a corner in plan where these horizontal segments began, and the new ones give no turn: %s" % named(lost))
+        return rows
 
     def chained_plan(self, rows, x, y, a):
         along = 0.0
         for g in rows:
+            a += g.get("turn") or 0.0
             g.update({"from": along, "x": x, "y": y, "direction": a})
             x, y, a = _al_in_plan(g, g["length"])
             along += g["length"]
@@ -10366,7 +10403,7 @@ class _Alignments:
         elif op.get("rail_head_distance") is not None:
             raise DataspatiumError("rail_head_distance goes with cant")
         self.sway_alignment(spec)
-        if any(g["sway"] for g in spec["horizontal"]) and any(op.get(k) is not None for k in ("start", "direction", "horizontal", "cant")):
+        if any(g["sway"] for g in spec["horizontal"]) and any(op.get(k) is not None for k in ("horizontal", "cant")):
             first = spec["horizontal"][0]
             self.chained_plan(spec["horizontal"], first["x"], first["y"], first["direction"])
         if kinks:
@@ -10933,6 +10970,9 @@ class _Alignments:
         at = lambda d: self.m.createIfcAxis2PlacementLinear(self.m.createIfcPointByDistanceExpression(
             self.m.createIfcLengthMeasure(self.u(min(d, line.length))), self.u(lateral) if lateral else None, self.u(vertical) if vertical else None, None, basis), None, None)
         solid = self.m.createIfcSectionedSolidHorizontal(basis, [profile, profile], [at(start), at(end)])
+        passed = [round(d, 3) + 0.0 for _, d, _ in line.corners() if start + 1e-6 < d < end - 1e-6]
+        if passed:
+            self.notes.append("the profile is swept past a corner of the line, %s m along it, where IFC gives it no mitre and programs draw it differently" % ", ".join("%g" % d for d in passed))
         e.Representation = self.m.createIfcProductDefinitionShape(None, None, [self.m.createIfcShapeRepresentation(self.body(), "Body", "AdvancedSweptSolid", [solid])])
         e.ObjectPlacement = self.project_placement(home.ObjectPlacement, 0, 0, 0)
         self.contain(e, home)
@@ -17060,11 +17100,17 @@ class _Grading:
         step = max(self.GRADE_STEP, (end - start) / self.GRADE_ROWS)
         even = lambda a, b: [a + (b - a) * k / max(1, math.ceil((b - a) / step - 1e-9)) for k in range(max(1, math.ceil((b - a) / step - 1e-9)))]
         if path is None:
-            stops = even(start, end) + [end]
+            # One row at a corner of the line, across the middle of its turn, as at a path's.
+            corners = {d: turn for _, d, turn in line.corners() if start + 1e-6 < d < end - 1e-6}
+            marks = [start] + sorted(corners) + [end]
+            stops = [d for low, high in zip(marks, marks[1:]) for d in even(low, high)] + [end]
             out = []
             for d in stops:
-                m = line.frame(d, "plan")
-                out.append((m[3][0], m[3][1], m[3][2], (m[1][0], m[1][1])))
+                m, turn = line.frame(d, "plan"), corners.get(d, 0.0)
+                if abs(turn) > math.radians(120):
+                    raise DataspatiumError("the alignment %r turns back on itself %g m along it; no ground can be formed round that corner" % (_ifc_text(a.Name), round(d, 3)))
+                head, w = math.atan2(m[0][1], m[0][0]) - turn / 2.0, 1.0 / math.cos(turn / 2.0)
+                out.append((m[3][0], m[3][1], m[3][2], (-math.sin(head) * w, math.cos(head) * w)))
         else:
             heads = [math.atan2(b[1] - a[1], b[0] - a[0]) for a, b in zip(path, path[1:])]
             out, stops, at = [], [], 0.0
@@ -20402,6 +20448,11 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         edit_element changes the pitch and overhang of a roof with dormers, which follow the new face (refit_dormer).
         mirror_elements makes a roof with its parts its exact mirror image (mirror_roof).
         update_coverings takes a cladding down with the foot of its wall, when the change set lowered it (old_feet).
+
+    Since 1.91.0 (catalogue 1.79.0), with no new operation, a new field:
+        turn of a segment in horizontal of create_alignment and edit_alignment, a corner in plan where the segment begins.
+    and a changed behaviour:
+        edit_alignment with a new start or direction moves and turns the line as it is, where it made a line with corners smooth.
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")

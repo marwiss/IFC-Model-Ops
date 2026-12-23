@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.78.0",
+  "catalogue": "1.79.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -13226,7 +13226,7 @@
       "ref": "one",
       "server": true,
       "summary": "Make the line of a road or a railway from its design parameters.",
-      "description": "Make an IfcAlignment (IFC 4.3 alone; refused in IFC4 and IFC2X3) from its design parameters, with a ref. start is [x, y] metres of its first point in the project's coordinates, and direction its heading there, degrees counter-clockwise from x. horizontal is the segments in plan in order, each beginning where the one before it ends and in its direction: line (length), arc (length and start_radius) and the transitions clothoid, bloss, cosine, sine, helmert and viennese from start_radius to end_radius over length; a radius is in metres, positive to the left and negative to the right, and null is straight. gravity_height is a viennese bend's, the height of the train's centre of gravity over the rails, which gives the cant a share in the curve. vertical, null for a line in plan alone, is the segments in profile from start_height (metres in the project, default 0): gradient, parabola and arc, with length measured level along the line in plan, and start_gradient and end_gradient as ratios, 0.02 for two per cent up; start_gradient null is what the segment before ended with, so only the first needs one. cant, null without, is the segments of the rails' heights over the line: constant and the transitions linear, bloss, cosine, sine, helmert and viennese, with left and right each [start, end] in metres, null for as the segment before ended (0 at first), and rail_head_distance, the metres between the middles of the rail heads (1.5 on standard gauge), required with it. The last segment of vertical and cant may have length null, the rest of the line; both must end where horizontal does. start_station gives it a station at its start (set_stationing for more). The layouts are written as IFC's own (IfcAlignmentHorizontal, IfcAlignmentVertical, IfcAlignmentCant with their segments), and the same line as geometry. IFC's CUBIC and a clothoid in profile are not made, since programs draw them differently. Radii, gradients and transitions come from the person or the project's design standard, never by guess.",
+      "description": "Make an IfcAlignment (IFC 4.3 alone; refused in IFC4 and IFC2X3) from its design parameters, with a ref. start is [x, y] metres of its first point in the project's coordinates, and direction its heading there, degrees counter-clockwise from x. horizontal is the segments in plan in order, each beginning where the one before it ends and in its direction: line (length), arc (length and start_radius) and the transitions clothoid, bloss, cosine, sine, helmert and viennese from start_radius to end_radius over length; a radius is in metres, positive to the left and negative to the right, and null is straight. gravity_height is a viennese bend's, the height of the train's centre of gravity over the rails, which gives the cant a share in the curve. turn is a corner where the segment begins: how many degrees it goes to the left of the way the one before ended (negative to the right), null for none, as for a path of straight lines; the first segment has none. vertical, null for a line in plan alone, is the segments in profile from start_height (metres in the project, default 0): gradient, parabola and arc, with length measured level along the line in plan, and start_gradient and end_gradient as ratios, 0.02 for two per cent up; start_gradient null is what the segment before ended with, so only the first needs one. cant, null without, is the segments of the rails' heights over the line: constant and the transitions linear, bloss, cosine, sine, helmert and viennese, with left and right each [start, end] in metres, null for as the segment before ended (0 at first), and rail_head_distance, the metres between the middles of the rail heads (1.5 on standard gauge), required with it. The last segment of vertical and cant may have length null, the rest of the line; both must end where horizontal does. start_station gives it a station at its start (set_stationing for more). The layouts are written as IFC's own (IfcAlignmentHorizontal, IfcAlignmentVertical, IfcAlignmentCant with their segments), and the same line as geometry. IFC's CUBIC and a clothoid in profile are not made, since programs draw them differently. Radii, gradients and transitions come from the person or the project's design standard, never by guess.",
       "operation": {
         "type": "object",
         "properties": {
@@ -13246,7 +13246,8 @@
                 "length": {"type": "number", "exclusiveMinimum": 0},
                 "start_radius": {"type": ["number", "null"]},
                 "end_radius": {"type": ["number", "null"]},
-                "gravity_height": {"type": ["number", "null"]}
+                "gravity_height": {"type": ["number", "null"]},
+                "turn": {"type": ["number", "null"], "minimum": -180, "maximum": 180}
               },
               "required": ["type", "length"],
               "additionalProperties": false
@@ -13309,7 +13310,8 @@
                 "length": {"type": "number"},
                 "start_radius": {"type": ["number", "null"]},
                 "end_radius": {"type": ["number", "null"]},
-                "gravity_height": {"type": ["number", "null"]}
+                "gravity_height": {"type": ["number", "null"]},
+                "turn": {"type": ["number", "null"]}
               },
               "required": ["type", "length"],
               "additionalProperties": false
@@ -13357,10 +13359,10 @@
             "start": [100, 40],
             "direction": 15,
             "horizontal": [
-              {"type": "line", "length": 60, "start_radius": null, "end_radius": null, "gravity_height": null},
-              {"type": "clothoid", "length": 40, "start_radius": null, "end_radius": -400, "gravity_height": null},
-              {"type": "arc", "length": 80, "start_radius": -400, "end_radius": null, "gravity_height": null},
-              {"type": "clothoid", "length": 40, "start_radius": -400, "end_radius": null, "gravity_height": null}
+              {"type": "line", "length": 60, "start_radius": null, "end_radius": null, "gravity_height": null, "turn": null},
+              {"type": "clothoid", "length": 40, "start_radius": null, "end_radius": -400, "gravity_height": null, "turn": null},
+              {"type": "arc", "length": 80, "start_radius": -400, "end_radius": null, "gravity_height": null, "turn": null},
+              {"type": "clothoid", "length": 40, "start_radius": -400, "end_radius": null, "gravity_height": null, "turn": null}
             ],
             "start_height": 12.5,
             "vertical": [
@@ -13411,8 +13413,8 @@
             "start": [0, -20],
             "direction": 0,
             "horizontal": [
-              {"type": "line", "length": 25, "start_radius": null, "end_radius": null, "gravity_height": null},
-              {"type": "arc", "length": 30, "start_radius": 60, "end_radius": null, "gravity_height": null}
+              {"type": "line", "length": 25, "start_radius": null, "end_radius": null, "gravity_height": null, "turn": null},
+              {"type": "arc", "length": 30, "start_radius": 60, "end_radius": null, "gravity_height": null, "turn": null}
             ],
             "start_height": 10,
             "vertical": [{"type": "gradient", "length": null, "start_gradient": 0.02, "end_gradient": null}],
@@ -13439,7 +13441,7 @@
       "ref": "none",
       "server": true,
       "summary": "Change the line of an alignment, or its name.",
-      "description": "Change an alignment found by its name, ref, id or GlobalId (id): a new name or description (empty to take it away), and the parts of its line that are given, as create_alignment takes them: start, direction, horizontal, start_height, vertical, cant and rail_head_distance. A list replaces the whole layout and null leaves it; an empty vertical or cant takes that layout away. A new horizontal of another length needs vertical and cant that end with it. The alignment, its layouts and its segments keep their GlobalIds as far as they remain. Its stations, what is placed along it (place_along) and what is swept along it (create_element with shape.alignment) stay at their distances along the line and follow it; a line made shorter than where one of them is, is refused.",
+      "description": "Change an alignment found by its name, ref, id or GlobalId (id): a new name or description (empty to take it away), and the parts of its line that are given, as create_alignment takes them: start, direction, horizontal, start_height, vertical, cant and rail_head_distance. A new start or direction moves and turns the line as it is, and a list replaces the whole layout and null leaves it; a line with corners keeps those that horizontal gives as turn; an empty vertical or cant takes that layout away. A new horizontal of another length needs vertical and cant that end with it. The alignment, its layouts and its segments keep their GlobalIds as far as they remain. Its stations, what is placed along it (place_along) and what is swept along it (create_element with shape.alignment) stay at their distances along the line and follow it; a line made shorter than where one of them is, is refused.",
       "operation": {
         "type": "object",
         "properties": {
@@ -13460,7 +13462,8 @@
                 "length": {"type": "number", "exclusiveMinimum": 0},
                 "start_radius": {"type": ["number", "null"]},
                 "end_radius": {"type": ["number", "null"]},
-                "gravity_height": {"type": ["number", "null"]}
+                "gravity_height": {"type": ["number", "null"]},
+                "turn": {"type": ["number", "null"], "minimum": -180, "maximum": 180}
               },
               "required": ["type", "length"],
               "additionalProperties": false
@@ -13523,7 +13526,8 @@
                 "length": {"type": "number"},
                 "start_radius": {"type": ["number", "null"]},
                 "end_radius": {"type": ["number", "null"]},
-                "gravity_height": {"type": ["number", "null"]}
+                "gravity_height": {"type": ["number", "null"]},
+                "turn": {"type": ["number", "null"]}
               },
               "required": ["type", "length"],
               "additionalProperties": false
@@ -13590,8 +13594,8 @@
             "start": null,
             "direction": null,
             "horizontal": [
-              {"type": "line", "length": 30, "start_radius": null, "end_radius": null, "gravity_height": null},
-              {"type": "arc", "length": 40, "start_radius": 60, "end_radius": null, "gravity_height": null}
+              {"type": "line", "length": 30, "start_radius": null, "end_radius": null, "gravity_height": null, "turn": null},
+              {"type": "arc", "length": 40, "start_radius": 60, "end_radius": null, "gravity_height": null, "turn": null}
             ],
             "start_height": null,
             "vertical": [

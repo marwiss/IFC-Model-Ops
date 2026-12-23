@@ -1012,6 +1012,12 @@ for every program that models through them: buttons and the mouse, code and AI, 
   - **A cladding down to the wall's foot**: `update_coverings` lets a cladding that began at the foot of its wall go down when the same change set
     lowers the foot, and `from_foot` takes each cladding down to its wall's foot now.
   - **The ends of a stair's rails**: a railing along a stair takes `start` and `end`: `floor`, `wall` or `open`.
+- **Corners in an alignment** (1.91.0, catalogue 1.79.0): a segment in `horizontal` of `create_alignment` and `edit_alignment` takes `turn`, the
+  degrees it goes to the left of the way the segment before ended, so that a path of straight lines is an IfcAlignment without curves put in.
+  IFC joins the two segments with the transition CONTINUOUS, and a note says where the corners are. `alignment_facts` gives `turn` where a
+  line has a corner, whoever drew it. A new `start` or `direction` moves and turns the line as it is; before, it made such a line smooth
+  without a word, up to tens of metres from where it lay. A new `horizontal` without `turn` in its place says which corners went.
+  `grade_terrain` mitres the ground at a corner as at a path's, up to 120 degrees, and a profile swept past a corner is noted.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
