@@ -725,6 +725,19 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Rows and grids changed afterwards** (1.60.0, catalogue 1.51.0): `edit_array` reads the row or grid an assembly or a group holds from the
   placements, as IFC has no entity for it, and changes its count and distances. `ChangeSet.array_facts` gives them to a form.
 - **What a classification says** (1.60.0, catalogue 1.51.0): `set_classification` takes `system_description` and `description`.
+- **Spiral stairs and winding steps** (1.61.0, catalogue 1.52.0): `stair.spiral` makes a stair that turns about `at`, by an angle or by its
+  treads on the walking line in the middle of the width, solid or of boards, with a round column if wanted. `stair.winders` lets a quarter or
+  half turn wind instead of having a landing. The type is SPIRAL_STAIR, CURVED_RUN_STAIR, QUARTER_WINDING_STAIR or HALF_WINDING_STAIR, the
+  steps are one flight, `edit_element` changes one form of stair into another, and railings and `create_slab_opening` follow them. The
+  winding steps meet in the inner corner, their underside is stepped, and stringers are for straight flights.
+- **Presentation layers** (1.61.0, catalogue 1.52.0): `assign_layer` puts elements on the layer of a name, or off their layers, `edit_layer`
+  renames or merges, and `remove_layer` takes a layer away. `ChangeSet.layer_facts` lists them, and copies lie on the layers of what they
+  were copied from.
+- **Single faces coloured** (1.61.0, catalogue 1.52.0): `set_face_style` colours faces of a tessellated body (IfcIndexedColourMap, IFC4 and
+  later) or a faceted brep (IfcStyledItem on the IfcFace), of an element or a type. A body made from measures has no faces of its own and is
+  refused, not redrawn. `ChangeSet.face_facts` tells a form how many faces there are and which are coloured.
+- **Round corners of tubes and angles** (1.61.0, catalogue 1.52.0): `outer_fillet` (OuterFilletRadius) and `edge_radius` (EdgeRadius) beside
+  `fillet`, in shapes and types, and in their areas, volumes and surfaces.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

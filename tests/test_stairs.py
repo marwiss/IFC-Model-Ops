@@ -517,5 +517,120 @@ class ArrayTest(unittest.TestCase):
         refused(self, model, "must name an assembly", {"tool": "edit_array", "id": model.by_type("IfcMember")[0].GlobalId, "count": 4})
 
 
+class LandingNoteTest(unittest.TestCase):
+    def test_no_note_for_a_landing(self):
+        shape = {"profile": "rectangle", "x": 1, "y": 1, "depth": 0.2}
+        cs = run(house("IFC4"), element("IfcStair", predefined_type="TWO_STRAIGHT_RUN_STAIR", at=[1, 1]),
+                 element("IfcSlab", storey=None, predefined_type="LANDING", part_of="new-1", at=[1, 1], z=1.4, shape=shape))
+        self.assertEqual((cs.refs["new-2"].PredefinedType, [n for n in cs.notes if "create_slab" in n]), ("LANDING", []))
+        cs = run(house("IFC4"), element("IfcSlab", predefined_type="LANDING", at=[1, 1], shape=shape))
+        self.assertTrue([n for n in cs.notes if "create_slab" in n], "a slab by itself still gets the hint")
+
+
+class TurningStairTest(unittest.TestCase):
+    """Spiral stairs and stairs that wind through their turn."""
+
+    FIELDS = {"risers": 16, "riser_height": 0.175, "tread_length": 0.26, "thickness": 0.2, "landing": None}
+    WINDING = dict(FIELDS, width=1.0, turn="left", winders=3, first=5)
+    SPIRAL = dict(FIELDS, tread_length=None, width=0.9, turn="right", tread_thickness=0.05, spiral={"inner_radius": 0.15, "angle": 390, "column": 0.15})
+
+    def flight(self, cs, stair):
+        return next(p for p in cs.parts_of(stair) if p.is_a("IfcStairFlight"))
+
+    def test_spiral(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model = house(schema)
+                cs = run(model, element("IfcStair", at=[6, 6], rotation=30, name="S", stair=self.SPIRAL),
+                         element("IfcRailing", storey=None, part_of="new-1", railing={"path": None, "height": 0.9, "sides": "left"}))
+                stair, rail = cs.refs["new-1"], cs.refs["new-2"]
+                flight, column = self.flight(cs, stair), next(p for p in cs.parts_of(stair) if p.is_a("IfcColumn"))
+                self.assertEqual(stair.ShapeType if schema == "IFC2X3" else stair.PredefinedType, "SPIRAL_STAIR")
+                volume = 15 * 0.05 * math.pi * (1.05 ** 2 - 0.15 ** 2) * 26 / 360
+                self.assertAlmostEqual(quantity(flight, "GrossVolume"), volume, 6)
+                self.assertAlmostEqual(measure(flight)[0], volume, 3)
+                near(self, spans(column), ((5.85, 6.15), (5.85, 6.15), (0, 2.8)), 2)
+                self.assertAlmostEqual(spans(rail)[2][1], 2.8 + 0.9, 2)
+                self.assertEqual(rule_errors(model), [])
+                # The foot: turning right, the centre lies to the right of the way it rises at 30 degrees.
+                walk = cs.turning_walk(cs.turning_of(stair)["plan"], 0.0)[0]
+                self.assertAlmostEqual(walk[0][1], 0.6)
+                again = core.ChangeSet(model)
+                self.assertEqual(again.stair_frame(stair)["stair"]["spiral"], {"inner_radius": 0.15, "angle": 390.0, "column": 0.15})
+                self.assertAlmostEqual(again.stair_facts(stair)["run"], math.radians(390) * 0.6, 5)
+                ids = (flight.GlobalId, column.GlobalId)
+                edit(model, stair, stair={"spiral": {"angle": 330}, "tread_thickness": 0}, width=1.1)
+                after = core.ChangeSet(model)
+                self.assertEqual((flight.GlobalId, column.GlobalId), ids)
+                now = after.stair_frame(stair)
+                self.assertEqual((now["stair"]["spiral"]["angle"], round(now["width"], 6), "tread_thickness" in now["stair"]), (330.0, 1.1, False))
+                self.assertAlmostEqual(quantity(flight, "GrossVolume"), measure(flight)[0], 2)
+                self.assertEqual(rule_errors(model), [])
+
+    def test_winders(self):
+        for schema in SCHEMAS:
+            for more, form in (({}, "QUARTER_WINDING_STAIR"), ({"angle": 180, "winders": 6, "turn": "right", "tread_thickness": 0.04, "landing": 1.0}, "HALF_WINDING_STAIR"), ({"first": 1}, "QUARTER_WINDING_STAIR")):
+                with self.subTest(schema, form=form, more=more):
+                    model = house(schema)
+                    cs = run(model, element("IfcStair", at=[1, 1], name="S", stair=dict(self.WINDING, **more)),
+                             element("IfcRailing", storey=None, part_of="new-1", railing={"path": None, "height": 0.9, "panel": 0.02}))
+                    stair = cs.refs["new-1"]
+                    flight = self.flight(cs, stair)
+                    self.assertEqual(stair.ShapeType if schema == "IFC2X3" else stair.PredefinedType, form)
+                    self.assertAlmostEqual(quantity(flight, "GrossVolume"), measure(flight)[0], 6)
+                    near(self, spans(flight)[2:], ((0.135 if "landing" in more else 0.0, 2.625),))
+                    if not more:  # four treads, the square, and eight treads less one riser to the left of it
+                        near(self, spans(flight)[:2], ((1.0, 1 + 4 * 0.26 + 1.0), (0.5, 1.5 + 8 * 0.26)))
+                    self.assertAlmostEqual(spans(cs.refs["new-2"])[2][1], 3.7, 2)
+                    self.assertEqual(rule_errors(model), [])
+                    st = core.ChangeSet(model).stair_frame(stair)["stair"]
+                    self.assertEqual((st["winders"], st["first"], st["angle"], st["landing"]), (more.get("winders", 3), more.get("first", 5), more.get("angle", 90), more.get("landing")))
+
+    def test_one_form_becomes_another(self):
+        model = house("IFC4X3_ADD2")
+        cs = run(model, element("IfcStair", at=[4, 4], rotation=90, name="S", stair=dict(self.FIELDS, width=1.0)))
+        stair = cs.refs["new-1"]
+        flight = self.flight(cs, stair).GlobalId
+        steps = (({"turn": "left"}, "QUARTER_TURN_STAIR"), ({"winders": 3}, "QUARTER_WINDING_STAIR"), ({"angle": 180, "winders": 6}, "HALF_WINDING_STAIR"), ({"winders": 0}, "HALF_TURN_STAIR"),
+                 ({"spiral": {"inner_radius": 0.5}}, "SPIRAL_STAIR"), ({"spiral": {"column": 0.1}, "tread_length": 0.28}, "SPIRAL_STAIR"), ({"winders": 4, "turn": "right"}, "QUARTER_WINDING_STAIR"), ({"turn": "straight"}, "STRAIGHT_RUN_STAIR"))
+        for fields, form in steps:
+            with self.subTest(form, fields=fields):
+                edit(model, stair, stair=fields)
+                f = core.ChangeSet(model).stair_frame(stair)
+                self.assertEqual(stair.PredefinedType, form)
+                self.assertIn(flight, [p.GlobalId for p in f["flights"]])
+                self.assertEqual(rule_errors(model), [])
+                if form == "SPIRAL_STAIR":
+                    near(self, (tuple(f["start"]),), ((3.0, 4.0),))  # its foot stays at [4, 4], and it turns left
+                    column = next((p for p in cs.parts_of(stair) if p.is_a("IfcColumn")), None)
+                    self.assertEqual(column is not None, "column" in fields["spiral"])
+        near(self, (tuple(f["start"]),), ((4.0, 4.0),))
+        self.assertEqual([p.is_a() for p in cs.parts_of(stair)], ["IfcStairFlight"], "no column and no landing is left")
+        self.assertNotIn("WalkingLineOffset", {k for k, v in (el.get_pset(stair, "Pset_StairCommon") or {}).items() if v is not None})
+
+    def test_opening(self):
+        model = house("IFC4")
+        cs = run(model, element("IfcStair", at=[5, 5], name="S", stair=dict(self.SPIRAL, landing=None)),
+                 {"tool": "create_slab", "storey": "Plan 1", "outline": [[1, 1], [9, 1], [9, 9], [1, 9]], "thickness": 0.2, "top": 2.8, "name": "Upper"},
+                 {"tool": "create_slab_opening", "slab_id": "new-2", "outline": None, "at": None, "width": None, "length": None, "depth": None, "side": None, "name": "Well", "stair": "new-1", "clear_height": 2.0, "margin": 0.05})
+        (x0, x1), (y0, y1) = spans(cs.refs["new-3"])[:2]
+        self.assertTrue(3.85 < x0 < 5 < x1 < 6.15 and 3.85 < y0 and y1 < 6.15 and x1 - x0 > 1.0, (x0, x1, y0, y1))
+
+    def test_refused(self):
+        model = house("IFC4")
+        for more, words in (({"spiral": {"inner_radius": 0.1, "angle": 360}}, "one of stair.spiral.angle and stair.tread_length"),
+                            ({"tread_length": None, "spiral": {"inner_radius": 0.1, "angle": 360, "column": 0.2}}, "at most the inner radius"),
+                            ({"tread_length": None, "spiral": {"inner_radius": 0.1, "angle": 1000}}, "each step at most 60"),
+                            ({"spiral": {"inner_radius": 0.1, "outer_radius": 0.9}}, "is not outer_radius - inner_radius"),
+                            ({"spiral": {"inner_radius": 0.1}, "winders": 3, "turn": "left"}, "every step of a spiral winds"),
+                            ({"winders": 3}, "wind through a turn"), ({"winders": 3, "turn": "left", "angle": 180}, "from 4 to"),
+                            ({"winders": 3, "turn": "left", "first": 6}, "from 1 to 5"),
+                            ({"winders": 3, "turn": "left", "stringers": {"thickness": 0.05}}, "without risers between them and stringers")):
+            with self.subTest(words):
+                refused(self, model, words, element("IfcStair", at=[1, 1], stair=dict(self.FIELDS, risers=8, width=1.0, **more)))
+        refused(self, model, "is made with its stair", element("IfcStairFlight", at=[1, 1], stair=dict(self.FIELDS, width=1.0, spiral={"inner_radius": 0.1})))
+        refused(self, model, "predefined_type that or null", element("IfcStair", at=[1, 1], predefined_type="STRAIGHT_RUN_STAIR", stair=self.WINDING))
+
+
 if __name__ == "__main__":
     unittest.main()
