@@ -831,6 +831,7 @@ for every program that models through them: buttons and the mouse, code and AI, 
   `IfcDocumentInformationRelationship` "SupersededBy" relates to the document. They follow the document and go with it.
 - **Letters written straight into a file** (1.67.0): the command line and the MCP server read the characters a program has written into an
   IFC file as raw UTF-8 or Windows-1252, which IfcOpenShell leaves out without a word, and write them back as ISO 10303-21 does.
+  A character outside the first plane (an emoji) that a file has as a surrogate pair in `\X2\` is read too and written in `\X4\` (after 1.67.0).
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
