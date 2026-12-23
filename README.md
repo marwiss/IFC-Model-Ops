@@ -173,8 +173,8 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Class, templates and attributes** (1.30.0, catalogue 1.26.0): `change_class` gives building elements another class of
   IfcElement in place, such as a proxy made a door (USERDEFINED with `object_type`), keeping their STEP ids, GlobalIds and every
   relationship. An occurrence takes only a type of its own class (IFC 4.3's CorrectTypeAssigned), so a type whose every element
-  the step names changes its class with them, keeping its ids; with others the step is refused, unless `detach` takes the elements
-  off it. The standard sets IFC does not apply to the new class (by their templates' ApplicableEntity) are taken off: a property
+  the step names changes its class with them, keeping its ids; with others the step is refused. `detach` takes the elements
+  off it instead, and the type stays as it is, also when it is left without elements (since 1.100.0). The standard sets IFC does not apply to the new class (by their templates' ApplicableEntity) are taken off: a property
   goes to the new class's set of the same property, such as Reference and Status from Pset_BuildingElementProxyCommon to
   Pset_DoorCommon, and the rest and the old quantity sets are left out with a note naming their values; sets of the model's own
   stay. `define_pset_template` defines a property set of the project's own, an IfcPropertySetTemplate with

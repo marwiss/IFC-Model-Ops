@@ -7697,7 +7697,9 @@ class _CurtainGrid:
             i = part.id()
             if part.is_a() != cls:
                 box = self.curtain_part(part, back)["box"]
-                self.op_change_class({"ids": [i], "ifc_class": cls, "detach": True})
+                import ifcopenshell.util.element
+                kind = ifcopenshell.util.element.get_type(part)  # a type of this panel alone changes with it
+                self.op_change_class({"ids": [i], "ifc_class": cls, "detach": kind is not None and len(ifcopenshell.util.element.get_types(kind)) > 1})
                 part = self.m.by_id(i)
                 if cls != "IfcPlate":
                     part.OverallWidth, part.OverallHeight = round(self.u(box[1] - box[0]), 9), round(self.u(box[5] - box[4]), 9)
@@ -20900,8 +20902,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         change_class {ids, ifc_class, predefined_type, object_type, detach}
             building elements given another concrete class of IfcElement in place, keeping their STEP ids, GlobalIds and every
             relationship (reclass; IfcOpenShell's reassign_class would change the type's other occurrences too); their type changes
-            its class with them when the step names all its occurrences, else the step is refused unless detach takes them off it;
-            the standard sets IFC does not apply to the new class are taken off, their properties moved to the new class's set of the
+            its class with them when the step names all its occurrences, else the step is refused; detach takes them off it instead, and
+            the type stays as it is, with or without occurrences; the standard sets IFC does not apply to the new class are taken off, their properties moved to the new class's set of the
             same property where there is one, and the rest left out with a note (op_change_class, refit_sets).
         define_pset_template {name, description, applicable_entity, template_type, library, properties: [{name, description,
                               measure, values}]}
@@ -37815,8 +37817,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         into a concrete class of IfcElement: neither features such as openings nor the spatial structure. The type comes along as
         IFC 4.3 requires, since an occurrence takes only a type of its own class (the rule CorrectTypeAssigned of each class): a
         type of a class the new class takes stays; a type whose every occurrence the step names changes its class with them
-        (keeping its ids); otherwise the step is refused, unless detach takes the elements off it (never one whose shape is its
-        type's). predefined_type is checked against the new class's enumeration, on the type when the type changes with them, and
+        (keeping its ids), unless detach is given; otherwise the step is refused, unless detach takes the elements off it, the type
+        staying as it is (never one whose shape is its type's). predefined_type is checked against the new class's enumeration, on the type when the type changes with them, and
         object_type gives USERDEFINED its name. The standard sets of the old class that IFC does not apply to the new one are taken
         off (refit_sets): their properties go to the new class's set that has a property of the same name and kind, and the rest,
         and quantity sets, are left out with a note; sets of the model's own stay."""
@@ -37858,7 +37860,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 plan.append((e, t, "keep"))
                 continue
             others = [o for o in el.get_types(t) if o.id() not in ids]
-            if not others and type_classes:
+            if not others and type_classes and not detach:
                 follow[t.id()] = (t, type_classes[0])
                 plan.append((e, t, "follow"))
                 continue
@@ -37868,7 +37870,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 raise DataspatiumError("%s: %s, and an %s cannot keep a type of %s; name them all so that the type changes its class with them, or give detach true to take the element off its type"
                                        % (label, why, cls, t.is_a()))
             if self.mapped_from(e, t):
-                raise DataspatiumError("%s has its shape from its type %r, so it cannot leave it: name every element of the type so that the type changes its class with them" % (label, _ifc_text(t.Name) or ""))
+                raise DataspatiumError("%s has its shape from its type %r, so it cannot leave it: %s so that the type changes its class with them"
+                                       % (label, _ifc_text(t.Name) or "", "name every element of the type" if others else "leave detach out"))
             plan.append((e, t, "detach"))
         if predefined is not None:
             for e, t, how in plan:
@@ -45893,6 +45896,12 @@ def _merge_belongs(rel, x):
     return ()
 
 
+def _merge_held(rel, name):
+    """The STEP ids of what an attribute of a relationship holds, one or several."""
+    v = getattr(rel, name, None)
+    return {m.id() for m in (v if isinstance(v, tuple) else () if v is None else (v,))}
+
+
 def _merge_unit(model, kind):
     """(scale to SI, name) of a model's unit of a kind; (None, None) for a model without one."""
     import ifcopenshell.util.unit
@@ -46906,7 +46915,7 @@ class _Merger:
                                 return "dropped"
                     values[k] = tv
                 elif droppable and isinstance(v, tuple) and v and all(isinstance(m, ifcopenshell.entity_instance) and m.id() for m in v):
-                    keep = []
+                    keep = {}  # by STEP id: a storey may hold thousands
                     for m in v:
                         tm = target(m)
                         if existing(tm):
@@ -46925,11 +46934,10 @@ class _Merger:
                             elif held or (rel and duplicate(x, n, tm, t)):
                                 rep["links_dropped"] += 1
                                 continue
-                        if tm not in keep:
-                            keep.append(tm)
+                        keep.setdefault(tm.id(), tm)
                     if not keep:
                         return "dropped"
-                    values[k] = tuple(keep)
+                    values[k] = tuple(keep.values())
                 else:
                     values[k] = conv(v)
             if join is not None:
@@ -46937,7 +46945,8 @@ class _Merger:
                 for k, n in _merge_names(x):
                     old_v = getattr(join, n, None)
                     if isinstance(values.get(k), tuple) and isinstance(old_v, tuple):
-                        more = tuple(m for m in values[k] if m not in old_v)
+                        have = {m.id() for m in old_v if isinstance(m, ifcopenshell.entity_instance)}
+                        more = tuple(m for m in values[k] if (m.id() not in have if isinstance(m, ifcopenshell.entity_instance) and m.id() else m not in old_v))
                         if more:
                             join[k] = old_v + more
                             grown = True
@@ -47106,7 +47115,8 @@ class _Merger:
                 self.sources[made.id()] = source
             return
         for n, members in several.items():
-            left = [m for m in members if free(m, n) and not any(m in (getattr(q, n, None) or ()) for q in hosts)]
+            have = {i for q in hosts for i in _merge_held(q, n)}
+            left = [m for m in members if m.id() not in have and free(m, n)]
             if not left:
                 continue
             if hosts:
@@ -47124,7 +47134,13 @@ class _Merger:
         for nothing). final(x) is the merged model's instance of the other's x. Read from the result itself, so that nothing goes
         without a word whatever the reason."""
         import ifcopenshell
-        out, theirs = [], _MergeContent()
+        out, theirs, held = [], _MergeContent(), {}
+
+        def holds(q, n, t):  # read once a relationship: a storey may hold thousands
+            key = (q.id(), n)
+            if key not in held:
+                held[key] = _merge_held(q, n)
+            return t.id() in held[key]
 
         def ends(x):
             singles, several = [], []
@@ -47149,8 +47165,7 @@ class _Merger:
                 several, singles = singles[-1:], singles[:-1]
             for _k, n, m in several:
                 t = final(m)
-                rels = [] if t is None else [q for q in self.r.get_inverse(t) if q.is_a() == x.is_a()
-                                             and (getattr(q, n, None) == t or (isinstance(getattr(q, n, None), tuple) and t in getattr(q, n)))]
+                rels = [] if t is None else [q for q in self.r.get_inverse(t) if q.is_a() == x.is_a() and holds(q, n, t)]
                 if any(all((q[k] == final(v)) if v.is_a("IfcRoot") else q[k] is not None and theirs.value(q[k]) == mine.value(v) for k, _n, v in singles) for q in rels):
                     continue
                 k, n1, v = singles[0]
