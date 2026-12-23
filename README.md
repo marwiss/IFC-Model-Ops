@@ -854,6 +854,13 @@ for every program that models through them: buttons and the mouse, code and AI, 
   IfcElementAssemblyType like it: parts added, removed, moved and changed, with their openings, doors and windows. Each stays where it
   stands, and a part with a counterpart keeps its GlobalId and its own data. No property set records the parts: they are paired by where
   they lie, their class, type and name. `release_assemblies` lets one go of its type, with what the type said of it kept.
+- **A slab split along a line** (1.72.0, catalogue 1.63.0): `split_slab` parts a slab in two. The larger part keeps the slab with its GlobalId;
+  the other becomes a new slab of the same type, with the same data, at the same height or on the same slope. Openings go with the part they
+  lie in, with their GlobalIds, and one across the line is refused; a covering across it is divided, falls are drained anew in each part, and
+  what was connected to the slab is connected to the part it stands by.
+- **Doors with a light above, a threshold and casings** (1.72.0, catalogue 1.63.0): `define_type` and `edit_fill_type` take a door type's
+  `transom_offset`, `transom_thickness`, `threshold_depth`, `threshold_thickness`, `casing_depth` and `casing_thickness`, draw them and write
+  them as IFC's lining properties of the same names. `get_parameters` gives a roof's `thickness` and `direction` too.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
