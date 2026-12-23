@@ -200,6 +200,17 @@ def schema_problems(schema, value, where):
     return out
 
 
+def item_problems(ops, step, at):
+    """The problems of create_elements' items, each with the common fields a step of the operation the step repeats: a required
+    field that may be null and that neither gives is null."""
+    schema = ops[step["operation"]]["operation"]
+    nullable = {k: None for k in schema.get("required", ()) if k != "tool" and "null" in (schema["properties"][k].get("type") or ())}
+    out = []
+    for i, item in enumerate(step["items"]):
+        out += schema_problems(schema, {**nullable, **(step.get("common") or {}), **item, "tool": step["operation"]}, "%s.items[%d]" % (at, i))
+    return out
+
+
 def check_steps(steps, cat=None):
     """The errors of a change set's steps against the catalogue, without a model: a list of steps, at most max_steps of them,
     each an operation of the catalogue whose arguments its schema takes. Empty when the steps may be applied."""
@@ -226,7 +237,10 @@ def check_steps(steps, cat=None):
             out.append(error("unknown_operation", "%s.tool: %s is not an operation of the catalogue" % (at, json.dumps(name)),
                              step=i + 1, field=at + ".tool"))
             continue
-        for path, keyword, limit, message in schema_problems(op["operation"], step, at):
+        problems = list(schema_problems(op["operation"], step, at))
+        if name == "create_elements" and not problems:
+            problems = item_problems(ops, step, at)
+        for path, keyword, limit, message in problems:
             named = [n for n in limit_values.get(limit, ()) if n in op["limits"]] if keyword in LIMIT_KEYWORDS else []
             if named:
                 out.append(error("limit_exceeded", message, step=i + 1, field=path,
@@ -387,7 +401,8 @@ def _element(model, i, known):
 def run_changeset(model, steps, changeset_id=None, findings_limit=50, cat=None):
     """Apply steps to a model (in place) and report: {ok, steps: [per step: step, tool, created (with ref and GlobalId),
     changed, deleted, made, instances, findings], after_steps, refs, summary: {created, changed, deleted: {class: count}},
-    notes, findings, finding_errors, global_ids}, or {ok: false, errors, steps_done} when the catalogue or the core refuses a
+    notes, findings, finding_errors, guid_changes: [{id, guid_was, ifc_class, guid}], the objects of the model that are gone or have
+    another GlobalId after all the steps, global_ids}, or {ok: false, errors, steps_done} when the catalogue or the core refuses a
     step; the model may then be changed in part, so apply to a copy when it must stay whole."""
     problems = check_steps(steps, cat)
     if problems:
@@ -430,7 +445,7 @@ def run_changeset(model, steps, changeset_id=None, findings_limit=50, cat=None):
         refs[k] = _element(model, i, known)["global_id"] if i else None
     return {"ok": True, "steps": [r for r in records if r["step"] != 0], "after_steps": next((r for r in records if r["step"] == 0), None),
             "refs": refs, "summary": summary, "notes": list(cs.notes), "findings": findings, "finding_errors": finding_errors,
-            "global_ids": cs.global_ids() if changeset_id is not None else None}
+            "guid_changes": list(cs.guid_changes), "global_ids": cs.global_ids() if changeset_id is not None else None}
 
 
 def merge_files(base, others, output, guid_conflict="new", placement="map", named=False):

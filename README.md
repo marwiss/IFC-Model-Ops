@@ -673,6 +673,31 @@ for every program that models through them: buttons and the mouse, code and AI, 
   every GlobalId and STEP id kept, and a report of what became another class, was left out or is missing. An earlier schema is refused.
 - **The file's header** (1.58.0): `set_header` writes FILE_DESCRIPTION and FILE_NAME as buildingSMART's guide has them, `header_facts` reads
   them, and `tidy_owner_history` with `anonymise` empties the author, organisation and authorisation there too.
+- **Many elements in one step** (1.59.0, catalogue 1.50.0): `create_elements` repeats one create operation (walls, openings, columns, slabs
+  and the like) for up to 500 `items`, over the fields `common` gives them all, with a ref each in the items' order. An item that cannot
+  be made refuses the whole step. A room of `create_spaces` may be drawn by its own `outline`, also where the walls close none.
+- **Roads, water and trees** (1.59.0, catalogue 1.50.0): `create_geographic_element` makes an `IfcGeographicElement` on the site from points and
+  triangles, an outline, a path with a width, or a tree's height and crown, with `object_type` or IFC 4.3's `VEGETATION`. IFC2X3 is refused.
+- **The measures of columns, beams, plates and footings** (1.59.0, catalogue 1.50.0): `edit_element` takes `shape` for any element whose body
+  is one profile extruded at right angles to it, standing or lying level: the sizes that change, another profile, or `depth`, with `base`,
+  a standing polygon's `outline` and a lying element's `start` and `end`. A wall takes `base`: its foot moves and its top stays.
+  `copy_elements` copies dimensions.
+- **A curtain wall's grid** (1.59.0, catalogue 1.50.0): `edit_curtain_wall` reads the grid from the members and panels, and moves, adds and
+  removes lines and gives panels another plate type or makes them doors and windows, in one step. The parts that stay keep their GlobalIds.
+- **Falls, level slabs and straight walls in place** (1.59.0, catalogue 1.50.0): `edit_element` gives a slab that stands already `falls`,
+  keeps them when its outline or thickness changes, and makes it `level` again; `straight` makes a curved wall straight with its openings.
+- **What the change set took from the base** (1.59.0): `ChangeSet.guid_changes` names every rooted object of the model as it was before the
+  first step (elements, spatial structure, types, property sets, relationships) that is gone or has another GlobalId now: `[{id, guid_was,
+  ifc_class, guid}]`, its STEP id, its GlobalId and class then, and its GlobalId now, or null when it is gone. It is read over the whole
+  change set, not step by step, so `renew_guids` or `adopt_guids` followed by `delete_elements`, or `merge_walls`, `merge_stacked` and
+  `merge_storeys` after them, name the object the base had, which `deleted` (as before, with the GlobalId an object had when it was
+  deleted) does not. The STEP id tells objects apart that shared one GlobalId, and an object whose GlobalId another one took over is
+  listed too. A server that asks for approval of what is changed or removed goes by this list. `ifc-model-ops` reports it as `guid_changes`.
+- **Cost items changed and removed** (1.59.0, catalogue 1.50.0): `edit_cost_item` changes a cost item's name, texts, unit prices and own
+  quantities in place; `remove_cost_item` takes it away, with the items nested in it or leaving them where it was.
+- **Work calendars** (1.59.0, catalogue 1.50.0): `create_work_calendar` makes an `IfcWorkCalendar` with its working times and days off,
+  `edit_work_calendar` changes it and `assign_work_calendar` gives it to work schedules, tasks and resources; `schedule_facts()` reads
+  them back as `calendars`. IFC2X3 has none. `set_header` no longer writes an IfcOpenShell version that the installed wheel does not give.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

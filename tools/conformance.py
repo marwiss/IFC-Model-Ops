@@ -87,7 +87,7 @@ def check(case, checker, cat):
         for r in named(step):
             if int(REF.match(r).group(1)) > refs:
                 out.append("step %d (%s) names %s before a step gives it" % (i, op["name"], r))
-        refs += 1 if op["ref"] == "one" else len(step.get("rooms") or []) if op["ref"] == "per_item" else 0
+        refs += 1 if op["ref"] == "one" else len(step.get("rooms") or step.get("items") or []) if op["ref"] == "per_item" else 0
         if i <= len(calls):
             name, args = calls[i - 1]
             if name != op["name"]:
