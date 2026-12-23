@@ -226,6 +226,18 @@ class SharedTest(unittest.TestCase):
 
 
 class TurnedStoreyTest(unittest.TestCase):
+    def test_which_way_a_wall_faces(self):
+        """The map conversion says which way north lies in every schema, in IFC2X3 as ePSet_MapConversion, also without a TrueNorth."""
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model = house(schema)
+                run(model, *ROOM[:4])
+                run(model, {"tool": "set_site", "latitude": 59.5, "longitude": 15.0, "crs": "EPSG:3006", "eastings": 500000, "northings": 6600000, "rotation": 90})
+                for c in model.by_type("IfcGeometricRepresentationContext", include_subtypes=False):
+                    c.TrueNorth = None
+                self.assertEqual(core._topo_north(model)[2], "map")
+                self.assertEqual([round(v, 6) + 0.0 for v in core._topo_north(model)[:2]], [0.0, 1.0])
+
     def test_a_space(self):
         """A space moves in its storey's plane, as any element does, also where the storey is turned (1.66.0)."""
         for schema in SCHEMAS:

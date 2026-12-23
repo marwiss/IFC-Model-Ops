@@ -30682,8 +30682,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         property: a file where what is alike has been written once would otherwise give the other set's object the value too."""
         import ifcopenshell.api.pset
         import ifcopenshell.util.element as el
-        if any(q.Name in properties and self.m.get_total_inverses(q) > 1 for q in qto.Quantities or ()):
-            qto.Quantities = [el.copy(self.m, q) if q.Name in properties and self.m.get_total_inverses(q) > 1 else q for q in qto.Quantities]
+        shared = {q.id() for q in qto.Quantities or () if q.Name in properties and any(x.is_a("IfcElementQuantity") and x.id() != qto.id() for x in self.m.get_inverse(q))}
+        if shared:  # a cost item that counts by a quantity is meant to follow it
+            qto.Quantities = [el.copy(self.m, q) if q.id() in shared else q for q in qto.Quantities]
         ifcopenshell.api.pset.edit_qto(self.m, qto=qto, properties=properties)
 
     def qto_rels(self, e, name):
@@ -33677,8 +33678,8 @@ _FACINGS = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
 
 def _topo_north(model):
     """(a, b, source): the model's plan turned to the map, east = a*dx - b*dy and north = b*dx + a*dy. From IfcMapConversion's
-    XAxisAbscissa and XAxisOrdinate when the file has one (it takes precedence over TrueNorth, as IFC 4.3 says), else from the
-    model context's TrueNorth, else the model's +y is north."""
+    XAxisAbscissa and XAxisOrdinate when the file has one, or IFC2X3's ePSet_MapConversion (it takes precedence over TrueNorth, as
+    IFC 4.3 says), else from the model context's TrueNorth, else the model's +y is north."""
     contexts = [c for c in model.by_type("IfcGeometricRepresentationContext") if not c.is_a("IfcGeometricRepresentationSubContext")]
     context = next((c for c in contexts if (c.ContextType or "Model") == "Model"), contexts[0] if contexts else None)
     try:
@@ -33692,6 +33693,10 @@ def _topo_north(model):
         b = 0.0 if conversion.XAxisOrdinate is None else float(conversion.XAxisOrdinate)
         if math.hypot(a, b) > 0:
             return a / math.hypot(a, b), b / math.hypot(a, b), "map"
+    given = _geo_conversion(model) if model.schema == "IFC2X3" else None  # ePSet_MapConversion (1.66.0)
+    if given is not None:
+        turn = math.radians(given["rotation"])
+        return math.cos(turn), math.sin(turn), "map"
     north = getattr(context, "TrueNorth", None) if context is not None else None
     if north is not None:
         r = [float(v) for v in north.DirectionRatios] + [0.0, 0.0]
