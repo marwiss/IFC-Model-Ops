@@ -1034,9 +1034,9 @@ OPERATION_FIELDS = {
     "join_walls": "ids join ends corners(walls join through)",
     "clip_elements": "ids by keep remove",
     "create_work_schedule": "name:200 identification:200 description:200 predefined_type start finish plan",
-    "create_task": "schedule parent name:200 identification:200 description:200 predefined_type milestone start finish duration after",
-    "set_task_time": "task start finish duration completion actual_start actual_finish",
-    "link_tasks": "from to type lag remove",
+    "create_task": "schedule parent name:200 identification:200 description:200 predefined_type milestone start finish duration worktime after",
+    "set_task_time": "task start finish duration worktime completion actual_start actual_finish",
+    "link_tasks": "from to type lag worktime remove",
     "create_cost_schedule": "name:200 identification:200 description:200 predefined_type status:200 currency",
     "create_cost_item": "schedule parent name:200 identification:200 description:200 values(amount category:200 unit_basis(value unit)) quantities(name:200 value unit)",
     "assign_cost": "item ids quantity_name remove",
@@ -4084,7 +4084,7 @@ class _Schedules:
     def write_times(self, task, values):
         """A task's times written: the keys of TIME_NAMES (ISO texts), duration (days) and completion, None taking one off. The
         IfcTaskTime, or IFC2X3's IfcScheduleTimeControl, is made when the task has none; an IfcTaskTime several tasks share is made
-        the task's own."""
+        the task's own. worktime says that the duration counts working days (1.77.0)."""
         import ifcopenshell.guid
         old = self.m.schema == "IFC2X3"
         if old:
@@ -4113,8 +4113,8 @@ class _Schedules:
                 tt.ScheduleDuration = None if value is None else value * 86400.0 / self.seconds_per_time()
             elif key == "duration":
                 tt.ScheduleDuration = None if value is None else "P%dD" % value
-                tt.DurationType = "ELAPSEDTIME" if value is not None else tt.DurationType
-            else:
+                tt.DurationType = ("WORKTIME" if values.get("worktime") else "ELAPSEDTIME") if value is not None else tt.DurationType
+            elif key == "completion":
                 tt.Completion = value
 
     def drop_when(self, old):
@@ -4131,10 +4131,61 @@ class _Schedules:
             raise DataspatiumError("%s is a whole number of days, at most %d, not %r" % (key, self.MAX_DAYS, value))
         return int(value)
 
-    def planned(self, op, was, milestone):
+    # -- working days (1.77.0)
+    def calendar_for(self, thing):
+        """The IfcWorkCalendar a task works by: its own, else that of the task it is in, of its schedule or of the schedule's plan."""
+        seen, schedule = set(), self.schedule_of(thing) if thing is not None and thing.is_a("IfcTask") else None
+        while thing is not None and thing.id() not in seen:
+            seen.add(thing.id())
+            for r in getattr(thing, "HasAssignments", None) or ():
+                if r.is_a("IfcRelAssignsToControl") and r.RelatingControl.is_a("IfcWorkCalendar"):
+                    return r.RelatingControl
+            above = self.nested_in(thing) or next((r.RelatingObject for r in getattr(thing, "Decomposes", None) or () if r.is_a("IfcRelAggregates")), None)
+            thing, schedule = (above, schedule) if above is not None else (schedule, None)
+        return None
+
+    def works(self, calendar):
+        """Whether a calendar works on a day, as a function of a date; None without a calendar, or for one whose times come back in a way
+        that is not read here."""
+        facts = next((c for c in self.calendar_facts() if calendar is not None and c["id"] == calendar.GlobalId), None)
+        if facts is None or any("recurrence" in x for x in facts["work_times"] + facts["days_off"]):
+            return None
+        within = lambda x, day: (not x["start"] or str(x["start"])[:10] <= day) and (not x["finish"] or day <= str(x["finish"])[:10])  # noqa: E731
+
+        def one(date):
+            day = date.isoformat()
+            if any(within(x, day) and (not x["yearly"] or str(x["start"])[5:10] == day[5:]) for x in facts["days_off"]):
+                return False
+            return not facts["work_times"] or any(within(x, day) and (not x["weekdays"] or date.isoweekday() in x["weekdays"]) for x in facts["work_times"])
+        return one
+
+    @staticmethod
+    def count_days(works, first, last):
+        """How many days from one to another, both included, the work goes on; every day when works is None."""
+        import datetime
+        if works is None:
+            return max(0, (last - first).days + 1)
+        return sum(1 for i in range((last - first).days + 1) if works(first + datetime.timedelta(days=i)))
+
+    def far_day(self, works, day, number, back=False):
+        """The last of a number of working days from a day on, or back from it; the day itself is the first when it is worked."""
+        import datetime
+        step = datetime.timedelta(days=-1 if back else 1)
+        if works is None:
+            return day + step * (number - 1)
+        for _ in range(self.MAX_DAYS * 2):
+            if works(day):
+                number -= 1
+                if number <= 0:
+                    return day
+            day += step
+        raise DataspatiumError("the work calendar has not that many working days %s the day given; see its work_times" % ("before" if back else "after"))
+
+    def planned(self, op, was, milestone, calendar=None):
         """The times a step gives a task over what it had (times), only the keys that change. A day keeps the time of day the task had; a
         new start is the day's beginning and a new finish its end. With a duration the end not given is counted, both days
-        included; a milestone is one point in time, its start and finish the same and its duration none."""
+        included; a milestone is one point in time, its start and finish the same and its duration none. A duration in working time
+        (1.77.0; op's worktime, or as the task had it) is counted in the days its calendar works, and stays when the task moves."""
         import datetime
         date, days = datetime.date.fromisoformat, {}
         for key in self.TIME_NAMES:
@@ -4145,6 +4196,20 @@ class _Schedules:
             if days[key] is None and str(given).strip() != "":
                 raise DataspatiumError("%s must be a date YYYY-MM-DD, such as 2027-03-01, an empty text to take it off, or null" % key)
         duration = self.day_count(op.get("duration"))
+        worktime = op.get("worktime")
+        if worktime not in (None, True, False):
+            raise DataspatiumError("worktime is true, false or null")
+        if worktime and milestone:
+            raise DataspatiumError("a milestone is a point in time and has no duration; leave worktime out")
+        if worktime and self.m.schema == "IFC2X3":
+            raise DataspatiumError("IFC2X3 does not say that a duration is working time; leave worktime out, or upgrade the model to IFC4 or IFC 4.3")
+        if worktime and calendar is None:
+            raise DataspatiumError("the task has no work calendar to count its working days by: give it or its schedule one with assign_work_calendar")
+        changed = worktime is not None and worktime != was["worktime"]
+        worktime = was["worktime"] if worktime is None else worktime
+        works = self.works(calendar) if worktime else None
+        if op.get("worktime") and works is None:
+            raise DataspatiumError("the work calendar %r repeats in a way that cannot be counted; give its work_times with edit_work_calendar" % (_ifc_text(calendar.Name) or ""))
         start, finish, first, last = (days[k] if k in days else (was[k] or "")[:10] or None for k in self.TIME_NAMES)
         out = {}
         if milestone:
@@ -4161,14 +4226,14 @@ class _Schedules:
             if duration == 0:
                 raise DataspatiumError("duration is at least one day; a milestone (create_task's milestone) has none")
             if duration is not None:
-                more = datetime.timedelta(days=duration - 1)
                 if days.get("start") and days.get("finish"):
-                    if date(finish) - date(start) != more:
-                        raise DataspatiumError("start %s to finish %s is %d days, not %d; give two of the three" % (start, finish, (date(finish) - date(start)).days + 1, duration))
+                    if self.count_days(works, date(start), date(finish)) != duration:
+                        raise DataspatiumError("start %s to finish %s is %d %sdays, not %d; give two of the three"
+                                               % (start, finish, self.count_days(works, date(start), date(finish)), "working " if works else "", duration))
                 elif finish and (days.get("finish") or not start):
-                    start = days["start"] = (date(finish) - more).isoformat()
+                    start = days["start"] = self.far_day(works, date(finish), duration, back=True).isoformat()
                 elif start:
-                    finish = days["finish"] = (date(start) + more).isoformat()
+                    finish = days["finish"] = self.far_day(works, date(start), duration).isoformat()
             if start and finish and finish < start:
                 raise DataspatiumError("finish %s is before start %s; give both when the task moves" % (finish, start))
             for key, hour in (("start", "T00:00:00"), ("finish", "T23:59:59")):
@@ -4176,12 +4241,23 @@ class _Schedules:
                     out[key] = days[key] + ((was[key] or "")[10:] or hour) if days[key] else None
             if duration is not None:
                 out["duration"] = duration
-            elif "start" in days or "finish" in days:
-                if start and finish and not was["worktime"]:
-                    out["duration"] = (date(finish) - date(start)).days + 1
-                elif was["duration"] is not None and was["worktime"]:
+                if worktime and works is None:
+                    self.note_once("the task's duration is working time and it has no work calendar that can be counted: every day is counted as a working day")
+            elif "start" in days or "finish" in days or changed:
+                moved = [(date(b) - date(a[:10])).days for a, b in ((was["start"], start), (was["finish"], finish)) if a and b]
+                if start and finish and (not worktime or works):
+                    out["duration"] = self.count_days(works, date(start), date(finish))
+                    if works and was["worktime"] and was["duration"] not in (None, out["duration"]):
+                        self.note_once("the task's working time is %s days from %s to %s; it was %s" % (out["duration"], start, finish, was["duration"]))
+                elif changed and was["duration"] is not None:
+                    out["duration"] = was["duration"]
+                elif worktime and len(moved) == 2 and moved[0] == moved[1]:
+                    pass  # moved as a whole, without a calendar to count by: as long as it was
+                elif was["duration"] is not None and worktime:
                     out["duration"] = None
                     self.note_once("the task's duration, %s days of working time, does not follow its new days and is taken off; give duration to set one" % was["duration"])
+            if worktime and out.get("duration") is not None:
+                out["worktime"] = True
         if first and last and last < first:
             raise DataspatiumError("actual_finish %s is before actual_start %s" % (last, first))
         for key, hour in (("actual_start", "T00:00:00"), ("actual_finish", "T23:59:59")):
@@ -4279,7 +4355,7 @@ class _Schedules:
         milestone or not, with its scheduled days (planned). It is a root task of the schedule (IfcRelAssignsToControl; without one
         named the model's only schedule) or nested last in the task `parent` (IfcRelNests), and follows the tasks of `after`, each by an
         IfcRelSequence FINISH_START. IFC2X3 requires an identification (its TaskId), has no PredefinedType and holds the days in an
-        IfcScheduleTimeControl."""
+        IfcScheduleTimeControl. worktime (1.77.0) counts the duration in the days its work calendar works."""
         name = self.own_name(op, "task")
         identification, description = self.own_texts(op, "identification", "description")
         kind = self.one_of(op, "predefined_type", self.TASK_TYPES, "IFC's IfcTaskTypeEnum")
@@ -4304,6 +4380,7 @@ class _Schedules:
             if len(every) != 1:
                 raise DataspatiumError("the model has %d work schedules: name one in schedule" % len(every) if every else "the model has no work schedule: make one with create_work_schedule")
             schedule = every[0]
+        calendar = self.calendar_for(parent) or self.calendar_for(schedule)
         given = op.get("after")
         given = [] if given is None else list(given) if isinstance(given, (list, tuple)) else [given]
         if len(given) > self.MAX_IDS:
@@ -4314,7 +4391,7 @@ class _Schedules:
             if above in after:
                 raise DataspatiumError("the task cannot follow %r, which it is nested in" % (_ifc_text(above.Name) or ""))
             above = self.nested_in(above)
-        times = self.planned({k: op.get(k) for k in ("start", "finish", "duration")}, self.NO_TIMES, op.get("milestone") is True)
+        times = self.planned({k: op.get(k) for k in ("start", "finish", "duration", "worktime")}, self.NO_TIMES, op.get("milestone") is True, calendar)
         task = self.root("IfcTask", name)
         task.Description, task.IsMilestone = description, op.get("milestone") is True
         if old:
@@ -4341,16 +4418,17 @@ class _Schedules:
         """A task's times (1.58.0): the scheduled start and finish and the duration in whole days, two of which give the third; the
         actual start and finish; and how much is done, 0 to 1. What is null stays and an empty text takes a date off; completion 0
         takes it off, since IFC's Completion is above zero. The IfcTaskTime (IFC2X3's IfcScheduleTimeControl) is made when the task
-        has none. The schedule spans its tasks' new days, and a sequence the days break is noted, not moved."""
+        has none. The schedule spans its tasks' new days, and a sequence the days break is noted, not moved. A duration in working time
+        (1.77.0) stays one when the task gets other days, counted by its work calendar; worktime makes it one, or elapsed time."""
         task = self.one_named(op.get("task"), "task", "IfcTask", "task")
         done = op.get("completion")
         if done is not None and (isinstance(done, bool) or not isinstance(done, (int, float)) or not 0 <= done <= 1):
             raise DataspatiumError("completion is how much of the task is done, 0 to 1 (0.5 is half), not %r" % (done,))
-        values = self.planned(op, self.times(task), bool(task.IsMilestone))
+        values = self.planned(op, self.times(task), bool(task.IsMilestone), self.calendar_for(task))
         if done is not None:
             values["completion"] = float(done) or None
         if not values:
-            raise DataspatiumError("give start, finish, duration, completion, actual_start or actual_finish")
+            raise DataspatiumError("give start, finish, duration, worktime, completion, actual_start or actual_finish")
         self.write_times(task, values)
         for r in list(task.IsSuccessorFrom or ()) + list(task.IsPredecessorTo or ()):
             self.note_sequence(r)
@@ -4381,7 +4459,12 @@ class _Schedules:
             return _whole(float(lag) * self.seconds_per_time(make=False) / 86400.0)
         return _iso_days(lag.LagValue.wrappedValue) if lag.LagValue.is_a("IfcDuration") else None
 
-    def write_lag(self, rel, days):
+    @staticmethod
+    def lag_works(rel):
+        """Whether a sequence's lag counts working time (1.77.0)."""
+        return getattr(getattr(rel, "TimeLag", None), "DurationType", None) == "WORKTIME"
+
+    def write_lag(self, rel, days, worktime=False):
         if self.m.schema == "IFC2X3":  # required there: a number in the project's time unit
             rel.TimeLag = days * 86400.0 / self.seconds_per_time() if days else 0.0
             return
@@ -4389,9 +4472,9 @@ class _Schedules:
         if was is not None and not self.m.get_total_inverses(was):
             self.m.remove(was)
         if days:
-            rel.TimeLag = self.m.create_entity("IfcLagTime", LagValue=self.m.create_entity("IfcDuration", "%sP%dD" % ("-" if days < 0 else "", abs(days))), DurationType="ELAPSEDTIME")
+            rel.TimeLag = self.m.create_entity("IfcLagTime", LagValue=self.m.create_entity("IfcDuration", "%sP%dD" % ("-" if days < 0 else "", abs(days))), DurationType="WORKTIME" if worktime else "ELAPSEDTIME")
 
-    def sequence(self, before, after, kind, lag):
+    def sequence(self, before, after, kind, lag, worktime=False):
         """An IfcRelSequence from one task to another; refused when the second already comes before the first, on any way."""
         import ifcopenshell.guid
         seen, todo = set(), [after]
@@ -4405,7 +4488,7 @@ class _Schedules:
         rel = self.m.create_entity("IfcRelSequence", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingProcess=before, RelatedProcess=after, SequenceType=kind,
                                    **({"TimeLag": 0.0} if self.m.schema == "IFC2X3" else {}))
         if lag:
-            self.write_lag(rel, lag)
+            self.write_lag(rel, lag, worktime)
         return rel
 
     def note_sequence(self, rel):
@@ -4418,16 +4501,24 @@ class _Schedules:
         one, two = self.times(a)[first], self.times(b)[then]
         if not one or not two:
             return
-        days = (datetime.date.fromisoformat(two[:10]) - datetime.date.fromisoformat(one[:10])).days
+        one_day, two_day, extra = datetime.date.fromisoformat(one[:10]), datetime.date.fromisoformat(two[:10]), 1 if kind == "FINISH_START" and not (a.IsMilestone or b.IsMilestone) else 0
+        works = self.works(self.calendar_for(b)) if lag and self.lag_works(rel) else None
+        step = datetime.timedelta(days=1)
+        if works is None:
+            broken = (two_day - one_day).days < lag + extra
+        elif lag < 0:  # a lead of working days: no more of them than that before the day
+            broken = self.count_days(works, two_day, one_day - step * (1 - extra)) > -lag
+        else:  # the working days between the two
+            broken = two_day < one_day + step * extra or self.count_days(works, one_day + step * extra, two_day - step) < lag
         # What follows a task that ends with a day starts the next day; a milestone, and two starts or two finishes, may share the day.
-        if days < lag + (1 if kind == "FINISH_START" and not (a.IsMilestone or b.IsMilestone) else 0):
+        if broken:
             self.note_once("task %r %s %s breaks its sequence %s%s after %r, whose %s is %s" % (
-                _ifc_text(b.Name) or "", then, two[:10], kind, " with %s days' lag" % lag if lag else "", _ifc_text(a.Name) or "", first, one[:10]))
+                _ifc_text(b.Name) or "", then, two[:10], kind, " with %s %sdays' lag" % (lag, "working " if works else "") if lag else "", _ifc_text(a.Name) or "", first, one[:10]))
 
     def op_link_tasks(self, op):
         """The order of two tasks (1.58.0): an IfcRelSequence from `from` to `to` of a type (FINISH_START without one) with a lag in whole
         days (elapsed time, negative for a lead), or the one they have changed in place, keeping its GlobalId; null leaves its type and
-        its lag, and a lag of 0 takes the lag off. With remove true the sequence goes. A circle, and a task and one it is nested in,
+        its lag, and a lag of 0 takes the lag off. worktime (1.77.0) counts the lag in working time, or elapsed; null keeps what it is. With remove true the sequence goes. A circle, and a task and one it is nested in,
         are refused; the tasks' days are not moved, and days that break the sequence are noted."""
         a, b = (self.one_named(op.get(k), k, "IfcTask", "task") for k in ("from", "to"))
         if a == b:
@@ -4436,6 +4527,11 @@ class _Schedules:
         lag = op.get("lag")
         if lag is not None:
             lag = -self.day_count(-lag, "lag") if isinstance(lag, (int, float)) and not isinstance(lag, bool) and lag < 0 else self.day_count(lag, "lag")
+        worktime = op.get("worktime")
+        if worktime not in (None, True, False):
+            raise DataspatiumError("worktime is true, false or null")
+        if worktime and self.m.schema == "IFC2X3":
+            raise DataspatiumError("IFC2X3 does not say that a lag is working time; leave worktime out, or upgrade the model to IFC4 or IFC 4.3")
         rels = [r for r in (a.IsPredecessorTo or ()) if r.RelatedProcess == b]
         if op.get("remove") is True:
             if not rels:
@@ -4455,10 +4551,14 @@ class _Schedules:
                     rel.SequenceType = kind
                     if getattr(rel, "UserDefinedSequenceType", None):
                         rel.UserDefinedSequenceType = None
+                if lag is None and worktime is not None and worktime != self.lag_works(rel):
+                    lag = self.lag_of(rel)
+                    if lag is None:
+                        raise DataspatiumError("the sequence's lag is no number of days; give lag")
                 if lag is not None:
-                    self.write_lag(rel, lag)
+                    self.write_lag(rel, lag, self.lag_works(rel) if worktime is None else worktime)
             else:
-                rel = self.sequence(a, b, kind or "FINISH_START", lag or 0)
+                rel = self.sequence(a, b, kind or "FINISH_START", lag or 0, worktime is True)
             self.note_sequence(rel)
         self.touch(a)
         self.touch(b)
@@ -4467,7 +4567,7 @@ class _Schedules:
         """The model's schedules and tasks as the operations take them (1.58.0), so that an editor reads back what it can change:
         {plans: [{id, name, schedules}], schedules: [{id, name, identification, description, predefined_type, start, finish, plan,
         tasks: its root tasks}], tasks: [{id, name, identification, description, predefined_type, milestone, schedule, parent, start,
-        finish, duration, worktime, completion, actual_start, actual_finish, critical, after: [{task, type, lag}], elements}]}. The
+        finish, duration, worktime, completion, actual_start, actual_finish, critical, after: [{task, type, lag, and worktime true for a lag in working time}], elements}]}. The
         ids are GlobalIds, the days YYYY-MM-DD, durations and lags days (null for one that is no number of days), and elements those
         a task builds or takes down (phase_facts); calendars (1.59.0) are calendar_facts. Read in all three schemas."""
         old = self.m.schema == "IFC2X3"
@@ -4486,7 +4586,7 @@ class _Schedules:
                           "milestone": bool(t.IsMilestone), "schedule": guid(self.schedule_of(t)), "parent": guid(self.nested_in(t)), "start": day(got["start"]), "finish": day(got["finish"]),
                           "duration": got["duration"], "worktime": got["worktime"], "completion": got["completion"], "actual_start": day(got["actual_start"]),
                           "actual_finish": day(got["actual_finish"]), "critical": got["critical"],
-                          "after": [{"task": r.RelatingProcess.GlobalId, "type": r.SequenceType, "lag": self.lag_of(r)} for r in (t.IsSuccessorFrom or ())], "elements": p["elements"]})
+                          "after": [{"task": r.RelatingProcess.GlobalId, "type": r.SequenceType, "lag": self.lag_of(r), **({"worktime": True} if self.lag_works(r) else {})} for r in (t.IsSuccessorFrom or ())], "elements": p["elements"]})
         schedules = [{"id": s.GlobalId, "name": _ifc_text(s.Name), "identification": _ifc_text(s.Identifier if old else s.Identification), "description": _ifc_text(s.Description),
                       "predefined_type": s.WorkControlType if old else s.PredefinedType, "start": day(s.StartTime), "finish": day(s.FinishTime),
                       "plan": guid(plans.get(s.id())), "tasks": [t.GlobalId for t in self.root_tasks(s)]} for s in self.schedules()]

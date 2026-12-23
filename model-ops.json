@@ -3031,7 +3031,7 @@
       "ref": "per_item",
       "server": true,
       "summary": "Make the rooms the walls enclose into spaces.",
-      "description": "Create the rooms the walls enclose as spaces (IfcSpace), from the topology of the model as it stands at this step, so that walls created earlier in the change set count. Each space gets the room's outline extruded to its height, is aggregated in its storey, gets Qto_SpaceBaseQuantities, and gets space boundaries to the walls along its edge and to the doors and windows in them (a door created later in such a wall joins them). storey is the storey's name; null makes every room on every storey with rooms, and then rooms must be null. rooms lists the rooms: each by at, an [x, y] point inside it in metres in the storey's plane, or by index, its index in get_topology, or by outline (the other two null), with name from the room programme (such as Kitchen) and long_name or null; null makes every room, named Room 1, Room 2 … in the person's language. Give each listed room a number, unique in the building (such as the storey's number and two digits: 101, 102 … on Plan 1): the number becomes the space's Name, the name its LongName and long_name its description; with number null the name is the Name and long_name the LongName. room_type is the room's type when the brief gives one (such as Bedroom), written as ObjectType with PredefinedType USERDEFINED; null when not given. A room that a space covers already is left out. height is metres (null: up to the next storey, or the walls' height on the top storey). Answers one ref per listed room, in order; with rooms null the spaces get no refs. Since catalogue 1.29.0 the space reaches the walls' inner faces, as IFC defines a space and its floor area: its outline is the room the walls' axes enclose less the walls' bodies, so that its body does not overlap them, and its Qto_SpaceBaseQuantities are measured on that outline (GrossFloorArea and NetFloorArea alike, GrossPerimeter along the faces, the volumes of the body); before, the outline and the gross quantities followed the walls' axes. The topology (get_topology) still reads the rooms from the axes. A space follows a wall along it that moves or changes its thickness to its new face, also one drawn to the axes before. Since catalogue 1.48.0 a courtyard is no room: a closed area that lies inside the building with nothing above it (no slab, roof, covering or plate) while something covers every other room of the storey, or that an external space stands in. It gets no space with rooms null, which a note says, the walls and doors along it are external, and the topology lists it under courtyards. A listed room with external true (null: false) becomes an outdoor space, such as a courtyard or a light well (EXTERNAL, in IFC 4.3 IsExternal in Pset_SpaceCommon), and its area is a courtyard from then on. Since catalogue 1.50.0 a listed room may be drawn by its own outline, [[x, y], ...] in metres in the storey's plane, where the walls close none or there are none: its corners are the room's own edge, inside the walls, and nothing is taken off it. The walls, slabs, doors and windows that stand along it bound it. It may not overlap another listed room or a space of the storey.",
+      "description": "Create the rooms the walls enclose as spaces (IfcSpace), from the topology of the model as it stands at this step, so that walls created earlier in the change set count. Each space gets the room's outline extruded to its height, is aggregated in its storey, gets Qto_SpaceBaseQuantities, and gets space boundaries to the walls along its edge and to the doors and windows in them (a door created later in such a wall joins them). storey is the storey's name; null makes every room on every storey with rooms, and then rooms must be null. rooms lists the rooms: each by at, an [x, y] point inside it in metres in the storey's plane, or by index, its index in get_topology, or by outline (the other two null), with name from the room programme (such as Kitchen) and long_name or null; null makes every room, named Room 1, Room 2 … in the person's language. Give each listed room a number, unique in the building (such as the storey's number and two digits: 101, 102 … on Plan 1): the number becomes the space's Name, the name its LongName and long_name its description; with number null the name is the Name and long_name the LongName. room_type is the room's type when the brief gives one (such as Bedroom), written as ObjectType with PredefinedType USERDEFINED; null when not given. A room that a space covers already is left out. height is metres (null: up to the next storey, or the walls' height on the top storey). Answers one ref per listed room, in order; with rooms null the spaces get no refs. Since catalogue 1.29.0 the space reaches the walls' inner faces, as IFC defines a space and its floor area: its outline is the room the walls' axes enclose less the walls' bodies, so that its body does not overlap them, and its Qto_SpaceBaseQuantities are measured on that outline (GrossFloorArea and NetFloorArea alike, GrossPerimeter along the faces, the volumes of the body); before, the outline and the gross quantities followed the walls' axes. The topology (get_topology) still reads the rooms from the axes. A space follows a wall along it that moves or changes its thickness to its new face, also one drawn to the axes before. Since catalogue 1.48.0 a courtyard is no room: a closed area that lies inside the building with nothing above it (no slab, roof, covering or plate) while something covers every other room of the storey, or that an external space stands in. It gets no space with rooms null, which a note says, the walls and doors along it are external, and the topology lists it under courtyards. A listed room with external true (null: false) becomes an outdoor space, such as a courtyard or a light well (EXTERNAL, in IFC 4.3 IsExternal in Pset_SpaceCommon), and its area is a courtyard from then on. Since catalogue 1.50.0 a listed room may be drawn by its own outline, [[x, y], ...] in metres in the storey's plane, where the walls close none or there are none: its corners are the room's own edge, inside the walls, and nothing is taken off it. The walls, slabs, doors and windows that stand along it bound it. It may not overlap another listed room or a space of the storey. Since catalogue 1.67.0 walls made in the same change set are joined to each other before the rooms are read.",
       "operation": {
         "type": "object",
         "description": "rooms needs a storey; a room has one of at, index and outline; indexes and numbers are not repeated. default_name ({n} for the room's index) is null when rooms are listed.",
@@ -4975,7 +4975,7 @@
       "ref": "none",
       "server": true,
       "summary": "Give occurrences another type of their class.",
-      "description": "Give elements (ids or refs) another type (type, an id or ref) of a class their own class takes, in place and keeping their GlobalIds: a wall or slab made as create_wall or create_slab makes it takes the type's layers and thickness, and other elements, whose shape is their own, the type alone. A door or window, whose shape is its type's, is refused: swap_fill gives it another door or window type in its opening. Written in IFC as the elements' IfcRelDefinesByType.",
+      "description": "Give elements (ids or refs) another type (type, an id or ref) of a class their own class takes, in place and keeping their GlobalIds: a wall or slab made as create_wall or create_slab makes it takes the type's layers and thickness, and other elements, whose shape is their own, the type alone. A door or window, whose shape is its type's, is refused: swap_fill gives it another door or window type in its opening. Written in IFC as the elements' IfcRelDefinesByType. Since catalogue 1.67.0 an element drawn with its type's profile, such as a column, a beam or a footing, gets the new type's profile, a footing keeping its top, and a covering or a roof slab the new type's thickness; a wall or a slab of another form than create_wall and create_slab make takes a type as thick as its own alone, and a note names what kept its shape.",
       "operation": {
         "type": "object",
         "properties": {
@@ -5699,7 +5699,7 @@
       "ref": "none",
       "server": true,
       "summary": "Extend walls up to the underside of a slab or a roof above them.",
-      "description": "Extend walls that create_wall made (ids, each an id, GlobalId or ref) up to the underside of the slab to (an id, GlobalId or ref of a slab create_slab made, on their storey or one above), which must lie above each wall and over it: each gets the height that takes its top to the slab, its openings staying where they are and within it, and an IfcRelConnectsElements from the wall to the slab, which replaces one the wall had to another slab or roof. Since catalogue 1.25.0 to may also be a roof create_roof made, or one of its roof slabs, which stands for the roof: each wall must stand wholly under it, gets the height that takes its top to the highest point of the roof's underside over it, and its body is clipped along the underside of each face that comes below that (an IfcBooleanClippingResult with an IfcHalfSpaceSolid per face, the representation Clipping), its openings staying below the faces; the IfcRelConnectsElements goes to the IfcRoof. A wall so fitted is fitted under the roof again when it is moved, mirrored, split or merged, and loses the cut and the connection when edit_element gives it a height.",
+      "description": "Extend walls that create_wall made (ids, each an id, GlobalId or ref) up to the underside of the slab to (an id, GlobalId or ref of a slab create_slab made, on their storey or one above), which must lie above each wall and over it: each gets the height that takes its top to the slab, its openings staying where they are and within it, and an IfcRelConnectsElements from the wall to the slab, which replaces one the wall had to another slab or roof. Since catalogue 1.25.0 to may also be a roof create_roof made, or one of its roof slabs, which stands for the roof: each wall must stand wholly under it, gets the height that takes its top to the highest point of the roof's underside over it, and its body is clipped along the underside of each face that comes below that (an IfcBooleanClippingResult with an IfcHalfSpaceSolid per face, the representation Clipping), its openings staying below the faces; the IfcRelConnectsElements goes to the IfcRoof. A wall so fitted is fitted under the roof again when it is moved, mirrored, split or merged, and loses the cut and the connection when edit_element gives it a height. Since catalogue 1.67.0 walls made in the same change set are joined to each other before they are extended, and two walls that meet at a corner under a valley of the roof are mitred, which a note says.",
       "operation": {
         "type": "object",
         "properties": {
@@ -9498,7 +9498,7 @@
       "ref": "one",
       "server": true,
       "summary": "Create a task or a milestone of a work schedule, also as a part of another task.",
-      "description": "A task of the work (an IfcTask) named name, with identification (such as 2.1), description and predefined_type (its IfcTaskTypeEnum, such as CONSTRUCTION, INSTALLATION or DEMOLITION), or null. schedule names the work schedule it belongs to; null is the model's only one. parent names the task it is a part of instead, whose schedule it is then in (IfcRelNests); it comes last in it. milestone true makes it a point in time: its day is start or finish, and it has no duration. start and finish are its scheduled days as YYYY-MM-DD, both included, and duration its whole days (elapsed time); two of the three give the third, and null leaves out what is not known. after lists the tasks it follows (each FINISH_START; another type or a lag is given with link_tasks). Tasks and schedules are named by GlobalId, id, ref or name. The ref is the task: assign_phase gives it its elements, set_task_time its times, and remove_phase removes it. create_phase is the shorter way to a phase of a renovation. IFC2X3 requires identification and has no predefined_type.",
+      "description": "A task of the work (an IfcTask) named name, with identification (such as 2.1), description and predefined_type (its IfcTaskTypeEnum, such as CONSTRUCTION, INSTALLATION or DEMOLITION), or null. schedule names the work schedule it belongs to; null is the model's only one. parent names the task it is a part of instead, whose schedule it is then in (IfcRelNests); it comes last in it. milestone true makes it a point in time: its day is start or finish, and it has no duration. start and finish are its scheduled days as YYYY-MM-DD, both included, and duration its whole days (elapsed time); two of the three give the third, and null leaves out what is not known. after lists the tasks it follows (each FINISH_START; another type or a lag is given with link_tasks). Tasks and schedules are named by GlobalId, id, ref or name. The ref is the task: assign_phase gives it its elements, set_task_time its times, and remove_phase removes it. create_phase is the shorter way to a phase of a renovation. IFC2X3 requires identification and has no predefined_type. Since catalogue 1.67.0 worktime true counts the duration in the days the task's work calendar works (its whole's or its schedule's, given with assign_work_calendar) instead of elapsed time; not in IFC2X3.",
       "operation": {
         "type": "object",
         "properties": {
@@ -9522,6 +9522,7 @@
           "start": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
           "finish": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
           "duration": {"type": ["integer", "null"], "minimum": 0, "maximum": 36500},
+          "worktime": {"type": ["boolean", "null"]},
           "after": {
             "type": ["array", "null"],
             "maxItems": 500,
@@ -9553,6 +9554,7 @@
           "start": {"type": ["string", "null"]},
           "finish": {"type": ["string", "null"]},
           "duration": {"type": ["integer", "null"]},
+          "worktime": {"type": ["boolean", "null"]},
           "after": {
             "type": ["array", "null"],
             "items": {"type": ["integer", "string"]}
@@ -9642,7 +9644,7 @@
       "ref": "none",
       "server": true,
       "summary": "Set a task's scheduled and actual days, its duration and how much of it is done.",
-      "description": "The times of a task (task: its GlobalId, id, ref or name), as its IfcTaskTime holds them, made when it has none: start and finish, its scheduled days as YYYY-MM-DD, both included, and duration, its whole days (elapsed time), two of which give the third; actual_start and actual_finish; and completion, how much is done from 0 to 1 (0.5 is half). null leaves a value as it is; an empty text takes a day off, and completion 0 takes the completion off, since IFC holds only a share above zero. A milestone has one day and no duration. The schedule's start and finish follow. No other task moves: days that break a sequence, or lie outside the task it is a part of, are said in a note.",
+      "description": "The times of a task (task: its GlobalId, id, ref or name), as its IfcTaskTime holds them, made when it has none: start and finish, its scheduled days as YYYY-MM-DD, both included, and duration, its whole days (elapsed time), two of which give the third; actual_start and actual_finish; and completion, how much is done from 0 to 1 (0.5 is half). null leaves a value as it is; an empty text takes a day off, and completion 0 takes the completion off, since IFC holds only a share above zero. A milestone has one day and no duration. The schedule's start and finish follow. No other task moves: days that break a sequence, or lie outside the task it is a part of, are said in a note. Since catalogue 1.67.0 worktime true makes the duration working days, counted by the task's work calendar (its own, its whole's or its schedule's), and false elapsed time; null keeps what it is, so that a task whose duration is working time keeps it when it gets other days. IFC2X3 has only elapsed time.",
       "operation": {
         "type": "object",
         "properties": {
@@ -9651,6 +9653,7 @@
           "start": {"type": ["string", "null"], "pattern": "^([0-9]{4}-[0-9]{2}-[0-9]{2})?$"},
           "finish": {"type": ["string", "null"], "pattern": "^([0-9]{4}-[0-9]{2}-[0-9]{2})?$"},
           "duration": {"type": ["integer", "null"], "minimum": 0, "maximum": 36500},
+          "worktime": {"type": ["boolean", "null"]},
           "completion": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
           "actual_start": {"type": ["string", "null"], "pattern": "^([0-9]{4}-[0-9]{2}-[0-9]{2})?$"},
           "actual_finish": {"type": ["string", "null"], "pattern": "^([0-9]{4}-[0-9]{2}-[0-9]{2})?$"}
@@ -9666,6 +9669,7 @@
           "start": {"type": ["string", "null"]},
           "finish": {"type": ["string", "null"]},
           "duration": {"type": ["integer", "null"]},
+          "worktime": {"type": ["boolean", "null"]},
           "completion": {"type": ["number", "null"]},
           "actual_start": {"type": ["string", "null"]},
           "actual_finish": {"type": ["string", "null"]}
@@ -9706,7 +9710,7 @@
       "ref": "none",
       "server": true,
       "summary": "Set the order of two tasks, its kind and its lag, or take it away.",
-      "description": "The order of two tasks (an IfcRelSequence): to follows from (each a GlobalId, id, ref or name) by type: FINISH_START (to starts when from is finished, the default), START_START, FINISH_FINISH or START_FINISH, with lag whole days between them (elapsed time, negative for a lead), or null. A sequence the two have already is changed and keeps its GlobalId: null leaves its type or its lag, and lag 0 takes the lag off. remove true takes the sequence away. No task moves: days that break the sequence are said in a note. A sequence that goes in a circle, or between a task and one it is a part of, is refused.",
+      "description": "The order of two tasks (an IfcRelSequence): to follows from (each a GlobalId, id, ref or name) by type: FINISH_START (to starts when from is finished, the default), START_START, FINISH_FINISH or START_FINISH, with lag whole days between them (elapsed time, negative for a lead), or null. A sequence the two have already is changed and keeps its GlobalId: null leaves its type or its lag, and lag 0 takes the lag off. remove true takes the sequence away. No task moves: days that break the sequence are said in a note. A sequence that goes in a circle, or between a task and one it is a part of, is refused. Since catalogue 1.67.0 worktime true counts the lag in working days, by the work calendar of to, and false in elapsed time; null keeps what a sequence has. IFC2X3 has only elapsed time.",
       "operation": {
         "type": "object",
         "properties": {
@@ -9719,6 +9723,7 @@
             "x-enum": "sequence_types"
           },
           "lag": {"type": ["integer", "null"], "minimum": -36500, "maximum": 36500},
+          "worktime": {"type": ["boolean", "null"]},
           "remove": {"type": ["boolean", "null"]}
         },
         "required": ["tool", "from", "to"],
@@ -9735,6 +9740,7 @@
             "x-enum": "sequence_types"
           },
           "lag": {"type": ["integer", "null"]},
+          "worktime": {"type": ["boolean", "null"]},
           "remove": {"type": ["boolean", "null"]}
         }
       },

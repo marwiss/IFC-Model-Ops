@@ -114,6 +114,43 @@ class ScheduleTest(Case):
         self.assertIsNone(walls.TaskTime.Completion, "a time two tasks share is made the task's own")
         self.assertEqual([core._iso_days(x) for x in ("P31D", "P2W", "PT12H", "-P1D", "P1M", "", None)], [31, 14, 0.5, -1, None, None, None])
 
+    def test_working_days(self):
+        """A duration and a lag in working time are counted by the task's work calendar, and stay working time when it moves (1.77.0)."""
+        week = [{"tool": "create_work_calendar", "name": "Week", "work_times": [{"weekdays": [1, 2, 3, 4, 5]}], "days_off": [{"start": "2027-05-06"}]},
+                {"tool": "assign_work_calendar", "calendar": "Week", "ids": ["new-1"]}]
+        for schema in SCHEMAS[:2]:
+            with self.subTest(schema):
+                model, cs = self.start(schema, self.OPS[:1])
+                self.refused(cs, {"tool": "create_task", "name": "A", "duration": 3, "worktime": True}, "no work calendar")
+                cs.apply(week + [{"tool": "create_task", "name": "A", "start": "2027-04-29", "duration": 6, "worktime": True},
+                                 {"tool": "create_task", "parent": "A", "name": "Part", "finish": "2027-05-07", "duration": 3, "worktime": True},
+                                 {"tool": "create_task", "name": "B", "start": "2027-05-12", "duration": 2, "after": ["A"]}])
+                row = lambda name: next(t for t in cs.schedule_facts()["tasks"] if t["name"] == name)  # noqa: E731
+                days = lambda name: [row(name)[k] for k in ("start", "finish", "duration", "worktime")]  # noqa: E731
+                self.assertEqual((days("A"), days("Part"), days("B")), (["2027-04-29", "2027-05-07", 6, True], ["2027-05-04", "2027-05-07", 3, True], ["2027-05-12", "2027-05-13", 2, False]))
+                cs.apply([{"tool": "set_task_time", "task": "A", "start": "2027-05-03", "duration": 6}])
+                self.assertEqual(days("A"), ["2027-05-03", "2027-05-11", 6, True], "still working time")
+                cs.notes.clear()
+                cs.apply([{"tool": "link_tasks", "from": "A", "to": "B", "lag": 1, "worktime": True}])
+                self.assertTrue(any("with 1 working days' lag" in n for n in cs.notes), cs.notes)
+                cs.notes.clear()
+                cs.apply([{"tool": "set_task_time", "task": "B", "start": "2027-05-13", "finish": "2027-05-17"}, {"tool": "link_tasks", "from": "A", "to": "B", "type": "FINISH_START"}])
+                self.assertEqual((row("B")["after"], cs.notes), ([{"task": row("A")["id"], "type": "FINISH_START", "lag": 1, "worktime": True}], []))
+                cs.apply([{"tool": "set_task_time", "task": "B", "worktime": True}])
+                self.assertEqual(days("B"), ["2027-05-13", "2027-05-17", 3, True])
+                cs.apply([{"tool": "set_task_time", "task": "B", "worktime": False}, {"tool": "link_tasks", "from": "A", "to": "B", "worktime": False}])
+                self.assertEqual((days("B")[2:], "worktime" in row("B")["after"][0]), ([5, False], False))
+                self.assertEqual(rule_errors(model), [])
+                self.refused(cs, {"tool": "set_task_time", "task": "A", "start": "2027-05-03", "finish": "2027-05-07", "duration": 5}, "is 4 working days, not 5")
+        # Without a calendar a task moved as a whole keeps its working time.
+        model, cs = self.start("IFC4", self.OPS)
+        cs.refs["new-3"].TaskTime.DurationType, cs.refs["new-3"].TaskTime.ScheduleDuration = "WORKTIME", "P14D"
+        cs.apply([{"tool": "set_task_time", "task": "Walls", "start": "2027-04-08", "finish": "2027-04-27"}])
+        self.assertEqual((cs.refs["new-3"].TaskTime.DurationType, cs.refs["new-3"].TaskTime.ScheduleDuration), ("WORKTIME", "P14D"))
+        _, old = self.start("IFC2X3", self.OPS)
+        self.refused(old, {"tool": "set_task_time", "task": "Walls", "duration": 3, "worktime": True}, "IFC2X3 does not say")
+        self.refused(old, {"tool": "link_tasks", "from": "Walls", "to": "Slabs", "lag": 1, "worktime": True}, "IFC2X3 does not say")
+
     def test_links(self):
         for schema in SCHEMAS:
             with self.subTest(schema):
