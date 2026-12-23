@@ -13,10 +13,14 @@ from pathlib import Path
 
 CATALOGUE = Path(__file__).resolve().parent.parent / "model-ops.json"
 
-TOP = ("catalogue", "form", "ifcopenshell", "conventions", "limits", "enums", "operations", "tools")
+TOP = ("catalogue", "form", "ifcopenshell", "conventions", "limits", "enums", "errors", "operations", "tools")
 CONVENTIONS = ("length", "angle", "coordinates", "ids", "guid_pattern", "ref_pattern", "additive", "examples")
 LIMIT = ("value", "unit", "applies", "where")
 ENUM = ("values", "where")
+ERRORS = ("form", "codes")
+ERROR_FORM = ("code", "message", "step", "field", "hint")  # the fields of an error, in their order
+ERROR_CODE = ("raised", "hint")
+RAISED = ("check", "apply", "merge", "host")  # by the check of steps, by the core applying them, by a merge, or by the command line and MCP server
 OPERATION = ("name", "since", "effect", "ref", "server", "summary", "description", "operation", "tool", "limits", "examples")
 EXAMPLE = ("tool", "operation")
 TOOL = ("name", "summary", "description", "tool")
@@ -416,6 +420,18 @@ def check(catalogue):
         if not isinstance(values, list) or not values or any(same(a, b) for i, a in enumerate(values) for b in values[:i]):
             out.append("%s: values must be a list without repeats" % where)
         out += text(enum["where"], where + ": where", one_line=True)
+    errors = catalogue["errors"]
+    bad = keys(errors, ERRORS, "errors") or keys(errors["form"], ERROR_FORM, "errors.form")
+    out += bad
+    if not bad:
+        out += [p for k, v in errors["form"].items() for p in text(v, "errors.form." + k, one_line=True)]
+        if not isinstance(errors["codes"], dict) or not errors["codes"]:
+            return out + ["errors.codes must be a non-empty object"]
+        for code, e in errors["codes"].items():
+            where = "error " + code
+            out += ["%s: code must be snake_case" % where] if not SNAKE.match(code) else []
+            wrong = keys(e, ERROR_CODE, where)
+            out += wrong or (text(e["hint"], where + ": hint", one_line=True) + ([] if e["raised"] in RAISED else ["%s: raised must be one of %s" % (where, ", ".join(RAISED))]))
     ops, tools = catalogue["operations"], catalogue["tools"]
     if not isinstance(ops, list) or not ops or not isinstance(tools, list):
         return out + ["operations must be a non-empty list and tools a list"]

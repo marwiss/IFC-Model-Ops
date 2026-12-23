@@ -34,22 +34,6 @@ import ifc_model_ops as core
 SURFACE_VERSION = "1.40.0"  # the version of ifc-model-ops the command line and the MCP server came with
 ATTRIBUTION = "Uses ifc-model-ops, https://github.com/marwiss/ifc-model-ops, licensed under AGPL-3.0-or-later."
 
-# The stable error codes, and the hint each gets when the error itself gives none better.
-ERROR_CODES = {
-    "validation_error": "Check the step against its operation's schema: ifc-model-ops describe <operation>, or describe_operation.",
-    "unknown_operation": "List the operations with ifc-model-ops ops, or list_operations.",
-    "limit_exceeded": "Split the change set, or the step, into smaller ones.",
-    "not_found": "Name an element by its GlobalId, its STEP id or a ref new-n of an earlier step of the same change set.",
-    "model_error": "Change the step as the message says; preview the change set before applying it.",
-    "already_applied": "The change set id was applied to this model before: give a new changeset_id.",
-    "invalid_path": "Give the path of an .ifc file.",
-    "file_error": "Check that the file exists and can be read, or that its folder exists and can be written.",
-    "usage_error": "See ifc-model-ops --help.",
-    "unknown_session": "Open the model with open_model and use the session it returns.",
-    "unknown_tool": "List the tools with tools/list.",
-    "internal_error": "This is a fault of ifc-model-ops; the message says where.",
-}
-
 # The JSON Schema keywords whose failure is a limit of the catalogue when the schema's value is the value of one of its limits.
 LIMIT_KEYWORDS = ("maxItems", "maxLength", "maximum")
 
@@ -68,6 +52,10 @@ def catalogue():
     if not _CATALOGUE:
         _CATALOGUE.append(core.catalogue())
     return _CATALOGUE[0]
+
+
+# The stable error codes, and the hint each gets when the error itself gives none better (the catalogue's errors, 1.62.0).
+ERROR_CODES = {code: e["hint"] for code, e in catalogue()["errors"]["codes"].items()}
 
 
 def operations(cat=None):
@@ -467,8 +455,7 @@ def merge_files(base, others, output, guid_conflict="new", placement="map", name
     except core.ModelOpsError as exc:
         found = getattr(exc, "report", None) or {}
         code = getattr(exc, "code", None)
-        hint = "Put the models' georeferencing right first, or give --placement origin when they share their coordinates." if code else \
-            "Convert the models to the base's schema and units first, or choose another --guid-conflict."
+        hint = None if code else "Convert the models to the base's schema and units first, or choose another --guid-conflict."
         return {"ok": False, "errors": [error(code or "model_error", str(exc), hint=hint)], "issues": found.get("issues")}, 1
     err = save_model(merged, output)
     if err:

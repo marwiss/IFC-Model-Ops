@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Tests of the core held to the catalogue's fields and lengths (catalogue 1.48.0, P-403): the core's table is the catalogue's, a
-field an operation does not have is refused, and too long a name is shortened with a note.
+"""Tests of the core held to the catalogue's fields, lengths and limits (catalogue 1.48.0 and 1.62.0, P-403): the core's tables are the
+catalogue's, every limit that the core holds is read from the table, a field an operation does not have is refused, and too long a
+name is shortened with a note.
 
     uv run --no-project --with ifcopenshell --with ifc5d --with pytest python -I -m unittest discover -s tests
 """
 import copy
 import importlib.util
 import json
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -34,6 +36,25 @@ class FieldsTest(unittest.TestCase):
         for o in catalogue["operations"]:
             for e in o["examples"]:
                 self.assertEqual(self.checked(e["operation"]), (e["operation"], []))
+
+    def test_the_limits_are_the_catalogues(self):
+        catalogue = json.loads((ROOT / "model-ops.json").read_text(encoding="utf-8"))
+        held = {k: v["value"] for k, v in catalogue["limits"].items() if v["applies"] != "validator"}
+        self.assertEqual(core.LIMITS, held)
+        source = (ROOT / "ifc_model_ops.py").read_text(encoding="utf-8")
+        read = set(re.findall(r'LIMITS\["(\w+)"\]', source))
+        # these three are the lengths of the fields' table itself, which checked_fields holds every step to
+        self.assertEqual(set(held) - read, {"text_length", "room_number_length", "vertical_datum_length"})
+        self.assertEqual(read - set(held), set())
+        lengths = {int(n) for row in operation_fields.table(catalogue).splitlines() for n in re.findall(r":(\d+)[ )\"]", row) if row.startswith('    "') and "storey" in row}
+        self.assertLessEqual({held["text_length"], held["room_number_length"]}, lengths)
+
+    def test_the_approvals_and_categories_are_shortened(self):
+        op = {"tool": "set_approval", "name": "n" * 230, "identifier": None, "status": "s" * 230, "level": None, "description": "d" * 230, "date": None, "ids": [1], "remove": None}
+        got, notes = self.checked(op)
+        self.assertEqual([len(got[k]) for k in ("name", "status", "description")] + [len(notes)], [230, 200, 200, 2])  # its name finds it
+        got, _ = self.checked({"tool": "create_cost_item", "schedule": "S", "parent": None, "name": "N", "values": [{"amount": 1, "category": "c" * 230}]})
+        self.assertEqual(len(got["values"][0]["category"]), 200)
 
     def test_unknown_field(self):
         for op, why in (({**WALL, "colour": "red"}, "create_wall takes no field colour; its fields are storey, start"),

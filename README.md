@@ -738,6 +738,12 @@ for every program that models through them: buttons and the mouse, code and AI, 
   refused, not redrawn. `ChangeSet.face_facts` tells a form how many faces there are and which are coloured.
 - **Round corners of tubes and angles** (1.61.0, catalogue 1.52.0): `outer_fillet` (OuterFilletRadius) and `edge_radius` (EdgeRadius) beside
   `fillet`, in shapes and types, and in their areas, volumes and surfaces.
+- **The errors in the catalogue** (1.62.0): `errors` gives the form of an error (`code`, `message`, `step`, `field`, `hint`) and every code with
+  the hint it gets and where it is raised: by the check of the steps, by the core applying them, by a merge, or by the command line and
+  the MCP server. Both read their hints there, and a client chooses its own words by the code.
+- **One place for the limits** (1.62.0): the core's constants read their values from a table that `tools/operation_fields.py --write` writes from
+  the catalogue's `limits`, as it writes the fields', so the two cannot differ. An approval's status, level and description, and the
+  category of a cost value or a constituent, are now shortened at the catalogue's 200 characters too, with a note.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

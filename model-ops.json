@@ -683,6 +683,36 @@
       "where": "create_context: target_view, IFC's IfcGeometricProjectionEnum without USERDEFINED"
     }
   },
+  "errors": {
+    "form": {
+      "code": "A stable text, one of errors.codes; a client chooses its own words by it.",
+      "message": "What was wrong, in English, for a log or a developer; its wording may change.",
+      "step": "The step's number in the change set, counted from 1, or null when no single step is at fault.",
+      "field": "The JSON path of the argument at fault, its indices counted from 0, such as steps[2].start, or null when it is not known.",
+      "hint": "What to do: the error's own advice, else the hint of its code."
+    },
+    "codes": {
+      "validation_error": {"raised": "check", "hint": "Check the step against its operation's schema: ifc-model-ops describe <operation>, or describe_operation."},
+      "unknown_operation": {"raised": "check", "hint": "List the operations with ifc-model-ops ops, or list_operations."},
+      "limit_exceeded": {"raised": "check", "hint": "Split the change set, or the step, into smaller ones."},
+      "not_found": {"raised": "apply", "hint": "Name an element by its GlobalId, its STEP id or a ref new-n of an earlier step of the same change set."},
+      "model_error": {"raised": "apply", "hint": "Change the step as the message says; preview the change set before applying it."},
+      "already_applied": {"raised": "apply", "hint": "The change set id was applied to this model before: give a new changeset_id."},
+      "invalid_path": {"raised": "host", "hint": "Give the path of an .ifc file."},
+      "file_error": {"raised": "host", "hint": "Check that the file exists and can be read, or that its folder exists and can be written."},
+      "usage_error": {"raised": "host", "hint": "See ifc-model-ops --help."},
+      "unknown_session": {"raised": "host", "hint": "Open the model with open_model and use the session it returns."},
+      "unknown_tool": {"raised": "host", "hint": "List the tools with tools/list."},
+      "internal_error": {"raised": "apply", "hint": "This is a fault of ifc-model-ops; the message says where."},
+      "georef_missing": {"raised": "merge", "hint": "Give the model without a map conversion one (set_site), or lay the models origin to origin when they share their coordinates."},
+      "georef_operation": {"raised": "merge", "hint": "Georeference the model with an IfcMapConversion (set_site) instead of another coordinate operation, or lay the models origin to origin when they share their coordinates."},
+      "georef_crs": {"raised": "merge", "hint": "Export the models in the same projected coordinate system, or lay the models origin to origin when they share their coordinates."},
+      "georef_vertical": {"raised": "merge", "hint": "Export the models with their heights in the same system, or lay the models origin to origin when they share their coordinates."},
+      "georef_scale": {"raised": "merge", "hint": "Correct the map conversion's Scale, so that it fits the file's length unit and is the same in the models, or lay the models origin to origin when they share their coordinates."},
+      "georef_wcs": {"raised": "merge", "hint": "Give the models' representation contexts the same WorldCoordinateSystem, or lay the models origin to origin when they share their coordinates."},
+      "georef_placement": {"raised": "merge", "hint": "Export the model with its elements placed in the building or the site and not along an alignment, or lay the models origin to origin when they share their coordinates."}
+    }
+  },
   "operations": [
     {
       "name": "create_storeys_and_grid",

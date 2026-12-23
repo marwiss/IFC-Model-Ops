@@ -6,6 +6,7 @@ IfcOpenShell and is skipped without it.
     python -I -m unittest discover -s tests
 """
 
+import ast
 import importlib.util
 import json
 import os
@@ -58,6 +59,30 @@ class CheckTest(unittest.TestCase):
         for e in errors:
             self.assertEqual(sorted(e), ["code", "field", "hint", "message", "step"])
             self.assertTrue(e["hint"])
+
+    @staticmethod
+    def source(name):
+        with open(os.path.join(ROOT, name), encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_the_catalogue_lists_every_code(self):
+        """Every code the core, the command line and the MCP server raise is in the catalogue's errors with its hint, and no other (P-117)."""
+        raised = set()
+        for name in ("ifc_model_ops.py", "ifc_model_ops_cli.py", "ifc_model_ops_mcp.py"):
+            for node in ast.walk(ast.parse(self.source(name))):
+                if isinstance(node, ast.Call) and getattr(node.func, "attr", getattr(node.func, "id", None)) in ("error", "_merge_refuse") and node.args:
+                    raised |= {n.value for n in ast.walk(node.args[0]) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+                if name == "ifc_model_ops_cli.py" and isinstance(node, ast.FunctionDef) and node.name == "error_from":
+                    for a in (n for n in ast.walk(node) if isinstance(n, ast.Assign)):
+                        first, value = a.targets[0], a.value
+                        if isinstance(first, ast.Tuple) and getattr(first.elts[0], "id", "") == "code":
+                            raised.add(value.elts[0].value)
+                        elif getattr(first, "id", "") == "code":
+                            raised.add(value.value)
+        errors = cli.catalogue()["errors"]
+        self.assertEqual(raised, set(errors["codes"]))
+        self.assertEqual(cli.ERROR_CODES, {k: v["hint"] for k, v in errors["codes"].items()})
+        self.assertEqual(list(cli.error("not_found", "x")), list(errors["form"]))
 
     def test_missing_argument(self):
         step = dict(STEPS[1])

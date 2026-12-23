@@ -833,6 +833,92 @@ def _mesh_oriented(points, triangles):
 
 
 # ---- the operations' fields, written by tools/operation_fields.py from model-ops.json: begin ----
+LIMITS = {
+    "max_faces": 100000,
+    "max_winders": 20,
+    "max_spiral": 1080,
+    "max_leader": 20,
+    "max_flights": 50,
+    "max_constituents": 50,
+    "max_day_periods": 24,
+    "max_work_times": 200,
+    "max_cost_values": 50,
+    "max_days": 36500,
+    "terrain_max_heights": 100,
+    "path_max_points": 100,
+    "slab_max_drains": 50,
+    "roof_max_sides": 100,
+    "wall_max_arc_radius": 1000,
+    "wall_max_slant": 45,
+    "max_ids": 500,
+    "max_parents": 16,
+    "text_length": 200,
+    "attribute_length": 255,
+    "template_properties": 100,
+    "max_array": 200,
+    "room_number_length": 60,
+    "vertical_datum_length": 60,
+    "part_name_length": 60,
+    "party_text_length": 255,
+    "document_text_length": 255,
+    "location_length": 2000,
+    "library_length": 2000,
+    "max_rooms": 200,
+    "min_outline_corners": 3,
+    "max_outline": 500,
+    "min_wall_length": 0.01,
+    "type_tolerance": 0.0005,
+    "max_layers": 20,
+    "max_layers_thickness": 5,
+    "fill_min_size": 0.3,
+    "fill_max_size": 20,
+    "lining_min_depth": 0.05,
+    "lining_max_depth": 2,
+    "member_min_width": 0.02,
+    "member_max_width": 0.5,
+    "member_min_depth": 0.02,
+    "member_max_depth": 1,
+    "panel_min_thickness": 0.004,
+    "grid_max_bays": 100,
+    "max_grid_axes": 101,
+    "roof_max_pitch": 75,
+    "roof_min_span": 0.1,
+    "slab_max_slope": 60,
+    "max_depth": 200,
+    "min_risers": 2,
+    "max_risers": 60,
+    "max_ramp_length": 100,
+    "max_railing_height": 3,
+    "curtain_min_length": 0.3,
+    "curtain_max_height": 200,
+    "curtain_max_bays": 100,
+    "curtain_max_rows": 40,
+    "curtain_max_panels": 200,
+    "curtain_min_panel": 0.05,
+    "max_latitude": 90,
+    "max_longitude": 180,
+    "max_terrain_points": 100000,
+    "max_terrain_triangles": 200000,
+    "max_terrain_slope": 10,
+    "max_keep": 100,
+    "max_mesh_points": 20000,
+    "max_mesh_triangles": 40000,
+    "max_psets": 50,
+    "max_properties": 50,
+    "max_quantities": 50,
+    "max_drawing_scale": 100000,
+    "max_drawing_extent": 10000,
+    "max_labels": 500,
+    "max_dimension_points": 100,
+    "max_property_values": 250,
+    "entity_text_length": 10000,
+    "max_entity_values": 10000,
+    "rule_instances": 20000,
+    "rebase_far": 1000,
+    "max_prism_tolerance": 0.05,
+    "max_prism_triangles": 50000,
+    "max_repair_tolerance": 0.001,
+}
 OPERATION_FIELDS = {
     "create_storeys_and_grid": "storeys(name:200 elevation description:200 long_name:200) building grid(x_spacing x_count y_spacing y_count)",
     "define_type": "kind name:200 layers(material thickness category role) predefined_type material material_category operation partitioning width height lining_depth panel_material member_width member_depth transom_width transom_depth panel_thickness profile(profile x y radius wall flange fillet section outer_fillet edge_radius)",
@@ -854,7 +940,7 @@ OPERATION_FIELDS = {
     "set_responsible_party": "organization role user_role designation contact_role contact_person",
     "set_document": "ids name identification location description remove",
     "set_group": "kind name ids predefined_type long_name:200 remove id",
-    "set_approval": "name identifier status level description date ids remove",
+    "set_approval": "name identifier status:200 level:200 description:200 date ids remove",
     "append_type": "library type",
     "update_type": "id library",
     "change_type": "ids type",
@@ -934,7 +1020,7 @@ OPERATION_FIELDS = {
     "set_task_time": "task start finish duration completion actual_start actual_finish",
     "link_tasks": "from to type lag remove",
     "create_cost_schedule": "name:200 identification:200 description:200 predefined_type status:200 currency",
-    "create_cost_item": "schedule parent name:200 identification:200 description:200 values(amount category unit_basis(value unit)) quantities(name:200 value unit)",
+    "create_cost_item": "schedule parent name:200 identification:200 description:200 values(amount category:200 unit_basis(value unit)) quantities(name:200 value unit)",
     "assign_cost": "item ids quantity_name remove",
     "set_units": "length area volume angle currency convert",
     "create_context": "type identifier:200 target_view parent precision",
@@ -943,7 +1029,7 @@ OPERATION_FIELDS = {
     "create_elements": "operation common items",
     "create_geographic_element": "name:200 description:200 object_type:200 predefined_type points triangles outline path width tree(at height crown trunk)",
     "edit_curtain_wall": "id lines(direction line at remove) panels(bay row type ifc_class)",
-    "edit_cost_item": "item name:200 identification:200 description:200 values(amount category unit_basis(value unit)) quantities(name:200 value unit)",
+    "edit_cost_item": "item name:200 identification:200 description:200 values(amount category:200 unit_basis(value unit)) quantities(name:200 value unit)",
     "remove_cost_item": "item nested confirm",
     "create_work_calendar": "name:200 identification:200 description:200 predefined_type work_times(name:200 weekdays hours(start finish) start finish) days_off(name:200 start finish yearly)",
     "edit_work_calendar": "calendar name:200 identification:200 description:200 predefined_type work_times(name:200 weekdays hours(start finish) start finish) days_off(name:200 start finish yearly)",
@@ -951,7 +1037,7 @@ OPERATION_FIELDS = {
     "move_opening": "id wall_id offset sill",
     "flip_fill": "ids flip",
     "update_coverings": "ids height under_slab",
-    "set_constituents": "set name:200 description:200 constituents(name:200 material fraction category description:200) ids",
+    "set_constituents": "set name:200 description:200 constituents(name:200 material fraction category:200 description:200) ids",
     "set_shape_aspect": "id name:200 description:200 items remove",
     "set_surface_texture": "id image extent(origin width height rotation) coordinates repeat remove",
     "create_plan_symbols": "ids replace remove",
@@ -1172,8 +1258,8 @@ def _cs_meet(f, g, near):
 class _WallForms:
     """The part of the change set that reads and writes the walls' bodies, joins their ends and draws curved walls."""
 
-    MAX_WALL_SLANT = 45.0  # degrees from the vertical that create_wall's slant leans a wall at most
-    MAX_ARC_RADIUS = 1000.0  # metres: a flatter arc is a straight wall
+    MAX_WALL_SLANT = float(LIMITS["wall_max_slant"])  # degrees from the vertical that create_wall's slant leans a wall at most
+    MAX_ARC_RADIUS = float(LIMITS["wall_max_arc_radius"])  # metres: a flatter arc is a straight wall
     JOINS = ("mitre", "butt", "tee", "none")
 
     # -- the form of a wall's body
@@ -2331,7 +2417,7 @@ class _SolidForms:
     """The operations' shapes since 1.57.0 other than walls': a roof with a slope per edge."""
 
     # -- a roof with a slope per edge (P-294)
-    MAX_ROOF_PITCH, MAX_ROOF_SIDES = 75.0, 100
+    MAX_ROOF_PITCH, MAX_ROOF_SIDES = float(LIMITS["roof_max_pitch"]), LIMITS["roof_max_sides"]
 
     def pitched_faces(self, op, pts, overhang):
         """create_roof's faces with pitches, one per side of its outline pts (metres; the side from each corner to the next) in degrees,
@@ -2395,7 +2481,7 @@ class _SolidForms:
 
 
     # -- falls toward drains (P-295)
-    MAX_DRAINS, DRAIN_EDGE = 50, 0.05
+    MAX_DRAINS, DRAIN_EDGE = LIMITS["slab_max_drains"], 0.05
 
     def fall_solid(self, falls, pts, thickness):
         """The body of a slab whose top falls toward drains (create_slab's falls), in the storey's plane with its edges at height 0, and
@@ -2577,7 +2663,7 @@ class _SolidForms:
 
 
     # -- a beam along a polyline (P-297)
-    PATH_CLASSES, MAX_PATH_POINTS, MAX_PATH_TURN = ("IfcBeam", "IfcMember"), 100, 150.0
+    PATH_CLASSES, MAX_PATH_POINTS, MAX_PATH_TURN = ("IfcBeam", "IfcMember"), LIMITS["path_max_points"], 150.0
 
     def path_points(self, op, cls, shape):
         """create_element's shape.path, checked: its (x, y, z) points in metres in the storey's plane and above the storey, a last point
@@ -3312,7 +3398,7 @@ class _SolidForms:
 
     # -- form changes: stairs and terrains (P-74)
     STAIR_KEYS = ("risers", "riser_height", "tread_length", "thickness", "landing", "turn", "first", "angle", "rise", "max_riser", "tread_thickness", "riser_thickness", "stringers", "spiral", "winders")
-    MAX_HEIGHTS = 100  # edit_element's heights, points of a terrain
+    MAX_HEIGHTS = LIMITS["terrain_max_heights"]  # edit_element's heights, points of a terrain
 
     def stair_frame(self, stair):
         """A stair of create_element's form as edit_element reads it, in metres in its storey's plane: {"storey", "S", "parent": the absolute
@@ -3623,7 +3709,7 @@ class _Schedules:
     later hold a task's times in an IfcTaskTime and IFC2X3 in an IfcScheduleTimeControl of its IfcRelAssignsTasks; both are written."""
     SEQUENCE_TYPES = ("FINISH_START", "START_START", "FINISH_FINISH", "START_FINISH")
     SCHEDULE_TYPES = ("ACTUAL", "BASELINE", "PLANNED", "NOTDEFINED")  # IfcWorkScheduleTypeEnum without USERDEFINED
-    MAX_DAYS = 36500
+    MAX_DAYS = LIMITS["max_days"]
 
     # -- what both the schedule's and the costs' operations read
     def one_named(self, given, key, cls, what):
@@ -4192,7 +4278,7 @@ class _Costs:
     COST_KINDS = {"length": ("LENGTHUNIT", "IfcLengthMeasure", "IfcQuantityLength", "LengthValue"), "area": ("AREAUNIT", "IfcAreaMeasure", "IfcQuantityArea", "AreaValue"),
                   "volume": ("VOLUMEUNIT", "IfcVolumeMeasure", "IfcQuantityVolume", "VolumeValue"), "weight": ("MASSUNIT", "IfcMassMeasure", "IfcQuantityWeight", "WeightValue"),
                   "time": ("TIMEUNIT", "IfcTimeMeasure", "IfcQuantityTime", "TimeValue"), "count": (None, "IfcCountMeasure", "IfcQuantityCount", "CountValue")}
-    MAX_COST_VALUES = 50
+    MAX_COST_VALUES = LIMITS["max_cost_values"]
 
     def currency_set(self, given=None):
         """The project's currency for the amounts of a step (money), with the way to set one when it has none."""
@@ -4994,7 +5080,7 @@ class _Actors:
     def actor_role(self, op):
         """(role, user_role) of an operation, checked against IfcRoleEnum in the file's schema."""
         role = str(op.get("role") or "").strip().upper() or None
-        user_role = str(op.get("user_role") or "").strip()[:255] or None
+        user_role = str(op.get("user_role") or "").strip()[:LIMITS["party_text_length"]] or None
         if role is not None:
             items = _ifc_enum_items(self.check_class("IfcActorRole"), "Role") or ()
             if role == "COMMISSIONINGENGINEER" and role not in items and "COMISSIONINGENGINEER" in items:
@@ -5022,7 +5108,7 @@ class _Actors:
         per actor and role takes in more elements. With remove true the elements leave the organisation, in the role or in every
         one, and an actor that then answers for nothing goes. The project's own party is set_responsible_party's."""
         import ifcopenshell.guid
-        name = str(op.get("organization") or "").strip()[:255]
+        name = str(op.get("organization") or "").strip()[:LIMITS["party_text_length"]]
         if not name:
             raise DataspatiumError("organization is required: the name of the company or authority")
         role, user_role = self.actor_role(op)
@@ -5546,7 +5632,7 @@ class _CurtainGrid:
     horizontal, and what stands in a field between them is its panel. A part that stays keeps its GlobalId."""
 
     CURTAIN_TOL = 0.02  # m: how far a part may lie from the line or the field it belongs to
-    CURTAIN_FIELD = 0.05  # m: the least a field is wide or high between its members (curtain_min_panel)
+    CURTAIN_FIELD = LIMITS["curtain_min_panel"]  # m: the least a field is wide or high between its members (curtain_min_panel)
     CURTAIN_PANEL_CLASSES = ("IfcPlate", "IfcDoor", "IfcWindow")
 
     def curtain_part(self, part, back):
@@ -6030,8 +6116,8 @@ class _Calendars:
     """The working time of the schedules (1.59.0, catalogue 1.50.0): work calendars with their working times and the days off, given to
     schedules, tasks and resources. IFC2X3 has no IfcWorkCalendar."""
     CALENDAR_TYPES = ("FIRSTSHIFT", "SECONDSHIFT", "THIRDSHIFT", "NOTDEFINED")  # IfcWorkCalendarTypeEnum without USERDEFINED
-    MAX_WORK_TIMES = 200  # work times, and days off, of one calendar
-    MAX_PERIODS = 24  # periods of a day
+    MAX_WORK_TIMES = LIMITS["max_work_times"]  # work times, and days off, of one calendar
+    MAX_PERIODS = LIMITS["max_day_periods"]  # periods of a day
 
     def new_calendars(self):
         if self.m.schema == "IFC2X3":
@@ -6707,7 +6793,7 @@ class _CoveringFits:
 class _Constituents:
     """The materials of an element's parts: IfcMaterialConstituentSet and IfcShapeAspect (1.60.0, catalogue 1.51.0)."""
 
-    MAX_CONSTITUENTS = 50
+    MAX_CONSTITUENTS = LIMITS["max_constituents"]
 
     def constituent_set(self, given):
         """The IfcMaterialConstituentSet a step names by its STEP id or its name."""
@@ -6935,7 +7021,7 @@ class _StairParts:
     """Stair and ramp flights as parts of their own, stairs of tread boards with risers and stringers, and components nested in an
     element as they are made (1.60.0, catalogue 1.51.0)."""
 
-    MAX_FLIGHTS = 50  # the flights of one stair or ramp
+    MAX_FLIGHTS = LIMITS["max_flights"]  # the flights of one stair or ramp
     STRINGER_SIDES = ("left", "right", "both")
 
     def op_create_element(self, op):
@@ -7310,8 +7396,8 @@ class _TurningStairs:
     "width", "t" (waist), "tread" (a board's thickness or None), "side" (1 turning left, -1 right), "angle"}, a spiral's "inner" radius
     about the origin, and the "first" risers before the turn and its "k" winding steps. It is read back from the body and nothing else."""
 
-    MAX_SPIRAL = 1080.0  # degrees: three turns
-    MAX_WINDERS = 20
+    MAX_SPIRAL = float(LIMITS["max_spiral"])  # degrees: three turns
+    MAX_WINDERS = LIMITS["max_winders"]
     WINDER_FORMS = {90: "QUARTER_WINDING_STAIR", 180: "HALF_WINDING_STAIR"}
     SPIRAL_FORMS = ("SPIRAL_STAIR", "CURVED_RUN_STAIR")
 
@@ -7487,7 +7573,7 @@ class _TurningStairs:
         steps = [(i, m) for i, m in zip(solids, frames) if m[2][2] > 1.0 - 1e-9 and i.SweptArea.is_a() == "IfcArbitraryClosedProfileDef"]
         pset = el.get_pset(flight, "Pset_StairFlightCommon") or {} if steps else {}
         n, h, g = (pset.get(k) for k in ("NumberOfRiser", "RiserHeight", "TreadLength"))
-        if not n or not h or not g or float(n) != int(n) or not 2 <= n <= self.MAX_RISERS:
+        if not n or not h or not g or float(n) != int(n) or not LIMITS["min_risers"] <= n <= self.MAX_RISERS:
             return None
         n, h, g = int(n), float(h) * s, float(g) * s
         tops = [(m[3][2] + float(i.Depth)) * s for i, m in steps]
@@ -7784,7 +7870,7 @@ class _FaceStyles:
     """Colours of single faces (1.61.0, catalogue 1.52.0) of a body that has faces of its own: an IfcIndexedColourMap on a tessellated face
     set, an IfcStyledItem on an IfcFace of a faceted brep. Faces are numbered from 1 through the items of the Body in their order."""
 
-    MAX_FACES = 100000
+    MAX_FACES = LIMITS["max_faces"]
     BARE_COLOUR = (0.8, 0.8, 0.8)  # what a face shows beside coloured ones when neither its body nor its material has a colour
 
     @staticmethod
@@ -8251,7 +8337,7 @@ class _Earthworks:
 class _Leaders:
     """The leader lines of a drawing's labels (1.60.0, catalogue 1.51.0)."""
 
-    MAX_LEADER = 20  # points
+    MAX_LEADER = LIMITS["max_leader"]  # points
 
     def leader_given(self, given, key):
         """A label's leader, checked: [[x, y, z]] in metres in the drawing's coordinates, from the label to what it points at, or None."""
@@ -9744,12 +9830,12 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
-    MAX_IDS = 500
-    MAX_ROOMS = 200
-    MAX_OUTLINE = 500
-    MAX_DEPTH = 200.0
-    MAX_LAYERS_THICKNESS = 5.0
-    MIN_WALL = 0.01
+    MAX_IDS = LIMITS["max_ids"]
+    MAX_ROOMS = LIMITS["max_rooms"]
+    MAX_OUTLINE = LIMITS["max_outline"]
+    MAX_DEPTH = float(LIMITS["max_depth"])
+    MAX_LAYERS_THICKNESS = float(LIMITS["max_layers_thickness"])
+    MIN_WALL = LIMITS["min_wall_length"]
     MAX_WALL_BASE = 20.0
     GUID_CHARS = frozenset("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$")  # IFC's base 64
 
@@ -9837,7 +9923,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         (IfcSpatialElement in IFC4 and later, IfcSpatialStructureElement in IFC2X3, IfcProject and IfcProjectLibrary)."""
         return any(e.is_a(c) for c in ("IfcSpatialElement", "IfcSpatialStructureElement", "IfcProject", "IfcContext"))
 
-    MAX_PARENTS = 16  # the most classes above a class that a step names; the core follows a hierarchy as deep
+    MAX_PARENTS = LIMITS["max_parents"]  # the most classes above a class that a step names; the core follows a hierarchy as deep
 
     def class_parents(self, given):
         """set_classification's parents checked: a list, from the top of the system down, of {code, name, uri}, each with a code or
@@ -10232,7 +10318,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 # The tip goes, and the corner after it, which lies on the one before it.
                 drop = {spike, (spike + 1) % n}
                 corners = [c for k, c in enumerate(corners) if k not in drop]
-        if len(corners) < 3:
+        if len(corners) < LIMITS["min_outline_corners"]:
             raise DataspatiumError("an outline needs at least three different corners")
         if len(corners) > self.MAX_OUTLINE:
             raise DataspatiumError("an outline has at most %d corners" % self.MAX_OUTLINE)
@@ -10342,8 +10428,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         g = self.write_grid("Grid", storey, (0.0, 0.0), 0.0, u, v, "RECTANGULAR")
         self.register(g, storey, ref=False)
 
-    MAX_GRID_BAYS = 100  # grid_max_bays: a rectangular grid's x_count and y_count
-    MAX_GRID_AXES = MAX_GRID_BAYS + 1  # max_grid_axes: the axes of one direction of a grid, as many as a grid of the most bays has
+    MAX_GRID_BAYS = LIMITS["grid_max_bays"]  # grid_max_bays: a rectangular grid's x_count and y_count
+    MAX_GRID_AXES = LIMITS["max_grid_axes"]  # max_grid_axes: the axes of one direction of a grid, as many as a grid of the most bays has
 
     def grid_system(self, grid):
         """A rectangular grid {x_spacing, x_count, y_spacing, y_count} as its axes (u, v), each a list of (tag, start, end) in metres
@@ -10713,7 +10799,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         self.mark_common(slab, op)
         self.give_type(slab, typ, "AXIS3", "NEGATIVE", 0.0)  # the top at the storey, the first layer at the top (a sloping top too)
 
-    MAX_SLAB_SLOPE = 60  # degrees: the steepest slab create_slab's slope makes (catalogue 1.34.0); steeper is a wall or a roof
+    MAX_SLAB_SLOPE = LIMITS["slab_max_slope"]  # degrees: the steepest slab create_slab's slope makes (catalogue 1.34.0); steeper is a wall or a roof
 
     def slab_slope(self, slope, pts):
         """A sloping slab's top (create_slab's slope, catalogue 1.34.0): (the unit direction it rises toward in the storey's plane,
@@ -10766,8 +10852,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         if pitches is not None and (shape != "hip" or not op.get("outline")):
             raise DataspatiumError("pitches go with shape hip and an outline, a pitch for each of its sides (null for a gable)")
         pitch = 0.0 if flat else 30.0 if pitches is not None else _cs_num(op, "pitch", 10.0 if shape == "shed" else 25.0 if tiered else 30.0, unit="degrees")
-        if not flat and not 0.0 < pitch <= 75.0:
-            raise DataspatiumError("pitch must be more than 0 and at most 75 degrees; use shape flat for a flat roof")
+        if not flat and not 0.0 < pitch <= self.MAX_ROOF_PITCH:
+            raise DataspatiumError("pitch must be more than 0 and at most %g degrees; use shape flat for a flat roof" % self.MAX_ROOF_PITCH)
         overhang = _cs_num(op, "overhang", 0.0 if flat else 0.4)
         if overhang < 0:
             raise DataspatiumError("overhang must be zero or more (metres)")
@@ -10802,8 +10888,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                                      "; give a convex outline, or make one roof for each rectangle of it" if shape in ("gable", "hip") else ""))
         x0, y0, x1, y1 = extent
         length, width = x1 - x0, y1 - y0
-        if length < 0.1 or width < 0.1:
-            raise DataspatiumError("the roof must span at least 0.1 m along x and along y, not %.3g x %.3g m" % (length, width))
+        if min(length, width) < LIMITS["roof_min_span"]:
+            raise DataspatiumError("the roof must span at least %g m along x and along y, not %.3g x %.3g m" % (LIMITS["roof_min_span"], length, width))
         base = _cs_num(op, "base", 2.7 if top is None else top)
         pitched = self.pitched_faces(op, pts, overhang) if pitches is not None else None
         form = "FREEFORM" if pitched is not None and any(p is None for p in pitches) else self.ROOF_TYPES[shape]
@@ -12362,9 +12448,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
 
     # -- property set templates of the project's own (1.30.0, catalogue 1.26.0)
     TEMPLATE_TYPES = ("PSET_TYPEDRIVENOVERRIDE", "PSET_OCCURRENCEDRIVEN", "PSET_TYPEDRIVENONLY")
-    MAX_TEMPLATE_PROPERTIES = 100
+    MAX_TEMPLATE_PROPERTIES = LIMITS["template_properties"]
     MAX_ENUMERATION = MAX_TEMPLATE_PROPERTIES  # the catalogue's template_properties holds both
-    IFC_TEXT = 255  # an IfcLabel's and an IfcIdentifier's length
+    IFC_TEXT = LIMITS["attribute_length"]  # an IfcLabel's and an IfcIdentifier's length
 
     def op_define_pset_template(self, op):
         """A property set template of the project's own (IfcPropertySetTemplate) with its properties (IfcSimplePropertyTemplate:
@@ -14314,7 +14400,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             return typed["thickness"], (None if old is not None and old.id() == t.id() else t)
         fixed = self.layers_of(e)
         if fixed is not None and fixed[0] > 0:
-            if op.get("thickness") is not None and abs(_cs_num(op, "thickness", positive=True) - fixed[0]) > 0.0005:
+            if op.get("thickness") is not None and abs(_cs_num(op, "thickness", positive=True) - fixed[0]) > LIMITS["type_tolerance"]:
                 raise DataspatiumError("the thickness of %s #%d comes from its %s (%g m); to change it give another %s type as type (define_type makes one)"
                                        % (e.is_a(), e.id(), fixed[1], fixed[0], kind))
             return current, None
@@ -14881,8 +14967,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         if flat and op.get("pitch") is not None:
             raise DataspatiumError("roof #%d is flat and has no pitch; another shape is a new roof, which only the person can ask for" % roof.id())
         pitch = _cs_num(op, "pitch", unit="degrees") if op.get("pitch") is not None else f["pitch"]
-        if not flat and not 0.0 < pitch <= 75.0:
-            raise DataspatiumError("pitch must be more than 0 and at most 75 degrees")
+        if not flat and not 0.0 < pitch <= self.MAX_ROOF_PITCH:
+            raise DataspatiumError("pitch must be more than 0 and at most %g degrees" % self.MAX_ROOF_PITCH)
         overhang = _cs_num(op, "overhang") if op.get("overhang") is not None else f["overhang"]
         if overhang < 0:
             raise DataspatiumError("overhang must be zero or more (metres)")
@@ -15444,7 +15530,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                                        % _ifc_text(typ.Name))
             sizes = {"width": float(profile.XDim) * self.scale, "depth": float(profile.YDim) * self.scale}
             for key, value in sizes.items():
-                if op.get(key) is not None and abs(_cs_num(op, key, positive=True) - value) > 0.0005:
+                if op.get(key) is not None and abs(_cs_num(op, key, positive=True) - value) > LIMITS["type_tolerance"]:
                     raise DataspatiumError("%s %g m differs from the %g m of the profile of type %r; leave %s null" % (key, _cs_num(op, key), value, _ifc_text(typ.Name), key))
             width, depth = sizes["width"], sizes["depth"]
         else:
@@ -15553,7 +15639,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         self.touch(opening)
 
     # -- assemblies and rows (1.31.0, catalogue 1.27.0; phase K3 of the course rebuild)
-    MAX_ARRAY = 200  # the most elements in a row of array_elements, the original included
+    MAX_ARRAY = LIMITS["max_array"]  # the most elements in a row of array_elements, the original included
 
     @staticmethod
     def whole_of(e):
@@ -15789,7 +15875,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         layers = self.type_layers(typ) if typ is not None else None
         total = round(sum(float(x.LayerThickness or 0.0) for x in (layers.MaterialLayers if layers is not None else ())) * self.scale, 9)
         if total > 0:
-            if op.get("thickness") is not None and abs(_cs_num(op, "thickness", positive=True) - total) > 0.0005:
+            if op.get("thickness") is not None and abs(_cs_num(op, "thickness", positive=True) - total) > LIMITS["type_tolerance"]:
                 raise DataspatiumError("thickness %g m differs from the %g m of the layers of type %r; leave thickness null" % (_cs_num(op, "thickness"), total, _ifc_text(typ.Name)))
             thickness = total
         else:
@@ -16609,10 +16695,10 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         that had to be made into the created list."""
         latitude = _cs_num(op, "latitude", unit="degrees")
         longitude = _cs_num(op, "longitude", unit="degrees")
-        if not -90.0 <= latitude <= 90.0:
-            raise DataspatiumError("latitude must be between -90 and 90 degrees")
-        if not -180.0 <= longitude <= 180.0:
-            raise DataspatiumError("longitude must be between -180 and 180 degrees")
+        if not abs(latitude) <= LIMITS["max_latitude"]:
+            raise DataspatiumError("latitude must be between -%d and %d degrees" % ((LIMITS["max_latitude"],) * 2))
+        if not abs(longitude) <= LIMITS["max_longitude"]:
+            raise DataspatiumError("longitude must be between -%d and %d degrees" % ((LIMITS["max_longitude"],) * 2))
         elevation = None if op.get("elevation") is None else _cs_num(op, "elevation")
         crs = str(op.get("crs") or "").strip().upper() or None
         eastings = northings = None
@@ -16893,11 +16979,11 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         write("ePSet_ProjectedCRS", {key: make(kind, value) if value else None for key, (kind, value) in facts.items() if value or key in held})
 
     # -- the terrain (1.34.0, phase K5 of the course rebuild: the course's sections 126, 127 and 135)
-    MAX_TERRAIN_POINTS = 100000
-    MAX_TERRAIN_TRIANGLES = 200000
+    MAX_TERRAIN_POINTS = LIMITS["max_terrain_points"]
+    MAX_TERRAIN_TRIANGLES = LIMITS["max_terrain_triangles"]
     MAX_TERRAIN_STEP = 100.0  # metres between a grid's points
-    MAX_TERRAIN_SLOPE = 10.0  # cut_terrain's slope, rise over run (1.35.0)
-    MAX_KEEP = 100  # cut_terrain's keep, outlines
+    MAX_TERRAIN_SLOPE = float(LIMITS["max_terrain_slope"])  # cut_terrain's slope, rise over run (1.35.0)
+    MAX_KEEP = LIMITS["max_keep"]  # cut_terrain's keep, outlines
 
     def op_create_terrain(self, op):
         """The ground of the site (the course's sections 126 and 127): an IfcGeographicElement TERRAIN with a ref, contained in the
@@ -18156,7 +18242,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                                                        "; with a circular axis it is IRREGULAR, no longer RECTANGULAR" if irregular else ""))
 
     # -- a measurement written as a dimension (1.47.0, catalogue 1.40.0; Dataspatium's Mät, decision F623 a)
-    MAX_DIMENSION_POINTS = 100  # max_dimension_points: the points of one dimension
+    MAX_DIMENSION_POINTS = LIMITS["max_dimension_points"]  # max_dimension_points: the points of one dimension
     DIMENSION = "DIMENSION"
     FLAT = 1e-4  # m: points whose heights lie this close are at one height, and the dimension is drawn in plan
 
@@ -18438,8 +18524,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             surface = length * width + 2.0 * (length + width) * walls + length * width * slant
         return {"planes": planes, "volume": volume * share, "surface": surface * share}
 
-    MAX_MESH_POINTS = 20000
-    MAX_MESH_TRIANGLES = 40000
+    MAX_MESH_POINTS = LIMITS["max_mesh_points"]
+    MAX_MESH_TRIANGLES = LIMITS["max_mesh_triangles"]
 
     def existing_mesh(self, op):
         """create_existing_building's volume from mesh {points [[x, y, z]], triangles [[i, j, k]]} (1.35.0), metres in the project's
@@ -19326,8 +19412,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         a reference on nothing goes. The STEP id guard (a reference named StepIdGuard) is never touched."""
         import ifcopenshell.guid
         import re
-        text = lambda key, n=255: str(op.get(key) or "").strip()[:n] or None  # noqa: E731
-        name, location, ident, about = text("name"), text("location", 2000), text("identification"), text("description")
+        text = lambda key, n=LIMITS["document_text_length"]: str(op.get(key) or "").strip()[:n] or None  # noqa: E731
+        name, location, ident, about = text("name"), text("location", LIMITS["location_length"]), text("identification"), text("description")
         if location is not None and not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:\S+$", location):
             raise DataspatiumError("location must be an address (a URI such as https://...), or null")
         if not name and not ident and not location:
@@ -19381,9 +19467,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
     # -- drawings stored IFC's way (1.37.0, catalogue 1.33.0)
     DRAWING_VIEWS = ("PLAN_VIEW", "SECTION_VIEW", "ELEVATION_VIEW", "REFLECTED_PLAN_VIEW")
     DOCUMENT_STATUSES = ("DRAFT", "FINALDRAFT", "FINAL", "REVISION", "NOTDEFINED")
-    MAX_DRAWING_SCALE = 100000  # 1:100000; the smallest is above 0, such as 0.5 for 2:1
-    MAX_DRAWING_EXTENT = 10000.0  # metres: a view volume's width, height and far, and a label's extent
-    MAX_LABELS = 500
+    MAX_DRAWING_SCALE = LIMITS["max_drawing_scale"]  # 1:100000; the smallest is above 0, such as 0.5 for 2:1
+    MAX_DRAWING_EXTENT = float(LIMITS["max_drawing_extent"])  # metres: a view volume's width, height and far, and a label's extent
+    MAX_LABELS = LIMITS["max_labels"]
     DRAWING = "DRAWING"  # the ObjectType of a drawing's IfcAnnotation and IfcGroup, and the Scope of its IfcDocumentInformation
     SHEET = "SHEET"  # the Scope of a sheet's IfcDocumentInformation
     LABEL = "TEXT"  # the ObjectType of a drawing's label
@@ -21393,7 +21479,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         assigned. An organisation is never renamed, since owner histories and applications share it: another name gets an
         organisation of its own, and what the old party left unused goes."""
         import ifcopenshell.guid
-        text = lambda key: str(op.get(key) or "").strip()[:255] or None  # noqa: E731
+        text = lambda key: str(op.get(key) or "").strip()[:LIMITS["party_text_length"]] or None  # noqa: E731
         name = text("organization")
         if not name:
             raise DataspatiumError("organization is required: the name of the company or authority that answers for the model")
@@ -21472,7 +21558,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
     # -- types with material layers, wall joins and base quantities (recommendations 3, 5 and 6 of the native IFC study)
     TYPE_KINDS = {"wall": ("IfcWallType", "NOTDEFINED"), "slab": ("IfcSlabType", "FLOOR"), "roof": ("IfcSlabType", "ROOF"),
                   "covering": ("IfcCoveringType", "NOTDEFINED")}
-    MAX_LAYERS = 20
+    MAX_LAYERS = LIMITS["max_layers"]
     # IfcMaterial.Category: the categories IfcOpenShell's add_material recommends; IfcMaterialLayer.Category: the keywords of the
     # schema's documentation of the attribute, (IFC4, IFC4X3). IFC2X3 has neither attribute.
     MATERIAL_CATEGORIES = ("concrete", "steel", "aluminium", "block", "brick", "stone", "wood", "glass", "gypsum", "plastic", "earth")
@@ -21614,7 +21700,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         total = round(sum(float(x.LayerThickness or 0.0) for x in (layers.MaterialLayers if layers is not None else ())) * self.scale, 9)
         if total <= 0:
             raise DataspatiumError("type %r has no material layers to take the thickness from" % _ifc_text(t.Name))
-        if op.get("thickness") is not None and abs(_cs_num(op, "thickness", positive=True) - total) > 0.0005:
+        if op.get("thickness") is not None and abs(_cs_num(op, "thickness", positive=True) - total) > LIMITS["type_tolerance"]:
             raise DataspatiumError("thickness %g m differs from the %g m of the layers of type %r; leave thickness null" % (_cs_num(op, "thickness"), total, _ifc_text(t.Name)))
         return dict(op, thickness=total), t
 
@@ -21656,13 +21742,13 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
     WINDOW_PARTITIONS = {"SINGLE_PANEL": (1, 1, 1), "DOUBLE_PANEL_VERTICAL": (2, 2, 1), "DOUBLE_PANEL_HORIZONTAL": (2, 1, 2),
                          "TRIPLE_PANEL_VERTICAL": (3, 3, 1), "TRIPLE_PANEL_HORIZONTAL": (3, 1, 3), "TRIPLE_PANEL_BOTTOM": (3, 2, 2),
                          "TRIPLE_PANEL_TOP": (3, 2, 2), "TRIPLE_PANEL_LEFT": (3, 2, 2), "TRIPLE_PANEL_RIGHT": (3, 2, 2)}
-    LINING = 0.05  # metres: IfcOpenShell's lining thickness and the least lining depth
+    LINING = LIMITS["lining_min_depth"]  # metres: IfcOpenShell's lining thickness and the least lining depth
     PANEL = 0.035  # the depth of a door panel and of a window frame
     PANEL_X = 0.025  # from the lining's side to the panel or frame
     THRESHOLD = 0.025  # a door's threshold, high
-    MAX_RISERS = 60
-    MAX_RAMP_LENGTH = 100  # metres on the plan
-    MAX_RAILING_HEIGHT = 3  # metres, from the railing's base to the top of its rail
+    MAX_RISERS = LIMITS["max_risers"]
+    MAX_RAMP_LENGTH = LIMITS["max_ramp_length"]  # metres on the plan
+    MAX_RAILING_HEIGHT = LIMITS["max_railing_height"]  # metres, from the railing's base to the top of its rail
     RAILING_PANEL_GAP = 0.05  # metres between a railing's base and its panel
     RAILING_INSET = 0.05  # metres from a flight's side to the centre of a railing along a stair (catalogue 1.34.0)
 
@@ -21788,10 +21874,10 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         w = _cs_num(op, "width", width, positive=True)
         h = _cs_num(op, "height", height, positive=True)
         d = _cs_num(op, "lining_depth", self.LINING, positive=True)
-        if not 0.3 <= w <= 20.0 or not 0.3 <= h <= 20.0:
-            raise DataspatiumError("width and height must be 0.3 to 20 m")
-        if not self.LINING <= d <= 2.0:
-            raise DataspatiumError("lining_depth must be %g to 2 m" % self.LINING)
+        if not all(LIMITS["fill_min_size"] <= v <= LIMITS["fill_max_size"] for v in (w, h)):
+            raise DataspatiumError("width and height must be %g to %g m" % (LIMITS["fill_min_size"], LIMITS["fill_max_size"]))
+        if not self.LINING <= d <= LIMITS["lining_max_depth"]:
+            raise DataspatiumError("lining_depth must be %g to %g m" % (self.LINING, LIMITS["lining_max_depth"]))
         return w, h, d
 
     def type_geometry(self, t, rep, width, height):
@@ -22030,7 +22116,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 raise DataspatiumError("type %r has no %s in the model to take its size from; give width and height" % (_ifc_text(t.Name), kind))
             size = (_cs_num(op, "width", positive=True), _cs_num(op, "height", positive=True))
         for key, v in zip(("width", "height"), size):
-            if op.get(key) is not None and abs(_cs_num(op, key, positive=True) - v) > 0.0005:
+            if op.get(key) is not None and abs(_cs_num(op, key, positive=True) - v) > LIMITS["type_tolerance"]:
                 raise DataspatiumError("%s %g m differs from the %g m of type %r; leave width and height null" % (key, _cs_num(op, key), v, _ifc_text(t.Name)))
         lining = next((p for p in (getattr(t, "HasPropertySets", None) or ()) if p.is_a() in ("IfcDoorLiningProperties", "IfcWindowLiningProperties")), None)
         depth = float(lining.LiningDepth) * self.scale if lining is not None and lining.LiningDepth else 0.0
@@ -22072,7 +22158,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         e.Representation = self.m.createIfcProductDefinitionShape(None, None, [rep])
 
     # -- types and libraries (1.10.0, phase 4 of modelling)
-    LIBRARY_TEXT = 2000  # the most characters of a library's name as a step gives it, as set_document's location
+    LIBRARY_TEXT = LIMITS["library_length"]  # the most characters of a library's name as a step gives it, as set_document's location
 
     def library(self, op):
         """The library a step names (op["library"]), as the host opened it: {file (an ifcopenshell.file), uri (its address, with its
@@ -23298,7 +23384,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             ifcopenshell.util.element.remove_deep2(self.m, pset, do_not_delete={self.owner} if self.owner is not None else set())
 
     # -- tidying what another program wrote (1.36.0, catalogue 1.32.0; phase K8: the faults the course's Bonsai files showed)
-    MAX_PSETS = 50  # remove_psets' names in one step
+    MAX_PSETS = LIMITS["max_psets"]  # remove_psets' names in one step
 
     def op_remove_psets(self, op):
         """Property sets (and quantity sets) of the names given taken off objects and types, such as a program's own set once what it
@@ -23383,7 +23469,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         self.notes.append("remove_psets took %s off %s and removed %d sets that nothing else had"
                           % (", ".join(sorted(wanted)), self.holders_label(len(changed), touched), removed + len(on_resources)))
 
-    MAX_PROPERTIES = 50  # remove_properties' names in one step
+    MAX_PROPERTIES = LIMITS["max_properties"]  # remove_properties' names in one step
 
     def op_remove_properties(self, op):
         """Properties (or quantities) of the names taken out of one set of the objects and types of ids (1.44.0): the set each has of
@@ -24220,7 +24306,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             v = st.get(key)
             if isinstance(v, float) and v.is_integer():
                 v = int(v)
-            if v is not None and (not isinstance(v, int) or isinstance(v, bool) or not 2 <= v <= self.MAX_RISERS):
+            if v is not None and (not isinstance(v, int) or isinstance(v, bool) or not LIMITS["min_risers"] <= v <= self.MAX_RISERS):
                 raise DataspatiumError("stair.%s must be a whole number from 2 to %d, or null" % (key, self.MAX_RISERS))
             return v
         n = whole("risers")
@@ -24248,7 +24334,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 most = _cs_num(st, "max_riser", self.STAIR_MAX_RISER, positive=True)
                 n = int(math.ceil(rise / most - 1e-9))
                 h = rise / n
-            if not 2 <= n <= self.MAX_RISERS:
+            if not LIMITS["min_risers"] <= n <= self.MAX_RISERS:
                 raise DataspatiumError("the stair would have %d risers to rise %g m; from 2 to %d" % (n, rise, self.MAX_RISERS))
         if st.get("tread_length") is not None:
             g = _cs_num(st, "tread_length", positive=True)
@@ -24634,9 +24720,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
     # -- glass façades: a curtain wall of panels between mullions and transoms on an even grid, and its type with its parts' types
     CURTAIN_SIZES = (0.05, 0.15, 0.03)  # metres: a member's width in the façade's plane and depth across it, and a panel's thickness
     CURTAIN_SPACING = 1.5  # metres: the most a bay is wide, or a row high, when neither a count nor a spacing is given
-    MAX_BAYS = 100
-    MAX_ROWS = 40
-    MAX_PANELS = 200
+    MAX_BAYS = LIMITS["curtain_max_bays"]
+    MAX_ROWS = LIMITS["curtain_max_rows"]
+    MAX_PANELS = LIMITS["curtain_max_panels"]
     CURTAIN_WORDS = {"panel": "Panel", "mullion": "Mullion", "transom": "Transom"}  # the parts' names when part_names gives none
     CURTAIN_MATERIALS = (("Glass", "glass"), ("Aluminium", "aluminium"))  # the panels' and the members' when no type gives them
 
@@ -24657,12 +24743,12 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         t = _cs_num(op, "panel_thickness", t0, positive=True)
         wt = _cs_num(op, "transom_width", w, positive=True)
         dt = _cs_num(op, "transom_depth", d, positive=True)
-        if not 0.02 <= w <= 0.5 or not 0.02 <= d <= 1.0:
-            raise DataspatiumError("member_width must be 0.02 to 0.5 m and member_depth 0.02 to 1 m")
-        if not 0.02 <= wt <= 0.5 or not 0.02 <= dt <= 1.0:
-            raise DataspatiumError("transom_width must be 0.02 to 0.5 m and transom_depth 0.02 to 1 m")
-        if not 0.004 <= t < min(d, dt):
-            raise DataspatiumError("panel_thickness must be at least 0.004 m and less than member_depth and transom_depth (%g m)" % min(d, dt))
+        wide, deep = (LIMITS["member_min_width"], LIMITS["member_max_width"]), (LIMITS["member_min_depth"], LIMITS["member_max_depth"])
+        for part, across, along in (("member", w, d), ("transom", wt, dt)):
+            if not wide[0] <= across <= wide[1] or not deep[0] <= along <= deep[1]:
+                raise DataspatiumError("%s_width must be %g to %g m and %s_depth %g to %g m" % ((part,) + wide + (part,) + deep))
+        if not LIMITS["panel_min_thickness"] <= t < min(d, dt):
+            raise DataspatiumError("panel_thickness must be at least %g m and less than member_depth and transom_depth (%g m)" % (LIMITS["panel_min_thickness"], min(d, dt)))
         return w, d, t, wt, dt
 
     @staticmethod
@@ -24802,11 +24888,11 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         x1, y1 = _cs_xy(c.get("start"), "curtain.start")
         x2, y2 = _cs_xy(c.get("end"), "curtain.end")
         length = math.hypot(x2 - x1, y2 - y1)
-        if length < 0.3:
-            raise DataspatiumError("curtain.start and curtain.end must be at least 0.3 m apart")
+        if length < LIMITS["curtain_min_length"]:
+            raise DataspatiumError("curtain.start and curtain.end must be at least %g m apart" % LIMITS["curtain_min_length"])
         height = _cs_num(c, "height", 3.0, positive=True)
-        if height > self.MAX_DEPTH:
-            raise DataspatiumError("curtain.height is at most %g m" % self.MAX_DEPTH)
+        if height > LIMITS["curtain_max_height"]:
+            raise DataspatiumError("curtain.height is at most %g m" % LIMITS["curtain_max_height"])
         base = _cs_num(c, "base", 0.0)
         typ = self.element_type(op, "IfcCurtainWall")
         parts = self.curtain_parts(typ) if typ is not None else None
@@ -24817,7 +24903,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             raise DataspatiumError("%d bays by %d rows are %d panels; at most %d in one curtain wall, so give fewer or make several" % (n, m, n * m, self.MAX_PANELS))
         step, rise = (length - w) / n, (height - wt) / m  # between the mullions' and the transoms' centre lines
         pw, ph = step - w, rise - wt  # a panel between the members
-        if pw < 0.05 or ph < 0.05:
+        if min(pw, ph) < self.CURTAIN_FIELD:
             raise DataspatiumError("the panels would be %.3g m wide and %.3g m high between mullions %g m and transoms %g m wide; give fewer bays or rows" % (pw, ph, w, wt))
         name = str(op.get("name") or "").strip()[:255] or "Curtain wall"
         cw = self.root("IfcCurtainWall", name)
@@ -24831,7 +24917,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         self.contain(cw, storey)
         self.register(cw, storey)
         given = op.get("part_names") if isinstance(op.get("part_names"), dict) else {}
-        words = {k: str(given.get(k) or "").strip()[:60] or v for k, v in self.CURTAIN_WORDS.items()}
+        words = {k: str(given.get(k) or "").strip()[:LIMITS["part_name_length"]] or v for k, v in self.CURTAIN_WORDS.items()}
         xs = [w / 2.0 + i * step for i in range(n + 1)]
         zs = [wt / 2.0 + j * rise for j in range(m + 1)]
         members = [self.curtain_member(cw, "%s %s %d" % (name, words["mullion"], i + 1), xs[i], 0.0, True, height, w, d) for i in range(n + 1)]
@@ -25317,7 +25403,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
     # -- quantities of the person's own method of measurement (1.45.0, catalogue 1.38.0, F624 a)
     QUANTITY_KINDS = {"length": "IfcLengthMeasure", "area": "IfcAreaMeasure", "volume": "IfcVolumeMeasure", "count": "IfcCountMeasure",
                       "weight": "IfcMassMeasure", "time": "IfcTimeMeasure", "number": "IfcNumericMeasure"}
-    MAX_QUANTITIES = 50
+    MAX_QUANTITIES = LIMITS["max_quantities"]
 
     def op_set_quantities(self, op):
         """Quantities of a method of measurement of the person's own (an area after a national standard, say) in a quantity set of the
@@ -25829,7 +25915,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
     # The keys of a value given as an object, by the kind they make; ifc_class goes with reference (read_properties gives it).
     VALUE_KEYS = (("P_LISTVALUE", {"list"}), ("P_BOUNDEDVALUE", {"lower", "upper", "set_point"}), ("P_TABLEVALUE", {"defining", "defined"}),
                   ("P_REFERENCEVALUE", {"material", "reference", "ifc_class"}), ("P_COMPLEX", {"properties"}))
-    MAX_PROPERTY_VALUES = 250  # the values of a list, and of each of a table's two lists
+    MAX_PROPERTY_VALUES = LIMITS["max_property_values"]  # the values of a list, and of each of a table's two lists
     QUANTITY_MEASURES = {"Q_LENGTH": "IfcLengthMeasure", "Q_AREA": "IfcAreaMeasure", "Q_VOLUME": "IfcVolumeMeasure", "Q_COUNT": "IfcCountMeasure",
                          "Q_WEIGHT": "IfcMassMeasure", "Q_TIME": "IfcTimeMeasure", "Q_NUMBER": "IfcNumericMeasure"}
 
@@ -26476,8 +26562,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
     REPAIR_TOUCH = 0.01  # metres: how far apart two faces may lie and still meet (merge_stacked, attach_fill)
     REPAIR_MARGIN = 0.02  # metres an opening made for a door or a window reaches past the host's faces, as create_opening's
     PRISM_TOLERANCE = 0.001  # metres: rebuild_as_extrusion's tolerance when none is given
-    MAX_PRISM_TOLERANCE = 0.05
-    MAX_PRISM_TRIANGLES = 50000
+    MAX_PRISM_TOLERANCE = LIMITS["max_prism_tolerance"]
+    MAX_PRISM_TRIANGLES = LIMITS["max_prism_triangles"]
 
     def repaired(self, tool, changed, left=(), **facts):
         """A record of a repair for the host: {tool, changed: [{id, guid, ifc_class, name, ...}], left: [{..., why}], ...}."""
@@ -26908,7 +26994,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             raise DataspatiumError("the model lies within %g m of its origin already (its south-west corner near (%g, %g)): give point to move it all the same" % (GEOREF_FAR, low[0], low[1]))
         return low
 
-    REBASE_FAR = 1000.0  # metres: a shape whose points lie farther from its placement than this is moved to it
+    REBASE_FAR = float(LIMITS["rebase_far"])  # metres: a shape whose points lie farther from its placement than this is moved to it
 
     def first_point(self, item):
         """The first point of a representation item, in its coordinates (file units), as a list of one; [] for one not known."""
@@ -27815,8 +27901,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         triangles of an IfcTriangulatedFaceSet with a corner twice, and representations without items. What it cannot put right is
         named: a shape left with nothing, and elements that have no shape at all."""
         near = _cs_num(op, "tolerance", 1e-6)
-        if not 0 <= near <= 0.001:
-            raise DataspatiumError("tolerance is 0 to 0.001 m")
+        if not 0 <= near <= LIMITS["max_repair_tolerance"]:
+            raise DataspatiumError("tolerance is 0 to %g m" % LIMITS["max_repair_tolerance"])
         tol = self.u(near)
         whole = op.get("ids") is None
         pool = [x for c in ("IfcProduct", "IfcTypeProduct") for x in self.m.by_type(c)] if whole else list({e.id(): e for e in self.elements(op)}.values())
@@ -28948,8 +29034,8 @@ def _ifc_concrete(decl):
 # a LOGICAL), {"enum": "VALUE"} for an enumeration, {"ref": id} for an instance (its STEP id, its GlobalId or a ref of the change
 # set), a list [...] for an aggregate (nested for a list of lists), {"type": "IfcLabel", "value": ...} for a value of a defined type
 # where the attribute is a select, and null for $ where the attribute is optional.
-ENTITY_TEXT = 10000  # the longest text of a STRING other than an IfcLabel's or an IfcIdentifier's (IFC_TEXT, 255)
-ENTITY_VALUES = 10000  # the most values one step gives, every item of every list counted
+ENTITY_TEXT = LIMITS["entity_text_length"]  # the longest text of a STRING other than an IfcLabel's or an IfcIdentifier's (IFC_TEXT, 255)
+ENTITY_VALUES = LIMITS["max_entity_values"]  # the most values one step gives, every item of every list counted
 LOCKED_TYPES = ("IfcGloballyUniqueId",)  # a GlobalId never changes (set_entity_attributes refuses it)
 SHORT_TEXTS = ("IfcLabel", "IfcIdentifier")
 
@@ -29116,7 +29202,7 @@ UNIQUE_RULES = {
     "IFC4X3": [("IfcApplication", "UR1", ("ApplicationIdentifier",)), ("IfcApplication", "UR2", ("ApplicationFullName", "Version")),
                ("IfcPropertyEnumeration", "UR1", ("Name",))],
 }
-RULE_INSTANCES = 20000  # the most instances whose WHERE rules one set_entity_attributes step tries (the instance and those referring to it)
+RULE_INSTANCES = LIMITS["rule_instances"]  # the most instances whose WHERE rules one set_entity_attributes step tries (the instance and those referring to it)
 _RULES = {}
 
 
