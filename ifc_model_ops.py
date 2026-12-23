@@ -40,7 +40,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.96.0"
+__version__ = "1.97.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -550,6 +550,15 @@ def _cs_placement(placement, depth=0):
     return None if parent is None else _cs_compose(parent, _cs_axes(placement.RelativePlacement))
 
 
+def _al_placement(e):
+    """The IfcLinearPlacement by which an element stands along an alignment itself: its own, or the one its turn lies beneath, which
+    places nothing else (put_along); None for any other element, also one placed in what stands along a line."""
+    pl = getattr(e, "ObjectPlacement", None)
+    if pl is not None and pl.is_a("IfcLocalPlacement") and pl.PlacementRelTo is not None and pl.PlacementRelTo.is_a("IfcLinearPlacement") and not pl.PlacementRelTo.PlacesObject:
+        pl = pl.PlacementRelTo
+    return pl if pl is not None and pl.is_a("IfcLinearPlacement") else None
+
+
 def _cs_operator(t):
     """An IfcCartesianTransformationOperator3D as (matrix, scale): its axes as IFC's IfcBaseAxis derives them (Axis3, else z; Axis1
     made square to it, else x; Axis2 made square to both, keeping its sense, else the third of a right-handed frame), each times the
@@ -1033,7 +1042,7 @@ OPERATION_FIELDS = {
     "delete_elements": "ids confirm contents container",
     "set_site": "latitude longitude elevation crs eastings northings rotation site_name:200 vertical_datum:60",
     "set_responsible_party": "organization role user_role designation contact_role contact_person",
-    "set_document": "ids name identification location description remove",
+    "set_document": "ids name identification location description revision created revised remove",
     "set_group": "kind name ids predefined_type long_name:200 remove id",
     "set_approval": "name identifier status:200 level:200 description:200 date requested_by given_by requested_by_person(given_name family_name) given_by_person(given_name family_name) ids remove",
     "append_type": "library type",
@@ -1123,7 +1132,7 @@ OPERATION_FIELDS = {
     "set_units": "length area volume angle currency convert",
     "create_context": "type identifier:200 target_view parent precision",
     "set_true_north": "angle",
-    "assign_actor": "ids organization role user_role remove",
+    "assign_actor": "ids organization role user_role person(given_name family_name) remove",
     "create_elements": "operation common items",
     "create_geographic_element": "name:200 description:200 object_type:200 predefined_type points triangles outline path width tree(at height crown trunk)",
     "edit_curtain_wall": "id lines(direction line at remove) panels(bay row type ifc_class)",
@@ -6233,17 +6242,26 @@ class _Actors:
         return (None, None) if role is None else (str(role.Role), _ifc_text(role.UserDefinedRole) or None)
 
     def actors_of(self, name):
-        """The model's actors (no occupants) of an organisation of the name, in any case."""
-        return [a for a in self.m.by_type("IfcActor") if not a.is_a("IfcOccupant") and _ifc_text(getattr(self.party_of(a.TheActor), "Name", None)).strip().lower() == name.lower()]
+        """The model's actors (no occupants) of an organisation of the name, in any case: first the organisation by itself, then the
+        project's own party, then a person at it."""
+        found = [a for a in self.m.by_type("IfcActor") if not a.is_a("IfcOccupant") and _ifc_text(getattr(self.party_of(a.TheActor), "Name", None)).strip().lower() == name.lower()]
+        return sorted(found, key=lambda a: 0 if a.TheActor.is_a("IfcOrganization") else 1 if self.for_project(a) else 2)
+
+    @staticmethod
+    def for_project(actor):
+        return any(o.is_a("IfcProject") for r in (actor.IsActingUpon or ()) for o in r.RelatedObjects)
 
     def op_assign_actor(self, op):
         """The organisation that has a role for elements (1.58.0): an IfcRelAssignsToActor with that ActingRole, from the IfcActor the
         model has of the organisation already (the project's responsible party's, for one) or a new one named as it. One relationship
         per actor and role takes in more elements. With remove true the elements leave the organisation, in the role or in every
-        one, and an actor that then answers for nothing goes. The project's own party is set_responsible_party's."""
+        one, and an actor that then answers for nothing goes. The project's own party is set_responsible_party's. With person
+        (1.97.0), {given_name, family_name}, personal data only the user types, the actor is the person at the organisation
+        (IfcPersonAndOrganization), or alone (IfcPerson) with organization null; the actor's own name is never the person's."""
         import ifcopenshell.guid
         name = str(op.get("organization") or "").strip()[:LIMITS["party_text_length"]]
-        if not name:
+        person = self.person_given(op.get("person") or None, "person")
+        if not name and not person:
             raise DataspatiumError("organization is required: the name of the company or authority")
         role, user_role = self.actor_role(op)
         elements = list(dict.fromkeys(self.elements(op)))
@@ -6252,9 +6270,16 @@ class _Actors:
                 raise DataspatiumError("#%d is the IfcProject: set_responsible_party names who answers for the whole model" % e.id())
             if not e.is_a("IfcObject") or e.is_a("IfcActor"):
                 raise DataspatiumError("#%d is an %s: an organisation answers for elements, spaces, storeys, groups and tasks" % (e.id(), e.is_a()))
-        actors = self.actors_of(name)
+        if person:
+            of = lambda who: who if who is None or who.is_a("IfcPerson") else getattr(who, "ThePerson", None)  # noqa: E731
+            actors = [a for a in (self.actors_of(name) if name else self.m.by_type("IfcActor")) if of(a.TheActor) is not None and (of(a.TheActor).FamilyName, of(a.TheActor).GivenName) == person
+                      and (name or a.TheActor.is_a("IfcPerson")) and not a.is_a("IfcOccupant")]
+        else:
+            actors = self.actors_of(name)
         rels = [r for a in actors for r in (a.IsActingUpon or ()) if r.is_a() == "IfcRelAssignsToActor"]
         if op.get("remove") is True:
+            if not actors and person:
+                raise DataspatiumError("the model has no actor of that person%s" % (" at %r" % name if name else ""))
             if not actors:
                 raise DataspatiumError("organization: the model has no actor of %r; it has %s" % (name, _ifc_list([repr(p["organization"]) for p in self.party_facts() if p["organization"]]) or "none"))
             gone, left = {e.id() for e in elements}, {e.id() for e in elements}
@@ -6279,13 +6304,17 @@ class _Actors:
             if left:
                 self.note_once("%s: not assigned to %r" % (_ifc_list(["#%d" % i for i in sorted(left)], 5), name))
         else:
+            if not person:  # a person at the organisation, who does not answer for the whole model, is another actor
+                actors = [a for a in actors if a.TheActor.is_a("IfcOrganization") or self.for_project(a)]
+                rels = [r for r in rels if r.RelatingActor in actors]
             rel = next((r for r in rels if self.role_key(r.ActingRole) == (role, user_role) and not any(o.is_a("IfcProject") for o in r.RelatedObjects)), None)
             if rel is None:
                 if actors:
                     actor = actors[0]
                 else:
-                    org = next((o for o in self.m.by_type("IfcOrganization") if _ifc_text(o.Name).strip().lower() == name.lower()), None) or self.m.create_entity("IfcOrganization", Name=name)
-                    actor = self.m.create_entity("IfcActor", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, Name=_ifc_text(org.Name), TheActor=org)
+                    org = None if not name else next((o for o in self.m.by_type("IfcOrganization") if _ifc_text(o.Name).strip().lower() == name.lower()), None) or self.m.create_entity("IfcOrganization", Name=name)
+                    actor = self.m.create_entity("IfcActor", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, Name=_ifc_text(org.Name) if org is not None else user_role,
+                                                 TheActor=self.person_at(self.person_named(person), org) if person else org)
                     self.register(actor, ref=False)
                 acting = None
                 if role is not None:
@@ -11080,19 +11109,14 @@ class _Alignments:
             if x["entity"] not in out:
                 self.leave_object(x["entity"])
 
-    def linear_placement(self, line, curves, d, follow, lateral=0.0, vertical=0.0, turn=0.0):
+    def linear_placement(self, line, curves, d, follow, lateral=0.0, vertical=0.0):
         """An IfcLinearPlacement at the distance d along the line, with its CartesianPosition. "plan" gives the Axis, plumb, and "cant"
-        the track's, measured along the segmented reference curve; a turn, degrees, gives the RefDirection."""
+        the track's, measured along the segmented reference curve. It has no RefDirection, which programs read unlike (put_along)."""
         basis = curves["cant"] if follow == "cant" else curves.get("profile") or curves["plan"]
         m = line.frame(d, follow, 0.0, 0.0)
-        ref = None
-        if turn:
-            c, s = math.cos(math.radians(turn)), math.sin(math.radians(turn))
-            ref = [c * a + s * b for a, b in zip(m[0], m[1])]
         measure = self.m.createIfcLengthMeasure(self.u(d))
         at = self.m.createIfcPointByDistanceExpression(measure, self.u(lateral) if lateral else None, self.u(vertical) if vertical else None, None, basis)
-        dirs = lambda v: self.direction(*[round(c, 12) + 0.0 for c in v])
-        relative = self.m.createIfcAxis2PlacementLinear(at, dirs(m[2]) if follow != "profile" or ref else None, dirs(ref) if ref else None)
+        relative = self.m.createIfcAxis2PlacementLinear(at, self.direction(*[round(c, 12) + 0.0 for c in m[2]]) if follow != "profile" else None, None)
         pl = self.m.createIfcLinearPlacement(None, relative, None)
         self.fall_back(pl, line)
         return pl
@@ -11149,9 +11173,13 @@ class _Alignments:
         self.fall_back(pl, line)
 
     def put_along(self, e, a, line, d, follow, lateral, vertical, turn):
-        """An element placed along an alignment; what was placed relative to it follows."""
+        """An element placed along an alignment; what was placed relative to it follows. A turn, degrees, is an IfcLocalPlacement of its
+        own beneath the IfcLinearPlacement (1.97.0): whether a RefDirection there counts from the line or the world is read unlike."""
         was = e.ObjectPlacement
-        now = self.linear_placement(line, self.alignment_curves_of(a), d, follow, lateral, vertical, turn)
+        now = self.linear_placement(line, self.alignment_curves_of(a), d, follow, lateral, vertical)
+        if math.remainder(turn, 360.0):
+            c, s = (round(f(math.radians(turn)), 12) + 0.0 for f in (math.cos, math.sin))
+            now = self.m.createIfcLocalPlacement(now, self.m.createIfcAxis2Placement3D(self.point(0.0, 0.0, 0.0), self.direction(0.0, 0.0, 1.0), self.direction(c, s, 0.0)))
         e.ObjectPlacement = now
         if was is not None:
             for x in list(self.m.get_inverse(was)):
@@ -11461,7 +11489,8 @@ class _Alignments:
             own = {r["entity"].id() for r in self.referents_of(e)}
             stayed = 0
             for pl in self.linear_placements(curves):
-                users = [x for x in self.m.get_inverse(pl) if x.is_a("IfcProduct") and x.id() not in gone and x.id() not in own]
+                turned = [x for x in self.m.get_inverse(pl) if x.is_a("IfcLocalPlacement") and not pl.PlacesObject]  # put_along's turn
+                users = [x for p in [pl, *turned] for x in self.m.get_inverse(p) if x.is_a("IfcProduct") and x.id() not in gone and x.id() not in own]
                 if not users:
                     continue
                 if pl.CartesianPosition is None:
@@ -11474,6 +11503,9 @@ class _Alignments:
                         stayed += 1
                     elif x.is_a("IfcObjectPlacement"):
                         x.PlacementRelTo = now
+                for x in {x.id(): x for p in turned for x in p.PlacesObject}.values():
+                    self.touch(x)
+                    stayed += 1
                 self.drop(pl)
             if stayed:
                 self.notes.append("%d elements stood along the alignment %r; they keep their places without it" % (stayed, _ifc_text(e.Name)))
@@ -11498,8 +11530,8 @@ def _alignment_lines(model, num, label, scale):
         out.append(rounded({k: v for k, v in f.items() if k not in ("id", "guid")}))
     placed = []
     for e in model.by_type("IfcElement") if out else ():
-        pl = e.ObjectPlacement
-        if pl is not None and pl.is_a("IfcLinearPlacement") and pl.CartesianPosition is not None:
+        pl = _al_placement(e)
+        if pl is not None and pl.CartesianPosition is not None:
             placed.append([label(e), [num(c * scale) for c in pl.CartesianPosition.Location.Coordinates]])
     return ({"lines": sorted(out, key=lambda x: str(x["name"])), "placed": sorted(placed)}) if out else None
 # ---- alignments: end -------------------------------------------------------------------------------------------------------------
@@ -25815,7 +25847,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         moved += self.laid_round(moved)
         for e in moved:
             if not self.movable(e):
-                along = getattr(e, "ObjectPlacement", None) is not None and e.ObjectPlacement.is_a("IfcLinearPlacement")
+                along = _al_placement(e) is not None
                 raise DataspatiumError("element %d has no local placement to %s%s" % (e.id(), verb, "; " + self.PLACED_ALONG if along else
                                                                                     "; " + self.BY_NODES if e.is_a("IfcStructuralItem") or e.is_a("IfcStructuralActivity") else ""))
         return moved
@@ -26472,10 +26504,11 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
     # -- moving and changing in place: placements, points and items that only the element uses
     @staticmethod
     def movable(e):
-        """Whether an element has a local placement of a 3D axis placement relative to one the app can follow."""
+        """Whether an element has a local placement of a 3D axis placement relative to one the app can follow, and does not stand along an
+        alignment by it."""
         pl = getattr(e, "ObjectPlacement", None)
         return (pl is not None and not e.is_a("IfcStructuralItem") and not e.is_a("IfcStructuralActivity") and pl.is_a("IfcLocalPlacement") and pl.RelativePlacement is not None and pl.RelativePlacement.is_a("IfcAxis2Placement3D")
-                and _cs_placement(pl.PlacementRelTo) is not None)
+                and _cs_placement(pl.PlacementRelTo) is not None and _al_placement(e) is None)
 
     def seat(self, e):
         """What belongs to e, and to that in turn, placed in it, where it stands (1.66.0): its openings, an opening's doors and windows,
@@ -32796,7 +32829,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         same identification, else of the same location, else of the same name; it is changed in place, so its relation keeps its
         GlobalId, and a second call adds the elements it is not yet on. Since 1.85.0 a field left out or null keeps what a reused
         reference has, and an empty text takes it off (before, null did). With remove true the reference leaves the elements given, and
-        a reference on nothing goes. The STEP id guard (a reference named StepIdGuard) is never touched."""
+        a reference on nothing goes. The STEP id guard (a reference named StepIdGuard) is never touched. With revision, created or
+        revised (1.97.0) it is the document itself (document_issue)."""
         import ifcopenshell.guid
         import re
         text = lambda key, n=LIMITS["document_text_length"]: str(op.get(key) or "").strip()[:n] or None  # noqa: E731
@@ -32810,6 +32844,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             if not e.is_a("IfcObjectDefinition"):
                 raise DataspatiumError("#%d is an %s: a document reference goes on elements, types and the spatial structure (project, site, building, storey, space)" % (e.id(), e.is_a()))
         x2 = self.m.schema == "IFC2X3"
+        if any(op.get(k) is not None for k in ("revision", "created", "revised")):
+            return self.document_issue(op, elements, name, ident, location, about)
         refs = [r for r in self.m.by_type("IfcDocumentReference") if not _ifc_is_guard(r)]
         ident_of = lambda r: (r.ItemReference if x2 else r.Identification) or None  # noqa: E731
         ref = (next((r for r in refs if ident and ident_of(r) == ident), None)
@@ -32817,6 +32853,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                or next((r for r in refs if name and not ident and not location and r.Name == name), None))
         rels = [r for r in self.m.by_type("IfcRelAssociatesDocument") if ref is not None and r.RelatingDocument == ref]
         if op.get("remove"):
+            if ref is None and self.documents_named(ident):
+                return self.document_issue(op, elements, name, ident, location, about)
             if ref is None:
                 raise DataspatiumError("the model has no reference to that document")
             gone = {e.id() for e in elements}
@@ -32845,6 +32883,114 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             else:
                 rel = self.m.create_entity("IfcRelAssociatesDocument", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=new, RelatingDocument=ref)
                 self.register(rel, ref=False)
+        for e in elements:
+            self.touch(e)
+
+    def documents_named(self, ident):
+        """The documents themselves (IfcDocumentInformation) of an identification, but for the drawings and sheets of create_drawing."""
+        attribute = "DocumentId" if self.m.schema == "IFC2X3" else "Identification"
+        return [x for x in self.m.by_type("IfcDocumentInformation") if ident and getattr(x, attribute) == ident and str(x.Scope or "").upper() not in (self.DRAWING, self.SHEET)]
+
+    def document_day(self, x, attribute, day):
+        """A document's CreationTime or LastRevisionTime as a day YYYY-MM-DD, or none for "": an IfcDateTime at midnight, in IFC2X3 an
+        IfcDateAndTime. A day that is there already keeps its time."""
+        old = getattr(x, attribute)
+        if self.m.schema != "IFC2X3":
+            if str(old or "")[:10] != day:
+                setattr(x, attribute, day + "T00:00:00" if day else None)
+            return
+        if old is not None and "%04d-%02d-%02d" % (old.DateComponent.YearComponent, old.DateComponent.MonthComponent, old.DateComponent.DayComponent) == day:
+            return
+        setattr(x, attribute, self.m.create_entity("IfcDateAndTime", DateComponent=self.calendar_date(day), TimeComponent=self.m.create_entity("IfcLocalTime", HourComponent=0)) if day else None)
+        self.drop(old)
+
+    def document_issue(self, op, elements, name, ident, location, about):
+        """The document itself on the elements (1.97.0): an IfcDocumentInformation with its Identification (DocumentId in IFC2X3), Name,
+        Revision, CreationTime and LastRevisionTime, by an IfcRelAssociatesDocument. Each revision is one of its own, found by the
+        identification and the revision and changed in place; elements that get one leave the document's others, and one on nothing
+        goes. A new revision has the name, description, address and creation of the one before it, unless they are given."""
+        import datetime
+        import ifcopenshell.guid
+        if not ident:
+            raise DataspatiumError("identification is required with revision, created or revised: the document's identity in its register")
+        days = {}
+        for key in ("created", "revised"):
+            value = op.get(key)
+            if value is None:
+                continue
+            days[key] = str(value).strip()
+            try:
+                if days[key] and datetime.date.fromisoformat(days[key]).isoformat() != days[key]:
+                    raise ValueError
+            except ValueError:
+                raise DataspatiumError("%s must be a day, YYYY-MM-DD, or null" % key) from None
+        x2 = self.m.schema == "IFC2X3"
+        if x2 and location:
+            raise DataspatiumError("IFC2X3's document has no location: leave it null here, and give it in a step without revision, created and revised, which refers to the document's address")
+        revision = None if op.get("revision") is None else str(op["revision"]).strip()[:LIMITS["document_text_length"]]
+        known = self.documents_named(ident)
+        found = known if revision is None else [x for x in known if (x.Revision or "") == revision]
+        rels_of = lambda x: [r for r in self.m.get_inverse(x) if r.is_a("IfcRelAssociatesDocument") and r.RelatingDocument == x]  # noqa: E731
+        ids = {e.id() for e in elements}
+
+        def leave(documents):
+            """The elements taken off documents, and a document on nothing removed; how many it was on."""
+            n = 0
+            for x in documents:
+                for rel in rels_of(x):
+                    left = [o for o in rel.RelatedObjects if o.id() not in ids]
+                    n += len(rel.RelatedObjects) - len(left)
+                    if len(left) == len(rel.RelatedObjects):
+                        continue
+                    if left:
+                        rel.RelatedObjects = left
+                        self.touch(rel)
+                    else:
+                        self.remove_relation(rel)
+                self.drop(x)
+            return n
+
+        if op.get("remove"):
+            if not leave(found):
+                raise DataspatiumError("none of the elements has the document %r%s" % (ident, " in revision %r" % revision if revision else ""))
+            for e in elements:
+                self.touch(e)
+            return
+        if len(found) > 1:
+            if revision is not None:
+                found = found[:1]
+            else:
+                raise DataspatiumError("the document %r is there in the revisions %s: say which with revision" % (ident, ", ".join(repr(x.Revision or "") for x in found)))
+        if found:
+            [doc] = found
+        else:
+            before = known[-1] if known else None
+            if not name and before is None:
+                raise DataspatiumError("name is required for a document that the model does not have: its title")
+            doc = self.m.create_entity("IfcDocumentInformation", ident, name or before.Name)
+            for attribute in ("Description", "Location") if before is not None else ():
+                if hasattr(before, attribute):
+                    setattr(doc, attribute, getattr(before, attribute))
+            if before is not None and before.CreationTime is not None and "created" not in days:
+                t = before.CreationTime
+                days["created"] = "%04d-%02d-%02d" % (t.DateComponent.YearComponent, t.DateComponent.MonthComponent, t.DateComponent.DayComponent) if x2 else t[:10]
+        if name:
+            doc.Name = name
+        for key, attribute, value in (("location", "Location", location), ("description", "Description", about), ("revision", "Revision", revision or None)):
+            if op.get(key) is not None and not (x2 and key == "location"):
+                setattr(doc, attribute, value)
+        for key, attribute in (("created", "CreationTime"), ("revised", "LastRevisionTime")):
+            if key in days:
+                self.document_day(doc, attribute, days[key])
+        rels = rels_of(doc)
+        on = {o.id() for rel in rels for o in rel.RelatedObjects}
+        new = list({e.id(): e for e in elements if e.id() not in on}.values())
+        if new and rels:
+            rels[0].RelatedObjects = list(rels[0].RelatedObjects) + new
+            self.touch(rels[0])
+        elif new:
+            self.register(self.m.create_entity("IfcRelAssociatesDocument", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=new, RelatingDocument=doc), ref=False)
+        leave([x for x in known if x != doc] if revision is not None else [])
         for e in elements:
             self.touch(e)
 

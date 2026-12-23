@@ -267,6 +267,69 @@ class Relations(Fixture, unittest.TestCase):
                 self.assertEqual([i.Name for i in model.by_type("IfcLibraryInformation")], ["Other"], "the library goes with its last entry")
                 self.assertEqual(rule_errors(reopened(model)), [], schema)
 
+    def test_a_document_with_its_days(self):
+        """The document itself, each revision one of its own (1.97.0)."""
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs = self.house(schema)
+                x2 = schema == "IFC2X3"
+                day = lambda v: None if v is None else "%04d-%02d-%02d" % (v.DateComponent.YearComponent, v.DateComponent.MonthComponent, v.DateComponent.DayComponent) if x2 else v[:10]
+                docs = lambda: sorted(((d[0], d.Name, d.Revision, day(d.CreationTime), day(d.LastRevisionTime), sorted(o.GlobalId for r in model.by_type("IfcRelAssociatesDocument") if r.RelatingDocument == d
+                                                                                                                         for o in r.RelatedObjects)) for d in model.by_type("IfcDocumentInformation")), key=str)
+                g3, g4 = (cs.refs[r].GlobalId for r in ("new-3", "new-4"))
+                k = dict(identification="K-1")
+                cs.apply([op("set_document", ids=["new-3", "new-4"], name="Main model", revision="A", created="2026-03-02", **k), op("set_document", ids=["new-3"], identification="L-7", name="Letter", created="2026-01-05")])
+                self.assertEqual(docs(), [("K-1", "Main model", "A", "2026-03-02", None, sorted([g3, g4])), ("L-7", "Letter", None, "2026-01-05", None, [g3])])
+                cs.apply([op("set_document", ids=["new-4"], revision="B", revised="2026-05-18", **k)])
+                self.assertEqual(docs()[:2], [("K-1", "Main model", "A", "2026-03-02", None, [g3]), ("K-1", "Main model", "B", "2026-03-02", "2026-05-18", [g4])])
+                self.fails(cs, op("set_document", ids=["new-4"], revised="2026-06-01", **k), "say which with revision")
+                self.fails(cs, op("set_document", ids=["new-4"], revised="2026-02-30", **k), "revised must be a day")
+                self.fails(cs, op("set_document", ids=["new-4"], name="N", revision="A"), "identification is required")
+                self.fails(cs, op("set_document", ids=["new-4"], revision="A", identification="N"), "name is required")
+                if x2:
+                    self.fails(cs, op("set_document", ids=["new-4"], revision="B", location="https://example.org", **k), "IFC2X3's document has no location")
+                self.fails(cs, op("set_document", ids=["new-4"], revision="A", remove=True, **k), "none of the elements has the document")
+                cs.apply([op("set_document", ids=["new-3"], revision="B", revised="", **k)])
+                self.assertEqual([d[2:5] for d in docs() if d[0] == "K-1"], [("B", "2026-03-02", None)], "a revision on nothing goes")
+                self.assertEqual(rule_errors(reopened(model)), [], schema)
+                cs.apply([op("set_document", ids=["new-3", "new-4"], remove=True, **k), op("set_document", ids=["new-3"], identification="L-7", remove=True)])
+                self.assertEqual([len(model.by_type(c)) for c in ("IfcDocumentInformation", "IfcRelAssociatesDocument") + (("IfcDateAndTime", "IfcLocalTime") if x2 else ())], [0, 0] + [0, 0] * x2)
+
+    def test_the_facts_of_a_bridge_list(self):
+        """What Trafikverket's list of a bridge's objects asks for, written by steps alone in IFC's own places (P-1621), without a property."""
+        who = {"given_name": "Test", "family_name": "Testsson"}
+        for schema in ("IFC4", "IFC4X3_ADD2"):
+            with self.subTest(schema):
+                model = base_model(schema)
+                cs = core.ChangeSet(model)
+                x3 = schema != "IFC4"
+                home = {"tool": "create_spatial", "ifc_class": "IfcBridge" if x3 else "IfcBuilding", "parent": model.by_type("IfcSite")[0].GlobalId, "name": "21-1234-1"}
+                part = {"tool": "create_spatial", "ifc_class": "IfcBridgePart", "parent": "new-1", "name": "Superstructure", "predefined_type": "SUPERSTRUCTURE"} if x3 else \
+                    {"tool": "create_spatial", "ifc_class": "IfcSpatialZone", "parent": None, "name": "Superstructure", "predefined_type": "USERDEFINED", "object_type": "Main part"}
+                beam = {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcBeam", "at": [0, 0], "shape": {"profile": "rectangle", "x": 0.3, "y": 0.2, "depth": 6}}
+                cs.apply([home, part, {"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}], "grid": None}, beam])
+                e = cs.refs["new-3"]
+                ids = [e.GlobalId]
+                made = len(model.by_type("IfcPropertySet"))
+                cs.apply([{"tool": "assign", "ids": ids, "storey": None, "material": None, "container": "new-2"} if x3 else op("reference_elements", ids=ids, structures=["new-2"]),
+                          {"tool": "set_attributes", "items": [{"id": model.by_type("IfcProject")[0].GlobalId, "name": "123456", "long_name": "The bridge"}]},
+                          op("set_document", ids=ids, identification="TRVAT-1", name="Letter", created="2026-01-05"),
+                          op("set_document", ids=ids, identification="Model", name="Model", revision="B", created="2026-03-02", revised="2026-05-18"),
+                          *(op("set_document", ids=ids, identification=k + "-1", name=k) for k in ("BMUK", "MB", "SB")),
+                          op("set_library", ids=ids, library="Database", identification="DB 1"),
+                          {"tool": "set_classification", "ids": ids, "system": "Codes", "code": "31", "name": "Main beam", "uri": None, "parents": [{"code": None, "name": "Construction part", "uri": None}]},
+                          {"tool": "assign_actor", "ids": ids, "organization": "Supplier", "role": "SUPPLIER"},
+                          {"tool": "assign_actor", "ids": ids, "organization": None, "person": who, "role": "USERDEFINED", "user_role": "Created by"},
+                          *({"tool": "set_approval", "ids": ids, "name": n, "identifier": None, "status": s, "level": None, "description": None, "date": None, "given_by_person": who} for n, s in (("Review", None), ("Approval", "Approved")))])
+                self.assertEqual(len(model.by_type("IfcPropertySet")), made, "no property set")
+                self.assertEqual(e.ContainedInStructure[0].RelatingStructure.is_a("IfcBridgePart"), x3)
+                if not x3:
+                    self.assertEqual([r.RelatingStructure.is_a() for r in e.ReferencedInStructures], ["IfcSpatialZone"])
+                self.assertEqual(sorted(r.is_a() for r in e.HasAssociations), ["IfcRelAssociatesApproval"] * 2 + ["IfcRelAssociatesClassification"] + ["IfcRelAssociatesDocument"] * 5 + ["IfcRelAssociatesLibrary"])
+                self.assertEqual(sorted(a.RelatingActor.TheActor.is_a() for a in e.HasAssignments), ["IfcOrganization", "IfcPerson"])
+                self.assertEqual({a.GivingApproval.FamilyName for a in model.by_type("IfcApproval")}, {"Testsson"})
+                self.assertEqual(rule_errors(reopened(model)), [], schema)
+
     def test_a_document_keeps_what_is_left_out(self):
         for schema in SCHEMAS:
             with self.subTest(schema):
