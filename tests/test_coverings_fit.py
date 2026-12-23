@@ -124,6 +124,7 @@ class SlabsTest(unittest.TestCase):
                 self.assertLess(spans(film)[2][0], spans(slab)[2][0])
                 self.assertEqual(rule_errors(model), [])
 
+    @unittest.skipUnless(importlib.util.find_spec("ifc5d"), "needs ifc5d")
     def test_measured(self):
         """compute_quantities takes a curved or leaning cladding's thickness out from its wall, not its height."""
         for wall in (ARC, LEAN):
