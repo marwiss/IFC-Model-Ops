@@ -139,6 +139,96 @@ class SplitTest(unittest.TestCase):
                 self.assertEqual(rule_errors(model), [])
 
 
+class FollowTest(unittest.TestCase):
+    """What is connected to a segment that moves (P-974, 1.82.0)."""
+
+    def run_of_three(self, schema):
+        """Two pipes along y with a third across them along x, and the bends between."""
+        model, c = house(schema), cls_of(schema)
+        cs = run(model, pipe([(0, 0, 2), (0, 3, 2)], TUBE, c, name="A"), pipe([(0, 3, 2), (4, 3, 2)], TUBE, c, name="B"), pipe([(4, 3, 2), (4, 6, 2)], TUBE, c, name="C", ports={"flow": "along"}),
+                 {"tool": "create_fitting", "kind": "bend", "segments": ["new-1", "new-2"], "radius": 0.15, "name": "F1"},
+                 {"tool": "create_fitting", "kind": "bend", "segments": ["new-2", "new-3"], "radius": 0.15, "name": "F2"})
+        return model, cs, [cs.refs["new-%d" % i] for i in range(1, 6)]
+
+    def meet(self, cs, elements):
+        """Every connection's two ports at one place, and each segment's ports at its ends."""
+        for e in elements:
+            for p, q, _ in cs.flow_links(e):
+                a, b = ([c * cs.scale for c in core._cs_placement(x.ObjectPlacement)[3]] for x in (p, q))
+                self.assertLess(math.dist(a, b), 1e-6)
+            if e.is_a("IfcFlowSegment"):
+                for p in cs.own_ports(e):
+                    at = [c * cs.scale for c in core._cs_placement(p.ObjectPlacement)[3]]
+                    self.assertLess(min(math.dist(at, x) for x in (cs.world_run(e)["pts"][0], cs.world_run(e)["pts"][-1])), 1e-6)
+
+    def ends(self, cs, e):
+        return [[round(c, 6) + 0.0 for c in p] for p in cs.world_run(e)["pts"]]
+
+    def test_the_rest_of_the_run_stays(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs, (a, b, c, f, g) = self.run_of_three(schema)
+                self.meet(cs, (a, b, c, f, g))
+                got = run(model, {"tool": "transform_elements", "ids": [b.GlobalId], "dx": 0, "dy": 1, "dz": 0, "follow": True})
+                self.assertEqual(self.ends(cs, a), [[0, 0, 2], [0, 3.85, 2]])
+                self.assertEqual(self.ends(cs, b), [[0.15, 4, 2], [3.85, 4, 2]])
+                self.assertEqual(self.ends(cs, c), [[4, 4.15, 2], [4, 6, 2]])
+                self.meet(cs, (a, b, c, f, g))
+                self.assertAlmostEqual(volume(a), RING * 3.85, delta=RING * 0.05)
+                if schema != "IFC2X3":
+                    self.assertAlmostEqual(quantity(a, "Length"), 3.85, 4)
+                self.assertTrue(any("became longer or shorter" in n and "'A'" in n and "'C'" in n for n in got.notes), got.notes)
+                self.assertTrue(any("went along" in n and "'F1'" in n for n in got.notes), got.notes)
+                self.assertEqual(rule_errors(model), [])
+
+    def test_refused(self):
+        model, cs, (a, b, c, f, g) = self.run_of_three("IFC4")
+        move = lambda e, dx, dy, dz=0, **k: dict({"tool": "transform_elements", "ids": [e.GlobalId], "dx": dx, "dy": dy, "dz": dz, "follow": True}, **k)  # noqa: E731
+        refused(self, model, "runs along (0, 1, 0)", move(b, 0, 0, 1))
+        refused(self, model, "'A' is connected to what moves and cannot be made longer", move(b, 1, 0))
+        refused(self, model, "too short to follow", move(b, 0, -2.9))
+        cs2 = run(model, {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcFlowTerminal", "at": [4, 6], "name": "Tap", "shape": {"profile": "circle", "radius": 0.1, "depth": 0.2}},
+                  {"tool": "create_port", "element": "new-1", "name": "In", "at": [0, 0, 2]})
+        tap = cs2.refs["new-1"]
+        run(model, {"tool": "connect_ports", "port": cs2.refs["new-2"].GlobalId, "other": next(p for p in cs.own_ports(c) if not cs.port_links(p)).GlobalId})
+        refused(self, model, "keeps its place, so the connection would come apart", move(c, 0, 1))
+        run(model, move(tap, 0, 1))  # the tap itself moves, and the pipe follows it
+        self.assertEqual(self.ends(cs, c), [[4, 3.15, 2], [4, 7, 2]])
+        self.meet(cs, (a, b, c, f, g, tap))
+
+    def test_without_follow_the_gap_is_told(self):
+        model, cs, (a, b, c, f, g) = self.run_of_three("IFC4")
+        got = run(model, {"tool": "transform_elements", "ids": [b.GlobalId], "dx": 0, "dy": 1, "dz": 0})
+        self.assertEqual(self.ends(cs, a), [[0, 0, 2], [0, 2.85, 2]])
+        self.assertTrue(any("'F1'" in n and "no longer meets what moved" in n for n in got.notes), got.notes)
+        model, cs, all_ = self.run_of_three("IFC4")
+        got = run(model, {"tool": "transform_elements", "ids": [e.GlobalId for e in all_], "dx": 1, "dy": 1, "dz": 0})
+        self.assertEqual(got.notes, [])
+        self.meet(cs, all_)
+
+    def test_a_drawn_path_follows_in_its_last_stretches(self):
+        model = house("IFC4")
+        cs = run(model, pipe([(0, 0, 0), (0, 0, 2), (3, 0, 2)], dict(TUBE, bend=0.1), ports={"flow": "along"}, name="P"), pipe([(3, 0, 2), (5, 0, 2)], ports={"flow": "along"}, name="Q"))
+        p, q = cs.refs["new-1"], cs.refs["new-2"]
+        run(model, {"tool": "connect_ports", "port": cs.own_ports(p)[1].GlobalId, "other": cs.own_ports(q)[0].GlobalId})
+        run(model, {"tool": "transform_elements", "ids": [q.GlobalId], "dx": 0.5, "dy": 0, "dz": 0.7, "follow": True})
+        self.assertEqual(self.ends(cs, p), [[0, 0, 0], [0, 0, 2.7], [3.5, 0, 2.7]])
+        self.assertAlmostEqual(cs.run_of(p)["bend"], 0.1, 6)
+        self.meet(cs, (p, q))
+        refused(self, model, "cannot be made longer", {"tool": "transform_elements", "ids": [q.GlobalId], "dx": 0, "dy": 1, "dz": 0, "follow": True})
+        self.assertEqual(rule_errors(model), [])
+
+    def test_a_tee_goes_along_its_straight_run(self):
+        model = house("IFC4X3")
+        cs = run(model, pipe([(0, 0, 2), (6, 0, 2)], ports={"flow": "along"}), pipe([(3, 2, 2), (3, 0.5, 2)], dict(TUBE, radius=0.03), name="Tap"),
+                 {"tool": "create_fitting", "kind": "tee", "segments": ["new-1", "new-2"], "length": 0.2})
+        a, tap, f = (cs.refs["new-%d" % i] for i in (1, 2, 3))
+        rest, = [x for x in model.by_type("IfcPipeSegment") if x not in (a, tap)]
+        run(model, {"tool": "transform_elements", "ids": [tap.GlobalId], "dx": 1, "dy": 0, "dz": 0, "follow": True})
+        self.assertEqual((self.ends(cs, a)[1][0], self.ends(cs, rest)), (3.9, [[4.1, 0, 2], [6, 0, 2]]))
+        self.meet(cs, (a, tap, f, rest))
+
+
 class FittingTest(unittest.TestCase):
     def test_a_bend(self):
         for schema in SCHEMAS:

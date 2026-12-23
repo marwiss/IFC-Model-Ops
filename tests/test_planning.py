@@ -2,6 +2,7 @@
 """The work's schedule and costs (1.58.0, catalogue 1.49.0): create_work_schedule, create_task, set_task_time and link_tasks with
 schedule_facts, and create_cost_schedule, create_cost_item and assign_cost with cost_facts, in all three schemas."""
 
+import datetime
 import importlib.util
 import os
 import sys
@@ -114,6 +115,25 @@ class ScheduleTest(Case):
         self.assertIsNone(walls.TaskTime.Completion, "a time two tasks share is made the task's own")
         self.assertEqual([core._iso_days(x) for x in ("P31D", "P2W", "PT12H", "-P1D", "P1M", "", None)], [31, 14, 0.5, -1, None, None, None])
 
+    def test_a_task_moved_as_a_whole(self):
+        """Its duration stays as it is written, in hours too, whether it is working time or not (P-1522, 1.82.0)."""
+        for schema in SCHEMAS[:2]:
+            for written, kind in (("PT4H", "WORKTIME"), ("PT40H", "WORKTIME"), ("PT40H", "ELAPSEDTIME"), ("P1M", "ELAPSEDTIME"), ("P14D", "NOTDEFINED")):
+                with self.subTest("%s %s %s" % (schema, written, kind)):
+                    model, cs = self.start(schema, self.OPS)
+                    walls = next(t for t in model.by_type("IfcTask") if t.Name == "Walls")
+                    tt = walls.TaskTime
+                    first, last = (datetime.date.fromisoformat(d[:10]) for d in (tt.ScheduleStart, tt.ScheduleFinish))
+                    tt.ScheduleDuration, tt.DurationType = written, kind
+                    cs.apply([{"tool": "create_work_calendar", "name": "Week", "work_times": [{"weekdays": [1, 2, 3, 4, 5]}]}])
+                    cs.apply([{"tool": "assign_work_calendar", "calendar": "Week", "ids": [walls.GlobalId]}])
+                    for days in (3, 0):
+                        first, last = first + datetime.timedelta(days), last + datetime.timedelta(days)
+                        cs.apply([{"tool": "set_task_time", "task": "Walls", "start": first.isoformat(), "finish": last.isoformat()}])
+                        self.assertEqual((tt.ScheduleStart[:10], tt.ScheduleDuration, tt.DurationType), (first.isoformat(), written, kind))
+                    cs.apply([{"tool": "set_task_time", "task": "Walls", "finish": (last + datetime.timedelta(1)).isoformat()}])
+                    self.assertNotEqual(tt.ScheduleDuration, written, "it got longer")
+
     def test_working_days(self):
         """A duration and a lag in working time are counted by the task's work calendar, and stay working time when it moves (1.77.0)."""
         week = [{"tool": "create_work_calendar", "name": "Week", "work_times": [{"weekdays": [1, 2, 3, 4, 5]}], "days_off": [{"start": "2027-05-06"}]},
@@ -207,6 +227,46 @@ class ScheduleTest(Case):
                 cs.apply([{"tool": "link_tasks", "from": "Walls", "to": "Slabs", "remove": True}])
                 self.assertEqual(after(), [])
                 self.assertEqual(rule_errors(model), [])
+
+    def test_move(self):
+        """A task moved with what is nested in it, into another task, to a schedule's root or before a task (1.81.0)."""
+        ops = [{"tool": "create_work_schedule", "name": "Main", "identification": "MS"}] + [
+            {"tool": "create_task", "name": n, "identification": n, "start": a, "finish": b, **({"parent": p} if p else {})}
+            for n, p, a, b in (("A", None, "2027-04-01", "2027-04-30"), ("B", "A", "2027-04-02", "2027-04-20"), ("C", "B", "2027-04-02", "2027-04-10"), ("D", None, "2027-05-01", "2027-05-31"), ("E", None, "2027-06-01", "2027-06-02"))]
+        ops += [{"tool": "create_work_schedule", "name": "Other", "identification": "O"}, {"tool": "link_tasks", "from": "C", "to": "E"}]
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs = self.start(schema, ops)
+
+                def tree():
+                    facts = cs.schedule_facts()
+                    names = {t["id"]: t["name"] for t in facts["tasks"]}
+                    below = lambda ids: [(names[i], below(k)) if (k := [t.GlobalId for t in cs.nested_under(model.by_guid(i), "IfcTask")]) else names[i] for i in ids]  # noqa: E731
+                    return {s["name"]: below(s["tasks"]) for s in facts["schedules"]}
+                rows = lambda: {t["name"]: [t[k] for k in ("id", "start", "finish", "duration", "after")] for t in cs.schedule_facts()["tasks"]}  # noqa: E731
+                kept, inner = rows(), ("B", ["C"])
+                for place, there in (({"parent": "D"}, {"Main": ["A", ("D", [inner]), "E"], "Other": []}),
+                                     ({"before": "A"}, {"Main": [inner, "A", "D", "E"], "Other": []}),
+                                     ({"before": "D"}, {"Main": ["A", inner, "D", "E"], "Other": []}),
+                                     ({"schedule": "Main"}, {"Main": ["A", "D", "E", inner], "Other": []}),
+                                     ({"schedule": "Other"}, {"Main": ["A", "D", "E"], "Other": [inner]}),
+                                     ({"parent": "A"}, {"Main": [("A", [inner]), "D", "E"], "Other": []})):
+                    cs.apply([{"tool": "move_task", "task": "B", **place}])
+                    self.assertEqual((tree(), rows()), (there, kept), place)
+                    self.assertEqual({t["schedule"] for t in cs.schedule_facts()["tasks"] if t["name"] in "BC"}, {next(s["id"] for s in cs.schedule_facts()["schedules"] if s["name"] == ("Other" if place == {"schedule": "Other"} else "Main"))})
+                    self.assertEqual(rule_errors(model), [])
+                self.assertTrue(any("'B' (2027-04-02 to 2027-04-20) lies outside 'D'" in n for n in cs.notes), cs.notes)
+                cs.apply([{"tool": "move_task", "task": "D", "before": "B"}, {"tool": "move_task", "task": "D", "before": "C"}])
+                self.assertEqual(tree()["Main"], [("A", [("B", ["D", "C"])]), "E"])
+                for place, words in (({"parent": "C"}, "into itself"), ({"parent": "B"}, "into itself"), ({"before": "C"}, "into itself"), ({"before": "B"}, "before itself"), ({"parent": "E"}, "its own whole"),
+                                     ({"parent": "A", "schedule": "Other"}, "give one of"), ({}, "give one of")):
+                    self.refused(cs, {"tool": "move_task", "task": "B", **place}, words)
+        # The schedules span their tasks, and working time is held against the calendar of the new place.
+        model, cs = self.start("IFC4", ops + [{"tool": "create_work_calendar", "name": "Week", "work_times": [{"weekdays": [1, 2, 3, 4, 5]}]}, {"tool": "create_work_calendar", "name": "All", "work_times": [{"weekdays": [1, 2, 3, 4, 5, 6, 7]}]},
+                                              {"tool": "assign_work_calendar", "calendar": "Week", "ids": ["new-1"]}, {"tool": "assign_work_calendar", "calendar": "All", "ids": ["new-7"]},
+                                              {"tool": "set_task_time", "task": "D", "worktime": True}, {"tool": "move_task", "task": "D", "schedule": "Other"}])
+        self.assertEqual([(s["name"], s["start"], s["finish"]) for s in cs.schedule_facts()["schedules"]], [("Main", "2027-04-01", "2027-06-02"), ("Other", "2027-05-01", "2027-05-31")])
+        self.assertTrue(any("'D' is 21 working days, and the work calendar of its new place has 31" in n for n in cs.notes), cs.notes)
 
     def test_plan_and_refusals(self):
         model, cs = self.start("IFC4X3_ADD2", [{"tool": "create_work_schedule", "name": "A", "plan": "Works", "start": "2027-01-01", "finish": "2027-12-31"},

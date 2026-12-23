@@ -138,7 +138,7 @@ class BoardsTest(unittest.TestCase):
                          element("IfcValve", storey=None, nested_in="new-2", at=[2, 2]))
                 unit, basin, tap = (cs.refs["new-%d" % n] for n in (1, 2, 3))
                 self.assertEqual((basin.Nests[0].RelatingObject, tap.Nests[0].RelatingObject), (unit, basin))
-                self.assertFalse(basin.ContainedInStructure)
+                self.assertEqual([x.ContainedInStructure[0].RelatingStructure.Name for x in (unit, basin, tap)], ["Plan 1"] * 3)
                 near(self, spans(basin), ((1.95, 2.25), (2.05, 2.35), (0.8, 0.9)))
                 run(model, {"tool": "transform_elements", "ids": [unit.GlobalId], "dx": 1, "dy": 0, "dz": 0})
                 near(self, spans(basin), ((2.95, 3.25), (2.05, 2.35), (0.8, 0.9)))

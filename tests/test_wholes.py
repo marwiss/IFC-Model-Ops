@@ -238,6 +238,39 @@ class AlikeTest(Wholes):
         cs.apply([{"tool": "update_alike_assemblies", "id": "new-4"}])
         self.assertIn("0 of the 1 other", cs.notes[-1], "alike now")
 
+    def test_mirrored_wholes(self):
+        """An assembly given to mirror_elements is mirrored part by part, with the assembly in it, and known as mirrored (1.80.0)."""
+        import ifcopenshell.geom
+        settings = ifcopenshell.geom.settings()
+        settings.set("use-world-coords", True)
+
+        def corners(e):
+            v = ifcopenshell.geom.create_shape(settings, e).geometry.verts
+            return sorted({(round(v[i], 3) + 0.0, round(v[i + 1], 3) + 0.0, round(v[i + 2], 3) + 0.0) for i in range(0, len(v), 3)})
+        model, cs = self.start({"tool": "create_wall", "storey": "Plan 0", "start": [0, 0], "end": [6, 0], "thickness": 0.2, "height": 2.7, "name": "W"},
+                               {"tool": "create_opening", "wall_id": "new-1", "offset": 1, "width": 0.9, "height": 2.1, "sill": 0, "fill": "door", "name": "D"},
+                               {"tool": "create_wall_framing", "id": "new-1", "name": "Frame"}, column("C", [7, 3], size=0.3), column("E", [2, 1]),
+                               {"tool": "create_assembly", "ids": ["new-1", "new-3", "new-4", "new-5"], "name": "F", "type_name": "F"},
+                               {"tool": "copy_elements", "ids": ["new-6"], "dx": 0, "dy": 0, "dz": 0})
+        first, other = cs.refs["new-6"], cs.refs["new-7"]
+
+        def leaves(whole):
+            return [x for p in core._ChangeSet.direct_parts(whole) for x in (leaves(p) if p.is_a("IfcElementAssembly") else [p])]
+        want = sorted((p.Name, sorted((x, -4 - y + 0.0, z) for x, y, z in corners(p))) for p in leaves(first))
+        cs.apply([{"tool": "mirror_elements", "ids": [other.id()], "start": [0, -2], "end": [1, -2]}])
+        got = sorted((p.Name, corners(p)) for p in leaves(other))
+        self.assertEqual([n for n, _ in got], [n for n, _ in want])
+        for (n, a), (_, b) in zip(got, want):
+            self.assertLess(max(min(max(abs(p[k] - q[k]) for k in range(3)) for q in b) for p in a), 0.003, n)
+        self.assertTrue(any("their own shapes are not mirrored" in n for n in cs.notes), cs.notes)
+        cs.apply([{"tool": "update_alike_assemblies", "id": "new-6"}])
+        self.assertIn("0 of the 1 other", cs.notes[-1])
+        self.assertIn("1 is mirrored", cs.notes[-1])
+        self.assertEqual(sorted((p.Name, corners(p)) for p in leaves(other)), got)
+        cs.apply([{"tool": "transform_elements", "ids": ["new-4"], "dx": 1, "dy": 1, "dz": 0}, {"tool": "update_alike_assemblies", "id": "new-6"}])
+        self.assertEqual(next(self.world(p) for p in leaves(other) if p.Name == "C"), [8, -8, 0])
+        self.sound(cs)
+
     def test_mirrored(self):
         """A copy whose parts were mirrored is made the mirror image again, not a turned copy (1.78.0)."""
         model, cs = self.start(column("A", [1, 1]), column("B", [4, 1]), column("C", [7, 3], size=0.3),

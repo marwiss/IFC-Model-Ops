@@ -66,6 +66,33 @@ class PropertyLineTest(unittest.TestCase):
         self.assertAlmostEqual(inner.distance(LineString([(20, 10), (10, 10)])), 3, 2)
         self.assertAlmostEqual(inner.distance(LineString([(10, 10), (10, 20)])), 1, 2)
 
+    def test_several_areas(self):
+        """A plot with a waist: one line round both areas, which follows the boundary and may be drawn anew in place (1.81.0)."""
+        waist = lambda x: [[0, 0], [20, 0], [20, 9], [x, 9], [x, 11], [20, 11], [20, 20], [0, 20], [0, 11], [8, 11], [8, 9], [0, 9]]  # noqa: E731
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs = made([dict(LINE, outline=waist(12)), dict(SETBACK, distances=[3])], schema)
+                a, line = cs.refs["new-1"], cs.refs["new-2"]
+                self.assertEqual(rule_errors(model), [])
+                boxes = lambda: sorted(tuple(f(p[i] for p in r) for f in (min, max) for i in (0, 1)) for r in core.ChangeSet(model).property_rings(line)[0])  # noqa: E731
+                self.assertEqual(boxes(), [(3, 3, 17, 6), (3, 14, 17, 17)])
+                guid = line.GlobalId
+                self.apply(model, {"tool": "edit_property_line", "id": a.GlobalId, "outline": [[p[0], p[1] + (1 if p[1] > 15 else 0)] for p in waist(12)]})
+                self.assertEqual(boxes(), [(3, 3, 17, 6), (3, 14, 17, 18)], "both follow, by the distance of the nearest")
+                self.apply(model, {"tool": "edit_property_line", "id": a.GlobalId, "outline": [[0, 0], [20, 0], [20, 20], [0, 20]]})
+                self.assertEqual((boxes(), line.GlobalId), ([(3, 3, 17, 17)], guid), "one area again")
+                self.apply(model, {"tool": "edit_property_line", "id": guid, "distances": [1, 2, 3, 4]})
+                self.assertEqual(boxes(), [(4, 1, 18, 17)])
+                self.apply(model, {"tool": "edit_property_line", "id": guid, "outline": [[1, 1], [5, 1], [5, 5], [1, 5]], "further_outlines": [[[7, 7], [9, 7], [9, 9], [7, 9]]], "boundary": ""})
+                self.apply(model, {"tool": "edit_property_line", "id": a.GlobalId, "outline": waist(12)})
+                self.assertEqual((boxes(), len(model.by_type("IfcRelAssignsToProduct"))), ([(1, 1, 5, 5), (7, 7, 9, 9)], 0), "it follows no boundary now")
+                self.apply(model, {"tool": "edit_property_line", "id": guid, "boundary": a.GlobalId, "distances": [3]})
+                self.assertEqual(boxes(), [(3, 3, 17, 6), (3, 14, 17, 17)])
+                for op, words in (({"id": guid, "outline": [[0, 0], [5, 0], [5, 5]], "further_outlines": [[[1, 0], [5, 0], [5, 5]]]}, "lie on each other"), ({"id": a.GlobalId, "distances": [1]}, "are a setback line's"),
+                                  ({"id": a.GlobalId, "outline": [[0, 0], [5, 0], [5, 5]], "further_outlines": [[[7, 0], [9, 0], [9, 5]]]}, "areas of a setback line"), ({"id": guid, "boundary": "", "distances": [1]}, "give boundary")):
+                    with self.assertRaisesRegex(core.DataspatiumError, words):
+                        core.ChangeSet(model).apply([dict(op, tool="edit_property_line")])
+
     def test_refused(self):
         model, cs = made([dict(LINE, outline=PLOT), dict(SETBACK, distances=[4.5]), dict(LINE, points=[[0, 0], [5, 0]])])
         for op, words in ((dict(SETBACK, distances=[1, 2]), "one for each of its 4 sides"), (dict(SETBACK, distances=[11]), "leave nothing"), (dict(SETBACK, distances=[0]), "at least one is above 0"),

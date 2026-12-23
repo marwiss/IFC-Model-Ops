@@ -205,6 +205,25 @@ class FramingTest(unittest.TestCase):
         self.assertEqual(rule_errors(model), [])
 
 
+    def test_at_joined_corners(self):
+        """The frames of upright walls that meet follow the walls' joined bodies, whichever join, and do not lie in each other (1.80.0)."""
+        for schema in SCHEMAS:
+            for join in (None, "mitre", "butt"):
+                with self.subTest(schema, join=join):
+                    model = house(schema)
+                    ops = [dict(wall((0, 0), (6, 0)), thickness=0.2, height=2.5), dict(wall((6, 0), (6, 5)), thickness=0.2, height=2.5)]
+                    ops += [{"tool": "join_walls", "ids": ["new-1", "new-2"], "join": join}] if join else []
+                    cs = run(model, *ops, {"tool": "create_wall_framing", "id": "new-1"}, {"tool": "create_wall_framing", "id": "new-2"})
+                    frames = [[box(p) for p in cs.refs[r].IsDecomposedBy[0].RelatedObjects] for r in ("new-3", "new-4")]
+                    self.assertFalse(overlaps(frames[0] + frames[1]))
+                    for w, parts in zip(("new-1", "new-2"), frames):
+                        a, b = box(cs.refs[w])
+                        self.assertTrue(all(lo[k] > a[k] - 0.002 and hi[k] < b[k] + 0.002 for lo, hi in parts for k in range(3)))
+                    self.assertEqual(sum("as it is joined" in n for n in cs.notes), 2, cs.notes)
+                    self.assertEqual(rule_errors(model), [])
+        model = house("IFC4")
+        self.assertFalse(any("as it is joined" in n for n in run(model, dict(wall((0, 0), (6, 0)), thickness=0.2), {"tool": "create_wall_framing", "id": "new-1"}).notes), "nothing said of a wall that stands alone")
+
     def test_under_a_roof(self):
         """A gable wall's plates follow both slopes and meet under the ridge, and its studs are cut to them; under one slope across it the
         frame stays flat below it (1.78.0)."""
@@ -281,6 +300,50 @@ class FramingTest(unittest.TestCase):
             (a, b), inside = box(cs.refs[w]), [box(p) for p in cs.refs[f].IsDecomposedBy[0].RelatedObjects]
             self.assertTrue(all(lo[k] > a[k] - 0.002 and hi[k] < b[k] + 0.002 for lo, hi in inside for k in range(3)))
         self.assertTrue(any("square" in n for n in cs.notes), cs.notes)
+
+    def test_slanting_ends_and_curves(self):
+        """A leaning wall's frame ends in a stud along its slanting end, and a curved wall's stands along the arc (1.80.0)."""
+        for schema in SCHEMAS:
+            for slant in (-25, 25):
+                with self.subTest(schema, slant=slant):
+                    model = house(schema)
+                    lean = {"thickness": 0.12, "height": 2.5, "slant": slant}
+                    cs = run(model, dict(wall((0, 0), (6, 0)), **lean), dict(wall((6, 0), (6, 5)), **lean), {"tool": "join_walls", "ids": ["new-1", "new-2"], "join": "mitre"},
+                             {"tool": "create_wall_framing", "id": "new-1", "top_plates": 2}, {"tool": "create_wall_framing", "id": "new-2"})
+                    for w, r in (("new-1", "new-3"), ("new-2", "new-4")):
+                        parts = cs.refs[r].IsDecomposedBy[0].RelatedObjects
+                        self.assertEqual(sum(p.Name == "End stud" for p in parts), 1)
+                        self.clear(parts)
+                        (a, b), all_ = box(cs.refs[w]), [v for p in parts for v in measure(p)[1]]
+                        for k in range(3):
+                            self.assertGreaterEqual(min(v[k] for v in all_), a[k] - 0.002)
+                            self.assertLessEqual(max(v[k] for v in all_), b[k] + 0.002)
+                        k = 0 if w == "new-1" else 1  # the farthest the frame goes at the corner is near the farthest of the wall's inner side
+                        far = (max(v[0] for v in all_), b[0]) if k == 0 else (a[1], min(v[1] for v in all_))
+                        self.assertLess(far[1] - far[0], 0.2)
+                    self.assertEqual(rule_errors(model), [])
+            with self.subTest(schema, form="curved"):
+                import shapely
+                model = house(schema)
+                c = math.cos(math.radians(45)) * 4
+                for start, end in (((4, 0), (0, 4)), ((0, 4), (4, 0))):
+                    cs = run(model, dict(wall(start, end), thickness=0.12, height=2.5, through=[c, c]),
+                             {"tool": "create_opening", "wall_id": "new-1", "offset": 1, "width": 0.9, "height": 2.1, "sill": 0},
+                             {"tool": "create_opening", "wall_id": "new-1", "offset": 3.5, "width": 1.2, "height": 1.2, "sill": 0.9},
+                             {"tool": "create_wall_framing", "id": "new-1"})
+                    parts = cs.refs["new-4"].IsDecomposedBy[0].RelatedObjects
+                    count = collections.Counter(p.Name for p in parts)
+                    self.assertEqual({k: count[k] for k in ("King stud", "Trimmer", "Header", "Sill", "Bottom plate", "Top plate")},
+                                     {"King stud": 4, "Trimmer": 4, "Header": 2, "Sill": 1, "Bottom plate": 2, "Top plate": 1})
+                    for p in parts:
+                        for v in measure(p)[1]:
+                            self.assertTrue(3.939 < math.hypot(v[0], v[1]) < 4.061 and -0.001 < v[2] < 2.501, (p.Name, v))
+                    studs = [shapely.MultiPoint([v[:2] for v in measure(p)[1]]).convex_hull for p in parts if p.Name in ("Stud", "King stud", "Trimmer")]
+                    self.assertGreater(len(studs), 12)
+                    self.assertAlmostEqual(sum(p.area for p in studs), shapely.union_all(studs).area, 5)
+                    plate = next(p for p in parts if p.Name == "Top plate")
+                    self.assertAlmostEqual(measure(plate)[0], 0.12 * 0.045 * 4 * math.pi / 2, 3)
+                    self.assertEqual(rule_errors(model), [])
 
 
 def centre(e):

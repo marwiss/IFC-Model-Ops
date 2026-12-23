@@ -2084,7 +2084,7 @@
   }
  ],
  "made_with": {
-  "core": "1.79.0",
+  "core": "1.82.0",
   "ifcopenshell": "0.9.0.post1",
   "python": "3.13"
  },
@@ -2101,9 +2101,9 @@
    "IfcDistributionPort": 8,
    "IfcDoor": 1,
    "IfcElementAssembly": 1,
-   "IfcElementQuantity": 67,
+   "IfcElementQuantity": 68,
    "IfcMaterial": 5,
-   "IfcMember": 31,
+   "IfcMember": 32,
    "IfcOpeningElement": 1,
    "IfcPipeFitting": 1,
    "IfcPipeSegment": 3,
@@ -2121,7 +2121,7 @@
    "IfcRelConnectsPorts": 3,
    "IfcRelContainedInSpatialStructure": 2,
    "IfcRelDeclares": 1,
-   "IfcRelDefinesByProperties": 76,
+   "IfcRelDefinesByProperties": 77,
    "IfcRelDefinesByType": 2,
    "IfcRelFillsElement": 1,
    "IfcRelNests": 5,
@@ -2373,12 +2373,12 @@
     "material": "C24",
     "quantities": {
      "Qto_MemberBaseQuantities.CrossSectionArea": 0.009,
-     "Qto_MemberBaseQuantities.GrossSurfaceArea": 2.958,
-     "Qto_MemberBaseQuantities.GrossVolume": 0.054,
-     "Qto_MemberBaseQuantities.Length": 6.0,
-     "Qto_MemberBaseQuantities.NetSurfaceArea": 2.958,
-     "Qto_MemberBaseQuantities.NetVolume": 0.054,
-     "Qto_MemberBaseQuantities.OuterSurfaceArea": 2.94
+     "Qto_MemberBaseQuantities.GrossSurfaceArea": 3.007,
+     "Qto_MemberBaseQuantities.GrossVolume": 0.055,
+     "Qto_MemberBaseQuantities.Length": 6.1,
+     "Qto_MemberBaseQuantities.NetSurfaceArea": 3.007,
+     "Qto_MemberBaseQuantities.NetVolume": 0.055,
+     "Qto_MemberBaseQuantities.OuterSurfaceArea": 2.989
     },
     "properties": {}
    },
@@ -2868,6 +2868,23 @@
     "properties": {}
    },
    {
+    "element": "IfcMember Stud",
+    "predefined_type": "STUD",
+    "storey": "Plan 1",
+    "type": null,
+    "material": "C24",
+    "quantities": {
+     "Qto_MemberBaseQuantities.CrossSectionArea": 0.009,
+     "Qto_MemberBaseQuantities.GrossSurfaceArea": 1.297,
+     "Qto_MemberBaseQuantities.GrossVolume": 0.023,
+     "Qto_MemberBaseQuantities.Length": 2.61,
+     "Qto_MemberBaseQuantities.NetSurfaceArea": 1.297,
+     "Qto_MemberBaseQuantities.NetVolume": 0.023,
+     "Qto_MemberBaseQuantities.OuterSurfaceArea": 1.279
+    },
+    "properties": {}
+   },
+   {
     "element": "IfcMember Top plate",
     "predefined_type": "PLATE",
     "storey": "Plan 1",
@@ -2875,12 +2892,12 @@
     "material": "C24",
     "quantities": {
      "Qto_MemberBaseQuantities.CrossSectionArea": 0.009,
-     "Qto_MemberBaseQuantities.GrossSurfaceArea": 2.958,
-     "Qto_MemberBaseQuantities.GrossVolume": 0.054,
-     "Qto_MemberBaseQuantities.Length": 6.0,
-     "Qto_MemberBaseQuantities.NetSurfaceArea": 2.958,
-     "Qto_MemberBaseQuantities.NetVolume": 0.054,
-     "Qto_MemberBaseQuantities.OuterSurfaceArea": 2.94
+     "Qto_MemberBaseQuantities.GrossSurfaceArea": 3.007,
+     "Qto_MemberBaseQuantities.GrossVolume": 0.055,
+     "Qto_MemberBaseQuantities.Length": 6.1,
+     "Qto_MemberBaseQuantities.NetSurfaceArea": 3.007,
+     "Qto_MemberBaseQuantities.NetVolume": 0.055,
+     "Qto_MemberBaseQuantities.OuterSurfaceArea": 2.989
     },
     "properties": {}
    },
@@ -4699,14 +4716,20 @@
    [
     57,
     15,
-    "IfcRelAggregates",
+    "IfcMember",
     "1HMqfkgLQ5Iuichc$73dNT"
    ],
    [
     57,
     16,
-    "IfcRelAssociatesMaterial",
+    "IfcRelAggregates",
     "0s5$8spQkD6AZQUJhV4l6S"
+   ],
+   [
+    57,
+    17,
+    "IfcRelAssociatesMaterial",
+    "3dkYc6x4_0h9zsP43r49U2"
    ],
    [
     58,
@@ -5475,6 +5498,18 @@
     116,
     "IfcRelDefinesByProperties",
     "0ha_7PiTc5xQaJwImoM5ZH"
+   ],
+   [
+    0,
+    117,
+    "IfcElementQuantity",
+    "1o7omf4lUErR3ugfPiaoWx"
+   ],
+   [
+    0,
+    118,
+    "IfcRelDefinesByProperties",
+    "0Qp2ahUNcCNvz_bOmwygv4"
    ]
   ]
  }
