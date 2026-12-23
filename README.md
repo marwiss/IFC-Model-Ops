@@ -812,7 +812,8 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Quantities in sets of any name** (1.65.0): `remove_properties` takes quantities out of a set whatever its name, such as `BaseQuantities`.
 - **The catalogue's lengths and counts everywhere** (1.67.0): a reinforcing bar's mark and shape code, a load group's purpose, a layer's
   role, a quantity's method, a cost's category in a resource and a material's version are shortened to 200 characters with a note, as
-  names are; a surface along a path or an outline has at most 500 points, and a calendar's weekdays at most seven.
+  names are; a field a step gives and the operation does without, such as a width for a wall's type or `at` for a standing polygon, is named
+  in a note instead of passed over; a surface along a path or an outline has at most 500 points, and a calendar's weekdays at most seven.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

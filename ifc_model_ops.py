@@ -1086,6 +1086,47 @@ OPERATION_FIELDS = {
 # ---- the operations' fields: end ----
 
 
+class _Given(dict):
+    """A step's fields, which remembers the ones the operation has read (unused_fields); one that goes through them all, as a copy
+    does, has read them all."""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.read = set()
+
+    def __getitem__(self, key):
+        self.read.add(key)
+        return super().__getitem__(key)
+
+    def get(self, key, default=None):
+        self.read.add(key)
+        return super().get(key, default)
+
+    def __iter__(self):
+        self.read.update(super().keys())
+        return super().__iter__()
+
+    def keys(self):
+        self.read.update(super().keys())
+        return super().keys()
+
+    def items(self):
+        self.read.update(super().keys())
+        return super().items()
+
+    def values(self):
+        self.read.update(super().keys())
+        return super().values()
+
+    def given(self):
+        """The fields' names, without counting as read."""
+        return list(super().keys())
+
+    def plain(self, key):
+        """A field's value, without counting as read."""
+        return super().get(key)
+
+
 def _operation_fields(text):
     """A row of OPERATION_FIELDS read: {field: (the longest text or None, the fields of its objects or None)}."""
     out, stack, at = {}, [], 0
@@ -5396,7 +5437,9 @@ class _Many:
             try:
                 if not isinstance(item, dict) or "tool" in item or "tool" in common:
                     raise DataspatiumError("an item is an object of %s's fields, without tool" % name)
-                getattr(self, "op_" + name)(self.checked_fields({**common, **item}, name))
+                given = self.checked_fields({**common, **item}, name)
+                getattr(self, "op_" + name)(given)
+                self.unused_fields(given, name)
             except DataspatiumError as exc:
                 exc.args = ("items[%d]: %s" % (i, exc),)  # the same error, so that its global_id stays
                 raise
@@ -18495,6 +18538,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         turns = abs(math.remainder(angle, 360.0)) >= 1e-9
         if op.get("about") is not None:
             about = _cs_xy(op.get("about"), "about")
+            if not turns:
+                self.note_once("copy_elements: about given but not used here: without angle the copies are not turned")
         elif turns:
             raise DataspatiumError("about is missing: the copies turn about the vertical line through a point [x, y] (metres) in the storey's plane")
         given, group = [], []
@@ -21592,6 +21637,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             site.Name = site_name
         self.touch(site)
         if crs is None:
+            if rotation:
+                self.note_once("set_site: rotation given but not used here: it turns the model on the map, which needs a crs")
             return
         if self.m.schema == "IFC2X3":
             self.conversion_sets({"eastings": eastings, "northings": northings, "height": 0.0 if elevation is None else elevation,
@@ -26742,6 +26789,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             if old and category:
                 self.notes.append("type %s: IFC2X3 has no material categories, so it was left out" % name)
             self.associate(t, self.named_material(material, None if old else category))
+        elif category:
+            self.note_once("define_type: material_category given but not used here: it is the category of material, which is not given")
         if kind == "door":
             self.door_geometry(t, op)
         elif kind == "window":
@@ -29088,6 +29137,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             return self.local_placement(storey, whole, *shape["path"][0], *[round(c, 12) + 0.0 for c in shape["heading"]])
         z = _cs_num(op, "z", 0.0)
         if shape["profile"] == "polygon":
+            left = [k for k in ("at", "rotation") if op.get(k) not in (None, 0, [0, 0], [0.0, 0.0])]
+            if left:
+                self.note_once("create_element: %s given but not used here: a polygon's outline lies in the storey's plane as it is" % " and ".join(left))
             return self.local_placement(storey, whole, 0.0, 0.0, z, 1.0, 0.0)
         x, y = _cs_xy(op.get("at"), "at")
         a = math.radians(_cs_num(op, "rotation", 0.0, unit="degrees"))
@@ -33242,7 +33294,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             unknown = [str(k) for k in value if k not in known and not (k == "tool" and not where)]
             if unknown:
                 raise DataspatiumError("%s takes no field %s; its fields are %s" % (name + (": " + where if where else ""), ", ".join(unknown), ", ".join(known)))
-            out = dict(value)
+            out = _Given(value)
             for key, v in value.items():
                 most, inner = known.get(key, (None, None))
                 at = (where + "." if where else "") + str(key)
@@ -33255,6 +33307,27 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                     self.note_once("%s: %s was longer than %d characters and is shortened to them: %s..." % (name, at, most, v.strip()[:40]))
             return out
         return held(op, row, "")
+
+    def unused_fields(self, op, name):
+        """A note of the fields a step gave a value and the operation never read (1.67.0): it does without them here, such as a door's
+        width for a wall's type, and says so instead of letting the one who gave them think that they count. Null, 0, false and
+        what is empty say nothing and are left out. An operation that reads a field and does without it says so itself."""
+        def unread(value, where):
+            if isinstance(value, _Given):
+                for key in value.given():
+                    v = value.plain(key)
+                    if v is None or v is False or v == 0 or v == "" or v == [] or v == {}:
+                        continue
+                    if key not in value.read:
+                        yield where + str(key)
+                    else:
+                        yield from unread(v, where + str(key) + ".")
+            elif isinstance(value, list):
+                for i, x in enumerate(value):
+                    yield from unread(x, "%s[%d]." % (where[:-1], i))
+        fields = [x for x in unread(op, "") if x != "tool"]
+        if fields:
+            self.note_once("%s: %s given but not used here" % (name, ", ".join(fields[:12]) + (" and %d more" % (len(fields) - 12) if len(fields) > 12 else "")))
     # ---- the catalogue's fields and lengths (P-403): end -----------------------------------------------------------------------
 
     def apply_all(self, ops):
@@ -33266,7 +33339,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             mark = self.step_mark()
             try:
                 with self.deriving(self.steps_done + 1):
-                    fn(self.checked_fields(op, name))
+                    given = self.checked_fields(op, name)
+                    fn(given)
+                    self.unused_fields(given, name)
                     self.owner_copies(mark["top"])
             except DataspatiumError as exc:
                 exc.args = ("step %d (%s): %s" % (i + 1, name, exc),)  # the same error, so that its global_id stays
