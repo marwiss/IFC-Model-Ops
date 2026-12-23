@@ -40,7 +40,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.86.0"
+__version__ = "1.86.1"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -18970,6 +18970,10 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
     Since 1.86.0 (catalogue 1.75.0), with no new operation, a changed behaviour:
         follow of transform_elements and edit_element goes on through the network: what does not lie along the move goes along whole, and the
         first segment that does takes it up; what keeps its place, or another party answers for, refuses it (flow_following).
+
+    Since 1.86.1 (catalogue 1.75.0), a changed behaviour:
+        a wall's Axis is written in Plan/Axis only when the file has a Plan context, else in Model/Axis (wall_axis_context); a client gives a
+        new model its Plan context from the start with new_plan_contexts.
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
@@ -19595,9 +19599,13 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         return self._axis
 
     def wall_axis_context(self):
-        """The sub-context of the walls' 'Axis' representations (Plan/Axis/GRAPH_VIEW), a line in the plan, where Bonsai looks for it
-        when it splits or rounds walls (P-1456, 1.82.0). A wall drawn before keeps its own; every reader here finds an Axis by its identifier alone."""
+        """The sub-context of the walls' 'Axis' representations: Plan/Axis/GRAPH_VIEW, a line in the plan, where Bonsai looks for it
+        when it splits or rounds walls (P-1456, 1.82.0), in a file that has a Plan context, else Model/Axis (P-1725, 1.86.1): a Plan context
+        made for a wall changes IfcProject.RepresentationContexts, and two people who each draw a wall in the same version would both do that,
+        a conflict in a three-way merge. A wall drawn before keeps its own; every reader here finds an Axis by its identifier alone."""
         if self._wall_axis is None:
+            if self.plan_root() is None:
+                return self.axis_context()
             import ifcopenshell.api.context
             self._wall_axis = next((c for c in self.m.by_type("IfcGeometricRepresentationSubContext") if (c.ContextIdentifier or "") == "Axis" and (c.ContextType or "") == "Plan"), None) or (
                 ifcopenshell.api.context.add_context(self.m, context_type="Plan", context_identifier="Axis", target_view="GRAPH_VIEW", parent=self.plan_context()))
@@ -30023,10 +30031,21 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
             self.keep_to(e, boundary)
         self.register(e, site)
 
+    def plan_root(self):
+        """The Plan context the file has (not a sub-context), or None."""
+        return next((c for c in self.m.by_type("IfcGeometricRepresentationContext", False) if (c.ContextType or "") == "Plan"), None)
+
+    def new_plan_contexts(self):
+        """The contexts of a new model's plan (1.86.1): Plan with its sub-contexts Axis, the walls' lines, and Annotation, what is drawn in the
+        plan. They are there from the start, so that no step has to add one to the project beside its own work (wall_axis_context)."""
+        self.plan_context()
+        self.wall_axis_context()
+        self.plan_annotation_context()
+
     def plan_context(self):
         """The Plan context, made when the file has none; one made here gets the map conversion the model context has, so that every
         context has the same one (buildingSMART's rule GRF001)."""
-        plan = next((c for c in self.parent_contexts() if (c.ContextType or "") == "Plan"), None)
+        plan = self.plan_root()
         if plan is None:
             self.model_context()
             plan = self.root_context("Plan", None)  # with the precision and the true north of the model's own (1.67.0)
@@ -41503,7 +41522,7 @@ IFC_NEW_SCHEMAS = ("IFC4X3_ADD2", "IFC4", "IFC2X3")
 def new_model(schema="IFC4X3_ADD2", project="Project", site="Site", building="Building"):
     """A new model as a client starts one and as the conformance cases start from (conformance/README.md): an IfcProject in metres,
     square metres, cubic metres and radians, the Model context with its Body and Axis sub-contexts, and an IfcSite with an
-    IfcBuilding, each placed at the origin, without a storey. IFC4X3_ADD2 or IFC4; IFC2X3 needs an owner history on every IfcRoot,
+    IfcBuilding, each placed at the origin, without a storey. A client may add the plan's contexts (new_plan_contexts). IFC4X3_ADD2 or IFC4; IFC2X3 needs an owner history on every IfcRoot,
     which names the application, and so is the host's to make."""
     import ifcopenshell.api.aggregate
     import ifcopenshell.api.context
