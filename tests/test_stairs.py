@@ -117,6 +117,32 @@ class BoardsTest(unittest.TestCase):
                     self.assertFalse([p for p in el.get_parts(stair) if p.is_a("IfcMember")])
                     self.assertEqual(rule_errors(model), [])
 
+    def test_the_ends_of_the_rails(self):
+        """start and end of a railing along a stair: down to the tread or the floor above, out to the flight's side, or open (P-1645)."""
+        for schema in SCHEMAS:
+            for turn in ({}, {"turn": "left", "first": 4}):
+                with self.subTest("%s %s" % (schema, turn)):
+                    model = house(schema)
+                    rails = lambda **ends: element("IfcRailing", storey=None, part_of="new-1", railing=dict({"path": None, "height": 0.9, "rail": 0.04, "sides": "both", "inset": 0.06}, **ends))  # noqa: E731
+                    cs = run(model, element("IfcStair", at=[0, 0], stair=dict(STEPS, **turn)), rails(), rails(start="floor", end="wall"))
+                    plain, ended = ([i.Directrix for i in next(r for r in cs.refs[k].Representation.Representations if r.RepresentationIdentifier == "Body").Items if i.is_a("IfcSweptDiskSolid")]
+                                    for k in ("new-2", "new-3"))
+                    at = lambda line: [[c * cs.scale for c in p.Coordinates] for p in line.Points]  # noqa: E731
+                    self.assertEqual((len(plain), len(ended)), (2, 2))
+                    for a, b in zip(map(at, plain), map(at, ended)):
+                        self.assertEqual(len(b), len(a) + 2)
+                        self.assertEqual(b[1:-1], a)
+                        self.assertAlmostEqual(math.dist(b[0], b[1]), 0.88, 6)
+                        self.assertEqual(b[0][:2], b[1][:2])
+                        self.assertAlmostEqual(math.dist(b[-1], b[-2]), 0.06, 6)
+                        self.assertAlmostEqual(b[-1][2], b[-2][2], 9)
+                    self.assertAlmostEqual(math.dist(at(ended[0])[-1], at(ended[1])[-1]), STEPS["width"], 6, "at the flight's two sides")
+                    self.assertEqual(rule_errors(model), [])
+        model = house("IFC4")
+        for words, rl in (("wall or floor or open", {"path": None, "start": "up"}), ("at least 0.01 m", {"path": None, "inset": 0, "end": "wall"}), ("with path null", {"path": [[0, 0], [1, 0]], "end": "floor"}),
+                          ("ends in railing.wall", {"path": [[0, 0], [1, 0]], "wall": {"start": "wall"}, "end": "floor"})):
+            refused(self, model, words, element("IfcStair", at=[0, 0], stair=STEPS), element("IfcRailing", storey=None if rl["path"] is None else "Plan 1", part_of="new-1" if rl["path"] is None else None, railing=rl))
+
     def test_railing_form_and_refusals(self):
         model = house("IFC4")
         stair = run(model, element("IfcStair", at=[0, 0], stair=dict(STEPS, stringers={"thickness": 0.06, "sides": "left", "depth": 0.3}))).refs["new-1"]
