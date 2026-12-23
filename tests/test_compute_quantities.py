@@ -107,6 +107,23 @@ class ComputeQuantities(unittest.TestCase):
             self.assertTrue(any(r["id"] == box.id() for r in cs.changed.values()), schema + ": the box is changed")
             self.assertTrue(any(n.startswith("quantities measured on ") for n in cs.notes), cs.notes)
 
+    def test_beside_a_project_library(self):
+        """A file in millimetres with a project library, of which IfcOpenShell 0.9.0 reads no units, is measured as without it (1.66.0)."""
+        for schema in ("IFC4", "IFC4X3_ADD2"):
+            found = []
+            for library in (False, True):
+                m = self.house(schema)
+                proxy(m, "Box", 2.0, 1.0, 0.5)
+                core.ChangeSet(m).apply([{"tool": "set_units", "length": "mm", "area": "m2", "volume": "m3", "angle": "deg", "convert": True}])
+                if library:
+                    m.create_entity("IfcProjectLibrary", ifcopenshell.guid.new(), Name="Types")
+                strip_quantities(m)
+                core.ChangeSet(m).apply([{"tool": "compute_quantities", "ids": None}])
+                found.append({(e.Name, s, k): round(v, 5) for e in m.by_type("IfcElement") for s, q in el.get_psets(e, qtos_only=True).items()
+                              for k, v in q.items() if k != "id" and isinstance(v, float)})
+            self.assertTrue(found[0], schema)
+            self.assertEqual(found[1], found[0], schema)
+
     def test_measuring_leaves_the_topology_alone(self):
         """Measuring alone neither bounds the spaces anew nor sets IsExternal."""
         m = core.new_model("IFC4X3_ADD2")

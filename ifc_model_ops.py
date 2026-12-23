@@ -39,7 +39,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.65.0"
+__version__ = "1.66.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1442,6 +1442,8 @@ class _WallForms:
     def set_end(self, w, k, points, dry=False):
         """Move the end k of a wall's body so that its faces end at points {side: (x, y)} of the world's plan (file units); False, with
         nothing moved, when a face would be shorter than a centimetre. dry only checks."""
+        if not dry:
+            self.own_wall(w)
         form, back = self.wall_ends(w), _cs_invert(w["m"])
         local = {s: _cs_at(back, (p[0], p[1], w["m"][3][2])) for s, p in points.items()}
         least = self.u(self.MIN_WALL)
@@ -1469,6 +1471,7 @@ class _WallForms:
 
     def reset_end(self, w, k):
         """Let a wall's body end square at its Axis's end k again, without the planes that cut a leaning wall there."""
+        self.own_wall(w)
         form = self.wall_ends(w)
         if form["ends"]:
             high = (k == 1) == self.forward(w)
@@ -1500,6 +1503,8 @@ class _WallForms:
 
     def cut_local(self, w, k, q, n, dry=False):
         """cut_by_plane with the plane in the wall's own coordinates."""
+        if not dry:
+            self.own_wall(w)
         form = self.wall_ends(w)
         high = (k == 1) == self.forward(w)
         if abs(n[0]) < 0.05:
@@ -3059,6 +3064,7 @@ class _SolidForms:
 
     def clippable(self, e):
         """The Body representation of an element clip_elements may clip; else a refusal."""
+        self.own_shape(e)
         rep = getattr(e, "Representation", None)
         bodies = [r for r in (rep.Representations if rep is not None else ()) if (r.RepresentationIdentifier or "") == "Body"]
         why = None
@@ -3483,8 +3489,6 @@ class _SolidForms:
             why = "it is in no storey, or its placement cannot be read"
         elif len(pts) < 3:
             why = "its body is not one outline of straight edges in a sloping plane, extruded straight up or down"
-        elif len(getattr(slab.Representation, "ShapeOfProduct", None) or ()) > 1:
-            why = "it shares its shape with other elements"
         if why:
             raise self.cannot(slab, why, "create_slab")
         rel = _cs_compose(_cs_invert(S), P)
@@ -5639,8 +5643,6 @@ class _Shapes:
             why = "its shape is its type's, so the type's shape changes with it for every element of the type (edit_type, or change_type for another type)"
         elif item.is_a() != "IfcExtrudedAreaSolid":
             why = "its body is not one extruded profile"
-        elif len(getattr(e.Representation, "ShapeOfProduct", None) or ()) > 1:
-            why = "it shares its shape with other elements"
         else:
             local = _cs_unit([float(c) for c in item.ExtrudedDirection.DirectionRatios])
             M = _cs_compose(_cs_compose(_cs_invert(S), P), _cs_axes(item.Position))
@@ -9323,6 +9325,96 @@ class _Structures:
             return self.m.create_entity("IfcRelAssignsToGroupByFactor", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=[item], RelatingGroup=group, Factor=float(factor))
         return self.relate("IfcRelAssignsToGroup", group, "RelatingGroup", "RelatedObjects", [item])
 
+    # -- the building's coordinates, which are given and read, and the analysis model's own, which the file has
+    @staticmethod
+    def served_by(model):
+        return [b for r in getattr(model, "ServicesBuildings", None) or () for b in r.RelatedBuildings] + [r.RelatingStructure for r in getattr(model, "ReferencedInStructures", None) or ()]
+
+    def in_building(self, model, item=None):
+        """The axes and the origin (file units) of an item's coordinates, or of the model's, in the building the model serves, or in the
+        file's only one; None when they are the building's own, or when one of the two placements cannot be followed."""
+        if model is None:
+            return None
+        home = next(iter(self.served_by(model)), None)
+        if home is None:
+            every = self.m.by_type("IfcBuilding")
+            if len(every) != 1:
+                return None
+            home = every[0]
+        if not home.is_a("IfcBuilding"):
+            return None
+        items = [item] if item is not None else self.items_of(model)
+        own = next((i.ObjectPlacement for i in items if i.ObjectPlacement is not None), None) or getattr(model, "SharedPlacement", None)
+        if item is None:
+            own = getattr(model, "SharedPlacement", None) or own
+        if own is None and (item is None or not self.items_of(model)):
+            return None
+        frame, base = _cs_placement(own), _cs_placement(home.ObjectPlacement)
+        if frame is None or base is None:
+            return None
+        m = _cs_compose(_cs_invert(base), frame)
+        same = all(abs(a - (i == j)) < 1e-9 for i, v in enumerate(m[:3]) for j, a in enumerate(v)) and all(abs(c * self.scale) < 1e-9 for c in m[3])
+        return None if same else m
+
+    def to_building(self, m, p):
+        """A point in metres of coordinates with in_building's axes, in the building's."""
+        return p if m is None or p is None else tuple(round(c * self.scale, 7) + 0.0 for c in _cs_at(m, [self.u(c) for c in p]))
+
+    def from_building(self, m, p):
+        return p if m is None or p is None else tuple(c * self.scale for c in _cs_at(_cs_invert(m), [self.u(c) for c in p]))
+
+    @staticmethod
+    def turned_to(m, v, back=False):
+        """A direction, a force or a moment of the model's axes in the building's, or `back` from them."""
+        return v if m is None or v is None else [float("%.9g" % (round(c, 9) + 0.0)) for c in _cs_turn(_cs_invert(m) if back else m, v)]
+
+    def held_in_building(self, m, node):
+        """A node's support in the building's axes: the condition's own are the node's ConditionCoordinateSystem or the model's. The dofs
+        with None where the support holds along slanting axes, which no x, y and z of the building say."""
+        held, axes = self.read_condition(node.AppliedCondition), getattr(node, "ConditionCoordinateSystem", None)
+        if axes is not None:
+            turn = _cs_axes(axes)
+            m = turn if m is None else _cs_compose(m, turn)
+        if held is None or m is None:
+            return held
+        out = {}
+        for part in (self.DOFS[:3], self.DOFS[3:]):
+            kinds = list(dict.fromkeys((type(held[d]).__name__, held[d]) for d in part))
+            number = [kinds.index((type(held[d]).__name__, held[d])) for d in part]
+            full = [[sum(m[k][i] * number[k] * m[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
+            for i, d in enumerate(part):
+                out[d] = None if any(abs(full[i][j]) > 1e-6 for j in range(3) if i != j) else kinds[int(round(full[i][i]))][1]
+        return out
+
+    def condition_axes(self, m, node, dofs):
+        """The node's ConditionCoordinateSystem set to the building's axes, where the model has others and the support tells them apart."""
+        old = getattr(node, "ConditionCoordinateSystem", None)
+        if hasattr(node, "ConditionCoordinateSystem"):
+            node.ConditionCoordinateSystem = None
+            self.drop(old)
+        if m is None or not any(dofs.values()):
+            return dofs
+        back = _cs_invert(m)
+        if all(len({(type(dofs[d]).__name__, dofs[d]) for d in part}) == 1 for part in (self.DOFS[:3], self.DOFS[3:])):
+            return dofs
+        if hasattr(node, "ConditionCoordinateSystem"):
+            node.ConditionCoordinateSystem = self.matrix_axis([list(v) for v in back[:3]] + [[0.0, 0.0, 0.0]])
+            return dofs
+        out = {}
+        for part in (self.DOFS[:3], self.DOFS[3:]):  # IFC2X3 has the model's axes alone: a quarter turn changes the names
+            for i, d in enumerate(part):
+                along = max(range(3), key=lambda j: abs(m[i][j]))
+                if abs(m[i][along]) < 1 - 1e-6 and len({(type(dofs[x]).__name__, dofs[x]) for x in part}) > 1 and not self.even_round(m, dofs, part):
+                    raise DataspatiumError("the analysis model is turned from the building, and IFC2X3 cannot hold a support along the building's axes there: hold x and y alike, or upgrade the model")
+                out[d] = dofs[d] if self.even_round(m, dofs, part) else dofs[part[along]]
+        return out
+
+    @staticmethod
+    def even_round(m, dofs, part):
+        """Whether the model is turned about z alone and the part is held alike in x and y, so that the turn does not show."""
+        x, y = dofs[part[0]], dofs[part[1]]
+        return abs(m[2][2]) > 1 - 1e-9 and (type(x), x) == (type(y), y)
+
     # -- units: kN in, the project's unit in the file
     def force_unit(self, kind):
         """How many newtons (with metres and radians) one of the project's unit of the kind is, the unit made when it has none, so that the
@@ -9418,7 +9510,7 @@ class _Structures:
         if shared is None:
             shared = next((i.ObjectPlacement for i in self.items_of(model) if i.ObjectPlacement is not None), None)
         if shared is None:
-            served = [b for r in list(getattr(model, "ServicesBuildings", None) or ()) for b in r.RelatedBuildings] + [r.RelatingStructure for r in getattr(model, "ReferencedInStructures", None) or ()]
+            served = self.served_by(model)
             shared = self.placement(getattr(served[0], "ObjectPlacement", None) if served else None, 0.0, 0.0, 0.0)
         if hasattr(model, "SharedPlacement") and model.SharedPlacement is None:
             model.SharedPlacement = shared
@@ -9629,7 +9721,8 @@ class _Structures:
         """A node (IfcStructuralPointConnection) with a ref (1.63.0) at a point, held as `support` says, and joined to the members given that
         pass through it. A member made later whose end lies there takes the node as its own."""
         model = self.structural_model(op.get("model"))
-        p = self.triple(op.get("at"), "at")
+        p, turn = self.triple(op.get("at"), "at"), self.in_building(model)
+        p = self.from_building(turn, p)
         [name, description] = self.own_texts(op, "name", "description")
         support = self.dofs_given(op["support"], "support") if op.get("support") is not None else None
         same = self.node_at(model, p)
@@ -9644,7 +9737,8 @@ class _Structures:
                 raise DataspatiumError("the node is not on the member %r%s" % (_ifc_text(m.Name) or "", "" if off is None else ": it is %.3g m from it" % off))
         node = self.new_node(model, p, name or self.next_name(model, "IfcStructuralPointConnection", "Node"), True)
         node.Description = description
-        self.write_condition(node, support)
+        if support is not None:
+            self.write_condition(node, self.condition_axes(turn, node, support))
         for m in members:
             self.join_to_node(m, node)
             self.touch_old(m)
@@ -9662,6 +9756,7 @@ class _Structures:
         model's own there or a new one) or the outline of its middle plane (IfcStructuralSurfaceMember, joined to the nodes at its corners).
         Its ends are fixed to their nodes but for the releases given."""
         model = self.structural_model(op.get("model"))
+        turn = self.in_building(model)
         [name, description] = self.own_texts(op, "name", "description")
         line = op.get("start") is not None or op.get("end") is not None
         if line == (op.get("outline") is not None):
@@ -9675,7 +9770,8 @@ class _Structures:
             a, b = self.triple(op.get("start"), "start"), self.triple(op.get("end"), "end")
             if math.dist(a, b) <= 10 * self.NODE_NEAR:
                 raise DataspatiumError("the member has no length: start and end are %.3g m apart" % math.dist(a, b))
-            axis = self.member_axis_given(op.get("axis"), a, b)
+            axis = self.turned_to(turn, self.member_axis_given(op.get("axis"), a, b), back=True)
+            a, b = self.from_building(turn, a), self.from_building(turn, b)
             free = [self.released(op.get(k), k) for k in ("start_release", "end_release")]
             m = self.root("IfcStructuralCurveMember", name or self.next_name(model, "IfcStructuralCurveMember", "Member"))
             m.ObjectPlacement, m.PredefinedType = self.model_placement(model), kind or "RIGID_JOINED_MEMBER"
@@ -9691,7 +9787,7 @@ class _Structures:
                 self.join_to_node(m, n, f)
                 self.touch_old(n)
         else:
-            points = self.flat_outline(op.get("outline"))
+            points = [self.from_building(turn, p) for p in self.flat_outline(op.get("outline"))]
             thickness = self.thickness_given(op["thickness"]) if op.get("thickness") is not None else self.layered_thickness(element)
             m = self.root("IfcStructuralSurfaceMember", name or self.next_name(model, "IfcStructuralSurfaceMember", "Surface"))
             m.ObjectPlacement, m.PredefinedType, m.Thickness = self.model_placement(model), kind or "SHELL", self.u(thickness) if thickness else None
@@ -9798,7 +9894,13 @@ class _Structures:
             self.note_once("IFC2X3 requires a load group to have loads: add them")
 
     # -- loads
-    def load_values(self, form, force, moment):
+    def load_turn(self, a, item=None):
+        """in_building's axes for the values of a load in the model's global axes; a load in its member's own has none."""
+        item = item or self.load_item(a)
+        return self.in_building(self.model_of(item), item) if a.GlobalOrLocal == "GLOBAL_COORDS" and item is not None and item.is_a("IfcStructuralItem") else None
+
+    def load_values(self, form, force, moment, turn=None):
+        force, moment = (self.turned_to(turn, v, back=True) if v is not None and any(v) else v for v in (force, moment))
         cls, f, m, fu, mu = self.LOAD_FORMS[form]
         values = {}
         for given, names, unit in ((force, f, fu), (moment, m, mu)):
@@ -9811,11 +9913,11 @@ class _Structures:
         """What a load is on: its node or member, or None."""
         return next((r.RelatingElement for r in (getattr(a, "AssignedToStructuralItem", None) or ())), None)
 
-    def write_load(self, a, form, force, end_force, moment, length):
+    def write_load(self, a, form, force, end_force, moment, length, turn=None):
         """The values of an action written; two that differ along a line as an IfcStructuralLoadConfiguration at its ends."""
-        old, new = a.AppliedLoad, self.load_values(form, force, moment)
+        old, new = a.AppliedLoad, self.load_values(form, force, moment, turn)
         if end_force is not None:
-            last = self.load_values(form, end_force, moment)
+            last = self.load_values(form, end_force, moment, turn)
             new = self.m.create_entity("IfcStructuralLoadConfiguration", Values=[new, last], Locations=[[0.0], [self.u(length)]])
         a.AppliedLoad = new
         if form == "line" and hasattr(a, "PredefinedType"):
@@ -9833,10 +9935,11 @@ class _Structures:
         if form is None:
             return None
         cls, f, m, fu, mu = self.LOAD_FORMS[form]
+        turn = self.load_turn(a)
 
         def read(x, names, unit):
             k = self.force_read(unit)
-            return [float("%.9g" % ((getattr(x, names + axis) or 0.0) * k / 1000.0)) for axis in "XYZ"]
+            return self.turned_to(turn, [float("%.9g" % ((getattr(x, names + axis) or 0.0) * k / 1000.0)) for axis in "XYZ"])
         moment = read(load, m, mu) if m else None
         return {"kind": form, "force": read(load, f, fu), "end_force": read(end, f, fu) if end is not None else None, "moment": moment if moment and any(moment) else None}
 
@@ -9902,7 +10005,7 @@ class _Structures:
         if distance is not None:
             shape = self.vertex(self.along_line(*self.edge_ends(item), distance))
         self.topology(a, {"point": "Vertex", "line": "Edge", "area": "Face"}[form], shape)
-        self.write_load(a, form, force, end_force, moment, math.dist(*self.edge_ends(item)) if end_force is not None else None)
+        self.write_load(a, form, force, end_force, moment, math.dist(*self.edge_ends(item)) if end_force is not None else None, self.load_turn(a, item))
         self.register(a)
         self.m.create_entity("IfcRelConnectsStructuralActivity", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingElement=item, RelatedStructuralActivity=a)
         self.put_in(group, a)
@@ -9984,7 +10087,8 @@ class _Structures:
             if op.get("axis") is not None:
                 if not hasattr(m, "Axis"):
                     raise DataspatiumError("IFC2X3's structural members have no Axis")
-                old, m.Axis = m.Axis, self.direction(*self.member_axis_given(op["axis"], *ends))
+                turn = self.in_building(self.model_of(m), m)
+                old, m.Axis = m.Axis, self.direction(*self.turned_to(turn, self.member_axis_given(op["axis"], *[self.to_building(turn, p) for p in ends]), back=True))
                 self.drop(old)
             for key, p in (("start_release", 0), ("end_release", 1)):
                 if op.get(key) is None:
@@ -10001,10 +10105,11 @@ class _Structures:
 
     def edit_node(self, node, op):
         support = self.dofs_given(op["support"], "support") if op.get("support") is not None else None
+        turn = self.in_building(self.model_of(node), node)
         if op.get("at") is not None:
-            self.move_node(node, self.triple(op["at"], "at"))
+            self.move_node(node, self.from_building(turn, self.triple(op["at"], "at")))
         if support is not None:
-            self.write_condition(node, support)
+            self.write_condition(node, self.condition_axes(turn, node, support))
 
     def move_node(self, node, p):
         """A node moved, with the ends of the members that share its vertex, their planes and the loads that lie along them."""
@@ -10034,7 +10139,8 @@ class _Structures:
             if axis is not None:
                 d = [b - a for a, b in zip(*now)]
                 if abs(_cs_dot(axis.DirectionRatios, d)) > (1 - 1e-6) * math.hypot(*d) * math.hypot(*axis.DirectionRatios):
-                    m.Axis = self.direction(*self.member_axis_given(None, *now))
+                    turn = self.in_building(model, m)
+                    m.Axis = self.direction(*self.turned_to(turn, self.member_axis_given(None, *[self.to_building(turn, q) for q in now]), back=True))
                     self.drop(axis)
                     self.note_once("the member %r turned to lie along its axis, which is set anew" % (_ifc_text(m.Name) or ""))
             for a in self.loads_on(m):
@@ -10094,7 +10200,7 @@ class _Structures:
             a.GlobalOrLocal = system
             if form != "point":
                 a.ProjectedOrTrue = "PROJECTED_LENGTH" if projected else "TRUE_LENGTH"
-            self.write_load(a, form, force, end_force, moment, math.dist(*self.edge_ends(item)) if end_force is not None else None)
+            self.write_load(a, form, force, end_force, moment, math.dist(*self.edge_ends(item)) if end_force is not None else None, self.load_turn(a, item))
             if op.get("distance") is not None:
                 self.place_load(a, self.along_line(*self.edge_ends(item), distance))
         if group is not None:
@@ -10152,20 +10258,22 @@ class _Structures:
         [{id, name, description, model, at, support}], members: [{id, name, description, model, kind: line or surface, predefined_type, start, end,
         axis, outline, thickness, start_release, end_release, element, nodes}], load_groups: [{id, name, description, model, type, action_type,
         action_source, coefficient, purpose, self_weight, groups: [{id, factor}]}], loads: [{id, name, description, group, on, kind: point,
-        line or area, force, end_force, moment, distance, coordinates, projected}]}. Ids are GlobalIds, lengths metres in the model's own
-        placement and forces kN; null for what the file has in a form the operations do not make."""
+        line or area, force, end_force, moment, distance, coordinates, projected}]}. Ids are GlobalIds, lengths metres in the
+        building the model serves (1.66.0; its axes for global forces, supports and axis too) and forces kN; null for what the file has in
+        a form the operations do not make."""
         guid = lambda e: e.GlobalId if e is not None else None  # noqa: E731
         head = lambda e: {"id": e.GlobalId, "name": _ifc_text(e.Name), "description": _ifc_text(e.Description)}  # noqa: E731
         out = {"models": [], "nodes": [], "members": [], "load_groups": [], "loads": []}
         homes = {}
         for x in self.m.by_type("IfcStructuralAnalysisModel"):
-            served = [b for r in getattr(x, "ServicesBuildings", None) or () for b in r.RelatedBuildings] + [r.RelatingStructure for r in getattr(x, "ReferencedInStructures", None) or ()]
+            served = self.served_by(x)
             out["models"].append({**head(x), "predefined_type": x.PredefinedType, "building": guid(served[0]) if served else None})
             homes.update({g.id(): x for g in x.LoadedBy or ()})
         for n in self.m.by_type("IfcStructuralPointConnection"):
             v = self.shape_of(n)
-            at = self.at_vertex(v) if v is not None and v.is_a("IfcVertexPoint") else None
-            out["nodes"].append({**head(n), "model": guid(self.model_of(n)), "at": list(at) if at else None, "support": self.read_condition(n.AppliedCondition)})
+            turn = self.in_building(self.model_of(n), n)
+            at = self.to_building(turn, self.at_vertex(v)) if v is not None and v.is_a("IfcVertexPoint") else None
+            out["nodes"].append({**head(n), "model": guid(self.model_of(n)), "at": list(at) if at else None, "support": self.held_in_building(turn, n)})
         for m in self.m.by_type("IfcStructuralMember"):
             shape, line = self.shape_of(m), m.is_a("IfcStructuralCurveMember")
             ends = [self.at_vertex(v) for v in self.ends_of(shape)] if shape is not None and shape.is_a("IfcEdge") else None
@@ -10178,11 +10286,12 @@ class _Structures:
                     if p is not None and held and v is not None and v.is_a("IfcVertexPoint") and self.at_vertex(v) is not None and math.dist(self.at_vertex(v), p) <= self.NODE_NEAR:
                         return [d for d in self.DOFS if held[d] is False]
                 return []
+            turn = self.in_building(self.model_of(m), m)
             element = next(((r.RelatingElement if r.is_a("IfcRelConnectsStructuralElement") else r.RelatingProduct) for r in self.element_rels(m)), None)
             axis, thickness = getattr(m, "Axis", None), getattr(m, "Thickness", None)
             out["members"].append({**head(m), "model": guid(self.model_of(m)), "kind": "line" if line else "surface", "predefined_type": m.PredefinedType,
-                                   "start": list(ends[0]) if ends and ends[0] else None, "end": list(ends[1]) if ends and ends[1] else None, "axis": list(axis.DirectionRatios) if axis is not None else None,
-                                   "outline": corners, "thickness": float("%.12g" % (thickness * self.scale)) if thickness else None,
+                                   "start": list(self.to_building(turn, ends[0])) if ends and ends[0] else None, "end": list(self.to_building(turn, ends[1])) if ends and ends[1] else None, "axis": list(self.turned_to(turn, axis.DirectionRatios)) if axis is not None else None,
+                                   "outline": [list(self.to_building(turn, p)) if p else p for p in corners] if corners is not None else None, "thickness": float("%.12g" % (thickness * self.scale)) if thickness else None,
                                    "start_release": free(ends[0]) if ends else None, "end_release": free(ends[1]) if ends else None,
                                    "element": guid(element), "nodes": [n.GlobalId for n, _ in joined]})
         for g in self.m.by_type("IfcStructuralLoadGroup"):
@@ -12349,7 +12458,7 @@ class _Rebars:
         """Qto_ReinforcingElementBaseQuantities: Count, and Length of all its bars together."""
         import ifcopenshell.api.pset
         qto = ifcopenshell.api.pset.add_qto(self.m, product=e, name="Qto_ReinforcingElementBaseQuantities")
-        ifcopenshell.api.pset.edit_qto(self.m, qto=qto, properties={"Count": count, "Length": round(self.u(length * count), 6)})
+        self.edit_qto(qto=qto, properties={"Count": count, "Length": round(self.u(length * count), 6)})
 
     def bar_steps(self, count, spacing, room, way):
         """The places of repeated bars along the direction way: count of them, spacing apart, or as many as go in room metres."""
@@ -17076,7 +17185,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         area, volume = per("AREAUNIT"), per("VOLUMEUNIT")
         values = self.space_values(room, height)
         qto = ifcopenshell.api.pset.add_qto(self.m, product=space, name="Qto_SpaceBaseQuantities")
-        ifcopenshell.api.pset.edit_qto(self.m, qto=qto, properties={
+        self.edit_qto(qto=qto, properties={
             k: self.u(v) if kind == "length" else v / area if kind == "area" else v / volume for k, (kind, v) in values.items()})
 
     def op_create_spaces(self, op):
@@ -18318,6 +18427,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         its plane (plane_of): a wall's joins undone first (unjoin, draw_out), so that join_walls makes them anew, and its spaces fitted
         afterwards (moving_wall, fit_spaces). An opening that moves without its wall must stay within the wall's body."""
         for e in moved:
+            self.seat(e)
+        for e in moved:
             if not any(y.id() != e.id() and self.placed_in(e, y) for y in moved):
                 if e.is_a("IfcWall"):
                     self.moving_wall(e)
@@ -18388,6 +18499,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
     def mirror_group(self, group, a, b):
         """mirror_elements' work on a group of elements with what goes along with them (with_fillings), across the line from a to b
         (metres in the plane of the group's storey)."""
+        for e in group:
+            self.seat(e)
+            self.own_shapes(e)
         length = math.dist(a, b)
         ux, uy = (b[0] - a[0]) / length, (b[1] - a[1]) / length
         c2, s2 = ux * ux - uy * uy, 2.0 * ux * uy
@@ -18489,8 +18603,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         (IfcOpenShell's copy_class, copy_product). Its ports are copied with it, on the copy where they are on the original, and two
         elements copied together are connected as the originals are (connect_copies). A wall is copied with its openings, doors and windows, a whole (a roof, a stair,
         a curtain wall) with its parts, a door or window with its opening in the same wall, where it must stay within the wall; a
-        space is copied too. Connections are not copied: walls are joined anew where they meet (join_walls) and spaces get their
-        boundaries anew. The spatial structure, types and anything but a product are refused. Each element given gets a ref to its
+        space is copied too. Two elements copied together are to each other as the originals are (copy_connections); no copy is connected to
+        what was not copied: walls are joined anew where they meet (join_walls) and spaces get their boundaries anew. The spatial structure, types and anything but a product are refused. Each element given gets a ref to its
         copy, in the order given; what is copied with it is listed as created too. Since 1.33.0 the copies can be turned by angle
         degrees, counter-clockwise seen from above, about the vertical line through about ([x, y] metres in the storey's plane), as
         rotate_elements turns, before they are moved by dx, dy, dz; a whole turn turns nothing."""
@@ -18526,7 +18640,15 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         top, copies = int(self.m.get_max_id() or 0), {}
         for e in tops:
             self.copy_product(e, copies)
-        self.connect_copies(copies)
+        # What is placed in one of them without being its part (a covering in a space, IFC4 and later): in the copy, where it was.
+        for e in sorted((x for x in group if x.id() not in copies), key=lambda x: sum(self.placed_in(x, y) for y in group)):
+            if e.id() not in copies:
+                self.copy_product(e, copies)
+            pl = copies[e.id()].ObjectPlacement
+            host = next((copies[y.id()] for y in group if y.id() in copies and getattr(y, "ObjectPlacement", None) == pl.PlacementRelTo), None)
+            if host is not None:
+                pl.PlacementRelTo = host.ObjectPlacement
+        self.copy_connections(copies)
         self.owner_copies(top)
         if dx or dy or dz or turns:
             made = list(copies.values())
@@ -18633,6 +18755,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             if parts:
                 self.m.create_entity("IfcRelAggregates", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingObject=new, RelatedObjects=parts)
         self.copy_nested(e, new, copies, follow)
+        self.seat(new)
         return new
 
     # ---- ports of copies (P-289): begin ----------------------------------------------------------------------------------------
@@ -18741,6 +18864,95 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         return (pl is not None and not e.is_a("IfcStructuralItem") and not e.is_a("IfcStructuralActivity") and pl.is_a("IfcLocalPlacement") and pl.RelativePlacement is not None and pl.RelativePlacement.is_a("IfcAxis2Placement3D")
                 and _cs_placement(pl.PlacementRelTo) is not None)
 
+    def seat(self, e):
+        """What belongs to e, and to that in turn, placed in it, where it stands (1.66.0): its openings, an opening's doors and windows,
+        its parts, its components and its ports. IFC places them so and the core writes them so; one that another program placed in
+        the storey or the world would stay behind when e moves, turns or is copied. One without a local placement is left. A placement that e
+        shares with another object becomes e's own first, so that the other stays."""
+        if self.movable(e) and len(e.ObjectPlacement.PlacesObject) > 1:
+            e.ObjectPlacement = self.m.createIfcLocalPlacement(e.ObjectPlacement.PlacementRelTo, e.ObjectPlacement.RelativePlacement)
+        held = [r.RelatedOpeningElement for r in (getattr(e, "HasOpenings", None) or ())]
+        held += [r.RelatedBuildingElement for r in (getattr(e, "HasFillings", None) or ())] if e.is_a("IfcOpeningElement") else []
+        held += [p for r in (getattr(e, "IsDecomposedBy", None) or ()) for p in r.RelatedObjects or ()] if e.is_a("IfcElement") else []
+        held += [p for r in (getattr(e, "IsNestedBy", None) or ()) for p in r.RelatedObjects or ()] if e.is_a("IfcElement") else []
+        held += [r.RelatingPort for r in (getattr(e, "HasPorts", None) or ())] if e.is_a("IfcElement") else []
+        for x in held:
+            if x is None or not x.is_a("IfcProduct"):
+                continue
+            if self.movable(e) and self.movable(x) and not self.placed_in(x, e) and not self.placed_in(e, x):
+                local = _cs_compose(_cs_invert(_cs_placement(e.ObjectPlacement)), _cs_placement(x.ObjectPlacement))
+                if len(x.ObjectPlacement.PlacesObject) == 1:
+                    x.ObjectPlacement.PlacementRelTo = e.ObjectPlacement
+                    self.set_local(x.ObjectPlacement, local)
+                else:  # the placement stays what the others that use it are placed by
+                    x.ObjectPlacement = self.m.createIfcLocalPlacement(e.ObjectPlacement, self.matrix_axis(local))
+            self.seat(x)
+
+    def shape_shared(self, shape):
+        """Whether another object draws itself with this shape too, or with a representation, an item, a profile or a placement of it: as a
+        file is where what is alike has been written once. A profile that a material profile set holds is meant to be shared, and points
+        and directions are never changed under another user (set_point, set_direction)."""
+        reps = list(shape.Representations or ())
+        if len(getattr(shape, "ShapeOfProduct", None) or ()) > 1 or any(len(getattr(r, "OfProductRepresentation", None) or ()) > 1 for r in reps):
+            return True
+        own, left = {}, [i for r in reps for i in r.Items or ()]
+        while left:
+            x = left.pop()
+            if not hasattr(x, "is_a") or x.id() in own or not x.id() or x.is_a("IfcMappedItem"):
+                continue
+            own[x.id()] = x
+            left += [getattr(x, k, None) for k in ("FirstOperand", "SecondOperand", "BaseSurface", "SweptArea", "OuterCurve", "Position")]
+            left += list(getattr(x, "InnerCurves", None) or ())
+        mine = {r.id() for r in reps}
+        for x in own.values():
+            users = [u for u in self.m.get_inverse(x) if u.id() not in own]
+            if x.is_a("IfcProfileDef") and any(u.is_a("IfcMaterialProfile") for u in users):
+                continue
+            if any((u.is_a("IfcRepresentation") and u.id() not in mine and not getattr(u, "OfShapeAspect", None)) or u.is_a("IfcProfileDef")
+                   or (u.is_a("IfcGeometricRepresentationItem") and not u.is_a("IfcTessellatedFaceSet")) for u in users):
+                return True
+        return False
+
+    def own_shape(self, e):
+        """Give e a shape of its own, alike, when it shares its shape or a part of it with another object (shape_shared), before it is
+        changed, so that the others keep theirs (1.66.0); whether it did."""
+        import ifcopenshell.api.geometry
+        import ifcopenshell.util.element as el
+        old = getattr(e, "Representation", None)
+        if old is None or not old.is_a("IfcProductDefinitionShape") or not self.shape_shared(old):
+            return False
+        new = el.copy_deep(self.m, old, exclude=["IfcGeometricRepresentationContext", "IfcRepresentationMap"])
+        self.share_profiles(old, new)
+        self.carry_looks(old, new)
+        e.Representation = new
+        if not getattr(old, "ShapeOfProduct", None):  # the others share only parts of it
+            for a in list(getattr(old, "HasShapeAspects", None) or ()):
+                reps = list(a.ShapeRepresentations)
+                self.m.remove(a)
+                for r in reps:
+                    if not self.m.get_total_inverses(r):
+                        self.m.remove(r)
+            reps = list(old.Representations)
+            self.m.remove(old)
+            for r in reps:
+                if not getattr(r, "OfProductRepresentation", None):
+                    ifcopenshell.api.geometry.remove_representation(self.m, representation=r)
+        return True
+
+    def own_shapes(self, e):
+        """own_shape for an element whose measures change, its openings with their doors and windows, and its parts."""
+        held = [r.RelatedOpeningElement for r in (getattr(e, "HasOpenings", None) or ())]
+        for x in [e] + held + [f.RelatedBuildingElement for o in held + [e] for f in (getattr(o, "HasFillings", None) or ())]:
+            self.own_shape(x)
+        for p in [p for r in (getattr(e, "IsDecomposedBy", None) or ()) for p in r.RelatedObjects or ()] if e.is_a("IfcElement") else []:
+            self.own_shapes(p)
+
+    def own_wall(self, w):
+        """own_shape for a wall as join_wall reads it, read anew when it got a shape of its own."""
+        if self.own_shape(w["e"]):
+            w.pop("form", None)
+            w["box"] = self.wall_box(w["e"])
+
     @staticmethod
     def with_fillings(e):
         """An element with what moves along with it: a door or a window with its opening and the opening's other doors and windows, an
@@ -18773,7 +18985,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
     def plane_of(self, e):
         """The absolute matrix of the plane a displacement of e is given in: its storey's (its container's), for an opening its host's,
         else the world's."""
-        c = self.container(e)
+        c = self.space_storey(e) if e.is_a("IfcSpace") else self.container(e)
         if c is None:
             host = next((r.RelatingBuildingElement for r in (getattr(e, "VoidsElements", None) or ())), None)
             c = self.container(host) if host is not None else None
@@ -19193,6 +19405,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             raise DataspatiumError("%s is clipped by %s: take the clipping off with clip_elements (remove) before its measures change, and clip it again"
                                    % (self.element_label(e), ", ".join(self.element_label(r.RelatedElement) for r in self.clip_rels(e))))
         if measures:
+            for x in self.with_fillings(e):
+                self.seat(x)
+                self.own_shapes(x)
             hosts = [e] if kind == "slab" else [p for p in self.parts_of(e) if p.is_a("IfcSlab")] if kind == "roof" else []
             holes = [(x, self.slab_holes(x)) for x in hosts if getattr(x, "HasOpenings", None)]
             getattr(self, "edit_" + kind)(e, op)
@@ -19321,8 +19536,6 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             why = "it has no straight Axis of two points along its x"
         elif form is None:
             why = "its body is not one extruded rectangle along its axis" if not self.clip_rels(wall) else "clip_elements clipped it: take the clipping off with its remove, change it, and clip it again"
-        elif len(getattr(rep, "ShapeOfProduct", None) or ()) > 1:
-            why = "it shares its shape with other elements"
         elif abs(rel[2][2] - 1.0) > 1e-6:
             why = "it does not stand upright in its storey"
         if why:
@@ -19355,6 +19568,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         thickness, and where the wall is moved as it stands or mirrored; one that moves is cut square (bevels). slant leans it toward its
         left (degrees), its openings, doors and windows with it. A curved wall is edit_arc_wall's."""
         s = self.scale
+        self.seat(wall)
+        self.own_shapes(wall)
         curved = self.arc_frame(wall)
         if curved is not None:
             return self.edit_arc_wall(wall, curved, op, mirror, fit, dry)
@@ -19598,8 +19813,6 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             why = "it is in no storey, or its placement cannot be read"
         elif curve is None or not curve.is_a("IfcPolyline"):
             why = "its body is not one outline of straight edges extruded"
-        elif len(getattr(rep, "ShapeOfProduct", None) or ()) > 1:
-            why = "it shares its shape with other elements"
         else:
             position = _cs_axes(item.Position)
             M = _cs_compose(_cs_compose(_cs_invert(S), P), position)
@@ -19632,6 +19845,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         first point (GEM111); thickness keeps its top where it is; a new type types it with the layers down from its top as create_slab
         lays them; a typed slab takes its thickness from its layers. fit is edit_type's (thickness, rise) in metres (1.43.0): the new
         thickness of its layers, and how far its top moves up, as the layers' place about its reference plane asks."""
+        self.seat(slab)
+        self.own_shapes(slab)
         if fit is None and op.get("top") is not None:  # catalogue 1.48.0
             self.shift(slab, _cs_placement(self.container(slab).ObjectPlacement), (0.0, 0.0, self.u(_cs_num(op, "top") - self.slab_top(slab))))
             if all(op.get(k) is None for k in ("outline", "thickness", "slope", "falls", "level", "type")):
@@ -20026,6 +20241,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         wall = self.entity(op.get("id"))
         if self.edit_kind(wall) != "wall":
             raise DataspatiumError("%s #%d %r is not a wall: split_wall splits walls" % (wall.is_a(), wall.id(), _ifc_text(getattr(wall, "Name", None)) or ""))
+        self.seat(wall)
+        self.own_shapes(wall)
         f = self.wall_frame(wall)
         length = math.dist(f["start"], f["end"])
         at = _cs_num(op, "at", positive=True)
@@ -20094,6 +20311,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         for w in (a, b):
             if self.edit_kind(w) != "wall":
                 raise DataspatiumError("%s #%d %r is not a wall: merge_walls merges walls" % (w.is_a(), w.id(), _ifc_text(getattr(w, "Name", None)) or ""))
+            self.seat(w)
+            self.own_shapes(w)
         fa, fb = self.wall_frame(a), self.wall_frame(b)
         la = math.dist(fa["start"], fa["end"])
         ua = ((fa["end"][0] - fa["start"][0]) / la, (fa["end"][1] - fa["start"][1]) / la)
@@ -20279,6 +20498,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
 
     def unclip(self, wall):
         """Take the roof's clipping off a wall (wall_clips): its body is its box again, as create_wall draws it."""
+        self.own_shape(wall)
         rep, item = self.body_item(wall)
         inner, planes, ends = _cs_wall_chain(item) if item is not None else (None, [], [])
         if planes and ends:  # a leaning wall keeps the planes that cut its ends
@@ -23769,25 +23989,55 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         self.drop(copied)
 
     def copy_connections(self, copies):
-        """An IfcRelConnectsElements between two copied elements, such as a wall that extend_walls connected to a roof, and an
-        IfcRelConnectsPathElements between two copied elements that are not both walls, such as two joined footings, are made between
-        their copies; join_walls joins the walls anew."""
+        """What two elements copied together are to each other, between their copies too (since 1.66.0 for copy_elements and array_elements
+        as well): connected (IfcRelConnectsElements: a wall reaching a roof, walls kept apart, and one with realizing elements that were
+        copied), joined along their paths when they are not both walls (two footings), covered (IfcRelCoversBldgElements,
+        IfcRelCoversSpaces), controlled (IfcRelFlowControlElements), and connected at their ports. join_walls joins the walls anew, in
+        the way the originals are joined. A covering in a copied space is in the space's copy."""
         import ifcopenshell.guid
         self.connect_copies(copies)
+        twin = lambda e: copies.get(e.id()) if e is not None else None  # noqa: E731
+        head = lambda rel: {"GlobalId": ifcopenshell.guid.new(), "OwnerHistory": self.owner, "Name": rel.Name, "Description": rel.Description}  # noqa: E731
         for rel in list(self.m.by_type("IfcRelConnectsElements")):
-            a, b = rel.RelatingElement, rel.RelatedElement
-            if a is None or b is None or a.id() not in copies or b.id() not in copies:
+            a, b = twin(rel.RelatingElement), twin(rel.RelatedElement)
+            if a is None or b is None:
                 continue
             if rel.is_a("IfcRelConnectsPathElements"):
-                if a.is_a("IfcWall") and b.is_a("IfcWall"):
+                if rel.RelatingElement.is_a("IfcWall") and rel.RelatedElement.is_a("IfcWall"):
+                    self.copy_kind(rel, a, b)
                     continue
-                self.m.create_entity("IfcRelConnectsPathElements", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, Name=rel.Name,
-                                     RelatingElement=copies[a.id()], RelatedElement=copies[b.id()], RelatingPriorities=list(rel.RelatingPriorities or ()),
+                self.m.create_entity("IfcRelConnectsPathElements", **head(rel), RelatingElement=a, RelatedElement=b, RelatingPriorities=list(rel.RelatingPriorities or ()),
                                      RelatedPriorities=list(rel.RelatedPriorities or ()), RelatedConnectionType=rel.RelatedConnectionType,
                                      RelatingConnectionType=rel.RelatingConnectionType)
             elif rel.is_a() == "IfcRelConnectsElements":
-                self.m.create_entity("IfcRelConnectsElements", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, Name=rel.Name,
-                                     RelatingElement=copies[a.id()], RelatedElement=copies[b.id()])
+                self.m.create_entity("IfcRelConnectsElements", **head(rel), RelatingElement=a, RelatedElement=b)
+            elif rel.is_a("IfcRelConnectsWithRealizingElements"):
+                through = [twin(x) for x in rel.RealizingElements or ()]
+                if through and None not in through:
+                    self.m.create_entity("IfcRelConnectsWithRealizingElements", **head(rel), RelatingElement=a, RelatedElement=b, RealizingElements=through, ConnectionType=rel.ConnectionType)
+        for cls, one, many in (("IfcRelCoversBldgElements", "RelatingBuildingElement", "RelatedCoverings"),
+                               ("IfcRelCoversSpaces", "RelatedSpace" if self.m.schema == "IFC2X3" else "RelatingSpace", "RelatedCoverings"),
+                               ("IfcRelFlowControlElements", "RelatingFlowElement", "RelatedControlElements")):
+            for rel in list(self.m.by_type(cls)):
+                host, held = twin(getattr(rel, one)), [c for c in (twin(x) for x in getattr(rel, many) or ()) if c is not None]
+                if host is not None and held:
+                    setattr(rel, many, [x for x in getattr(rel, many) if x not in held])  # copy_class keeps some of them (IFC2X3's IfcRelCoversSpaces)
+                    self.m.create_entity(cls, **head(rel), **{one: host, many: held})
+        for i, new in copies.items():
+            held = self.m.by_id(i)
+            for rel in list(getattr(held, "ContainedInStructure", None) or ()):
+                home = twin(rel.RelatingStructure)
+                if home is not None and new in rel.RelatedElements:
+                    self.contain(new, home)
+
+    def copy_kind(self, rel, a, b):
+        """The kind of joint of two walls (note_kind) kept for their copies a and b, which join_walls joins."""
+        was, pair = dict(self.join_kinds), frozenset((rel.RelatingElement.id(), rel.RelatedElement.id()))
+        self.note_kind(rel)
+        kept = self.join_kinds.get(pair)
+        self.join_kinds = was
+        if kept is not None:
+            self.join_kinds[frozenset((a.id(), b.id()))] = (kept[0], a.id() if kept[1] == rel.RelatingElement.id() else b.id())
 
     MIRROR_X = [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0]]  # a frame's x turned to -x
     # Parameterized profiles that are their own mirror image across their y axis, and those that are across their x axis (a mirror
@@ -27592,6 +27842,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         nlo, nhi = a + (lo - a) * k, a + (hi - a) * k
         plan = {"e": e, "usage": usage, "offset": nlo if sense > 0 else nhi, "a": a, "k": k, "thickness": now}
         kind = self.edit_kind(e)
+        self.own_shapes(e)
         try:
             if kind == "wall":
                 if direction != "AXIS2":
@@ -28334,6 +28585,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         left, own = [r.id() for r in rels] + ([placement.id()] if placement is not None else []), [i for r in rels for i in self.relation_facts(r)]
         for x in [e] + with_it:
             self.leave_sets(x)
+            if len(getattr(getattr(x, "Representation", None), "ShapeOfProduct", None) or ()) > 1:
+                x.Representation = None  # the shape is another object's too, which remove_product would leave without one
         ifcopenshell.api.root.remove_product(self.m, product=e)
         if sweep:
             self.sweep_left(left)
@@ -30227,6 +30480,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
     def cut_end(self, w, end, q):
         """Move the end of a wall's body on the side of its axis's start (end 0) or end (1) to the plan point q (metres, world) along
         the wall; False, with nothing moved, when the body would be shorter than a centimetre."""
+        self.own_wall(w)
         item, m, s = w["box"], w["m"], self.scale
         w.pop("form", None)  # read anew: its ends change
         profile = item.SweptArea
@@ -30464,6 +30718,16 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 props[spelled] = round(float(value) / per[kind], 9)
         return props
 
+    def edit_qto(self, qto, properties):
+        """IfcOpenShell's edit_qto, a quantity that another set has too made the set's own first (1.66.0), as edit_pset does with a
+        property: a file where what is alike has been written once would otherwise give the other set's object the value too."""
+        import ifcopenshell.api.pset
+        import ifcopenshell.util.element as el
+        shared = {q.id() for q in qto.Quantities or () if q.Name in properties and any(x.is_a("IfcElementQuantity") and x.id() != qto.id() for x in self.m.get_inverse(q))}
+        if shared:  # a cost item that counts by a quantity is meant to follow it
+            qto.Quantities = [el.copy(self.m, q) if q.id() in shared else q for q in qto.Quantities]
+        ifcopenshell.api.pset.edit_qto(self.m, qto=qto, properties=properties)
+
     def qto_rels(self, e, name):
         """The IfcRelDefinesByProperties that give the element an IfcElementQuantity of the name."""
         return [r for r in (getattr(e, "IsDefinedBy", None) or ()) if r.is_a("IfcRelDefinesByProperties") and hasattr(r.RelatingPropertyDefinition, "is_a")
@@ -30481,7 +30745,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         qto = rels[0].RelatingPropertyDefinition if rels else ifcopenshell.api.pset.add_qto(self.m, product=e, name=name)
         if not getattr(qto, "MethodOfMeasurement", None):
             qto.MethodOfMeasurement = "BaseQuantities"  # add_qto sets it only for names that end so, and QTY001 asks it of every Qto_ set
-        ifcopenshell.api.pset.edit_qto(self.m, qto=qto, properties=props)
+        self.edit_qto(qto=qto, properties=props)
         return qto
 
     BASE_METHOD = "BaseQuantities"
@@ -30559,7 +30823,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                     raise DataspatiumError("#%d has a property set named %s, not a quantity set" % (e.id(), name))
                 qto = ifcopenshell.api.pset.add_qto(self.m, product=e, name=name)
             qto.MethodOfMeasurement = method
-            ifcopenshell.api.pset.edit_qto(self.m, qto=qto, properties=dict(values))
+            self.edit_qto(qto=qto, properties=dict(values))
             self.written.update((e.id(), name, key) for key in values)
             self.touch(e)
         self.notes.append("set_quantities wrote %s (%s) on %d objects" % (name, method, len(elements)))
@@ -30662,6 +30926,11 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         measured = qto.quantify(self.m, set(elements), rules)
         kinds = qto.get_quantity_measures(rules)
         per = {"length": self.scale, "area": self.unit_scale("AREAUNIT"), "volume": self.unit_scale("VOLUMEUNIT")}
+        # ifc5d takes the kernel's lengths for metres, which they are not where _kernel_scale says so (a file with a project library).
+        kernel = _kernel_scale(elements[0])
+        kernel = {"length": kernel, "area": kernel ** 2, "volume": kernel ** 3}
+        read = {(name, key) for queries in rules["calculators"].values() for sets in queries.values() for name, quantities in sets.items()
+                for key, formula in quantities.items() if str(formula or "").endswith("get_segment_length")}  # from the file, in its units
         done = 0
         for e in elements:
             sets = {}
@@ -30675,7 +30944,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 for key, value in values.items():
                     kind = self.MEASURES.get(kinds.get(name, {}).get(key))
                     if kind and isinstance(value, (int, float)) and math.isfinite(value) and value > 0:  # an open shell has no volume
-                        sets.setdefault(name, {})[key] = (kind, float(value) * per[kind])  # ifc5d gives the file's units; write_qto wants SI
+                        sets.setdefault(name, {})[key] = (kind, float(value) * per[kind] * (1.0 if (name, key) in read else kernel[kind]))  # ifc5d gives the file's units; write_qto wants SI
             if e.is_a("IfcDoor") or e.is_a("IfcWindow"):
                 name = "Qto_DoorBaseQuantities" if e.is_a("IfcDoor") else "Qto_WindowBaseQuantities"
                 for key, value in (self.filling_quantities(e) or {}).items():
@@ -30698,7 +30967,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 if written is not None:
                     wrote = True
                     if rest:
-                        ifcopenshell.api.pset.edit_qto(self.m, qto=written, properties=rest)
+                        self.edit_qto(qto=written, properties=rest)
             if wrote:
                 done += 1
                 only = e.id() not in self.changed and not any(r["id"] == e.id() for r in self.created)
@@ -31525,7 +31794,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         # Every value is typed already (property_value), so the API needs no template: IFC2X3 writes IFC4's sets as well.
         if qto:
             pset = pset or ifcopenshell.api.pset.add_qto(self.m, product=e, name=name)
-            ifcopenshell.api.pset.edit_qto(self.m, qto=pset, properties=values)
+            self.edit_qto(qto=pset, properties=values)
             return pset
         pset = pset or ifcopenshell.api.pset.add_pset(self.m, product=e, name=name)
         field = next(f for f in ("HasProperties", "Properties", "ExtendedProperties") if hasattr(pset, f))
@@ -33486,8 +33755,8 @@ _FACINGS = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
 
 def _topo_north(model):
     """(a, b, source): the model's plan turned to the map, east = a*dx - b*dy and north = b*dx + a*dy. From IfcMapConversion's
-    XAxisAbscissa and XAxisOrdinate when the file has one (it takes precedence over TrueNorth, as IFC 4.3 says), else from the
-    model context's TrueNorth, else the model's +y is north."""
+    XAxisAbscissa and XAxisOrdinate when the file has one, or IFC2X3's ePSet_MapConversion (it takes precedence over TrueNorth, as
+    IFC 4.3 says), else from the model context's TrueNorth, else the model's +y is north."""
     contexts = [c for c in model.by_type("IfcGeometricRepresentationContext") if not c.is_a("IfcGeometricRepresentationSubContext")]
     context = next((c for c in contexts if (c.ContextType or "Model") == "Model"), contexts[0] if contexts else None)
     try:
@@ -33501,6 +33770,10 @@ def _topo_north(model):
         b = 0.0 if conversion.XAxisOrdinate is None else float(conversion.XAxisOrdinate)
         if math.hypot(a, b) > 0:
             return a / math.hypot(a, b), b / math.hypot(a, b), "map"
+    given = _geo_conversion(model) if model.schema == "IFC2X3" else None  # ePSet_MapConversion (1.66.0)
+    if given is not None:
+        turn = math.radians(given["rotation"])
+        return math.cos(turn), math.sin(turn), "map"
     north = getattr(context, "TrueNorth", None) if context is not None else None
     if north is not None:
         r = [float(v) for v in north.DirectionRatios] + [0.0, 0.0]
