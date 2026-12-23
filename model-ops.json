@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.70.0",
+  "catalogue": "1.72.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -15260,13 +15260,14 @@
       "ref": "none",
       "server": true,
       "summary": "Say how many years elements are expected to last, in every schema.",
-      "description": "Write the expected service life of elements or types (ids or refs) in whole years, 1 to 999, or with years null take it off them. From IFC4 it is ServiceLifeDuration in their own Pset_ServiceLife, its lower bound, upper bound and set point alike; an element's own goes before its type's. IFC2X3 has no such set: there it is an IfcServiceLife that controls the elements (IfcRelAssignsToControl), shared by all of the same life, and a type's elements get it, since a control holds for elements. Openings, spaces and groups are refused. Give only a life that a source or the person states.",
+      "description": "Write the expected service life of elements or types (ids or refs) in whole years, 1 to 999, or with years null take it off them. From IFC4 it is ServiceLifeDuration in their own Pset_ServiceLife, its lower bound, upper bound and set point alike; an element's own goes before its type's. IFC2X3 has no such set: there it is an IfcServiceLife that controls the elements (IfcRelAssignsToControl), shared by all of the same life, and a type's elements get it, since a control holds for elements. Openings, spaces and groups are refused. source says where the years come from, written to the property's own Description (Specification in IFC 4.3; in IFC2X3 the IfcServiceLife's Description); left out it stays as it is, and an empty text takes it off. Give only a life that a source or the person states.",
       "operation": {
         "type": "object",
         "properties": {
           "tool": {"const": "set_service_life"},
           "ids": {"type": "array", "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "minItems": 1, "maxItems": 500},
-          "years": {"type": ["integer", "null"], "minimum": 1, "maximum": 999}
+          "years": {"type": ["integer", "null"], "minimum": 1, "maximum": 999},
+          "source": {"type": ["string", "null"], "maxLength": 2000}
         },
         "required": ["tool", "ids", "years"],
         "additionalProperties": false
@@ -15275,14 +15276,15 @@
         "type": "object",
         "properties": {
           "ids": {"type": "array", "items": {"type": ["integer", "string"]}},
-          "years": {"type": ["integer", "null"]}
+          "years": {"type": ["integer", "null"]},
+          "source": {"type": ["string", "null"]}
         }
       },
       "limits": ["max_ids"],
       "examples": [
         {
-          "tool": {"ids": ["new-12"], "years": 50},
-          "operation": {"tool": "set_service_life", "ids": ["new-12"], "years": 50}
+          "tool": {"ids": ["new-12"], "years": 50, "source": "SS-ISO 15686-8, reference service life"},
+          "operation": {"tool": "set_service_life", "ids": ["new-12"], "years": 50, "source": "SS-ISO 15686-8, reference service life"}
         },
         {
           "tool": {"ids": ["1Kb0aVn4X7yOeWq2PzLmRt"], "years": null},

@@ -40,7 +40,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.80.0"
+__version__ = "1.82.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1173,7 +1173,7 @@ OPERATION_FIELDS = {
     "release_assemblies": "ids",
     "split_slab": "id line across drains",
     "reference_elements": "ids structures remove",
-    "set_service_life": "ids years",
+    "set_service_life": "ids years source:2000",
     "copy_work_schedule": "schedule name:200 identification:200 description:200 predefined_type progress",
     "edit_property_line": "id outline points name:200",
 }
@@ -16166,7 +16166,13 @@ class _ServiceLives:
     def op_set_service_life(self, op):
         """The expected service life in whole years written on elements or types (ids), or with years null taken off them. From IFC4
         it is the bounds and the set point of ServiceLifeDuration in their own Pset_ServiceLife. In IFC2X3 all of one life share one
-        IfcServiceLife, an element has one expected life, and a type's elements get it, since a control there holds for occurrences."""
+        IfcServiceLife, an element has one expected life, and a type's elements get it, since a control there holds for occurrences.
+        source (1.82.0) says where the years come from, in the property's own text: Description, in IFC 4.3 Specification, and in IFC2X3
+        the IfcServiceLife's Description. Left out it stays as it is, and '' takes it off."""
+        source = op.get("source")
+        if source is not None and not isinstance(source, str):
+            raise DataspatiumError("source must be a text, '' to take it off, or null to leave it as it is")
+        source = None if source is None else source.strip()
         years = op.get("years")
         if years is not None and (isinstance(years, bool) or not isinstance(years, (int, float)) or years != int(years) or not 1 <= years <= self.MAX_LIFE):
             raise DataspatiumError("years must be a whole number from 1 to %d, or null to take the service life off" % self.MAX_LIFE)
@@ -16174,9 +16180,17 @@ class _ServiceLives:
         for e in items:
             if not e.is_a("IfcTypeProduct") and (not e.is_a("IfcElement") or e.is_a("IfcFeatureElement")):
                 raise DataspatiumError("%s has no service life: elements and their types have, not openings, spaces nor groups" % self.full_label(e))
-        (self.old_lives if self.m.schema == "IFC2X3" else self.set_lives)(items, None if years is None else int(years))
+        if years is None and source:
+            raise DataspatiumError("source tells where the years come from, and years null takes the service life off: give both, or neither")
+        (self.old_lives if self.m.schema == "IFC2X3" else self.set_lives)(items, None if years is None else int(years), source)
 
-    def set_lives(self, items, years):
+    def life_property(self, e):
+        """The ServiceLifeDuration of an element's or a type's own Pset_ServiceLife, or None (IFC4 and later)."""
+        import ifcopenshell.util.element as el
+        held = el.get_psets(e, psets_only=True, should_inherit=False).get("Pset_ServiceLife")
+        return next((p for p in (self.m.by_id(held["id"]).HasProperties or ()) if p.Name == "ServiceLifeDuration"), None) if held else None
+
+    def set_lives(self, items, years, source=None):
         import ifcopenshell.util.element as el
         if years is None:
             having = [e for e in items if "ServiceLifeDuration" in el.get_psets(e, psets_only=True, should_inherit=False).get("Pset_ServiceLife", {})]
@@ -16184,10 +16198,14 @@ class _ServiceLives:
                 raise DataspatiumError("nothing changed: none of the elements has a service life of its own")
             self.op_remove_properties({"ids": [e.id() for e in having], "pset": "Pset_ServiceLife", "properties": ["ServiceLifeDuration"], "confirm": True})
             return
+        text = "Specification" if self.m.schema == "IFC4X3" else "Description"
+        before = {e.id(): getattr(p, text) for e, p in ((e, self.life_property(e)) for e in items) if p is not None}
         life = "P%dY" % years
         self.op_set_properties({"ids": [e.id() for e in items], "pset": "Pset_ServiceLife", "properties": {"ServiceLifeDuration": {"lower": life, "upper": life, "set_point": life}}})
+        for e in items:
+            setattr(self.life_property(e), text, before.get(e.id()) if source is None else source or None)
 
-    def old_lives(self, items, years):
+    def old_lives(self, items, years, source=None):
         things = {}
         for e in items:
             own = self.type_occurrences(e) if e.is_a("IfcTypeObject") else [e]
@@ -16196,24 +16214,30 @@ class _ServiceLives:
             things.update((x.id(), x) for x in own)
         if any(e.is_a("IfcTypeObject") for e in items):
             self.note_once("IFC2X3 gives a service life to elements, not to types: it is set on the elements of the types")
-        left, done = {}, 0
+
+        def says(c, wanted):
+            return self.life_years(c) == years and (c.Description or None) == wanted
+        left, groups, done = {}, {}, 0
         for e in things.values():
-            for r in self.expected_lives(e):
-                if years is None or self.life_years(r.RelatingControl) != years:
+            had = self.expected_lives(e)
+            wanted = next((r.RelatingControl.Description for r in had if r.RelatingControl.Description), None) if source is None else source or None
+            groups.setdefault(wanted, []).append(e)
+            for r in had:
+                if years is None or not says(r.RelatingControl, wanted):
                     left[r.RelatingControl.id()] = r.RelatingControl
                     self.leave_list(r, "RelatedObjects", e)
                     done += 1
         if years is None and not done:
             raise DataspatiumError("nothing changed: none of the elements has a service life of its own")
-        if years is not None:
-            control = next((c for c in self.m.by_type("IfcServiceLife") if c.ServiceLifeType == "EXPECTEDSERVICELIFE" and c.id() not in left and self.life_years(c) == years), None)
-            if control is None:
-                control = next((c for c in left.values() if self.life_years(c) == years), None)
+        for wanted, members in groups.items() if years is not None else ():
+            alike = [c for c in self.m.by_type("IfcServiceLife") if c.ServiceLifeType == "EXPECTEDSERVICELIFE" and says(c, wanted)]
+            control = next((c for c in alike if c.id() not in left), None) or next(iter(alike), None)
             if control is None:
                 control = self.root("IfcServiceLife", "%d years" % years)
                 control.ServiceLifeType = "EXPECTEDSERVICELIFE"
                 control.ServiceLifeDuration = years * self.LIFE_YEAR / self.seconds_per_time()
-            self.relate("IfcRelAssignsToControl", control, "RelatingControl", "RelatedObjects", list(things.values()))
+                control.Description = wanted
+            self.relate("IfcRelAssignsToControl", control, "RelatingControl", "RelatedObjects", members)
         for c in left.values():
             if not c.Controls:  # it holds for nothing any more
                 self.remove_relation(c)
@@ -17504,7 +17528,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
 
     Since 1.75.0 (catalogue 1.65.0):
 
-        set_service_life {ids, years}
+        set_service_life {ids, years, source}
             the expected service life of elements and types, in IFC2X3 too, which has no Pset_ServiceLife (_ServiceLives).
 
     Since 1.76.0 (catalogue 1.66.0), with no new operation:
@@ -17553,6 +17577,12 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         and frames a curved wall.
         mirror_elements mirrors each part of an assembly, no longer only its place (mirror_whole), and update_alike_assemblies knows a mirrored
         assembly with assemblies in it (reflects).
+
+    Since 1.82.0 (catalogue 1.72.0), with no new operation, a new field:
+        source of set_service_life: where the years come from, in the property's own text (service_lives reads both).
+    and a changed behaviour:
+        the walls' joins that a step makes before their turn get the GlobalIds they had before 1.77.0 (settle_joins), and ``named`` and
+        ``written`` tell a replay with another version of the core what the steps named (as_written).
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
@@ -39464,6 +39494,33 @@ def _property_json(model, prop, leaf):
     return {"ifc_class": prop.is_a()}
 
 
+def service_lives(model, elements=None):
+    """The expected service life that elements and types have of their own, as set_service_life writes it in the model's schema, with
+    where it comes from (1.82.0): [{"id", "guid", "years" (a whole number where it is one; null for a duration that is not in years),
+    "source" (null without one)}], of `elements` (instances), else of every element and type that has one."""
+    cs, out = ChangeSet(model), []
+
+    def add(e, years, source):
+        out.append({"id": e.id(), "guid": e.GlobalId, "years": years, "source": source or None})
+    if elements is None:
+        elements = [e for c in ("IfcElement", "IfcTypeProduct") for e in model.by_type(c)]
+    for e in elements:
+        if model.schema == "IFC2X3":
+            rel = next(iter(cs.expected_lives(e)), None)
+            if rel is not None:
+                add(e, cs.life_years(rel.RelatingControl), rel.RelatingControl.Description)
+            continue
+        p = cs.life_property(e)
+        if p is None:
+            continue
+        values = [getattr(p, a, None) for a in ("SetPointValue", "NominalValue", "LowerBoundValue", "UpperBoundValue")]
+        text = next((str(getattr(v, "wrappedValue", v)) for v in values if v is not None), "")
+        got = re.fullmatch(r"P(\d+(?:[.,]\d+)?)Y(?:0+M)?(?:0+D)?(?:T.*)?", text)
+        years = float(got.group(1).replace(",", ".")) if got else None
+        add(e, int(years) if years is not None and years == int(years) else years, getattr(p, "Specification", None) or getattr(p, "Description", None))
+    return out
+
+
 def read_properties(model, obj, quantities=False):
     """The property sets an object or a type has of its own (not its type's), a material's or (IFC4 and later) a profile's, as
     {set name: {property: value}}, each value in the form set_properties takes it (_property_json), so that a set read can be written
@@ -41748,7 +41805,7 @@ def _migrate_carried(old):
     """What IFC2X3 says by classes IFC4 has no successor of, though IFC4 has the place: a task's times (IfcScheduleTimeControl, IFC4's
     IfcTaskTime), a cost item's values (IfcRelAssociatesAppliedValue, IFC4's CostValues) and an expected service life of whole years
     (IfcServiceLife, IFC4's Pset_ServiceLife; 1.75.0). Returns ({task's id: its IfcTaskTime's attributes}, {item's id: [its values'
-    ids]}, {years: [elements' ids]}, the ids of the controls and the relationships that are carried whole)."""
+    ids]}, {(years, source): [elements' ids]}, the ids of the controls and the relationships that are carried whole)."""
     if old.schema != "IFC2X3":
         return {}, {}, {}, {}
     cs = _ChangeSet(old)
@@ -41757,7 +41814,7 @@ def _migrate_carried(old):
         years, rels = cs.life_years(control), [r for r in control.Controls or () if r.is_a("IfcRelAssignsToControl")]
         things = [x for r in rels for x in r.RelatedObjects]
         if control.ServiceLifeType == "EXPECTEDSERVICELIFE" and isinstance(years, int) and 1 <= years <= cs.MAX_LIFE and things and all(x.is_a("IfcElement") and not x.is_a("IfcFeatureElement") for x in things):
-            lives.setdefault(years, []).extend(x.id() for x in things)
+            lives.setdefault((years, control.Description or None), []).extend(x.id() for x in things)
             whole.update({control.id(): "IfcServiceLife > Pset_ServiceLife", **{r.id(): "IfcRelAssignsToControl > IfcRelDefinesByProperties" for r in rels}})
     for task in old.by_type("IfcTask"):
         _rel, tt = cs.old_time(task)
@@ -41891,8 +41948,8 @@ def _migrate_step(old, schema):
         for a in new.by_type("IfcStructuralLinearAction") + new.by_type("IfcStructuralPlanarAction"):
             a.PredefinedType = "CONST"  # an even load is what these classes are since IFC4, and their rule
     late = _ChangeSet(new)
-    for years, ids in lives.items():
-        late.set_lives([new.by_id(i) for i in dict.fromkeys(ids)], years)
+    for (years, source), ids in lives.items():
+        late.set_lives([new.by_id(i) for i in dict.fromkeys(ids)], years, source)
     if old.schema == "IFC2X3":
         mapped.update(_migrate_conversion(old, new))
     for i, cls, q in quantities:  # an IfcMeasureWithUnit in IFC2X3, an IfcPhysicalQuantity since
@@ -42077,6 +42134,6 @@ def _header_anonymise(model):
 # The names above keep the wheel's, so that each copy of the core is a diff away from the others. These are the ones to use.
 ChangeSet = _ChangeSet
 topology = _ifc_topology
-__all__ = ["FORM", "__version__", "ModelOpsError", "DataspatiumError", "ChangeSet", "named_in", "topology", "new_model", "facts", "read_properties", "FACT_CLASSES",
+__all__ = ["FORM", "__version__", "ModelOpsError", "DataspatiumError", "ChangeSet", "named_in", "service_lives", "topology", "new_model", "facts", "read_properties", "FACT_CLASSES",
            "derived_global_id", "catalogue", "entity_attributes", "merge_models", "MERGE_CHOICES", "MERGE_PLACEMENTS", "MERGE_NAMED", "MERGE_UNIT_CHOICES", "georeference_report", "migrate_schema", "MIGRATE_SCHEMAS",
            "set_header", "header_facts"]

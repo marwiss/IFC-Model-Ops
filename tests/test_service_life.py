@@ -106,6 +106,38 @@ class ServiceLifeTest(unittest.TestCase):
         self.step(cs, [ids["C"]], 20)
         self.assertEqual(sorted(c.ServiceLifeType for c in cs.m.by_type("IfcServiceLife")), ["EXPECTEDSERVICELIFE", "REFERENCESERVICELIFE"])
 
+    def test_source(self):
+        for schema in ("IFC2X3", "IFC4", "IFC4X3_ADD2"):
+            with self.subTest(schema):
+                cs, ids = self.house(schema)
+
+                def say(names, **fields):
+                    cs.apply([dict({"tool": "set_service_life", "ids": [ids[n] for n in names]}, **fields)])
+
+                def told():
+                    return {r["guid"]: (r["years"], r["source"]) for r in core.service_lives(cs.m)}
+                guid = {k: cs.m.by_id(i).GlobalId for k, i in ids.items()}
+                say("CD", years=30, source=" EPD 12 ")
+                say("E", years=30)
+                self.assertEqual(told(), {guid["C"]: (30, "EPD 12"), guid["D"]: (30, "EPD 12"), guid["E"]: (30, None)})
+                if schema == "IFC2X3":
+                    self.assertEqual({c.Description for c in cs.m.by_type("IfcServiceLife")}, {"EPD 12", None})
+                else:
+                    text = "Description" if schema == "IFC4" else "Specification"
+                    self.assertEqual(getattr(self.properties(cs.m, ids["C"])[0], text), "EPD 12")
+                say("CE", years=40)  # what is not given stays
+                self.assertEqual(told(), {guid["C"]: (40, "EPD 12"), guid["D"]: (30, "EPD 12"), guid["E"]: (40, None)})
+                say("C", years=40, source="")
+                self.assertEqual(told()[guid["C"]], (40, None))
+                self.assertEqual(told()[guid["D"]], (30, "EPD 12"))
+                with self.assertRaisesRegex(core.ModelOpsError, "takes the service life off"):
+                    say("C", years=None, source="x")
+                with self.assertRaisesRegex(core.ModelOpsError, "source must be a text"):
+                    say("C", years=1, source=3)
+                for to in [x for x in ("IFC4", "IFC4X3_ADD2") if x > schema]:
+                    new, _ = core.migrate_schema(cs.m, to)
+                    self.assertEqual({r["guid"]: (r["years"], r["source"]) for r in core.service_lives(new)}, told(), to)
+
     def test_refused(self):
         for schema in ("IFC2X3", "IFC4"):
             with self.subTest(schema):
