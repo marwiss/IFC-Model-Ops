@@ -318,23 +318,53 @@ def ifc_path(path, must_exist):
     return path, None
 
 
+# A surrogate pair in \X2\ (an emoji in UTF-16), and what a search for one must step over: a doubled backslash, \S\ with its
+# character, \P with its page and \X4\.
+_SPF_PAIR = rb"\\X2\\(?:[0-9A-Fa-f]{4})*?[Dd][89ABab][0-9A-Fa-f]{2}[Dd][C-Fc-f][0-9A-Fa-f]{2}"
+_SPF_STEP = rb"\\\\|\\S\\.|\\P[A-I]\\|\\X4\\[0-9A-Fa-f]*\\X0\\|\\X2\\((?:[0-9A-Fa-f]{4})*)\\X0\\"
+
+
+def spf_coded(text):
+    """Characters as ISO 10303-21 writes them: \\X2\\ in UTF-16, or \\X4\\ with eight digits each when one is outside the first plane."""
+    if any(ord(c) > 0xFFFF for c in text):
+        return b"\\X4\\" + text.encode("utf-32-be").hex().upper().encode("ascii") + b"\\X0\\"
+    return b"\\X2\\" + text.encode("utf-16-be").hex().upper().encode("ascii") + b"\\X0\\"
+
+
+def spf_pairs(data):
+    """The bytes with every \\X2\\ that holds a surrogate pair as \\X4\\, which IfcOpenShell reads where it leaves the pair out without
+    a word; the same bytes, looked through once, when there is none."""
+    if b"\\X2\\" not in data or not re.search(_SPF_PAIR, data):
+        return data
+
+    def wide(m):
+        try:
+            text = bytes.fromhex((m.group(1) or b"").decode("ascii")).decode("utf-16-be")
+        except UnicodeDecodeError:
+            return m.group()  # half a pair: no character, left as it is
+        return spf_coded(text) if any(ord(c) > 0xFFFF for c in text) else m.group()
+
+    return re.sub(_SPF_STEP, wide, data, flags=re.S)
+
+
 def spf_ascii(data):
     """A STEP file's bytes with every character written straight into it, in UTF-8 or Windows-1252, as ISO 10303-21 writes it
-    (\\X2\\...\\X0\\): IfcOpenShell leaves such characters out without a word, so a wall named with an a-umlaut lost it. A file in ASCII
-    comes back as it is."""
+    (\\X2\\...\\X0\\, \\X4\\...\\X0\\): IfcOpenShell leaves such characters out without a word, so that an a with a ring was gone from every
+    name once the model was changed. An emoji the file has as a surrogate pair in \\X2\\ goes in \\X4\\ (spf_pairs). A file that
+    needs neither comes back as it is."""
     if data.isascii():
-        return data
+        return spf_pairs(data)
 
     def coded(m):
         try:
             text = m.group().decode("utf-8")
         except UnicodeDecodeError:
             text = "".join(bytes([b]).decode("cp1252", "ignore") or chr(b) for b in m.group())
-        return b"\\X2\\" + text.encode("utf-16-be").hex().upper().encode("ascii") + b"\\X0\\"
+        return spf_coded(text)
 
     if data.startswith(b"\xef\xbb\xbf"):
         data = data[3:]
-    return re.sub(rb"[\x80-\xff]+", coded, data)
+    return re.sub(rb"[\x80-\xff]+", coded, spf_pairs(data))
 
 
 def open_model(path):
@@ -346,7 +376,8 @@ def open_model(path):
         import ifcopenshell
         with open(path, "rb") as fh:
             data = fh.read()
-        model = ifcopenshell.open(path) if data.isascii() else ifcopenshell.file.from_string(spf_ascii(data).decode("ascii"))
+        ready = spf_ascii(data)
+        model = ifcopenshell.open(path) if ready is data else ifcopenshell.file.from_string(ready.decode("ascii"))
     except Exception as exc:
         return None, error("file_error", "%s could not be read as IFC: %s" % (path, exc), field="path")
     core._ifc_hold_ids(model)

@@ -212,6 +212,30 @@ class ApplyTest(unittest.TestCase):
                         self.assertTrue(fh.read().isascii())
                     self.assertEqual(cli.open_model(path)[0].by_type("IfcProject")[0].Name, name)
 
+    def test_an_emoji_in_utf16(self):
+        """A surrogate pair in \\X2\\, which IfcOpenShell reads as nothing, is read and written on in \\X4\\; a text that only shows such a
+        code, and a file without one, are left as they are."""
+        pair, wide = b"\\X2\\D83DDE00\\X0\\", b"\\X4\\0001F600\\X0\\"
+        self.assertEqual(cli.spf_ascii(b"'a" + pair + b"'"), b"'a" + wide + b"'")
+        self.assertEqual(cli.spf_ascii("'\u00e5' '".encode() + pair + b"'"), b"'\\X2\\00E5\\X0\\' '" + wide + b"'")
+        self.assertEqual(cli.spf_ascii("'\u00e5\U0001F600'".encode()), b"'\\X4\\000000E50001F600\\X0\\'")
+        for same in (b"'\\X2\\00E520AC\\X0\\'", b"'\\\\X2\\\\D83DDE00\\\\X0\\\\'", b"'\\X2\\D83D\\X0\\'", b"'\\X2\\DD83DDE0\\X0\\'", b"'" + wide + b"'"):
+            self.assertEqual(cli.spf_ascii(same), same)
+        name = "V\u00e5g \u20ac \U0001F600"
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "pair.ifc")
+            text = core.new_model("IFC4").to_string()
+            project = next(line for line in text.splitlines() if "=IFCPROJECT(" in line)
+            fields = project.split(",")
+            fields[2] = "'V\\X2\\00E5\\X0\\g \\X2\\20AC\\X0\\ \\X2\\D83DDE00\\X0\\'"
+            with open(path, "wb") as fh:
+                fh.write(text.replace(project, ",".join(fields)).encode("ascii"))
+            model, err = cli.open_model(path)
+            self.assertIsNone(err)
+            self.assertEqual(model.by_type("IfcProject")[0].Name, name)
+            self.assertIsNone(cli.save_model(model, path))
+            self.assertEqual(cli.open_model(path)[0].by_type("IfcProject")[0].Name, name)
+
     def test_dry_run_writes_nothing(self):
         out = self.path("out.ifc")
         code, result = run("apply", self.base, self.steps, "-o", out, "--dry-run")
