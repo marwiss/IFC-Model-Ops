@@ -39757,6 +39757,51 @@ def _migrate_carried(old):
     return times, values, lives, whole
 
 
+def _migrate_conversion(old, new):
+    """IFC2X3's map conversion in property sets (ePSet_MapConversion and ePSet_ProjectedCRS), which has classes of its own since IFC4: an
+    IfcProjectedCRS and an IfcMapConversion to it from every parent context (1.77.0), with the values as they are written. The properties
+    taken go from their sets, and a set that then is empty goes too. Without a CRS's name, which IFC4 requires, or with a MapUnit that is
+    not known, the sets stay as they are. {class > class: count} of what became other classes."""
+    import ifcopenshell.api.pset
+    found = _geo_psets(old)
+    said = {k: {n.lower(): v for n, v in found.get(k, (None, {}))[1].items()} for k in ("epset_mapconversion", "epset_projectedcrs")}
+    conv, crs = said["epset_mapconversion"], said["epset_projectedcrs"]
+    unit = " ".join(str(crs.get("mapunit") or "").upper().split())
+    unit = {"METER": "METRE", "M": "METRE", "MILLIMETER": "MILLIMETRE", "MM": "MILLIMETRE", "CENTIMETER": "CENTIMETRE", "CM": "CENTIMETRE"}.get(unit, unit)
+    if not conv or not str(crs.get("name") or "").strip() or (unit and unit not in GEOREF_MAP_UNITS):
+        return {}
+    try:
+        numbers = {n: float(conv[n.lower()]) for n in ("Eastings", "Northings", "OrthogonalHeight", "XAxisAbscissa", "XAxisOrdinate", "Scale") if conv.get(n.lower()) not in (None, "")}
+    except (TypeError, ValueError):
+        return {}
+    late = _ChangeSet(new)
+    names = {n: str(crs[n.lower()]) for n in ("Name", "Description", "GeodeticDatum", "VerticalDatum", "MapProjection", "MapZone") if crs.get(n.lower()) not in (None, "")}
+    if unit == "METRE":
+        names["MapUnit"] = late.metre()
+    elif unit in ("MILLIMETRE", "CENTIMETRE"):
+        names["MapUnit"] = new.create_entity("IfcSIUnit", UnitType="LENGTHUNIT", Prefix=unit[:5], Name="METRE")
+    elif unit:
+        names["MapUnit"] = new.create_entity(
+            "IfcConversionBasedUnit", new.create_entity("IfcDimensionalExponents", 1, 0, 0, 0, 0, 0, 0), "LENGTHUNIT", "US SURVEY FOOT" if unit.startswith("US") else "FOOT",
+            new.create_entity("IfcMeasureWithUnit", new.create_entity("IfcLengthMeasure", GEOREF_MAP_UNITS[unit]), late.metre()))
+    target = new.create_entity("IfcProjectedCRS", **{"GeodeticDatum": "", **names})  # IFC4 requires a datum: an empty one says that none is given
+    contexts = _geo_parent_contexts(new)
+    for context in contexts:
+        new.create_entity("IfcMapConversion", SourceCRS=context, TargetCRS=target, **{"Eastings": 0.0, "Northings": 0.0, "OrthogonalHeight": 0.0, **numbers})
+    taken = {"epset_mapconversion": {n.lower() for n in numbers}, "epset_projectedcrs": {n.lower() for n in names}}
+    for key, (holder, values) in found.items():
+        pset = new.by_id(values["id"])
+        left = [p for p in pset.HasProperties or () if p.Name.lower() not in taken[key]]
+        gone = [p.id() for p in pset.HasProperties or () if p.Name.lower() in taken[key] and new.get_total_inverses(p) == 1]
+        if left:
+            pset.HasProperties = left
+            for i in gone:
+                new.remove(new.by_id(i))
+        else:
+            ifcopenshell.api.pset.remove_pset(new, product=new.by_id(holder.id()), pset=pset)
+    return {"ePSet_MapConversion > IfcMapConversion": len(contexts), "ePSet_ProjectedCRS > IfcProjectedCRS": 1}
+
+
 def _migrate_step(old, schema):
     """A model (which is changed) one schema later: (the new model, {mapped, dropped, lost, unset})."""
     import contextlib
@@ -39825,6 +39870,8 @@ def _migrate_step(old, schema):
     late = _ChangeSet(new)
     for years, ids in lives.items():
         late.set_lives([new.by_id(i) for i in dict.fromkeys(ids)], years)
+    if old.schema == "IFC2X3":
+        mapped.update(_migrate_conversion(old, new))
     for i, cls, q in quantities:  # an IfcMeasureWithUnit in IFC2X3, an IfcPhysicalQuantity since
         r = new.by_id(i)
         if q is not None and q["unit"] is not None:
@@ -39849,7 +39896,7 @@ def migrate_schema(model, schema="IFC4X3_ADD2"):
     Every instance keeps its STEP id and its GlobalId. A class the schema does not have becomes the one it has for it (IfcDoorStyle is
     IfcDoorType, IfcEquipmentElement IfcBuildingElementProxy) or its nearest superclass, a value goes to the attribute that took over,
     IFC2X3's times of a task, values of a cost item and expected service lives go to IfcTaskTime, CostValues and Pset_ServiceLife, and its material property classes become
-    IfcMaterialProperties. A support's -1 and 0 become held and free, a load case an IfcStructuralLoadCase, and the element an analysis
+    IfcMaterialProperties. Its map conversion in ePSet_MapConversion and ePSet_ProjectedCRS becomes IfcMapConversion and IfcProjectedCRS (1.77.0), unless the CRS has no name. A support's -1 and 0 become held and free, a load case an IfcStructuralLoadCase, and the element an analysis
     member stands for its IfcRelAssignsToProduct. What has no place is left out and told, and nothing else is made up: what the new schema requires and the file
     does not say stays empty and is told too, for the schema check finds it.
 

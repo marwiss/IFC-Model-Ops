@@ -194,6 +194,47 @@ class NormalizeTest(unittest.TestCase):
             core.ChangeSet(model).apply([{"tool": "normalize_georeference", "crs": "EPSG:3006", "eastings": 1, "northings": 2, "height": None}])
 
 
+class MigratedTest(unittest.TestCase):
+    """IFC2X3's map conversion in property sets becomes IFC4's own classes when the file gets a later schema (1.77.0)."""
+    def model(self, **sets):
+        model = placed_model("IFC2X3")
+        core.ChangeSet(model).apply([dict(SetSiteSetsTest.STEP)] + WALLS)
+        import ifcopenshell.api.pset as api
+        import ifcopenshell.util.element as el
+        for name, values in sets.items():
+            api.edit_pset(model, pset=model.by_id(el.get_pset(model.by_type("IfcProject")[0], name)["id"]), properties=values)
+        return model
+
+    def test_conversion_becomes_its_own_classes(self):
+        import ifcopenshell.util.element as el
+        old = self.model(ePSet_ProjectedCRS={"Remark": "Measured"})
+        places = {e.GlobalId: on_map(old, e) for e in old.by_type("IfcWall")}
+        for schema in ("IFC4", "IFC4X3_ADD2"):
+            with self.subTest(schema):
+                new, report = core.migrate_schema(old, schema)
+                (crs,), conversions = new.by_type("IfcProjectedCRS"), new.by_type("IfcMapConversion")
+                self.assertEqual((crs.Name, crs.VerticalDatum, crs.MapZone, crs.MapUnit.Name), ("EPSG:3006", "RH 2000", "TM", "METRE"))
+                self.assertEqual({c.SourceCRS.id() for c in conversions}, {c.id() for c in core._geo_parent_contexts(new)})
+                self.assertEqual({(c.Eastings, c.Northings, c.OrthogonalHeight, c.Scale, c.TargetCRS.id()) for c in conversions}, {(674000, 6580000, 10, 1, crs.id())})
+                self.assertEqual(el.get_psets(new.by_type("IfcProject")[0], psets_only=True).keys(), {"ePSet_ProjectedCRS"}, "the set with a property of another kind stays with that one")
+                self.assertEqual([p.Name for p in new.by_type("IfcPropertySet")[0].HasProperties], ["Remark"])
+                self.assertEqual({e.GlobalId: on_map(new, e) for e in new.by_type("IfcWall")}, places)
+                self.assertEqual((report["mapped"]["ePSet_ProjectedCRS > IfcProjectedCRS"], report["lost"], len(report["guids"]["missing"])), (1, {}, 2), "the empty set and its relationship")
+                said = core.georeference_report(new)
+                self.assertEqual((said["level"], [i for i in said["issues"] if i["severity"] != "info"]), (50, []))
+                self.assertEqual(rule_errors(new), [])
+
+    def test_units_and_what_cannot_be_moved(self):
+        for unit, metres in (("MILLIMETRE", 0.001), ("US survey foot", 1200 / 3937), ("Foot", 0.3048), (None, None)):
+            new, _report = core.migrate_schema(self.model(ePSet_ProjectedCRS={"MapUnit": unit}), "IFC4")
+            made = core._geo_unit_metres(new.by_type("IfcProjectedCRS")[0].MapUnit)
+            self.assertTrue(made == metres or abs(made - metres) < 1e-7, (unit, made))
+            self.assertEqual(rule_errors(new), [])
+        for left in ({"Name": None}, {"MapUnit": "rod"}):
+            new, report = core.migrate_schema(self.model(ePSet_ProjectedCRS=left), "IFC4")
+            self.assertEqual((new.by_type("IfcMapConversion"), report["guids"]["missing"], len(core._geo_psets(new))), ([], [], 2), "as it was")
+
+
 class SetSiteSetsTest(unittest.TestCase):
     """set_site in IFC2X3 (1.56.0): ePSet_MapConversion and ePSet_ProjectedCRS, as bSI's guide has them."""
     STEP = {"tool": "set_site", "latitude": 59.3, "longitude": 18.0, "elevation": 10, "crs": "EPSG:3006", "eastings": 674000,
