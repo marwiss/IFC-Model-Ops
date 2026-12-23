@@ -40,7 +40,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.75.0"
+__version__ = "1.76.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -6991,7 +6991,8 @@ class _FillMoves:
 
 
 class _CoveringFits:
-    """Floorings and ceilings fitted to their rooms again (1.60.0, catalogue 1.51.0)."""
+    """Floorings and ceilings fitted to their rooms again (1.60.0, catalogue 1.51.0), and claddings to their walls (1.76.0, catalogue
+    1.66.0)."""
 
     ROOM_COVERINGS = ("FLOORING", "CEILING")
 
@@ -6999,7 +7000,8 @@ class _CoveringFits:
         """Floorings and ceilings (ids: them, or rooms, whose floorings and ceilings are taken) fitted to their rooms as the rooms are now,
         keeping their GlobalIds, types and properties: the outline as create_coverings draws it, a flooring on the room's floor, a ceiling's
         underside `height` metres above the floor, under the lowest slab with under_slab, or else where it is, lowered when it would reach
-        past the slab or the room's top; with the thickness of their layers, and their base quantities. They are fitted once more after the
+        past the slab or the room's top; with the thickness of their layers, and their base quantities. A wall's cladding (or a wall, whose
+        claddings are taken) is fitted to the wall on the side it lies on (refit_cladding). They are fitted once more after the
         change set's rooms have followed their walls (fit_coverings)."""
         height = None if op.get("height") is None else _cs_num(op, "height", positive=True)
         under = op.get("under_slab")
@@ -7011,18 +7013,26 @@ class _CoveringFits:
             raise DataspatiumError("height is at most %g m" % self.MAX_DEPTH)
         found = {}
         for e in self.elements(op):
-            mine = [c for c in self.coverings_of(e) if c.is_a("IfcCovering") and self.covering_kind(c) in self.ROOM_COVERINGS + ("CLADDING",)] if e.is_a("IfcSpace") else [e]
+            if e.is_a("IfcSpace"):
+                mine = [c for c in self.coverings_of(e) if c.is_a("IfcCovering") and self.covering_kind(c) in self.ROOM_COVERINGS + ("CLADDING",)]
+            elif self.edit_kind(e) == "wall":
+                mine = [c for c in self.coverings_of(e) + self.parts_of(e) if c.is_a("IfcCovering") and self.covering_kind(c) == "CLADDING"]
+                if not mine:
+                    raise DataspatiumError("wall %s has no cladding to update; create_coverings makes one" % self.element_label(e))
+            else:
+                mine = [e]
             if not mine:
                 raise DataspatiumError("space %s has no flooring, ceiling or wall finish to update; create_coverings makes one" % self.element_label(e))
             found.update((c.id(), c) for c in mine)
         if (height is not None or under) and not any(self.covering_kind(c) == "CEILING" or under and self.covering_kind(c) == "CLADDING" for c in found.values()):
-            raise DataspatiumError("height and under_slab are for ceilings, and none is given; a flooring lies on the room's floor")
+            raise DataspatiumError("height and under_slab are for ceilings, and none is given; a flooring lies on the room's floor and a cladding on its wall")
         self.join_now()
         ctx = self.bound_context()
         plans = [self.covering_plan(c, height, under, ctx) for c in found.values()]
         same = [plan["e"] for plan in plans if not self.lay_covering(plan)]
         if same:
-            self.notes.append("%d covering%s fitted the room already: %s" % (len(same), "" if len(same) == 1 else "s", ", ".join(self.element_label(c) for c in same[:10])))
+            on = {"wall" if self.covering_kind(c) == "CLADDING" and self.covered_space(c) is None else "room" for c in same}
+            self.notes.append("%d covering%s fitted the %s already: %s" % (len(same), "" if len(same) == 1 else "s", " or the ".join(sorted(on)), ", ".join(self.element_label(c) for c in same[:10])))
         for i in found:
             self.fitted[i] = (height, under)
 
@@ -7039,7 +7049,7 @@ class _CoveringFits:
             try:
                 self.lay_covering(self.covering_plan(c, height, under, ctx))
             except DataspatiumError as why:
-                self.note_once("covering %s was not fitted to its room: %s" % (self.element_label(c), why))
+                self.note_once("covering %s was not fitted: %s" % (self.element_label(c), why))
 
     @staticmethod
     def covering_kind(c):
@@ -7056,6 +7066,110 @@ class _CoveringFits:
                 return getattr(r, "RelatingSpace", None) or getattr(r, "RelatedSpace", None)
         return None
 
+    def clad_wall(self, c):
+        """The wall a covering clads: the one it is a part of, or that IfcRelCoversBldgElements relates it to; None without one."""
+        found = [self.whole_of(c)] + [r.RelatingBuildingElement for r in self.m.get_inverse(c) if r.is_a("IfcRelCoversBldgElements") and c in (r.RelatedCoverings or ())]
+        return next((e for e in found if e is not None and self.edit_kind(e) == "wall"), None)
+
+    def clad_solid(self, item, m):
+        """A cladding's solid as (outline in the wall's own upright plane, x along it and z up; from and to across the wall), in file
+        units, m its element's matrix in the wall's coordinates; None for a solid not extruded straight across the wall."""
+        from shapely.geometry import Polygon
+        p = _cs_compose(m, _cs_axes(item.Position))
+        d = _cs_unit(_cs_turn(p, [float(c) for c in item.ExtrudedDirection.DirectionRatios]))
+        if d is None or abs(d[1]) < 0.9999 or abs(p[2][1]) < 0.9999:
+            return None
+        rings = [_cs_profile_points(item.SweptArea)]
+        for c in (getattr(item.SweptArea, "InnerCurves", None) or ()):
+            pts = [[float(v) for v in q[:2]] for q in (_topo_curve(c) or ())]
+            if len(pts) < 3:
+                return None
+            rings.append(pts)
+        if len(rings[0]) < 3:
+            return None
+        flat = [[(q[0], q[2]) for q in (_cs_at(p, (x, y, 0.0)) for x, y in ring)] for ring in rings]
+        poly = Polygon(flat[0], flat[1:])
+        poly = poly if poly.is_valid else poly.buffer(0)
+        if poly.is_empty or poly.geom_type != "Polygon":
+            return None
+        return poly, min(p[3][1], p[3][1] + float(item.Depth) * d[1]), max(p[3][1], p[3][1] + float(item.Depth) * d[1])
+
+    def refit_cladding(self, c, wall, under, ctx):
+        """covering_plan of a wall's cladding (1.76.0): covering_wall's plan on the side of the wall it lies on, as thick as its layers
+        or as it is, from its lower to its upper edge but never past the wall's body, up under the roof a wall extended to one reaches
+        when it followed the roof already, and with under_slab to the wall's whole height."""
+        label, m, rep = self.full_label(c), _cs_placement(getattr(c, "ObjectPlacement", None)), getattr(c, "Representation", None)
+        f, items = self.wall_frame(wall), self.solids_of(c)
+        rel = _cs_compose(_cs_invert(_cs_placement(wall.ObjectPlacement)), m) if m is not None and self.movable(c) else None
+        solids = [self.clad_solid(i, rel) for i in items] if rel is not None else []
+        if not solids or None in solids or len(getattr(rep, "ShapeOfProduct", None) or ()) > 1:
+            raise DataspatiumError("%s is not drawn as create_coverings draws a wall's cladding (outlines extruded straight out from the wall, not shared with another), so it cannot be fitted in place; delete it and make it anew when the person asks" % label)
+        form, tol = f["form"], self.u(0.0015)
+        near, far = min(x[1] for x in solids), max(x[2] for x in solids)
+        layers = self.layers_of(c)
+        t = layers[0] if layers is not None and layers[0] > 0 else (far - near) * self.scale
+        usage = next((r.RelatingMaterial for r in (getattr(c, "HasAssociations", None) or ()) if r.is_a("IfcRelAssociatesMaterial") and r.RelatingMaterial.is_a("IfcMaterialLayerSetUsage")
+                      and r.RelatingMaterial.LayerSetDirection == "AXIS2"), None)
+        if self.placed_in(c, wall) or abs(near - form["y1"]) < tol or abs(far - form["y0"]) < tol:
+            side = "left" if near + far > form["y0"] + form["y1"] else "right"
+        elif usage is not None:  # placed in the storey, it stayed when the wall moved away: its layers tell the side
+            side = "right" if usage.DirectionSense == "POSITIVE" else "left"
+        else:
+            side = self.outer_side(wall, f, ctx.setdefault("clad", {}), "the wall of %s" % label)
+        low, high, lift, s = f["base"], f["base"] + form["height"], f["rel"][3][2], self.scale
+        bottom, top = min(x[0].bounds[1] for x in solids), max(x[0].bounds[3] for x in solids)
+        if self.wall_clips(wall):  # a level upper edge ends below the roof; any other follows it
+            level = sum(abs(b[0] - a[0]) for x in solids for a, b in zip(x[0].exterior.coords, x[0].exterior.coords[1:]) if min(a[1], b[1]) > top - tol)
+            under = under or level < 0.5 * (max(x[0].bounds[2] for x in solids) - min(x[0].bounds[0] for x in solids))
+        base = (bottom + lift) * s if bottom > low + tol else None
+        upper = (top + lift) * s if top < high - tol and not under else None
+        if (bottom if base is not None else low) > (top if upper is not None else high) - self.u(0.01):
+            raise DataspatiumError("%s begins at or above the top of its wall %s, so nothing of it is left on the wall" % (label, self.element_label(wall)))
+        plan = self.covering_wall(wall, t, None, side, ctx.setdefault("clad", {}), {"base": base, "top": upper})
+        plan.update(e=c, rep=next(r for r in rep.Representations if r.RepresentationIdentifier == "Body"), items=items, solids=solids, thickness=t)
+        return plan
+
+    def clad_place(self, wall, f):
+        """A cladding's placement in its wall's own coordinates: relative to the wall as its part (IFC4 and later) or in the storey."""
+        return (self.m.createIfcLocalPlacement(wall.ObjectPlacement, self.axis3(0, 0, 0)) if self.m.schema != "IFC2X3"
+                else self.matrix_placement(f["storey"].ObjectPlacement, f["rel"]))
+
+    def clad_solids(self, plan, thickness):
+        """The solids of a covering_wall plan in the wall's coordinates, and their layers' usage (direction, sense, offset)."""
+        t, right = self.u(thickness), plan["side"] == "right"
+        start = plan["face"] if right else plan["face"] + t  # extruded toward the wall's right, so the profile's y is up
+        position = self.m.createIfcAxis2Placement3D(self.point(0.0, round(start, 9) + 0.0, 0.0), self.direction(0, -1, 0), self.direction(1, 0, 0))
+        items = [self.m.createIfcExtrudedAreaSolid(self.covering_profile(p, lambda x, z: (x, z)), position, self.direction(0, 0, 1), t) for p in plan["pieces"]]
+        return items, ("AXIS2", "POSITIVE" if right else "NEGATIVE", plan["face"] - t if right else plan["face"] + t)
+
+    def lay_cladding(self, plan):
+        """A cladding's place, body and quantities as its refit_cladding has them; whether anything changed."""
+        from shapely.ops import unary_union
+        c, wall, s, t = plan["e"], plan["host"], self.scale, self.u(plan["thickness"])
+        near = plan["face"] - t if plan["side"] == "right" else plan["face"]
+        was, now = unary_union([x[0] for x in plan["solids"]]), unary_union(plan["pieces"])
+        same = (len(plan["pieces"]) == len(plan["items"]) and was.symmetric_difference(now).area * s * s < 1e-5
+                and all(abs(x[1] - near) * s < 1e-6 and abs(x[2] - near - t) * s < 1e-6 for x in plan["solids"]))
+        if not same:
+            items, usage = self.clad_solids(plan, plan["thickness"])
+            if len(c.ObjectPlacement.PlacesObject) > 1:  # what another shares stays
+                c.ObjectPlacement = self.clad_place(wall, plan["f"])
+            else:
+                pl = c.ObjectPlacement
+                self.set_local(pl, _cs_compose(_cs_invert(_cs_placement(pl.PlacementRelTo)), _cs_placement(wall.ObjectPlacement)))
+            self.swap_solids(plan["rep"], plan["items"], items)
+            for r in getattr(c, "HasAssociations", None) or ():
+                x = r.RelatingMaterial if r.is_a("IfcRelAssociatesMaterial") else None
+                if x is not None and x.is_a("IfcMaterialLayerSetUsage") and x.LayerSetDirection == "AXIS2" and self.m.get_total_inverses(x) == 1:
+                    x.DirectionSense, x.OffsetFromReferenceLine = usage[1], round(usage[2], 9) + 0.0
+        self.write_qto(c, "Qto_CoveringBaseQuantities", {"Width": ("length", plan["thickness"]), "GrossArea": ("area", plan["gross"] * s * s),
+                                                         "NetArea": ("area", sum(p.area for p in plan["pieces"]) * s * s)})
+        if plan["note"]:
+            self.note_once(plan["note"])
+        if not same:
+            self.touch(c)
+        return not same
+
     def covering_plan(self, c, height, under, ctx):
         """What lay_covering draws of a flooring or a ceiling, read before anything changes: covering_space's plan of its room, the covering
         (e), its body (rep), its items and their prisms, and its thickness (metres)."""
@@ -7064,8 +7178,13 @@ class _CoveringFits:
         space = self.covered_space(c) if kind is not None else None
         if kind == "CLADDING" and space is not None:
             return self.refit_finish(c, space, under, ctx)
+        if kind == "CLADDING":
+            wall = self.clad_wall(c)
+            if wall is None:
+                raise DataspatiumError("%s covers neither a wall nor a room, so there is nothing to fit it to; make it anew with create_coverings" % label)
+            return self.refit_cladding(c, wall, under, ctx)
         if kind not in self.ROOM_COVERINGS:
-            raise DataspatiumError("%s is not a flooring, a ceiling or a room's wall finish: update_coverings fits those to their rooms" % label)
+            raise DataspatiumError("%s is not a flooring, a ceiling, a room's wall finish or a wall's cladding: update_coverings fits those to their rooms and walls" % label)
         if space is None:
             raise DataspatiumError("%s covers no room (IfcSpace), so there is nothing to fit it to; make it anew with create_coverings on the room" % label)
         m, rep = _cs_placement(getattr(c, "ObjectPlacement", None)), getattr(c, "Representation", None)
@@ -7094,6 +7213,8 @@ class _CoveringFits:
         that their styles stay; whether anything changed."""
         if "cells" in plan:
             return self.lay_finish(plan)
+        if "solids" in plan:
+            return self.lay_cladding(plan)
         from shapely.geometry import Polygon
         from shapely.ops import unary_union
         c, pieces, t, s = plan["e"], plan["pieces"], plan["thickness"], self.scale
@@ -16196,7 +16317,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         swap_fill {id, fill: door | window, type, width, height, sill, side, name}
             a door made a window, a window a door, or either given another type, in its opening (catalogue 1.58.0).
         update_coverings {ids, height, under_slab}
-            floorings and ceilings fitted to their rooms as they are now (_CoveringFits).
+            floorings, ceilings and wall finishes fitted to their rooms as they are now, and claddings to their walls (_CoveringFits).
         set_constituents {set, name, description, constituents: [{name, material, fraction, category, description}], ids}
         set_shape_aspect {id, name, description, items, remove}
             the materials of an element's parts, and which parts of its shape they are (_Constituents); shape_parts reads them back.
@@ -16363,6 +16484,11 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
 
         set_service_life {ids, years}
             the expected service life of elements and types, in IFC2X3 too, which has no Pset_ServiceLife (_ServiceLives).
+
+    Since 1.76.0 (catalogue 1.66.0), with no new operation:
+
+        update_coverings takes a wall's cladding, or the wall, and fits it to the wall as it is now (refit_cladding).
+        edit_element that moves a wall names its parts, such as its cladding and framing, among what changed too.
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
@@ -21494,6 +21620,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             self.untype(wall)
             self.give_type(wall, typ, "AXIS2", "POSITIVE", f["off"] * s * cos - thickness / 2.0)
         self.touch(wall)
+        for p in self.parts_of(wall) if moving else ():  # its cladding and framing stand somewhere else now (1.76.0)
+            if self.placed_in(p, wall):
+                self.touch(p)
         if refit and roof is not None and explicit and not fitted:
             self.connect_to(wall, None)
             self.notes.append("wall #%d got a height of its own, so it no longer follows roof #%d; extend it to the roof again with extend_walls" % (wall.id(), roof.id()))
@@ -23115,13 +23244,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         if kind == "CLADDING":
             f, wall = plan["f"], plan["host"]
             # In the wall's own coordinates: placed as the wall is, relative to it as its part (IFC4 and later) or in its storey.
-            e.ObjectPlacement = (self.m.createIfcLocalPlacement(wall.ObjectPlacement, self.axis3(0, 0, 0)) if self.m.schema != "IFC2X3"
-                                 else self.matrix_placement(f["storey"].ObjectPlacement, f["rel"]))
-            start = plan["face"] if plan["side"] == "right" else plan["face"] + t  # extruded toward the wall's right, so the profile's y is up
-            position = self.m.createIfcAxis2Placement3D(self.point(0.0, round(start, 9) + 0.0, 0.0), self.direction(0, -1, 0), self.direction(1, 0, 0))
-            items = [self.m.createIfcExtrudedAreaSolid(self.covering_profile(p, lambda x, z: (x, z)), position, self.direction(0, 0, 1), t) for p in plan["pieces"]]
-            outer = plan["face"] - t if plan["side"] == "right" else plan["face"] + t
-            usage = ("AXIS2", "POSITIVE" if plan["side"] == "right" else "NEGATIVE", outer)
+            e.ObjectPlacement = self.clad_place(wall, f)
+            items, usage = self.clad_solids(plan, thickness)
             gross, net = plan["gross"] * s * s, sum(p.area for p in plan["pieces"]) * s * s
         elif kind in self.SLAB_COVERINGS:
             from shapely.affinity import scale as stretch
