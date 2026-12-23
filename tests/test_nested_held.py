@@ -11,6 +11,8 @@ sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 if importlib.util.find_spec("ifcopenshell") is None or importlib.util.find_spec("shapely") is None:
     raise unittest.SkipTest("needs IfcOpenShell and Shapely")
+import ifcopenshell.util.placement  # noqa: E402
+import numpy as np  # noqa: E402
 from test_core import rule_errors  # noqa: E402
 from test_parts import near, spans, wall  # noqa: E402
 from test_shapes import house, measure, run  # noqa: E402
@@ -25,6 +27,16 @@ def lamp(model, host, x, y, under, name="Lamp"):
                     "shape": {"profile": "rectangle", "x": 0.1, "y": 0.1, "depth": 0.05}}).refs["new-1"]
     run(model, {"tool": "nest_elements", "ids": [e.id()], "host": host.id()})
     return e
+
+
+def placement(e):
+    """The element's axes and origin in the world."""
+    return [[float(v) for v in col[:3]] for col in ifcopenshell.util.placement.get_local_placement(e.ObjectPlacement).T]
+
+
+def axis3(model, m):
+    point, turn = (lambda v: model.createIfcCartesianPoint([float(c) for c in v])), (lambda v: model.createIfcDirection([float(c) for c in v]))
+    return model.createIfcAxis2Placement3D(point(m[:3, 3]), turn(m[:3, 2]), turn(m[:3, 0]))
 
 
 def host_of(e):
@@ -94,6 +106,85 @@ class NestedTest(unittest.TestCase):
                 near(self, at[:2], ((1.95, 2.05), (0.95, 1.05)))
                 self.assertTrue(low < at[2][1] < high - t)
                 self.assertAlmostEqual(at[2][1], low + (2 - x0) * math.tan(math.radians(10)), 2)
+
+    def test_ordinary_slab(self):
+        """What is let into a slab, hangs under it or stands on it follows its faces, however the slab changes (P-1568, 1.93.0)."""
+        ring = [[0, 0], [6, 0], [6, 4], [0, 4]]
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model = house(schema)
+                slab = run(model, {"tool": "create_slab", "outline": ring, "thickness": 0.2, "top": 3}).refs["new-1"]
+                hung, sunk, box = lamp(model, slab, 2, 1, 2.8), lamp(model, slab, 3, 2, 2.85, "Downlight"), lamp(model, slab, 5, 3, 3, "Floor box")
+                run(model, {"tool": "edit_element", "id": slab.GlobalId, "thickness": 0.3})
+                self.stands(hung, 2, 1, 2.7)
+                self.stands(sunk, 3, 2, 2.75)
+                self.stands(box, 5, 3, 3)
+                run(model, {"tool": "edit_element", "id": slab.GlobalId, "top": 3.5})
+                self.stands(hung, 2, 1, 3.2)
+                self.stands(box, 5, 3, 3.5)
+                run(model, {"tool": "edit_element", "id": slab.GlobalId, "slope": {"direction": 0, "angle": 10}})
+                tilt = math.tan(math.radians(10))
+                low, x0 = spans(slab)[2][0], spans(slab)[0][0]
+                near(self, spans(hung)[:2], ((1.95, 2.05), (0.95, 1.05)))  # plumb under the slope
+                self.assertAlmostEqual(spans(hung)[2][1], low + (2 - x0) * tilt, 2)
+                M = placement(sunk)
+                self.assertAlmostEqual(M[2][2], math.cos(math.radians(10)), 6)
+                self.assertAlmostEqual(M[0][2], math.sin(math.radians(10)), 6)
+                run(model, {"tool": "edit_element", "id": slab.GlobalId, "slope": {"direction": 0, "angle": 20}})
+                self.assertAlmostEqual(placement(sunk)[2][2], math.cos(math.radians(20)), 6)
+                run(model, {"tool": "edit_element", "id": slab.GlobalId, "thickness": 0.2})
+                self.assertAlmostEqual(placement(sunk)[2][2], math.cos(math.radians(20)), 6)
+                self.assertEqual({host_of(x) for x in (hung, sunk, box)}, {slab})
+                self.assertEqual(rule_errors(model), [])
+
+    def test_slab_with_falls_and_split(self):
+        ring = [[0, 0], [6, 0], [6, 4], [0, 4]]
+        for schema in SCHEMAS:
+            for underside in ("level", "parallel"):
+                with self.subTest("%s %s" % (schema, underside)):
+                    model = house(schema)
+                    slab = run(model, {"tool": "create_slab", "outline": ring, "thickness": 0.2, "top": 3}).refs["new-1"]
+                    under, stood = lamp(model, slab, 1.5, 2, 2.8), lamp(model, slab, 1.5, 2, 3.05, "On it")
+                    run(model, {"tool": "edit_element", "id": slab.GlobalId, "falls": {"drains": [[3, 2]], "fall": None, "depth": 0.06, "underside": underside}})
+                    self.stands(under, 1.5, 2, 2.8 if underside == "level" else 2.77)
+                    self.stands(stood, 1.5, 2, 3.02)
+                    run(model, {"tool": "edit_element", "id": slab.GlobalId, "top": 4})
+                    self.stands(under, 1.5, 2, 3.8 if underside == "level" else 3.77)
+                    run(model, {"tool": "edit_element", "id": slab.GlobalId, "level": True})
+                    self.stands(under, 1.5, 2, 3.8)
+                    self.stands(stood, 1.5, 2, 4.05)
+                    self.assertEqual(rule_errors(model), [])
+            model = house(schema)
+            slab = run(model, {"tool": "create_slab", "outline": ring, "thickness": 0.2, "top": 3}).refs["new-1"]
+            a, b = lamp(model, slab, 1, 1, 2.8), lamp(model, slab, 5, 1, 2.8, "Other")
+            new = run(model, {"tool": "split_slab", "id": slab.GlobalId, "line": [[4, -1], [4, 5]]}).refs["new-1"]
+            self.assertEqual((host_of(a), host_of(b), len(model.by_type("IfcLightFixture"))), (slab, new, 2))
+            self.stands(a, 1, 1, 2.8)
+            self.stands(b, 5, 1, 2.8)
+            run(model, {"tool": "edit_element", "id": new.GlobalId, "thickness": 0.25})
+            self.stands(b, 5, 1, 2.75)
+            self.assertEqual(rule_errors(model), [])
+
+    def test_along_a_roof(self):
+        """What lies along a roof's slope turns with it when the pitch changes, and back again (P-1568, 1.93.0)."""
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, roof, _ = self.roof(schema, [[0, 0], [8, 0], [8, 6], [0, 6]])
+                slab = self.slab_over(roof, 2, 1)
+                e = lamp(model, slab, 2, 1, 3 + TAN)
+                c, s = math.cos(math.radians(30)), math.sin(math.radians(30))
+                rel = lambda m: ifcopenshell.util.placement.get_local_placement(m.ObjectPlacement)  # noqa: E731
+                world = np.eye(4)
+                world[:3, 0], world[:3, 1], world[:3, 2], world[:3, 3] = (1, 0, 0), (0, c, s), (0, -s, c), (2, 1, 3 + TAN)
+                e.ObjectPlacement.RelativePlacement = axis3(model, np.linalg.inv(rel(slab)) @ world)
+                self.assertEqual(e.ObjectPlacement.PlacementRelTo, slab.ObjectPlacement)
+                run(model, {"tool": "edit_element", "id": roof.GlobalId, "pitch": 45})
+                M = placement(e)
+                near(self, (M[0], M[2]), ((1, 0, 0), (0, -math.sin(math.radians(45)), math.cos(math.radians(45)))))
+                run(model, {"tool": "edit_element", "id": roof.GlobalId, "pitch": 30})
+                M = placement(e)
+                near(self, (M[2], M[3]), ((0, -s, c), (2, 1, 3 + TAN)))
+                self.assertEqual(rule_errors(model), [])
 
     def test_cladding(self):
         for schema in SCHEMAS:

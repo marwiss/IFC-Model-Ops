@@ -166,6 +166,93 @@ class QuantityTest(unittest.TestCase):
         self.assertEqual(rule_errors(copy), [])
 
 
+class ReferenceViewSchemaTest(unittest.TestCase):
+    """What the view's schema takes out of the entities it has: units of single values, attributes, measures and sets of sets (P-1646)."""
+    @classmethod
+    def setUpClass(cls):
+        import ifcopenshell.guid
+        cls.model, cls.refs = building("MILLI")
+        m, new = cls.model, ifcopenshell.guid.new
+        v = m.create_entity
+        cls.wall = m.by_guid(cls.refs["new-2"].GlobalId)
+        storey = m.by_type("IfcBuildingStorey")[0]
+        context = next(c for c in m.by_type("IfcGeometricRepresentationSubContext") if c.ContextIdentifier == "Body")
+        cm, kw = v("IfcSIUnit", UnitType="LENGTHUNIT", Prefix="CENTI", Name="METRE"), v("IfcSIUnit", UnitType="POWERUNIT", Prefix="KILO", Name="WATT")
+        cls.warm = v("IfcSIUnit", UnitType="THERMODYNAMICTEMPERATUREUNIT", Name="DEGREE_CELSIUS")
+        flow = v("IfcDerivedUnit", Elements=[v("IfcDerivedUnitElement", Unit=v("IfcSIUnit", UnitType="VOLUMEUNIT", Prefix="DECI", Name="CUBIC_METRE"), Exponent=1),
+                                             v("IfcDerivedUnitElement", Unit=v("IfcSIUnit", UnitType="TIMEUNIT", Name="SECOND"), Exponent=-1)], UnitType="VOLUMETRICFLOWRATEUNIT")
+        odd = v("IfcContextDependentUnit", Dimensions=v("IfcDimensionalExponents", 0, 0, 0, 0, 0, 0, 0), UnitType="USERDEFINED", Name="pieces")
+        single = lambda n, t, x, u=None: v("IfcPropertySingleValue", Name=n, NominalValue=v(t, x), Unit=u)  # noqa: E731
+        made = [single("Width", "IfcPositiveLengthMeasure", 12.0, cm), single("Bare", "IfcReal", 3.0, cm), single("Power", "IfcPowerMeasure", 2.5, kw), single("Flow", "IfcVolumetricFlowRateMeasure", 35.0, flow),
+                single("Warm", "IfcThermodynamicTemperatureMeasure", 20.0, cls.warm), single("Heavy", "IfcMassPerLengthMeasure", 7.5), single("Clock", "IfcTime", "12:00:00"),
+                v("IfcPropertyBoundedValue", Name="Range", UpperBoundValue=v("IfcLengthMeasure", 30.0), LowerBoundValue=v("IfcLengthMeasure", 10.0), Unit=cm),
+                v("IfcPropertyListValue", Name="List", ListValues=[v("IfcLengthMeasure", 1.0), v("IfcLengthMeasure", 2.0)], Unit=cm)]
+        v("IfcRelDefinesByProperties", GlobalId=new(), RelatedObjects=[cls.wall], RelatingPropertyDefinition=v("IfcPropertySet", GlobalId=new(), Name="Made", HasProperties=made))
+        v("IfcRelDefinesByProperties", GlobalId=new(), RelatedObjects=[cls.wall], RelatingPropertyDefinition=v("IfcElementQuantity", GlobalId=new(), Name="Lengths", Quantities=[v("IfcQuantityLength", Name="L", Unit=cm, LengthValue=250.0)]))
+        cls.odd = odd
+
+        def box(size, name):
+            ring = v("IfcPolyline", [v("IfcCartesianPoint", p) for p in ((0.0, 0.0), (size, 0.0), (size, size), (0.0, size), (0.0, 0.0))])
+            at, p = v("IfcAxis2Placement3D", v("IfcCartesianPoint", (0.0, 0.0, 0.0))), v("IfcArbitraryClosedProfileDef", "AREA", None, ring)
+            return v("IfcShapeRepresentation", context, name, "SweptSolid", [v("IfcExtrudedAreaSolid", p, at, v("IfcDirection", (0.0, 0.0, 1.0)), size)])
+
+        def put(kind, *reps, **more):
+            return v(kind, GlobalId=new(), Name=kind, ObjectPlacement=v("IfcLocalPlacement", storey.ObjectPlacement, v("IfcAxis2Placement3D", v("IfcCartesianPoint", (20000.0, 0.0, 0.0)))),
+                     Representation=v("IfcProductDefinitionShape", None, None, reps), **more)
+        inside = [put("IfcBoiler", box(500.0, "Body"), box(900.0, "Clearance")), put("IfcStairFlight", box(500.0, "Body"), NumberOfRisers=15, NumberOfTreads=14, RiserHeight=170.0, TreadLength=280.0),
+                  put("IfcReinforcingBar", box(16.0, "Body"), SteelGrade="B500B", NominalDiameter=16.0, BarLength=1000.0), put("IfcFurniture", box(300.0, "Body"))]
+        v("IfcRelContainedInSpatialStructure", GlobalId=new(), RelatedElements=inside, RelatingStructure=storey)
+        v("IfcRelAssignsToGroup", GlobalId=new(), RelatedObjects=inside[:1], RelatedObjectsType="PRODUCT", RelatingGroup=v("IfcSystem", GlobalId=new(), Name="Heat"))
+        look = v("IfcSurfaceStyle", "Shiny", "BOTH", [v("IfcSurfaceStyleRendering", SurfaceColour=v("IfcColourRgb", None, 0.5, 0.5, 0.5), SpecularHighlight=v("IfcSpecularRoughness", 0.2), ReflectanceMethod="NOTDEFINED")])
+        v("IfcStyledItem", inside[3].Representation.Representations[0].Items[0], [look], None)
+        lines = [v("IfcPolyline", [v("IfcCartesianPoint", p) for p in ((0.0, 0.0, 0.0), (6000.0, 0.0, 0.0), (6000.0, 5000.0, 0.0), (0.0, 0.0, 0.0))])]
+        storey.Representation = v("IfcProductDefinitionShape", None, None, [v("IfcShapeRepresentation", context, "FootPrint", "GeometricCurveSet", [v("IfcGeometricCurveSet", lines)])])
+        cls.copy, cls.report = core.to_view(cls.model)
+
+    def made(self, kind):
+        return self.copy.by_type(kind)[0]
+
+    def test_nothing_that_the_schema_takes_out(self):
+        self.assertEqual((self.report["left"], self.report["header"]), ([], "ReferenceView_V1.2"))
+        self.assertEqual(rule_errors(self.copy), [])
+        for kind, names in core.RV_EMPTY.items():
+            for e in self.copy.by_type(kind):
+                self.assertEqual([getattr(e, n) for n in names], [None] * len(names), kind)
+        for p in self.copy.by_type("IfcSimpleProperty") + self.copy.by_type("IfcPhysicalSimpleQuantity"):
+            self.assertIsNone(getattr(p, "Unit", None), str(p))
+        self.assertFalse([x for x in core.RV_NO_VALUES if "%s(" % x.upper() in self.copy.to_string().upper()])
+
+    def test_values_are_in_the_projects_units(self):
+        import ifcopenshell.util.element as el
+        got = el.get_pset(self.copy.by_guid(self.wall.GlobalId), "Made")
+        self.assertEqual([got[n] for n in ("Width", "Bare", "Power", "Flow", "Heavy", "Clock")], [120.0, 30.0, 2500.0, 0.035, 7.5, "12:00:00"])
+        said = {p.Name: p for p in self.copy.by_type("IfcProperty")}
+        self.assertEqual((said["Bare"].NominalValue.is_a(), said["Heavy"].NominalValue.is_a(), said["Heavy"].Description.split(",")[0]), ("IfcLengthMeasure", "IfcReal", "IfcMassPerLengthMeasure"))
+        self.assertEqual([said["Range"].UpperBoundValue.wrappedValue, said["Range"].LowerBoundValue.wrappedValue], [300.0, 100.0])
+        self.assertEqual([x.wrappedValue for x in said["List"].ListValues], [10.0, 20.0])
+        self.assertEqual(next(q for q in self.copy.by_type("IfcQuantityLength") if q.Name == "L").LengthValue, 2500.0)
+        # The project had no unit for flow, power and temperature: SI's are there now, and twenty degrees are 293.15 kelvin or still twenty degrees.
+        unit = {u.UnitType: u for u in self.copy.by_type("IfcProject")[0].UnitsInContext.Units}
+        self.assertTrue(unit["POWERUNIT"].Prefix is None and "VOLUMETRICFLOWRATEUNIT" in unit)
+        self.assertAlmostEqual(said["Warm"].NominalValue.wrappedValue, 20.0 if unit["THERMODYNAMICTEMPERATUREUNIT"].Name == "DEGREE_CELSIUS" else 293.15, 6)
+
+    def test_what_is_kept_elsewhere(self):
+        import ifcopenshell.util.element as el
+        steps = el.get_pset(self.made("IfcStairFlight"), "Pset_StairFlightCommon")
+        self.assertEqual([steps[n] for n in ("NumberOfRiser", "NumberOfTreads", "RiserHeight", "TreadLength")], [15, 14, 170.0, 280.0])
+        self.assertEqual([r.RepresentationIdentifier for r in self.made("IfcBoiler").Representation.Representations], ["Body", "Clearance"])
+        foot = self.made("IfcBuildingStorey").Representation.Representations[0].Items[0].Elements[0]
+        self.assertEqual((foot.is_a(), [tuple(s.wrappedValue) for s in foot.Segments]), ("IfcIndexedPolyCurve", [(1, 2, 3, 1)]))
+        self.assertIn("IfcReinforcingBar.NominalDiameter", [r["kind"] for r in self.report["removed"]])
+
+    def test_a_unit_without_a_size_names_no_view(self):
+        import ifcopenshell
+        model = ifcopenshell.file.from_string(self.model.to_string())
+        next(p for p in model.by_type("IfcPropertySingleValue") if p.Name == "Bare").Unit = model.by_id(self.odd.id())
+        copy, report = core.to_view(model)
+        self.assertEqual((report["header"], [(r["kind"], r["n"]) for r in report["left"] if r["kind"] == "other unit"]), ("notYetAssigned", [("other unit", 1)]))
+
+
 class TransferViewTest(unittest.TestCase):
     def test_no_name_is_made_up(self):
         model, refs = building()

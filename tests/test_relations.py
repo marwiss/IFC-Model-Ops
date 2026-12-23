@@ -195,6 +195,42 @@ class Relations(Fixture, unittest.TestCase):
                 self.assertEqual((len(model.by_type("IfcApproval")), len(model.by_type("IfcOrganization"))), (0, orgs))
                 self.assertFalse(model.by_type("IfcApprovalActorRelationship") if schema == "IFC2X3" else [])
 
+    def test_a_person_at_the_organisation(self):
+        base = {"name": "Holes", "identifier": "A1", "status": None, "level": None, "description": None, "ids": ["new-3"]}
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs = self.house(schema)
+                had = [len(model.by_type(c)) for c in ("IfcPerson", "IfcPersonAndOrganization", "IfcOrganization")]
+                self.fails(cs, op("set_approval", date="2027-01-04", given_by_person={"given_name": " "}, **base), "needs a given_name")
+                self.fails(cs, op("set_approval", date="2027-01-04", given_by_person="Ada Ek", **base), "must be {given_name")
+                self.assertFalse(model.by_type("IfcApproval"))
+                cs.apply([op("set_approval", date="2027-01-04", requested_by="Pipes Ltd", given_by="Frames Ltd", given_by_person={"given_name": "Ada", "family_name": "Ek"}, **base)])
+
+                def party(key="given_by"):
+                    who = cs.approver(model.by_type("IfcApproval")[0], key)[0]
+                    return None if who is None else (who.Name, None) if who.is_a("IfcOrganization") else (None, who.GivenName, who.FamilyName) if who.is_a("IfcPerson") else (who.TheOrganization.Name, who.ThePerson.GivenName, who.ThePerson.FamilyName)
+                self.assertEqual((party(), party("requested_by")), (("Frames Ltd", "Ada", "Ek"), ("Pipes Ltd", None)))
+                self.assertEqual(rule_errors(reopened(model)), [], schema)
+                cs.apply([op("set_approval", date=None, **dict(base, status="Approved"))])
+                cs.apply([op("set_approval", date=None, given_by="Frames Ltd", **base)])
+                self.assertEqual(party(), ("Frames Ltd", "Ada", "Ek"), "null keeps the person at the same organisation")
+                cs.apply([op("set_approval", date=None, given_by_person={"given_name": "Bo", "family_name": "Ask"}, **base)])
+                self.assertEqual(party(), ("Frames Ltd", "Bo", "Ask"))
+                cs.apply([op("set_approval", date=None, requested_by_person={"given_name": "Bo", "family_name": "Ask"}, requested_by="Frames Ltd", **base)])
+                self.assertEqual((party("requested_by"), len(model.by_type("IfcPerson"))), (("Frames Ltd", "Bo", "Ask"), had[0] + 1), "one person, once")
+                cs.apply([op("set_approval", date=None, requested_by_person={}, **base)])
+                self.assertEqual((party("requested_by"), party()), (("Frames Ltd", None), ("Frames Ltd", "Bo", "Ask")))
+                cs.apply([op("set_approval", date=None, given_by="Beams Ltd", **base)])
+                self.assertEqual(party(), ("Beams Ltd", None), "another organisation, without the person of the first")
+                cs.apply([op("set_approval", date=None, given_by="", given_by_person={"family_name": "Ek"}, **base)])
+                self.assertEqual(party(), (None, None, "Ek"), "a person alone")
+                self.assertEqual(rule_errors(reopened(model)), [], schema)
+                cs.apply([op("set_approval", date=None, given_by="Beams Ltd", **base)])
+                self.assertEqual(party(), ("Beams Ltd", None, "Ek"), "the organisation of a person who had none")
+                self.assertEqual(rule_errors(reopened(model)), [], schema)
+                cs.apply([op("set_approval", date=None, given_by_person={"given_name": "Ada", "family_name": "Ek"}, **base), op("set_approval", date=None, remove=True, **base)])
+                self.assertEqual([len(model.by_type(c)) for c in ("IfcPerson", "IfcPersonAndOrganization", "IfcOrganization")], had, "nothing of them is left")
+
     # -- libraries and documents
     @staticmethod
     def entry(r):
