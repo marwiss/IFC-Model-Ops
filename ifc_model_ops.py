@@ -1460,6 +1460,29 @@ def _cs_outline_sizes(corners):
     return abs(area), length
 
 
+def _cs_profile_curves(p):
+    """The curves of a profile as corners, the outer one first; None for one of another form than lines and arcs give exactly."""
+    kind = p.is_a()
+    if kind in ("IfcArbitraryClosedProfileDef", "IfcArbitraryProfileDefWithVoids"):
+        out = [_cs_curve_corners(c) for c in (p.OuterCurve,) + tuple(getattr(p, "InnerCurves", None) or ())]
+        return out if all(c and (len(c) > 2 or _cs_curved(c)) for c in out) else None
+    ring = lambda r: [(r * math.cos(a), r * math.sin(a), r * math.cos(a + 1.0), r * math.sin(a + 1.0)) for a in (0.0, 2.0 * math.pi / 3.0, 4.0 * math.pi / 3.0)]  # noqa: E731
+    box = lambda x, y: [(-x, -y), (x, -y), (x, y), (-x, y)]  # noqa: E731
+    if kind == "IfcRectangleProfileDef":
+        out = [box(float(p.XDim) / 2.0, float(p.YDim) / 2.0)]
+    elif kind == "IfcRectangleHollowProfileDef" and not p.InnerFilletRadius and not p.OuterFilletRadius:
+        x, y, t = float(p.XDim) / 2.0, float(p.YDim) / 2.0, float(p.WallThickness)
+        out = [box(x, y), box(x - t, y - t)]
+    elif kind == "IfcCircleProfileDef":
+        out = [ring(float(p.Radius))]
+    elif kind == "IfcCircleHollowProfileDef":
+        out = [ring(float(p.Radius)), ring(float(p.Radius) - float(p.WallThickness))]
+    else:
+        return None
+    at = _cs_axes(p.Position)
+    return [_cs_moved(c, lambda x, y: tuple(_cs_at(at, (x, y, 0.0))[:2])) for c in out]
+
+
 def _cs_outline_box(corners):
     """(least x, least y, greatest x, greatest y) of an outline with arcs, exactly."""
     pts = [c[:2] for c in corners]
@@ -3422,6 +3445,14 @@ class _SolidForms:
         self.redraw(e.Representation, self.run_shape(pts, across, new, None, self.path_offset(e, new)))
         return True
 
+    def relay_swept(self, e, was, new):
+        """What is swept along an alignment drawn anew with another profile; False for an element of another form or profile."""
+        swept = self.swept_along(e)
+        if swept is None or swept["profile"] != was:
+            return False
+        self.redraw(e.Representation, [self.swept_body(swept["line"], dict(swept, profile=new), self.full_label(e))])
+        return True
+
     def qto_path(self, e):
         """qto_profile for a beam along a path: Length along its axis and CrossSectionArea, and its surface and volume where the profile is
         its own mirror image across every bend, so that they are the profile's times the length. Without openings the net ones too."""
@@ -3493,7 +3524,7 @@ class _SolidForms:
         reps = e.Representation.Representations if getattr(e, "Representation", None) else ()
         values = self.qto_profile(e) if any(r.RepresentationIdentifier == "Axis" for r in reps) else None
         if not values:
-            return None
+            return self.qto_layer(e)
         return dict({"Length": values["Length"]}, **({"Volume": values["NetVolume"]} if "NetVolume" in values else {}))
 
     # -- clipping between elements (P-293)
@@ -9925,6 +9956,34 @@ class _AlignmentLine:
         return ([ax, ay, (0.0, 0.0, 1.0)] if follow == "plan" else [list(v) for v in lean]) + [o]
 
 
+    def run(self, start, end, follow="profile"):
+        """How far a point of a section goes from start to end along the line, square to the section and mitred at the corners, as three
+        numbers: the way of the line itself, and how much it grows for each metre the point lies to the left of it and above it."""
+        eps, out = 1e-7, [0.0, 0.0, 0.0]
+        marks = {start, end} | {r["from"] for r in self.plan + self.profile + self.cant if start < r["from"] < end}
+        marks = sorted(marks)
+        for a, b in zip(marks, marks[1:]):
+            middle = (a + b) / 2.0
+            if b - a < 2 * eps:
+                continue
+            g, v, c = _al_holding(self.plan, middle), _al_holding(self.profile, middle), _al_holding(self.cant, middle) if follow == "cant" else None
+            even = g["type"] == "LINE" and (v is None or v["type"] == "CONSTANTGRADIENT") and (c is None or c["type"] == "CONSTANTCANT")
+            n = 1 if even else min(max(8, math.ceil((b - a) / 0.5)), 2000)
+            stops = [min(a + (b - a) * i / n, b - eps) for i in range(n + 1)]
+            for i, at in enumerate(((0.0, 0.0), (1.0, 0.0), (0.0, 1.0))):
+                pts = [self.frame(d, follow, *at)[3] for d in stops]
+                out[i] += sum(_cs_dot([q - p for p, q in zip(pts[k], pts[k + 1])], self.frame((stops[k] + stops[k + 1]) / 2.0, follow)[0]) for k in range(n)) * (b - a) / (b - a - eps)
+        out = [out[0], out[1] - out[0], out[2] - out[0]]
+        for _, d, turn in self.corners():
+            if start + 1e-6 < d < end - 1e-6:
+                ax, ay, _, o = self.frame(d)
+                grade = math.hypot(1.0, ax[2] / math.hypot(ax[0], ax[1]))
+                for i, at in ((1, (1.0, 0.0)), (2, (0.0, 1.0))):
+                    base, p = self.frame(d, follow)[3], self.frame(d, follow, *at)[3]
+                    out[i] -= 2.0 * _cs_dot([q - r for q, r in zip(p, base)], ay) * math.tan(turn / 2.0) * grade
+        return out
+
+
 class _Alignments:
     """Alignments of roads and railways written entity by entity: made and changed by their design parameters, stationed, and
     elements placed along them (1.62.0, catalogue 1.53.0). IFC 4.3 alone has them."""
@@ -10389,6 +10448,8 @@ class _Alignments:
         line = _AlignmentLine(spec)
         before = self.alignment_curves_of(e)
         followers = self.alignment_followers(before.values())
+        earlier = _AlignmentLine(old) if old else None
+        along = [(x, self.swept_along(x, earlier)) for x in self.swept_elements(before.values())] if earlier is not None else []
         for user, d in followers:
             if d > line.length + 1e-3:
                 raise DataspatiumError("the new line is %g m long, and %s lies %g m along it; move it first (set_stationing, place_along, delete_elements)" % (round(line.length, 3), user, round(d, 3)))
@@ -10416,10 +10477,17 @@ class _Alignments:
                 self.drop(self.m.by_id(i))
             except RuntimeError:
                 continue  # removed with the curve that stood on it
-        was = _AlignmentLine(old) if old and leans else None
+        for x, swept in along:
+            if swept is None:  # drawn otherwise, or clipped since
+                self.touch(x)
+                if any(True for _, d, _ in earlier.corners() + line.corners()):
+                    self.note_once("%s is swept along the line in a form that is not read, so its corners stay as they are; make it anew" % self.full_label(x))
+                continue
+            curve = curves.get("cant") if swept["follow"] == "cant" else None
+            self.sweep_again(x, line, dict(swept, curve=curve or top, follow="cant" if curve is not None else "profile"))
         for pl in self.linear_placements(curves.values()):
             if pl.id() in leans:
-                self.place_again(pl, line, was, leans[pl.id()])
+                self.place_again(pl, line, earlier, leans[pl.id()])
 
     @staticmethod
     def alignment_curves_of(e):
@@ -10886,7 +10954,8 @@ class _Alignments:
     def create_along(self, op):
         """create_element with shape.alignment {id, from, to, offset_lateral, offset_vertical, follow}: a profile swept along an
         alignment from one distance to another (the whole line when null), an IfcSectionedSolidHorizontal of the profile at both ends
-        on the alignment's own curve, so that it follows the line when that is changed. The profile, of any kind create_element
+        on the alignment's own curve, so that it follows the line when that is changed; at a corner of the line it is mitred
+        (swept_body). The profile, of any kind create_element
         takes, stands across the line with its x to the left and its y up; a polygon's outline is given so. follow "profile" (the
         default) keeps it level across, "cant" leans it with the track. storey may name another spatial element here: a site, a
         facility or a part of one. Its placement is the project's origin, since the line has the place."""
@@ -10931,14 +11000,8 @@ class _Alignments:
         self.element_predefined(e, typ, op.get("predefined_type"))
         if cls not in self.ELEMENT_CLASSES:
             self.fill_required(e, e)
-        basis = curves["cant"] if follow == "cant" else curves.get("profile") or curves["plan"]
-        at = lambda d: self.m.createIfcAxis2PlacementLinear(self.m.createIfcPointByDistanceExpression(
-            self.m.createIfcLengthMeasure(self.u(min(d, line.length))), self.u(lateral) if lateral else None, self.u(vertical) if vertical else None, None, basis), None, None)
-        solid = self.m.createIfcSectionedSolidHorizontal(basis, [profile, profile], [at(start), at(end)])
-        passed = [round(d, 3) + 0.0 for _, d, _ in line.corners() if start + 1e-6 < d < end - 1e-6]
-        if passed:
-            self.notes.append("the profile is swept past a corner of the line, %s m along it, where IFC gives it no mitre and programs draw it differently" % ", ".join("%g" % d for d in passed))
-        e.Representation = self.m.createIfcProductDefinitionShape(None, None, [self.m.createIfcShapeRepresentation(self.body(), "Body", "AdvancedSweptSolid", [solid])])
+        swept = {"curve": curves["cant"] if follow == "cant" else curves["profile"], "follow": follow, "profile": profile, "from": start, "to": end, "lateral": lateral, "vertical": vertical}
+        e.Representation = self.m.createIfcProductDefinitionShape(None, None, [self.swept_body(line, swept, name=None)])
         e.ObjectPlacement = self.project_placement(home.ObjectPlacement, 0, 0, 0)
         self.contain(e, home)
         self.register(e, home)
@@ -10946,6 +11009,238 @@ class _Alignments:
             self.relate_type(e, typ)
             if shape["profile"] == "type":
                 self.associate(e, self.m.create_entity("IfcMaterialProfileSetUsage", ForProfileSet=profiles, CardinalPoint=5))
+
+    MITRE_TURN, MITRE_GAP = 120.0, 0.05  # degrees; metres a mitred piece goes past the innermost point of its mitre
+
+    def swept_body(self, line, swept, name):
+        """The Body of a profile swept along an alignment's line, after `swept`: {curve, follow, profile, from, to, lateral, vertical}
+        (metres; swept_along reads it back). Without corners it is one IfcSectionedSolidHorizontal. IFC 4.3 says that such a solid is
+        mitred at half the angle where its line turns at a point, but the programs draw that differently, so each corner is written
+        out: the solid stops square to the line short of the corner and goes on past it, and two IfcFacetedBreps between them meet in
+        the mitre. Where that is not possible (a turn over 120 degrees, or a corner too near the next one or an end for the profile's
+        width) the solid goes past the corner, which a note says; name is the element's in the note."""
+        m, u, curve, follow = self.m, self.u, swept["curve"], swept["follow"]
+        lateral, vertical = swept["lateral"], swept["vertical"]
+        at = lambda d: m.createIfcAxis2PlacementLinear(m.createIfcPointByDistanceExpression(  # noqa: E731
+            m.createIfcLengthMeasure(u(min(d, line.length))), u(lateral) if lateral else None, u(vertical) if vertical else None, None, curve), None, None)
+        mitres, passed = self.swept_mitres(line, swept)
+        items, start = [], swept["from"]
+        for a, halves, b in mitres:
+            items.append(m.createIfcSectionedSolidHorizontal(curve, [swept["profile"]] * 2, [at(start), at(a)]))
+            items += [self.lofted_brep(back, front) for back, front in halves]
+            start = b
+        items.append(m.createIfcSectionedSolidHorizontal(curve, [swept["profile"]] * 2, [at(start), at(swept["to"])]))
+        if passed:
+            self.notes.append("%s is swept past a corner of the line, %s m along it, without a mitre of its own: IFC mitres it there, but programs draw it differently"
+                              % (name or "the profile", ", ".join("%g" % (round(d, 3) + 0.0) for d in passed)))
+        return m.createIfcShapeRepresentation(self.body(), "Body", "AdvancedSweptSolid" if len(items) == 1 else "SolidModel", items)
+
+    def swept_mitres(self, line, swept):
+        """Where a swept profile is mitred: ([(where the solid stops, [(ring, ring) of the piece before and after the mitre], where the
+        solid goes on)], [the corners it cannot be mitred at]), distances and points in metres."""
+        start, end, follow = swept["from"], swept["to"], swept["follow"]
+        inside = [(d, turn) for _, d, turn in line.corners() if start + 1e-6 < d < end - 1e-6]
+        rings = self.profile_rings(swept["profile"]) if inside else None
+        out, passed, low = [], [], start
+        for i, (d, turn) in enumerate(inside):
+            high = inside[i + 1][0] if i + 1 < len(inside) else end
+            made = self.swept_mitre(line, rings, swept, d, turn, d - low - 0.01, high - d - 0.01) if rings and abs(turn) <= math.radians(self.MITRE_TURN) + 1e-9 else None
+            if made is None:
+                passed.append(d)
+                low = d
+            else:
+                out.append((d - made[0], made[1], d + made[0]))
+                low = d + made[0]
+        return out, passed
+
+    def swept_mitre(self, line, rings, swept, d, turn, before, after):
+        """(how far from the corner at d the mitred pieces reach, [(ring, ring)] of the two), or None when before or after is too short."""
+        follow, half = swept["follow"], turn / 2.0
+        place = lambda at: [[line.frame(at, follow, swept["lateral"] + y, swept["vertical"] + z)[3] for y, z in ring] for ring in rings]  # noqa: E731
+        ax, ay, up, o = line.frame(d)
+        grade = math.hypot(1.0, ax[2] / math.hypot(ax[0], ax[1]))
+        heading = math.atan2(ax[1], ax[0]) - half
+        along, across, wide = (math.cos(heading), math.sin(heading)), (-math.sin(heading), math.cos(heading)), 1.0 / math.cos(half)
+        # The mitre stands in the plumb plane at half the turn, level across: as wide as either piece cut there, and as high.
+        mitre, reach = [], 0.0
+        for ring in place(d):
+            mitre.append([])
+            for p in ring:
+                v = [a - b for a, b in zip(p, o)]
+                y, z = _cs_dot(v, ay), _cs_dot(v, up)
+                mitre[-1].append([o[0] + across[0] * y * wide, o[1] + across[1] * y * wide, o[2] + z * grade])
+                reach = max(reach, math.copysign(y, y * turn) * abs(math.tan(half)) + abs(z * ax[2]))
+        past = lambda ring, sign: min(sign * ((p[0] - o[0]) * along[0] + (p[1] - o[1]) * along[1]) for p in ring)  # noqa: E731
+        for k in (1.0, 1.5, 2.5, 4.0):  # further where a curve bends into the corner
+            far = reach * k + self.MITRE_GAP
+            if far > min(before, after):
+                return None
+            back, front = place(d - far), place(d + far)
+            if past(back[0], -1) > self.MITRE_GAP / 4 and past(front[0], 1) > self.MITRE_GAP / 4:
+                return far, [(back, mitre), (mitre, front)]
+        return None
+
+    def profile_rings(self, profile):
+        """A profile's outline and its holes as points in metres, [[(x, y)]], the outline counter-clockwise and the holes clockwise, arcs
+        as chords and the fillets at a section's roots too; None for one that is not read or encloses nothing."""
+        from shapely.geometry import Polygon
+        curves, kind = _cs_profile_curves(profile), profile.is_a()
+        f = lambda key: float(getattr(profile, key, None) or 0.0)  # noqa: E731
+        if curves is not None:
+            shape = Polygon(_cs_chords(curves[0]), [_cs_chords(c) for c in curves[1:]])
+        elif kind in ("IfcIShapeProfileDef", "IfcUShapeProfileDef", "IfcTShapeProfileDef", "IfcLShapeProfileDef"):
+            wide, high = f("OverallWidth") or f("FlangeWidth") or f("Width") or f("Depth"), f("OverallDepth") or f("Depth")
+            web, flange, x, y = f("WebThickness") or f("Thickness"), f("FlangeThickness") or f("Thickness"), wide / 2.0, high / 2.0
+            if kind == "IfcIShapeProfileDef":
+                w = web / 2.0
+                ring = [(-x, -y), (x, -y), (x, flange - y), (w, flange - y), (w, y - flange), (x, y - flange), (x, y), (-x, y), (-x, y - flange), (-w, y - flange), (-w, flange - y), (-x, flange - y)]
+            elif kind == "IfcUShapeProfileDef":
+                ring = [(-x, -y), (x, -y), (x, flange - y), (web - x, flange - y), (web - x, y - flange), (x, y - flange), (x, y), (-x, y)]
+            elif kind == "IfcTShapeProfileDef":
+                w = web / 2.0
+                ring = [(-w, -y), (w, -y), (w, y - flange), (x, y - flange), (x, y), (-x, y), (-x, y - flange), (-w, y - flange)]
+            else:
+                ring = [(-x, -y), (x, -y), (x, flange - y), (web - x, flange - y), (web - x, y), (-x, y)]
+            shape = Polygon(ring)
+            if f("FilletRadius"):
+                shape = shape.buffer(f("FilletRadius"), join_style=2, mitre_limit=10).buffer(-f("FilletRadius"), quad_segs=8)
+        elif kind == "IfcRectangleHollowProfileDef":
+            x, y, t = f("XDim") / 2.0, f("YDim") / 2.0, f("WallThickness")
+            box = lambda x, y, r: list(Polygon([(-x, -y), (x, -y), (x, y), (-x, y)]).buffer(-r).buffer(r, quad_segs=8).exterior.coords)[:-1]  # noqa: E731
+            shape = Polygon(box(x, y, f("OuterFilletRadius")), [box(x - t, y - t, f("InnerFilletRadius"))])
+        else:
+            return None
+        if not shape.is_valid or shape.is_empty or shape.geom_type != "Polygon" or not shape.area:
+            return None
+        at, s = _cs_axes(profile.Position) if curves is None else None, self.scale
+        out = []
+        for i, ring in enumerate([shape.exterior] + list(shape.interiors)):
+            pts = [tuple(_cs_at(at, (x, y, 0.0))[:2]) if at is not None else (x, y) for x, y in list(ring.coords)[:-1]]
+            pts = [(x * s, y * s) for k, (x, y) in enumerate(pts) if math.dist((x, y), pts[k - 1]) * s > 1e-6]
+            out.append(pts if (sum(a[0] * b[1] - a[1] * b[0] for a, b in zip(pts, pts[1:] + pts[:1])) > 0) == (i == 0) else pts[::-1])
+        return out
+
+    def lofted_brep(self, back, front):
+        """An IfcFacetedBrep between two images of a profile, [[(x, y, z)]] in metres with the outline first: both ends with their holes, and
+        between them a face for each side, two triangles where it is not plane."""
+        m, made = self.m, {}
+
+        def at(p):
+            key = tuple(round(self.u(c), 9) + 0.0 for c in p)
+            if key not in made:
+                made[key] = self.point(*key)
+            return made[key]
+
+        def face(rings):
+            return m.createIfcFace([(m.createIfcFaceBound if i else m.createIfcFaceOuterBound)(m.createIfcPolyLoop([at(p) for p in ring]), True) for i, ring in enumerate(rings)])
+        faces = [face([ring[::-1] for ring in back]), face(front)]
+        for a, b in zip(back, front):
+            for i in range(len(a)):
+                p, q, r, t = a[i - 1], b[i - 1], b[i], a[i]
+                n = _cs_cross([y - x for x, y in zip(p, r)], [y - x for x, y in zip(q, t)])
+                size = math.hypot(*n)
+                flat = size < 1e-12 or abs(_cs_dot(n, [y - x for x, y in zip(p, q)])) / size < 1e-6
+                faces += [face([[p, t, r, q]])] if flat else [face([[p, t, r]]), face([[p, r, q]])]
+        return m.createIfcFacetedBrep(m.createIfcClosedShell(faces))
+
+    def swept_along(self, e, line=None):
+        """What swept_body drew an element after, {curve, follow, profile, from, to, lateral, vertical} with its line and its Body, from
+        its solids; line is the alignment's when it is known. None for another form."""
+        body = next((r for r in (e.Representation.Representations if getattr(e, "Representation", None) else ()) if r.RepresentationIdentifier == "Body"), None)
+        items = list(body.Items or ()) if body is not None else []
+        solids = [i for i in items if i.is_a("IfcSectionedSolidHorizontal")]
+        if not solids or any(not i.is_a("IfcFacetedBrep") for i in items if i not in solids) or len(items) != 3 * len(solids) - 2:
+            return None
+        curve, profile, runs = solids[0].Directrix, solids[0].CrossSections[0], []
+        for i in solids:
+            if i.Directrix != curve or any(p != profile for p in i.CrossSections):
+                return None
+            stops = []
+            for pl in i.CrossSectionPositions:
+                p = pl.Location
+                if pl.Axis is not None or pl.RefDirection is not None or p.OffsetLongitudinal or p.BasisCurve != curve or not p.DistanceAlong.is_a("IfcLengthMeasure"):
+                    return None
+                stops.append((p.DistanceAlong.wrappedValue * self.scale, (p.OffsetLateral or 0.0) * self.scale, (p.OffsetVertical or 0.0) * self.scale))
+            if len({s[1:] for s in stops}) != 1:
+                return None
+            runs.append((stops[0], stops[-1]))
+        runs.sort()
+        if line is None:
+            a = next((a for a in self.m.by_type("IfcAlignment") if curve in self.alignment_curves_of(a).values()), None)
+            try:
+                line = self.alignment_line(a) if a is not None else None
+            except DataspatiumError:  # a line of another program that is not read
+                line = None
+        if line is None:
+            return None
+        for (_, a), (b, _) in zip(runs, runs[1:]):
+            if a[1:] != b[1:] or not any(abs((a[0] + b[0]) / 2.0 - d) < 1e-4 for _, d, _ in line.corners()):
+                return None
+        (first, lateral, vertical), follow = runs[0][0], "cant" if curve.is_a("IfcSegmentedReferenceCurve") else "profile"
+        return {"curve": curve, "follow": follow, "profile": profile, "from": first, "to": runs[-1][1][0], "lateral": lateral, "vertical": vertical, "line": line, "body": body}
+
+    def swept_elements(self, curves):
+        """The elements with a body swept along one of the curves."""
+        out = {}
+        for c in curves:
+            for solid in self.m.get_inverse(c):
+                for rep in self.m.get_inverse(solid) if solid.is_a("IfcSectionedSolidHorizontal") else ():
+                    for shape in self.m.get_inverse(rep) if rep.is_a("IfcShapeRepresentation") else ():
+                        for e in self.m.get_inverse(shape) if shape.is_a("IfcProductDefinitionShape") else ():
+                            out[e.id()] = e
+        return list(out.values())
+
+    def sweep_again(self, e, line, swept):
+        """An element swept along a line drawn anew when it has corners now or had them; without corners its solid follows by itself."""
+        if len(swept["body"].Items) > 1 or any(swept["from"] < d < swept["to"] for _, d, _ in line.corners()):
+            self.redraw(e.Representation, [self.swept_body(line, swept, self.full_label(e))])
+        self.touch(e)
+
+    def qto_along(self, e):
+        """The quantities of a profile swept along an alignment, exactly: Length along the line, and the area, surface and volume of the
+        profile, which is mitred at the line's corners: its volume is its area times the way its centre goes, and each side as long as
+        the way of its middle. Without a mitre at a corner the length alone; a rectangle's Width and Depth too. None for another form."""
+        swept = self.swept_along(e)
+        if swept is None:
+            return None
+        from shapely.geometry import Polygon
+        line, profile, s = swept["line"], swept["profile"], self.scale
+        length, left, up = line.run(swept["from"], swept["to"], swept["follow"])
+        values = {"Length": ("length", length)}
+        if profile.is_a() == "IfcRectangleProfileDef" and (profile.Position is None or profile.Position.RefDirection is None):
+            values.update(Width=("length", float(profile.XDim) * s), Depth=("length", float(profile.YDim) * s))
+        rings = self.profile_rings(profile)
+        if rings is None or self.swept_mitres(line, swept)[1]:
+            return values
+        way = lambda x, y: length + (swept["lateral"] + x) * left + (swept["vertical"] + y) * up  # noqa: E731
+        shape, outer, corners = Polygon(rings[0], rings[1:]), rings[0], _cs_profile_curves(profile)
+        param = _cs_param_face(profile)
+        if param is not None:
+            area, around = param[0] * s * s, param[1] * s
+        elif corners is not None:
+            sizes = [_cs_outline_sizes(c) for c in corners]
+            area, around = (sizes[0][0] - sum(x[0] for x in sizes[1:])) * s * s, sizes[0][1] * s
+        else:
+            area, around = shape.area, shape.exterior.length
+        side = sum(math.dist(a, b) * way((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0) for a, b in zip(outer, outer[1:] + outer[:1])) * around / shape.exterior.length
+        volume, whole = area * way(shape.centroid.x, shape.centroid.y), side + 2.0 * area
+        values.update(CrossSectionArea=("area", area), OuterSurfaceArea=("area", side), GrossSurfaceArea=("area", whole), GrossVolume=("volume", volume))
+        if not (getattr(e, "HasOpenings", None) or ()):
+            values.update(NetSurfaceArea=("area", whole), NetVolume=("volume", volume))
+        return values
+
+    def qto_layer(self, e):
+        """A course's, a pavement's, a fill's, a kerb's or a rail's quantities when it is swept along an alignment, under their sets' own names."""
+        values = self.qto_along(e)
+        if values is None:
+            return None
+        if "Depth" in values:
+            values["Thickness"] = values["Depth"]
+            if e.is_a("IfcKerb"):
+                values["Height"] = values.pop("Depth")
+        if "NetVolume" in values:
+            values["Volume"] = values["CompactedVolume"] = values["NetVolume"]
+        return values
 
     def leave_alignments(self, targets):
         """Before delete_elements takes alignments: what stands along one and stays is placed where it stands (IfcLocalPlacement), and
@@ -34610,7 +34905,7 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         was = item.Profile
         label = shape.get("section") or str(op["profile"].get("section") or "").strip()[:60] or name or _ifc_text(t.Name)
         new = self.profile_def(shape, self.m.createIfcAxis2Placement2D(self.point(0.0, 0.0), None), label)
-        relaid = {e.id() for e in self.type_occurrences(t) if was is not None and self.relay_path(e, was, new)}
+        relaid = {e.id() for e in self.type_occurrences(t) if was is not None and (self.relay_path(e, was, new) or self.relay_swept(e, was, new))}
         swept = [x for x in self.m.get_inverse(was) if x.is_a("IfcSweptAreaSolid")] if was is not None else []
         item.Profile = new
         for x in swept:
@@ -37536,6 +37831,8 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
                   ("IfcWindow", "Qto_WindowBaseQuantities", "qto_filling"), ("IfcCurtainWall", "Qto_CurtainWallQuantities", "qto_curtain_wall"),
                   ("IfcColumn", "Qto_ColumnBaseQuantities", "qto_profile"), ("IfcBeam", "Qto_BeamBaseQuantities", "qto_profile"),
                   ("IfcMember", "Qto_MemberBaseQuantities", "qto_profile"), ("IfcPlate", "Qto_PlateBaseQuantities", "qto_plate"),
+                  ("IfcCourse", "Qto_CourseBaseQuantities", "qto_layer"), ("IfcPavement", "Qto_PavementBaseQuantities", "qto_layer"),
+                  ("IfcEarthworksFill", "Qto_EarthworksFillBaseQuantities", "qto_layer"), ("IfcReinforcedSoil", "Qto_ReinforcedSoilBaseQuantities", "qto_layer"),
                   ("IfcKerb", "Qto_KerbBaseQuantities", "qto_run"), ("IfcRail", "Qto_RailBaseQuantities", "qto_run"),
                   ("IfcFooting", "Qto_FootingBaseQuantities", "qto_footing"), ("IfcStairFlight", "Qto_StairFlightBaseQuantities", "qto_flight"),
                   ("IfcRampFlight", "Qto_RampFlightBaseQuantities", "qto_flight"), ("IfcRailing", "Qto_RailingBaseQuantities", "qto_railing"),
@@ -38202,7 +38499,7 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
                 return values
         face = self.right_prism(e)
         if face is None:
-            return self.qto_path(e)
+            return self.qto_path(e) or self.qto_along(e)
         area, perimeter, length = face[0], face[1], face[5]
         side = perimeter * length
         values = {"Length": ("length", length), "CrossSectionArea": ("area", area), "OuterSurfaceArea": ("area", side),
@@ -38226,7 +38523,7 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
             return {"Length": ("length", length)}
         axis = [r for r in reps if r.RepresentationIdentifier == "Axis" and r.Items and all(x.is_a("IfcPolyline") for x in r.Items)]
         if not axis:
-            return None
+            return self.qto_along(e)
         length = 0.0
         for line in axis[0].Items:
             pts = [([float(c) for c in p.Coordinates] + [0.0])[:3] for p in line.Points]
@@ -38256,7 +38553,7 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         (1.64.0), without the net surface the set lacks. None for another form."""
         face = self.right_prism(footing)
         if face is None:
-            values = self.qto_path(footing)
+            values = self.qto_path(footing) or self.qto_along(footing)
             return {k: v for k, v in values.items() if k != "NetSurfaceArea"} if values else None
         values = self.qto_flight(footing, face) if face is not None else None
         if values and face[4] > 1.0 - 1e-6:
@@ -44835,34 +45132,12 @@ class _ReferenceCopy:
         parts[-1][1][-1] = 1
         return self.m.createIfcIndexedPolyCurve(self.m.createIfcCartesianPointList2D(flat), [self.m.create_entity(k, v) for k, v in parts], False)
 
-    def profile_curves(self, p):
-        """The curves of a profile as corners, the outer one first; None for one of another form than lines and arcs give exactly."""
-        kind = p.is_a()
-        if kind in ("IfcArbitraryClosedProfileDef", "IfcArbitraryProfileDefWithVoids"):
-            out = [_cs_curve_corners(c) for c in (p.OuterCurve,) + tuple(getattr(p, "InnerCurves", None) or ())]
-            return out if all(c and (len(c) > 2 or _cs_curved(c)) for c in out) else None
-        ring = lambda r: [(r * math.cos(a), r * math.sin(a), r * math.cos(a + 1.0), r * math.sin(a + 1.0)) for a in (0.0, 2.0 * math.pi / 3.0, 4.0 * math.pi / 3.0)]  # noqa: E731
-        box = lambda x, y: [(-x, -y), (x, -y), (x, y), (-x, y)]  # noqa: E731
-        if kind == "IfcRectangleProfileDef":
-            out = [box(float(p.XDim) / 2.0, float(p.YDim) / 2.0)]
-        elif kind == "IfcRectangleHollowProfileDef" and not p.InnerFilletRadius and not p.OuterFilletRadius:
-            x, y, t = float(p.XDim) / 2.0, float(p.YDim) / 2.0, float(p.WallThickness)
-            out = [box(x, y), box(x - t, y - t)]
-        elif kind == "IfcCircleProfileDef":
-            out = [ring(float(p.Radius))]
-        elif kind == "IfcCircleHollowProfileDef":
-            out = [ring(float(p.Radius)), ring(float(p.Radius) - float(p.WallThickness))]
-        else:
-            return None
-        at = _cs_axes(p.Position)
-        return [_cs_moved(c, lambda x, y: tuple(_cs_at(at, (x, y, 0.0))[:2])) for c in out]
-
     def profile(self, p):
         """A profile as the view has it, or None."""
         curves = [p.OuterCurve] + list(getattr(p, "InnerCurves", None) or ()) if p.is_a() in ("IfcArbitraryClosedProfileDef", "IfcArbitraryProfileDefWithVoids") else None
         if curves and all(c.is_a("IfcIndexedPolyCurve") for c in curves):
             return p
-        corners = self.profile_curves(p)
+        corners = _cs_profile_curves(p)
         if corners is None:
             return None
         made = [self.curve(c) for c in corners]
