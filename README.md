@@ -842,6 +842,18 @@ for every program that models through them: buttons and the mouse, code and AI, 
   Furniture follows the part it stands in, floorings, ceilings and wall finishes are divided, and boundaries and quantities are made for each.
   `join_spaces` makes the spaces one again when the wall between them is gone. Neither happens by itself: a note of the change set says when a
   new wall divides a space, or when deleting one leaves two spaces in one room.
+- **A classification system by itself** (1.70.0, catalogue 1.61.0): `add_classification` puts a system into the model with nothing
+  classified yet: its `IfcClassification` with name, edition, publisher and the dictionary's address, related to the project. A system the
+  model has is never made again: the ref is the one there, with the facts it lacked, and a note says so.
+- **Wholes in several levels** (1.71.0, catalogue 1.62.0): `remove_from_assembly` takes parts out of an assembly, a roof or another whole, to
+  the storey or to the whole above it, and `add_to_assembly` with `move` takes them straight from one whole to another. `create_assembly` of
+  parts of one whole makes an assembly inside it, and `remove_assembly` dissolves an inner one in its place. An assembly may go over several
+  storeys: it is contained in the lowest, or in `storey`, and each part on another is referenced there, so that it still counts as that
+  storey's. An assembly left without parts goes, which a note says. Nothing moves, and every part keeps its GlobalId.
+- **Alike assemblies updated together** (1.71.0, catalogue 1.62.0): `update_alike_assemblies` makes the other assemblies of one's
+  IfcElementAssemblyType like it: parts added, removed, moved and changed, with their openings, doors and windows. Each stays where it
+  stands, and a part with a counterpart keeps its GlobalId and its own data. No property set records the parts: they are paired by where
+  they lie, their class, type and name. `release_assemblies` lets one go of its type, with what the type said of it kept.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

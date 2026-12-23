@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.60.0",
+  "catalogue": "1.62.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -5921,8 +5921,8 @@
       "effect": "create",
       "ref": "one",
       "server": true,
-      "summary": "Group elements of one storey into an assembly (IfcElementAssembly), such as a floor's joists and sheathing.",
-      "description": "Make an assembly (IfcElementAssembly) whose parts are the elements given (ids: ids, GlobalIds or refs), such as a floor's joists and its sheathing, a truss or a wall with its studs. The parts must lie in one storey, be parts of no other whole, and be neither openings nor doors or windows in them. As IFC prescribes, the assembly aggregates them (IfcRelAggregates) and is contained in their storey, and they are no longer contained there themselves; their placements become relative to the assembly's, which lies at the first part's origin, so nothing moves. The assembly has no shape of its own. predefined_type is a value of IFC's IfcElementAssemblyTypeEnum (such as BEAM_GRID, TRUSS, RIGID_FRAME, BRACED_FRAME, SLAB_FIELD, GIRDER; null: NOTDEFINED); USERDEFINED needs object_type. type_name types it with the model's IfcElementAssemblyType of that name, or a new one with the predefined type, so that assemblies that are alike, such as copies of one floor assembly, share their type (not in IFC2X3). A wall that is a part no longer counts as a storey's wall in the plan's topology. Since catalogue 1.28.0 it counts again: a wall that is a part of an assembly contained in a storey (or of an assembly in such an assembly) is one of that storey's walls for the topology, the joins, IsExternal, create_spaces and create_coverings, as a wall with its ledger still encloses its rooms; the parts of other wholes, such as a dormer's walls, are not. copy_elements copies an assembly with its parts; remove_assembly dissolves it again. Answers the ref of the assembly.",
+      "summary": "Group elements, or parts of a whole, into an assembly (IfcElementAssembly), such as a floor's joists and sheathing.",
+      "description": "Make an assembly (IfcElementAssembly) whose parts are the elements given (ids: ids, GlobalIds or refs), such as a floor's joists and its sheathing, a truss or a wall with its studs. The parts must be parts of no whole, or all of the same one, and be neither openings nor doors or windows in them. As IFC prescribes, the assembly aggregates them (IfcRelAggregates) and is contained in their storey, and they are no longer contained there themselves; their placements become relative to the assembly's, which lies at the first part's origin, so nothing moves. The assembly has no shape of its own. predefined_type is a value of IFC's IfcElementAssemblyTypeEnum (such as BEAM_GRID, TRUSS, RIGID_FRAME, BRACED_FRAME, SLAB_FIELD, GIRDER; null: NOTDEFINED); USERDEFINED needs object_type. type_name types it with the model's IfcElementAssemblyType of that name, or a new one with the predefined type, so that assemblies that are alike, such as copies of one floor assembly, share their type (not in IFC2X3). A wall that is a part no longer counts as a storey's wall in the plan's topology. Since catalogue 1.28.0 it counts again: a wall that is a part of an assembly contained in a storey (or of an assembly in such an assembly) is one of that storey's walls for the topology, the joins, IsExternal, create_spaces and create_coverings, as a wall with its ledger still encloses its rooms; the parts of other wholes, such as a dormer's walls, are not. Since catalogue 1.62.0 parts that all are parts of one whole make an assembly inside that whole, in the first one's place, so that wholes may lie in wholes to any depth; and parts may lie on several storeys of one building, such as a stair tower or a frame: the assembly is contained in the lowest of them, or in storey (its name, building/storey or GlobalId; null: the lowest), and each part on another storey is referenced there (IfcRelReferencedInSpatialStructure), so that it still counts as that storey's. copy_elements copies an assembly with its parts; remove_assembly dissolves it again. Answers the ref of the assembly.",
       "operation": {
         "type": "object",
         "properties": {
@@ -5931,7 +5931,8 @@
           "name": {"type": ["string", "null"], "maxLength": 200},
           "predefined_type": {"type": ["string", "null"], "maxLength": 200, "pattern": "^[A-Za-z0-9_]+$"},
           "object_type": {"type": ["string", "null"], "maxLength": 200},
-          "type_name": {"type": ["string", "null"], "maxLength": 200}
+          "type_name": {"type": ["string", "null"], "maxLength": 200},
+          "storey": {"type": ["string", "null"], "maxLength": 200}
         },
         "required": ["tool", "ids"],
         "additionalProperties": false
@@ -5943,7 +5944,8 @@
           "name": {"type": ["string", "null"]},
           "predefined_type": {"type": ["string", "null"]},
           "object_type": {"type": ["string", "null"]},
-          "type_name": {"type": ["string", "null"]}
+          "type_name": {"type": ["string", "null"]},
+          "storey": {"type": ["string", "null"]}
         }
       },
       "limits": ["max_ids", "text_length"],
@@ -6002,7 +6004,7 @@
       "ref": "none",
       "server": true,
       "summary": "Dissolve assemblies, putting their parts back in the storey.",
-      "description": "Dissolve assemblies (ids: the IfcElementAssembly's id, GlobalId or ref): their parts are contained in the assembly's storey again, their placements made relative to the storey's where they lie, and the assembly and its IfcRelAggregates are removed; the parts keep their GlobalIds and everything else. The assembly's type stays, for purge_unused. An assembly that is itself a part of a whole, or that an opening or recess voids, is refused.",
+      "description": "Dissolve assemblies (ids: the IfcElementAssembly's id, GlobalId or ref): their parts are contained in the assembly's storey again (each in its own, for an assembly over several storeys), or, for an assembly inside another whole, become parts of that whole in its place, their placements made relative to the storey's or that whole's where they lie, and the assembly and its IfcRelAggregates are removed; the parts keep their GlobalIds and everything else. The assembly's type stays, for purge_unused. An assembly that an opening or recess voids is refused. Use remove_from_assembly to take single parts out.",
       "operation": {
         "type": "object",
         "properties": {
@@ -8385,7 +8387,7 @@
       "ref": "none",
       "server": true,
       "summary": "Make existing elements parts of an existing assembly, roof, stair or other whole on its storey.",
-      "description": "Make existing elements (ids: ids, GlobalIds or refs) parts of an existing whole: an assembly (IfcElementAssembly, as create_assembly makes one) or another element that has parts, such as a roof, a stair, a ramp, a railing or a curtain wall (any element but an opening, a door or a window), named by whole (its id, GlobalId or ref). The whole must stand in a storey (or another spatial element) of its own, and the parts in the same one; a part of another whole, an opening, a door or window in one, and the whole or a whole it is a part of are refused, with what to do instead. As IFC prescribes, the whole aggregates the parts (its IfcRelAggregates, which they join in the order given) and they are no longer contained in the storey themselves, but stand in it through the whole; their placements become relative to the whole's, so nothing moves. Use it to add a slab to a roof that create_roof made, a beam to a frame, or a landing to a stair; create_element's and create_slab's part_of make a new element a part at once. remove_assembly dissolves an assembly again.",
+      "description": "Make existing elements (ids: ids, GlobalIds or refs) parts of an existing whole: an assembly (IfcElementAssembly, as create_assembly makes one) or another element that has parts, such as a roof, a stair, a ramp, a railing or a curtain wall (any element but an opening, a door or a window), named by whole (its id, GlobalId or ref). The whole must stand in a storey (or another spatial element), itself or through the whole it is a part of, and the parts in the same one or another storey of its building; an opening, a door or window in one, and the whole or a whole it is a part of are refused, with what to do instead. A part of another whole is refused too unless move is true: then it goes straight from that whole to this one, and an assembly left without parts is removed, which a note says. As IFC prescribes, the whole aggregates the parts (its IfcRelAggregates, which they join in the order given) and they are no longer contained in the storey themselves, but stand in it through the whole; their placements become relative to the whole's, so nothing moves. Use it to add a slab to a roof that create_roof made, a beam to a frame, or a landing to a stair; create_element's and create_slab's part_of make a new element a part at once. remove_from_assembly takes a part out again, and remove_assembly dissolves an assembly.",
       "operation": {
         "type": "object",
         "properties": {
@@ -8396,7 +8398,8 @@
             "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
             "minItems": 1,
             "maxItems": 500
-          }
+          },
+          "move": {"type": ["boolean", "null"]}
         },
         "required": ["tool", "whole", "ids"],
         "additionalProperties": false
@@ -8405,7 +8408,8 @@
         "type": "object",
         "properties": {
           "whole": {"type": ["integer", "string"]},
-          "ids": {"type": "array", "items": {"type": ["integer", "string"]}}
+          "ids": {"type": "array", "items": {"type": ["integer", "string"]}},
+          "move": {"type": ["boolean", "null"]}
         }
       },
       "limits": ["max_ids"],
@@ -8417,6 +8421,10 @@
         {
           "tool": {"whole": "1kTvXnbbzCWw8lcMd1dR4o", "ids": ["2O2Fr$t4X7Zf8NOew3FLOH"]},
           "operation": {"tool": "add_to_assembly", "whole": "1kTvXnbbzCWw8lcMd1dR4o", "ids": ["2O2Fr$t4X7Zf8NOew3FLOH"]}
+        },
+        {
+          "tool": {"whole": "new-26", "ids": ["new-31"], "move": true},
+          "operation": {"tool": "add_to_assembly", "whole": "new-26", "ids": ["new-31"], "move": true}
         }
       ]
     },
@@ -14888,6 +14896,164 @@
       "limits": [],
       "examples": [
         {"tool": {"objective": "Quiet rooms", "confirm": true}, "operation": {"tool": "remove_objective", "objective": "Quiet rooms", "confirm": true}}
+      ]
+    },
+    {
+      "name": "add_classification",
+      "since": "1.61.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Put a classification system into the model without classifying anything yet.",
+      "description": "Put a classification system the person names into the model with nothing classified yet, so that the file says which system is used: an IfcClassification with system (its name), edition, source (its publisher), dictionary_uri (the address of its dictionary, such as a bSDD dictionary's) and system_description (such as the licence it is used under, in the person's words), related to the project. Never assume a system and never invent an edition; null when not known. Never made twice: a system of the same name that has no other edition or address is the one the ref gives, it gets the facts it lacks, and a note says that the model had it. The same name with another edition or dictionary_uri is another system. IFC2X3 has no address or description of a system and relates none to the project, which a note says. set_classification then puts the system's classes on elements, given the same system, edition and dictionary_uri; it makes the system too, so this is not needed before it.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "add_classification"},
+          "system": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "edition": {"type": ["string", "null"], "maxLength": 200},
+          "source": {"type": ["string", "null"], "maxLength": 200},
+          "dictionary_uri": {"type": ["string", "null"], "maxLength": 200},
+          "system_description": {"type": ["string", "null"], "maxLength": 2000}
+        },
+        "required": ["tool", "system"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "system": {"type": "string"},
+          "edition": {"type": ["string", "null"]},
+          "source": {"type": ["string", "null"]},
+          "dictionary_uri": {"type": ["string", "null"]},
+          "system_description": {"type": ["string", "null"]}
+        }
+      },
+      "limits": ["text_length"],
+      "examples": [
+        {
+          "tool": {
+            "system": "Example system",
+            "edition": "2024",
+            "source": "Example publisher",
+            "dictionary_uri": "https://example.org/classes",
+            "system_description": null
+          },
+          "operation": {
+            "tool": "add_classification",
+            "system": "Example system",
+            "edition": "2024",
+            "source": "Example publisher",
+            "dictionary_uri": "https://example.org/classes"
+          }
+        }
+      ]
+    },
+    {
+      "name": "remove_from_assembly",
+      "since": "1.62.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Take one or several parts out of the whole they are parts of, keeping where they lie.",
+      "description": "Take parts (ids: ids, GlobalIds or refs) out of the whole they are parts of: an assembly (IfcElementAssembly) or another whole such as a roof, a stair or a curtain wall. Nothing moves, and the parts keep their GlobalIds and all their data. to says where they go: storey (null), and each is contained in the storey its whole stands in again (its own, for an assembly over several storeys); whole, and they become parts of the whole that theirs is a part of, one level up, which is refused when theirs is a part of none. An assembly left without parts is removed, and so is one that had only that one in it, which a note says; its type stays, for purge_unused. A roof, a stair or another whole without a shape of its own keeps at least one part, since IFC gives it its shape through its parts. A door or a window belongs to its wall by its opening and is no part. To move parts straight to another whole, use add_to_assembly with move: true; to dissolve a whole assembly, remove_assembly.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "remove_from_assembly"},
+          "ids": {"type": "array", "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "minItems": 1, "maxItems": 500},
+          "to": {"enum": ["storey", "whole", null]}
+        },
+        "required": ["tool", "ids"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {"type": "array", "items": {"type": ["integer", "string"]}},
+          "to": {"type": ["string", "null"]}
+        }
+      },
+      "limits": ["max_ids"],
+      "examples": [
+        {
+          "tool": {"ids": ["2O2Fr$t4X7Zf8NOew3FLOH"], "to": null},
+          "operation": {"tool": "remove_from_assembly", "ids": ["2O2Fr$t4X7Zf8NOew3FLOH"]}
+        },
+        {
+          "tool": {"ids": ["2O2Fr$t4X7Zf8NOew3FLOH", "3Hq7Tm9Lr2KvWcXe0dPbYs"], "to": "whole"},
+          "operation": {"tool": "remove_from_assembly", "ids": ["2O2Fr$t4X7Zf8NOew3FLOH", "3Hq7Tm9Lr2KvWcXe0dPbYs"], "to": "whole"}
+        }
+      ]
+    },
+    {
+      "name": "update_alike_assemblies",
+      "since": "1.62.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Make the other assemblies of an assembly's type like it, each where it stands.",
+      "description": "Make the other assemblies that share an assembly's type (IfcElementAssemblyType, create_assembly's type_name; copies of an assembly share it) like the one id names, after it was changed: parts that it has and they lack are copied into them, parts that only they have are deleted, and the parts both have get its parts' places, shapes, types and materials, with their openings, doors and windows. ids names some of the others; null is all of them. Each assembly stays where it stands and turned as it is, and a part with a counterpart keeps its GlobalId, name, property sets, classes and groups, which are each one's own. The counterparts are found by where the parts lie in their assemblies, their class, type and name: nothing in the model records them, and no property set of the app's own is written. A mirrored assembly is not known as one: it becomes like the original, not its mirror image, so leave it out. Deleting parts needs confirm: true, which the person gives. A note says how many assemblies were changed and how many parts were added, removed, moved and changed, and how many were alike already. An assembly without a type is refused. release_assemblies lets one go, so that it is left alone.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "update_alike_assemblies"},
+          "id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "ids": {"type": ["array", "null"], "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "minItems": 1, "maxItems": 500},
+          "confirm": {"type": ["boolean", "null"]}
+        },
+        "required": ["tool", "id"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {"type": ["integer", "string"]},
+          "ids": {"type": ["array", "null"], "items": {"type": ["integer", "string"]}},
+          "confirm": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": ["max_ids"],
+      "examples": [
+        {
+          "tool": {"id": "0Jw5Ns8Dk3QxUzRf6gMaEv", "ids": null, "confirm": true},
+          "operation": {"tool": "update_alike_assemblies", "id": "0Jw5Ns8Dk3QxUzRf6gMaEv", "confirm": true}
+        },
+        {
+          "tool": {"id": "new-4", "ids": ["1kTvXnbbzCWw8lcMd1dR4o"], "confirm": null},
+          "operation": {"tool": "update_alike_assemblies", "id": "new-4", "ids": ["1kTvXnbbzCWw8lcMd1dR4o"]}
+        }
+      ]
+    },
+    {
+      "name": "release_assemblies",
+      "since": "1.62.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Let assemblies go of their type, so that they are no longer updated with those alike.",
+      "description": "Let assemblies (ids: ids, GlobalIds or refs) go of their type (IfcElementAssemblyType), so that update_alike_assemblies no longer changes them with the others of it. What the type said of them becomes their own: its predefined type (USERDEFINED with its element type as their object type) and its property sets, where they have none of the same name. Their parts and places stay as they are, and the type stays, for the others or for purge_unused. change_type gives an assembly a type again. An assembly without a type is refused.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "release_assemblies"},
+          "ids": {"type": "array", "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "minItems": 1, "maxItems": 500}
+        },
+        "required": ["tool", "ids"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {"type": "array", "items": {"type": ["integer", "string"]}}
+        }
+      },
+      "limits": ["max_ids"],
+      "examples": [
+        {
+          "tool": {"ids": ["1kTvXnbbzCWw8lcMd1dR4o"]},
+          "operation": {"tool": "release_assemblies", "ids": ["1kTvXnbbzCWw8lcMd1dR4o"]}
+        }
       ]
     }
   ],

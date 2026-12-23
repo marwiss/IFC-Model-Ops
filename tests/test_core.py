@@ -143,8 +143,10 @@ class CoreTest(unittest.TestCase):
                 "site": "IfcSite", "grid": "IfcGrid", "spatial": "IfcSpatialElement", "group": "IfcGroup", "port": "IfcDistributionPort", "schedule": "IfcWorkSchedule",
                 "cost_schedule": "IfcCostSchedule", "cost_item": "IfcCostItem", "calendar": "IfcWorkCalendar", "context": "IfcRepresentationContext", "alignment": "IfcAlignment",
                 "structural_model": "IfcStructuralAnalysisModel", "node": "IfcStructuralPointConnection", "member": "IfcStructuralMember", "load_group": "IfcStructuralLoadGroup",
-                "load": "IfcStructuralAction", "resource": "IfcConstructionResource", "objective": "IfcObjective"}
+                "load": "IfcStructuralAction", "resource": "IfcConstructionResource", "objective": "IfcObjective", "classification": "IfcClassification"}
         held = {r["ref"]: r["id"] for r in cs.created if r.get("ref")}
+        # add_classification's ref for a system the model has already is that one, which was not made and so is not among the created
+        held.update({ref: cs.refs[ref].id() for (t, k), ref in zip(counted, ("new-%d" % (i + 1) for i in range(len(counted)))) if k == "classification"})
 
         def kept(ref):  # what a later example deleted or merged away is not read again
             try:
@@ -2491,8 +2493,8 @@ class AssemblyArrayRecessTest(unittest.TestCase):
                   {"tool": "create_assembly", "ids": ["new-3"], "name": "One"}])
         door = cs.refs["new-2"]
         opening = door.FillsVoids[0].RelatingOpeningElement
-        for op, words in (({"ids": ["new-1", "new-4"]}, "not in Plan 0"), ({"ids": [door.id()]}, "doors and windows"),
-                          ({"ids": [opening.id()]}, "not openings"), ({"ids": ["new-3"]}, "remove_assembly first"),
+        for op, words in (({"ids": [door.id()]}, "doors and windows"),
+                          ({"ids": [opening.id()]}, "not openings"), ({"ids": ["new-4", "new-3"]}, "remove_from_assembly first"),
                           ({"ids": ["new-1"], "predefined_type": "WALL"}, "not a PredefinedType"),
                           ({"ids": ["new-1"], "predefined_type": "USERDEFINED"}, "needs ObjectType")):
             with self.subTest(words):
@@ -2505,9 +2507,6 @@ class AssemblyArrayRecessTest(unittest.TestCase):
         self.assertIn("not an assembly", str(caught.exception))
         # An assembly may be a part of another; dissolved, the outer one gives its parts back to the storey.
         cs.apply([{"tool": "create_assembly", "ids": ["new-5"], "name": "Outer"}])
-        with self.assertRaises(core.ModelOpsError) as caught:
-            cs.apply([{"tool": "remove_assembly", "ids": ["new-5"]}])
-        self.assertIn("a part of a whole", str(caught.exception))
         cs.apply([{"tool": "remove_assembly", "ids": ["new-6"]}])
         self.assertEqual((cs.refs["new-5"].ContainedInStructure[0].RelatingStructure.Name, cs.refs["new-3"].Decomposes[0].RelatingObject.Name), ("Plan 1", "One"))
         self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
