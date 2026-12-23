@@ -143,8 +143,10 @@ class CoreTest(unittest.TestCase):
                 "site": "IfcSite", "grid": "IfcGrid", "spatial": "IfcSpatialElement", "group": "IfcGroup", "port": "IfcDistributionPort", "schedule": "IfcWorkSchedule",
                 "cost_schedule": "IfcCostSchedule", "cost_item": "IfcCostItem", "calendar": "IfcWorkCalendar", "context": "IfcRepresentationContext", "alignment": "IfcAlignment",
                 "structural_model": "IfcStructuralAnalysisModel", "node": "IfcStructuralPointConnection", "member": "IfcStructuralMember", "load_group": "IfcStructuralLoadGroup",
-                "load": "IfcStructuralAction", "resource": "IfcConstructionResource", "objective": "IfcObjective"}
+                "load": "IfcStructuralAction", "resource": "IfcConstructionResource", "objective": "IfcObjective", "classification": "IfcClassification"}
         held = {r["ref"]: r["id"] for r in cs.created if r.get("ref")}
+        # add_classification's ref for a system the model has already is that one, which was not made and so is not among the created
+        held.update({ref: cs.refs[ref].id() for (t, k), ref in zip(counted, ("new-%d" % (i + 1) for i in range(len(counted)))) if k == "classification"})
 
         def kept(ref):  # what a later example deleted or merged away is not read again
             try:
