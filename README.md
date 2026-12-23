@@ -842,6 +842,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   Furniture follows the part it stands in, floorings, ceilings and wall finishes are divided, and boundaries and quantities are made for each.
   `join_spaces` makes the spaces one again when the wall between them is gone. Neither happens by itself: a note of the change set says when a
   new wall divides a space, or when deleting one leaves two spaces in one room.
+- **A classification system by itself** (1.70.0, catalogue 1.61.0): `add_classification` puts a system into the model with nothing
+  classified yet: its `IfcClassification` with name, edition, publisher and the dictionary's address, related to the project. A system the
+  model has is never made again: the ref is the one there, with the facts it lacked, and a note says so.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

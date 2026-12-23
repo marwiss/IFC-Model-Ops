@@ -40,7 +40,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.69.0"
+__version__ = "1.70.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1089,6 +1089,7 @@ OPERATION_FIELDS = {
     "edit_objective": "objective name:200 description:200 source:200 grade qualifier aggregator metrics(name:200 benchmark value unit source:200 property(set name:200))",
     "assign_objective": "objective ids remove",
     "remove_objective": "objective confirm",
+    "add_classification": "system edition:200 source:200 dictionary_uri system_description:2000",
 }
 # ---- the operations' fields: end ----
 
@@ -15390,9 +15391,14 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             a space that walls divide made one space for each room: the largest part keeps it, its GlobalId and data (_RoomParts).
         join_spaces {ids}
             spaces that no wall parts any more made one, the largest.
+
+    Since 1.70.0 (catalogue 1.61.0):
+
+        add_classification {system, edition, source, dictionary_uri, system_description}
+            a classification system in the model with nothing classified yet, never twice: its IfcClassification with a ref.
     """
 
-    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective")
+    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
@@ -18594,6 +18600,56 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             self.note_once("the description of %s was another one and is replaced" % what)
         e.Description = text
 
+    def classification_system(self, op, system):
+        """(the IfcClassification named system, made when the model has none of its edition and address, whether it was made, whether one
+        the model had was given a fact it lacked). A system of the same name with another edition or dictionary_uri is another one."""
+        import ifcopenshell.api.classification
+        edition, source, address = (str(op.get(key) or "").strip() or None for key in ("edition", "source", "dictionary_uri"))
+        address_attribute = {"IFC4": "Location", "IFC4X3": "Specification"}.get(self.m.schema)
+
+        def same_system(c):
+            here = getattr(c, address_attribute, None) if address_attribute else None
+            return (str(c.Name or "") == system and not (edition and c.Edition and str(c.Edition) != edition)
+                    and not (address and here and str(here) != address))
+        classification = next((c for c in self.m.by_type("IfcClassification") if same_system(c)), None)
+        made = classification is None
+        if made and self.m.schema == "IFC2X3":
+            classification = self.m.create_entity("IfcClassification", Source=source or "", Edition=edition or "", Name=system)
+        elif made:
+            classification = ifcopenshell.api.classification.add_classification(self.m, classification=system)
+        filled = False
+        for attribute, value in (("Edition", edition), ("Source", source), (address_attribute, address)):
+            if attribute and value and not getattr(classification, attribute, None):
+                setattr(classification, attribute, value)
+                filled = not made
+        return classification, made, filled
+
+    def op_add_classification(self, op):
+        """A classification system in the model with nothing classified yet (1.70.0): its IfcClassification with a ref, with the name, the
+        edition, the publisher and the dictionary's address set_classification would write, related to the project by an
+        IfcRelAssociatesClassification (IFC2X3 relates only references to objects, which a note says). One the model has is never made
+        again: it is the ref, it gets the facts it lacks, and a note says that it was there."""
+        system = str(op.get("system") or "").strip()
+        if not system:
+            raise DataspatiumError("system is required: the classification system's name")
+        classification, made, filled = self.classification_system(op, system)
+        about = str(op.get("system_description") or "").strip() or None
+        if self.m.schema == "IFC2X3":
+            if about:
+                self.note_once("IFC2X3 has no description of a classification system, so the one given for %s was left out" % system)
+            self.note_once("IFC2X3 relates no classification system to the project, so %s stands by itself until a class of it is used" % system)
+        elif about and _ifc_text(classification.Description) != about:
+            self.describe(classification, about, "the system %s" % system)
+            filled = not made
+        if made:
+            self.register(classification)
+            return
+        self.n_created += 1
+        self.refs["new-%d" % self.n_created] = classification
+        self.note_once("the model has the classification system %s already (#%d), so it was not added again" % (system, classification.id()))
+        if filled:
+            self.touch(classification)
+
     def op_set_classification(self, op):
         """A reference to a class of the system the person names, on the elements. A reference is reused only when its system, its
         code (Identification; ItemReference in IFC2X3) and its Location all match, and without a code its name too; otherwise it is
@@ -18610,7 +18666,6 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         IfcExternalReferenceRelationship; ids may then be left out. IFC2X3 has no place for a material's class, which a note says.
         With profiles (1.22.0: the ProfileNames of the model's profiles) the class goes on every profile of each name the same way.
         system_description and description (1.60.0) are the Descriptions of the system and of the class; IFC2X3 has none."""
-        import ifcopenshell.api.classification
         import ifcopenshell.guid
         system = str(op.get("system") or "").strip()
         name = str(op.get("name") or "").strip()
@@ -18629,24 +18684,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             profiles = []
         if self.m.schema == "IFC2X3" and not elements:
             return
-        edition, source, address = (str(op.get(key) or "").strip() or None for key in ("edition", "source", "dictionary_uri"))
-        address_attribute = {"IFC4": "Location", "IFC4X3": "Specification"}.get(self.m.schema)
-
-        def same_system(c):
-            here = getattr(c, address_attribute, None) if address_attribute else None
-            return (str(c.Name or "") == system and not (edition and c.Edition and str(c.Edition) != edition)
-                    and not (address and here and str(here) != address))
-        classification = next((c for c in self.m.by_type("IfcClassification") if same_system(c)), None)
-        if classification is None and self.m.schema == "IFC2X3":
-            classification = self.m.create_entity("IfcClassification", Source=source or "", Edition=edition or "", Name=system)
-        elif classification is None:
-            classification = ifcopenshell.api.classification.add_classification(self.m, classification=system)
-        if edition and not classification.Edition:
-            classification.Edition = edition
-        if source and not classification.Source:
-            classification.Source = source
-        if address and address_attribute and not getattr(classification, address_attribute, None):
-            setattr(classification, address_attribute, address)
+        classification, _, _ = self.classification_system(op, system)
         code = str(op.get("code") or "").strip() or None
         uri = str(op.get("uri") or "").strip() or None
         about, meaning = (str(op.get(k) or "").strip() or None for k in ("system_description", "description"))  # catalogue 1.51.0

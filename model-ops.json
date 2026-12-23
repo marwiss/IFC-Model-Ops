@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.60.0",
+  "catalogue": "1.61.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -14888,6 +14888,57 @@
       "limits": [],
       "examples": [
         {"tool": {"objective": "Quiet rooms", "confirm": true}, "operation": {"tool": "remove_objective", "objective": "Quiet rooms", "confirm": true}}
+      ]
+    },
+    {
+      "name": "add_classification",
+      "since": "1.61.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Put a classification system into the model without classifying anything yet.",
+      "description": "Put a classification system the person names into the model with nothing classified yet, so that the file says which system is used: an IfcClassification with system (its name), edition, source (its publisher), dictionary_uri (the address of its dictionary, such as a bSDD dictionary's) and system_description (such as the licence it is used under, in the person's words), related to the project. Never assume a system and never invent an edition; null when not known. Never made twice: a system of the same name that has no other edition or address is the one the ref gives, it gets the facts it lacks, and a note says that the model had it. The same name with another edition or dictionary_uri is another system. IFC2X3 has no address or description of a system and relates none to the project, which a note says. set_classification then puts the system's classes on elements, given the same system, edition and dictionary_uri; it makes the system too, so this is not needed before it.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "add_classification"},
+          "system": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "edition": {"type": ["string", "null"], "maxLength": 200},
+          "source": {"type": ["string", "null"], "maxLength": 200},
+          "dictionary_uri": {"type": ["string", "null"], "maxLength": 200},
+          "system_description": {"type": ["string", "null"], "maxLength": 2000}
+        },
+        "required": ["tool", "system"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "system": {"type": "string"},
+          "edition": {"type": ["string", "null"]},
+          "source": {"type": ["string", "null"]},
+          "dictionary_uri": {"type": ["string", "null"]},
+          "system_description": {"type": ["string", "null"]}
+        }
+      },
+      "limits": ["text_length"],
+      "examples": [
+        {
+          "tool": {
+            "system": "Example system",
+            "edition": "2024",
+            "source": "Example publisher",
+            "dictionary_uri": "https://example.org/classes",
+            "system_description": null
+          },
+          "operation": {
+            "tool": "add_classification",
+            "system": "Example system",
+            "edition": "2024",
+            "source": "Example publisher",
+            "dictionary_uri": "https://example.org/classes"
+          }
+        }
       ]
     }
   ],
