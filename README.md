@@ -869,6 +869,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   `move_spatial` names what a storey or building took along among what changed, and `rebase_coordinates` what it wrote a new place or shape.
 - **How long elements last** (1.75.0, catalogue 1.65.0): `set_service_life` writes the expected service life of elements and types in years,
   as Pset_ServiceLife from IFC4 and as an IfcServiceLife that controls the elements in IFC2X3. `migrate_schema` takes the one over to the other.
+- **Cladding that follows its wall** (1.76.0, catalogue 1.66.0): `update_coverings` also fits a wall's IfcCovering CLADDING, named itself
+  or by its wall: its length along the wall and past the outer corners, its height, its holes for the openings and its place on the wall's
+  face, keeping its GlobalId, type, layers and colours. `under_slab` takes it up to the wall's whole height.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

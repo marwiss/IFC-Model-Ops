@@ -206,10 +206,10 @@ class CoveringTest(unittest.TestCase):
 
     def test_refused(self):
         model, wall_2, space, floor, ceiling = self.rooms("IFC4")
-        clad = run(model, {"tool": "create_coverings", "ids": [wall_2.GlobalId], "predefined_type": "CLADDING", "thickness": 0.02}).refs["new-1"]
+        slab = run(model, {"tool": "create_slab", "outline": [[20, 0], [22, 0], [22, 2], [20, 2]], "thickness": 0.2}, {"tool": "create_coverings", "ids": ["new-1"], "predefined_type": "INSULATION", "thickness": 0.1}).refs["new-2"]
         run(model, {"tool": "create_spaces", "storey": "Plan 1", "rooms": [{"name": "Out", "outline": [[20, 0], [22, 0], [22, 2], [20, 2]]}], "height": 2.7})
         other = [s for s in model.by_type("IfcSpace") if s != space][0]
-        for op, why in (({"ids": [clad.GlobalId]}, "not a flooring"), ({"ids": [other.GlobalId]}, "no flooring, ceiling or wall finish"), ({"ids": [floor.GlobalId], "height": 2}, "for ceilings"),
+        for op, why in (({"ids": [slab.GlobalId]}, "not a flooring"), ({"ids": [wall_2.GlobalId]}, "no cladding to update"), ({"ids": [other.GlobalId]}, "no flooring, ceiling or wall finish"), ({"ids": [floor.GlobalId], "height": 2}, "for ceilings"),
                         ({"ids": [ceiling.GlobalId], "height": 2, "under_slab": True}, "not both")):
             with self.assertRaisesRegex(core.DataspatiumError, why):
                 run(model, dict({"tool": "update_coverings"}, **op))
@@ -225,6 +225,94 @@ class CoveringTest(unittest.TestCase):
         self.assertAlmostEqual(quantity(floor, "NetArea"), 5.7 * 3.8, 5)
         run(model, {"tool": "delete_elements", "ids": [cs.refs["new-1"].GlobalId], "confirm": True}, {"tool": "update_coverings", "ids": [floor.GlobalId]})
         self.assertEqual((len(floor.Representation.Representations[0].Items), len(model.by_type("IfcStyledItem")), rule_errors(model)), (1, 1, []))
+
+
+class CladdingTest(unittest.TestCase):
+    """update_coverings on a wall's cladding (1.76.0, catalogue 1.66.0)."""
+
+    def house(self, schema):
+        model = house(schema)
+        cs = run(model, *BOX, {"tool": "define_type", "kind": "covering", "name": "Boards", "predefined_type": "CLADDING", "layers": [{"material": "Pine", "thickness": 0.022}]},
+                 {"tool": "create_coverings", "ids": ["new-1", "new-2", "new-3", "new-4"], "type": "new-5"})
+        return model, [cs.refs["new-%d" % n] for n in range(1, 5)], [cs.refs["new-%d" % n] for n in range(6, 10)]
+
+    def as_new(self, model, walls, clads, **more):
+        """Each cladding is as create_coverings would make it on its wall now: where it lies and its quantities."""
+        for w, c in zip(walls, clads):
+            fresh = run(model, dict({"tool": "create_coverings", "ids": [w.GlobalId], "predefined_type": "CLADDING", "thickness": 0.022}, **more)).refs["new-1"]
+            near(self, spans(c), spans(fresh))
+            self.assertAlmostEqual(measure(c)[0], measure(fresh)[0], 5)
+            for name in ("Width", "GrossArea", "NetArea"):
+                self.assertAlmostEqual(quantity(c, name), quantity(fresh, name), 5)
+            run(model, {"tool": "delete_elements", "ids": [fresh.GlobalId], "confirm": True})
+
+    def test_follows_the_wall(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, walls, clads = self.house(schema)
+                near(self, spans(clads[1]), ((6.1, 6.122), (-0.1, 4.122), (0, 2.7)))
+                guids, n = [c.GlobalId for c in clads], len(list(model))
+                cs = run(model, {"tool": "update_coverings", "ids": [w.GlobalId for w in walls]})
+                self.assertEqual((cs.changed, "4 coverings fitted the wall already" in cs.notes[0], len(list(model))), ({}, True, n))
+                cs = run(model, {"tool": "edit_element", "id": walls[1].GlobalId, "start": [8, 0], "end": [8, 4]}, {"tool": "edit_element", "id": walls[0].GlobalId, "end": [8, 0]},
+                         {"tool": "edit_element", "id": walls[2].GlobalId, "start": [8, 4]}, {"tool": "update_coverings", "ids": [c.GlobalId for c in clads[:3]]})
+                near(self, spans(clads[1]), ((8.1, 8.122), (-0.1, 4.122), (0, 2.7)))
+                self.as_new(model, walls, clads)
+                self.assertEqual(([c.GlobalId for c in clads], len(model.by_type("IfcCovering"))), (guids, 4))
+                self.assertTrue({c.id() for c in clads[:3]} <= set(cs.changed))
+                self.assertLessEqual(len(list(model)) - n, 4, "nothing is left behind")
+                usage = el.get_material(clads[1], should_inherit=False)
+                self.assertEqual((usage.is_a(), usage.DirectionSense), ("IfcMaterialLayerSetUsage", "POSITIVE"))
+                self.assertEqual(rule_errors(model), [])
+
+    def test_openings_thickness_and_height(self):
+        for schema in ("IFC2X3", "IFC4"):
+            with self.subTest(schema):
+                model, walls, clads = self.house(schema)
+                run(model, {"tool": "create_opening", "wall_id": walls[0].GlobalId, "offset": 1, "width": 1.2, "height": 1.2, "sill": 0.9, "fill": "window"},
+                    {"tool": "edit_element", "id": walls[0].GlobalId, "thickness": 0.3}, {"tool": "update_coverings", "ids": [walls[0].GlobalId]})
+                near(self, spans(clads[0]), ((-0.1, 6.122), (-0.172, -0.15), (0, 2.7)))
+                self.as_new(model, walls[:1], clads[:1])
+                run(model, {"tool": "edit_element", "id": walls[0].GlobalId, "height": 3.2}, {"tool": "update_coverings", "ids": [clads[0].GlobalId]})
+                near(self, spans(clads[0])[2:], ((0, 2.7),))
+                run(model, {"tool": "update_coverings", "ids": [clads[0].GlobalId], "under_slab": True})
+                near(self, spans(clads[0])[2:], ((0, 3.2),))
+                run(model, {"tool": "edit_element", "id": walls[0].GlobalId, "height": 2.4}, {"tool": "update_coverings", "ids": [clads[0].GlobalId]})
+                near(self, spans(clads[0])[2:], ((0, 2.4),))
+                self.as_new(model, walls[:1], clads[:1])
+                self.assertEqual(rule_errors(model), [])
+                with self.assertRaisesRegex(core.DataspatiumError, "for ceilings"):
+                    run(model, {"tool": "update_coverings", "ids": [clads[0].GlobalId], "height": 2})
+
+    def test_bands_and_inner_side(self):
+        """A plinth keeps its edges, and what lies on the wall's inside stays there."""
+        model = house("IFC4")
+        cs = run(model, *BOX, {"tool": "create_coverings", "ids": ["new-1"], "predefined_type": "CLADDING", "thickness": 0.03, "base": 0.1, "top": 0.5},
+                 {"tool": "create_coverings", "ids": ["new-1"], "predefined_type": "CLADDING", "thickness": 0.013, "side": "left"})
+        w, plinth, board = (cs.refs["new-%d" % n] for n in (1, 5, 6))
+        run(model, {"tool": "edit_element", "id": w.GlobalId, "start": [-1, -1], "end": [6, -1], "thickness": 0.25}, {"tool": "edit_element", "id": cs.refs["new-2"].GlobalId, "start": [6, -1]},
+            {"tool": "edit_element", "id": cs.refs["new-4"].GlobalId, "start": [-1, 4], "end": [-1, -1]}, {"tool": "edit_element", "id": cs.refs["new-3"].GlobalId, "end": [-1, 4]},
+            {"tool": "update_coverings", "ids": [w.GlobalId]})
+        near(self, spans(plinth)[1:], ((-1.155, -1.125), (0.1, 0.5)))
+        near(self, spans(board), ((-0.9, 5.9), (-0.875, -0.862), (0, 2.7)))
+        self.assertEqual(rule_errors(model), [])
+
+    def test_under_a_roof(self):
+        """A gable's cladding follows the roof once it reaches it, and keeps following when the gable is moved."""
+        model, walls, clads = self.house("IFC4")
+        cs = run(model, {"tool": "create_roof", "shape": "gable", "storey": "Plan 1", "outline": [[-0.1, -0.1], [6.1, -0.1], [6.1, 4.1], [-0.1, 4.1]], "pitch": 30, "base": 2.7, "thickness": 0.2, "overhang": 0.4})
+        roof = cs.refs["new-1"]
+        fit = {"tool": "extend_walls", "ids": [w.GlobalId for w in walls], "to": roof.GlobalId}
+        run(model, fit, {"tool": "update_coverings", "ids": [walls[1].GlobalId], "under_slab": True})
+        self.as_new(model, walls[1:2], clads[1:2])
+        top = spans(clads[1])[2][1]
+        self.assertGreater(top, 3.5)
+        run(model, {"tool": "edit_element", "id": walls[1].GlobalId, "start": [7, 0], "end": [7, 4]}, {"tool": "edit_element", "id": walls[0].GlobalId, "end": [7, 0]},
+            {"tool": "edit_element", "id": walls[2].GlobalId, "start": [7, 4]}, {"tool": "edit_element", "id": roof.GlobalId, "outline": [[-0.1, -0.1], [7.1, -0.1], [7.1, 4.1], [-0.1, 4.1]]},
+            fit, {"tool": "update_coverings", "ids": [walls[1].GlobalId]})
+        self.as_new(model, walls[1:2], clads[1:2])
+        near(self, spans(clads[1]), ((7.1, 7.122), (-0.1, 4.122), (0, top)))
+        self.assertEqual(rule_errors(model), [])
 
 
 class ConstituentTest(unittest.TestCase):
