@@ -16347,7 +16347,7 @@ class _Insulation:
                 try:
                     self.make_insulation(self.insulation_plan(f, t), el.get_type(c), _ifc_text(c.Name) or "Insulation", False)
                 except DataspatiumError as why:
-                    self.note_once(str(why))
+                    self.note_once("%s is not insulated as the segment it joins is: %s" % (self.full_label(f), why))
 
     # -- the free space round an element
     CLEARANCE = "Clearance"
