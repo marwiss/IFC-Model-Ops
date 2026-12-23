@@ -1014,7 +1014,7 @@ LIMITS = {
 OPERATION_FIELDS = {
     "create_storeys_and_grid": "storeys(name:200 elevation description:200 long_name:200) building grid(x_spacing x_count y_spacing y_count)",
     "define_type": "kind name:200 layers(material thickness category role:200) predefined_type material material_category operation partitioning width height lining_depth transom_offset transom_thickness threshold_depth threshold_thickness casing_depth casing_thickness panel_material member_width member_depth transom_width transom_depth panel_thickness profile(profile x y radius wall flange fillet section outer_fillet edge_radius)",
-    "create_wall": "storey start end thickness height name:200 type base partition load_bearing status slant through",
+    "create_wall": "storey start end thickness height name:200 type base partition load_bearing status slant through like",
     "create_slab": "storey outline thickness name:200 type load_bearing status part_of slope(direction angle rise at) falls(drains fall depth underside) top",
     "create_roof": "storey shape outline pitch overhang thickness ridge base name:200 type status lower_pitch break direction pitches",
     "create_opening": "wall_id offset width height sill fill name:200 type side depth",
@@ -1261,9 +1261,9 @@ def _cs_circle(p0, pm, p1):
 ARC_STEP = math.radians(7.5)  # the most a chord turns where an arc is read as straight pieces (the topology, the rooms' outlines)
 
 
-def _cs_arc_points(c, r, a0, sweep):
-    """An arc as the points of chords that turn at most ARC_STEP each, its ends included."""
-    n = max(2, int(math.ceil(abs(sweep) / ARC_STEP - 1e-9)))
+def _cs_arc_points(c, r, a0, sweep, step=ARC_STEP):
+    """An arc as the points of chords that turn at most step (ARC_STEP) each, its ends included."""
+    n = max(2, int(math.ceil(abs(sweep) / step - 1e-9)))
     return [(c[0] + r * math.cos(a0 + sweep * k / n), c[1] + r * math.sin(a0 + sweep * k / n)) for k in range(n + 1)]
 
 
@@ -1351,13 +1351,13 @@ def _cs_curved(corners):
     return any(len(c) == 4 for c in corners)
 
 
-def _cs_chords(corners, closed=True):
+def _cs_chords(corners, closed=True, step=ARC_STEP):
     """The corners with the arcs as chords (_cs_arc_points): (x, y) only."""
     if not _cs_curved(corners):
         return [tuple(c) for c in corners]
     out = []
     for a, b, arc in _cs_sides(corners, closed):
-        out += [a] + ([tuple(p) for p in _cs_arc_points(*arc)[1:-1]] if arc is not None else [])
+        out += [a] + ([tuple(p) for p in _cs_arc_points(*arc, step=step)[1:-1]] if arc is not None else [])
     return out if closed else out + [tuple(corners[-1][:2])]
 
 
@@ -1425,6 +1425,18 @@ def _cs_outline_sizes(corners):
             area += r * r * (sweep - math.sin(sweep)) / 2.0
             length += r * abs(sweep)
     return abs(area), length
+
+
+def _cs_outline_box(corners):
+    """(least x, least y, greatest x, greatest y) of an outline with arcs, exactly."""
+    pts = [c[:2] for c in corners]
+    for _, _, arc in _cs_sides(corners):
+        for k in range(4) if arc is not None else ():
+            c, r, a0, sweep = arc
+            turn = (k * math.pi / 2.0 - a0) * (1.0 if sweep > 0 else -1.0) % (2.0 * math.pi)
+            if turn < abs(sweep):
+                pts.append((c[0] + r * (1, 0, -1, 0)[k], c[1] + r * (0, 1, 0, -1)[k]))
+    return min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts)
 
 
 def _cs_beside(corners, off, closed=True):
@@ -3738,7 +3750,7 @@ class _SolidForms:
             why = "it has two pitches, so edit_element only lifts it (base)"
         elif not slabs:
             why = "it has no roof slabs"
-        faces, thick = [], []
+        faces, thick, curved = [], [], None
         for slab in slabs if why is None else ():
             _, item = self.body_item(slab)
             P = _cs_placement(getattr(slab, "ObjectPlacement", None))
@@ -3749,6 +3761,9 @@ class _SolidForms:
                 break
             M = _cs_compose(inner, _cs_axes(item.Position))
             n, h = M[2], math.hypot(M[2][0], M[2][1])
+            if h < 1e-9 and len(slabs) == 1:  # a flat roof with arcs (1.83.0)
+                curved = _cs_moved(_cs_curve_corners(item.SweptArea.OuterCurve) or [], lambda x, y: tuple(c * s for c in _cs_at(M, (x, y, 0.0))[:2]))
+                curved = self.flat_outline_over(curved, 0.0) if _cs_curved(curved) else None
             d = _cs_unit([float(c) for c in item.ExtrudedDirection.DirectionRatios])
             corners = [[c * s for c in _cs_at(M, (q[0], q[1], 0.0))] for q in pts]
             fall, pitch = ((n[0] / h, n[1] / h) if h > 1e-9 else None), math.degrees(math.atan2(h, n[2]))
@@ -3765,6 +3780,24 @@ class _SolidForms:
                 why = "its slabs do not cover one outline"
             elif shape == "gable" and (len(faces) != 2 or abs(faces[0][1] - faces[1][1]) > 0.01 or faces[0][0][0] * faces[1][0][0] + faces[0][0][1] * faces[1][0][1] > -0.9999):
                 shape = "hip"
+        if why is None and curved:
+            def under(k):
+                """The outline with an overhang of k taken off, or None where an arc would vanish."""
+                try:
+                    return _cs_beside(curved, k) if k else curved
+                except DataspatiumError:
+                    return None
+            lo, hi = 0.0, max(0.0, -_cs_outline_box(curved)[0]) + 1e-9
+            for _ in range(60):
+                mid = (lo + hi) / 2.0
+                inner = under(mid)
+                lo, hi = (mid, hi) if inner is not None and _cs_outline_box(inner)[0] < -1e-9 else (lo, mid)
+            overhang = round(hi, 6) if hi > 1e-6 else 0.0
+            ring = under(overhang)
+            if ring is None or max(abs(v) for v in _cs_outline_box(ring)[:2]) > 0.001:
+                raise self.cannot(roof, "its outline does not start at its placement, as create_roof lays it", "create_roof")
+            return {"S": S, "rel": rel, "slabs": slabs, "faces": faces, "shape": "flat", "outline": [tuple(round(v, 6) + 0.0 for v in c) for c in ring], "pitches": None, "pitch": 0.0,
+                    "overhang": overhang, "thickness": thick[0], "direction": None, "base": rel[3][2] * s}
         if why is None:  # the overhang is what the outline is narrower by when its box starts at the roof's placement, as create_roof lays it
             lo, hi = 0.0, max(0.0, -whole.bounds[0]) + 1e-9
             for _ in range(60):
@@ -3810,10 +3843,8 @@ class _SolidForms:
         shape, pitches = p["shape"], op.get("pitches")
         ring = p["outline"]
         if op.get("outline") is not None:
-            if not isinstance(op["outline"], (list, tuple)) or len(op["outline"]) < 3:
-                raise DataspatiumError("outline must be at least three [x, y] points")
-            ring = [local(_cs_xy(q, "outline")) for q in op["outline"]]
-            while len(ring) > 1 and math.dist(ring[0], ring[-1]) < 1e-9:
+            ring = _cs_moved(self.outline_corners(op["outline"]), lambda x, y: local((x, y)))
+            while len(ring) > 1 and math.dist(ring[0][:2], ring[-1][:2]) < 1e-9:
                 ring.pop()
         if pitches is not None:
             if op.get("pitch") is not None:
@@ -3832,9 +3863,16 @@ class _SolidForms:
         overhang = _cs_num(op, "overhang") if op.get("overhang") is not None else p["overhang"]
         if overhang < 0:
             raise DataspatiumError("overhang must be zero or more (metres)")
-        x0, y0 = min(q[0] for q in ring), min(q[1] for q in ring)
-        ring = [(x - x0, y - y0) for x, y in ring]
-        if shape == "hip":
+        curved = _cs_curved(ring)
+        if curved and shape == "shed":
+            ring, curved = self.straight_pieces(ring, "the roof slopes"), False
+        elif curved and shape != "flat":
+            raise DataspatiumError(self.ROOF_ARCS % shape)
+        x0, y0 = _cs_outline_box(ring)[:2] if curved else (min(q[0] for q in ring), min(q[1] for q in ring))
+        ring = _cs_moved(ring, lambda x, y: (x - x0, y - y0))
+        if curved:
+            made = [((0.0, -1.0), self.flat_outline_over(ring, overhang), 0.0)]
+        elif shape == "hip":
             made = self.pitched_faces({"pitches": pitches}, ring, overhang)
         else:
             poly = self.roof_outline(ring, shape, (0.0, 0.0))
@@ -3843,6 +3881,7 @@ class _SolidForms:
         # The new faces in the roof's old coordinates, and the slab each one keeps.
         new = []
         for fall, corners, deg in made:
+            corners = [(*c, 0.0) for c in _cs_chords(corners)] if curved else corners
             tan = math.tan(math.radians(deg))
             k = max(fall[0] * (c[0] + x0) + fall[1] * (c[1] + y0) + c[2] / tan for c in corners) if tan > 1e-9 else None
             new.append((fall if tan > 1e-9 else None, deg, Polygon([(c[0] + x0, c[1] + y0) for c in corners]).buffer(0), k))
@@ -3866,7 +3905,7 @@ class _SolidForms:
         flat = lambda e: MultiPoint([_cs_at(_cs_invert(_cs_compose(p["S"], p["rel"])), [c / s for c in q])[:2] for q in self.world_points(e)]).convex_hull
         moves = []
         for h, x in holes:
-            at = Polygon([local(q) for q in h["plan"]]).representative_point()
+            at = Polygon([local(q) for q in _cs_chords(h["plan"])]).representative_point()
             j = next((j for j, f in enumerate(new) if f[2].contains(at)), None)
             if j is None:
                 raise DataspatiumError("opening %s would lie outside roof %s; move or delete it first" % (self.element_label(h["opening"]), self.element_label(roof)))
@@ -3892,7 +3931,7 @@ class _SolidForms:
             self.set_local(x.ObjectPlacement, _cs_compose(_cs_invert(_cs_placement(x.ObjectPlacement.PlacementRelTo)), was))
         now, storey, old = {}, self.container(roof), p["slabs"][0]
         for j, (fall, corners, deg) in enumerate(made):
-            solid = self.face_solid(corners, fall, math.radians(deg), p["thickness"])
+            solid = self.level_solid(corners, p["thickness"], 0.0) if curved else self.face_solid(corners, fall, math.radians(deg), p["thickness"])
             if j in keeps:
                 slab = p["slabs"][keeps[j]]
                 rep, item = self.body_item(slab)
@@ -3994,14 +4033,14 @@ class _SolidForms:
         else:
             g = self.slab_frame(slab)
             rep, item = self.body_item(slab)
-            f = {"rel": _cs_compose(g["M"], _cs_invert(_cs_axes(item.Position))), "rep": rep, "item": item, "outline": g["outline"], "thickness": g["thickness"], "sloped": None}
+            f = {"rel": _cs_compose(g["M"], _cs_invert(_cs_axes(item.Position))), "rep": rep, "item": item, "outline": g["outline"], "corners": g["corners"], "thickness": g["thickness"], "sloped": None}
             lift = g["top"] * self.scale
         thickness, typ = self.edit_thickness(slab, op, "slab", f["thickness"])
         pts = f["outline"]
         if op.get("outline") is not None:
-            if not isinstance(op["outline"], (list, tuple)) or len(op["outline"]) < 3:
-                raise DataspatiumError("outline must be at least three [x, y] points")
-            pts = [_cs_xy(p, "outline") for p in op["outline"]]
+            pts = self.straight_pieces(self.outline_corners(op["outline"]), "the slab's top is not level")
+        elif _cs_curved(f.get("corners", ())):
+            pts = self.straight_pieces(f["corners"], "the slab's top is not level")
         sloped = self.slab_slope(op["slope"], pts) if op.get("slope") is not None else f["sloped"]
         solid = self.sloped_solid(pts, sloped, thickness, lift)
         back = _cs_invert(f["rel"])
@@ -4028,7 +4067,7 @@ class _SolidForms:
         f = self.slab_plane(slab)
         if op.get("outline") is not None:
             h["plan"] = self.slab_opening_plan({"outline": op["outline"]})
-            local = Polygon([self.plane_point(f, p) for p in h["plan"]])
+            local = Polygon(_cs_chords(self.plane_outline(f, h["plan"])))
             if not local.is_valid or local.area * self.scale ** 2 < 1e-6:
                 raise DataspatiumError("the opening's outline crosses itself or encloses no area")
             if local.intersection(f["outline"]).area * self.scale ** 2 < 1e-6:
@@ -6671,13 +6710,14 @@ class _Shapes:
             self.ends_apart(e, held, follow)
         self.touch(e)
 
-    def shape_outline(self, outline):
-        """An outline in the plan, [x, y] corners in metres, checked: three to MAX_OUTLINE corners round an area, without crossings."""
+    def shape_outline(self, outline, arcs=False):
+        """An outline in the plan, [x, y] corners in metres, checked: three to MAX_OUTLINE corners round an area, without crossings; with
+        arcs also corners with an arc to the next (outline_corners)."""
         from shapely.geometry import Polygon
         if not isinstance(outline, (list, tuple)) or len(outline) < 3 or len(outline) > self.MAX_OUTLINE:
             raise DataspatiumError("outline must be three to %d [x, y] corners in metres" % self.MAX_OUTLINE)
-        pts = [_cs_xy(p, "outline") for p in outline]
-        area = Polygon(pts)
+        pts = self.outline_corners(outline) if arcs else [_cs_xy(p, "outline") for p in outline]
+        area = Polygon(_cs_chords(pts))
         if not area.is_valid or area.area < 1e-6:
             raise DataspatiumError("the outline crosses itself or encloses no area")
         return pts
@@ -7426,7 +7466,8 @@ class _FormsBack:
             raise self.cannot(slab, "it shares its shape with other elements", "create_slab")
         falls = op.get("falls") if op.get("falls") is not None else None if level or op.get("slope") is not None else had["falls"]
         thickness, typ = self.edit_thickness(slab, op, "slab", now["thickness"])
-        pts = now["outline"] if op.get("outline") is None else self.shape_outline(op["outline"])
+        corners = (now.get("corners") or now["outline"]) if op.get("outline") is None else self.shape_outline(op["outline"], True)
+        pts = _cs_chords(corners) if falls is None else self.straight_pieces(corners, "the slab's top is not level")
         back = _cs_invert(rel)
         local = lambda x, y, z=0.0: [round(c, 9) + 0.0 for c in (*_cs_at(back, (x, y, rel[3][2]))[:2], z + now["zero"])]
         if falls is not None:
@@ -7441,7 +7482,7 @@ class _FormsBack:
             self.notes.append("slab %s %s" % (_ifc_text(slab.Name), told))
         else:
             z = round(now["zero"] - self.u(thickness), 9)
-            profile = self.m.createIfcArbitraryClosedProfileDef("AREA", None, self.closed([tuple(local(self.u(x), self.u(y))[:2]) for x, y in pts]))
+            profile = self.m.createIfcArbitraryClosedProfileDef("AREA", None, self.outline_curve(_cs_moved(corners, lambda x, y: tuple(local(self.u(x), self.u(y))[:2]))))
             solid = self.m.createIfcExtrudedAreaSolid(profile, self.axis3(0, 0, z), self.direction(0, 0, 1), round(self.u(thickness), 9))
         self.replace_item(rep, item, solid)
         rep.RepresentationType = "Brep" if falls is not None else "SweptSolid"
@@ -7451,6 +7492,67 @@ class _FormsBack:
         if op.get("slope") is not None:
             return self.edit_sloped_slab(slab, {"slope": op["slope"]})
         self.touch(slab)
+
+    def bend_wall(self, wall, f, op):
+        """edit_element's through on a straight wall (wall_frame): it runs along the arc by that point from its start to its end, or to
+        those given, with its GlobalId, type, layers and where they lie about its axis, thickness, height and foot. An opening keeps
+        its size and height and the share of the wall's length its middle lay at, as straighten_wall's do."""
+        label = self.element_label(wall)
+        start, through = _cs_xy(op["start"], "start") if op.get("start") is not None else f["start"], _cs_xy(op["through"], "through")
+        end = _cs_xy(op["end"], "end") if op.get("end") is not None else f["end"]
+        if math.dist(start, end) < self.MIN_WALL:
+            raise DataspatiumError("start and end are the same point")
+        if (op["slant"] if op.get("slant") is not None else f["slant"]) != 0:
+            raise DataspatiumError("a curved wall stands upright; slant is for a straight wall")
+        clips = self.wall_clips(wall)
+        if clips and op.get("height") is None:
+            raise DataspatiumError("wall %s is fitted under a roof, and a curved wall is not: give height too" % label)
+        thickness, typ = self.edit_thickness(wall, op, "wall", f["thickness"])
+        foot, drop, height = self.new_foot(wall, f, op)
+        _, radius, _, sweep = self.arc_of(start, end, through, thickness)
+        length, was = radius * abs(sweep), math.dist(f["start"], f["end"])
+        sense, x0 = (1.0 if f["line"][1][0] >= f["line"][0][0] else -1.0), f["line"][0][0]
+        placed = []
+        for rel in getattr(wall, "HasOpenings", None) or ():
+            o = rel.RelatedOpeningElement
+            box = self.opening_box(o, wall)
+            if box is None or self.wall_box(o) is None or not self.placed_in(o, wall) or self.is_recess(o):
+                raise DataspatiumError("opening %s in wall %s is not one create_opening made through it, so it does not follow the wall; ask the person what to do with it" % (self.element_label(o), label))
+            width, z0, z1 = (box[1] - box[0]) * self.scale, box[2] * self.scale, box[3] * self.scale
+            at = sense * ((box[0] + box[1]) / 2.0 - x0) * self.scale * length / was - width / 2.0
+            if at < -0.001 or at + width > length + 0.001 or z0 < foot * self.scale - 0.001 or z1 > foot * self.scale + height + 0.001:
+                raise DataspatiumError("opening %s would reach beyond wall %s, %.3g m long when it is curved; move or resize it first with edit_element" % (self.element_label(o), label, length))
+            for other, a, w, b0, b1 in placed:
+                if at < a + w - 0.001 and a < at + width - 0.001 and z0 < b1 - 0.001 and b0 < z1 - 0.001:
+                    raise DataspatiumError("openings %s and %s would overlap in the curved wall; move or resize one first with edit_element" % (self.element_label(other), self.element_label(o)))
+            placed.append((o, at, width, z0, z1))
+        arc = self.arc_local(start, end, through, thickness, f["off"] * self.scale)
+        if clips:
+            self.unclip(wall)
+        self.moving_wall(wall)
+        self.unjoin(wall)
+        form = self.wall_form(wall)
+        if form["ends"]:
+            self.set_wall_planes(form, ends=[])
+        chord = math.dist(start, end)
+        self.place_wall(wall, f, start, ((end[0] - start[0]) / chord, (end[1] - start[1]) / chord))
+        self.set_arc_body(form, arc)
+        form["item"].Depth = round(self.u(height), 9)
+        if drop:
+            self.set_foot(form["item"], foot)
+        self.replace_item(f["axis_rep"], f["axis_item"], self.arc_curve(arc["c"], arc["r"], arc["a0"], arc["sweep"]))
+        for o, at, width, z, _ in placed:
+            before, loose, low = _cs_placement(o.ObjectPlacement), self.loose_fillings(o), _cs_axes(self.wall_box(o).Position)[3][2]
+            self.set_arc_opening(o, arc, at, width, z - low * self.scale)
+            self.follow(o, before, loose)
+            for x in [r.RelatedBuildingElement for r in (getattr(o, "HasFillings", None) or ())]:
+                self.slid.add(x.id())
+                self.touch(x)
+            self.touch(o)
+        if typ is not None:
+            self.untype(wall)
+            self.give_type(wall, typ, "AXIS2", "POSITIVE", f["off"] * self.scale - thickness / 2.0)
+        self.touch(wall)
 
     def straighten_wall(self, wall, f, op):
         """edit_element's straight on a curved wall (arc_frame): the wall runs straight from its start to its end, or to those given, with its
@@ -17595,6 +17697,7 @@ class _SlabSplits:
         falls = self.slab_falls(slab)
         f = falls or (self.sloped_frame(slab) if self.sloping_slab(slab) else self.slab_frame(slab))
         label, frame = self.element_label(slab), _cs_placement(self.container(slab).ObjectPlacement)
+        self.straight_pieces(f.get("corners", ()), "the slab is split")
         rings = self.slab_cut(slab, [tuple(p) for p in f["outline"]], op.get("line"))
         parts = [Polygon(r) for r in rings]
         edits = [{"outline": [list(p) for p in r]} for r in rings]
@@ -17610,7 +17713,7 @@ class _SlabSplits:
         for rel in list(getattr(slab, "HasOpenings", None) or ()):
             o = rel.RelatedOpeningElement
             if o.id() in plans:
-                hole = Polygon(plans[o.id()])
+                hole = Polygon(_cs_chords(plans[o.id()]))
                 lies = [(hole.distance(p), hole.intersection(p).area) for p in parts]
             else:
                 lies = self.sides_of(o, frame, parts)
@@ -19463,6 +19566,29 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
             out.append(self.m.createIfcCompositeCurveSegment("CONTINUOUS", True, curve))
         return self.m.createIfcCompositeCurve(out, False)
 
+    def outline_corners(self, outline, key="outline"):
+        """An outline given as [x, y] corners in metres, or [x, y, tx, ty] where the side to the next corner is an arc by (tx, ty)
+        (catalogue 1.73.0), as the corners the arc helpers take; one with arcs must enclose an area without crossing itself."""
+        from shapely.geometry import Polygon
+        if not isinstance(outline, (list, tuple)) or len(outline) < 3:
+            raise DataspatiumError("%s must be at least three [x, y] points" % key)
+        pts = [_cs_corner(p, key) for p in outline]
+        if not _cs_curved(pts):
+            return pts
+        if math.dist(pts[0][:2], pts[-1][:2]) < OUTLINE_MERGE:
+            pts.pop()
+        pts = _cs_checked_corners(pts, key, True, self.MAX_ARC_RADIUS)
+        area = Polygon(_cs_chords(pts))
+        if not area.is_valid or area.area < 1e-6:
+            raise DataspatiumError("the outline crosses itself or encloses no area")
+        return pts
+
+    def straight_pieces(self, corners, why):
+        """The corners with their arcs as chords, for a shape that cannot have them, which a note says."""
+        if _cs_curved(corners):
+            self.note_once("the arcs of the outline are drawn in straight pieces, since %s" % why)
+        return _cs_chords(corners)
+
     def closed(self, outline):
         """A closed IfcPolyline through (x, y) corners: a corner within OUTLINE_MERGE of the one before is dropped, as is a repeated
         first corner at the end, and so is a spike (a corner whose neighbours lie within OUTLINE_MERGE of each other: the outline
@@ -19852,7 +19978,55 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
             rep.Items = [item]
         rep.RepresentationType = "GeometricCurveSet"
 
+    def wall_like(self, op):
+        """create_wall's like (catalogue 1.73.0): a new wall from start to end, by through along an arc, that is as another wall is: a copy
+        of it (copy_product: its type and PredefinedType, its own layers and how they lie about its axis, property sets, classes and
+        groups, height, foot and lean) without its openings, coverings and parts, drawn along the new line (edit_wall). name,
+        thickness, height, base, type and slant given are changed in it, load_bearing and status marked; storey puts it in another."""
+        like = self.entity(op["like"])
+        if self.edit_kind(like) != "wall":
+            raise DataspatiumError("like must name a wall, not %s" % self.full_label(like))
+        label, curved = self.element_label(like), self.arc_frame(like) is not None
+        if self.parts_of(like):
+            raise DataspatiumError("wall %s is made of parts, which would not follow another line: give the wall's type and measures instead of like" % label)
+        frame = None if curved else self.wall_frame(like)
+        storey = self.storey(op["storey"]) if op.get("storey") not in (None, "") else None
+        home = self.copied_from(like, {like.id()}) if storey is not None else None
+        copies = {}
+        new = self.copy_product(like, copies)
+        for rel in list(getattr(new, "HasOpenings", None) or ()):
+            o = rel.RelatedOpeningElement
+            for fr in list(getattr(o, "HasFillings", None) or ()):
+                self.remove_object(fr.RelatedBuildingElement)
+            self.remove_object(o)
+        for x in self.nested_elements(new):
+            self.remove_object(x)
+        if storey is not None and storey != home:
+            own, there = _cs_placement(like.ObjectPlacement), _cs_placement(home.ObjectPlacement)
+            old = new.ObjectPlacement
+            new.ObjectPlacement = self.matrix_placement(storey.ObjectPlacement, _cs_compose(_cs_invert(there), own))
+            self.drop(old)
+            self.settle_in(like, new, storey, copies)
+        clipped = bool(self.wall_clips(new))
+        edit = {k: op[k] for k in ("start", "end", "through", "thickness", "height", "base", "type", "slant") if op.get(k) is not None}
+        if curved and edit.get("through") is None:
+            edit["straight"] = True
+        if clipped and edit.get("height") is None:
+            edit["height"] = frame["height"]
+            self.notes.append("wall %s is fitted under a roof, and the wall like it is not: it has its height, %.3g m; extend_walls fits it" % (label, frame["height"]))
+        self.edit_wall(new, edit)
+        for k in (0, 1):  # a wall of its own: its ends are square until it is joined
+            self.bevels.pop((new.id(), k), None)
+        if op.get("name"):
+            new.Name = str(op["name"])
+        if op.get("partition") is True:
+            self.predefined(new, "PARTITIONING")
+        self.register(new, self.container(new))
+        self.mark_common(new, op)
+
     def op_create_wall(self, op):
+        if op.get("like") not in (None, ""):
+            return self.wall_like(op)
         op, typ = self.with_type(op, "wall")
         storey = self.storey(op.get("storey"))
         x1, y1 = _cs_xy(op.get("start"), "start")
@@ -19923,10 +20097,8 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         op, typ = self.with_type(op, "slab")
         whole, storey = self.element_storey(op)
         thickness = _cs_num(op, "thickness", 0.25, positive=True)
-        outline = op.get("outline") or self.grid_outline()
-        if not isinstance(outline, (list, tuple)) or len(outline) < 3:
-            raise DataspatiumError("outline must be at least three [x, y] points")
-        pts = [_cs_xy(p, "outline") for p in outline]
+        corners = self.outline_corners(op.get("outline") or self.grid_outline())
+        pts = corners if op.get("slope") is None and op.get("falls") is None else self.straight_pieces(corners, "the slab's top is not level")
         up = _cs_num(op, "top", 0.0)  # catalogue 1.48.0: a landing's or a roof deck's own height
         sloped = self.slab_slope(op.get("slope"), pts) if op.get("slope") is not None else None
         falls = op.get("falls")  # catalogue 1.48.0: its top falls toward drains
@@ -19946,7 +20118,8 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
             slab.Representation.Representations[0].RepresentationType = "Brep"
             self.notes.append("slab %s %s" % (_ifc_text(slab.Name), told))
         elif sloped is None:
-            slab.Representation = self.prism([(self.u(x), self.u(y)) for x, y in pts], self.u(thickness), -self.u(thickness))
+            slab.Representation = self.shape(self.level_solid(pts, thickness, -thickness)) if _cs_curved(pts) else \
+                self.prism([(self.u(x), self.u(y)) for x, y in pts], self.u(thickness), -self.u(thickness))
         else:  # catalogue 1.34.0: its top in the sloping plane, drawn there and extruded straight down, so that its edges stay plumb
             rise_to, angle, height = sloped
             pitch, top = math.radians(angle), [(x, y, height(x, y)) for x, y in pts]
@@ -19964,6 +20137,11 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         self.register(slab, storey)
         self.mark_common(slab, op)
         self.give_type(slab, typ, "AXIS3", "NEGATIVE", 0.0)  # the top at the storey, the first layer at the top (a sloping top too)
+
+    def level_solid(self, corners, thickness, z):
+        """An outline with arcs (metres) extruded straight up from the height z."""
+        profile = self.m.createIfcArbitraryClosedProfileDef("AREA", None, self.outline_curve([tuple(self.u(v) for v in c) for c in corners]))
+        return self.m.createIfcExtrudedAreaSolid(profile, self.axis3(0, 0, self.u(z)), self.direction(0, 0, 1), self.u(thickness))
 
     MAX_SLAB_SLOPE = LIMITS["slab_max_slope"]  # degrees: the steepest slab create_slab's slope makes (catalogue 1.34.0); steeper is a wall or a roof
 
@@ -20035,12 +20213,15 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
             raise DataspatiumError("direction is a gable's ridge or the way a shed roof falls; leave it null for a %s roof" % shape)
         outline = op.get("outline")
         extent, top = self.wall_extent(storey) if not outline or op.get("base") is None else (None, None)
-        pts, polygon = None, None
+        pts, polygon, curved = None, None, None
         if outline:
-            if not isinstance(outline, (list, tuple)) or len(outline) < 3:
-                raise DataspatiumError("outline must be at least three [x, y] points")
-            pts = [_cs_xy(p, "outline") for p in outline]
-            extent = (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts))
+            corners = self.outline_corners(outline)
+            if _cs_curved(corners) and flat:
+                curved = corners
+            elif _cs_curved(corners) and shape != "shed":
+                raise DataspatiumError(self.ROOF_ARCS % shape)
+            pts = self.straight_pieces(corners, "the roof slopes") if curved is None else _cs_chords(corners)
+            extent = _cs_outline_box(curved) if curved else (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts))
         elif extent is None:
             raise DataspatiumError("give an outline: storey %r has no walls whose shape the app can read" % _ifc_text(storey.Name))
         if pts is None and direction is not None:
@@ -20081,6 +20262,8 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         for i, (fall, corners, tier) in enumerate(_cs_roof_tiers(shape, length, width, overhang, ridge, inset) if polygon is None and pitched is None else pitched or faces):
             if pitched is not None:  # tier is the face's pitch
                 solid = self.face_solid(corners, fall, math.radians(tier), thickness)
+            elif curved:  # a flat roof with arcs (1.83.0)
+                solid = self.level_solid(self.flat_outline_over([(c[0] - x0, c[1] - y0) + tuple(v - o for v, o in zip(c[2:], (x0, y0))) for c in curved], overhang), thickness, 0.0)
             elif polygon is not None:  # corners are the face's underside, (x, y, z) metres in the roof's placement
                 solid = self.face_solid(corners, fall, math.radians(pitch), thickness)
             elif tier == 0:
@@ -20099,6 +20282,16 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
             self.give_type(slab, typ, "AXIS3", "POSITIVE", 0.0)
         for e in [roof] + slabs:
             self.mark_common(e, op)
+
+    ROOF_ARCS = "arcs in the outline are for a flat or a shed roof, not a %s roof; draw the round part in straight sides, or as a roof of its own"
+
+    @staticmethod
+    def flat_outline_over(corners, overhang):
+        """A flat roof's outline with arcs, counter-clockwise and widened by the overhang."""
+        chords = _cs_chords(corners)
+        if sum(p[0] * q[1] - q[0] * p[1] for p, q in zip(chords, chords[1:] + chords[:1])) < 0:
+            corners = _cs_reversed(corners)
+        return _cs_beside(corners, -overhang) if overhang else corners
 
     def roof_outline(self, pts, shape, extent):
         """The outline a roof follows (catalogue 1.34.0), a shapely polygon in metres relative to its bounding box's lower corner (the
@@ -20534,8 +20727,8 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         if not slab.is_a("IfcSlab"):
             raise DataspatiumError("slab_id must name a slab (IfcSlab, a roof's slab too), not %s; an opening in a wall is create_opening's" % slab.is_a())
         f = self.slab_plane(slab)
-        local = [self.plane_point(f, p) for p in (self.slab_opening_plan(op) if op.get("stair") in (None, "") else self.stair_well(op, slab, f))]
-        hole, area = Polygon(local), self.scale * self.scale
+        local = self.plane_outline(f, self.slab_opening_plan(op) if op.get("stair") in (None, "") else self.stair_well(op, slab, f))
+        hole, area = Polygon(_cs_chords(local)), self.scale * self.scale
         if not hole.is_valid or hole.area * area < 1e-6:
             raise DataspatiumError("the opening's outline crosses itself or encloses no area")
         if hole.intersection(f["outline"]).area * area < 1e-6:
@@ -20577,12 +20770,10 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         if outline is not None and (at is not None or op.get("width") is not None or op.get("length") is not None):
             raise DataspatiumError("give outline, or at with width and length, not both")
         if outline is not None:
-            if not isinstance(outline, (list, tuple)) or len(outline) < 3:
-                raise DataspatiumError("outline must be at least three [x, y] points")
-            pts = [_cs_xy(p, "outline") for p in outline]
-            while len(pts) > 1 and pts[-1] == pts[0]:
+            pts = self.outline_corners(outline)
+            while len(pts) > 1 and pts[-1][:2] == pts[0][:2]:
                 pts.pop()
-            if len(set(pts)) < 3:
+            if len({p[:2] for p in pts}) < 3:
                 raise DataspatiumError("an outline needs at least three different corners")
             if len(pts) > self.MAX_OUTLINE:
                 raise DataspatiumError("an outline has at most %d corners" % self.MAX_OUTLINE)
@@ -20659,6 +20850,16 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         local = _cs_at(_cs_invert(W), q)
         return round(local[0], 9), round(local[1], 9)
 
+    def level_plane(self, f):
+        """Whether the profile's plane of a slab (slab_plane) lies level in its storey, so that an arc in the plan is one there too."""
+        return abs(abs(_cs_dot(f["world"][2], f["S"][2])) - 1.0) < 1e-9
+
+    def plane_outline(self, f, plan):
+        """An outline in the storey's plane (metres) in the plane of a slab's profile (plane_point), its arcs kept where that is level."""
+        if not self.level_plane(f):
+            plan = self.straight_pieces(plan, "the slab's top is not level")
+        return _cs_moved(plan, lambda x, y: self.plane_point(f, (x, y)))
+
     def slab_hole_body(self, f, local, kind, depth):
         """The body of an opening in a slab (slab_plane f), in the slab's coordinates: the outline local ((x, y) in the profile's plane,
         file units) extruded along the plane's normal through the slab and SLAB_MARGIN past both faces (kind through), or depth (file
@@ -20676,7 +20877,7 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         P = f["plane"]
         position = self.m.createIfcAxis2Placement3D(self.point(*[round(c, 9) for c in _cs_at(P, (0.0, 0.0, w0))]),
                                                     self.direction(*[round(c, 12) for c in P[2]]), self.direction(*[round(c, 12) for c in P[0]]))
-        profile = self.m.createIfcArbitraryClosedProfileDef("AREA", None, self.closed(local))
+        profile = self.m.createIfcArbitraryClosedProfileDef("AREA", None, self.outline_curve(local))
         return self.m.createIfcExtrudedAreaSolid(profile, position, self.direction(0, 0, 1), round(w1 - w0, 9))
 
     def slab_holes(self, slab):
@@ -20700,11 +20901,9 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
                 kind, depth = "top", high - h0
             else:
                 kind, depth = "bottom", h1 - low
-            W, s = f["world"], self.scale
-            plan = []
-            for x, y in list(poly.exterior.coords)[:-1]:
-                q = _cs_at(_cs_invert(f["S"]), _cs_at(W, (x, y, 0.0)))
-                plan.append((round(q[0] * s, 9), round(q[1] * s, 9)))
+            W, s = _cs_compose(_cs_invert(f["S"]), f["world"]), self.scale
+            corners = self.hole_corners(o, f) if self.level_plane(f) else None
+            plan = _cs_moved(corners or list(poly.exterior.coords)[:-1], lambda x, y: tuple(round(c * s, 9) for c in _cs_at(W, (x, y, 0.0))[:2]))
             out.append({"opening": o, "plan": plan, "kind": kind, "depth": depth})
         return out
 
@@ -20734,6 +20933,15 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         z1 = z0 + float(item.Depth) * d[2]
         return poly, min(z0, z1), max(z0, z1)
 
+    def hole_corners(self, opening, f):
+        """The corners, with its arcs, of an opening that slab_hole reads, in the plane of the slab's profile; None for one without arcs."""
+        item = next(r for r in opening.Representation.Representations if r.RepresentationIdentifier == "Body").Items[0]
+        corners = _cs_curve_corners(getattr(item.SweptArea, "OuterCurve", None))
+        if not corners or not _cs_curved(corners):
+            return None
+        X = _cs_compose(_cs_invert(f["world"]), _cs_compose(_cs_placement(opening.ObjectPlacement), _cs_axes(item.Position)))
+        return _cs_moved(corners, lambda x, y: tuple(_cs_at(X, (x, y, 0.0))[:2]))
+
     def refit_slab_holes(self, slab, holes):
         """Draw the openings of slab_holes anew in a slab that edit_element or mirror_elements changed, where their outlines lie in the
         storey's plan, through it or as deep from the same face as before; a note for those it cannot."""
@@ -20744,7 +20952,7 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
                 self.note_once("opening %s keeps its body: slab %s is no longer of a form the app reads" % (self.element_label(o), self.element_label(slab)))
                 continue
             old = o.Representation
-            o.Representation = self.shape(self.slab_hole_body(f, [self.plane_point(f, p) for p in h["plan"]], h["kind"], h["depth"]))
+            o.Representation = self.shape(self.slab_hole_body(f, self.plane_outline(f, h["plan"]), h["kind"], h["depth"]))
             self.drop(old)
             self.touch(o)
 
@@ -23009,9 +23217,9 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
                     self.mirror_shape(e, 0.0)
                 else:
                     f = self.slab_frame(e)
-                    self.edit_slab(e, {"outline": [mirrored(p) for p in reversed(f["outline"])]})
+                    self.edit_slab(e, {"outline": _cs_moved(_cs_reversed(f["corners"]), lambda x, y: mirrored((x, y)))})
                 for h in holes:  # its openings where their mirror images lie (1.33.0)
-                    h["plan"] = [mirrored(p) for p in reversed(h["plan"])]
+                    h["plan"] = _cs_moved(_cs_reversed(h["plan"]), lambda x, y: mirrored((x, y)))
                 self.refit_slab_holes(e, holes)
             elif self.edit_kind(e) == "handrail":  # 1.83.0: on the other side of the mirrored path
                 h, place, _ = self.handrail_frame(e)
@@ -24226,9 +24434,9 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
             return self.edit_arc_wall(wall, curved, op, mirror, fit, dry)
         if op.get("straight") is True:
             raise DataspatiumError("wall %s is straight already" % self.element_label(wall))
-        if op.get("through") is not None:
-            raise DataspatiumError("wall %s is straight: through is for a curved wall, which create_wall draws with through" % self.element_label(wall))
         f = self.wall_frame(wall)
+        if op.get("through") is not None:  # 1.83.0
+            return self.bend_wall(wall, f, op)
         form = f["form"]
         slant = self.wall_slant(op) if op.get("slant") is not None else f["slant"]
         leaning = slant != f["slant"]
@@ -24451,7 +24659,7 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
 
     def slab_frame(self, slab):
         """A slab of create_slab's form as edit_element reads it: its body (one outline of straight edges extruded straight up), the
-        matrix M of the body's position in the storey's plane, its outline there (metres), its thickness (metres) and the height of its
+        matrix M of the body's position in the storey's plane, its outline there (metres; corners with its arcs, outline with them as chords), its thickness (metres) and the height of its
         top in the slab's coordinates (file units); else the refusal of cannot."""
         s = self.scale
         storey = self.container(slab)
@@ -24466,8 +24674,8 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         why, M = None, None
         if S is None or P is None:
             why = "it is in no storey, or its placement cannot be read"
-        elif curve is None or not curve.is_a("IfcPolyline"):
-            why = "its body is not one outline of straight edges extruded"
+        elif not _cs_curve_corners(curve):
+            why = "its body is not one outline of straight edges and arcs extruded"
         else:
             position = _cs_axes(item.Position)
             M = _cs_compose(_cs_compose(_cs_invert(S), P), position)
@@ -24478,10 +24686,8 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
                 why = "it is not extruded straight up"
         if why:
             raise self.cannot(slab, why, "create_slab")
-        pts = [[float(c) for c in p.Coordinates][:2] for p in curve.Points]
-        if len(pts) > 3 and math.dist(pts[0], pts[-1]) < 1e-9:
-            pts = pts[:-1]
-        return {"item": item, "M": M, "outline": [(q[0] * s, q[1] * s) for q in (_cs_at(M, (x, y, 0.0)) for x, y in pts)],
+        corners = _cs_moved(_cs_curve_corners(curve), lambda x, y: tuple(c * s for c in _cs_at(M, (x, y, 0.0))[:2]))
+        return {"item": item, "M": M, "outline": _cs_chords(corners), "corners": corners,
                 "thickness": float(item.Depth) * s, "top": _cs_axes(item.Position)[3][2] + float(item.Depth)}
 
     def sloping_slab(self, slab):
@@ -24515,14 +24721,11 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         top = f["top"] + (self.u(fit[1]) if fit is not None else 0.0)
         item = f["item"]
         if op.get("outline") is not None:
-            outline = op["outline"]
-            if not isinstance(outline, (list, tuple)) or len(outline) < 3:
-                raise DataspatiumError("outline must be at least three [x, y] points")
             back = _cs_invert(f["M"])
-            local = [_cs_at(back, (self.u(x), self.u(y), f["M"][3][2]))[:2] for x, y in (_cs_xy(p, "outline") for p in outline)]
+            local = _cs_moved(self.outline_corners(op["outline"]), lambda x, y: tuple(round(c, 9) for c in _cs_at(back, (self.u(x), self.u(y), f["M"][3][2]))[:2]))
             profile = self.own(item, "SweptArea")
             old = profile.OuterCurve
-            profile.OuterCurve = self.closed([(round(x, 9), round(y, 9)) for x, y in local])
+            profile.OuterCurve = self.outline_curve(local)
             self.drop(old)
         if abs(thickness - f["thickness"]) > 1e-9 or abs(top - f["top"]) > 1e-12:
             z = round(top - self.u(thickness), 9)
@@ -24837,7 +25040,7 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
                     out["falls"] = dict(f["falls"], drains=[[r6(v) for v in d] for d in f["falls"]["drains"]])
                 if "sloped" in f:
                     out["slope"] = {"direction": r6(math.degrees(math.atan2(f["sloped"][0][1], f["sloped"][0][0])) % 360.0), "angle": r6(f["sloped"][1]), "rise": None, "at": [r6(v) for v in f["at"]]}
-                out.update(outline=[[r6(v) for v in p] for p in f["outline"]], thickness=r6(f["thickness"]), type=typed)
+                out.update(outline=[[r6(v) for v in p] for p in f.get("corners") or f["outline"]], thickness=r6(f["thickness"]), type=typed)
             elif kind == "opening":
                 host = next((r.RelatingBuildingElement for r in (getattr(e, "VoidsElements", None) or ())), None)
                 if host is not None and host.is_a("IfcSlab"):
@@ -24854,8 +25057,8 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
                 out.update(wall=f["wall"].id(), offset=r6(f["offset"]), width=r6(f["width"]), height=r6(f["height"]), sill=r6(f["sill"]))
             elif kind == "roof":
                 f = self.roof_plan(e)
-                at = [_cs_at(f["rel"], (x / self.scale, y / self.scale, 0.0)) for x, y in f["outline"]]
-                out.update(shape=f["shape"], pitch=r6(f["pitch"]), overhang=r6(f["overhang"]), base=r6(f["base"]), outline=[[r6(q[0] * self.scale), r6(q[1] * self.scale)] for q in at])
+                at = _cs_moved(f["outline"], lambda x, y: tuple(r6(c * self.scale) for c in _cs_at(f["rel"], (x / self.scale, y / self.scale, 0.0))[:2]))
+                out.update(shape=f["shape"], pitch=r6(f["pitch"]), overhang=r6(f["overhang"]), base=r6(f["base"]), outline=[list(q) for q in at])
                 out["thickness"] = r6(f["thickness"])  # 1.72.0, with the way its ridge runs or it falls, as create_roof takes it
                 turn = math.degrees(math.atan2(f["rel"][0][1], f["rel"][0][0]))
                 out["direction"] = None if f["direction"] is None else r6((f["direction"] + turn) % (360.0 if f["shape"] == "shed" else 180.0))
@@ -36983,7 +37186,7 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
 
     def slab_face(self, slab):
         """(area m², perimeter m, thickness m, (length, depth) m or None, upness, depth m) of a slab, plate, column, beam or member whose
-        body is one IfcExtrudedAreaSolid of a rectangle, a circle, an outline of straight lines without voids or a section
+        body is one IfcExtrudedAreaSolid of a rectangle, a circle, an outline of straight lines and arcs without voids or a section
         create_element makes (_cs_param_face): the profile's area and
         perimeter in its own plane, the thickness at right angles to it, its sides when it is a rectangle along its axes, the z of its
         plane's normal, which projects it to the ground, and the extrusion's depth along its direction; None for another form."""
@@ -36996,15 +37199,18 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         item, s = items[0], self.scale
         profile, curve = item.SweptArea, getattr(item.SweptArea, "OuterCurve", None)
         d = _cs_unit([float(c) for c in item.ExtrudedDirection.DirectionRatios])
-        arcs = curve is not None and curve.is_a("IfcIndexedPolyCurve") and any(getattr(x, "is_a", lambda: "")() != "IfcLineIndex" for x in (curve.Segments or ()))
-        if d is None or arcs:
-            return None  # an arc's points are no polygon
+        corners = _cs_curve_corners(curve)
+        if d is None:
+            return None
         param = _cs_param_face(profile)
         if param is not None:
             pts, area, perimeter = [], param[0] * s * s, param[1] * s
         elif profile.is_a("IfcCircleProfileDef"):
             pts, r = [], float(profile.Radius) * s
             area, perimeter = math.pi * r * r, 2.0 * math.pi * r
+        elif corners and _cs_curved(corners):  # since 1.83.0 exactly, round its arcs
+            pts, (area, perimeter) = [], _cs_outline_sizes(corners)
+            area, perimeter = area * s * s, perimeter * s
         else:
             pts = [tuple(q) for q in _cs_profile_points(profile)]
             if len(pts) > 3 and math.dist(pts[0], pts[-1]) < 1e-9:
@@ -37050,18 +37256,24 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         """(net area m², net volume m³) of a slab whose openings are all of create_slab_opening's form (slab_hole), from its gross area
         and thickness: an opening through it takes its area within the profile from both, a recess only its volume within the slab;
         None when an opening is of another form."""
+        from shapely.geometry import Polygon
         from shapely.ops import unary_union
         f = self.slab_plane(slab, refuse=False)
         if f is None:
             return None
         low, high = sorted(f["faces"])
+        whole, fine = f["outline"], math.radians(0.1)  # arcs in chords so short that the area is right to a millionth
+        own = _cs_curve_corners(getattr(self.body_item(slab)[1].SweptArea, "OuterCurve", None)) if not f.get("falls") and self.body_item(slab)[1].is_a("IfcExtrudedAreaSolid") else None
+        if own and _cs_curved(own):
+            whole = Polygon(_cs_chords(own, step=fine))
         through, recesses = [], []
         for rel in getattr(slab, "HasOpenings", None) or ():
             got = self.slab_hole(rel.RelatedOpeningElement, slab, f)
             if got is None:
                 return None
             poly, w0, w1 = got
-            part = poly.intersection(f["outline"])
+            round_ = self.hole_corners(rel.RelatedOpeningElement, f)
+            part = (Polygon(_cs_chords(round_, step=fine)) if round_ else poly).intersection(whole)
             if w0 <= low + 1e-9 and w1 >= high - 1e-9:
                 through.append(part)
             else:

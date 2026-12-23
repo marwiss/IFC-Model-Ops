@@ -943,6 +943,17 @@ for every program that models through them: buttons and the mouse, code and AI, 
   ports and on their neighbours', and could change the order of the originals' ports (IfcOpenShell's `copy_class`). They keep both now, and the
   copies have the originals' directions.
 - **The note on second-level boundaries** (1.82.1) says how many boundaries of how many spaces were worked out anew.
+- **Port axes** (1.83.0, catalogue 1.73.0): a new port's Axis points the way IFC4 and IFC 4.3 say, in the direction of flow: out of the element
+  for SOURCE, SOURCEANDSINK and NOTDEFINED, into it for SINK, and it turns when its flow direction is changed. Ports that a file already has are
+  read whichever way they point and are not rewritten until a step touches them.
+- **A handrail along a wall** (1.83.0): `create_element` with `railing.wall` ({side, distance, start, end, rise}) draws one IfcRailing HANDRAIL
+  along its path with its brackets and its ends (wall, floor or open), read back by `get_parameters` and changed by `edit_element` (`railing`).
+- **True arcs in outlines** (1.83.0): a corner [x, y, tx, ty] goes on to the next one along the circular arc by [tx, ty], in slabs, flat roofs and
+  openings in level slabs: IfcIndexedPolyCurve with IfcArcIndex, in IFC2X3 an IfcCompositeCurve, with exact areas and lengths, and
+  `get_parameters` gives the arcs back. Where a shape cannot have them (a slope, falls, a split slab) they become straight pieces, and a note says so.
+- **A wall like another** (1.83.0): `create_wall` with `like` takes over a wall's type or own layers and where they lie, its PredefinedType,
+  property sets, classes, groups and measures, straight or with `through` along an arc; `through` in `edit_element` bends a straight wall in place
+  with its openings.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
