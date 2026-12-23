@@ -21484,7 +21484,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 rail_head_distance}, set_stationing {id, referents}, place_along {ids, alignment, distance, station, spacing,
                 offset_lateral, offset_vertical, rotation, follow}
             the lines of roads and railways in IFC 4.3, their stations and what stands along them (_Alignments); alignment_facts reads
-            a line for a form.
+            a line for a form. Since 1.101.0 each alignment is related to its stations and to what stands along it by one IfcRelPositions.
         create_element {shape: {alignment: {id, from, to, offset_lateral, offset_vertical, follow}}}
             a profile swept along an alignment (create_along).
         compute_space_boundaries {spaces, level}
@@ -26095,6 +26095,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         afterwards (moving_wall, fit_spaces). An opening that moves without its wall must stay within the wall's body."""
         for e in moved:
             self.seat(e)
+        stood = {e.id(): _cs_placement(e.ObjectPlacement) for e in moved if any(r.RelatingPositioningElement.is_a("IfcAlignment") or r.RelatingPositioningElement.is_a("IfcReferent")
+                                                                                for r in getattr(e, "PositionedRelativeTo", None) or ())}
         for e in moved:
             if not any(y.id() != e.id() and self.placed_in(e, y) for y in moved):
                 if e.is_a("IfcWall"):
@@ -26107,6 +26109,9 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 self.touch(x)
             for rel in getattr(e, "VoidsElements", None) or ():
                 self.touch(rel.RelatingBuildingElement)  # the host's net quantities
+            now = _cs_placement(e.ObjectPlacement) if stood.get(e.id()) is not None else None
+            if now is not None and math.dist(now[3], stood[e.id()][3]) * self.scale > 1e-6 and self.unposition(e):  # another program's: ours are moved with place_along
+                self.notes.append("%s was moved, so the file no longer says that the alignment places it (IfcRelPositions); place_along puts it along the line again" % self.element_label(e))
         hosts = {e.id() for e in moved}
         for o in (e for e in moved if e.is_a("IfcOpeningElement")):
             for wall in (r.RelatingBuildingElement for r in (getattr(o, "VoidsElements", None) or ())):

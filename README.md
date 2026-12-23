@@ -1075,6 +1075,11 @@ for every program that models through them: buttons and the mouse, code and AI, 
   lie in front of the risers and parallel to them.
 - **A junction box in IFC2X3** (1.100.0): `define_type` takes the kind `junction_box`, an IfcJunctionBoxType, which tells a box from other fittings
   in a schema that has no class for it.
+- **What an alignment places** (1.101.0): `place_along`, `set_stationing` and a `start_station` relate the elements and the stations to their
+  alignment by one IfcRelPositions, as buildingSMART's rule ALB005 asks of the stations; an element leaves it when it is placed along another
+  line, moved off it or deleted. The elements stay contained in their storey, site or part of a facility, which the rules SPS005 and SPS007 ask for;
+  SPS006, which is turned off, would have them referenced there instead. A file without the relationship works as before and gets it for what is
+  placed next. The relationship says which line places an element; where it stands is still its placement's to say.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
