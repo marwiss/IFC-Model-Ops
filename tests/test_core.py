@@ -5574,6 +5574,9 @@ class DrawingTest(unittest.TestCase):
         information = model.create_entity("IfcDocumentInformation", Identification="X", Name="Ground floor", Scope="DRAWING")
         reference = model.create_entity("IfcDocumentReference", Location="drawings/ground.svg", Identification="X", ReferencedDocument=information)
         rooted("IfcRelAssociatesDocument", RelatedObjects=[drawing], RelatingDocument=reference)
+        every = model.create_entity("IfcDocumentInformation", Identification="DRAWINGS", Name="DRAWINGS")  # its list of all drawings, no sheet
+        rooted("IfcRelAssociatesDocument", RelatedObjects=[model.by_type("IfcProject")[0]], RelatingDocument=every)
+        model.create_entity("IfcDocumentInformationRelationship", RelatingDocument=every, RelatedDocuments=[information])
         sheet = model.create_entity("IfcDocumentInformation", Identification="S-9", Name="Plans", Scope="SHEET")
         model.create_entity("IfcDocumentReference", Location="drawings\\ground.svg", Identification="1", Description="DRAWING", ReferencedDocument=sheet)
         model.create_entity("IfcDocumentReference", Location="sheets/S-9.svg", Identification="X", Description="SHEET", ReferencedDocument=sheet)
@@ -5598,8 +5601,9 @@ class DrawingTest(unittest.TestCase):
         self.assertEqual(cs.drawing_facts(drawing)["volume"], None, "a view in perspective has no such volume")
 
     def test_a_program_s_own_form_changed(self):
-        """update_drawing writes such a drawing IFC's way and keeps its annotations where they are; a dimension attached before or
-        after is the drawing's own; removed, nothing of it is left."""
+        """update_drawing writes such a drawing IFC's way beside the block and the set Bonsai opens it from, in step, and keeps its
+        annotations where they are; what Bonsai changes after that is read; a dimension attached is the drawing's own; removed,
+        nothing of it is left."""
         import ifcopenshell.util.element as el
         model, cs, drawing, sheet = self.foreign()
         cs.apply([{"tool": "create_dimension", "container": "Plan 1", "points": [[0, 1, 0], [6, 1, 0]], "name": "Attached", "drawing": "Ground floor"}])
@@ -5608,11 +5612,25 @@ class DrawingTest(unittest.TestCase):
         before = cs.drawing_facts(drawing)
         cs.apply([{"tool": "update_drawing", "id": "Ground floor", "target_scale": 100}])
         p = cs.drawing_parts(drawing)
-        [rep] = drawing.Representation.Representations
+        body, rep = drawing.Representation.Representations
+        self.assertEqual((body.RepresentationIdentifier, body.RepresentationType, body.ContextOfItems.TargetView), ("Body", "CSG", "MODEL_VIEW"))
         self.assertEqual((rep.RepresentationIdentifier, rep.Items[0].is_a(), rep.ContextOfItems.TargetView, rep.ContextOfItems.TargetScale),
                          ("Box", "IfcBoundingBox", "PLAN_VIEW", 0.01))
-        self.assertEqual((attached.Representation.Representations[0].ContextOfItems, len(model.by_type("IfcCsgSolid")), len(model.by_type("IfcBlock"))), (rep.ContextOfItems, 0, 0))
+        self.assertEqual((attached.Representation.Representations[0].ContextOfItems, len(model.by_type("IfcCsgSolid")), len(model.by_type("IfcBlock"))), (rep.ContextOfItems, 1, 1))
         self.assertEqual([r.RelatingDocument for r in p["sheets"]], [sheet])
+        cs.apply([{"tool": "update_drawing", "id": "Ground floor", "volume": {"width": 9, "height": 5, "near": 1, "far": 4}}])
+        [block] = model.by_type("IfcBlock")
+        self.assertEqual((block.XLength, block.YLength, block.ZLength, block.Position.Location.Coordinates), (9.0, 5.0, 4.0, (-4.5, -2.5, -4.0)), "from the camera, as Bonsai's")
+        self.assertEqual((cs.drawing_facts(drawing)["volume"], len(model.by_type("IfcBoundingBox"))), ({"width": 9.0, "height": 5.0, "near": 1.0, "far": 4.0}, 1))
+        # Bonsai changes its own block and set and leaves the Box: they are read, and the next change puts the Box in step.
+        block.XLength, block.YLength, block.ZLength = 10.0, 6.0, 8.0
+        block.Position.Location.Coordinates = (-5.0, -3.0, -8.0)
+        next(x for x in model.by_type("IfcPropertySingleValue") if x.Name == "Scale").NominalValue.wrappedValue = "1/20"
+        self.assertEqual([cs.drawing_facts(drawing)[k] for k in ("target_scale", "volume")], [20.0, before["volume"]])
+        cs.apply([{"tool": "update_drawing", "id": "Ground floor", "name": "Ground floor plan"}])
+        [box], [now] = model.by_type("IfcBoundingBox"), [r for r in drawing.Representation.Representations if r.RepresentationIdentifier == "Box"]
+        self.assertEqual((box.XDim, box.YDim, box.ZDim, now.ContextOfItems.TargetScale), (10.0, 6.0, 8.0, 0.05))
+        cs.apply([{"tool": "update_drawing", "id": drawing.GlobalId, "name": "Ground floor", "target_scale": 100}])
         self.assertEqual(el.get_container(drawing).is_a(), "IfcSite")
         self.assertEqual({k: v for k, v in el.get_pset(drawing, "EPset_Drawing").items() if k != "id"},
                          {"TargetView": "PLAN_VIEW", "Scale": "1/100", "HumanScale": "1:100", "HasUnderlay": False})
@@ -5627,7 +5645,8 @@ class DrawingTest(unittest.TestCase):
         self.assertEqual(rule_errors(model), [])
         cs.apply([{"tool": "remove_drawing", "id": "Ground floor", "confirm": True}])
         self.assertEqual((len(model.by_type("IfcAnnotation")), len(model.by_type("IfcGroup")), len(model.by_type("IfcWall"))), (0, 0, 2))
-        self.assertEqual([x.Identification for x in model.by_type("IfcDocumentInformation")], ["S-9"], "the sheet has files of its own")
+        self.assertEqual([x.Identification for x in model.by_type("IfcDocumentInformation")], ["DRAWINGS", "S-9"], "the list and the sheet, which others refer to")
+        self.assertEqual((rule_errors(model), cs.findings()[1]), ([], 0))
 
     def test_a_program_s_own_form_refused(self):
         for given, op, words in (({"perspective": True}, {"target_scale": 100}, "in perspective"), ({"view": "MODEL_VIEW"}, {"target_scale": 100}, "give target_view"),
@@ -5645,6 +5664,7 @@ class DrawingTest(unittest.TestCase):
         model, cs, drawing, _ = self.foreign(perspective=True)
         cs.apply([{"tool": "update_drawing", "id": "Ground floor", "volume": {"width": 9, "height": 5, "near": 1, "far": 4}}])
         self.assertEqual(cs.drawing_facts(drawing)["volume"], {"width": 9.0, "height": 5.0, "near": 1.0, "far": 4.0})
+        self.assertEqual((len(model.by_type("IfcRectangularPyramid")), len(model.by_type("IfcBlock"))), (0, 1), "a parallel view to Bonsai too")
 
     def test_dimension_on_a_drawing(self):
         """create_dimension's drawing (catalogue 1.58.0): in the drawing's group and sub-context, moving with its scale, removed with it
