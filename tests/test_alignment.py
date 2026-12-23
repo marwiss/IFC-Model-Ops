@@ -837,6 +837,15 @@ class VolumeTest(Close):
                         self.assertEqual([r["was"] for r in core.volumes_along(model)], [was])
                     pset.edit_qto(model, qto=pset.add_qto(model, product=e, name="Own"), properties={"NetVolume": volume * 1.001})
                     self.assertEqual(core.volumes_along(model), [], "another program's rounding is not it")
+        # A later kernel draws a straight stretch in one piece; 0.9.0 left its second face a step along it.
+        model, e = self.swept((5, -3), "IfcCourse", [[-1, -0.5], [1, -0.5], [1, 0.5], [-1, 0.5]], [{"type": "line", "length": 30.2}])
+        raw = real(ifcopenshell.geom.settings(), e).geometry
+        ends = [[(x, -3 + y, 10 + z) for y, z in ((1, -0.5), (-1, -0.5), (-1, 0.5), (1, 0.5))] for x in (5, 35.2)]
+        faces = [(1, 0, 3), (1, 3, 2), (4, 5, 7), (5, 6, 7)] + [t for i in range(4) for j in [(i + 1) % 4] for t in ((i, j, i + 4), (j, j + 4, i + 4))]
+        block = types.SimpleNamespace(verts=[c for p in ends[0] + ends[1] for c in p], faces=[i for t in faces for i in t], item_ids=[next(iter(core._solids_along(model)))] * 12)
+        self.assertAlmostEqual(core._mesh_volume(np.array(ends).reshape(-1, 3), np.array(faces)), 60.4, 6)
+        for was in (abs(core._plain_volume(raw)), core._mesh_volume(*core._kernel_mesh(raw, ()))):
+            self.assertTrue(any(abs(v - was) < 1e-6 * was for v in core._caps_back(model, block, core._solids_along(model))), was)
 
 
 class SweepTest(Close):

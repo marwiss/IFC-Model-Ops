@@ -3892,6 +3892,7 @@ class _SolidForms:
         volume = self.solid_volume(e)
         if volume is not None:
             values["NetVolume"] = ("volume", volume)
+        values = self.not_taken(e, name, values)
         qto = self.write_qto(e, name, values) if values else None
         if qto is not None:
             for q in [q for q in qto.Quantities if q.Name.startswith("Net") and q.Name != "NetVolume"]:
@@ -21772,7 +21773,9 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
     Since 1.102.0 (catalogue 1.87.0): part_names of create_dormer, the words for its parts, and how large it may be in the refusal of one that does
         not fit; node_names of create_structural_member; and extend of edit_grid, by which the axes that cross a moved one still reach it
         (grid_reach). An element swept along an alignment is in its IfcRelPositions, volumes_along knows IfcOpenShell 0.9.0's wrong
-        volumes also with a later kernel (_caps_back), and compute_quantities measures cylinders and cones of CSG (_csg_copy).
+        volumes also with a later kernel (_caps_back), and compute_quantities measures cylinders and cones of CSG (_csg_copy). Quantities that
+        remove_psets and remove_properties took off are not written again after the steps (not_taken), and rebuild_as_extrusion reads
+        a shape with sides that face the wrong way (faced_alike).
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
@@ -21849,6 +21852,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         self.parted = set()  # pairs of walls whose join join_walls took apart, which the end of the change set leaves so
         self.bevels = {}  # (wall id, end) -> whether a mitred end of the wall was moved, and so cut square, for note_bevels
         self._outdoors = set()  # the walls round the outdoor spaces that create_spaces makes (external, P-411)
+        self.taken_off = {}  # {(an element's id, the name of a set of its own): the names a step took out of it, None for the whole set} (not_taken, 1.102.0)
         self.port_copies = {}  # {(the copy's id, a port's id): the port's copy on it} (place_ports, P-289)
         self.fitted = {}  # covering id -> (height, under_slab, from_foot) of update_coverings, fitted again after the rooms (fit_coverings, 1.60.0)
         self.repairs = []  # what each repair of an imported file found, changed and left (repaired, catalogue 1.48.0)
@@ -38579,6 +38583,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                     else:
                         self.remove_relation(x)
             changed.update(gone)
+            self.taken_off.update({(i, _ifc_text(pset.Name)): None for i in gone})
             if not self.pset_used(pset):
                 self.drop_pset(pset)
                 removed += 1
@@ -38650,7 +38655,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             rels = (getattr(pset, "DefinesOccurrence", None) or getattr(pset, "PropertyDefinitionOf", None) or ())
             if not e.is_a("IfcTypeObject") and sum(len(r.RelatedObjects or ()) for r in rels) > 1:
                 pset = ifcopenshell.api.pset.unshare_pset(self.m, products=[e], pset=pset)[0]
-            left = self.take_properties(pset, wanted)
+            left, key = self.take_properties(pset, wanted), (e.id(), _ifc_text(pset.Name))
+            self.taken_off[key] = None if not left or self.taken_off.get(key, wanted) is None else sorted({*wanted, *self.taken_off.get(key, ())})
             if not left:
                 self.take_pset_off(e, pset)
                 if not self.pset_used(pset):
@@ -40598,9 +40604,16 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                     values = getattr(self, method)(e)
                     if values and self.whole_openings(e):  # cut by its whole too, which its own form does not tell
                         values = self.cut_with_whole(e, name, values)
+                    values = self.not_taken(e, name, values)
                     if values:
                         self.write_qto(e, name, values)
                     break
+
+    def not_taken(self, e, name, values):
+        """Quantities of base_quantities less those that a step of the change set took off the element (remove_psets, remove_properties), which it would
+        else write again after the steps (1.102.0); compute_quantities asks for them anew."""
+        taken = self.taken_off.get((e.id(), name), ())
+        return {} if taken is None else {k: v for k, v in (values or {}).items() if k.lower() not in {t.lower() for t in taken}}
 
     def whole_openings(self, e):
         """Whether an element is a part of a whole (IfcRelAggregates) that has openings, which cut its parts as well: an assembly of a
@@ -40868,6 +40881,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             elements = self.elements(op)
         if not elements:
             raise DataspatiumError("the model has no element with a representation to measure")
+        ids = {e.id() for e in elements}
+        self.taken_off = {k: v for k, v in self.taken_off.items() if k[0] not in ids}
         import ifcopenshell.api.pset
         rules = self.qto_rules(qto)
         drawn = _csg_copy(self.m)
@@ -43050,6 +43065,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                     edges[min(u, v), max(u, v)] = edges.get((min(u, v), max(u, v)), 0) + 1
         if any(n % 2 for n in edges.values()):
             return "its surface is not closed"
+        faces = self.faced_alike(faces)
         volume = abs(sum(_cs_dot(pts[a], _cs_cross(pts[b], pts[c])) for a, b, c in faces)) / 6.0
         if volume < 1e-9:
             return "it encloses no volume"
@@ -43065,6 +43081,36 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         best = {"wall": lambda f: (not f["upright"], f["height"]), "flat": lambda f: (f["height"],), "long": lambda f: (-f["height"],),
                 "other": lambda f: (size(f), not f["upright"], -f["height"])}[kind]
         return self.prism_axes(min(found, key=lambda f: tuple(round(float(v), 6) for v in best(f))), tol)
+
+    @staticmethod
+    def faced_alike(faces):
+        """The triangles (three corners' numbers each) of a closed surface turned so that all of each piece face the same way, out or in: some
+        programs write a shape with sides that face inward, by which its volume is reckoned wrong (1.102.0). As they are when they agree already, and
+        when an edge has more than two or no turning makes them agree."""
+        at = {}
+        for i, f in enumerate(faces):
+            for u, v in ((f[0], f[1]), (f[1], f[2]), (f[2], f[0])):
+                at.setdefault((min(u, v), max(u, v)), []).append((i, u < v))
+        if any(len(x) != 2 for x in at.values()) or all(x[0][1] != x[1][1] for x in at.values()):
+            return faces
+        beside = {}
+        for (i, a), (j, b) in at.values():
+            beside.setdefault(i, []).append((j, a == b))
+            beside.setdefault(j, []).append((i, a == b))
+        turned = {}
+        for start in range(len(faces)):
+            todo = [] if start in turned else [start]
+            turned.setdefault(start, False)
+            while todo:
+                i = todo.pop()
+                for j, other in beside[i]:
+                    want = turned[i] != other
+                    if j not in turned:
+                        turned[j] = want
+                        todo.append(j)
+                    elif turned[j] != want:
+                        return faces
+        return [f[::-1] if turned[i] else f for i, f in enumerate(faces)]
 
     def prism_along(self, n, pts, faces, volume, tol):
         """prism_in's reading along one normal n of the shape's faces; None when the shape is no prism between two planes of it."""
@@ -44198,23 +44244,34 @@ def _measuring(model):
         shape_util.get_faces, shape_util.get_volume = faces_of, volume_of
 
 
-def _caps_back(geometry, along):
+CAPS_STEP = 0.5  # metres: IfcOpenShell 0.9.0 divides the way of a solid along an alignment into equal steps of at most this
+
+
+def _caps_back(model, geometry, along):
     """What a kernel without the fault of IfcOpenShell 0.9.0 (0.9.1 and later) does not tell: the volumes that 0.9.0 gives for the same shape, as its
     util.shape reckoned it about the origin and as the core did about its first corner (1.102.0). The two faces it left inside each solid
-    along an alignment are reckoned from the shape: the section at the start and the next one on, both turned as the way goes. Which end is
+    along an alignment are reckoned from the shape: the section at the start and the next one on, both turned as the way goes. The next one lies
+    where 0.9.0 drew it, a step of CAPS_STEP or a little less along, also where a later kernel draws a straight stretch in one piece. Which end is
     the start the triangles do not say, so both are tried: up to four volumes."""
     import numpy as np
     verts, faces = np.asarray(geometry.verts, dtype=np.float64).reshape(-1, 3), np.asarray(geometry.faces, dtype=np.int64).reshape(-1, 3)
     items = np.asarray(geometry.item_ids)
     if len(items) != len(faces) or not len(faces):
         return []
+    import ifcopenshell.util.unit
+    unit = ifcopenshell.util.unit.calculate_unit_scale(model)
     extra = []  # per solid and end, the two faces, each (its area as a vector, a point of it)
     for item in np.unique(items):
         if int(item) not in along:
             continue
         rows = faces[items == item]
-        _, ids = np.unique(np.round(verts[rows.ravel()] - verts[rows[0, 0]], 6), axis=0, return_inverse=True)
-        f = ids.reshape(-1, 3)
+        stops = [p.Location.DistanceAlong for p in model.by_id(int(item)).CrossSectionPositions]
+        if not all(d.is_a("IfcLengthMeasure") for d in stops):
+            return []
+        way = abs(stops[-1].wrappedValue - stops[0].wrappedValue) * unit
+        step = way / max(1, math.ceil(way / CAPS_STEP - 1e-9))
+        _, firsts, ids = np.unique(np.round(verts[rows.ravel()] - verts[rows[0, 0]], 6), axis=0, return_index=True, return_inverse=True)
+        f, corners = ids.reshape(-1, 3), verts[rows.ravel()[firsts]]
         c = verts[rows]
         area = np.cross(c[:, 1] - c[:, 0], c[:, 2] - c[:, 0]) / 2.0
         size = np.linalg.norm(area, axis=1)
@@ -44229,14 +44286,18 @@ def _caps_back(geometry, along):
             free &= ~flat
             rim = np.unique(f[flat])
             on = np.isin(f, rim)
-            beside = c[~flat & on.any(axis=1)][~on[~flat & on.any(axis=1)]]  # the corners of the next section
+            side = f[~flat & on.any(axis=1)]
+            beside = corners[np.setdiff1d(side, rim)]  # the corners of the next section
             if len(beside) < 3:
                 continue
             _, _, axes = np.linalg.svd(beside - beside.mean(axis=0), full_matrices=False)
             whole, m = area[flat].sum(axis=0), axes[2]
             if np.abs((beside - beside.mean(axis=0)) @ m).max() > 1e-5:
                 continue
-            ends.append(((-whole, c[t, 0]), (-m * np.sign(m @ whole) * np.linalg.norm(whole), beside.mean(axis=0))))
+            on_to = beside.mean(axis=0) - corners[rim].mean(axis=0)
+            far = math.hypot(on_to[0], on_to[1])
+            second = corners[rim[0]] + on_to * (step / far) if far > step + 1e-6 else beside.mean(axis=0)
+            ends.append(((-whole, c[t, 0]), (-m * np.sign(m @ whole) * np.linalg.norm(whole), second)))
         if len(ends) < 2:
             return []
         extra.append(ends)
@@ -44296,7 +44357,7 @@ def volumes_along(model, ids=None):
                 continue
             now = _mesh_volume(verts, faces)
             if len(faces) * 3 == len(held.geometry.faces):  # this kernel draws no stray faces
-                wrong = _caps_back(held.geometry, along)
+                wrong = _caps_back(model, held.geometry, along)
             measured[gross] = (exact[1] if exact and (gross or not holed) else now * k, [w * k for w in wrong if abs(w - now) > ALONG_SAME * now])
         for s, q in stated:
             if (q.Name == "GrossVolume") not in measured:

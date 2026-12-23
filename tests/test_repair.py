@@ -452,6 +452,13 @@ class ShapeTest(RepairTest):
                 self.assertAlmostEqual(volume(x), vol, 4)
             self.valid(model)
             item = facets(model, c)
+            for face in item.Outer.CfsFaces[::3]:  # every third side faces inward, as some programs write them (G450, 1.102.0)
+                face.Bounds[0].Bound.Polygon = face.Bounds[0].Bound.Polygon[::-1]
+            cs = self.apply(model, step)
+            self.assertAlmostEqual(cs.repairs[0]["changed"][0]["volume"][0], was[1][1], 4)
+            self.assertAlmostEqual(volume(c), was[1][1], 4)
+            self.valid(model)
+            item = facets(model, c)
             top = max(brep_points(item), key=lambda q: q.Coordinates[2])
             top.Coordinates = [q * 1.5 for q in top.Coordinates]
             self.refused(model, step, "prism")

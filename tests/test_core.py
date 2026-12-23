@@ -5157,6 +5157,24 @@ class TidyTest(unittest.TestCase):
                    "z": 0, "rotation": 0, "shape": {"profile": "rectangle", "x": 0.3, "y": 0.3, "depth": 3}}])
         return model, cs
 
+    def test_quantities_taken_off(self):
+        """Base quantities that a step takes off stay off when the steps are done (G443, 1.102.0), and a later change set writes them anew."""
+        import ifcopenshell.util.element as el
+        model, cs = self.house()
+        wall, column = cs.refs["new-2"], cs.refs["new-4"]
+        names = {e.id(): next(iter(el.get_psets(e, qtos_only=True))) for e in (wall, column)}
+        self.assertEqual(names[wall.id()], "Qto_WallBaseQuantities")
+        had = set(el.get_pset(column, names[column.id()]))
+        cs = core.ChangeSet(model)
+        cs.apply([{"tool": "remove_psets", "ids": [wall.GlobalId], "psets": [names[wall.id()]], "confirm": True},
+                  {"tool": "remove_properties", "ids": [column.GlobalId], "pset": names[column.id()], "properties": ["Length"], "confirm": True}])
+        self.assertEqual(el.get_psets(wall, qtos_only=True), {})
+        self.assertEqual(set(el.get_pset(column, names[column.id()])), had - {"Length"})
+        self.assertEqual(rule_errors(model), [])
+        cs = core.ChangeSet(model)
+        cs.apply([{"tool": "edit_element", "id": wall.GlobalId, "height": 2.8}])
+        self.assertIn("Height", el.get_pset(wall, names[wall.id()]))
+
     def test_remove_psets(self):
         """A program's own set taken off every object and type that has it, with its properties; a standard set only off the objects
         named; a set shared through one relationship stays the others'."""

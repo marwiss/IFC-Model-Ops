@@ -1090,6 +1090,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   runs with a later one, by reckoning the two faces too many from the shape.
 - **Cylinders and cones of CSG** (1.102.0): `compute_quantities` measures IfcRightCircularCylinder and IfcRightCircularCone, of which IfcOpenShell makes no
   shape, in a copy where they are solids it makes; the cone is given 48 sides.
+- **Quantities taken off stay off** (1.102.0): the base quantities that `remove_psets` and `remove_properties` take off an element are not written again
+  after the steps of the same change set, unless `compute_quantities` asks for them.
+- **Sides that face the wrong way** (1.102.0): `rebuild_as_extrusion` turns the sides of a shape alike before it reads it as a prism.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
