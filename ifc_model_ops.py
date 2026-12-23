@@ -24,6 +24,7 @@ and writes it. The one file the module reads is the catalogue, and only when ``c
   compare (conformance/README.md): what every copy of the core must give for the same steps, on any version of IfcOpenShell.
 - ``migrate_schema(model, schema)`` gives the model in a later schema and what did not follow, and ``set_header`` and ``header_facts``
   write and read the file's header (1.58.0).
+- ``volumes_along(model)`` finds the volumes a file states wrongly for what is swept along an alignment (1.99.0).
 - ``merge_models(base, others)`` makes one model of a model and its linked models (B-199): identity by GlobalId, the base's
   project, units and contexts kept. It is not an operation of the catalogue.
 
@@ -34,13 +35,14 @@ and Dataregium names the proposer in the owner histories (``owner_settings``).
 """
 
 import bisect
+import contextlib
 import math
 import re
 import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.98.0"
+__version__ = "1.99.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -3819,14 +3821,9 @@ class _SolidForms:
         settings = ifcopenshell.geom.settings()
         try:
             made = ifcopenshell.geom.create_shape(settings, e)  # held while its geometry is read
-            v, t = made.geometry.verts, made.geometry.faces
+            return _mesh_volume(*_kernel_mesh(made.geometry, _solids_along(e.file))) * _kernel_scale(e) ** 3
         except Exception:
             return None
-        total = 0.0
-        for i in range(0, len(t), 3):
-            a, b, c = (v[3 * k:3 * k + 3] for k in t[i:i + 3])
-            total += _cs_dot(a, _cs_cross(b, c))
-        return abs(total) / 6.0 * _kernel_scale(e) ** 3
 
     def clipped_quantities(self, e, name, method):
         """base_quantities for a clipped element: the gross ones its unclipped body's, of the net ones only NetVolume, measured on the
@@ -40559,7 +40556,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             raise DataspatiumError("the model has no element with a representation to measure")
         import ifcopenshell.api.pset
         rules = self.qto_rules(qto)
-        measured = qto.quantify(self.m, set(elements), rules)
+        with _measuring(self.m):
+            measured = qto.quantify(self.m, set(elements), rules)
         kinds = qto.get_quantity_measures(rules)
         per = {"length": self.scale, "area": self.unit_scale("AREAUNIT"), "volume": self.unit_scale("VOLUMEUNIT")}
         # ifc5d takes the kernel's lengths for metres, which they are not where _kernel_scale says so (a file with a project library).
@@ -41743,8 +41741,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             shape = ifcopenshell.geom.create_shape(settings, inst)
         except Exception:
             return []
-        geometry = getattr(shape, "geometry", shape)
-        v, f = geometry.verts, geometry.faces
+        geometry, along = getattr(shape, "geometry", shape), _solids_along(inst.file)
+        v, f = geometry.verts, _kernel_mesh(geometry, along)[1].ravel().tolist() if along else geometry.faces
         k = _kernel_scale(inst)
         pts = [(float(v[i]) * k, float(v[i + 1]) * k, float(v[i + 2]) * k) for i in range(0, len(v), 3)]
         return [(pts[f[i]], pts[f[i + 1]], pts[f[i + 2]]) for i in range(0, len(f), 3)]
@@ -43503,7 +43501,6 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
     def checking(self, ids):
         """While the block runs, going through the model gives the instances of ids alone, in the model's order (findings); all of it
         with None, or when IfcOpenShell's file cannot be made to."""
-        import contextlib
         if ids is None:
             return contextlib.nullcontext()
         model = self.m
@@ -43760,6 +43757,194 @@ def _kernel_scale(e):
         return 1.0
     import ifcopenshell.util.unit
     return float(ifcopenshell.util.unit.calculate_unit_scale(e.file) or 1.0)
+
+
+# -- the kernel's triangles, without the faces it leaves inside a solid along an alignment (1.99.0)
+FAR = 1000.0  # metres: farther from its own origin a shape is measured about one of its corners, or the volume loses its precision
+
+
+def _stray_caps(verts, faces):
+    """Which triangles are flat faces inside one body, as a list of true and false. IfcOpenShell 0.9.0.post1 closes the first piece of a
+    solid along an alignment (IfcSectionedSolidHorizontal) by itself and then the whole: two faces too many, both turned the same way, so that
+    the volume grows with the distance to the origin (IfcOpenShell's #9820; mended in #9821, which this release lacks). A face is such a one when three or more surfaces meet all along its edge
+    and the others fit together without it. verts and faces have a row each per corner and triangle."""
+    import numpy as np
+    drop = np.zeros(len(faces), dtype=bool)
+    if len(faces) < 5:
+        return drop
+    _, ids = np.unique(np.round(np.asarray(verts, dtype=np.float64) - verts[0], 6), axis=0, return_inverse=True)
+    f = ids.reshape(-1)[faces].astype(np.int64)
+    n = int(f.max()) + 1
+    a, b = f[:, [0, 1, 2]].ravel(), f[:, [1, 2, 0]].ravel()
+    edges, of = np.unique(np.minimum(a, b) * n + np.maximum(a, b), return_inverse=True)
+    of = of.reshape(-1)
+    turn = np.where(a < b, 1, -1)
+    many = np.bincount(of) > 2
+    if not many.any():
+        return drop
+    # Only triangles with a corner on such an edge can be part of a stray face; they are joined over their ordinary edges.
+    around = {}
+    for k in range(len(of)):
+        around.setdefault(int(of[k]), []).append(k // 3)
+    balance = np.bincount(of, weights=turn)
+    crowded = np.zeros(n, dtype=bool)
+    crowded[np.concatenate([edges[many] // n, edges[many] % n])] = True
+    near = crowded[f].all(axis=1)
+    seen = np.zeros(len(faces), dtype=bool)
+    corners = np.asarray(verts, dtype=np.float64)[faces]
+    normal = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    length = np.linalg.norm(normal, axis=1)
+    unit = normal / np.where(length > 0, length, 1)[:, None]
+    for start in np.flatnonzero(near):
+        if seen[start]:
+            continue
+        group, todo, flat = [], [int(start)], True
+        seen[start] = True
+        while todo:
+            t = todo.pop()
+            group.append(t)
+            flat = flat and abs(float(np.dot(unit[t], unit[start]))) > 1 - 1e-6
+            for e in of[3 * t:3 * t + 3]:
+                for other in around[int(e)]:
+                    if not seen[other] and (not many[e] or float(np.dot(unit[t], unit[other])) > 1 - 1e-6):
+                        seen[other] = True
+                        todo.append(other)
+            if not flat:
+                break
+        if not flat:
+            continue
+        rows = np.concatenate([np.arange(3 * t, 3 * t + 3) for t in group])
+        rim, at = np.unique(of[rows], return_inverse=True)
+        own = np.bincount(at.reshape(-1), weights=turn[rows])
+        on_rim = own != 0
+        if on_rim.any() and np.all(many[rim[on_rim]]) and np.all(balance[rim[on_rim]] == own[on_rim]):
+            drop[group] = True
+            np.subtract.at(balance, of[rows], turn[rows])
+    return drop
+
+
+def _solids_along(model):
+    """The ids of the solids along an alignment (IfcSectionedSolidHorizontal, IFC 4.3), none in an older file."""
+    try:
+        return {x.id() for x in model.by_type("IfcSectionedSolidHorizontal")}
+    except Exception:
+        return set()
+
+
+def _kernel_mesh(geometry, along):
+    """A shape's corners and triangles as rows, less the stray faces (_stray_caps) of the solids that `along` names by STEP id. Each
+    solid is looked at by itself: two that share a face, as the pieces of a mitre do, keep theirs."""
+    import numpy as np
+    verts, faces = np.asarray(geometry.verts, dtype=np.float64).reshape(-1, 3), np.asarray(geometry.faces, dtype=np.int64).reshape(-1, 3)
+    items = np.asarray(geometry.item_ids) if along and len(faces) else ()
+    if len(items) != len(faces):
+        return verts, faces
+    keep = np.ones(len(faces), dtype=bool)
+    for item in np.unique(items):
+        if int(item) in along:
+            rows = np.flatnonzero(items == item)
+            keep[rows] = ~_stray_caps(verts, faces[rows])
+    return verts, faces[keep]
+
+
+def _mesh_volume(verts, faces):
+    """The volume triangles enclose, reckoned about the first corner, so that it keeps its precision at map coordinates."""
+    import numpy as np
+    if not len(faces):
+        return 0.0
+    c = verts[faces] - verts[faces[0, 0]]
+    return abs(float(np.einsum("ij,ij->i", c[:, 0], np.cross(c[:, 1], c[:, 2])).sum())) / 6.0
+
+
+@contextlib.contextmanager
+def _measuring(model):
+    """While the block runs, IfcOpenShell's own measures of a shape (ifcopenshell.util.shape, by which ifc5d measures) are taken without
+    the stray faces of the solids along an alignment, and a volume far from the origin about one of the shape's corners. Everything
+    else is measured as before."""
+    import ifcopenshell.util.shape as shape_util
+    along, faces_of, volume_of = _solids_along(model), shape_util.get_faces, shape_util.get_volume
+
+    def swept(geometry):
+        return bool(along) and any(i in along for i in set(getattr(geometry, "item_ids", None) or ()))
+
+    def get_faces(geometry):
+        return _kernel_mesh(geometry, along)[1] if swept(geometry) else faces_of(geometry)
+
+    def get_volume(geometry):
+        if swept(geometry) or abs(shape_util.get_vertices(geometry)).max(initial=0.0) > FAR:
+            return _mesh_volume(*_kernel_mesh(geometry, along))
+        return volume_of(geometry)
+    shape_util.get_faces, shape_util.get_volume = get_faces, get_volume
+    try:
+        yield
+    finally:
+        shape_util.get_faces, shape_util.get_volume = faces_of, volume_of
+
+
+ALONG_OFF, ALONG_SAME = 0.005, 1e-6  # in proportion: how far a stored volume may lie from the measured one, and how near the kernel's wrong one tells whence it came
+
+
+def volumes_along(model, ids=None):
+    """The volumes that a file states for what is swept along an alignment and that its geometry does not have (1.99.0): [{id, guid, name,
+    ifc_class, qto, quantity, was, now, method}], was and now in the file's units and method the set's MethodOfMeasurement. IfcOpenShell
+    0.9.0 leaves two faces inside each such solid, so that a volume measured with it, by the core before 1.99.0 too, is wrong, and the more
+    the farther from the origin the solid lies. A stored one is told when it is off by more than ALONG_OFF, or is the very one that the
+    kernel gives with those faces. ids (STEP ids) names the elements to look at, null all. Nothing is changed: compute_quantities measures anew."""
+    import ifcopenshell.geom
+    along, found, seen = _solids_along(model), {}, set()
+    left = list(along)
+    while left:  # from the solids up to the elements, through Boolean results and a type's map as well
+        for x in model.get_inverse(model.by_id(left.pop())):
+            if x.id() in seen:
+                continue
+            seen.add(x.id())
+            if x.is_a("IfcProduct"):
+                found[x.id()] = x
+            elif any(x.is_a(c) for c in ("IfcRepresentationItem", "IfcShapeRepresentation", "IfcProductDefinitionShape", "IfcRepresentationMap")):
+                left.append(x.id())
+    out, reckoned = [], None
+    for i, e in sorted(found.items()):
+        if ids is not None and i not in ids:
+            continue
+        sets = [r.RelatingPropertyDefinition for r in getattr(e, "IsDefinedBy", None) or () if r.is_a("IfcRelDefinesByProperties")
+                and r.RelatingPropertyDefinition is not None and r.RelatingPropertyDefinition.is_a("IfcElementQuantity")]
+        stated = [(s, q) for s in sets for q in s.Quantities or () if q.is_a("IfcQuantityVolume") and q.Name in ("GrossVolume", "NetVolume", "Volume")]
+        if not stated:
+            continue
+        reckoned = reckoned or _Reckoned(model)
+        per, k, holed = reckoned.unit_scale("VOLUMEUNIT"), _kernel_scale(e) ** 3, bool(getattr(e, "HasOpenings", None)) or reckoned.whole_openings(e)
+        try:
+            exact = (reckoned.qto_along(e) or {}).get("GrossVolume")
+        except Exception:
+            exact = None
+        measured = {}
+        for gross in {q.Name == "GrossVolume" for _, q in stated}:
+            settings = ifcopenshell.geom.settings()
+            settings.set("disable-opening-subtractions", gross)
+            try:
+                held = ifcopenshell.geom.create_shape(settings, e)  # held while its geometry is read
+                verts, faces = _kernel_mesh(held.geometry, along)
+                wrong = [abs(_plain_volume(held.geometry)), _mesh_volume(*_kernel_mesh(held.geometry, ()))]
+            except Exception:
+                continue
+            now = _mesh_volume(verts, faces)
+            strays = len(faces) * 3 < len(held.geometry.faces)
+            measured[gross] = (exact[1] if exact and (gross or not holed) else now * k, [w * k for w in wrong if strays and abs(w - now) > ALONG_SAME * now])
+        for s, q in stated:
+            if (q.Name == "GrossVolume") not in measured:
+                continue
+            was, (now, wrong) = float(q[3]) * per, measured[q.Name == "GrossVolume"]
+            if now > 0 and (abs(was - now) > ALONG_OFF * now or any(abs(was - w) <= ALONG_SAME * w for w in wrong)):
+                out.append({"id": i, "guid": e.GlobalId, "name": _ifc_text(e.Name), "ifc_class": e.is_a(), "qto": _ifc_text(s.Name), "quantity": q.Name,
+                            "was": was / per, "now": round(now / per, 9), "method": _ifc_text(s.MethodOfMeasurement)})
+    return out
+
+
+def _plain_volume(geometry):
+    """The volume as IfcOpenShell's util.shape reckons it, about the origin."""
+    import numpy as np
+    c = np.asarray(geometry.verts, dtype=np.float64).reshape(-1, 3)[np.asarray(geometry.faces, dtype=np.int64).reshape(-1, 3)]
+    return float(np.einsum("ij,ij->i", c[:, 0], np.cross(c[:, 1], c[:, 2])).sum()) / 6.0
 
 
 def _topo_settings():
@@ -48287,6 +48472,8 @@ def _view_volume(e, whole):
             edges[(a, b)] = edges.get((a, b), 0) + 1
     if not edges or any(edges.get((b, a)) != n for (a, b), n in edges.items()):
         return None
+    o = p[f[0]]  # about a corner, not the origin, which may lie far away
+    p = [[a - b for a, b in zip(q, o)] for q in p]
     return abs(sum(_cs_dot(p[f[i]], _cs_cross(p[f[i + 1]], p[f[i + 2]])) for i in range(0, len(f), 3))) / 6.0
 
 
@@ -48344,4 +48531,4 @@ ChangeSet = _ChangeSet
 topology = _ifc_topology
 __all__ = ["FORM", "__version__", "ModelOpsError", "DataspatiumError", "ChangeSet", "named_in", "service_lives", "topology", "new_model", "facts", "read_properties", "FACT_CLASSES",
            "derived_global_id", "meridian_convergence", "catalogue", "entity_attributes", "merge_models", "MERGE_CHOICES", "MERGE_PLACEMENTS", "MERGE_NAMED", "MERGE_UNIT_CHOICES", "georeference_report", "migrate_schema", "MIGRATE_SCHEMAS",
-           "set_header", "header_facts", "to_view", "VIEWS"]
+           "set_header", "header_facts", "to_view", "VIEWS", "volumes_along"]

@@ -486,7 +486,8 @@ def run_changeset(model, steps, changeset_id=None, findings_limit=50, cat=None, 
     """Apply steps to a model (in place), with the libraries of open_libraries, and report: {ok, steps: [per step: step, tool, created (with ref and GlobalId),
     changed, deleted, made, instances, findings], after_steps, refs, summary: {created, changed, deleted: {class: count}},
     notes, findings, finding_errors, guid_changes: [{id, guid_was, ifc_class, guid}], the objects of the model that are gone or have
-    another GlobalId after all the steps, global_ids}, or {ok: false, errors, steps_done} when the catalogue or the core refuses a
+    another GlobalId after all the steps, global_ids, volumes_along: the volumes the file states wrongly along an alignment (the core's
+    volumes_along)}, or {ok: false, errors, steps_done} when the catalogue or the core refuses a
     step; the model may then be changed in part, so apply to a copy when it must stay whole."""
     problems = check_steps(steps, cat)
     if problems:
@@ -530,7 +531,8 @@ def run_changeset(model, steps, changeset_id=None, findings_limit=50, cat=None, 
     return {"ok": True, "steps": [r for r in records if r["step"] != 0], "after_steps": next((r for r in records if r["step"] == 0), None),
             "refs": refs, "summary": summary, "notes": list(cs.notes), "findings": findings, "finding_errors": finding_errors,
             "guid_changes": list(cs.guid_changes), "global_ids": cs.global_ids() if changeset_id is not None else None,
-            "named": cs.named}
+            "named": cs.named,
+            "volumes_along": core.volumes_along(model)}
 
 
 def merge_files(base, others, output, guid_conflict="new", placement="map", named=False, units="same"):

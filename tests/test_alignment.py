@@ -639,6 +639,79 @@ class PlaceTest(Close):
                 refused(self, model, words, dict({"tool": "place_along", "ids": [c], "alignment": "Line"}, **fields))
 
 
+@unittest.skipUnless(importlib.util.find_spec("ifc5d"), "needs ifc5d")
+class VolumeTest(Close):
+    """What IfcOpenShell measures of a solid along an alignment, against volumes reckoned by hand, near the origin and at map coordinates
+    (1.99.0): 0.9.0.post1 leaves two faces inside each such solid."""
+    PLACES = ((0, 0), (672345.678, 6580123.456))
+    BESIDE = [[2, 0], [3.5, -0.05], [3.5, -0.3], [2, -0.2]]
+    CLASSES = ("IfcBuildingElementProxy", "IfcSlab", "IfcCourse")  # measured on the kernel's triangles, those and one the core reckons itself
+
+    def swept(self, at, ifc_class, outline, plan):
+        model = model_in()
+        run(model, alignment(plan=plan, start=list(at), direction=0, start_height=10, vertical=[{"type": "gradient", "length": None, "start_gradient": 0}]),
+            {"tool": "create_element", "ifc_class": ifc_class, "name": "Layer", "shape": {"profile": "polygon", "outline": outline, "alignment": {"id": "Line"}}})
+        return model, model.by_type(ifc_class)[0]
+
+    def volumes(self, e):
+        return [v for q in el.get_psets(e, qtos_only=True).values() for k, v in q.items() if k in ("GrossVolume", "NetVolume", "Volume")]
+
+    def cases(self):
+        area = turn = 0.0
+        for (a, b), (c, d) in zip(self.BESIDE, self.BESIDE[1:] + self.BESIDE[:1]):
+            area, turn = area + (a * d - c * b) / 2, turn + (a + c) * (a * d - c * b) / 6
+        road = [{"type": "line", "length": 40}, {"type": "arc", "length": 45, "start_radius": 70}]
+        # the section's area times the way its centre goes: 40 m straight on, then 45 m of an arc of 70 m to the left, nearer its middle
+        yield self.BESIDE, road, abs(area) * (40 + 45 * (1 - turn / area / 70))
+        yield [[-1, -0.5], [1, -0.5], [1, 0.5], [-1, 0.5]], road, 2 * 85  # with its middle on the line
+        yield [[-2, -0.5], [2, -0.5], [2, 0.5], [-2, 0.5]], [{"type": "line", "length": 50}, {"type": "line", "length": 50, "turn": 60}], 400  # mitred
+
+    def test_measured(self):
+        for outline, plan, volume in self.cases():
+            surfaces = set()
+            for at in self.PLACES:
+                for ifc_class in self.CLASSES:
+                    with self.subTest(volume=volume, at=at, ifc_class=ifc_class):
+                        model, e = self.swept(at, ifc_class, outline, plan)
+                        run(model, {"tool": "compute_quantities", "ids": None})
+                        got = self.volumes(e)
+                        self.assertTrue(got)
+                        for v in got + [core.ChangeSet.solid_volume(e)]:
+                            self.assertLess(abs(v - volume), 0.002 * volume, v)
+                        self.assertEqual(core.volumes_along(model), [])
+                        if ifc_class == "IfcBuildingElementProxy":
+                            surfaces.add(round(el.get_psets(e, qtos_only=True)["Qto_BuildingElementProxyQuantities"]["NetSurfaceArea"], 2))
+                        triangles = core.ChangeSet.triangles_of(e)
+                        a = triangles[0][0]
+                        total = sum(core._cs_dot(*[[q - r for q, r in zip(p, a)] for p in t[:1]], core._cs_cross(*[[q - r for q, r in zip(p, a)] for p in t[1:]])) for t in triangles) / 6
+                        self.assertLess(abs(abs(total) - volume), 0.002 * volume)
+            self.assertEqual(len(surfaces), 1, "the same surface wherever it lies")
+
+    def test_the_measures_are_put_back(self):
+        import ifcopenshell.util.shape as shape_util
+        before = shape_util.get_faces, shape_util.get_volume
+        with self.assertRaises(ValueError), core._measuring(model_in()):
+            raise ValueError
+        self.assertEqual((shape_util.get_faces, shape_util.get_volume), before)
+
+    def test_a_volume_from_before_is_found(self):
+        import ifcopenshell.api.pset as pset
+        outline, plan, volume = next(self.cases())
+        for at in self.PLACES:
+            for ifc_class in ("IfcSlab", "IfcCourse"):
+                model, e = self.swept(at, ifc_class, outline, plan)
+                raw = abs(core._plain_volume(ifcopenshell.geom.create_shape(ifcopenshell.geom.settings(), e).geometry))
+                for was in (raw, volume * 1.02, volume):
+                    pset.edit_qto(model, qto=pset.add_qto(model, product=e, name="Own"), properties={"NetVolume": was, "Count": 1})
+                    found = core.volumes_along(model)
+                    if abs(was - volume) < 1e-3:
+                        self.assertEqual(found, [])
+                        continue
+                    self.assertEqual([(r["id"], r["guid"], r["qto"], r["quantity"], r["was"]) for r in found], [(e.id(), e.GlobalId, "Own", "NetVolume", was)])
+                    self.near([found[0]["now"]], [volume], 0.002 * volume)
+                    self.assertEqual((core.volumes_along(model, ids=[e.id()]), core.volumes_along(model, ids=[])), (found, []))
+
+
 class SweepTest(Close):
     """create_element with shape.alignment."""
     OUTLINE = [[0, 0], [3, 0], [0, 1]]
