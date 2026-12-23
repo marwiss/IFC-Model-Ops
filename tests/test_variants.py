@@ -142,10 +142,15 @@ SCHEMA = _Schemas()
 
 
 def share(model):
-    """Each element's placement also that of a proxy, which is not to move."""
-    for e in [x for x in model.by_type("IfcElement") if x.ObjectPlacement and not x.is_a("IfcFeatureElement") and el.get_container(x) and not x.is_a("IfcVirtualElement")]:
+    """Each element's placement also that of a proxy, which is not to move; not a door's, whose placement is in its wall and moves with it."""
+    for e in [x for x in model.by_type("IfcElement") if x.ObjectPlacement and not x.is_a("IfcFeatureElement") and el.get_container(x) and not x.is_a("IfcVirtualElement") and not getattr(x, "FillsVoids", None)]:
         x = model.create_entity("IfcBuildingElementProxy", GlobalId=ifcopenshell.guid.new(), OwnerHistory=e.OwnerHistory, Name="beside", ObjectPlacement=e.ObjectPlacement)
         model.create_entity("IfcRelContainedInSpatialStructure", GlobalId=ifcopenshell.guid.new(), OwnerHistory=e.OwnerHistory, RelatedElements=[x], RelatingStructure=el.get_container(e))
+
+
+def fits(kinds, schema):
+    """Whether a schema lets a model be written so: a placement is one product's in IFC2X3."""
+    return schema != X2 or share not in kinds
 
 
 def in_units(**asked):
@@ -362,7 +367,7 @@ CASES = {
     "a drawing of old": (HOUSE + [DRAWING], [op("update_drawing", id="Plan 1, 1:100", target_scale=50, labels=[{"text": "N", "position": [3, 6, 1.2], "extent": [1.5, 0.4]}])], (X4, X43)),
     "the plot": (HOUSE, [op("create_property_line", outline=[[-8, -6], [24, -6], [24, 20], [-8, 20]], kind="boundary", name="Plot"), op("create_geographic_element", name="Road", object_type="ROAD", path=[[-20, -10, 0.1], [0, -10, 0.2], [20, -14, 0.4]], width=6),
                          op("create_geographic_element", name="Oak", object_type="VEGETATION", tree={"at": [-8, 12, 0.3], "height": 14, "crown": 9, "trunk": 0.6}),
-                         op("create_existing_building", name="Shed", outline=[[14, 10], [17, 10], [17, 12.5], [14, 12.5]], base=0.4, top=3, building=True)], (X4, X2, X43), ("Shed", "Plot")),
+                         op("create_existing_building", name="Shed", outline=[[14, 10], [17, 10], [17, 12.5], [14, 12.5]], base=0.4, top=3, building=True)], (X4, X43), ("Shed", "Plot")),
     "terrain": ([hills(15, 4.0)], [op("cut_terrain", id="@Terrain", outline=[[0, -40], [12, -40], [12, -30], [0, -30]], level=9.5),
                                    op("grade_terrain", id="@Terrain", path=[[5, -50, 10.5], [30, -48, 11]], section=SECTION, slope=0.667)], (X4, X43)),
     "an old terrain moved": ([hills(15, 4.0)], [op("transform_elements", ids=["@Terrain"], dx=3, dy=1, dz=0.5)], (X4, X43)),
@@ -429,6 +434,8 @@ def compare(case, schema, variants):
     if base[2]:
         out.append(("base", [str(x.get("message"))[:200] for x in base[2][:3]]))
     for name, kinds in variants.items():
+        if not fits(kinds, schema):
+            continue
         try:
             try:
                 got = result(case, schema, kinds)
@@ -488,11 +495,19 @@ def append_differences(schema, kinds, library=True, placed=False):
     return told(out[0], out[1], model)
 
 
+def run_with(model, libraries, *steps):
+    cs = core.ChangeSet(model, libraries=libraries)
+    cs.apply(list(steps))
+    return cs
+
+
 class OtherFilesTest(unittest.TestCase):
     """What makes one file of others: append_element, merge_models and migrate_schema."""
     def each(self, kinds, schemas, tried):
         for schema in schemas if ALL else schemas[:1]:
             for name, some in kinds.items():
+                if not fits(some, schema if isinstance(schema, str) else schema[0]):
+                    continue
                 with self.subTest(schema=schema, variant=name):
                     self.assertEqual(tried(schema, some), [])
 
@@ -530,6 +545,14 @@ class OtherFilesTest(unittest.TestCase):
                         self.assertEqual(sizes(model), want)
                         self.assertEqual(rule_errors(model), [])
 
+    def test_ports_come_along(self):
+        """A segment copied out of another file keeps its ports, also in IFC2X3, which relates them otherwise."""
+        for schema in (X2, X4):
+            with self.subTest(schema):
+                model, libraries = house(schema), {"Lib": {"file": model_of(pipes, schema), "name": "Lib", "uri": None}}
+                e = run_with(model, libraries, op("append_element", library="Lib", element="P3")).refs["new-1"]
+                self.assertEqual([p.Name for p in core.ChangeSet(model).own_ports(e)], ["Start", "End"])
+
     def test_merge(self):
         def tried(schema, some):
             got = []
@@ -540,6 +563,18 @@ class OtherFilesTest(unittest.TestCase):
                 got.append(measured(merged, frame))
                 got.append(measured(other, frame))
             return ["merged: " + x for x in told(got[3], got[2], merged)] + differences(got[0], got[2])
+        self.each(PLACES if ALL else {"moved": [building, storey, absolute], "written once": [mapped, once]}, (X4, X2, X43), tried)
+
+    def test_merge_into_a_model(self):
+        """The base written in these ways: its own things stay, and the other's lie where they lay."""
+        def tried(schema, some):
+            got = []
+            for kinds in ((), some):
+                base, other = model_of(HOUSE, schema), model_of(pipes, schema)
+                frame = vary(base, kinds)
+                merged, _report = core.merge_models(base, [other], placement="origin", named=True)
+                got.append(shapes(merged, frame, ["P%d" % i for i in range(1, 8)] + ["WC"]))
+            return told([x for x in got[0] if x[1] != "P2"], [x for x in got[1] if x[1] != "P2"], merged)
         self.each(PLACES if ALL else {"moved": [building, storey, absolute], "written once": [mapped, once]}, (X4, X2, X43), tried)
 
     def test_migrate(self):

@@ -4944,14 +4944,14 @@ class _Units:
         factors = {k: size(source, v[0]) / size(self.m, v[0]) for k, v in self.UNIT_KINDS.items() if k != "length" or added}
         factors = {k: v for k, v in factors.items() if not math.isclose(v, 1.0, rel_tol=1e-9)}
         length = factors.pop("length", None)
-        for some, typed in ((factors, False), ({"length": length} if length else {}, True)):
-            for e, i, value in list(self.converted(some, top, typed)) if some else ():
+        for some, valued in ((factors, False), ({"length": length} if length else {}, True)):
+            for e, i, value in list(self.converted(some, top, valued)) if some else ():
                 e[i] = value
 
-    def converted(self, factors, above=0, typed=False):
+    def converted(self, factors, above=0, valued=False):
         """Every value that changes when the units do: yields (the instance, the attribute's index, its new value), and refuses a file
         that holds a length or an angle in a form whose conversion is not sure. factors: {kind: what its numbers are multiplied by}.
-        Only the instances with a STEP id over `above` are looked at, and with typed only the values that name their own type."""
+        Only the instances with a STEP id over `above` are looked at, and with valued only the values that name their own type."""
         by_measure = {m: factors[k] for k in factors for m in self.UNIT_KINDS[k][1]}
         length, angle = factors.get("length"), factors.get("angle")
         spatial = length is not None or angle is not None
@@ -4975,11 +4975,11 @@ class _Units:
                     derived[v.is_a()] = derived.get(v.is_a(), 0) + 1
                 k = by_measure.get(v.is_a())
                 return v if k is None else self.m.create_entity(v.is_a(), number(v.wrappedValue, k))
-            k = None if typed else next((by_measure[n] for n, select in got.items() if not select and n in by_measure), None)
+            k = None if valued else next((by_measure[n] for n, select in got.items() if not select and n in by_measure), None)
             return v if k is None else number(v, k)
         for cls, found in attributes.items():
             for e in self.m.by_type(cls, False):
-                if e.id() <= above or e.is_a("IfcMeasureWithUnit") or e.is_a("IfcNamedUnit") or typed and not (e.is_a("IfcProperty") or e.is_a("IfcAppliedValue")):
+                if e.id() <= above or e.is_a("IfcMeasureWithUnit") or e.is_a("IfcNamedUnit") or valued and not (e.is_a("IfcProperty") or e.is_a("IfcAppliedValue")):
                     continue
                 if spatial and e.is_a("IfcPolynomialCurve") and self.measures_itself(e):
                     if length is not None:  # y of the x of the same unit: the n:th power's coefficient is a length to 1 - n
@@ -12063,6 +12063,9 @@ class _Takeovers:
         own.add(lib["file"].by_type("IfcProject")[0])
         halfway = dict(zip([p.id() for p, _w in parts], self.append_assets(own, lib["file"], [p for p, _w in parts])))
         holes = {i: own.by_guid(h.GlobalId) for i, h in filled.items()}
+        old = self.m.schema == "IFC2X3"  # append_asset leaves the ports there, which IfcRelConnectsPortToElement relates
+        loose = [(h, p.id()) for p, _w in parts for h in self.own_ports(p)] if old else []
+        between = self.append_assets(own, lib["file"], [h for h, _w in loose])
         # The openings and ports, which IFC places in their element and another program may have placed in the storey or the world.
         inner = [(own.by_guid(h.GlobalId), p.id(), _cs_compose(_cs_invert(frames[p.id()]), h_at[:3] + [[c * scale for c in h_at[3]]])) for p, _w in parts
                  for h in [r.RelatedOpeningElement for r in (getattr(p, "HasOpenings", None) or ())] + self.own_ports(p)
@@ -12073,6 +12076,8 @@ class _Takeovers:
                 r.GlobalId = ifcopenshell.guid.new()
         top = int(self.m.get_max_id() or 0)
         made = dict(zip(halfway, self.append_assets(self.m, own, list(halfway.values()))))
+        for (_h, w), port in zip(loose, self.append_assets(self.m, own, between)):
+            self.nest_port(made[w], port)
         self.adopt(top)
         self.taken_units(lib["file"], top)
         holes = {i: self.m.by_guid(h.GlobalId) for i, h in holes.items()}
@@ -12084,7 +12089,12 @@ class _Takeovers:
                     self.remove_relation(rel)
                     break
         for h, w, m in inner:
-            h.ObjectPlacement = self.m.createIfcLocalPlacement(made[w].ObjectPlacement, self.matrix_axis(m[:3] + [[self.u(v) for v in m[3]]]))
+            local = m[:3] + [[self.u(v) for v in m[3]]]
+            if h.ObjectPlacement is not None and len(h.ObjectPlacement.PlacesObject) == 1:
+                h.ObjectPlacement.PlacementRelTo = made[w].ObjectPlacement
+                self.set_local(h.ObjectPlacement, local)
+            else:
+                h.ObjectPlacement = self.m.createIfcLocalPlacement(made[w].ObjectPlacement, self.matrix_axis(local))
         for p, whole in parts:
             e = made[p.id()]
             m = _cs_compose(move, frames[p.id()])
