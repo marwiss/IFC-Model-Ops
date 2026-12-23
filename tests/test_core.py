@@ -5524,6 +5524,20 @@ class DrawingTest(unittest.TestCase):
         self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
         self.assertEqual(rule_errors(model), [])
 
+    def test_remove_takes_a_program_s_own_annotations(self):
+        """An annotation of another context (Bonsai's texts and dimensions) that is on the drawing alone goes with it; one on another
+        drawing too, or in a storey, stays."""
+        import ifcopenshell.guid
+        model, cs = self.model()
+        plan = cs.drawing_parts(cs.refs["new-3"])
+        section = cs.drawing_parts(cs.drawing_of("Section A"))
+        alone, shared, placed = (cs.annotation(n, "DIMENSION") for n in ("Alone", "Shared", "Placed"))
+        plan["assigns"].RelatedObjects = list(plan["assigns"].RelatedObjects) + [alone, shared, placed]
+        section["assigns"].RelatedObjects = list(section["assigns"].RelatedObjects) + [shared]
+        model.createIfcRelContainedInSpatialStructure(ifcopenshell.guid.new(), None, None, None, [placed], model.by_type("IfcBuildingStorey")[0])
+        cs.apply([{"tool": "remove_drawing", "id": plan["group"].GlobalId, "confirm": True}])
+        self.assertEqual(sorted(a.Name for a in model.by_type("IfcAnnotation") if a.ObjectType == "DIMENSION"), ["Placed", "Shared"])
+
     def test_remove(self):
         """Removing both leaves nothing of them, only the walls, and no sub-context of theirs."""
         model, cs = self.model()

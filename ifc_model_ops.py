@@ -24795,16 +24795,23 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         self.touch(e)
         self.touch(p["group"])
 
+    def only_drawn(self, a, group):
+        """Whether an annotation is in the drawing of this group and nowhere else: in no other drawing and in no spatial structure."""
+        return (a.is_a("IfcAnnotation") and not self.is_drawing(a) and not (getattr(a, "ContainedInStructure", None) or ())
+                and not any(r.is_a("IfcRelAssignsToGroup") and r.RelatingGroup != group and str(r.RelatingGroup.ObjectType or "").upper() == self.DRAWING
+                            for r in (a.HasAssignments or ())))
+
     def op_remove_drawing(self, op):
         """A drawing removed (1.37.0) with what is its own: its labels and their relationships, its group, its document's
         information, reference and association, its place on a sheet (a sheet without drawings goes, unless something else refers
-        to it) and its sub-context when nothing else uses it. The elements it showed stay."""
+        to it) and its sub-context when nothing else uses it. The elements it showed stay, but a program's own annotations on it
+        (Bonsai's texts, dimensions and markers), which are in this drawing alone and in no spatial structure, go with it."""
         self.drawing_schema()
         if op.get("confirm") is not True:
             raise DataspatiumError("confirm must be true: remove a drawing only when the person asked for it")
         e = self.drawing_of(op.get("id"))
         p = self.drawing_parts(e)
-        for a in p["labels"]:
+        for a in p["labels"] + [a for a in p["members"] if self.only_drawn(a, p["group"])]:
             self.deleted.append(self.record(a))
             self.remove_object(a)
         if p["assigns"] is not None:
