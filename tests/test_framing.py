@@ -14,6 +14,7 @@ import ifc_model_ops as core  # noqa: E402
 if importlib.util.find_spec("ifcopenshell") is None:
     raise unittest.SkipTest("needs IfcOpenShell")
 import ifcopenshell.util.element as el  # noqa: E402
+import ifcopenshell.util.placement  # noqa: E402
 import ifcopenshell.util.unit  # noqa: E402
 from test_core import rule_errors  # noqa: E402
 from test_parts import wall  # noqa: E402
@@ -202,6 +203,89 @@ class FramingTest(unittest.TestCase):
         refused(self, model, "too thin for a frame", {"tool": "create_wall_framing", "id": cs.refs["new-2"].GlobalId, "layer": 3})
         refused(self, model, "no room for the studs beside it", {"tool": "create_wall_framing", "id": cs.refs["new-4"].GlobalId})
         self.assertEqual(rule_errors(model), [])
+
+
+    def test_under_a_roof(self):
+        """A gable wall's plates follow both slopes and meet under the ridge, and its studs are cut to them; under one slope across it the
+        frame stays flat below it (1.78.0)."""
+        roof = {"tool": "create_roof", "storey": "Plan 1", "outline": [[0, 0], [8, 0], [8, 6], [0, 6]], "shape": "gable", "pitch": 30, "thickness": 0.2, "ridge": "x", "overhang": 0.3, "base": 2.5}
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model = house(schema)
+                cs = run(model, dict(wall((0, 0), (0, 6)), thickness=0.12, height=2.5), dict(wall((0, 0), (8, 0)), thickness=0.12, height=2.5), roof,
+                         {"tool": "create_opening", "wall_id": "new-1", "offset": 2, "width": 0.9, "height": 1.2, "sill": 0.9},
+                         {"tool": "extend_walls", "ids": ["new-1", "new-2"], "to": "new-3"},
+                         {"tool": "create_wall_framing", "id": "new-1", "top_plates": 2}, {"tool": "create_wall_framing", "id": "new-2"})
+                w, f = cs.refs["new-1"], cs.refs["new-5"]
+                parts = f.IsDecomposedBy[0].RelatedObjects
+                plates = [p for p in parts if p.Name == "Top plate"]
+                self.assertEqual(len(plates), 4)
+                self.assertGreater(box(w)[1][2], 3.5)
+                for k in range(3):  # within the wall
+                    self.assertGreaterEqual(min(box(p)[0][k] for p in parts), box(w)[0][k] - 0.002)
+                    self.assertLessEqual(max(box(p)[1][k] for p in parts), box(w)[1][k] + 0.002)
+                self.assertAlmostEqual(max(box(p)[1][2] for p in plates), box(w)[1][2], 1)
+                for p in plates:
+                    lo, hi = box(p)
+                    self.assertAlmostEqual(measure(p)[0], 0.045 * 0.12 * (hi[1] - lo[1]) / math.cos(math.radians(30)), 5)
+                heights = {round(box(p)[1][2], 2) for p in parts if p.Name in ("Stud", "King stud")}
+                self.assertGreater(len(heights), 3)
+                self.assertEqual({r.RepresentationType for p in parts if p.Name in ("Top plate", "King stud") for r in p.Representation.Representations}, {"Clipping"})
+                self.clear(parts)
+                flat = cs.refs["new-6"].IsDecomposedBy[0].RelatedObjects
+                self.assertLessEqual(max(box(p)[1][2] for p in flat), box(cs.refs["new-2"])[1][2] + 0.002)
+                self.assertEqual({r.RepresentationType for p in flat for r in p.Representation.Representations}, {"SweptSolid"})
+                self.assertEqual(rule_errors(model), [])
+
+    def clear(self, parts):
+        """No two of the parts lie in each other: the volume of all is that of their union."""
+        import ifcopenshell.geom
+        import numpy as np
+        import shapely
+        from shapely.geometry import MultiPoint
+        flat = []
+        for p in parts:  # each a prism across the wall: its outline in the wall's plane
+            m = ifcopenshell.util.placement.get_local_placement(p.ObjectPlacement)
+            whole = ifcopenshell.util.placement.get_local_placement(p.Decomposes[0].RelatingObject.ObjectPlacement)
+            s = ifcopenshell.geom.settings()
+            v = ifcopenshell.geom.create_shape(s, p).geometry.verts
+            pts = np.linalg.inv(whole) @ m @ np.vstack([np.array(v).reshape(-1, 3).T, np.ones(len(v) // 3)])
+            flat.append(MultiPoint([(x, z) for x, z in zip(pts[0], pts[2])]).convex_hull)
+        self.assertAlmostEqual(sum(p.area for p in flat), shapely.union_all(flat).area, 3)
+
+    def test_leaning(self):
+        """A leaning wall's frame leans with it and stays within it (1.78.0)."""
+        for schema in SCHEMAS:
+            for slant in (12, -12):
+                with self.subTest(schema, slant=slant):
+                    model = house(schema)
+                    cs = run(model, dict(wall((0, 0), (6, 0)), thickness=0.12, height=2.5, slant=slant),
+                             {"tool": "create_opening", "wall_id": "new-1", "offset": 3, "width": 1.2, "height": 1.2, "sill": 0.9}, {"tool": "create_wall_framing", "id": "new-1"})
+                    w, f = cs.refs["new-1"], cs.refs["new-3"]
+                    parts = f.IsDecomposedBy[0].RelatedObjects
+                    low, high = zip(*(box(p) for p in parts))
+                    a, b = box(w)
+                    for k in range(3):
+                        self.assertGreaterEqual(min(v[k] for v in low), a[k] - 0.002)
+                        self.assertLessEqual(max(v[k] for v in high), b[k] + 0.002)
+                    self.assertAlmostEqual(min(v[1] for v in low), a[1], 1)
+                    self.assertAlmostEqual(max(v[1] for v in high), b[1], 1)
+                    sill, head = (next(p for p in parts if p.Name == n) for n in ("Sill", "Header"))
+                    self.assertAlmostEqual(math.dist(centre(sill), centre(head)), 1.2 + 0.045 / 2 + 0.195 / 2, 2)
+                    self.clear(parts)
+                    self.assertEqual(rule_errors(model), [])
+        model = house("IFC4")
+        cs = run(model, dict(wall((0, 0), (6, 0)), thickness=0.2, height=2.5, slant=-10), dict(wall((6, 0), (6, 5)), thickness=0.2, height=2.5, slant=-10), {"tool": "join_walls", "ids": ["new-1", "new-2"], "join": "mitre"},
+                 {"tool": "create_wall_framing", "id": "new-1"}, {"tool": "create_wall_framing", "id": "new-2"})
+        for w, f in (("new-1", "new-3"), ("new-2", "new-4")):
+            (a, b), inside = box(cs.refs[w]), [box(p) for p in cs.refs[f].IsDecomposedBy[0].RelatedObjects]
+            self.assertTrue(all(lo[k] > a[k] - 0.002 and hi[k] < b[k] + 0.002 for lo, hi in inside for k in range(3)))
+        self.assertTrue(any("square" in n for n in cs.notes), cs.notes)
+
+
+def centre(e):
+    lo, hi = box(e)
+    return [(p + q) / 2 for p, q in zip(lo, hi)]
 
 
 def overlaps(boxes):
