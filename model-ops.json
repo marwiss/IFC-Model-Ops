@@ -14981,8 +14981,8 @@
           "operation": {"tool": "remove_from_assembly", "ids": ["2O2Fr$t4X7Zf8NOew3FLOH"]}
         },
         {
-          "tool": {"ids": ["new-24", "new-25"], "to": "whole"},
-          "operation": {"tool": "remove_from_assembly", "ids": ["new-24", "new-25"], "to": "whole"}
+          "tool": {"ids": ["2O2Fr$t4X7Zf8NOew3FLOH", "3Hq7Tm9Lr2KvWcXe0dPbYs"], "to": "whole"},
+          "operation": {"tool": "remove_from_assembly", "ids": ["2O2Fr$t4X7Zf8NOew3FLOH", "3Hq7Tm9Lr2KvWcXe0dPbYs"], "to": "whole"}
         }
       ]
     },
@@ -15016,8 +15016,8 @@
       "limits": ["max_ids"],
       "examples": [
         {
-          "tool": {"id": "new-4", "ids": null, "confirm": true},
-          "operation": {"tool": "update_alike_assemblies", "id": "new-4", "confirm": true}
+          "tool": {"id": "0Jw5Ns8Dk3QxUzRf6gMaEv", "ids": null, "confirm": true},
+          "operation": {"tool": "update_alike_assemblies", "id": "0Jw5Ns8Dk3QxUzRf6gMaEv", "confirm": true}
         },
         {
           "tool": {"id": "new-4", "ids": ["1kTvXnbbzCWw8lcMd1dR4o"], "confirm": null},
