@@ -306,7 +306,7 @@ def in_change_set(operation):
     STEP id or repairs one (OTHER_MODEL), takes a type from a library, or makes rooms (create_spaces needs walls that close). A name, as copy_building's id may
     be, is the change set's."""
     o = operation
-    named = [o.get(k) for k in NAMING if k != "ids"] + list(o.get("ids") or []) + [i.get("id") for i in o.get("items") or [] if isinstance(i, dict)]
+    named = [o.get(k) for k in NAMING if k != "ids"] + list(o.get("ids") or []) + list(o.get("segments") or []) + [i.get("id") for i in o.get("items") or [] if isinstance(i, dict)]
     foreign = [n for n in named if isinstance(n, int) or (isinstance(n, str) and GUID.match(n) and not REF.match(n))]
     return not (o.get("tool") == "create_spaces" or o.get("tool") in OTHER_MODEL or o.get("library") is not None or foreign)
 
