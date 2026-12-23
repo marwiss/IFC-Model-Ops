@@ -984,6 +984,10 @@ for every program that models through them: buttons and the mouse, code and AI, 
   one line a bend is put in. A tee, a transition, a valve or equipment that would no longer lie in the line refuses the step, unless it is
   named too. Without `follow` a note tells what no longer meets.
 - **A set point alone** (1.87.0): `set_properties` writes a bounded value with only `set_point`, in IFC4 and later.
+- **Wrong quantities in a copy after a model view** (1.88.0): `to_view` reckons the base quantities from the elements' forms, or the volumes of
+  those with openings on their geometry, and compares them with the file's. One that differs by more than 0.1 per cent (0.5 on the geometry)
+  gets the reckoned value in the copy, and the report's `quantities` tells of each: element, set, quantity, what it was and what it is now.
+  A set of another method of measurement is told of and left, and the model itself is not touched.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

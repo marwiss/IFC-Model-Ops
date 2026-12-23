@@ -40,7 +40,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.87.0"
+__version__ = "1.88.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -45135,30 +45135,79 @@ class _ReferenceCopy:
                 self.leave(e.is_a(), e)
 
 
+class _Reckoned(_ChangeSet):
+    """base_quantities that are kept instead of written (1.88.0): {STEP id: (the set's name, values in SI units)}, from the elements' forms alone."""
+
+    def __init__(self, model):
+        super().__init__(model)
+        self.reckoned = {}
+
+    def write_qto(self, e, name, values):
+        self.reckoned[e.id()] = (name, dict(values))
+
+    def cut_with_whole(self, e, name, values):
+        return {k: v for k, v in values.items() if not k.startswith("Net")}  # those would lean on what the file says
+
+
+VIEW_SAME, VIEW_ROUNDED = 0.001, 0.0005  # a base quantity that differs less, in proportion or in the file's units, is the same rounded
+
+
 def _view_quantities(model):
-    """Base quantities, gross and net, for the elements that lack them, from their own forms (base_quantities), before a view takes those
-    away; the number that got them, and the walls and slabs with openings that still have no net volume."""
-    import ifcopenshell.util.element as el
-    cs = _ChangeSet(model)
-    bare = lambda: [e for e in model.by_type("IfcElement") if not any(  # noqa: E731
-        r.is_a("IfcRelDefinesByProperties") and r.RelatingPropertyDefinition.is_a("IfcElementQuantity") for r in getattr(e, "IsDefinedBy", None) or ())]
-    before = bare()
-    for e in before:
-        cs.changed[e.id()] = True
-    cs.base_quantities()
-    without, got = [], len(before) - len(bare())
-    for e in model.by_type("IfcWall") + model.by_type("IfcSlab"):
-        if getattr(e, "HasOpenings", None):
-            name = "Qto_WallBaseQuantities" if e.is_a("IfcWall") else "Qto_SlabBaseQuantities"
-            q = el.get_pset(e, name) or {}
-            if q.get("NetVolume") is None or q.get("GrossVolume") is None:
-                gross, net = _view_volume(e, True), _view_volume(e, False)  # of another form: on the geometry
-                if gross and net:
-                    cs.write_qto(e, name, {"GrossVolume": ("volume", gross), "NetVolume": ("volume", net)})
-                    got += 1
-                else:
-                    without.append(e.id())
-    return got, without
+    """The base quantities of a copy before a view takes the elements' own forms away: reckoned from those forms (base_quantities), and the
+    volumes of an element of another form with openings on its geometry. An element without any gets them, and a value in the file that
+    differs is put right (1.88.0), a set that several elements share made the element's own first; one of another method of measurement
+    is told and left. (the number of elements that got them, the walls and slabs with openings that still have no net volume, [{id, guid,
+    name, qto, quantity, was, now (the file's units), written}] for those that differ, the number whose net volume could not be reckoned)."""
+    import ifcopenshell.api.pset
+    cs, own = _ChangeSet(model), _Reckoned(model)
+    elements = model.by_type("IfcElement")
+    for e in elements:
+        own.changed[e.id()] = True
+    own.base_quantities()
+    without, got, rows, unsure = [], 0, [], 0
+    for e in elements:
+        name, values = own.reckoned.get(e.id()) or (None, {})
+        holed = bool(getattr(e, "HasOpenings", None))
+        solid = "Qto_WallBaseQuantities" if e.is_a("IfcWall") else "Qto_SlabBaseQuantities" if e.is_a("IfcSlab") else None
+        sets = [r.RelatingPropertyDefinition for r in getattr(e, "IsDefinedBy", None) or () if r.is_a("IfcRelDefinesByProperties") and r.RelatingPropertyDefinition.is_a("IfcElementQuantity")]
+        name = name or solid or next((q.Name for q in sets if str(q.Name).startswith("Qto_") and any(x.Name in ("GrossVolume", "NetVolume") for x in q.Quantities or ())), None)
+        if name is None:
+            continue
+        rels = cs.qto_rels(e, name)
+        now = rels[0].RelatingPropertyDefinition if rels else None
+        have = {q.Name: q[3] for q in (now.Quantities if now is not None else ()) or () if len(q) > 3 and isinstance(q[3], (int, float))}
+        measured = set()
+        if (holed or own.whole_openings(e)) and "NetVolume" not in values and (holed and solid or "NetVolume" in have):
+            gross, net = _view_volume(e, True), _view_volume(e, False)  # of another form: on the geometry
+            if gross and net:
+                measured = {k for k in ("GrossVolume", "NetVolume") if k not in values}
+                values = {"GrossVolume": ("volume", gross), **values, "NetVolume": ("volume", net)}
+            elif holed and solid and "NetVolume" not in have:
+                without.append(e.id())
+            else:
+                unsure += 1
+        props = cs.qto_props(name, values)
+        if now is None:
+            if props and (not sets or holed and solid):
+                cs.write_qto(e, name, values)
+                got += 1
+            continue
+        theirs = {k: v for k, v in props.items() if k in have and abs(have[k] - v) > max(VIEW_ROUNDED, (5 if k in measured else 1) * VIEW_SAME * abs(v))}
+        new = {k: v for k, v in props.items() if k not in have and k in ("GrossVolume", "NetVolume")} if holed and solid else {}
+        method = cs.base_method(now)
+        rows += [{"id": e.id(), "guid": e.GlobalId, "name": _ifc_text(e.Name), "qto": name, "quantity": k, "was": have[k], "now": v, "written": method} for k, v in theirs.items()]
+        if method and (theirs or new):
+            if len(rels[0].RelatedObjects or ()) > 1:
+                rest = {k: v for k, v in have.items() if k not in props}
+                same = {k: values[k] for k in values}
+                ifcopenshell.api.pset.unassign_pset(model, products=[e], pset=now)
+                qto = cs.write_qto(e, name, same)
+                if rest and qto is not None:
+                    cs.edit_qto(qto=qto, properties=rest)
+            else:
+                cs.edit_qto(qto=now, properties={**theirs, **new})
+            got += bool(new)
+    return got, without, rows, unsure
 
 
 def _view_volume(e, whole):
@@ -45172,9 +45221,10 @@ def _view_volume(e, whole):
         return None
     v, f, k = held.geometry.verts, held.geometry.faces, _kernel_scale(e)
     p = [[float(c) * k for c in v[i:i + 3]] for i in range(0, len(v), 3)]
+    at = [tuple(round(c, 5) for c in q) for q in p]  # a corner that the kernel gives twice, as round a hole it cut, is one
     edges = {}
     for i in range(0, len(f), 3):
-        for a, b in ((f[i], f[i + 1]), (f[i + 1], f[i + 2]), (f[i + 2], f[i])):
+        for a, b in ((at[f[i]], at[f[i + 1]]), (at[f[i + 1]], at[f[i + 2]]), (at[f[i + 2]], at[f[i]])):
             edges[(a, b)] = edges.get((a, b), 0) + 1
     if not edges or any(edges.get((b, a)) != n for (a, b), n in edges.items()):
         return None
@@ -45192,7 +45242,9 @@ def to_view(model, view="ReferenceView"):
 
     The report: ``view``, ``header`` (the view the header names, notYetAssigned when none can be), ``why`` (why not), ``changed`` and
     ``removed`` ([{kind, n}]: what was turned, and what was left out), ``left`` ([{kind, n, ids}]: what the view does not take and
-    could not be turned) and ``unchecked`` (what nobody has checked: the copy is never said to conform)."""
+    could not be turned), ``quantities`` (1.88.0: [{id, guid, name, qto, quantity, was, now, written}], each base quantity that the file
+    has wrong, in its units, compared with the one reckoned from the element's form or its geometry; ``now`` stands in the copy, except
+    where ``written`` is false, since a set of another method of measurement is a person's own) and ``unchecked`` (what nobody has checked: the copy is never said to conform)."""
     import ifcopenshell
     if view not in VIEWS:
         raise ModelOpsError("view must be ReferenceView or DesignTransferView, not %r" % (view,))
@@ -45200,7 +45252,7 @@ def to_view(model, view="ReferenceView"):
         raise ModelOpsError("the %s is published for IFC4, and the model is %s%s" % ("Reference View 1.2" if view == VIEWS[0] else "Design Transfer View", model.schema_identifier,
                                                                                     ": migrate it to IFC4 first" if model.schema == "IFC2X3" else ""))
     copy = ifcopenshell.file.from_string(model.to_string())
-    measured, without = _view_quantities(copy)
+    measured, without, wrong, unsure = _view_quantities(copy)
     changed, removed, left = {}, {}, {}
     if view == VIEWS[0]:
         turn = _ReferenceCopy(copy)
@@ -45214,6 +45266,11 @@ def to_view(model, view="ReferenceView"):
         why = "Design Transfer View 1.1 is a draft, and buildingSMART has published no name for it in a file's header"
     if measured:
         changed["quantities"] = measured
+    if unsure:
+        unchecked.append("the net volumes that the file gives %d elements with openings, whose bodies are not closed" % unsure)
+    corrected = {r["id"] for r in wrong if r["written"]}
+    if corrected:
+        changed["wrong quantities"] = len(corrected)
     if without:
         left["net volume"] = without
     header = "ReferenceView_V1.2" if why is None else "notYetAssigned"
@@ -45221,7 +45278,7 @@ def to_view(model, view="ReferenceView"):
     copy.header.file_description.description = tuple(["ViewDefinition [%s]" % header] + entries)
     rows = lambda d: [{"kind": k, "n": n} for k, n in sorted(d.items())]  # noqa: E731
     return copy, {"view": view, "header": header, "why": why, "changed": rows(changed), "removed": rows(removed),
-                  "left": [{"kind": k, "n": len(v), "ids": v[:50]} for k, v in sorted(left.items())], "unchecked": unchecked}
+                  "left": [{"kind": k, "n": len(v), "ids": v[:50]} for k, v in sorted(left.items())], "quantities": wrong, "unchecked": unchecked}
 
 
 ChangeSet = _ChangeSet

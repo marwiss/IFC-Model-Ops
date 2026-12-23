@@ -97,6 +97,75 @@ class ReferenceViewTest(unittest.TestCase):
         self.assertEqual([(c.Name, c.Material.Name, round(c.Fraction, 6)) for c in sorted(got.MaterialConstituents, key=lambda c: c.Fraction)], [("Brick", "Brick", 0.333333), ("Wool", "Wool", 0.666667)])
 
 
+class QuantityTest(unittest.TestCase):
+    """What the file says wrong of its base quantities (P-1706, 1.88.0)."""
+
+    def spoil(self, model, e, name, value, method="BaseQuantities"):
+        qto = next(r.RelatingPropertyDefinition for r in e.IsDefinedBy if r.is_a("IfcRelDefinesByProperties") and r.RelatingPropertyDefinition.is_a("IfcElementQuantity"))
+        qto.MethodOfMeasurement = method
+        q = next(q for q in qto.Quantities if q.Name == name)
+        was, q[3] = q[3], value
+        return was
+
+    def test_a_right_model_says_nothing(self):
+        for prefix in (None, "MILLI"):
+            self.assertEqual(core.to_view(building(prefix)[0])[1]["quantities"], [])
+
+    def test_a_wrong_net_volume(self):
+        for prefix in (None, "MILLI"):
+            for view in core.VIEWS:
+                with self.subTest(prefix=prefix, view=view):
+                    model, refs = building(prefix)
+                    wall = refs["new-2"]
+                    right = self.spoil(model, wall, "NetVolume", quantity(wall, "GrossVolume"))
+                    said = model.to_string()
+                    copy, report = core.to_view(model, view)
+                    self.assertEqual(model.to_string(), said)
+                    self.assertAlmostEqual(quantity(copy.by_guid(wall.GlobalId), "NetVolume"), right, 6)
+                    row, = report["quantities"]
+                    self.assertEqual((row["guid"], row["name"], row["qto"], row["quantity"], row["written"]), (wall.GlobalId, "W", "Qto_WallBaseQuantities", "NetVolume", True))
+                    self.assertAlmostEqual(row["was"] - row["now"], 0.3, 6)
+                    self.assertIn({"kind": "wrong quantities", "n": 1}, report["changed"])
+                    self.assertEqual(rule_errors(copy), [])
+
+    def test_of_another_form(self):
+        """A wall drawn as a brep: its volumes on the geometry."""
+        model, refs = building()
+        wall = refs["new-2"]
+        held = core._ChangeSet(model)
+        rep = body(wall)
+        s, w, h = rep.Items[0], 0.3, 2.7
+        xs, ys = zip(*[(float(p[0]), float(p[1])) for p in core._cs_profile_points(s.SweptArea)])
+        x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+        a, b = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)], 0.0
+        low, top = [(x, y, b) for x, y in a], [(x, y, h) for x, y in a]
+        faces = [low[::-1], top] + [[low[i], low[(i + 1) % 4], top[(i + 1) % 4], top[i]] for i in range(4)]
+        rep.Items, rep.RepresentationType = [held.facets_brep(faces)], "Brep"
+        self.spoil(model, wall, "NetVolume", 9.0)
+        copy, report = core.to_view(model)
+        self.assertEqual({r["quantity"] for r in report["quantities"]} & {"NetVolume"}, {"NetVolume"})
+        got = copy.by_guid(wall.GlobalId)
+        self.assertAlmostEqual(quantity(got, "NetVolume"), (x1 - x0) * w * h - 0.3, 5)
+
+    def test_another_method_and_a_shared_set(self):
+        model, refs = building()
+        wall, plain = refs["new-2"], refs["new-8"]
+        self.spoil(model, wall, "NetVolume", 9.0, "A standard of our own")
+        copy, report = core.to_view(model)
+        self.assertEqual([(r["quantity"], r["written"]) for r in report["quantities"]], [("NetVolume", False)])
+        self.assertEqual(quantity(copy.by_guid(wall.GlobalId), "NetVolume"), 9.0)
+        rel = next(r for r in wall.IsDefinedBy if r.is_a("IfcRelDefinesByProperties") and r.RelatingPropertyDefinition.is_a("IfcElementQuantity"))
+        self.spoil(model, wall, "NetVolume", 9.0)
+        old = next(r for r in plain.IsDefinedBy if r.is_a("IfcRelDefinesByProperties") and r.RelatingPropertyDefinition.is_a("IfcElementQuantity"))
+        rel.RelatedObjects = [wall, plain]
+        model.remove(old)
+        copy, report = core.to_view(model)
+        self.assertEqual({r["name"] for r in report["quantities"]}, {"W", "Plain"})
+        self.assertAlmostEqual(quantity(copy.by_guid(plain.GlobalId), "NetVolume"), 2.0, 6)
+        self.assertNotAlmostEqual(quantity(copy.by_guid(wall.GlobalId), "NetVolume"), 9.0, 2)
+        self.assertEqual(rule_errors(copy), [])
+
+
 class TransferViewTest(unittest.TestCase):
     def test_no_name_is_made_up(self):
         model, refs = building()
