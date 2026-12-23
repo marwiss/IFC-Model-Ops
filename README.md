@@ -818,6 +818,10 @@ for every program that models through them: buttons and the mouse, code and AI, 
   role, a quantity's method, a cost's category in a resource and a material's version are shortened to 200 characters with a note, as
   names are; a field a step gives and the operation does without, such as a width for a wall's type or `at` for a standing polygon, is named
   in a note instead of passed over; a surface along a path or an outline has at most 500 points, and a calendar's weekdays at most seven.
+- **Copies to other storeys** (1.67.0, catalogue 1.58.0): `storeys` on `copy_elements` copies the elements to each storey named, in the
+  same place in its plane and contained there, a wall with its openings, doors and windows, a room and a whole with its parts.
+- **A door type without a known operation** (1.67.0, catalogue 1.58.0): `define_type` and `edit_fill_type` take `operation` NOTDEFINED,
+  and the type and its panel say so; it is drawn closed and gets no swing in plan.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

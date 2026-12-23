@@ -340,7 +340,7 @@ def refs_made(operation, ref):
         return len(o.get("rooms") or [])
     if o.get("tool") == "create_elements":
         return len(o.get("items") or [])
-    return len(o.get("ids") or []) * (o["count"] - 1 if isinstance(o.get("count"), int) else 1)
+    return len(o.get("ids") or []) * (o["count"] - 1 if isinstance(o.get("count"), int) else 1) * (len(o.get("storeys") or []) or 1)
 
 
 def refs_named(value, path=()):

@@ -252,6 +252,75 @@ class TurnedStoreyTest(unittest.TestCase):
                 after = placement.get_local_placement(space.ObjectPlacement)[:3, 3]
                 self.assertEqual([round(float(b - a), 6) + 0.0 for a, b in zip(before, after)], [0.0, 2.0, 0.0])
 
+    STOREYS = {"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 2", "elevation": 3}, {"name": "Plan 3", "elevation": 6.5}], "grid": None}
+
+    def test_storeys(self):
+        """One copy in each storey named (1.67.0): in the same place in its plane, contained there with its door, the refs a storey at a time."""
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model = house(schema)
+                run(model, self.STOREYS)
+                cs = run(model, wall("A", [1, 1], [5, 1]), {"tool": "create_opening", "wall_id": "new-1", "fill": "door", "offset": 1, "width": 1, "height": 2.1, "sill": 0, "type": None},
+                         {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcColumn", "at": [2, 3], "z": 0.1, "rotation": 30,
+                          "shape": {"profile": "rectangle", "x": 0.3, "y": 0.2, "radius": None, "outline": None, "depth": 2.8, "along": "z"}})
+                own = [cs.refs["new-1"], cs.refs["new-3"]]
+                cs = run(model, {"tool": "copy_elements", "ids": [e.id() for e in own], "dx": 0, "dy": 0, "dz": 0, "storeys": ["Plan 2", "Plan 3"]})
+                made = [cs.refs["new-%d" % (i + 1)] for i in range(4)]
+                self.assertEqual([(e.is_a(), el.get_container(e).Name) for e in made], [(own[0].is_a(), "Plan 2"), ("IfcColumn", "Plan 2"), (own[0].is_a(), "Plan 3"), ("IfcColumn", "Plan 3")])
+                for e, new, rise in ((own[0], made[0], 3), (own[1], made[1], 3), (own[0], made[2], 6.5), (own[1], made[3], 6.5)):
+                    a, b = placement.get_local_placement(e.ObjectPlacement), placement.get_local_placement(new.ObjectPlacement)
+                    a[2][3] += rise / core._ChangeSet(model).scale
+                    self.assertTrue(abs(a - b).max() < 1e-6, (a, b))
+                doors = {el.get_container(d).Name: placement.get_local_placement(d.ObjectPlacement)[:3, 3] for d in model.by_type("IfcDoor")}
+                self.assertEqual(sorted(doors), ["Plan 1", "Plan 2", "Plan 3"])
+                self.assertTrue(abs(doors["Plan 3"][:2] - doors["Plan 1"][:2]).max() < 1e-6 and doors["Plan 3"][2] > doors["Plan 2"][2] > doors["Plan 1"][2])
+                self.assertEqual(rule_errors(model), [])
+
+    def test_storeys_moved(self):
+        """dx, dy and the turn hold in the storey copied to; a room is a part of its new storey."""
+        model = house("IFC4")
+        run(model, self.STOREYS)
+        cs = run(model, *ROOM)
+        space = model.by_type("IfcSpace")[0]
+        walls = [w.id() for w in model.by_type("IfcWall")]
+        cs = run(model, {"tool": "copy_elements", "ids": walls + [space.id()], "dx": 10, "dy": 0, "dz": 0, "angle": 90, "about": [0, 0], "storeys": ["Plan 3"]})
+        new = cs.refs["new-5"]
+        self.assertEqual((new.is_a(), new.Decomposes[0].RelatingObject.Name, space.Decomposes[0].RelatingObject.Name), ("IfcSpace", "Plan 3", "Plan 1"))
+        self.assertAlmostEqual(placement.get_local_placement(new.ObjectPlacement)[2][3] * core._ChangeSet(model).scale, 6.5, 6)
+        self.assertEqual(len(between(model, [cs.refs["new-%d" % (i + 1)].id() for i in range(4)])), len(between(model, walls)))
+        self.assertEqual(rule_errors(model), [])
+
+    def test_storeys_refused(self):
+        model = house("IFC4")
+        run(model, self.STOREYS)
+        cs = run(model, wall("A", [1, 1], [5, 1]), {"tool": "create_opening", "wall_id": "new-1", "fill": "door", "offset": 1, "width": 1, "height": 2.1, "sill": 0, "type": None})
+        door, ids = model.by_type("IfcDoor")[0], [cs.refs["new-1"].id()]
+        op = {"tool": "copy_elements", "ids": ids, "dx": 0, "dy": 0, "dz": 0}
+        for bad, said in (({"storeys": ["Plan 1"]}, "leave that storey out"), ({"storeys": []}, "null for the elements' own"), ({"storeys": ["Plan 2", "Plan 2"]}, "listed twice"),
+                          ({"storeys": ["Plan 9"]}, "no storey named"), ({"storeys": ["Plan 2"], "ids": [door.id()]}, "not alone")):
+            with self.subTest(said):
+                before = model.to_string()
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    run(model, dict(op, **bad))
+                self.assertIn(said, str(caught.exception))
+                self.assertEqual(len(model.by_type("IfcWall")), 1 if before else 0)
+        run(model, dict(op, storeys=["Plan 1"], dy=4))
+        self.assertEqual({el.get_container(w).Name for w in model.by_type("IfcWall")}, {"Plan 1"})
+
+    def test_unknown_door(self):
+        """A door type whose leaf moves in a way nobody knows says so (1.67.0), with the geometry of a closed one."""
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model = house(schema)
+                cs = run(model, {"tool": "define_type", "kind": "door", "name": "D9", "layers": None, "operation": "NOTDEFINED", "width": 1, "height": 2.1})
+                t = cs.refs["new-1"]
+                self.assertEqual((t.OperationType, bool(t.RepresentationMaps)), ("NOTDEFINED", True))
+                self.assertEqual(rule_errors(model), [])
+                run(model, {"tool": "edit_fill_type", "type": t.id(), "operation": "SLIDING_TO_LEFT", "width": 1, "height": 2.1})
+                self.assertEqual(t.OperationType, "SLIDING_TO_LEFT")
+                run(model, {"tool": "edit_fill_type", "type": t.id(), "operation": "NOTDEFINED", "width": 1, "height": 2.1})
+                self.assertEqual(t.OperationType, "NOTDEFINED")
+
 
 if __name__ == "__main__":
     unittest.main()

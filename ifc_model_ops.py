@@ -39,7 +39,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.66.0"
+__version__ = "1.67.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -958,7 +958,7 @@ OPERATION_FIELDS = {
     "purge_unused": "confirm",
     "rotate_elements": "ids angle about",
     "mirror_elements": "ids start end",
-    "copy_elements": "ids dx dy dz angle about",
+    "copy_elements": "ids dx dy dz angle about storeys",
     "lift_type": "library type",
     "edit_fill_type": "type operation partitioning lining_depth lining_thickness frame_depth width height",
     "create_dormer": "roof_id side center shape width height setback pitch overhang thickness wall_thickness window_width window_height sill name:200 status",
@@ -14774,6 +14774,13 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             the ground formed under a road along a line, with slopes to the ground beside it (_Grading).
         remove_properties {pset}
             finds quantities in a set of any name.
+
+    Since 1.67.0 (catalogue 1.58.0):
+
+        copy_elements {storeys}
+            a copy of each element in each storey named, in the same place in its plane.
+        define_type, edit_fill_type {operation: NOTDEFINED}
+            a door whose leaf moves in a way that is not known.
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective")
@@ -18644,7 +18651,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         what was not copied: walls are joined anew where they meet (join_walls) and spaces get their boundaries anew. The spatial structure, types and anything but a product are refused. Each element given gets a ref to its
         copy, in the order given; what is copied with it is listed as created too. Since 1.33.0 the copies can be turned by angle
         degrees, counter-clockwise seen from above, about the vertical line through about ([x, y] metres in the storey's plane), as
-        rotate_elements turns, before they are moved by dx, dy, dz; a whole turn turns nothing."""
+        rotate_elements turns, before they are moved by dx, dy, dz; a whole turn turns nothing. Since 1.67.0 storeys lists storeys to
+        copy to, one copy of each element for each: it lies in that storey where the element lies in its own (settle_in), and dx, dy, dz
+        and about are in that storey's plane. The refs come a storey at a time, in the order the storeys are given."""
         dx, dy, dz = _cs_num(op, "dx", 0.0), _cs_num(op, "dy", 0.0), _cs_num(op, "dz", 0.0)
         angle = _cs_num(op, "angle", 0.0, unit="degrees")
         if not math.isfinite(angle):
@@ -18656,7 +18665,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 self.note_once("copy_elements: about given but not used here: without angle the copies are not turned")
         elif turns:
             raise DataspatiumError("about is missing: the copies turn about the vertical line through a point [x, y] (metres) in the storey's plane")
-        given, group = [], []
+        given, group, storeys = [], [], self.copy_storeys(op.get("storeys"))
         for e in self.elements(op):
             if not e.is_a("IfcProduct") or (e.is_a("IfcSpatialStructureElement") and not e.is_a("IfcSpace")) or e.is_a("IfcSpatialZone") or (e.is_a("IfcAnnotation") and not self.is_dimension(e)) or e.is_a("IfcGrid"):
                 raise DataspatiumError("%s #%d %r is not copied: copy_elements copies elements, spaces and dimensions, not other annotations, the site, the building, the storeys, grids or types"
@@ -18673,7 +18682,85 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         for e in group:
             if not self.movable(e):
                 raise DataspatiumError("element %d has no local placement to copy" % e.id())
-        if not (dx or dy or dz or turns):
+        if len(given) * len(storeys) > self.MAX_IDS:
+            raise DataspatiumError("at most %d copies in one step; %d elements to %d storeys make %d" % (self.MAX_IDS, len(given), len(storeys), len(given) * len(storeys)))
+        homes = {e.id(): self.copied_from(e, ids) for e in tops} if storeys != [None] else {}
+        for storey in storeys:
+            if storey is not None and not (dx or dy or dz or turns):
+                here = next((e for e in tops if homes[e.id()] == storey), None)
+                if here is not None:
+                    raise DataspatiumError("%s #%d %r is in storey %s, so the copy would lie on it; leave that storey out of storeys, or give dx, dy or dz"
+                                           % (here.is_a(), here.id(), _ifc_text(here.Name) or "", self.storey_label(storey)))
+            self.copy_group(given, group, tops, homes, storey, (dx, dy, dz), about if turns else None, angle)
+
+    def copy_storeys(self, given):
+        """copy_elements' storeys: the storeys to copy to, each by its name, building/storey, GlobalId, STEP id or ref; [None], the
+        elements' own, for null. One listed twice is refused."""
+        if given is None:
+            return [None]
+        if not isinstance(given, (list, tuple)) or not given:
+            raise DataspatiumError("storeys must be a list of the storeys to copy to, or null for the elements' own")
+        out = []
+        for s in given:
+            if s is None or isinstance(s, bool) or (isinstance(s, str) and not s.strip()):
+                raise DataspatiumError("each of storeys names a storey: its name, building/storey, GlobalId, id or ref")
+            e = self.entity(s) if isinstance(s, int) or s in self.refs else self.storey(s)
+            if not e.is_a("IfcBuildingStorey"):
+                raise DataspatiumError("storeys must name storeys (IfcBuildingStorey), not %s #%d" % (e.is_a(), e.id()))
+            if e in out:
+                raise DataspatiumError("storey %s is listed twice in storeys" % self.storey_label(e))
+            out.append(e)
+        return out
+
+    def copied_from(self, e, ids):
+        """The storey that e, a product to copy to other storeys, lies in; refused where its copy could not lie alone in another: a part
+        of a whole, an opening, a door or a window that is not copied with its whole or its wall, and what is in no storey."""
+        what = "%s #%d %r" % (e.is_a(), e.id(), _ifc_text(getattr(e, "Name", None)) or "")
+        held = next((r.RelatingBuildingElement for r in (getattr(e, "VoidsElements", None) or ())), None) \
+            or next((r.RelatingOpeningElement for r in (getattr(e, "FillsVoids", None) or ())), None) or (None if e.is_a("IfcSpace") else self.whole_of(e))
+        if held is not None and held.id() not in ids:
+            raise DataspatiumError("%s is copied to another storey with what holds it (%s #%d), not alone" % (what, held.is_a(), held.id()))
+        c = self.space_storey(e) if e.is_a("IfcSpace") else self.container(e)
+        if c is not None and c.is_a("IfcSpace"):
+            c = self.space_storey(c)
+        if c is None or not c.is_a("IfcBuildingStorey"):
+            raise DataspatiumError("%s lies in no storey, so it has no place in another storey to be copied to" % what)
+        return c
+
+    def settle_in(self, e, new, storey, copies):
+        """Put new, the copy of e, in a storey: contained there (or in the copy of the space e is in), a space
+        aggregated in it, and referenced in none of the storeys e is referenced in."""
+        import ifcopenshell.guid
+        def swap(name, one, many, to):  # new taken out of the relationship copy_class put it in, and into the one of `to`
+            for r in [r for r in self.m.get_inverse(new) if r.is_a(name) and new in (getattr(r, many) or ())]:
+                rest = [x for x in getattr(r, many) if x != new]
+                if rest:
+                    setattr(r, many, rest)
+                else:
+                    self.m.remove(r)
+            if to is None:
+                return
+            rel = next((r for r in self.m.get_inverse(to) if r.is_a(name) and getattr(r, one) == to), None)
+            if rel is None:
+                self.m.create_entity(name, GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, **{one: to, many: [new]})
+            else:
+                setattr(rel, many, list(getattr(rel, many)) + [new])
+        swap("IfcRelReferencedInSpatialStructure", "RelatingStructure", "RelatedElements", None)
+        if e.is_a("IfcSpace"):
+            whole = self.whole_of(e)
+            if whole is not None and whole.is_a("IfcBuildingStorey"):
+                swap("IfcRelAggregates", "RelatingObject", "RelatedObjects", storey)
+        else:
+            held = next((r.RelatingStructure for r in (getattr(e, "ContainedInStructure", None) or ())), None)
+            if held is not None:
+                swap("IfcRelContainedInSpatialStructure", "RelatingStructure", "RelatedElements", copies.get(held.id()) or storey)
+
+    def copy_group(self, given, group, tops, homes, storey, moved, about, angle):
+        """One copy of each of the elements given (group: with what goes with them, tops: those whose copies bring the others), in their own storeys or in storey, turned
+        by angle about the point `about` (None: not) and moved by (dx, dy, dz)."""
+        dx, dy, dz = moved
+        turns = about is not None
+        if not (dx or dy or dz or turns) and storey is None:
             self.note_once("the copies lie where the elements they were copied from lie: move or mirror them next")
         d = (self.u(dx), self.u(dy), self.u(dz))
         top, copies = int(self.m.get_max_id() or 0), {}
@@ -18689,6 +18776,25 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 pl.PlacementRelTo = host.ObjectPlacement
         self.copy_connections(copies)
         self.owner_copies(top)
+        if storey is not None:
+            for e in tops:
+                new, home = copies[e.id()], homes[e.id()]
+                rel, there = getattr(e.ObjectPlacement, "PlacementRelTo", None), getattr(storey, "ObjectPlacement", None)
+                if rel is not None and there is not None and rel == home.ObjectPlacement and new.ObjectPlacement.is_a("IfcLocalPlacement"):
+                    new.ObjectPlacement.PlacementRelTo = there  # the copy's own place in its storey is the element's in its
+                elif home != storey:
+                    at, own = _cs_placement(getattr(home, "ObjectPlacement", None)), _cs_placement(e.ObjectPlacement)
+                    if at is None or own is None:
+                        raise DataspatiumError("%s #%d has a placement that cannot be laid in another storey" % (e.is_a(), e.id()))
+                    spot = self.matrix_placement(there, _cs_compose(_cs_invert(at), own))
+                    old = new.ObjectPlacement
+                    for r in list(self.m.get_inverse(old)):  # what is placed in the copy stays placed in it
+                        if r.is_a("IfcLocalPlacement") and r.PlacementRelTo == old:
+                            r.PlacementRelTo = spot
+                    new.ObjectPlacement = spot
+                    self.drop(old)
+            for k, new in copies.items():
+                self.settle_in(self.m.by_id(k), new, storey, copies)
         if dx or dy or dz or turns:
             made = list(copies.values())
             for new in made:
@@ -26914,7 +27020,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                           "cable_segment": ("IfcCableSegmentType", "NOTDEFINED"), "cable_fitting": ("IfcCableFittingType", "NOTDEFINED")}
     # The OperationTypes and PartitioningTypes whose geometry IfcOpenShell draws; a window's as (panels, columns, rows).
     DOOR_OPERATIONS = ("SINGLE_SWING_LEFT", "SINGLE_SWING_RIGHT", "DOUBLE_SWING_LEFT", "DOUBLE_SWING_RIGHT", "DOUBLE_DOOR_SINGLE_SWING",
-                       "DOUBLE_DOOR_DOUBLE_SWING", "SLIDING_TO_LEFT", "SLIDING_TO_RIGHT", "DOUBLE_DOOR_SLIDING")
+                       "DOUBLE_DOOR_DOUBLE_SWING", "SLIDING_TO_LEFT", "SLIDING_TO_RIGHT", "DOUBLE_DOOR_SLIDING", "NOTDEFINED")
     WINDOW_PARTITIONS = {"SINGLE_PANEL": (1, 1, 1), "DOUBLE_PANEL_VERTICAL": (2, 2, 1), "DOUBLE_PANEL_HORIZONTAL": (2, 1, 2),
                          "TRIPLE_PANEL_VERTICAL": (3, 3, 1), "TRIPLE_PANEL_HORIZONTAL": (3, 1, 3), "TRIPLE_PANEL_BOTTOM": (3, 2, 2),
                          "TRIPLE_PANEL_TOP": (3, 2, 2), "TRIPLE_PANEL_LEFT": (3, 2, 2), "TRIPLE_PANEL_RIGHT": (3, 2, 2)}
@@ -27098,6 +27204,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         lining shallower than the wall would leave hanging in the air."""
         import ifcopenshell.api.geometry
         operation = str(op.get("operation") or "SINGLE_SWING_LEFT").strip().upper()
+        unknown = operation == "NOTDEFINED"  # 1.67.0: how the leaf moves is not known, and the type says so; drawn closed, as a swinging one is
         if operation not in self.DOOR_OPERATIONS:
             raise DataspatiumError("operation must be one of %s" % ", ".join(self.DOOR_OPERATIONS))
         self.check_enum(t, operation, "OperationType")
@@ -27111,12 +27218,12 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         u = self.u
         panel_y = d - fd
         rep = ifcopenshell.api.geometry.add_door_representation(
-            self.m, context=self.body(), overall_height=u(h), overall_width=u(w), operation_type=operation, unit_scale=self.scale,
+            self.m, context=self.body(), overall_height=u(h), overall_width=u(w), operation_type="SINGLE_SWING_LEFT" if unknown else operation, unit_scale=self.scale,
             lining_properties={"LiningDepth": u(d), "LiningThickness": u(lt), "LiningOffset": 0.0, "LiningToPanelOffsetX": u(self.PANEL_X),
                                "LiningToPanelOffsetY": u(panel_y), "TransomThickness": 0.0, "CasingThickness": 0.0, "ThresholdDepth": u(d),
                                "ThresholdThickness": u(self.THRESHOLD), "ThresholdOffset": 0.0},
             panel_properties={"PanelDepth": u(fd), "FrameDepth": u(fd), "FrameThickness": u(fd)})
-        how = "SLIDING" if "SLIDING" in operation else "DOUBLE_ACTING" if "DOUBLE_SWING" in operation else "SWINGING"
+        how = "NOTDEFINED" if unknown else "SLIDING" if "SLIDING" in operation else "DOUBLE_ACTING" if "DOUBLE_SWING" in operation else "SWINGING"
         panels = [("LEFT", 0.5), ("RIGHT", 0.5)] if "DOUBLE_DOOR" in operation else [("MIDDLE", 1.0)]
         lining = self.lining_properties(t, "IfcDoorLiningProperties", "Lining", LiningDepth=u(d), LiningThickness=u(lt), ThresholdDepth=u(d),
                                         ThresholdThickness=u(self.THRESHOLD), LiningOffset=0.0, ThresholdOffset=0.0,

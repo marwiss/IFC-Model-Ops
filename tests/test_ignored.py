@@ -42,6 +42,10 @@ SAME = {
     ("set_units", "convert"): "false is the default",
     ("set_constituents", "name"): "the set has it already",
     ("set_constituents", "ids"): "the elements have the set already",
+    ("create_coverings", "top"): "the wall's own top",
+    ("create_property_line", "land_id"): "the site has it already",
+    ("update_drawing", "sheet"): "the drawing is on it already",
+    ("update_drawing", "target_scale"): "the drawing has it already",
     ("create_plan_symbols", "replace"): "there is no other program's symbol to replace",
     ("edit_alignment", "start_height"): "the alignment has it already",
 }
@@ -69,8 +73,13 @@ def put(value, path, x):
     return out
 
 
+def in_order(m):
+    return "(" + ",".join(sorted(m.group(1).split(","))) + ")"
+
+
 def text_of(model):
-    lines = (re.sub(r"=IFCOWNERHISTORY\(.*", "=OWNERHISTORY", line) for line in model.to_string().split("\n") if not line.startswith("FILE_"))
+    """The model without what differs between two runs: the owner history, the GlobalIds and the order IfcOpenShell gives a relationship's elements."""
+    lines = (re.sub(r"\((#\d+(?:,#\d+)+)\)", in_order, line) if "=IFCREL" in line else re.sub(r"=IFCOWNERHISTORY\(.*", "=OWNERHISTORY", line) for line in model.to_string().split("\n") if not line.startswith("FILE_"))
     return GUID.sub("GUID", "\n".join(lines))
 
 
@@ -89,7 +98,7 @@ class IgnoredTest(unittest.TestCase):
 
         def trial(text, refs, op):
             m = ifcopenshell.file.from_string(text)
-            other = core.ChangeSet(m)
+            other = core.ChangeSet(m, changeset_id="probe")  # the same GlobalIds in both, so that nothing sorted by them differs
             other.n_created = cs.n_created
             other.refs.update({k: m.by_id(i) for k, i in refs.items()})
             try:
