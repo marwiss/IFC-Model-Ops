@@ -40,7 +40,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.84.0"
+__version__ = "1.85.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1034,7 +1034,7 @@ OPERATION_FIELDS = {
     "set_responsible_party": "organization role user_role designation contact_role contact_person",
     "set_document": "ids name identification location description remove",
     "set_group": "kind name ids predefined_type long_name:200 remove id",
-    "set_approval": "name identifier status:200 level:200 description:200 date ids remove",
+    "set_approval": "name identifier status:200 level:200 description:200 date requested_by given_by ids remove",
     "append_type": "library type",
     "update_type": "id library",
     "change_type": "ids type",
@@ -1177,6 +1177,10 @@ OPERATION_FIELDS = {
     "set_service_life": "ids years source:2000",
     "copy_work_schedule": "schedule name:200 identification:200 description:200 predefined_type progress",
     "edit_property_line": "id outline points further_outlines boundary distances name:200",
+    "edit_port": "port name:200 flow_direction predefined_type system_type object_type:200 at connected",
+    "change_group_class": "ids ifc_class predefined_type object_type:200",
+    "relate_interference": "element other interference_type implied_order name:200 description:200 remove",
+    "set_library": "ids library identification name location remove",
 }
 # ---- the operations' fields: end ----
 
@@ -18855,6 +18859,21 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         is nested goes along when its host is contained elsewhere (contain).
         the walls' joins that a step makes before their turn get the GlobalIds they had before 1.77.0 (settle_joins), and ``named`` and
         ``written`` tell a replay with another version of the core what the steps named (as_written).
+
+    Since 1.85.0 (catalogue 1.74.0):
+
+        edit_port {port, name, flow_direction, predefined_type, system_type, object_type, at, connected}
+            a port that is there changed in place, and with connected the port it is connected to with it (op_edit_port).
+        change_group_class {ids, ifc_class, predefined_type, object_type}
+            systems and groups given another class, such as IfcSystem to IfcDistributionSystem, keeping their GlobalIds.
+        relate_interference {element, other, interference_type, implied_order, name, description, remove}
+            two elements that meet or cross related by an IfcRelInterferesElements (IFC4 and later).
+        set_library {ids, library, identification, name, location, remove}
+            objects and types referred to an entry of a library, such as a product database.
+    and new fields:
+        requested_by and given_by of set_approval, the organisations that ask for an approval and give it (put_approver).
+    and a changed behaviour:
+        set_document keeps the fields left out or null on a reference it reuses, and takes off those given as an empty text.
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
@@ -22803,8 +22822,8 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         return ref
 
     def drop_unused(self, ref):
-        """A library reference nothing uses any more, and then its IfcLibraryInformation when nothing uses that either (in IFC2X3 the
-        information's own list of its references is no use, and its date goes with it)."""
+        """A library reference nothing uses any more, and then its IfcLibraryInformation when nothing uses that either and, in
+        IFC2X3, it lists no other reference (its date goes with it)."""
         info = self.library_info(ref)
         listed = info is not None and getattr(info, "LibraryReference", None) is not None
         if self.m.get_total_inverses(ref) > (1 if listed else 0):
@@ -22812,7 +22831,7 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         if listed:
             info.LibraryReference = [x for x in info.LibraryReference if x != ref] or None
         self.m.remove(ref)
-        if info is not None and not self.m.get_total_inverses(info):
+        if info is not None and not self.m.get_total_inverses(info) and not (listed and info.LibraryReference):
             date = info.VersionDate if info.VersionDate is not None and not isinstance(info.VersionDate, str) else None
             self.m.remove(info)
             if date is not None and not self.m.get_total_inverses(date):
@@ -23649,6 +23668,8 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         for p, flow in flows:
             if p.FlowDirection != flow:
                 p.FlowDirection = flow
+        for r in self.interferences(copy):  # the original's, not the copy's: interfere_copies makes those between copies
+            self.m.remove(r)
         self.unshare_drawings(copy)
         self.share_phases(e, copy)
         return copy
@@ -29124,6 +29145,7 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         the way the originals are joined. A covering in a copied space is in the space's copy."""
         import ifcopenshell.guid
         self.connect_copies(copies)
+        self.interfere_copies(copies)
         twin = lambda e: copies.get(e.id()) if e is not None else None  # noqa: E731
         head = lambda rel: {"GlobalId": ifcopenshell.guid.new(), "OwnerHistory": self.owner, "Name": rel.Name, "Description": rel.Description}  # noqa: E731
         for rel in list(self.m.by_type("IfcRelConnectsElements")):
@@ -29934,7 +29956,8 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         IFC2X3), related to the elements by an IfcRelAssociatesDocument. Such as the detailed plan a site lies in: its address and its
         identity at Lantmäteriet on the IfcSite, the plan itself staying in its own standard. A reference is the model's one of the
         same identification, else of the same location, else of the same name; it is changed in place, so its relation keeps its
-        GlobalId, and a second call adds the elements it is not yet on. With remove true the reference leaves the elements given, and
+        GlobalId, and a second call adds the elements it is not yet on. Since 1.85.0 a field left out or null keeps what a reused
+        reference has, and an empty text takes it off (before, null did). With remove true the reference leaves the elements given, and
         a reference on nothing goes. The STEP id guard (a reference named StepIdGuard) is never touched."""
         import ifcopenshell.guid
         import re
@@ -29972,13 +29995,10 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
             return
         if ref is None:
             ref = self.m.create_entity("IfcDocumentReference")
-        ref.Location = location
-        ref.Name = name
-        if x2:
-            ref.ItemReference = ident
-        else:
-            ref.Identification = ident
-            ref.Description = about
+        for key, attribute, value in (("location", "Location", location), ("name", "Name", name), ("identification", "ItemReference" if x2 else "Identification", ident),
+                                      ("description", None if x2 else "Description", about)):
+            if attribute is not None and op.get(key) is not None:
+                setattr(ref, attribute, value)
         on = {o.id() for rel in rels for o in rel.RelatedObjects}
         new = [e for e in elements if e.id() not in on]
         if new:
@@ -29988,6 +30008,71 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
                 rel = self.m.create_entity("IfcRelAssociatesDocument", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=new, RelatingDocument=ref)
                 self.register(rel, ref=False)
         for e in elements:
+            self.touch(e)
+
+    def op_set_library(self, op):
+        """A reference to an entry of a library outside the model, such as a product in a product database, on any objects and types (1.85.0):
+        an IfcLibraryReference with the entry's identity (Identification; ItemReference in IFC2X3), Name and address (Location), in the
+        IfcLibraryInformation named library (ReferencedLibrary; in IFC2X3 listed in its LibraryReference), related by an
+        IfcRelAssociatesLibrary. The library's reference of the same identification, else of the same location, else of the same name, is
+        changed in place: a field left out or null keeps what it has, and an empty text takes it off. With remove true the reference, or
+        without identification, location and name every one of the library, comes off the objects; a reference on nothing goes, and then its
+        library (drop_unused)."""
+        import ifcopenshell.guid
+        text = lambda key, n=LIMITS["document_text_length"]: str(op.get(key) or "").strip()[:n] or None  # noqa: E731
+        library, name, location, ident = text("library"), text("name"), text("location", LIMITS["location_length"]), text("identification")
+        if not library:
+            raise DataspatiumError("library is required: the name of the library or database the entry is in")
+        if location is not None and not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:\S+$", location):
+            raise DataspatiumError("location must be an address (a URI such as https://...), or null")
+        remove = op.get("remove") is True
+        if not remove and not name and not ident and not location:
+            raise DataspatiumError("name, identification or location is required: say which entry of the library")
+        objects = list({e.id(): e for e in self.elements(op)}.values())
+        for e in objects:
+            if not e.is_a("IfcObjectDefinition"):
+                raise DataspatiumError("#%d is an %s: a library reference goes on objects and types" % (e.id(), e.is_a()))
+        x2 = self.m.schema == "IFC2X3"
+        refs = [r for r in self.m.by_type("IfcLibraryReference") if self.library_info(r) is not None and self.library_of(r) == library]
+        found = [r for r in refs if ident and self.library_code(r) == ident] or [r for r in refs if location and not ident and r.Location == location] \
+            or [r for r in refs if name and not ident and not location and _ifc_text(r.Name) == name]
+        if remove:
+            asked = found if ident or location or name else refs
+            gone, left = {e.id() for e in objects}, {e.id() for e in objects}
+            for rel in [r for r in self.m.by_type("IfcRelAssociatesLibrary") if r.RelatingLibrary in asked]:
+                rest, ref = [o for o in rel.RelatedObjects if o.id() not in gone], rel.RelatingLibrary
+                if len(rest) == len(rel.RelatedObjects):
+                    continue
+                left -= {o.id() for o in rel.RelatedObjects}
+                if rest:
+                    rel.RelatedObjects = rest
+                else:
+                    self.remove_relation(rel)
+                    self.drop_unused(ref)
+            if left == gone:
+                raise DataspatiumError("none of the objects has a reference to that entry of the library %r" % library)
+            for e in objects:
+                self.touch(e)
+            return
+        if found:
+            ref = found[0]
+        else:
+            info = next((x for x in self.m.by_type("IfcLibraryInformation") if _ifc_text(x.Name) == library), None) or self.m.create_entity("IfcLibraryInformation", Name=library)
+            ref = self.m.create_entity("IfcLibraryReference") if x2 else self.m.create_entity("IfcLibraryReference", ReferencedLibrary=info)
+            if x2:
+                info.LibraryReference = list(info.LibraryReference or ()) + [ref]
+        for key, attribute, value in (("location", "Location", location), ("name", "Name", name), ("identification", "ItemReference" if x2 else "Identification", ident)):
+            if op.get(key) is not None:
+                setattr(ref, attribute, value)
+        rels = [r for r in self.m.by_type("IfcRelAssociatesLibrary") if r.RelatingLibrary == ref]
+        on = {o.id() for r in rels for o in r.RelatedObjects}
+        new = [e for e in objects if e.id() not in on]
+        if new and rels:
+            rels[0].RelatedObjects = list(rels[0].RelatedObjects) + new
+            self.touch(rels[0])
+        elif new:
+            self.register(self.m.create_entity("IfcRelAssociatesLibrary", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=new, RelatingLibrary=ref), ref=False)
+        for e in objects:
             self.touch(e)
 
     # -- drawings stored IFC's way (1.37.0, catalogue 1.33.0)
@@ -31400,6 +31485,92 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
             units.Units = list(units.Units) + [made]
         self.notes.append("the model's currency is set to %s" % code)
 
+    REGROUPED = ("IfcGroup", "IfcSystem", "IfcDistributionSystem", "IfcDistributionCircuit", "IfcBuildingSystem", "IfcBuiltSystem")
+
+    def op_change_group_class(self, op):
+        """Systems and groups given another class of REGROUPED in place (1.85.0), such as another program's IfcSystem made an
+        IfcDistributionSystem: the STEP id, GlobalId, name, members, buildings served, parts and wholes stay (reclass). Checked before
+        anything changes, as create_group checks a new one: that the schema has the class, that each member is one the class groups
+        (group_member_rule), in no other distribution system of the type, and that its wholes and parts take it (group_parent), as they are
+        once all the groups named have the class. predefined_type and object_type as create_group takes them."""
+        given = str(op.get("ifc_class") or "").strip()
+        cls = next((c for c in self.REGROUPED if c.lower() == given.lower()), None)
+        if cls is None:
+            raise DataspatiumError("ifc_class must be one of %s, not %r" % (", ".join(self.REGROUPED), given))
+        schema = self.schema_def()
+        if _ifc_declaration(schema, cls) is None or (cls == "IfcBuildingSystem" and self.built_system() == "IfcBuiltSystem"):
+            raise DataspatiumError("%s has no %s; %s" % (schema.name(), cls, "upgrade the model to IFC4 or IFC 4.3 first" if self.m.schema == "IFC2X3" else "make it an %s" % self.built_system()))
+        predefined, object_type = str(op.get("predefined_type") or "").strip().upper() or None, str(op.get("object_type") or "").strip()[:self.IFC_TEXT] or None
+        decl = self.check_class(cls)
+        if predefined and not self.class_value(decl, predefined):
+            raise DataspatiumError("%s has no PredefinedType in %s; leave predefined_type null" % (cls, schema.name()))
+        groups = list({g.id(): g for g in self.elements(op)}.values())
+        ids = {g.id() for g in groups}
+        classes, never, words = self.group_member_rule(cls, predefined)
+        has = {a.name() for a in decl.all_attributes()}
+        flows = ("IfcDistributionSystem", "IfcDistributionCircuit")
+        for g in groups:
+            label = "%s #%d %r" % (g.is_a(), g.id(), _ifc_text(getattr(g, "Name", None)) or "")
+            if g.is_a() not in self.REGROUPED or self.drawing_group(g):
+                raise DataspatiumError("%s is no system or group whose class changes; it takes one of %s" % (label, ", ".join(self.REGROUPED)))
+            if predefined == "USERDEFINED" and not object_type and not _ifc_text(g.ObjectType):
+                raise DataspatiumError("predefined_type USERDEFINED needs object_type, the name of the user-defined type")
+            if cls != "IfcGroup" and g.is_a() == "IfcGroup":
+                same = [x for x in self.m.by_type("IfcSystem") if x.id() not in ids and self.group_family(x.is_a()) == "IfcSystem" and _ifc_text(x.Name) == _ifc_text(g.Name)]
+                if same:
+                    raise DataspatiumError("the model has an %s named %r already (#%d); rename one of them first (set_attributes)" % (same[0].is_a(), _ifc_text(g.Name) or "", same[0].id()))
+            wrong, rels = [], g.IsGroupedBy or ()
+            kind = predefined or (g.PredefinedType if g.is_a() in flows else None)
+            for x in [x for r in (rels if isinstance(rels, (list, tuple)) else [rels]) for x in r.RelatedObjects or ()]:
+                if not self.of_class(x, classes) or self.of_class(x, never):
+                    wrong.append("%s #%d %r" % (x.is_a(), x.id(), _ifc_text(getattr(x, "Name", None)) or ""))
+                elif cls in flows:
+                    if x.is_a("IfcDistributionPort"):
+                        self.port_free(x, g)
+                    for r in getattr(x, "HasAssignments", None) or ():
+                        o = r.RelatingGroup if r.is_a("IfcRelAssignsToGroup") else None
+                        if o is None or o.id() == g.id():
+                            continue
+                        if x.is_a("IfcDistributionPort") and o.id() in ids:
+                            raise DataspatiumError("port #%d %r is in the %s %r already: a port is directly in one distribution system at most" % (
+                                x.id(), _ifc_text(x.Name) or "", o.is_a(), _ifc_text(o.Name) or ""))
+                        theirs = predefined or getattr(o, "PredefinedType", None) if o.id() in ids else getattr(o, "PredefinedType", None) if o.is_a("IfcDistributionSystem") else None
+                        if kind not in (None, "NOTDEFINED", "USERDEFINED") and theirs == kind:
+                            raise DataspatiumError("%s is in the %s %r of the type %s already: an element is in one distribution system or circuit of a type at most" % (
+                                "%s #%d %r" % (x.is_a(), x.id(), _ifc_text(getattr(x, "Name", None)) or ""), o.is_a(), _ifc_text(o.Name) or "", kind))
+            if wrong:
+                raise DataspatiumError("%s cannot become an %s: %s; take %s out of it first (set_group with remove): %s" % (
+                    label, cls, words, "one member" if len(wrong) == 1 else "%d members" % len(wrong), _ifc_list(wrong, 5)))
+            parts = [x for r in (getattr(g, "IsDecomposedBy", None) or ()) if r.is_a("IfcRelAggregates") for x in r.RelatedObjects or ()]
+            for whole, part, how in [(w, g, how) for w, how, _ in self.group_places(g)] + [(g, x, "part") for x in parts]:
+                wcls, pcls = cls if whole.id() in ids else whole.is_a(), cls if part.id() in ids else part.is_a()
+                fits = (how == "member" and (wcls == "IfcGroup" or (wcls == pcls == "IfcZone"))) or (how == "part" and (
+                    (wcls in flows and pcls in flows) or (wcls == pcls and wcls in ("IfcBuiltSystem", "IfcBuildingSystem"))))
+                if not fits:
+                    raise DataspatiumError("%s cannot become an %s: IFC does not put an %s in an %s, as %s #%d %r is a %s of %s #%d %r; name both, or take the one out of the other first (set_group_parent)" % (
+                        label, cls, pcls, wcls, part.is_a(), part.id(), _ifc_text(part.Name) or "", how, whole.is_a(), whole.id(), _ifc_text(whole.Name) or ""))
+        fills = {g.id(): self.class_fills(g, decl) for g in groups}
+        for g in groups:
+            label, lost = "%s #%d %r" % (g.is_a(), g.id(), _ifc_text(g.Name) or ""), []
+            for k in ("LongName", "PredefinedType"):
+                v = getattr(g, k, None)
+                if v and v != "NOTDEFINED" and (k not in has or (k == "PredefinedType" and predefined is None and v not in (_ifc_enum_items(decl) or ()))):
+                    lost.append("%s %s" % (k, _ifc_text(v)))
+            if g.is_a() != cls:
+                g = self.reclass(g, cls, fills[g.id()])
+            if object_type:
+                g.ObjectType = object_type
+            if predefined:
+                self.predefined(g, predefined)
+            if lost:
+                self.note_once("%s became an %s, which has no place for its %s" % (label, cls, " and ".join(lost)))
+            self.refit_sets(g)
+            self.touch(g)
+            for r in self.m.get_inverse(g):
+                if r.is_a("IfcRelAssignsToGroup") and r.RelatingGroup == g:
+                    for x in r.RelatedObjects:
+                        self.touch(x)
+
     def op_set_asset(self, op):
         """The facts of an asset or an inventory (create_group makes them, set_group gives them members): for an IfcAsset its
         Identification, Owner, User, IncorporationDate and the values, each an IfcCostValue of an IfcMonetaryMeasure in the project's
@@ -31853,18 +32024,7 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
                 other = held[0].RelatedPort if held[0].RelatingPort.id() == p.id() else held[0].RelatingPort
                 raise DataspatiumError("%s is connected to %s already: a port connects to one other port at most; take that connection away first (connect_ports with remove true)" % (
                     self.port_label(p), self.port_label(other)))
-        fa, fb = (str(getattr(p, "FlowDirection", None) or "NOTDEFINED") for p in (a, b))
-        if fa == fb and fa in ("SOURCE", "SINK"):
-            raise DataspatiumError("both ports are %s: a SOURCE connects to a SINK" % fa)
-        if "NOTDEFINED" not in (fa, fb) and (fa == "SOURCEANDSINK") != (fb == "SOURCEANDSINK"):
-            raise DataspatiumError("%s flows %s and %s %s: a port that flows both ways (SOURCEANDSINK) connects to another that does" % (
-                self.port_label(a), fa, self.port_label(b), fb))
-        if self.m.schema != "IFC2X3":
-            for attribute, what in (("PredefinedType", "kind"), ("SystemType", "system type")):
-                va, vb = getattr(a, attribute, None), getattr(b, attribute, None)
-                if va and vb and va not in ("NOTDEFINED", "USERDEFINED") and vb not in ("NOTDEFINED", "USERDEFINED") and va != vb:
-                    raise DataspatiumError("%s is of the %s %s and %s of %s: the ports of a connection are of one %s" % (
-                        self.port_label(a), what, va, self.port_label(b), vb, what))
+        fa, fb = self.fit_ports(a, b)
         realizing = None
         if op.get("realizing_element") not in (None, ""):
             realizing = self.entity(op.get("realizing_element"))
@@ -31876,6 +32036,185 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         self.register(rel, ref=False)
         self.touch(a)
         self.touch(b)
+
+    def fit_ports(self, a, b, given=None):
+        """(FlowDirection of a, of b) of two ports that a connection joins, refused when their flows or, in IFC4 and later, their kinds or
+        system types do not go together (op_connect_ports). given is {attribute: value} that a is about to get (edit_port)."""
+        now = lambda p, k: (given or {}).get(k, getattr(p, k, None)) if p == a else getattr(p, k, None)  # noqa: E731
+        fa, fb = (str(now(p, "FlowDirection") or "NOTDEFINED") for p in (a, b))
+        if fa == fb and fa in ("SOURCE", "SINK"):
+            raise DataspatiumError("both ports are %s: a SOURCE connects to a SINK" % fa)
+        if "NOTDEFINED" not in (fa, fb) and (fa == "SOURCEANDSINK") != (fb == "SOURCEANDSINK"):
+            raise DataspatiumError("%s flows %s and %s %s: a port that flows both ways (SOURCEANDSINK) connects to another that does" % (
+                self.port_label(a), fa, self.port_label(b), fb))
+        if self.m.schema != "IFC2X3":
+            for attribute, what in (("PredefinedType", "kind"), ("SystemType", "system type")):
+                va, vb = now(a, attribute), now(b, attribute)
+                if va and vb and va not in ("NOTDEFINED", "USERDEFINED") and vb not in ("NOTDEFINED", "USERDEFINED") and va != vb:
+                    raise DataspatiumError("%s is of the %s %s and %s of %s: the ports of a connection are of one %s" % (
+                        self.port_label(a), what, va, self.port_label(b), vb, what))
+        return fa, fb
+
+    def op_edit_port(self, op):
+        """A port that is there already changed in place (1.85.0): its name, FlowDirection, and in IFC4 and later its PredefinedType, SystemType
+        and ObjectType, and its place (at, metres in its element's own coordinates). null keeps what it has. A connected port must still go
+        with the port it is connected to (fit_ports); with connected true that port gets the counterpart in the same step: the opposite
+        flow, and the same kind and system type. The connection is turned when the flow asks for it (its RelatingPort is where the flow
+        comes from), and a port with a new flow or place is aimed as create_port aims one (aim_port)."""
+        p = self.entity(op.get("port"))
+        if not p.is_a("IfcDistributionPort"):
+            raise DataspatiumError("%s must name a port (IfcDistributionPort, as create_port makes one), not the %s #%d %r" % ("port", p.is_a(), p.id(), _ifc_text(getattr(p, "Name", None)) or ""))
+        text = lambda key: str(op.get(key) or "").strip()  # noqa: E731
+        if all(op.get(k) is None for k in ("name", "flow_direction", "predefined_type", "system_type", "object_type", "at")):
+            raise DataspatiumError("give name, flow_direction, predefined_type, system_type, object_type or at: nothing would change")
+        name = text("name")[:self.IFC_TEXT]
+        if op.get("name") is not None and not name:
+            raise DataspatiumError("a port needs a name, such as In, Out or Supply")
+        flow = text("flow_direction").upper() or None
+        if flow is not None and flow not in self.FLOW_DIRECTIONS:
+            raise DataspatiumError("flow_direction must be one of %s, not %r" % (", ".join(self.FLOW_DIRECTIONS), op.get("flow_direction")))
+        predefined, system_type, object_type = text("predefined_type").upper() or None, text("system_type").upper() or None, text("object_type")[:self.IFC_TEXT] or None
+        if self.m.schema == "IFC2X3" and (predefined or system_type):
+            raise DataspatiumError("IFC2X3's IfcDistributionPort has no PredefinedType or SystemType (IFC4 added them); leave predefined_type and system_type null")
+        at = op.get("at")
+        if at is not None:
+            if (not isinstance(at, (list, tuple)) or len(at) != 3
+                    or not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in at)):
+                raise DataspatiumError("at must be [x, y, z], metres in the element's own coordinates, or null for the place it has")
+            if any(abs(v) > self.MAX_DEPTH for v in at):
+                raise DataspatiumError("at lies at most %g m from the element's origin" % self.MAX_DEPTH)
+        e = self.port_owner(p)
+        if at is not None and getattr(e, "ObjectPlacement", None) is None:
+            raise DataspatiumError("%s is on no element with a placement, so it cannot be placed at %s; leave at null" % (self.port_label(p), list(at)))
+        rel = next(iter(self.port_links(p)), None)
+        other = None if rel is None else rel.RelatedPort if rel.RelatingPort == p else rel.RelatingPort
+        both = op.get("connected") is True
+        if both and other is None:
+            raise DataspatiumError("%s is connected to no port; leave connected null" % self.port_label(p))
+        before = p.ObjectType
+        if object_type:
+            p.ObjectType = object_type  # USERDEFINED needs it
+        new = {}
+        try:
+            for attribute, value in (("FlowDirection", flow), ("PredefinedType", predefined), ("SystemType", system_type)):
+                if value is not None and (attribute == "FlowDirection" or self.check_enum(p, value, attribute)):
+                    new[attribute] = value
+            if other is not None and not both:
+                self.fit_ports(p, other, new)
+        except DataspatiumError:
+            p.ObjectType = before
+            raise
+        if name:
+            p.Name = name
+        for attribute, value in new.items():
+            setattr(p, attribute, value)
+        if both and new:
+            for attribute, value in new.items():
+                setattr(other, attribute, self.OTHER_WAY.get(value, "NOTDEFINED") if attribute == "FlowDirection" else value)
+            if new.get("PredefinedType") == "USERDEFINED" and not _ifc_text(other.ObjectType):
+                other.ObjectType = p.ObjectType
+        if rel is not None and "FlowDirection" in new:
+            if rel.RelatingPort.FlowDirection == "SINK" or rel.RelatedPort.FlowDirection == "SOURCE":
+                rel.RelatingPort, rel.RelatedPort = rel.RelatedPort, rel.RelatingPort
+        if at is not None:
+            where = [self.u(c) for c in at]
+            if self.movable(p):
+                turn = _cs_compose(_cs_invert(_cs_placement(e.ObjectPlacement)), _cs_placement(p.ObjectPlacement))
+                pl = self.own(p, "ObjectPlacement")
+                pl.PlacementRelTo = e.ObjectPlacement
+                self.set_local(pl, [turn[0], turn[1], turn[2], where])
+            else:
+                p.ObjectPlacement = self.placement(e.ObjectPlacement, *where)
+        for x in [p] + ([other] if both else []):
+            owner, m = self.port_owner(x), _cs_placement(getattr(x, "ObjectPlacement", None))
+            if owner is not None and m is not None and ("FlowDirection" in new or (at is not None and x == p)):
+                self.aim_port(x, self.port_way(owner, [c * self.scale for c in m[3]]))
+            self.touch(x)
+            if owner is not None:
+                self.touch(owner)
+        if at is not None and other is not None:
+            here, there = _cs_placement(p.ObjectPlacement), _cs_placement(getattr(other, "ObjectPlacement", None))
+            gap = math.dist(here[3], there[3]) * self.scale if there is not None else 0.0
+            if gap >= 0.002:
+                self.note_once("%s now lies %.3f m from %s, which it is connected to" % (self.port_label(p), gap, self.port_label(other)))
+
+    # -- two elements that meet or cross (1.85.0): IfcRelInterferesElements, IFC4 and later
+    def interferences(self, e):
+        """The relationships that say an element meets or crosses another (either way round)."""
+        return list({r.id(): r for k in ("InterferesElements", "IsInterferedByElements") for r in (getattr(e, k, None) or ())}.values())
+
+    def op_relate_interference(self, op):
+        """Two elements that meet or cross related by an IfcRelInterferesElements (1.85.0), such as a wall and the pipe through it, or a
+        proposed hole and what it is for, or with remove true their relationship taken away. element is the RelatingElement and other the
+        RelatedElement. interference_type is IFC's InterferenceType, a text; implied_order says whose shape gives way: true the
+        relating element's, false either's, null UNKNOWN. A pair has one relationship of a type: a second call
+        changes that one, whichever way round it was written, and an unnamed one takes the type given. It goes with either element."""
+        import ifcopenshell.guid
+        if _ifc_declaration(self.schema_def(), "IfcRelInterferesElements") is None:
+            raise DataspatiumError("IFC2X3 has no IfcRelInterferesElements (IFC4 added it); upgrade the model to IFC4 or IFC 4.3 first")
+        a, b = self.entity(op.get("element")), self.entity(op.get("other"))
+        spatial = self.m.schema != "IFC4"  # IFC 4.3's IfcInterferenceSelect takes spatial elements too
+        for x, key in ((a, "element"), (b, "other")):
+            if not (x.is_a("IfcElement") or (spatial and x.is_a("IfcSpatialElement"))):
+                raise DataspatiumError("%s must name an element%s, not the %s #%d %r" % (key, " or a spatial element" if spatial else "", x.is_a(), x.id(), _ifc_text(getattr(x, "Name", None)) or ""))
+        if a == b:
+            raise DataspatiumError("an element cannot interfere with itself")
+        kind = str(op.get("interference_type") or "").strip()[:self.IFC_TEXT] or None
+        name, description = (str(op.get(k) or "").strip()[:self.IFC_TEXT] or None for k in ("name", "description"))
+        order = op.get("implied_order")
+        if order not in (None, True, False):
+            raise DataspatiumError("implied_order must be true, false or null")
+        between = [r for r in self.interferences(a) if b in (r.RelatingElement, r.RelatedElement)]
+        same = [r for r in between if _ifc_text(r.InterferenceType) == (kind or "")]
+        if op.get("remove") is True:
+            gone = same if kind else between
+            if not gone:
+                raise DataspatiumError("%s and %s are not related as interfering%s" % (self.element_label(a), self.element_label(b), " by %s" % kind if kind else ""))
+            for r in gone:
+                self.remove_relation(r)
+            self.touch(a)
+            self.touch(b)
+            return
+        if kind and not same:
+            same = [r for r in between if not _ifc_text(r.InterferenceType)]
+        elif not kind and not same and len(between) == 1:
+            same = between
+        elif not kind and not same and between:
+            raise DataspatiumError("%s and %s are related as interfering in %d ways (%s): give interference_type" % (
+                self.element_label(a), self.element_label(b), len(between), ", ".join(sorted(_ifc_text(r.InterferenceType) for r in between))))
+        if same:
+            rel = same[0]
+            if order is not None:
+                rel.ImpliedOrder = order
+                if rel.RelatingElement != a:
+                    rel.RelatingElement, rel.RelatedElement = a, b
+            self.touch(rel)
+        else:
+            rel = self.m.create_entity("IfcRelInterferesElements", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingElement=a, RelatedElement=b,
+                                       ImpliedOrder="UNKNOWN" if order is None else order)
+            self.register(rel, ref=False)
+        for attribute, value in (("InterferenceType", kind), ("Name", name), ("Description", description)):
+            if value is not None:
+                setattr(rel, attribute, value)
+        self.touch(a)
+        self.touch(b)
+
+    def interfere_copies(self, copies):
+        """The interferences between two elements copied together made between their copies too, with the same facts; one with an element
+        that was not copied is not the copy's (copy_class)."""
+        import ifcopenshell.guid
+        import ifcopenshell.util.element
+        done = set()
+        for old in list(copies):
+            for r in self.interferences(self.m.by_id(old)):
+                a, b = copies.get(r.RelatingElement.id()), copies.get(r.RelatedElement.id())
+                if r.id() in done or a is None or b is None:
+                    continue
+                done.add(r.id())
+                facts = {k: v for k, v in r.get_info(recursive=False).items() if k not in ("id", "type", "GlobalId", "OwnerHistory", "RelatingElement", "RelatedElement") and v is not None}
+                if facts.get("InterferenceGeometry") is not None:
+                    facts["InterferenceGeometry"] = ifcopenshell.util.element.copy_deep(self.m, facts["InterferenceGeometry"])
+                self.register(self.m.create_entity("IfcRelInterferesElements", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingElement=a, RelatedElement=b, **facts), ref=False)
 
     @staticmethod
     def ports_of(e):
@@ -31892,7 +32231,9 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         without one by its name, and changed in place: a second call adds objects and changes the status, level, description or
         date given. IFC2X3 needs an identifier and a date (ApprovalDateTime, an IfcCalendarDate); the identifier is then the name
         when none is given. With remove true the objects given leave it, and an approval that approves nothing goes with its
-        relations. No person is written: who approved is the server's journal and signature (ADR 0039 at Dataregium)."""
+        relations. No person is written: who approved is the server's journal and signature (ADR 0039 at Dataregium). Since 1.85.0
+        requested_by and given_by name the organisations that ask for the approval and give it (RequestingApproval and GivingApproval;
+        IFC2X3 has an IfcApprovalActorRelationship with the role instead, put_approver); null keeps, an empty text takes it off."""
         import ifcopenshell.guid
         text = lambda key, n=200: str(op.get(key) or "").strip()[:n] or None  # noqa: E731
         name = text("name")
@@ -31930,6 +32271,8 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
                 return
             self.deleted.append(self.record(approval))
             old = getattr(approval, "ApprovalDateTime", None) if x2 else None
+            for key in self.APPROVERS:
+                self.put_approver(approval, key, None)
             self.m.remove(approval)
             self.drop_date(old)
             return
@@ -31959,6 +32302,9 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
                     self.drop_date(old)
                 else:
                     approval.TimeOfApproval = date + "T00:00:00"
+        for key in self.APPROVERS:
+            if op.get(key) is not None:
+                self.put_approver(approval, key, text(key))
         on = {o.id() for r in rels for o in r.RelatedObjects}
         new = [e for e in objects if e.id() not in on]
         if new:
@@ -31970,6 +32316,30 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
                 self.register(rel, ref=False)
         for e in objects:
             self.touch(e)
+
+    # set_approval's parties: the attribute, and the role that says it in IFC2X3, whose IfcApproval has neither
+    APPROVERS = {"requested_by": ("RequestingApproval", "Requesting approval"), "given_by": ("GivingApproval", "Giving approval")}
+
+    def put_approver(self, approval, key, name):
+        """An approval's requesting or giving organisation by its name, None for none; the one it had goes when nothing else uses it."""
+        attribute, words = self.APPROVERS[key]
+        if self.m.schema != "IFC2X3":
+            old = getattr(approval, attribute)
+            if name and _ifc_text(getattr(self.party_of(old), "Name", None)) == name:
+                return
+            setattr(approval, attribute, self.organisation(name) if name else None)
+            self.party_unused([old])
+            return
+        rels = [r for r in self.m.by_type("IfcApprovalActorRelationship") if r.Approval == approval and r.Role is not None and _ifc_text(r.Role.UserDefinedRole) == words]
+        if name and any(_ifc_text(getattr(self.party_of(r.Actor), "Name", None)) == name for r in rels):
+            return
+        for r in rels:
+            old = [r.Actor, r.Role]
+            self.m.remove(r)
+            self.party_unused(old)
+        if name:
+            self.m.create_entity("IfcApprovalActorRelationship", Actor=self.organisation(name), Approval=approval,
+                                 Role=self.m.create_entity("IfcActorRole", Role="USERDEFINED", UserDefinedRole=words))
 
     # -- renovation: an element's status and the phases of the work (1.39.0, catalogue 1.35.0)
     ELEMENT_STATUSES = ("NEW", "EXISTING", "DEMOLISH", "TEMPORARY", "OTHER", "NOTKNOWN", "UNSET")  # PEnum_ElementStatus, IFC4 and later

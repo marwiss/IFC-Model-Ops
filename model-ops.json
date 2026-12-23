@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.73.0",
+  "catalogue": "1.74.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -619,6 +619,10 @@
     "group_classes": {
       "values": ["IfcGroup", "IfcSystem", "IfcZone", "IfcDistributionSystem", "IfcDistributionCircuit", "IfcBuildingSystem", "IfcBuiltSystem", "IfcStructuralAnalysisModel", "IfcAsset", "IfcInventory"],
       "where": "create_group: ifc_class, each in the schemas that have it (IfcDistributionSystem, IfcDistributionCircuit and IfcBuildingSystem IFC4 and later, IfcBuildingSystem deprecated in IFC 4.3 for IfcBuiltSystem) (catalogue 1.45.0)"
+    },
+    "regrouped_classes": {
+      "values": ["IfcGroup", "IfcSystem", "IfcDistributionSystem", "IfcDistributionCircuit", "IfcBuildingSystem", "IfcBuiltSystem"],
+      "where": "The classes change_group_class changes between: IFC2X3 has IfcGroup and IfcSystem, IFC4 has IfcBuildingSystem, IFC 4.3 IfcBuiltSystem."
     },
     "flow_directions": {
       "values": ["SOURCE", "SINK", "SOURCEANDSINK", "NOTDEFINED"],
@@ -4677,7 +4681,7 @@
       "ref": "none",
       "server": true,
       "summary": "Refer elements to a document outside the model, such as the detailed plan a site lies in.",
-      "description": "Refer elements, types or the spatial structure (ids or refs) to a document that stays outside the model: location is its address (a URI such as https://...), identification its identity in its register (such as the plan's designation), name its title and description what it is; null when not known, and never guessed. Give at least one of name, identification and location. Such as the detailed plan on the IfcSite: the plan stays a plan in its own standard, and the model only points at it. Written in IFC as an IfcDocumentReference related to the elements by an IfcRelAssociatesDocument (ItemReference for identification in IFC2X3, which has no description). The model's reference of the same identification, else of the same location, else of the same name, is changed in place, so a second call adds elements and changes the reference's fields. With remove true the reference comes off the elements given, and a reference on nothing any more is removed.",
+      "description": "Refer elements, types or the spatial structure (ids or refs) to a document that stays outside the model: location is its address (a URI such as https://...), identification its identity in its register (such as the plan's designation), name its title and description what it is; null when not known, and never guessed. Since catalogue 1.74.0 a field left out or null keeps what the reference has already, and an empty text takes it off. Give at least one of name, identification and location. Such as the detailed plan on the IfcSite: the plan stays a plan in its own standard, and the model only points at it. Written in IFC as an IfcDocumentReference related to the elements by an IfcRelAssociatesDocument (ItemReference for identification in IFC2X3, which has no description). The model's reference of the same identification, else of the same location, else of the same name, is changed in place, so a second call adds elements and changes the reference's fields. With remove true the reference comes off the elements given, and a reference on nothing any more is removed.",
       "operation": {
         "type": "object",
         "properties": {
@@ -4690,11 +4694,11 @@
           },
           "name": {"type": ["string", "null"], "maxLength": 255},
           "identification": {"type": ["string", "null"], "maxLength": 255},
-          "location": {"type": ["string", "null"], "maxLength": 2000, "pattern": "^[a-zA-Z][a-zA-Z0-9+.-]*:\\S+$"},
+          "location": {"type": ["string", "null"], "maxLength": 2000, "pattern": "^([a-zA-Z][a-zA-Z0-9+.-]*:\\S+)?$"},
           "description": {"type": ["string", "null"], "maxLength": 255},
           "remove": {"type": "boolean"}
         },
-        "required": ["tool", "ids", "name", "identification", "location", "description"],
+        "required": ["tool", "ids"],
         "additionalProperties": false
       },
       "tool": {
@@ -4832,7 +4836,7 @@
       "ref": "none",
       "server": true,
       "summary": "Approve or release objects under a name, such as a control area released for construction, with a status, level and date.",
-      "description": "Relate objects (ids or refs: elements, spaces, zones, storeys) to an approval (IfcApproval) by an IfcRelAssociatesApproval: name is the approval's name, such as Release of control area B2; identifier its identifier, such as a number in the project's register, or null; status its status in the project's words, such as Released, Approved or Not approved, or null; level its level, such as a maturity level (MMI 400) or the purpose it is approved for, or null; description a longer text, or null; date the day of the approval as YYYY-MM-DD, or null. IFC2X3 needs a date, and takes the name as the identifier when none is given. The model's approval of the identifier, or without one of the name, is changed in place, so a second call adds objects and changes the status, level, description or date given. With remove true the objects given leave the approval, and an approval that approves nothing is removed with its relations. No person is written: who approved is the server's journal and signature. A control area is best a zone (set_group) whose GlobalId the approval names.",
+      "description": "Relate objects (ids or refs: elements, spaces, zones, storeys) to an approval (IfcApproval) by an IfcRelAssociatesApproval: name is the approval's name, such as Release of control area B2; identifier its identifier, such as a number in the project's register, or null; status its status in the project's words, such as Released, Approved or Not approved, or null; level its level, such as a maturity level (MMI 400) or the purpose it is approved for, or null; description a longer text, or null; date the day of the approval as YYYY-MM-DD, or null. IFC2X3 needs a date, and takes the name as the identifier when none is given. The model's approval of the identifier, or without one of the name, is changed in place, so a second call adds objects and changes the status, level, description or date given. With remove true the objects given leave the approval, and an approval that approves nothing is removed with its relations. requested_by and given_by (catalogue 1.74.0) are the organisations that ask for the approval and give it (RequestingApproval and GivingApproval; in IFC2X3 an IfcApprovalActorRelationship with that role), by name, the model's or new ones; null keeps, and an empty text takes one off. No person is written: who approved is the server's journal and signature. A control area is best a zone (set_group) whose GlobalId the approval names.",
       "operation": {
         "type": "object",
         "properties": {
@@ -4864,6 +4868,8 @@
             "type": ["string", "null"],
             "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
           },
+          "requested_by": {"type": ["string", "null"], "maxLength": 200},
+          "given_by": {"type": ["string", "null"], "maxLength": 200},
           "ids": {
             "type": "array",
             "items": {
@@ -4902,6 +4908,8 @@
           "date": {
             "type": ["string", "null"]
           },
+          "requested_by": {"type": ["string", "null"]},
+          "given_by": {"type": ["string", "null"]},
           "ids": {
             "type": "array",
             "items": {
@@ -4916,8 +4924,8 @@
       "limits": ["max_ids", "text_length"],
       "examples": [
         {
-          "tool": {"name": "Release of control area B2", "identifier": "KO-B2", "status": "Released", "level": "MMI 400", "description": null, "date": "2026-12-07", "ids": ["2X4tPa9Hj0VvKm1QzR7cLd"], "remove": null},
-          "operation": {"tool": "set_approval", "name": "Release of control area B2", "identifier": "KO-B2", "status": "Released", "level": "MMI 400", "description": null, "date": "2026-12-07", "ids": ["2X4tPa9Hj0VvKm1QzR7cLd"]}
+          "tool": {"name": "Release of control area B2", "identifier": "KO-B2", "status": "Released", "level": "MMI 400", "description": null, "date": "2026-12-07", "requested_by": "Example Contractors", "given_by": "Example Properties", "ids": ["2X4tPa9Hj0VvKm1QzR7cLd"], "remove": null},
+          "operation": {"tool": "set_approval", "name": "Release of control area B2", "identifier": "KO-B2", "status": "Released", "level": "MMI 400", "description": null, "date": "2026-12-07", "requested_by": "Example Contractors", "given_by": "Example Properties", "ids": ["2X4tPa9Hj0VvKm1QzR7cLd"]}
         }
       ]
     },
@@ -15428,6 +15436,185 @@
         {
           "tool": {"id": "new-43", "outline": null, "points": null, "further_outlines": null, "boundary": "new-42", "distances": [4.5, 6, 4.5, 4.5], "name": null},
           "operation": {"tool": "edit_property_line", "id": "new-43", "boundary": "new-42", "distances": [4.5, 6, 4.5, 4.5]}
+        }
+      ]
+    },
+    {
+      "name": "edit_port",
+      "since": "1.85.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Change a port that is there: its flow direction, kind, system type, name or place, and with it the port it is connected to.",
+      "description": "Change an existing port (IfcDistributionPort, named by port: its id, GlobalId or ref) in place: name, flow_direction (SOURCE, SINK, SOURCEANDSINK or NOTDEFINED), predefined_type (IfcDistributionPortTypeEnum, such as DUCT or PIPE; USERDEFINED with object_type), system_type (IfcDistributionSystemEnum, such as HEATING), object_type and at, [x, y, z] metres in its element's own coordinates. null keeps what the port has; give at least one. IFC2X3's port has neither predefined_type nor system_type and refuses them. A connected port must still go with the port it is connected to, as connect_ports has it: a SOURCE with a SINK, one kind and one system type. With connected true the port it is connected to gets the counterpart in the same step: the opposite flow, and the same kind and system type; without it a change that no longer goes with that port is refused. The connection (IfcRelConnectsPorts) is turned when the flow asks for it, so that it still runs from the source to the sink. A port with a new flow or place is turned as create_port turns a new one: its Axis points the way the flow goes. A connected port that at moves away from the port it is connected to stays connected, and a note says how far apart they are.",
+      "operation": {
+        "type": "object",
+        "description": "port names a port; at least one of name, flow_direction, predefined_type, system_type, object_type and at is given; predefined_type and system_type are null in IFC2X3; connected true needs a connected port.",
+        "properties": {
+          "tool": {"const": "edit_port"},
+          "port": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "name": {"type": ["string", "null"], "maxLength": 200, "pattern": "\\S"},
+          "flow_direction": {"type": ["string", "null"], "enum": ["SOURCE", "SINK", "SOURCEANDSINK", "NOTDEFINED", null], "x-enum": "flow_directions"},
+          "predefined_type": {"type": ["string", "null"], "pattern": "^[A-Z][A-Z0-9_]*$"},
+          "system_type": {"type": ["string", "null"], "pattern": "^[A-Z][A-Z0-9_]*$"},
+          "object_type": {"type": ["string", "null"], "maxLength": 200},
+          "at": {"type": ["array", "null"], "items": {"type": "number", "minimum": -200, "maximum": 200}, "minItems": 3, "maxItems": 3},
+          "connected": {"type": ["boolean", "null"]}
+        },
+        "required": ["tool", "port"],
+        "additionalProperties": false,
+        "minProperties": 3
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "port": {"type": ["integer", "string"]},
+          "name": {"type": ["string", "null"]},
+          "flow_direction": {"type": ["string", "null"]},
+          "predefined_type": {"type": ["string", "null"]},
+          "system_type": {"type": ["string", "null"]},
+          "object_type": {"type": ["string", "null"]},
+          "at": {"type": ["array", "null"], "items": {"type": "number"}},
+          "connected": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": ["text_length"],
+      "examples": [
+        {
+          "tool": {"port": "2fW8XyXvL0QBk6m4xs7wqv", "name": null, "flow_direction": "SOURCE", "predefined_type": null, "system_type": "HEATING", "object_type": null, "at": null, "connected": true},
+          "operation": {"tool": "edit_port", "port": "2fW8XyXvL0QBk6m4xs7wqv", "flow_direction": "SOURCE", "system_type": "HEATING", "connected": true}
+        },
+        {
+          "tool": {"port": 5012, "name": null, "flow_direction": null, "predefined_type": null, "system_type": null, "object_type": null, "at": [0, 0, 2.4], "connected": null},
+          "operation": {"tool": "edit_port", "port": 5012, "at": [0, 0, 2.4]}
+        }
+      ]
+    },
+    {
+      "name": "change_group_class",
+      "since": "1.85.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Give systems and groups another class, such as an IfcSystem made an IfcDistributionSystem, keeping their GlobalIds.",
+      "description": "Give systems and groups (ids, GlobalIds or refs) another class in place: ifc_class is IfcDistributionSystem, IfcDistributionCircuit, IfcBuiltSystem (IFC 4.3) or IfcBuildingSystem (IFC4), IfcSystem or IfcGroup, and the groups are of one of these classes, never a zone, an analysis model, an asset or a drawing. The GlobalId, the name, the members, the buildings served, the parts and the wholes stay. Such as another program's IfcSystem of ducts, which has no place for what kind of system it is, made an IfcDistributionSystem with predefined_type VENTILATION. predefined_type is a value of the new class's enumeration, or null for none; USERDEFINED needs object_type. Refused before anything changes: a class the schema lacks (IFC2X3 has only IfcGroup and IfcSystem), a member the new class does not group (a distribution system groups distribution elements and ports; the message names them, and set_group with remove takes them out), a member that is in another distribution system of the same type, and a whole or a part that does not take the new class; name a system and its parts together to change them all.",
+      "operation": {
+        "type": "object",
+        "description": "ifc_class is of the file's schema; predefined_type USERDEFINED needs object_type.",
+        "properties": {
+          "tool": {"const": "change_group_class"},
+          "ids": {"type": "array", "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "minItems": 1, "maxItems": 500},
+          "ifc_class": {"type": "string", "enum": ["IfcGroup", "IfcSystem", "IfcDistributionSystem", "IfcDistributionCircuit", "IfcBuildingSystem", "IfcBuiltSystem"], "x-enum": "regrouped_classes"},
+          "predefined_type": {"type": ["string", "null"], "pattern": "^[A-Z][A-Z0-9_]*$"},
+          "object_type": {"type": ["string", "null"], "maxLength": 200}
+        },
+        "required": ["tool", "ids", "ifc_class"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {"type": "array", "items": {"type": ["integer", "string"]}},
+          "ifc_class": {"type": "string"},
+          "predefined_type": {"type": ["string", "null"]},
+          "object_type": {"type": ["string", "null"]}
+        }
+      },
+      "limits": ["max_ids", "text_length"],
+      "examples": [
+        {
+          "tool": {"ids": ["1hNc7Zq9D8fQm2Lr5TsUwE"], "ifc_class": "IfcDistributionSystem", "predefined_type": "VENTILATION", "object_type": null},
+          "operation": {"tool": "change_group_class", "ids": ["1hNc7Zq9D8fQm2Lr5TsUwE"], "ifc_class": "IfcDistributionSystem", "predefined_type": "VENTILATION"}
+        }
+      ]
+    },
+    {
+      "name": "relate_interference",
+      "since": "1.85.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Say that two elements meet or cross, such as a wall and the pipe through it, or take that away.",
+      "description": "Relate two elements that meet or cross, such as a wall and the pipe through it, or a proposed hole and the pipe it is for, by an IfcRelInterferesElements: element is the relating element and other the related one (ids, GlobalIds or refs; in IFC 4.3 also spatial elements). interference_type is IFC's InterferenceType, a text such as Clash or ProvisionForVoid; implied_order says whose shape gives way where they meet: true the relating element's, false either's, null (unknown) that it is not said. name and description are optional. A pair has one relationship of a type: a second call changes that one, whichever way round it was written, null keeps what it has, and an implied_order given puts element first. With remove true the relationship of the type, or without interference_type every one between the two, goes. It also goes when either element is deleted, and a copy of one of them does not get it unless both are copied together. IFC4 and IFC 4.3 only: IFC2X3 has no such relationship and refuses it. It is a statement and cuts nothing: create_opening makes the hole.",
+      "operation": {
+        "type": "object",
+        "description": "element and other name two different elements; not in IFC2X3.",
+        "properties": {
+          "tool": {"const": "relate_interference"},
+          "element": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "other": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "interference_type": {"type": ["string", "null"], "maxLength": 200},
+          "implied_order": {"type": ["boolean", "null"]},
+          "name": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 200},
+          "remove": {"type": "boolean"}
+        },
+        "required": ["tool", "element", "other"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "element": {"type": ["integer", "string"]},
+          "other": {"type": ["integer", "string"]},
+          "interference_type": {"type": ["string", "null"]},
+          "implied_order": {"type": ["boolean", "null"]},
+          "name": {"type": ["string", "null"]},
+          "description": {"type": ["string", "null"]},
+          "remove": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": ["text_length"],
+      "examples": [
+        {
+          "tool": {"element": "3Jg0uDwqT2Nwz4YYjv7f0x", "other": "2fW8XyXvL0QBk6m4xs7wqv", "interference_type": "ProvisionForVoid", "implied_order": true, "name": null, "description": null, "remove": null},
+          "operation": {"tool": "relate_interference", "element": "3Jg0uDwqT2Nwz4YYjv7f0x", "other": "2fW8XyXvL0QBk6m4xs7wqv", "interference_type": "ProvisionForVoid", "implied_order": true}
+        },
+        {
+          "tool": {"element": "3Jg0uDwqT2Nwz4YYjv7f0x", "other": "2fW8XyXvL0QBk6m4xs7wqv", "interference_type": null, "implied_order": null, "name": null, "description": null, "remove": true},
+          "operation": {"tool": "relate_interference", "element": "3Jg0uDwqT2Nwz4YYjv7f0x", "other": "2fW8XyXvL0QBk6m4xs7wqv", "remove": true}
+        }
+      ]
+    },
+    {
+      "name": "set_library",
+      "since": "1.85.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Refer objects and types to an entry of a library outside the model, such as a product in a product database.",
+      "description": "Refer objects and types (ids, GlobalIds or refs) to an entry of a library outside the model, such as a product in a product database or an object in an object library: library is the library's name, identification the entry's identity in it (such as an article number), name the entry's name and location its address (a URI such as https://...); never guessed. Give at least one of identification, name and location. Written in IFC as an IfcLibraryReference (ItemReference for identification in IFC2X3) of the IfcLibraryInformation with the library's name, related by an IfcRelAssociatesLibrary. The library's reference of the same identification, else of the same location, else of the same name, is changed in place, so a second call adds objects: a field left out or null keeps what the reference has, and an empty text takes it off. An object may refer to several entries. With remove true the reference comes off the objects given, or without identification, name and location every reference to the library; a reference on nothing is removed, and then its library.",
+      "operation": {
+        "type": "object",
+        "description": "At least one of identification, name and location is given unless remove is true.",
+        "properties": {
+          "tool": {"const": "set_library"},
+          "ids": {"type": "array", "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "minItems": 1, "maxItems": 500},
+          "library": {"type": "string", "maxLength": 255, "pattern": "\\S"},
+          "identification": {"type": ["string", "null"], "maxLength": 255},
+          "name": {"type": ["string", "null"], "maxLength": 255},
+          "location": {"type": ["string", "null"], "maxLength": 2000, "pattern": "^([a-zA-Z][a-zA-Z0-9+.-]*:\\S+)?$"},
+          "remove": {"type": "boolean"}
+        },
+        "required": ["tool", "ids", "library"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {"type": "array", "items": {"type": ["integer", "string"]}},
+          "library": {"type": "string"},
+          "identification": {"type": ["string", "null"]},
+          "name": {"type": ["string", "null"]},
+          "location": {"type": ["string", "null"]},
+          "remove": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": ["max_ids", "document_text_length", "location_length"],
+      "examples": [
+        {
+          "tool": {"ids": ["3Jg0uDwqT2Nwz4YYjv7f0x"], "library": "Example product database", "identification": "7311-204", "name": "Radiator valve DN15", "location": "https://example.org/products/7311-204", "remove": null},
+          "operation": {"tool": "set_library", "ids": ["3Jg0uDwqT2Nwz4YYjv7f0x"], "library": "Example product database", "identification": "7311-204", "name": "Radiator valve DN15", "location": "https://example.org/products/7311-204"}
         }
       ]
     }
