@@ -270,7 +270,7 @@ MAKES = {"define_type": "type", "append_type": "type", "lift_type": "type", "def
          "create_site": "site", "create_grid": "grid", "create_dimension": "annotation", "create_spatial": "spatial",
          "create_group": "group", "create_port": "port", "create_work_schedule": "schedule", "create_task": "phase",
          "create_cost_schedule": "cost_schedule", "create_cost_item": "cost_item", "create_context": "context",
-         "create_work_calendar": "calendar"}
+         "create_work_calendar": "calendar", "create_alignment": "alignment"}
 # The kinds a ref may name, by field, and by operation and field where the operation takes fewer or more.
 TAKES = {"type": ("type",)}
 TAKES_BY_OPERATION = {("cut_terrain", "id"): ("terrain",), ("copy_building", "id"): ("building",), ("create_existing_building", "building"): ("building",), ("set_reference_designation", "designations.id"): ("type", "element", "terrain", "building"),
@@ -290,6 +290,8 @@ TAKES_BY_OPERATION = {("cut_terrain", "id"): ("terrain",), ("copy_building", "id
                       ("create_cost_item", "schedule"): ("cost_schedule",), ("create_cost_item", "parent"): ("cost_item",), ("assign_cost", "item"): ("cost_item",),
                       ("edit_cost_item", "item"): ("cost_item",), ("remove_cost_item", "item"): ("cost_item",), ("edit_work_calendar", "calendar"): ("calendar",),
                       ("assign_work_calendar", "calendar"): ("calendar",), ("assign_work_calendar", "ids"): ("schedule", "phase"),
+                      ("edit_alignment", "id"): ("alignment",), ("set_stationing", "id"): ("alignment",), ("place_along", "alignment"): ("alignment",),
+                      ("create_element", "shape.alignment.id"): ("alignment",), ("compute_space_boundaries", "spaces"): ("spatial",),
                       ("create_context", "parent"): ("context",),
                       ("set_constituents", "ids"): ("element", "type"), ("set_shape_aspect", "id"): ("element", "type"),
                       ("assign_cost", "ids"): ("element", "terrain", "phase", "spatial"), ("assign_actor", "ids"): ("element", "terrain", "phase", "spatial", "group", "building", "site", "storey")}
@@ -306,7 +308,8 @@ def in_change_set(operation):
     STEP id or repairs one (OTHER_MODEL), takes a type from a library, or makes rooms (create_spaces needs walls that close). A name, as copy_building's id may
     be, is the change set's."""
     o = operation
-    named = [o.get(k) for k in NAMING if k != "ids"] + list(o.get("ids") or []) + [i.get("id") for i in o.get("items") or [] if isinstance(i, dict)]
+    swept = (o["shape"].get("alignment") if isinstance(o.get("shape"), dict) else None) or {}
+    named = [o.get(k) for k in NAMING if k != "ids"] + list(o.get("ids") or []) + list(o.get("spaces") or []) + [swept.get("id")] + [i.get("id") for i in o.get("items") or [] if isinstance(i, dict)]
     foreign = [n for n in named if isinstance(n, int) or (isinstance(n, str) and GUID.match(n) and not REF.match(n))]
     return not (o.get("tool") == "create_spaces" or o.get("tool") in OTHER_MODEL or o.get("library") is not None or foreign)
 

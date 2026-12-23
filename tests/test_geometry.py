@@ -171,7 +171,7 @@ class JoinWallsTest(GeometryTest):
     def test_refusals(self):
         two = [wall([0, 0], [4, 0]), wall([5, 1], [5, 4])]
         self.refused(two + [{"tool": "join_walls", "ids": ["new-1"], "join": "mitre"}], "two walls or more")
-        self.refused(two + [{"tool": "join_walls", "ids": ["new-1", "new-2"], "join": "none"}], "not joined")
+        self.refused(two + [wall([9, 9], [12, 9]), {"tool": "join_walls", "ids": ["new-1", "new-2", "new-3"], "join": "none"}], "no two of the walls")
         self.refused(two + [{"tool": "join_walls", "ids": ["new-1", "new-2"], "join": "tee"}], "beyond its end")
         self.refused(two + [{"tool": "join_walls", "ids": ["new-1", "new-2"], "join": "weld"}], "mitre, butt, tee or none")
         self.refused([wall([0, 0], [4, 0]), wall([0, 1], [4, 1]), {"tool": "join_walls", "ids": ["new-1", "new-2"], "join": "mitre"}], "side by side")
