@@ -134,8 +134,9 @@ class ArcTest(unittest.TestCase):
                         self.assertAlmostEqual(quantity(e, "NetVolume"), area * height, 5)
                         self.assertLess(abs(measure(e)[0] - area * height), 0.01 * area * height)
                     self.assertTrue(any("%.4g m²" % area in n for n in cs.notes), cs.notes)
-                    run(model, {"tool": "compute_quantities", "ids": None})
-                    self.assertLess(abs(quantity(cs.refs["new-1"], "GrossFloorArea") - area), 0.01 * area)
+                    if importlib.util.find_spec("ifc5d"):  # what measures needs it, as in the other tests; the rest does not
+                        run(model, {"tool": "compute_quantities", "ids": None})
+                        self.assertLess(abs(quantity(cs.refs["new-1"], "GrossFloorArea") - area), 0.01 * area)
                     refused(self, model, "overlaps the space", {"tool": "create_spatial", "ifc_class": "IfcSpace", "parent": "Plan 1", "name": "Over", "outline": moved})
                     self.assertEqual(rule_errors(model), [])
         zone = run(house("IFC4"), {"tool": "create_spatial", "ifc_class": "IfcSpatialZone", "parent": None, "name": "Z", "outline": BAY, "height": 3}).refs["new-1"]
