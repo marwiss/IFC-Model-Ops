@@ -40,7 +40,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.70.0"
+__version__ = "1.71.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -976,7 +976,7 @@ OPERATION_FIELDS = {
     "change_class": "ids ifc_class predefined_type object_type:200 detach",
     "define_pset_template": "name:200 description:1000 applicable_entity template_type library properties(name description measure values)",
     "set_attributes": "items(id name description long_name object_type tag)",
-    "create_assembly": "ids name:200 predefined_type object_type:200 type_name:200",
+    "create_assembly": "ids name:200 predefined_type object_type:200 type_name:200 storey",
     "array_elements": "ids count dx dy dz assembly",
     "remove_assembly": "ids",
     "create_coverings": "ids predefined_type type thickness height side name:200 base top",
@@ -1012,7 +1012,7 @@ OPERATION_FIELDS = {
     "create_dimension": "container points name:200 description:200 drawing",
     "create_spatial": "ifc_class parent name:200 long_name:200 description:200 predefined_type object_type:200 usage_type at elevation rotation outline height",
     "set_entity_attributes": "id attributes",
-    "add_to_assembly": "whole ids",
+    "add_to_assembly": "whole ids move",
     "create_group": "ifc_class name:200 description:200 object_type:200 long_name:200 predefined_type ids parent spatial origin_port",
     "create_port": "element name:200 flow_direction predefined_type system_type object_type:200 at",
     "connect_ports": "port other realizing_element remove",
@@ -1090,6 +1090,7 @@ OPERATION_FIELDS = {
     "assign_objective": "objective ids remove",
     "remove_objective": "objective confirm",
     "add_classification": "system edition:200 source:200 dictionary_uri system_description:2000",
+    "remove_from_assembly": "ids to",
 }
 # ---- the operations' fields: end ----
 
@@ -14470,7 +14471,155 @@ class _Arrays:
             self._step_touched.add(holder.id())
 
 
-class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Alignments, _SecondBoundaries, _Structures, _Resources, _Objectives, _Layers, _FaceStyles, _Pipes, _Takeovers, _Framing, _Rebars, _RoomFinishes, _RoomParts, _Earthworks, _Grading, _Leaders, _DrawingAxes, _Pictures, _PlanSymbols, _Arrays):
+class _Wholes:
+    """Parts and wholes in several levels (1.71.0, catalogue 1.62.0): parts taken out of a whole and moved between wholes, with their
+    GlobalIds and where they lie, and the storey of a part of an assembly over several storeys."""
+
+    @staticmethod
+    def direct_parts(whole):
+        """The parts of a whole (IfcRelAggregates), in their order, not theirs in turn."""
+        return [p for r in (getattr(whole, "IsDecomposedBy", None) or ()) if r.is_a("IfcRelAggregates") for p in (r.RelatedObjects or ())]
+
+    @staticmethod
+    def held_in(part):
+        """(the IfcRelAggregates that makes it a part, what that relates)."""
+        rel = next(r for r in part.Decomposes if r.is_a("IfcRelAggregates"))
+        return rel, list(rel.RelatedObjects)
+
+    def same_building(self, a, b):
+        return a.is_a("IfcBuildingStorey") and b.is_a("IfcBuildingStorey") and self.building_of(a) == self.building_of(b)
+
+    def uncontain(self, e):
+        """Take e out of the spatial element it is contained in."""
+        for r in list(getattr(e, "ContainedInStructure", None) or ()):
+            self.leave_list(r, "RelatedElements", e)
+
+    def leave_list(self, rel, attribute, e):
+        """Take e out of a relationship's list; the relationship goes when it relates nothing more."""
+        rest = [x for x in getattr(rel, attribute) if x.id() != e.id()]
+        if rest:
+            setattr(rel, attribute, rest)
+        else:
+            self.remove_relation(rel)
+
+    def set_home(self, part, home):
+        """Say in which storey a part stands: nothing when that is where its whole is contained, else a reference to it there
+        (IfcRelReferencedInSpatialStructure), which IFC has for an element that belongs to more than the storey it is contained in."""
+        import ifcopenshell.util.element as el
+        if home is None or not home.is_a("IfcBuildingStorey"):
+            return
+        if el.get_container(part) == home:
+            for r in [r for r in (getattr(part, "ReferencedInStructures", None) or ()) if r.RelatingStructure == home]:
+                self.leave_list(r, "RelatedElements", part)
+        elif self.container(part) != home:
+            self.refer_to(home, [part])
+
+    def leave_wholes(self, parts, to):
+        """Take the parts out of the wholes they are parts of, to be put in `to` (an element, or None for the storey), and return those
+        wholes. What would leave a whole that is its parts, such as a roof or a stair, with nothing is refused before anything moves."""
+        going, wholes = {e.id() for e in parts}, []
+        for e in parts:
+            w = self.whole_of(e)
+            if w is not None and w not in wholes:
+                wholes.append(w)
+        for w in wholes:
+            if any(p.id() not in going for p in self.direct_parts(w)):
+                if getattr(w, "HasOpenings", None) and (to is None or w not in self.wholes(to)):
+                    self.note_once("%s has openings of its own, which no longer cut what was taken out of it" % self.element_label(w))
+                continue
+            if w.is_a("IfcElementAssembly"):
+                self.unvoided(w)
+            elif getattr(w, "Representation", None) is None:
+                raise DataspatiumError("%s would be left with neither parts nor a shape: IFC gives such a whole its shape through its parts. Leave one in it, or delete it "
+                                       "with delete_elements and contents: move, which keeps the parts" % self.full_label(w))
+        for e in parts:
+            w = self.whole_of(e)
+            if w is None:
+                continue
+            for p in self.direct_parts(w):  # one placed in what leaves stays with the whole
+                if p.id() not in going and self.movable(p) and self.placed_in(p, e):
+                    self.reparent(p, w.ObjectPlacement)
+            self.leave_list(self.held_in(e)[0], "RelatedObjects", e)
+            self.touch(w)
+        return wholes
+
+    def drop_emptied(self, wholes):
+        """The assemblies among the wholes that have no parts left removed, with a note, and those they alone were parts of."""
+        for w in wholes:
+            while w is not None and w.is_a("IfcElementAssembly") and not self.direct_parts(w):
+                above = self.whole_of(w)
+                self.unvoided(w)
+                self.notes.append("the assembly %s had no parts left and is removed" % self.element_label(w))
+                self.drop_whole(w)
+                w = above if above is not None and above.is_a("IfcElement") else None
+
+    def unvoided(self, a):
+        if getattr(a, "HasOpenings", None):
+            raise DataspatiumError("assembly #%d %r has openings or recesses of its own; delete them, or give them to its parts, first" % (a.id(), _ifc_text(a.Name) or ""))
+
+    def drop_whole(self, a):
+        """Remove an assembly without parts, itself out of a whole it is a part of."""
+        above = self.whole_of(a)
+        self.deleted.append(self.record(a, self.container(a)))
+        self.changed.pop(a.id(), None)
+        if above is not None:
+            self.leave_list(self.held_in(a)[0], "RelatedObjects", a)
+            self.touch(above)
+        self.remove_object(a)
+
+    def take_out(self, parts, to):
+        """Take parts out of their wholes: aggregated by nothing and placed in `to`, whose IfcRelAggregates the caller puts them in, or
+        with None contained each in its own storey (container) and placed there; where they lie stays. Returns the wholes they left."""
+        homes = {e.id(): self.container(e) for e in parts}
+        for e in parts:
+            if not self.movable(e):
+                raise DataspatiumError("%s has no local placement to keep where it lies" % self.full_label(e))
+            if homes[e.id()] is None:
+                raise DataspatiumError("%s stands in no storey, not through its whole either, so it would have none" % self.full_label(e))
+        left = self.leave_wholes(parts, to)
+        for e in parts:
+            home = homes[e.id()]
+            if to is None:
+                self.reparent(e, home.ObjectPlacement)
+                for r in [r for r in (getattr(e, "ReferencedInStructures", None) or ()) if r.RelatingStructure == home]:
+                    self.leave_list(r, "RelatedElements", e)  # contained there now
+                self.contain(e, home)
+            else:
+                self.reparent(e, to.ObjectPlacement)
+            self.touch(e)
+        return left
+
+    def op_remove_from_assembly(self, op):
+        """Parts taken out of the whole they are parts of (1.71.0), an assembly or another one such as a roof or a stair, keeping where
+        they lie and their GlobalIds. to: storey (null), and each is contained in the storey its whole stands in, or its own when the
+        whole goes over several (_part_storey); whole, and they become parts of the whole that theirs is a part of, one level up. An
+        assembly left without parts is removed, with a note; a roof, a stair or a curtain wall without a shape of its own keeps one."""
+        to = op.get("to") or "storey"
+        if to not in ("storey", "whole"):
+            raise DataspatiumError("to is storey (null: they stand in the storey again) or whole (they become parts of the whole above), not %r" % (to,))
+        parts = list({e.id(): e for e in self.elements(op)}.values())
+        for e in parts:
+            whole = self.whole_of(e)
+            if not e.is_a("IfcElement") or whole is None or not whole.is_a("IfcElement"):
+                raise DataspatiumError("%s is a part of no whole, so there is nothing to take it out of" % self.full_label(e))
+            above = self.whole_of(whole)
+            if to == "whole" and (above is None or not above.is_a("IfcElement")):
+                raise DataspatiumError("%s is a part of no whole itself, so there is none above it for %s; give to: storey" % (self.full_label(whole), self.full_label(e)))
+        if to == "storey":
+            self.drop_emptied(self.take_out(parts, None))
+            return
+        groups = {}
+        for e in parts:
+            groups.setdefault(self.whole_of(self.whole_of(e)).id(), []).append(e)
+        for i, mine in groups.items():
+            above = self.m.by_id(i)
+            if not self.movable(above):
+                raise DataspatiumError("%s has no local placement to place parts in" % self.full_label(above))
+            self.join_assembly(above, mine, move=True)
+            self.touch(above)
+
+
+class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Alignments, _SecondBoundaries, _Structures, _Resources, _Objectives, _Layers, _FaceStyles, _Pipes, _Takeovers, _Framing, _Rebars, _RoomFinishes, _RoomParts, _Earthworks, _Grading, _Leaders, _DrawingAxes, _Pictures, _PlanSymbols, _Arrays, _Wholes):
     """Applies a change set to an IfcOpenShell model and reports what it created, changed and deleted.
 
     The operations are the form "dataspatium-tools/1", which Dataregium takes in a change proposal as well; new operations and fields
@@ -15396,6 +15545,18 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
 
         add_classification {system, edition, source, dictionary_uri, system_description}
             a classification system in the model with nothing classified yet, never twice: its IfcClassification with a ref.
+
+    Since 1.71.0 (catalogue 1.62.0; wholes in several levels, _Wholes):
+
+        remove_from_assembly {ids, to}
+            parts taken out of their whole, to the storey or to the whole above it; an assembly left without parts goes.
+        add_to_assembly {..., move}
+            with move also parts of another whole, straight from the one to the other.
+        create_assembly {..., storey}
+            of parts of one whole a whole inside it; of parts on several storeys one that stands in the lowest, or in storey, each
+            part referenced in its own storey (home_storey).
+        remove_assembly {ids}
+            an assembly inside a whole too: its parts take its place there.
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
@@ -15722,9 +15883,10 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         raise DataspatiumError("no building named %r; the buildings are %s" % (text, ", ".join(str(b.Name) for b in buildings) or "none"))
 
     def container(self, e):
+        """What e is contained in, itself or through its whole; a part of an assembly over several storeys is in its own (_part_storey)."""
         import ifcopenshell.util.element as el
         try:
-            return el.get_container(e)
+            return _part_storey(e, el.get_container(e))
         except Exception:
             return None
 
@@ -21551,9 +21713,11 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         pl.PlacementRelTo = target
         self.set_local(pl, _cs_compose(_cs_invert(_cs_placement(target)), world))
 
-    def assembly_parts(self, parts, storey, assembly=None):
-        """The elements that can be parts of an assembly in the storey, each once: elements of that storey that are parts of no whole,
-        neither an opening nor a door or window in one, and not the assembly or a whole it is a part of."""
+    def assembly_parts(self, parts, storey, assembly=None, move=False, inside=None):
+        """The elements that can be parts of an assembly in the storey, each once: elements of that storey, or since 1.71.0 of another
+        storey of its building (_part_storey), that are parts of no whole (with move of another whole than the assembly, and for a
+        new assembly inside the whole `inside` of that one), neither an opening nor a door or window in one, and not the assembly or
+        a whole it is a part of."""
         done = []
         for e in parts:
             label = "%s #%d %r" % (e.is_a(), e.id(), _ifc_text(getattr(e, "Name", None)) or "")
@@ -21562,12 +21726,12 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             if assembly is not None and (e.id() == assembly.id() or any(w.id() == e.id() for w in self.wholes(assembly))):
                 raise DataspatiumError("%s is the assembly or a whole it is a part of, so it cannot be a part of it" % label)
             whole = self.whole_of(e)
-            if whole is not None:
+            if whole is not None and whole != inside and (not move or whole == assembly or not whole.is_a("IfcElement")):
                 raise DataspatiumError("%s is a part of the %s %r already%s" % (label, whole.is_a(), _ifc_text(whole.Name) or "",
-                                       "; take it out with remove_assembly first" if whole.is_a("IfcElementAssembly") else ", which keeps its parts"))
+                                       "" if whole == assembly else "; take it out with remove_from_assembly first, or give add_to_assembly move: true"))
             c = self.container(e)
-            if c is None or storey is None or c.id() != storey.id():
-                raise DataspatiumError("%s lies in %s, not in %s, where the assembly stands; an assembly's parts share its storey" % (
+            if c is None or storey is None or (c.id() != storey.id() and not self.same_building(c, storey)):
+                raise DataspatiumError("%s lies in %s, not in %s, where the assembly stands, nor in another storey of its building" % (
                     label, _ifc_text(getattr(c, "Name", None)) or "no storey", _ifc_text(getattr(storey, "Name", None)) or "no storey"))
             if not self.movable(e):
                 raise DataspatiumError("%s has no local placement to place in the assembly" % label)
@@ -21575,19 +21739,17 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 done.append(e)
         return done
 
-    def join_assembly(self, assembly, parts):
+    def join_assembly(self, assembly, parts, move=False):
         """Make elements parts of an assembly (assembly_parts): taken out of their storey, which they stand in through the assembly
-        (IFC: a part of an aggregate is not contained itself), aggregated by its IfcRelAggregates in the order given, and their
-        placements made relative to the assembly's, keeping where they lie (one placed in another part's stays so)."""
+        (IFC: a part of an aggregate is not contained itself), or with move out of the whole they are parts of, aggregated by its
+        IfcRelAggregates in the order given, and their placements made relative to the assembly's, keeping where they lie (one placed
+        in another part's stays so). A part of another storey than the assembly's is referenced in its own (set_home)."""
         import ifcopenshell.guid
-        done = self.assembly_parts(parts, self.container(assembly), assembly)
+        done = self.assembly_parts(parts, self.container(assembly), assembly, move)
+        homes = {e.id(): self.container(e) for e in done}
+        left = self.leave_wholes(done, assembly) if move else []
         for e in done:
-            for r in list(getattr(e, "ContainedInStructure", None) or ()):
-                rest = [x for x in r.RelatedElements if x.id() != e.id()]
-                if rest:
-                    r.RelatedElements = rest
-                else:
-                    self.m.remove(r)
+            self.uncontain(e)
         ids = {e.id() for e in done}
         for e in done:
             if not any(y.id() in ids and y.id() != e.id() and e.ObjectPlacement.PlacementRelTo == y.ObjectPlacement for y in done):
@@ -21598,6 +21760,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             self.m.create_entity("IfcRelAggregates", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingObject=assembly, RelatedObjects=done)
         else:
             rel.RelatedObjects = list(rel.RelatedObjects) + done
+        for e in done:
+            self.set_home(e, homes[e.id()])
+        self.drop_emptied(left)
 
     def wholes(self, e):
         """The wholes e is a part of, the nearest first."""
@@ -21638,16 +21803,26 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         it at the first part's origin, with the storey's axes, without a body of its own. predefined_type is a value of
         IfcElementAssemblyTypeEnum (null: NOTDEFINED; USERDEFINED names object_type); type_name types it with the model's
         IfcElementAssemblyType of that name, or a new one, so that assemblies that are alike, such as copies of a floor's joists,
-        share their type (IFC4 and later)."""
+        share their type (IFC4 and later). Since 1.71.0 parts that all are parts of one whole make an assembly inside it, in the place
+        of the first of them, and parts on several storeys of a building one that is contained in the lowest, or in storey."""
         parts = self.elements(op)
-        storey = self.container(parts[0])
-        if storey is None:
+        inside = self.whole_of(parts[0])
+        if inside is not None and not (inside.is_a("IfcElement") and all(self.whole_of(e) == inside for e in parts)):
+            inside = None
+        homes = [self.container(e) for e in parts]
+        if homes[0] is None:
             raise DataspatiumError("%s #%d lies in no storey; an assembly is made of elements contained in one" % (parts[0].is_a(), parts[0].id()))
-        s, w = _cs_placement(storey.ObjectPlacement), _cs_placement(getattr(parts[0], "ObjectPlacement", None))
-        if s is None or w is None or parts[0].ObjectPlacement is None:
-            raise DataspatiumError("the placement of %s #%d or of its storey cannot be read, so the assembly cannot be placed" % (parts[0].is_a(), parts[0].id()))
+        given = None if inside is not None or op.get("storey") in (None, "") else self.spatial_parent(op.get("storey"))
+        if given is not None and not given.is_a("IfcBuildingStorey"):
+            raise DataspatiumError("storey must name the storey the assembly stands in, not the %s %r" % (given.is_a(), _ifc_text(given.Name) or ""))
+        storeys = [h for h in homes if h is not None and h.is_a("IfcBuildingStorey")]
+        storey = given or (min(storeys, key=lambda h: _topo_elevation(h, self.scale)) if len(storeys) == len(homes) else homes[0])
+        base = inside if inside is not None else storey
+        s, w = _cs_placement(base.ObjectPlacement), _cs_placement(getattr(parts[0], "ObjectPlacement", None))
+        if s is None or w is None or parts[0].ObjectPlacement is None or (inside is not None and not self.movable(inside)):
+            raise DataspatiumError("the placement of %s #%d or of its %s cannot be read, so the assembly cannot be placed" % (parts[0].is_a(), parts[0].id(), "storey" if inside is None else "whole"))
         at = _cs_at(_cs_invert(s), w[3])
-        self.assembly_parts(parts, storey)
+        self.assembly_parts(parts, self.container(inside) if inside is not None else storey, inside=inside)
         value = str(op.get("predefined_type") or "").strip().upper() or None
         object_type = str(op.get("object_type") or "").strip()[:255]
         e = self.root("IfcElementAssembly", str(op.get("name") or "").strip()[:255] or "Assembly")
@@ -21660,19 +21835,30 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         except DataspatiumError:
             self.m.remove(e)  # a refused step leaves no assembly behind
             raise
-        e.ObjectPlacement = self.placement(storey.ObjectPlacement, *[round(c, 9) + 0.0 for c in at])
-        self.contain(e, storey)
+        e.ObjectPlacement = self.placement(base.ObjectPlacement, *[round(c, 9) + 0.0 for c in at])
+        if inside is not None:
+            rel, held = self.held_in(parts[0])
+            held.insert(held.index(parts[0]), e)
+            rel.RelatedObjects = held
+            self.set_home(e, storey)
+            self.touch(inside)
+        else:
+            self.contain(e, storey)
         self.register(e, storey)
         if typ is not None:
             self.relate_type(e, typ)
-        self.join_assembly(e, parts)
+        self.join_assembly(e, parts, move=inside is not None)
+        apart = sorted({_ifc_text(h.Name) or "" for h in homes if h != storey}) if inside is None else []
+        if apart:
+            self.notes.append("%s is contained in %s, and its parts in %s are referenced there" % (self.element_label(e), _ifc_text(storey.Name) or "", ", ".join(apart)))
 
     def op_add_to_assembly(self, op):
         """Existing elements made parts of an existing whole (1.52.0): an assembly (IfcElementAssembly) or another element that has
         parts, such as a roof, a stair, a ramp, a railing or a curtain wall (as create_element's part_of names one), on its storey.
         Each part is taken out of its storey and aggregated in the whole's IfcRelAggregates, which it then stands in, as IFC asks of
-        a part, and placed relative to the whole, keeping where it lies (join_assembly); a part of another whole, an opening, a door
-        or window in one, and the whole or a whole it is a part of are refused (assembly_parts)."""
+        a part, and placed relative to the whole, keeping where it lies (join_assembly); an opening, a door or window in one, and the
+        whole or a whole it is a part of are refused (assembly_parts), and so is a part of another whole without move (1.71.0), which
+        takes it straight from that whole to this one. The whole may itself be a part."""
         whole = self.entity(op.get("whole"))
         label = "%s #%d %r" % (whole.is_a(), whole.id(), _ifc_text(getattr(whole, "Name", None)) or "")
         if not whole.is_a("IfcElement") or whole.is_a("IfcFeatureElement") or whole.is_a("IfcDoor") or whole.is_a("IfcWindow"):
@@ -21683,38 +21869,35 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         pl = getattr(whole, "ObjectPlacement", None)
         if pl is None or not pl.is_a("IfcLocalPlacement") or _cs_placement(pl) is None:
             raise DataspatiumError("%s has no local placement to place parts in" % label)
-        self.join_assembly(whole, self.elements(op))
+        self.join_assembly(whole, self.elements(op), move=op.get("move") is True)
         self.touch(whole)
 
     def op_remove_assembly(self, op):
-        """Assemblies dissolved: their parts contained in the assembly's storey again, their placements made relative to the storey's,
-        keeping where they lie, and the assembly removed with its IfcRelAggregates (its type stays, for purge_unused). An assembly
-        that is a part of a whole, or that an opening voids, is refused."""
-        import ifcopenshell.guid
+        """Assemblies dissolved: their parts contained in the assembly's storey again (each in its own, for one over several storeys),
+        or since 1.71.0 parts of the whole the assembly is a part of, in its place there; their placements made relative to the
+        storey's or that whole's, keeping where they lie, and the assembly removed with its IfcRelAggregates (its type stays, for
+        purge_unused). An assembly that an opening voids is refused."""
         for a in [self.assembly_of(x.id()) for x in self.elements(op)]:
             label = "assembly #%d %r" % (a.id(), _ifc_text(a.Name) or "")
-            storey = self.container(a)
-            if self.whole_of(a) is not None or storey is None:
-                raise DataspatiumError("%s is %s, so its parts would have no storey of their own; dissolve the whole first" % (label, "a part of a whole" if self.whole_of(a) is not None else "in no storey"))
-            if getattr(a, "HasOpenings", None):
-                raise DataspatiumError("%s has openings or recesses of its own; delete them, or give them to its parts, first" % label)
-            parts = [p for r in (getattr(a, "IsDecomposedBy", None) or ()) if r.is_a("IfcRelAggregates") for p in r.RelatedObjects]
-            for p in parts:
-                if getattr(p, "ObjectPlacement", None) is not None and p.ObjectPlacement.is_a("IfcLocalPlacement") and p.ObjectPlacement.PlacementRelTo == a.ObjectPlacement:
-                    self.reparent(p, storey.ObjectPlacement)
-            for r in [r for r in (getattr(a, "IsDecomposedBy", None) or ()) if r.is_a("IfcRelAggregates")]:
-                self.m.remove(r)
-            if parts:
-                rel = next(iter(getattr(storey, "ContainsElements", None) or ()), None)
-                if rel is None:
-                    self.m.create_entity("IfcRelContainedInSpatialStructure", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingStructure=storey, RelatedElements=parts)
-                else:
-                    rel.RelatedElements = list(rel.RelatedElements) + parts
-            for p in parts:
-                self.touch(p)
-            self.deleted.append(self.record(a, storey))
-            self.changed.pop(a.id(), None)
-            self.remove_object(a)
+            above = self.whole_of(a)
+            if self.container(a) is None:
+                raise DataspatiumError("%s is in no storey, so its parts would have none; put it in one first" % label)
+            if above is not None and not self.movable(above):
+                raise DataspatiumError("%s is a part of a whole without a local placement, so its parts cannot be placed there" % label)
+            self.unvoided(a)
+            parts = self.direct_parts(a)
+            if above is not None:
+                rel, held = self.held_in(a)
+                at = held.index(a)
+                homes = {p.id(): self.container(p) for p in parts}
+                self.take_out(parts, above)
+                rel.RelatedObjects = held[:at] + parts + held[at:]
+                for p in parts:
+                    self.set_home(p, homes[p.id()])
+                self.touch(above)
+            else:
+                self.take_out(parts, None)
+            self.drop_whole(a)
 
     def op_array_elements(self, op):
         """A row of `count` elements along a line: each element given and count - 1 copies of it, the k-th moved k times (dx, dy, dz)
@@ -35592,16 +35775,54 @@ def _topo_plan(walls, tol, north=(1.0, 0.0, "model"), shapes=False, yards=None):
     return {"rooms": out_rooms, "external": external, "dangles": dangles, "closed": bool(rooms) and not dangles, "dangling": dangling, "courtyards": courtyards}
 
 
+def _part_storey(e, storey):
+    """The storey the element e stands in, where `storey` is what its outermost whole is contained in (1.71.0). An assembly over
+    several storeys is contained in one of them, and IFC lets a part that stands in another be referenced there
+    (IfcRelReferencedInSpatialStructure), as create_assembly writes it. A reference alone does not say that: a column through two
+    storeys may be referenced in the upper one. So of the storeys e, or the nearest whole of it that has a reference, is referenced
+    in and `storey`, it is the one whose level lies nearest its origin, the lower of two as near."""
+    if storey is None or not storey.is_a("IfcBuildingStorey"):
+        return storey
+    x = e
+    for _ in range(64):
+        if getattr(x, "ContainedInStructure", None):
+            return storey
+        there = [r.RelatingStructure for r in (getattr(x, "ReferencedInStructures", None) or ()) if r.RelatingStructure.is_a("IfcBuildingStorey")]
+        if there:
+            at = _cs_placement(getattr(x, "ObjectPlacement", None))
+            levels = {s.id(): (_cs_placement(getattr(s, "ObjectPlacement", None)), s) for s in there + [storey]}
+            if at is None or any(m is None for m, _ in levels.values()):
+                return storey
+            return min(levels.values(), key=lambda ms: (round(abs(ms[0][3][2] - at[3][2]), 6), ms[0][3][2]))[1]
+        x = next((r.RelatingObject for r in (getattr(x, "Decomposes", None) or ()) if r.is_a("IfcRelAggregates")), None)
+        if x is None:
+            return storey
+    return storey
+
+
 def _storey_elements(storey):
     """The elements a storey contains, and the parts of the element assemblies among them (and of the assemblies among those), which
     stand in the storey through their assembly (create_assembly, 1.32.0): a wall with its ledger is still one of the storey's walls.
-    The parts of another whole, such as a roof's dormer walls or a curtain wall's members, are not."""
+    The parts of another whole, such as a roof's dormer walls or a curtain wall's members, are not. Since 1.71.0 a part of an
+    assembly over several storeys is an element of its own storey (_part_storey), not of the one its assembly is contained in."""
+    import ifcopenshell.util.element as el
+
+    def through(e):  # e stands in its storey through assemblies alone
+        while not getattr(e, "ContainedInStructure", None):
+            e = next((r.RelatingObject for r in (getattr(e, "Decomposes", None) or ()) if r.is_a("IfcRelAggregates")), None)
+            if e is None or not e.is_a("IfcElementAssembly"):
+                return False
+        return True
     out, todo, seen = [], [e for rel in (getattr(storey, "ContainsElements", None) or ()) for e in (rel.RelatedElements or ())], set()
+    todo += [e for rel in (getattr(storey, "ReferencesElements", None) or ()) for e in (rel.RelatedElements or ())
+             if e.is_a("IfcElement") and not getattr(e, "ContainedInStructure", None) and through(e)]
     while todo:
         e = todo.pop(0)
         if e.id() in seen:
             continue
         seen.add(e.id())
+        if getattr(e, "ReferencedInStructures", None) and _part_storey(e, el.get_container(e)) != storey:
+            continue
         out.append(e)
         if e.is_a("IfcElementAssembly"):
             todo += [p for r in (getattr(e, "IsDecomposedBy", None) or ()) if r.is_a("IfcRelAggregates") for p in (r.RelatedObjects or ())]
@@ -36625,7 +36846,7 @@ def facts(model, digits=3):
         return m.Name if m.is_a("IfcMaterial") else m.is_a()
 
     def container(e):
-        c = ue.get_container(e) or ue.get_aggregate(e)
+        c = _part_storey(e, ue.get_container(e)) or ue.get_aggregate(e)
         return c.Name if c is not None else None
 
     counts = {}
