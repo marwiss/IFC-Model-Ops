@@ -861,6 +861,8 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Doors with a light above, a threshold and casings** (1.72.0, catalogue 1.63.0): `define_type` and `edit_fill_type` take a door type's
   `transom_offset`, `transom_thickness`, `threshold_depth`, `threshold_thickness`, `casing_depth` and `casing_thickness`, draw them and write
   them as IFC's lining properties of the same names. `get_parameters` gives a roof's `thickness` and `direction` too.
+- **What goes with a moved element is named** (1.73.0): a step that moves or turns an element, or makes assemblies alike, names the
+  openings, doors, windows and parts that go with it among what changed. No operation or field is new.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

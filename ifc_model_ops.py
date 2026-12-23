@@ -40,7 +40,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.72.0"
+__version__ = "1.73.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -16176,6 +16176,11 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             a slab in two along a line, the larger part the slab itself, the other new with the step's ref (_SlabSplits).
         define_type, edit_fill_type {..., transom_offset, transom_thickness, threshold_depth, threshold_thickness, casing_depth, casing_thickness}
             a door type's light above the leaf, its threshold and its casings (door_extras).
+
+    Since 1.73.0, with no new operation:
+
+        a step that moves an element (transform_elements, rotate_elements, mirror_elements, update_alike_assemblies, edit_storey with
+        contents move) names what goes with it among what changed too: its openings, their doors and windows, and its parts (borne).
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
@@ -19911,7 +19916,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                     for end in (0, 1):
                         self.draw_out(e, end)
                 place(e, self.plane_of(e))
-            self.touch(e)
+            for x in [e] + self.borne(e):
+                self.touch(x)
             for rel in getattr(e, "VoidsElements", None) or ():
                 self.touch(rel.RelatingBuildingElement)  # the host's net quantities
         hosts = {e.id() for e in moved}
@@ -20029,7 +20035,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                     raise DataspatiumError("element %d has no local placement to mirror" % e.id())
                 self.mirror_placement(e, self.plane_of(e), reflection)
                 self.note_once("%s is turned to lie as its mirror image would; its own shape is not mirrored" % self.element_label(e))
-            self.touch(e)
+            for x in [e] + self.borne(e):
+                self.touch(x)
         # Since 1.36.0 a door or window of a type that states its hand becomes its exact mirror image with the type of the other
         # hand (give_hand); any other keeps its type and its shape, which goes with its wall.
         for e, before in fills.values():
@@ -20549,6 +20556,21 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 if all(x.id() != y.id() for y in out):
                     out.append(x)
         return out
+
+    @staticmethod
+    def borne(e):
+        """What is placed in an element and goes where it goes: its openings with their doors and windows, and its parts, each with
+        theirs. (1.73.0) A step that moves the element names them among what changed too, since they stand somewhere else after it."""
+        out, todo = {}, [e]
+        while todo:
+            x = todo.pop()
+            for y in ([r.RelatedOpeningElement for r in (getattr(x, "HasOpenings", None) or ())]
+                      + [r.RelatedBuildingElement for r in (getattr(x, "HasFillings", None) or ())]
+                      + [p for r in (getattr(x, "IsDecomposedBy", None) or ()) if r.is_a("IfcRelAggregates") for p in (r.RelatedObjects or ())]):
+                if y.id() != e.id() and y.id() not in out:
+                    out[y.id()] = y
+                    todo.append(y)
+        return [y for y in out.values() if _ChangeSet.placed_in(y, e)]
 
     @staticmethod
     def placed_in(e, other):
@@ -34774,7 +34796,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                             self.shift(x, _cs_axes(None), (0.0, 0.0, rise))
                 if contents == "move":
                     for x in inside:
-                        self.touch(x)
+                        for y in [x] + self.borne(x):
+                            self.touch(y)
                 facts["moved"], facts["contents"] = round(rise * self.scale, 6), contents
             if self.m.schema != "IFC4X3" or e.Elevation is not None:
                 e.Elevation = round(self.u(elevation), 9) + 0.0
