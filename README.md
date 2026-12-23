@@ -1065,6 +1065,10 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **The time on a large model** (1.98.0): a step takes as long as what it does, not as what the change set has made before it: 34 steps with some
   thousand ports and connections in a file of 96 MB take 33 s instead of 179 s, with the same model and report. `findings(ids=…)` checks the
   schema of the instances named alone, GlobalIds against the whole model.
+- **Volumes along an alignment** (1.99.0): IfcOpenShell 0.9.0.post1 leaves two faces inside every IfcSectionedSolidHorizontal, so its volume of
+  a road's layer was a few per cent wrong and, at map coordinates, by a hundred thousand cubic metres (IfcOpenShell's #9820, mended in
+  #9821). `compute_quantities` and everything else here that measures on the kernel's triangles takes them away first. `volumes_along(model)`,
+  also in the report of `apply`, names the volumes that a file states from before: measure those elements again.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
