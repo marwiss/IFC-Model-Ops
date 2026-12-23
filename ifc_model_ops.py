@@ -9316,6 +9316,94 @@ class _Structures:
             return self.m.create_entity("IfcRelAssignsToGroupByFactor", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=[item], RelatingGroup=group, Factor=float(factor))
         return self.relate("IfcRelAssignsToGroup", group, "RelatingGroup", "RelatedObjects", [item])
 
+    # -- the building's coordinates, which are given and read, and the analysis model's own, which the file has
+    @staticmethod
+    def served_by(model):
+        return [b for r in getattr(model, "ServicesBuildings", None) or () for b in r.RelatedBuildings] + [r.RelatingStructure for r in getattr(model, "ReferencedInStructures", None) or ()]
+
+    def in_building(self, model, item=None):
+        """The axes and the origin (file units) of an item's coordinates, or of the model's, in the building the model serves, or in the
+        file's only one; None when they are the building's own, or when one of the two placements cannot be followed."""
+        if model is None:
+            return None
+        home = next(iter(self.served_by(model)), None)
+        if home is None:
+            every = self.m.by_type("IfcBuilding")
+            if len(every) != 1:
+                return None
+            home = every[0]
+        items = [item] if item is not None else self.items_of(model)
+        own = next((i.ObjectPlacement for i in items if i.ObjectPlacement is not None), None) or getattr(model, "SharedPlacement", None)
+        if item is None:
+            own = getattr(model, "SharedPlacement", None) or own
+        if own is None and (item is None or not self.items_of(model)):
+            return None
+        frame, base = _cs_placement(own), _cs_placement(home.ObjectPlacement)
+        if frame is None or base is None:
+            return None
+        m = _cs_compose(_cs_invert(base), frame)
+        same = all(abs(a - (i == j)) < 1e-9 for i, v in enumerate(m[:3]) for j, a in enumerate(v)) and all(abs(c * self.scale) < 1e-9 for c in m[3])
+        return None if same else m
+
+    def to_building(self, m, p):
+        """A point in metres of coordinates with in_building's axes, in the building's."""
+        return p if m is None or p is None else tuple(round(c * self.scale, 7) + 0.0 for c in _cs_at(m, [self.u(c) for c in p]))
+
+    def from_building(self, m, p):
+        return p if m is None or p is None else tuple(c * self.scale for c in _cs_at(_cs_invert(m), [self.u(c) for c in p]))
+
+    @staticmethod
+    def turned_to(m, v, back=False):
+        """A direction, a force or a moment of the model's axes in the building's, or `back` from them."""
+        return v if m is None or v is None else [float("%.9g" % (round(c, 9) + 0.0)) for c in _cs_turn(_cs_invert(m) if back else m, v)]
+
+    def held_in_building(self, m, node):
+        """A node's support in the building's axes: the condition's own are the node's ConditionCoordinateSystem or the model's. The dofs
+        with None where the support holds along slanting axes, which no x, y and z of the building say."""
+        held, axes = self.read_condition(node.AppliedCondition), getattr(node, "ConditionCoordinateSystem", None)
+        if axes is not None:
+            turn = _cs_axes(axes)
+            m = turn if m is None else _cs_compose(m, turn)
+        if held is None or m is None:
+            return held
+        out = {}
+        for part in (self.DOFS[:3], self.DOFS[3:]):
+            kinds = list(dict.fromkeys((type(held[d]).__name__, held[d]) for d in part))
+            number = [kinds.index((type(held[d]).__name__, held[d])) for d in part]
+            full = [[sum(m[k][i] * number[k] * m[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
+            for i, d in enumerate(part):
+                out[d] = None if any(abs(full[i][j]) > 1e-6 for j in range(3) if i != j) else kinds[int(round(full[i][i]))][1]
+        return out
+
+    def condition_axes(self, m, node, dofs):
+        """The node's ConditionCoordinateSystem set to the building's axes, where the model has others and the support tells them apart."""
+        old = getattr(node, "ConditionCoordinateSystem", None)
+        if hasattr(node, "ConditionCoordinateSystem"):
+            node.ConditionCoordinateSystem = None
+            self.drop(old)
+        if m is None or not any(dofs.values()):
+            return dofs
+        back = _cs_invert(m)
+        if all(len({(type(dofs[d]).__name__, dofs[d]) for d in part}) == 1 for part in (self.DOFS[:3], self.DOFS[3:])):
+            return dofs
+        if hasattr(node, "ConditionCoordinateSystem"):
+            node.ConditionCoordinateSystem = self.matrix_axis([list(v) for v in back[:3]] + [[0.0, 0.0, 0.0]])
+            return dofs
+        out = {}
+        for part in (self.DOFS[:3], self.DOFS[3:]):  # IFC2X3 has the model's axes alone: a quarter turn changes the names
+            for i, d in enumerate(part):
+                along = max(range(3), key=lambda j: abs(m[i][j]))
+                if abs(m[i][along]) < 1 - 1e-6 and len({(type(dofs[x]).__name__, dofs[x]) for x in part}) > 1 and not self.even_round(m, dofs, part):
+                    raise DataspatiumError("the analysis model is turned from the building, and IFC2X3 cannot hold a support along the building's axes there: hold x and y alike, or upgrade the model")
+                out[d] = dofs[d] if self.even_round(m, dofs, part) else dofs[part[along]]
+        return out
+
+    @staticmethod
+    def even_round(m, dofs, part):
+        """Whether the model is turned about z alone and the part is held alike in x and y, so that the turn does not show."""
+        x, y = dofs[part[0]], dofs[part[1]]
+        return abs(m[2][2]) > 1 - 1e-9 and (type(x), x) == (type(y), y)
+
     # -- units: kN in, the project's unit in the file
     def force_unit(self, kind):
         """How many newtons (with metres and radians) one of the project's unit of the kind is, the unit made when it has none, so that the
@@ -9411,7 +9499,7 @@ class _Structures:
         if shared is None:
             shared = next((i.ObjectPlacement for i in self.items_of(model) if i.ObjectPlacement is not None), None)
         if shared is None:
-            served = [b for r in list(getattr(model, "ServicesBuildings", None) or ()) for b in r.RelatedBuildings] + [r.RelatingStructure for r in getattr(model, "ReferencedInStructures", None) or ()]
+            served = self.served_by(model)
             shared = self.placement(getattr(served[0], "ObjectPlacement", None) if served else None, 0.0, 0.0, 0.0)
         if hasattr(model, "SharedPlacement") and model.SharedPlacement is None:
             model.SharedPlacement = shared
@@ -9622,7 +9710,8 @@ class _Structures:
         """A node (IfcStructuralPointConnection) with a ref (1.63.0) at a point, held as `support` says, and joined to the members given that
         pass through it. A member made later whose end lies there takes the node as its own."""
         model = self.structural_model(op.get("model"))
-        p = self.triple(op.get("at"), "at")
+        p, turn = self.triple(op.get("at"), "at"), self.in_building(model)
+        p = self.from_building(turn, p)
         [name, description] = self.own_texts(op, "name", "description")
         support = self.dofs_given(op["support"], "support") if op.get("support") is not None else None
         same = self.node_at(model, p)
@@ -9637,7 +9726,8 @@ class _Structures:
                 raise DataspatiumError("the node is not on the member %r%s" % (_ifc_text(m.Name) or "", "" if off is None else ": it is %.3g m from it" % off))
         node = self.new_node(model, p, name or self.next_name(model, "IfcStructuralPointConnection", "Node"), True)
         node.Description = description
-        self.write_condition(node, support)
+        if support is not None:
+            self.write_condition(node, self.condition_axes(turn, node, support))
         for m in members:
             self.join_to_node(m, node)
             self.touch_old(m)
@@ -9655,6 +9745,7 @@ class _Structures:
         model's own there or a new one) or the outline of its middle plane (IfcStructuralSurfaceMember, joined to the nodes at its corners).
         Its ends are fixed to their nodes but for the releases given."""
         model = self.structural_model(op.get("model"))
+        turn = self.in_building(model)
         [name, description] = self.own_texts(op, "name", "description")
         line = op.get("start") is not None or op.get("end") is not None
         if line == (op.get("outline") is not None):
@@ -9668,7 +9759,8 @@ class _Structures:
             a, b = self.triple(op.get("start"), "start"), self.triple(op.get("end"), "end")
             if math.dist(a, b) <= 10 * self.NODE_NEAR:
                 raise DataspatiumError("the member has no length: start and end are %.3g m apart" % math.dist(a, b))
-            axis = self.member_axis_given(op.get("axis"), a, b)
+            axis = self.turned_to(turn, self.member_axis_given(op.get("axis"), a, b), back=True)
+            a, b = self.from_building(turn, a), self.from_building(turn, b)
             free = [self.released(op.get(k), k) for k in ("start_release", "end_release")]
             m = self.root("IfcStructuralCurveMember", name or self.next_name(model, "IfcStructuralCurveMember", "Member"))
             m.ObjectPlacement, m.PredefinedType = self.model_placement(model), kind or "RIGID_JOINED_MEMBER"
@@ -9684,7 +9776,7 @@ class _Structures:
                 self.join_to_node(m, n, f)
                 self.touch_old(n)
         else:
-            points = self.flat_outline(op.get("outline"))
+            points = [self.from_building(turn, p) for p in self.flat_outline(op.get("outline"))]
             thickness = self.thickness_given(op["thickness"]) if op.get("thickness") is not None else self.layered_thickness(element)
             m = self.root("IfcStructuralSurfaceMember", name or self.next_name(model, "IfcStructuralSurfaceMember", "Surface"))
             m.ObjectPlacement, m.PredefinedType, m.Thickness = self.model_placement(model), kind or "SHELL", self.u(thickness) if thickness else None
@@ -9791,7 +9883,13 @@ class _Structures:
             self.note_once("IFC2X3 requires a load group to have loads: add them")
 
     # -- loads
-    def load_values(self, form, force, moment):
+    def load_turn(self, a, item=None):
+        """in_building's axes for the values of a load in the model's global axes; a load in its member's own has none."""
+        item = item or self.load_item(a)
+        return self.in_building(self.model_of(item), item) if a.GlobalOrLocal == "GLOBAL_COORDS" and item is not None and item.is_a("IfcStructuralItem") else None
+
+    def load_values(self, form, force, moment, turn=None):
+        force, moment = (self.turned_to(turn, v, back=True) if v is not None and any(v) else v for v in (force, moment))
         cls, f, m, fu, mu = self.LOAD_FORMS[form]
         values = {}
         for given, names, unit in ((force, f, fu), (moment, m, mu)):
@@ -9804,11 +9902,11 @@ class _Structures:
         """What a load is on: its node or member, or None."""
         return next((r.RelatingElement for r in (getattr(a, "AssignedToStructuralItem", None) or ())), None)
 
-    def write_load(self, a, form, force, end_force, moment, length):
+    def write_load(self, a, form, force, end_force, moment, length, turn=None):
         """The values of an action written; two that differ along a line as an IfcStructuralLoadConfiguration at its ends."""
-        old, new = a.AppliedLoad, self.load_values(form, force, moment)
+        old, new = a.AppliedLoad, self.load_values(form, force, moment, turn)
         if end_force is not None:
-            last = self.load_values(form, end_force, moment)
+            last = self.load_values(form, end_force, moment, turn)
             new = self.m.create_entity("IfcStructuralLoadConfiguration", Values=[new, last], Locations=[[0.0], [self.u(length)]])
         a.AppliedLoad = new
         if form == "line" and hasattr(a, "PredefinedType"):
@@ -9826,10 +9924,11 @@ class _Structures:
         if form is None:
             return None
         cls, f, m, fu, mu = self.LOAD_FORMS[form]
+        turn = self.load_turn(a)
 
         def read(x, names, unit):
             k = self.force_read(unit)
-            return [float("%.9g" % ((getattr(x, names + axis) or 0.0) * k / 1000.0)) for axis in "XYZ"]
+            return self.turned_to(turn, [float("%.9g" % ((getattr(x, names + axis) or 0.0) * k / 1000.0)) for axis in "XYZ"])
         moment = read(load, m, mu) if m else None
         return {"kind": form, "force": read(load, f, fu), "end_force": read(end, f, fu) if end is not None else None, "moment": moment if moment and any(moment) else None}
 
@@ -9895,7 +9994,7 @@ class _Structures:
         if distance is not None:
             shape = self.vertex(self.along_line(*self.edge_ends(item), distance))
         self.topology(a, {"point": "Vertex", "line": "Edge", "area": "Face"}[form], shape)
-        self.write_load(a, form, force, end_force, moment, math.dist(*self.edge_ends(item)) if end_force is not None else None)
+        self.write_load(a, form, force, end_force, moment, math.dist(*self.edge_ends(item)) if end_force is not None else None, self.load_turn(a, item))
         self.register(a)
         self.m.create_entity("IfcRelConnectsStructuralActivity", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingElement=item, RelatedStructuralActivity=a)
         self.put_in(group, a)
@@ -9977,7 +10076,8 @@ class _Structures:
             if op.get("axis") is not None:
                 if not hasattr(m, "Axis"):
                     raise DataspatiumError("IFC2X3's structural members have no Axis")
-                old, m.Axis = m.Axis, self.direction(*self.member_axis_given(op["axis"], *ends))
+                turn = self.in_building(self.model_of(m), m)
+                old, m.Axis = m.Axis, self.direction(*self.turned_to(turn, self.member_axis_given(op["axis"], *[self.to_building(turn, p) for p in ends]), back=True))
                 self.drop(old)
             for key, p in (("start_release", 0), ("end_release", 1)):
                 if op.get(key) is None:
@@ -9994,10 +10094,11 @@ class _Structures:
 
     def edit_node(self, node, op):
         support = self.dofs_given(op["support"], "support") if op.get("support") is not None else None
+        turn = self.in_building(self.model_of(node), node)
         if op.get("at") is not None:
-            self.move_node(node, self.triple(op["at"], "at"))
+            self.move_node(node, self.from_building(turn, self.triple(op["at"], "at")))
         if support is not None:
-            self.write_condition(node, support)
+            self.write_condition(node, self.condition_axes(turn, node, support))
 
     def move_node(self, node, p):
         """A node moved, with the ends of the members that share its vertex, their planes and the loads that lie along them."""
@@ -10027,7 +10128,8 @@ class _Structures:
             if axis is not None:
                 d = [b - a for a, b in zip(*now)]
                 if abs(_cs_dot(axis.DirectionRatios, d)) > (1 - 1e-6) * math.hypot(*d) * math.hypot(*axis.DirectionRatios):
-                    m.Axis = self.direction(*self.member_axis_given(None, *now))
+                    turn = self.in_building(model, m)
+                    m.Axis = self.direction(*self.turned_to(turn, self.member_axis_given(None, *[self.to_building(turn, q) for q in now]), back=True))
                     self.drop(axis)
                     self.note_once("the member %r turned to lie along its axis, which is set anew" % (_ifc_text(m.Name) or ""))
             for a in self.loads_on(m):
@@ -10087,7 +10189,7 @@ class _Structures:
             a.GlobalOrLocal = system
             if form != "point":
                 a.ProjectedOrTrue = "PROJECTED_LENGTH" if projected else "TRUE_LENGTH"
-            self.write_load(a, form, force, end_force, moment, math.dist(*self.edge_ends(item)) if end_force is not None else None)
+            self.write_load(a, form, force, end_force, moment, math.dist(*self.edge_ends(item)) if end_force is not None else None, self.load_turn(a, item))
             if op.get("distance") is not None:
                 self.place_load(a, self.along_line(*self.edge_ends(item), distance))
         if group is not None:
@@ -10145,20 +10247,22 @@ class _Structures:
         [{id, name, description, model, at, support}], members: [{id, name, description, model, kind: line or surface, predefined_type, start, end,
         axis, outline, thickness, start_release, end_release, element, nodes}], load_groups: [{id, name, description, model, type, action_type,
         action_source, coefficient, purpose, self_weight, groups: [{id, factor}]}], loads: [{id, name, description, group, on, kind: point,
-        line or area, force, end_force, moment, distance, coordinates, projected}]}. Ids are GlobalIds, lengths metres in the model's own
-        placement and forces kN; null for what the file has in a form the operations do not make."""
+        line or area, force, end_force, moment, distance, coordinates, projected}]}. Ids are GlobalIds, lengths metres in the
+        building the model serves (1.65.0; its axes for global forces, supports and axis too) and forces kN; null for what the file has in
+        a form the operations do not make."""
         guid = lambda e: e.GlobalId if e is not None else None  # noqa: E731
         head = lambda e: {"id": e.GlobalId, "name": _ifc_text(e.Name), "description": _ifc_text(e.Description)}  # noqa: E731
         out = {"models": [], "nodes": [], "members": [], "load_groups": [], "loads": []}
         homes = {}
         for x in self.m.by_type("IfcStructuralAnalysisModel"):
-            served = [b for r in getattr(x, "ServicesBuildings", None) or () for b in r.RelatedBuildings] + [r.RelatingStructure for r in getattr(x, "ReferencedInStructures", None) or ()]
+            served = self.served_by(x)
             out["models"].append({**head(x), "predefined_type": x.PredefinedType, "building": guid(served[0]) if served else None})
             homes.update({g.id(): x for g in x.LoadedBy or ()})
         for n in self.m.by_type("IfcStructuralPointConnection"):
             v = self.shape_of(n)
-            at = self.at_vertex(v) if v is not None and v.is_a("IfcVertexPoint") else None
-            out["nodes"].append({**head(n), "model": guid(self.model_of(n)), "at": list(at) if at else None, "support": self.read_condition(n.AppliedCondition)})
+            turn = self.in_building(self.model_of(n), n)
+            at = self.to_building(turn, self.at_vertex(v)) if v is not None and v.is_a("IfcVertexPoint") else None
+            out["nodes"].append({**head(n), "model": guid(self.model_of(n)), "at": list(at) if at else None, "support": self.held_in_building(turn, n)})
         for m in self.m.by_type("IfcStructuralMember"):
             shape, line = self.shape_of(m), m.is_a("IfcStructuralCurveMember")
             ends = [self.at_vertex(v) for v in self.ends_of(shape)] if shape is not None and shape.is_a("IfcEdge") else None
@@ -10171,11 +10275,12 @@ class _Structures:
                     if p is not None and held and v is not None and v.is_a("IfcVertexPoint") and self.at_vertex(v) is not None and math.dist(self.at_vertex(v), p) <= self.NODE_NEAR:
                         return [d for d in self.DOFS if held[d] is False]
                 return []
+            turn = self.in_building(self.model_of(m), m)
             element = next(((r.RelatingElement if r.is_a("IfcRelConnectsStructuralElement") else r.RelatingProduct) for r in self.element_rels(m)), None)
             axis, thickness = getattr(m, "Axis", None), getattr(m, "Thickness", None)
             out["members"].append({**head(m), "model": guid(self.model_of(m)), "kind": "line" if line else "surface", "predefined_type": m.PredefinedType,
-                                   "start": list(ends[0]) if ends and ends[0] else None, "end": list(ends[1]) if ends and ends[1] else None, "axis": list(axis.DirectionRatios) if axis is not None else None,
-                                   "outline": corners, "thickness": float("%.12g" % (thickness * self.scale)) if thickness else None,
+                                   "start": list(self.to_building(turn, ends[0])) if ends and ends[0] else None, "end": list(self.to_building(turn, ends[1])) if ends and ends[1] else None, "axis": list(self.turned_to(turn, axis.DirectionRatios)) if axis is not None else None,
+                                   "outline": [list(self.to_building(turn, p)) if p else p for p in corners] if corners is not None else None, "thickness": float("%.12g" % (thickness * self.scale)) if thickness else None,
                                    "start_release": free(ends[0]) if ends else None, "end_release": free(ends[1]) if ends else None,
                                    "element": guid(element), "nodes": [n.GlobalId for n, _ in joined]})
         for g in self.m.by_type("IfcStructuralLoadGroup"):
@@ -18124,8 +18229,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         (IfcOpenShell's copy_class, copy_product). Its ports are copied with it, on the copy where they are on the original, and two
         elements copied together are connected as the originals are (connect_copies). A wall is copied with its openings, doors and windows, a whole (a roof, a stair,
         a curtain wall) with its parts, a door or window with its opening in the same wall, where it must stay within the wall; a
-        space is copied too. Connections are not copied: walls are joined anew where they meet (join_walls) and spaces get their
-        boundaries anew. The spatial structure, types and anything but a product are refused. Each element given gets a ref to its
+        space is copied too. Two elements copied together are to each other as the originals are (copy_connections); no copy is connected to
+        what was not copied: walls are joined anew where they meet (join_walls) and spaces get their boundaries anew. The spatial structure, types and anything but a product are refused. Each element given gets a ref to its
         copy, in the order given; what is copied with it is listed as created too. Since 1.33.0 the copies can be turned by angle
         degrees, counter-clockwise seen from above, about the vertical line through about ([x, y] metres in the storey's plane), as
         rotate_elements turns, before they are moved by dx, dy, dz; a whole turn turns nothing."""
@@ -18161,7 +18266,15 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         top, copies = int(self.m.get_max_id() or 0), {}
         for e in tops:
             self.copy_product(e, copies)
-        self.connect_copies(copies)
+        # What is placed in one of them without being its part (a covering in a space, IFC4 and later): in the copy, where it was.
+        for e in sorted((x for x in group if x.id() not in copies), key=lambda x: sum(self.placed_in(x, y) for y in group)):
+            if e.id() not in copies:
+                self.copy_product(e, copies)
+            pl = copies[e.id()].ObjectPlacement
+            host = next((copies[y.id()] for y in group if y.id() in copies and getattr(y, "ObjectPlacement", None) == pl.PlacementRelTo), None)
+            if host is not None:
+                pl.PlacementRelTo = host.ObjectPlacement
+        self.copy_connections(copies)
         self.owner_copies(top)
         if dx or dy or dz or turns:
             made = list(copies.values())
@@ -23404,25 +23517,55 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         self.drop(copied)
 
     def copy_connections(self, copies):
-        """An IfcRelConnectsElements between two copied elements, such as a wall that extend_walls connected to a roof, and an
-        IfcRelConnectsPathElements between two copied elements that are not both walls, such as two joined footings, are made between
-        their copies; join_walls joins the walls anew."""
+        """What two elements copied together are to each other, between their copies too (since 1.65.0 for copy_elements and array_elements
+        as well): connected (IfcRelConnectsElements: a wall reaching a roof, walls kept apart, and one with realizing elements that were
+        copied), joined along their paths when they are not both walls (two footings), covered (IfcRelCoversBldgElements,
+        IfcRelCoversSpaces), controlled (IfcRelFlowControlElements), and connected at their ports. join_walls joins the walls anew, in
+        the way the originals are joined. A covering in a copied space is in the space's copy."""
         import ifcopenshell.guid
         self.connect_copies(copies)
+        twin = lambda e: copies.get(e.id()) if e is not None else None  # noqa: E731
+        head = lambda rel: {"GlobalId": ifcopenshell.guid.new(), "OwnerHistory": self.owner, "Name": rel.Name, "Description": rel.Description}  # noqa: E731
         for rel in list(self.m.by_type("IfcRelConnectsElements")):
-            a, b = rel.RelatingElement, rel.RelatedElement
-            if a is None or b is None or a.id() not in copies or b.id() not in copies:
+            a, b = twin(rel.RelatingElement), twin(rel.RelatedElement)
+            if a is None or b is None:
                 continue
             if rel.is_a("IfcRelConnectsPathElements"):
-                if a.is_a("IfcWall") and b.is_a("IfcWall"):
+                if rel.RelatingElement.is_a("IfcWall") and rel.RelatedElement.is_a("IfcWall"):
+                    self.copy_kind(rel, a, b)
                     continue
-                self.m.create_entity("IfcRelConnectsPathElements", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, Name=rel.Name,
-                                     RelatingElement=copies[a.id()], RelatedElement=copies[b.id()], RelatingPriorities=list(rel.RelatingPriorities or ()),
+                self.m.create_entity("IfcRelConnectsPathElements", **head(rel), RelatingElement=a, RelatedElement=b, RelatingPriorities=list(rel.RelatingPriorities or ()),
                                      RelatedPriorities=list(rel.RelatedPriorities or ()), RelatedConnectionType=rel.RelatedConnectionType,
                                      RelatingConnectionType=rel.RelatingConnectionType)
             elif rel.is_a() == "IfcRelConnectsElements":
-                self.m.create_entity("IfcRelConnectsElements", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, Name=rel.Name,
-                                     RelatingElement=copies[a.id()], RelatedElement=copies[b.id()])
+                self.m.create_entity("IfcRelConnectsElements", **head(rel), RelatingElement=a, RelatedElement=b)
+            elif rel.is_a("IfcRelConnectsWithRealizingElements"):
+                through = [twin(x) for x in rel.RealizingElements or ()]
+                if through and None not in through:
+                    self.m.create_entity("IfcRelConnectsWithRealizingElements", **head(rel), RelatingElement=a, RelatedElement=b, RealizingElements=through, ConnectionType=rel.ConnectionType)
+        for cls, one, many in (("IfcRelCoversBldgElements", "RelatingBuildingElement", "RelatedCoverings"),
+                               ("IfcRelCoversSpaces", "RelatedSpace" if self.m.schema == "IFC2X3" else "RelatingSpace", "RelatedCoverings"),
+                               ("IfcRelFlowControlElements", "RelatingFlowElement", "RelatedControlElements")):
+            for rel in list(self.m.by_type(cls)):
+                host, held = twin(getattr(rel, one)), [c for c in (twin(x) for x in getattr(rel, many) or ()) if c is not None]
+                if host is not None and held:
+                    setattr(rel, many, [x for x in getattr(rel, many) if x not in held])  # copy_class keeps some of them (IFC2X3's IfcRelCoversSpaces)
+                    self.m.create_entity(cls, **head(rel), **{one: host, many: held})
+        for i, new in copies.items():
+            held = self.m.by_id(i)
+            for rel in list(getattr(held, "ContainedInStructure", None) or ()):
+                home = twin(rel.RelatingStructure)
+                if home is not None and new in rel.RelatedElements:
+                    self.contain(new, home)
+
+    def copy_kind(self, rel, a, b):
+        """The kind of joint of two walls (note_kind) kept for their copies a and b, which join_walls joins."""
+        was, pair = dict(self.join_kinds), frozenset((rel.RelatingElement.id(), rel.RelatedElement.id()))
+        self.note_kind(rel)
+        kept = self.join_kinds.get(pair)
+        self.join_kinds = was
+        if kept is not None:
+            self.join_kinds[frozenset((a.id(), b.id()))] = (kept[0], a.id() if kept[1] == rel.RelatingElement.id() else b.id())
 
     MIRROR_X = [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0]]  # a frame's x turned to -x
     # Parameterized profiles that are their own mirror image across their y axis, and those that are across their x axis (a mirror
@@ -30226,6 +30369,11 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         measured = qto.quantify(self.m, set(elements), rules)
         kinds = qto.get_quantity_measures(rules)
         per = {"length": self.scale, "area": self.unit_scale("AREAUNIT"), "volume": self.unit_scale("VOLUMEUNIT")}
+        # ifc5d takes the kernel's lengths for metres, which they are not where _kernel_scale says so (a file with a project library).
+        kernel = _kernel_scale(elements[0])
+        kernel = {"length": kernel, "area": kernel ** 2, "volume": kernel ** 3}
+        read = {(name, key) for queries in rules["calculators"].values() for sets in queries.values() for name, quantities in sets.items()
+                for key, formula in quantities.items() if str(formula or "").endswith("get_segment_length")}  # from the file, in its units
         done = 0
         for e in elements:
             sets = {}
@@ -30236,7 +30384,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 for key, value in values.items():
                     kind = self.MEASURES.get(kinds.get(name, {}).get(key))
                     if kind and isinstance(value, (int, float)) and math.isfinite(value) and value > 0:  # an open shell has no volume
-                        sets.setdefault(name, {})[key] = (kind, float(value) * per[kind])  # ifc5d gives the file's units; write_qto wants SI
+                        sets.setdefault(name, {})[key] = (kind, float(value) * per[kind] * (1.0 if (name, key) in read else kernel[kind]))  # ifc5d gives the file's units; write_qto wants SI
             if e.is_a("IfcDoor") or e.is_a("IfcWindow"):
                 name = "Qto_DoorBaseQuantities" if e.is_a("IfcDoor") else "Qto_WindowBaseQuantities"
                 for key, value in (self.filling_quantities(e) or {}).items():
