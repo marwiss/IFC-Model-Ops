@@ -27624,6 +27624,12 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         return ifcopenshell.api.pset.add_pset(self.m, product=x, name=name)
 
     @staticmethod
+    def enumeration_items(enumerators):
+        """The values of a template's IfcPropertyEnumeration as texts, without space around them: IfcOpenShell's IFC2X3 library ends 15
+        of its enumerations with a line break in the value (Pset_Risk's Unset)."""
+        return [str(getattr(v, "wrappedValue", v)).strip() for v in ((enumerators.EnumerationValues or ()) if enumerators is not None else ())]
+
+    @staticmethod
     def property_fits(prop, template):
         """Whether a property can stand as the template's property of its name: the same kind, and for a single value the template's
         measure, for an enumerated value values of its enumeration."""
@@ -27632,8 +27638,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             value = prop.NominalValue
             return kind == "P_SINGLEVALUE" and (value is None or not template.PrimaryMeasureType or value.is_a() == str(template.PrimaryMeasureType))
         if prop.is_a("IfcPropertyEnumeratedValue"):
-            items = {str(getattr(v, "wrappedValue", v)) for v in ((template.Enumerators.EnumerationValues or ()) if template.Enumerators else ())}
-            return kind == "P_ENUMERATEDVALUE" and all(str(getattr(v, "wrappedValue", v)) in items for v in (prop.EnumerationValues or ()))
+            items = ChangeSet.enumeration_items(template.Enumerators)
+            return kind == "P_ENUMERATEDVALUE" and all(str(getattr(v, "wrappedValue", v)).strip() in items for v in (prop.EnumerationValues or ()))
         return False
 
     def refit_sets(self, x):
@@ -27819,10 +27825,23 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 return True
         return False
 
+    def referred(self, pset):
+        """What the reference properties of a set name (IfcPropertyReferenceValue: a material, a time series, a classification reference
+        ...), also those inside its complex properties: the model's own, which outlives the property."""
+        out, todo = set(), self.set_properties_of(pset)
+        while todo:
+            p = todo.pop()
+            if p.is_a("IfcComplexProperty"):
+                todo.extend(p.HasProperties or ())
+            elif p.is_a("IfcPropertyReferenceValue") and p.PropertyReference is not None:
+                out.add(p.PropertyReference)
+        return out
+
     def drop_pset(self, pset):
         """A property set (or quantity set) nothing has any more removed with its properties (those no other set has), taken out of
         the IfcRelDefinesByTemplate that related it to its template (removed when it relates nothing else), and its owner history
-        when nothing else has it. The template itself stays: it is the project's definition."""
+        when nothing else has it. The template itself stays: it is the project's definition, and so does what a reference property
+        names (referred), as drop_property leaves it."""
         import ifcopenshell.util.element
         for x in list(self.m.get_inverse(pset)):
             if x.is_a("IfcRelDefinesByTemplate"):
@@ -27841,7 +27860,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             elif x.is_a("IfcTypeObject"):
                 x.HasPropertySets = [p for p in (x.HasPropertySets or ()) if p != pset] or None
         if not self.m.get_total_inverses(pset):
-            ifcopenshell.util.element.remove_deep2(self.m, pset, do_not_delete={self.owner} if self.owner is not None else set())
+            ifcopenshell.util.element.remove_deep2(self.m, pset, do_not_delete=self.referred(pset) | ({self.owner} if self.owner is not None else set()))
 
     # -- tidying what another program wrote (1.36.0, catalogue 1.32.0; phase K8: the faults the course's Bonsai files showed)
     MAX_PSETS = LIMITS["max_psets"]  # remove_psets' names in one step
@@ -30579,7 +30598,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             return self.m.create_entity(spelled, round(number / per.get(kind[2:].lower(), 1.0), 9))
         if kind == "P_ENUMERATEDVALUE":
             enumerators = prop.Enumerators
-            items = [str(getattr(v, "wrappedValue", v)) for v in ((enumerators.EnumerationValues or ()) if enumerators is not None else ())]
+            items = self.enumeration_items(enumerators)
             chosen = value if isinstance(value, (list, tuple)) and value else [value]
             if len(chosen) > self.MAX_PROPERTY_VALUES:
                 raise DataspatiumError("%s: at most %d values" % (where, self.MAX_PROPERTY_VALUES))

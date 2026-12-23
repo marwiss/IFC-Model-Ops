@@ -790,6 +790,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Objectives and metrics** (1.63.0, catalogue 1.54.0): `create_objective`, `edit_objective`, `assign_objective` and `remove_objective` write an
   IfcObjective, such as a requirement, with the IfcMetric values it is measured by, for the objects it holds for or the whole project. Nothing
   is checked by them. `ChangeSet.objective_facts` reads them.
+- **What a property names outlives it** (1.63.0): the material, time series or classification reference a reference property names stays
+  in the model when the set goes, as it does when the property alone goes; and an enumeration's values are read without space around them,
+  which 15 of IfcOpenShell's enumerations for IFC2X3 have.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
