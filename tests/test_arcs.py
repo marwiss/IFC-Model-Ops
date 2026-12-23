@@ -12,6 +12,7 @@ sys.path.insert(0, HERE)
 import ifc_model_ops as core  # noqa: E402
 if importlib.util.find_spec("ifcopenshell") is None:
     raise unittest.SkipTest("needs IfcOpenShell")
+import ifcopenshell.util.element  # noqa: E402
 from test_core import rule_errors  # noqa: E402
 from test_geometry import measure  # noqa: E402
 from test_shapes import SCHEMAS, house, quantity, run  # noqa: E402
@@ -113,6 +114,95 @@ class ArcTest(unittest.TestCase):
         self.assertAlmostEqual(quantity(e, "GrossArea"), BAY_AREA, 6)
         self.assertAlmostEqual(quantity(e, "NetArea"), BAY_AREA - math.pi, 4)
         self.assertEqual({len(p) for p in self.read(model, hole)}, {4})
+
+    def test_rooms_and_zones(self):
+        """create_spaces' and create_spatial's outlines with arcs (P-1869, 1.100.0): the profile, the quantities, what bounds the room."""
+        clockwise = [[0, 0], [0, 4], [4, 4, 6, 2], [4, 0]]
+        for schema in SCHEMAS:
+            for outline in (BAY, clockwise, circle(2, 2, 2)):
+                with self.subTest("%s %s" % (schema, len(outline))):
+                    model = house(schema)
+                    area, around = (4 * math.pi, 4 * math.pi) if len(outline) == 3 else (BAY_AREA, 12 + 2 * math.pi)
+                    moved = [[v + (20 if i % 2 == 0 else 0) for i, v in enumerate(p)] for p in outline]
+                    cs = run(model, {"tool": "create_spaces", "storey": "Plan 1", "rooms": [{"at": None, "index": None, "outline": moved, "name": "Bay", "long_name": None}], "height": 2.5},
+                             {"tool": "create_spatial", "ifc_class": "IfcSpace", "parent": "Plan 1", "name": "Drawn", "outline": [[v + (30 if i % 2 == 0 else 0) for i, v in enumerate(p)] for p in outline], "height": 2})
+                    for ref, height in (("new-1", 2.5), ("new-2", 2)):
+                        e = cs.refs[ref]
+                        self.assertTrue(curve(e).is_a("IfcCompositeCurve" if schema == "IFC2X3" else "IfcIndexedPolyCurve"))
+                        self.assertAlmostEqual(quantity(e, "GrossFloorArea"), area, 5)
+                        self.assertAlmostEqual(quantity(e, "GrossPerimeter"), around, 5)
+                        self.assertAlmostEqual(quantity(e, "NetVolume"), area * height, 5)
+                        self.assertLess(abs(measure(e)[0] - area * height), 0.01 * area * height)
+                    self.assertTrue(any("%.4g m²" % area in n for n in cs.notes), cs.notes)
+                    if importlib.util.find_spec("ifc5d"):  # what measures needs it, as in the other tests; the rest does not
+                        run(model, {"tool": "compute_quantities", "ids": None})
+                        self.assertLess(abs(quantity(cs.refs["new-1"], "GrossFloorArea") - area), 0.01 * area)
+                    refused(self, model, "overlaps the space", {"tool": "create_spatial", "ifc_class": "IfcSpace", "parent": "Plan 1", "name": "Over", "outline": moved})
+                    self.assertEqual(rule_errors(model), [])
+        zone = run(house("IFC4"), {"tool": "create_spatial", "ifc_class": "IfcSpatialZone", "parent": None, "name": "Z", "outline": BAY, "height": 3}).refs["new-1"]
+        self.assertAlmostEqual(core.ChangeSet.solid_volume(zone), BAY_AREA * 3, 0)
+
+    def test_a_room_round_a_curved_wall(self):
+        """A room drawn along a curved wall is bounded by it, and a wall that moves leaves its arcs."""
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model = house(schema)
+                t = 0.2
+                r = 3 - t / 2  # the room inside a half circle of 3 m, its walls' faces
+                x, a = math.sqrt(r * r - 0.01), math.asin(0.1 / r)
+                cs = run(model, {"tool": "create_wall", "storey": "Plan 1", "start": [33, 0], "end": [27, 0], "through": [30, 3], "thickness": t, "height": 2.5},
+                         {"tool": "create_wall", "storey": "Plan 1", "start": [27, 0], "end": [33, 0], "thickness": t, "height": 2.5},
+                         {"tool": "create_spaces", "storey": "Plan 1", "rooms": [{"at": None, "index": None, "name": "Apse", "long_name": None,
+                                                                                   "outline": [[30 - x, 0.1], [30 + x, 0.1, 30 + r * H, r * H], [30, r, 30 - r * H, r * H]]}]})
+                space = cs.refs["new-3"]
+                self.assertAlmostEqual(quantity(space, "GrossFloorArea"), r * r * (math.pi - 2 * a - math.sin(2 * a)) / 2, 5)
+                bounds = {b.RelatedBuildingElement for b in space.BoundedBy}
+                self.assertEqual(bounds & {cs.refs["new-1"], cs.refs["new-2"]}, {cs.refs["new-1"], cs.refs["new-2"]})
+                cs = run(model, {"tool": "edit_element", "id": cs.refs["new-2"].GlobalId, "start": [27, -0.5], "end": [33, -0.5]})
+                self.assertTrue(any("its outline has arcs" in n for n in cs.notes), cs.notes)
+                self.assertEqual(rule_errors(model), [])
+
+    def test_property_lines(self):
+        """A plot's boundary with arcs and the setback line inside it, parallel to them (P-1869, 1.100.0)."""
+        # 40 by 30 m, its east side a road's curve that bulges 5 m out, its west one 5 m in, and a round corner of 5 m in the north-west
+        plot = [[0, 0], [40, 0, 45, 15], [40, 30], [5, 30, 5 - 5 * H, 25 + 5 * H], [0, 25, 5, 12.5]]
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model = house(schema)
+                cs = run(model, {"tool": "create_property_line", "outline": plot}, {"tool": "create_property_line", "kind": "setback", "boundary": "new-1", "distances": [4]},
+                         {"tool": "create_property_line", "points": [[0, 0, 5, 1], [10, 0], [20, 0]], "kind": "easement"})
+                line, setback, open_line = (cs.refs["new-%d" % i] for i in (1, 2, 3))
+                self.near(cs.property_corners(line)[0], plot, 4)
+                self.assertTrue(cs.property_corners(line)[1])
+                got, closed = cs.property_corners(open_line)
+                self.near(got, [[0, 0, 5, 1], [10, 0], [20, 0]], 4)
+                self.assertFalse(closed)
+                inner = cs.property_corners(setback)[0]
+                east, north = core._cs_circle((40, 0), (45, 15), (40, 30)), core._cs_circle((5, 30), (5 - 5 * H, 25 + 5 * H), (0, 25))
+                west = core._cs_circle((0, 25), (5, 12.5), (0, 0))
+                arcs = [a for _, _, a in core._cs_sides(inner) if a is not None]
+                self.assertEqual(len(inner), len(plot), inner)
+                self.assertEqual(sorted(round(a[1], 2) for a in arcs), sorted(round(r, 2) for r in (east[1] - 4, north[1] - 4, west[1] + 4)))
+                run(model, {"tool": "edit_property_line", "id": line.GlobalId, "outline": [[p[0] + 100, p[1]] + ([p[2] + 100, p[3]] if len(p) == 4 else []) for p in plot]})
+                self.near(core._ChangeSet(model).property_corners(setback)[0], [(p[0] + 100, p[1]) + ((p[2] + 100, p[3]) if len(p) == 4 else ()) for p in inner], 3)
+                self.assertEqual(rule_errors(model), [])
+        model = house("IFC4")
+        cs = run(model, {"tool": "create_property_line", "outline": circle(0, 0, 20)}, {"tool": "create_property_line", "kind": "setback", "boundary": "new-1", "distances": [5]})
+        self.assertAlmostEqual(core._cs_outline_sizes(cs.property_corners(cs.refs["new-2"])[0])[0], math.pi * 225, 2)
+        refused(self, model, "has no next one", {"tool": "create_property_line", "points": [[0, 0], [10, 0, 15, 1]], "kind": "easement"})
+        refused(self, model, "crosses itself", {"tool": "create_property_line", "outline": [[0, 0], [4, 0, -0.5, 2], [4, 4], [0, 4]]})
+
+    def test_a_junction_box(self):
+        """define_type's kind junction_box, by which IFC2X3 knows a box in a cable (P-1895, 1.100.0)."""
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model = house(schema)
+                box = {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcFlowFitting" if schema == "IFC2X3" else "IfcJunctionBox", "type": "new-1", "name": "Box", "at": [1, 1],
+                       "shape": {"profile": "rectangle", "x": 0.08, "y": 0.08, "depth": 0.05}}
+                cs = run(model, {"tool": "define_type", "kind": "junction_box", "name": "Box", "predefined_type": None if schema == "IFC2X3" else "POWER"}, box)
+                self.assertEqual(ifcopenshell.util.element.get_type(cs.refs["new-2"]), cs.refs["new-1"])
+                self.assertTrue(cs.refs["new-1"].is_a("IfcJunctionBoxType"))
+                self.assertEqual(rule_errors(model), [])
 
     def test_straight_pieces_are_noted(self):
         model = house("IFC4")

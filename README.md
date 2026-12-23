@@ -173,8 +173,8 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Class, templates and attributes** (1.30.0, catalogue 1.26.0): `change_class` gives building elements another class of
   IfcElement in place, such as a proxy made a door (USERDEFINED with `object_type`), keeping their STEP ids, GlobalIds and every
   relationship. An occurrence takes only a type of its own class (IFC 4.3's CorrectTypeAssigned), so a type whose every element
-  the step names changes its class with them, keeping its ids; with others the step is refused, unless `detach` takes the elements
-  off it. The standard sets IFC does not apply to the new class (by their templates' ApplicableEntity) are taken off: a property
+  the step names changes its class with them, keeping its ids; with others the step is refused. `detach` takes the elements
+  off it instead, and the type stays as it is, also when it is left without elements (since 1.100.0). The standard sets IFC does not apply to the new class (by their templates' ApplicableEntity) are taken off: a property
   goes to the new class's set of the same property, such as Reference and Status from Pset_BuildingElementProxyCommon to
   Pset_DoorCommon, and the rest and the old quantity sets are left out with a note naming their values; sets of the model's own
   stay. `define_pset_template` defines a property set of the project's own, an IfcPropertySetTemplate with
@@ -1069,6 +1069,17 @@ for every program that models through them: buttons and the mouse, code and AI, 
   a road's layer was a few per cent wrong and, at map coordinates, by a hundred thousand cubic metres (IfcOpenShell's #9820, mended in
   #9821). `compute_quantities` and everything else here that measures on the kernel's triangles takes them away first. `volumes_along(model)`,
   also in the report of `apply`, names the volumes that a file states from before: measure those elements again.
+- **Arcs in rooms, plots and zones** (1.100.0, catalogue 1.86.0): the outlines of `create_spaces`, `create_spatial`, `create_property_line` and
+  `edit_property_line` take corners `[x, y, tx, ty]`, as slabs do; a setback line worked out from a boundary has the arcs parallel to its own.
+- **A nosing on every stair** (1.100.0): on a solid flight the risers lean out from their feet, and on a spiral or winding stair the front edges
+  lie in front of the risers and parallel to them.
+- **A junction box in IFC2X3** (1.100.0): `define_type` takes the kind `junction_box`, an IfcJunctionBoxType, which tells a box from other fittings
+  in a schema that has no class for it.
+- **What an alignment places** (1.101.0): `place_along`, `set_stationing` and a `start_station` relate the elements and the stations to their
+  alignment by one IfcRelPositions, as buildingSMART's rule ALB005 asks of the stations; an element leaves it when it is placed along another
+  line, moved off it or deleted. The elements stay contained in their storey, site or part of a facility, which the rules SPS005 and SPS007 ask for;
+  SPS006, which is turned off, would have them referenced there instead. A file without the relationship works as before and gets it for what is
+  placed next. The relationship says which line places an element; where it stands is still its placement's to say.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

@@ -42,7 +42,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.99.0"
+__version__ = "1.101.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1551,6 +1551,54 @@ def _cs_outline_box(corners):
             if turn < abs(sweep):
                 pts.append((c[0] + r * (1, 0, -1, 0)[k], c[1] + r * (0, 1, 0, -1)[k]))
     return min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts)
+
+
+def _cs_fine_chords(corners, off=0.00025, closed=True):
+    """The corners with each arc as chords that leave it by at most `off` metres, for what is measured from the line itself."""
+    out = []
+    for a, b, arc in _cs_sides(corners, closed):
+        out.append(tuple(a))
+        if arc is not None:
+            out += [tuple(p) for p in _cs_arc_points(*arc, step=min(math.radians(5.0), max(2.0 * math.acos(max(0.0, 1.0 - off / arc[1])), abs(arc[3]) / 2000.0)))[1:-1]]
+    return out if closed else out + [tuple(corners[-1][:2])]
+
+
+def _cs_arcs_again(ring, circles, near=0.0015):
+    """A closed ring of (x, y) points with those in a row that lie on one of the circles [(centre, radius)] as arcs again, four or more
+    points to an arc; the ends of an arc are laid on its circle, and two arcs that meet share the point where they do."""
+    n, runs, seen = len(ring), {}, []
+    for c, r in circles:
+        if any(math.dist(c, d) < near and abs(r - q) < near for d, q in seen):
+            continue
+        seen.append((c, r))
+        at = lambda v, c=c, r=r: (round(c[0] + r * math.cos(v), 6), round(c[1] + r * math.sin(v), 6))  # noqa: E731
+        way = lambda p, c=c: math.atan2(p[1] - c[1], p[0] - c[0])  # noqa: E731
+        on = [abs(math.dist(p, c) - r) <= near for p in ring]
+        if n >= 8 and all(on):  # the circle itself
+            a = way(ring[0])
+            return [at(a + j * math.pi / 3.0) + at(a + (j + 1) * math.pi / 3.0) for j in (0, 2, 4)]
+        for start in (i for i in range(n) if on[i] and not on[i - 1]):
+            count = next(j for j in range(1, n + 1) if not on[(start + j) % n])
+            if count >= 4:
+                a, m, b = (way(ring[(start + j) % n]) for j in (0, count // 2, count - 1))
+                turn = 1.0 if (m - a) % (2.0 * math.pi) < (b - a) % (2.0 * math.pi) else -1.0
+                runs[start] = (count - 1, at(a) + at(a + turn * ((turn * (b - a)) % (2.0 * math.pi)) / 2.0), at(b))
+    if not runs:
+        return ring
+    first = next((i for i in range(n) if i in runs or not any((i - k) % n <= long for k, (long, _, _) in runs.items())), min(runs))
+    out, i = [], first
+    while i < first + n:
+        run = runs.get(i % n)
+        if run is None:
+            out.append(tuple(ring[i % n]))
+            i += 1
+            continue
+        out.append(run[1])
+        i += run[0]
+        if i % n not in runs and i < first + n:
+            out.append(run[2])
+            i += 1
+    return out
 
 
 def _cs_beside(corners, off, closed=True):
@@ -4337,7 +4385,7 @@ class _SolidForms:
         elif st.get("stringers") and any(k in given for k in ("risers", "riser_height", "rise", "max_riser", "tread_length", "tread_thickness")):
             st["stringers"] = dict(st["stringers"], depth=None)  # deep enough for the new steps, found again
         if given.get("tread_thickness") == 0:
-            st["riser_thickness"] = st["nosing"] = None
+            st["riser_thickness"] = None
         was = dict(f["stair"], width=f["width"])
         if given.get("spiral") is not None:  # 1.61.0: what is given of it, the rest as it is
             if not isinstance(given["spiral"], dict):
@@ -6429,7 +6477,7 @@ class _Many:
     def drawn_room(self, entry, i, frame):
         """A listed room of create_spaces drawn by its outline (1.59.0): [[x, y], ...] in the storey's plane, the room's own edge
         inside the walls, as the topology's rooms are but with no walls of its own; what stands along it bounds it all the same
-        (space_faces)."""
+        (space_faces). Since 1.100.0 a corner may have an arc to the next (outline_corners), which the space's profile then has too."""
         from shapely.geometry import Polygon
         from shapely.geometry.polygon import orient
         given = entry["outline"]
@@ -6437,12 +6485,13 @@ class _Many:
             raise DataspatiumError("room %d has an outline: leave at and index null" % (i + 1))
         if not isinstance(given, (list, tuple)) or not 3 <= len(given) <= self.MAX_OUTLINE:
             raise DataspatiumError("room %d: outline must be three to %d [x, y] corners in metres" % (i + 1, self.MAX_OUTLINE))
-        at = [_cs_at(frame, (self.u(x), self.u(y), 0.0)) for x, y in (_cs_xy(p, "outline") for p in given)]
-        poly = Polygon([(p[0] * self.scale, p[1] * self.scale) for p in at])
+        corners = _cs_moved(self.outline_corners(given), lambda x, y: tuple(c * self.scale for c in _cs_at(frame, (self.u(x), self.u(y), 0.0))[:2]))
+        poly = Polygon(_cs_chords(corners))
         if not poly.is_valid or poly.area < TOPOLOGY_MIN_ROOM:
             raise DataspatiumError("room %d: its outline %s" % (i + 1, "encloses less than %g m2" % TOPOLOGY_MIN_ROOM if poly.is_valid else "crosses or touches itself"))
+        corners = corners if not _cs_curved(corners) else corners if poly.exterior.is_ccw else _cs_reversed(corners)
         poly = orient(poly, sign=1.0)
-        return {"index": i + 1, "polygon": poly, "inside": poly, "walls": [], "area": poly.area, "drawn": True}
+        return {"index": i + 1, "polygon": poly, "inside": poly, "walls": [], "area": poly.area, "drawn": True, **({"corners": corners} if _cs_curved(corners) else {})}
 
     ROOM_OVERLAP = 0.01  # m2: a drawn room may share this much with another, as two drawn to a hair's breadth do
 
@@ -7648,7 +7697,9 @@ class _CurtainGrid:
             i = part.id()
             if part.is_a() != cls:
                 box = self.curtain_part(part, back)["box"]
-                self.op_change_class({"ids": [i], "ifc_class": cls, "detach": True})
+                import ifcopenshell.util.element
+                kind = ifcopenshell.util.element.get_type(part)  # a type of this panel alone changes with it
+                self.op_change_class({"ids": [i], "ifc_class": cls, "detach": kind is not None and len(ifcopenshell.util.element.get_types(kind)) > 1})
                 part = self.m.by_id(i)
                 if cls != "IfcPlate":
                     part.OverallWidth, part.OverallHeight = round(self.u(box[1] - box[0]), 9), round(self.u(box[5] - box[4]), 9)
@@ -9552,7 +9603,7 @@ class _StairParts:
     def stair_build(self, st, h, g, width, t):
         """How a stair's flights are built, checked: {"tread": a tread board's thickness or None for a solid flight, "riser": a riser board's
         or None for an open stair, "stringers": {"thickness", "depth", "sides": ("left", "right")} or None, "nosing": how far each tread
-        reaches out over the one below, in front of its riser (1.96.0)}, in metres."""
+        reaches out over the one below, in front of its riser (1.96.0; since 1.100.0 a solid flight's too, whose risers lean out that far)}, in metres."""
         tread = None if st.get("tread_thickness") in (None, 0) else _cs_num(st, "tread_thickness", positive=True)
         riser = None if st.get("riser_thickness") in (None, 0) else _cs_num(st, "riser_thickness", positive=True)
         if tread is None and riser is not None:
@@ -9560,8 +9611,6 @@ class _StairParts:
         if tread is not None and tread > h - 0.01:
             raise DataspatiumError("stair.tread_thickness (%g m) must leave at least 0.01 m under a riser of %.4g m" % (tread, h))
         nosing = 0.0 if st.get("nosing") in (None, 0) else _cs_num(st, "nosing", positive=True)
-        if nosing and tread is None:
-            raise DataspatiumError("stair.nosing is how far tread boards reach out in front of their risers: give tread_thickness too; a solid flight has none")
         if nosing > g - 0.01:
             raise DataspatiumError("stair.nosing (%g m) must be less than the tread length (%.4g m)" % (nosing, g))
         if riser is not None and riser > g - 0.01:
@@ -9603,7 +9652,7 @@ class _StairParts:
         y1 = width / 2.0 - (s["thickness"] if s and "left" in s["sides"] else 0.0)
         tread, riser = build["tread"], build["riser"]
         if tread is None:
-            return [self.upright_plate(self.flight_outline(n, h, g, t), y0, y1)]
+            return [self.upright_plate(self.flight_outline(n, h, g, t, build["nosing"]), y0, y1)]
         out = [self.upright_plate([(i * g - build["nosing"], (i + 1) * h - tread), ((i + 1) * g, (i + 1) * h - tread), ((i + 1) * g, (i + 1) * h), (i * g - build["nosing"], (i + 1) * h)], y0, y1) for i in range(n - 1)]
         if riser is not None:
             out += [self.upright_plate([(i * g, i * h), (i * g + riser, i * h), (i * g + riser, (i + 1) * h - tread), (i * g, (i + 1) * h - tread)], y0, y1) for i in range(n - 1)]
@@ -9678,10 +9727,10 @@ class _StairParts:
         pts = _cs_profile_points(solids[0].SweptArea)
         low, high = min(p[1] for p in pts), max(p[1] for p in pts)
         n = layout[0]["n"]
+        if min(p[0] for p in pts) * s < -1e-6:
+            out["nosing"] = round(-min(p[0] for p in pts) * s, 9)
         if low * s > 1e-6:
             out["tread_thickness"] = round((high - low) * s, 9)
-            if min(p[0] for p in pts) * s < -1e-6:
-                out["nosing"] = round(-min(p[0] for p in pts) * s, 9)
             if len(solids) == 2 * (n - 1):
                 xs = [p[0] for p in _cs_profile_points(solids[n - 1].SweptArea)]
                 out["riser_thickness"] = round((max(xs) - min(xs)) * s, 9)
@@ -9750,7 +9799,7 @@ class _TurningStairs:
     """Spiral stairs and stairs that wind through their turn (1.61.0, catalogue 1.52.0): one flight whose steps are sectors about the
     spiral's centre, or cells of the turn's square cut by rays from its inner corner. A stair is described by its plan, a dict in metres
     and radians in the stair's own coordinates, x the way it rises at its foot: {"kind": "spiral" or "winders", "n" risers, "h", "g",
-    "width", "t" (waist), "tread" (a board's thickness or None), "side" (1 turning left, -1 right), "angle"}, a spiral's "inner" radius
+    "width", "t" (waist), "tread" (a board's thickness or None), "nosing" (metres or 0; 1.100.0), "side" (1 turning left, -1 right), "angle"}, a spiral's "inner" radius
     about the origin, and the "first" risers before the turn and its "k" winding steps. It is read back from the body and nothing else."""
 
     MAX_SPIRAL = float(LIMITS["max_spiral"])  # degrees: three turns
@@ -9791,7 +9840,9 @@ class _TurningStairs:
         angle = (n - 1) * g / middle if angle is None else angle
         if n < 3 or math.degrees(angle) > self.MAX_SPIRAL + 1e-6 or angle / (n - 1) > math.radians(60.0) + 1e-9:
             raise DataspatiumError("a spiral stair of %d risers cannot turn %.4g degrees: it has at least three risers, turns at most %g degrees, and each step at most 60" % (n, math.degrees(angle), self.MAX_SPIRAL))
-        return {"kind": "spiral", "n": n, "h": h, "g": angle * middle / (n - 1), "width": width, "t": t, "tread": build["tread"], "side": side, "angle": angle, "inner": inner}
+        if build["nosing"] > min(inner, angle * middle / (n - 1) - 0.01):
+            raise DataspatiumError("stair.nosing (%g m) must be less than a spiral's tread length (%.4g m) and at most its inner radius (%g m)" % (build["nosing"], angle * middle / (n - 1), inner))
+        return {"kind": "spiral", "n": n, "h": h, "g": angle * middle / (n - 1), "width": width, "t": t, "tread": build["tread"], "nosing": build["nosing"], "side": side, "angle": angle, "inner": inner}
 
     def winder_plan(self, st, n, h, g, width, t, build, side, degrees):
         """The plan of a stair that turns through stair.winders steps, `first` risers before them."""
@@ -9805,11 +9856,11 @@ class _TurningStairs:
             first = max(1, (n - k) // 2)
         if not isinstance(first, int) or isinstance(first, bool) or not 1 <= first <= n - k:
             raise DataspatiumError("stair.first must be a whole number from 1 to %d with %d winding steps in %d risers" % (n - k, k, n))
-        return {"kind": "winders", "n": n, "h": h, "g": g, "width": width, "t": t, "tread": build["tread"], "side": side, "angle": math.radians(degrees), "first": first, "k": k}
+        if build["nosing"] > math.radians(degrees) / k * width / 2.0 - 0.01:
+            raise DataspatiumError("stair.nosing (%g m) must be less than the winding steps' length in the middle of the width (%.4g m)" % (build["nosing"], math.radians(degrees) / k * width / 2.0))
+        return {"kind": "winders", "n": n, "h": h, "g": g, "width": width, "t": t, "tread": build["tread"], "nosing": build["nosing"], "side": side, "angle": math.radians(degrees), "first": first, "k": k}
 
     def turning_build(self, build):
-        if build["nosing"]:
-            raise DataspatiumError("stair.nosing is for a stair of straight flights; leave it null for a spiral or winding one (0 in edit_element)")
         if build["riser"] is not None or build["stringers"]:
             raise DataspatiumError("a spiral or winding stair is drawn solid or as boards, without risers between them and stringers: leave stair.riser_thickness and stair.stringers null (0 and sides none in edit_element)")
 
@@ -9833,9 +9884,39 @@ class _TurningStairs:
         """The angles of the square's corners between two rays."""
         return [c for c in (math.pi / 4.0, 3.0 * math.pi / 4.0) if a0 + 1e-9 < c < a1 - 1e-9]
 
+    def nosed(self, p, a0, r):
+        """Where on a spiral's circle of radius r the front edge of the board at the ray a0 begins: `nosing` in front of the ray, parallel to it."""
+        return a0 - (math.asin(p["nosing"] / r) if p["tread"] is not None else 0.0)
+
+    def turn_front(self, p, a0):
+        """(inner, outer): the ends of the front edge, `nosing` in front of the ray a0 of the turn and parallel to it, that a winding step
+        has: the outer on the square's side, the inner where the way from the corner along the ray is as long."""
+        w, side, z = p["width"], p["side"], p["nosing"]
+        ox, oy = (p["first"] - 1) * p["g"], side * w / 2.0
+        d, back = (math.sin(a0), -side * math.cos(a0)), (-math.cos(a0) * z, -side * math.sin(a0) * z)
+        t = min((w - b if c > 0 else w + b) / abs(c) for c, b in zip(d, back) if abs(c) > 1e-9)
+        outer, (bx, by) = (ox + back[0] + d[0] * t, oy + back[1] + d[1] * t), self.turn_box(p, w, [a0])[0]
+        return (outer[0] + ox - bx, outer[1] + oy - by), outer
+
     def turning_steps(self, p):
         """The steps of a plan in their order, in metres: ("sector", a0, a1, z0, z1), ("cell", [(x, y)], z0, z1) from the turn's inner corner on,
-        and ("plate", [(x, z)], (x, y), (dx, dy)), a straight run or a board of it, extruded across the width from the middle of its foot."""
+        and ("plate", [(x, z)], (x, y), (dx, dy)), a straight run or a board of it, extruded across the width from the middle of its foot.
+        With a nosing (1.100.0) a board's front edge lies that far in front of its ray and parallel to it, and a solid's risers lean out as
+        far, after the steps: ("lean", back, front, along, z0, z1), what lies between the riser upright at the ray (back its outer end) and
+        the one leaning to front at the top, the length of `along` in to the stair's inner side."""
+        steps, z, h = self.upright_steps(p), p["nosing"], p["h"]
+        if not z or p["tread"] is not None:
+            return steps
+        if p["kind"] == "spiral":
+            step, r = p["angle"] / (p["n"] - 1), p["inner"] + p["width"]
+            at = lambda q, a: (q * math.sin(a), -p["side"] * q * math.cos(a))
+            rays = [(i, at(r, i * step), at(r, i * step - math.asin(z / r)), at(p["inner"], i * step)) for i in range(p["n"] - 1)]
+        else:
+            corner, step = ((p["first"] - 1) * p["g"], p["side"] * p["width"] / 2.0), p["angle"] / p["k"]
+            rays = [(p["first"] - 1 + j, self.turn_box(p, p["width"], [j * step])[0], self.turn_front(p, j * step)[1], corner) for j in range(p["k"])]
+        return steps + [("lean", b, f, (c[0] - b[0], c[1] - b[1]), i * h, (i + 1) * h) for i, b, f, c in rays]
+
+    def upright_steps(self, p):
         n, h, g, tread = p["n"], p["h"], p["g"], p["tread"]
         drop = tread if tread is not None else p["t"] * math.hypot(g, h) / g  # the waist measured vertically, as a straight flight's
         low = lambda i: i * h - drop if tread is not None else max(0.0, i * h - drop)
@@ -9848,14 +9929,20 @@ class _TurningStairs:
             if not count:
                 return []
             if tread is not None:
-                return [("plate", [(i * g, z + (i + 1) * h - tread), ((i + 1) * g, z + (i + 1) * h - tread), ((i + 1) * g, z + (i + 1) * h), (i * g, z + (i + 1) * h)], (x, y), way) for i in range(count)]
-            return [("plate", [(a, z + b) for a, b in self.flight_outline(count + 1, h, g, p["t"])], (x, y), way)]
+                return [("plate", [(i * g - p["nosing"], z + (i + 1) * h - tread), ((i + 1) * g, z + (i + 1) * h - tread), ((i + 1) * g, z + (i + 1) * h), (i * g - p["nosing"], z + (i + 1) * h)], (x, y), way) for i in range(count)]
+            return [("plate", [(a, z + b) for a, b in self.flight_outline(count + 1, h, g, p["t"], p["nosing"])], (x, y), way)]
         first, k, w = p["first"], p["k"], p["width"]
         out, step = straight(first - 1, 0.0, 0.0, 0.0, (1.0, 0.0)), p["angle"] / k
         corner = ((first - 1) * g, p["side"] * w / 2.0)
         for j in range(k):
             a0, a1 = j * step, (j + 1) * step
-            out.append(("cell", [corner] + self.turn_box(p, w, [a0] + self.turn_corners(p, a0, a1) + [a1]), low(first + j), (first + j) * h))
+            if tread is not None and p["nosing"]:
+                front = self.turn_front(p, a0)
+                since = math.atan2(front[1][0] - corner[0], -p["side"] * (front[1][1] - corner[1]))
+                plan = [corner, *front] + self.turn_box(p, w, self.turn_corners(p, since, a1) + [a1])
+            else:
+                plan = [corner] + self.turn_box(p, w, [a0] + self.turn_corners(p, a0, a1) + [a1])
+            out.append(("cell", plan, low(first + j), (first + j) * h))
         (x, y), = self.turn_box(p, w / 2.0, [p["angle"]])
         return out + straight(n - first - k, x, y, (first + k - 1) * h, self.heading_at(p, p["angle"]))
 
@@ -9871,12 +9958,26 @@ class _TurningStairs:
                     self.drop(old)
                 out.append(solid)
                 continue
+            if s[0] == "lean":
+                out.append(self.leaning_solid(*s[1:]))
+                continue
             if s[0] == "sector":
-                profile = self.arc_profile({"c": (0.0, 0.0), "sign": p["side"], "a0": -p["side"] * math.pi / 2.0, "from": (s[1], s[1]), "to": (s[2], s[2]), "right": u(p["inner"] + p["width"]), "left": u(p["inner"])})
+                profile = self.arc_profile({"c": (0.0, 0.0), "sign": p["side"], "a0": -p["side"] * math.pi / 2.0, "from": (self.nosed(p, s[1], p["inner"] + p["width"]), self.nosed(p, s[1], p["inner"])), "to": (s[2], s[2]), "right": u(p["inner"] + p["width"]), "left": u(p["inner"])})
             else:
                 profile = self.m.createIfcArbitraryClosedProfileDef("AREA", None, self.closed([(round(u(x), 9), round(u(y), 9)) for x, y in s[1]]))
             out.append(self.m.createIfcExtrudedAreaSolid(profile, self.axis3(0, 0, u(s[-2])), self.direction(0, 0, 1), u(s[-1] - s[-2])))
         return out
+
+    def leaning_solid(self, back, front, along, z0, z1):
+        """A turning step's "lean": the triangle in the upright plane through back and front, extruded along the riser, askew to it."""
+        u, wide, long = self.u, math.dist(back, front), math.hypot(*along)
+        dx, dy = (front[0] - back[0]) / wide, (front[1] - back[1]) / wide
+        ex, ez = (along[0] * dx + along[1] * dy) / long, (along[0] * dy - along[1] * dx) / long
+        if ez < 0.0:  # from the inner end, so that it goes along the plane's own axis
+            back, ex, ez = (back[0] + along[0], back[1] + along[1]), -ex, -ez
+        profile = self.m.createIfcArbitraryClosedProfileDef("AREA", None, self.closed([(0.0, 0.0), (u(wide), u(z1 - z0)), (0.0, u(z1 - z0))]))
+        position = self.m.createIfcAxis2Placement3D(self.point(u(back[0]), u(back[1]), u(z0)), self.direction(dy, -dx, 0), self.direction(dx, dy, 0))
+        return self.m.createIfcExtrudedAreaSolid(profile, position, self.direction(ex, 0, ez), u(long))
 
     def turning_walk(self, p, off, fine=math.radians(7.5)):
         """The line `off` metres to the left of the middle of a plan, up along its nosings: [[(x, y, z)]], a piece for each part between
@@ -9925,7 +10026,8 @@ class _TurningStairs:
         return out
 
     def turning_plan(self, flight):
-        """The plan of a flight drawn by turning_solids, read back from its body and Pset_StairFlightCommon; None for another form."""
+        """The plan of a flight drawn by turning_solids, read back from its body and Pset_StairFlightCommon (its counts, measures and nosing,
+        to which the body must agree); None for another form."""
         import ifcopenshell.util.element as el
         s, solids = self.scale, self.solids_of(flight)
         frames = [_cs_axes(i.Position) for i in solids]
@@ -9936,26 +10038,33 @@ class _TurningStairs:
             return None
         n, h, g = int(n), float(h) * s, float(g) * s
         tops = [(m[3][2] + float(i.Depth)) * s for i, m in steps]
-        p = {"n": n, "h": h, "g": g}
+        p = {"n": n, "h": h, "g": g, "nosing": round(float(pset.get("NosingLength") or 0.0) * s, 9)}
+        boards = p["nosing"] and float(steps[-1][0].Depth) * s < h - 0.009
         parts = _cs_curve_parts(steps[0][0].SweptArea.OuterCurve) or []
         arcs = [a for a in parts if a[0] == "arc"]
         if arcs:
-            if len(arcs) != 2 or len(steps) != n - 1 or len(solids) != n - 1:
+            if len(arcs) != 2 or len(steps) != n - 1 or len(solids) != (n - 1) * (2 if p["nosing"] and not boards else 1):
                 return None
             _, c, r, a0, sweep = max(arcs, key=lambda a: a[2])
             outer = math.hypot(c[0] + r * math.cos(a0), c[1] + r * math.sin(a0)) * s  # from an end, as written, and not the circle found through it
             small = min(arcs, key=lambda a: a[2])
             inner = math.hypot(small[1][0] + small[2] * math.cos(small[3]), small[1][1] + small[2] * math.sin(small[3])) * s
-            p.update(kind="spiral", inner=round(inner, 6), width=round(outer - inner, 6), side=1 if sweep > 0 else -1, angle=math.radians(round(math.degrees(abs(sweep) * (n - 1)), 5)))
+            p.update(kind="spiral", inner=round(inner, 6), width=round(outer - inner, 6), side=1 if sweep > 0 else -1, angle=0.0)
+            if inner <= p["nosing"]:
+                return None
+            # its ends seen from the centre, which is the origin, less what a board's nosing turns there
+            (x0, y0), (x1, y1) = ((c[0] + r * math.cos(a), c[1] + r * math.sin(a)) for a in (a0, a0 + sweep))
+            step = math.atan2(abs(x0 * y1 - x1 * y0), x0 * x1 + y0 * y1) - (math.asin(p["nosing"] / outer) if boards else 0.0)
+            p["angle"] = math.radians(round(math.degrees(step * (n - 1)), 5))
         else:
             first = _cs_profile_points(steps[0][0].SweptArea)
             last = _cs_profile_points(steps[-1][0].SweptArea)
             last = last[:-1] if math.dist(last[0], last[-1]) < 1e-9 else last
             if len(first) < 3 or len(last) < 3:
                 return None
-            c, a, b = first[0], first[1], last[-1]
+            c, a, b = (first[1], first[2], last[-1]) if boards else (first[0], first[1], last[-1])
             width = math.dist(a, c) * s
-            half = abs((a[0] - c[0]) * (b[0] - c[0]) + (a[1] - c[1]) * (b[1] - c[1])) * s * s > 1e-6
+            half = abs((a[0] - c[0]) * (b[0] - last[0][0]) + (a[1] - c[1]) * (b[1] - last[0][1])) * s * s > 1e-6
             p.update(kind="winders", width=width, side=1 if c[1] > a[1] else -1, angle=math.pi if half else math.pi / 2.0, first=int(round(tops[0] / h)), k=len(steps))
             if not 1 <= p["first"] <= n - p["k"]:
                 return None
@@ -9976,12 +10085,14 @@ class _TurningStairs:
             if w[0] == "plate":
                 (x, y), (dx, dy), half = w[2], w[3], p["width"] / 2.0
                 corners = [(x + dx * a - dy * b, y + dy * a + dx * b, z) for a, z in w[1] for b in (-half, half)]
+            elif w[0] == "lean":
+                corners = [(q[0] + a * w[3][0], q[1] + a * w[3][1], z) for q, z in ((w[1], w[4]), (w[1], w[5]), (w[2], w[5])) for a in (0, 1)]
             elif abs(m[3][2] * s - w[-2]) > 1e-5 or m[2][2] < 1.0 - 1e-9:
                 return False
             elif w[0] == "cell":
                 corners = [(x, y, z) for x, y in w[1] for z in w[2:]]
             else:
-                corners = [(r * math.sin(a), -p["side"] * r * math.cos(a), z) for r in (p["inner"], p["inner"] + p["width"]) for a in w[1:3] for z in w[3:]]
+                corners = [(r * math.sin(a), -p["side"] * r * math.cos(a), z) for r in (p["inner"], p["inner"] + p["width"]) for a in (self.nosed(p, w[1], r), w[2]) for z in w[3:]]
             have = [[c * s for c in q] for q in _cs_item_points(i)]
             if any(min((math.dist(c, q) for q in have), default=1.0) > 1e-5 for c in corners):
                 return False
@@ -10031,6 +10142,8 @@ class _TurningStairs:
         st = {"risers": p["n"], "riser_height": p["h"], "tread_length": p["g"], "thickness": p["t"], "landing": t["deep"], "turn": "left" if p["side"] > 0 else "right", "first": None, "angle": None}
         if p["tread"] is not None:
             st["tread_thickness"] = p["tread"]
+        if p["nosing"]:
+            st["nosing"] = p["nosing"]
         if p["kind"] == "spiral":
             st["spiral"] = {"inner_radius": round(p["inner"], 9), "angle": round(math.degrees(p["angle"]), 9), "column": t["radius"]}
         else:
@@ -10069,14 +10182,17 @@ class _TurningStairs:
         from shapely.geometry import Polygon
         p, out = t["plan"], []
         r = 1.0 / math.cos(ARC_STEP / 2.0)  # the chords stand outside the arc
-        for i, s in enumerate(self.turning_steps(dict(p, tread=min(p["tread"] or 0.01, p["h"] / 2.0))), 1):
+        q = dict(p, tread=min(p["tread"] or 0.01, p["h"] / 2.0))
+        for i, s in enumerate(self.turning_steps(q), 1):
             top = ground + i * p["h"]
             if lower - top >= clear - 1e-6 or top >= upper - 1e-6:
                 continue
             if s[0] == "sector":
                 k = max(1, int(math.ceil((s[2] - s[1]) / ARC_STEP - 1e-9)))
-                at = lambda R, j: (R * math.sin(s[1] + (s[2] - s[1]) * j / k), -p["side"] * R * math.cos(s[1] + (s[2] - s[1]) * j / k))
-                pts = [at((p["inner"] + p["width"]) * r, j) for j in range(k + 1)] + [at(p["inner"], j) for j in range(k, -1, -1)]
+                def at(R, j, true):
+                    a = self.nosed(q, s[1], true)
+                    return R * math.sin(a + (s[2] - a) * j / k), -p["side"] * R * math.cos(a + (s[2] - a) * j / k)
+                pts = [at((p["inner"] + p["width"]) * r, j, p["inner"] + p["width"]) for j in range(k + 1)] + [at(p["inner"], j, p["inner"]) for j in range(k, -1, -1)]
             elif s[0] == "cell":
                 pts = s[1]
             else:
@@ -10105,7 +10221,7 @@ class _TurningStairs:
                     ends += [(c[0] + r * math.cos(a), c[1] + r * math.sin(a)) for a in (a0, a0 + sweep)]
                     bulge += r * r / 2.0 * (sweep - math.sin(sweep))
             area = sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(ends, ends[1:] + ends[:1])) / 2.0
-            total += abs(area + bulge) * float(i.Depth)
+            total += abs(area + bulge) * float(i.Depth) * abs(_cs_unit([float(c) for c in i.ExtrudedDirection.DirectionRatios])[2])
         return total * self.scale ** 3
 
 
@@ -10345,7 +10461,7 @@ class _Alignments:
     def op_set_stationing(self, op):
         """The stations of an alignment, all of them: referents is a list of {distance along the line, station there, incoming_station
         where the station jumps, name, increasing false where the stations fall along the line}, written as IfcReferent STATION with
-        Pset_Stationing, nested in the alignment in the order of their distances and placed on its line. A referent there before at
+        Pset_Stationing, nested in the alignment in the order of their distances, placed on its line and related to it (position). A referent there before at
         the same distance keeps its GlobalId, as does the n-th when none is; an empty list takes them all away."""
         self.needs_alignments("set_stationing")
         e = self.alignment(op.get("id"))
@@ -10379,7 +10495,8 @@ class _Alignments:
         offset_vertical over it, at right angles to it. follow says what they lean with: "plan" (the default) stands them plumb,
         "profile" leans them with the gradient and "cant" with the track's cant too. Their x axis lies along the line, turned
         `rotation` degrees counter-clockwise. The placement carries its CartesianPosition, for programs that do not follow the line,
-        and is written anew when the line changes. What was placed in an element follows it."""
+        and is written anew when the line changes. What was placed in an element follows it. Since 1.101.0 an IfcRelPositions relates
+        them to the alignment (position); they stay contained where they were."""
         self.needs_alignments("place_along")
         elements = self.elements(op)
         if len({e.id() for e in elements}) != len(elements):
@@ -10407,8 +10524,11 @@ class _Alignments:
             if e.is_a("IfcWall") and self.path_joins(e):
                 raise DataspatiumError("%s is joined to other walls, which it would leave; place_along places elements that stand by themselves" % self.full_label(e))
         for i, e in enumerate(elements):
-            self.put_along(e, a, line, min(max(first + i * (spacing or 0.0), 0.0), line.length), follow, lateral, vertical, turn)
+            d = min(max(first + i * (spacing or 0.0), 0.0), line.length)
+            self.put_along(e, a, line, d, follow, lateral, vertical, turn)
+            self.unposition(e, a, d)
             self.touch(e)
+        self.position(a, elements)
 
     # -- reading
     def needs_alignments(self, tool):
@@ -11143,9 +11263,43 @@ class _Alignments:
             ifcopenshell.api.pset.edit_pset(self.m, pset=pset, properties={k: v for k, v in values.items() if v is not None or k in there}, should_purge=True)
             out.append(one)
         self.nest_order(e, out)
+        self.position(e, out)
         for x in had:
             if x["entity"] not in out:
                 self.leave_object(x["entity"])
+
+    # What stands along an alignment is related to it by one IfcRelPositions (1.101.0): the placement says where it stands, the relationship
+    # that it is the line that places it, which also a program that does not follow the line can read. An element stays contained in its
+    # storey, site or part of a facility: buildingSMART's checks in force, SPS005 and SPS007, ask for that containment. SPS006, which is
+    # turned off, asks for a reference in the spatial structure beside the relationship; one to where the element is contained already
+    # would say nothing more. ALB005, turned off too, asks for the relationship of the stations.
+    def position(self, a, products):
+        """Relate products to the alignment that places them, in the one IfcRelPositions it has."""
+        import ifcopenshell.guid
+        rels = sorted((r for r in self.m.get_inverse(a) if r.is_a("IfcRelPositions") and r.RelatingPositioningElement == a), key=lambda r: r.id())
+        there = {p.id() for r in rels for p in r.RelatedProducts or ()}
+        new = [p for p in products if p.id() not in there]
+        if new and rels:
+            rels[0].RelatedProducts = list(rels[0].RelatedProducts or ()) + new
+        elif new:
+            self.m.create_entity("IfcRelPositions", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingPositioningElement=a, RelatedProducts=new)
+
+    def unposition(self, e, a=None, d=None):
+        """Take a product out of the IfcRelPositions of what no longer places it, but for the alignment a and a referent of a at the
+        distance d, metres; an empty relationship goes. Whether there was one."""
+        at = {r["entity"].id(): r["distance"] for r in self.referents_of(a)} if a is not None else {}
+        out = False
+        for r in list(getattr(e, "PositionedRelativeTo", None) or ()):
+            x = r.RelatingPositioningElement
+            if x == a or (at.get(x.id()) is not None and abs(at[x.id()] - d) < 1e-3):
+                continue
+            rest = [p for p in r.RelatedProducts or () if p != e]
+            if rest:
+                r.RelatedProducts = rest
+            else:
+                self.remove_relation(r)
+            out = True
+        return out
 
     def linear_placement(self, line, curves, d, follow, lateral=0.0, vertical=0.0):
         """An IfcLinearPlacement at the distance d along the line, with its CartesianPosition. "plan" gives the Axis, plumb, and "cant"
@@ -11547,6 +11701,8 @@ class _Alignments:
                 self.drop(pl)
             if stayed:
                 self.notes.append("%d elements stood along the alignment %r; they keep their places without it" % (stayed, _ifc_text(e.Name)))
+            for r in [r for r in self.m.get_inverse(e) if r.is_a("IfcRelPositions") and r.RelatingPositioningElement == e]:
+                self.remove_relation(r)
             for r in self.referents_of(e):
                 self.leave_object(r["entity"])
             for layout in self.alignment_layouts(e):
@@ -16776,15 +16932,15 @@ class _Takeovers:
     def spatial_outline(self, ifc_class, op, parent):
         """create_spatial's outline and height for an IfcSpace or an IfcSpatialZone: the outline's corners in the project's coordinates as
         `at` is, and how many metres it is extruded up from the element's origin (by default as create_spaces does), checked before
-        the element is made: (outline as a shapely polygon, height)."""
+        the element is made: (outline as a shapely polygon, height, the corners when some have an arc to the next (1.100.0), else None)."""
         from shapely.geometry import Polygon
         given = op.get("outline")
         if ifc_class not in ("IfcSpace", "IfcSpatialZone"):
             raise DataspatiumError("outline and height are for an IfcSpace or an IfcSpatialZone, not %s" % ifc_class)
         if not isinstance(given, (list, tuple)) or not 3 <= len(given) <= self.MAX_OUTLINE:
             raise DataspatiumError("outline must be 3 to %d [x, y] corners in metres, in the project's coordinates; height goes with it" % self.MAX_OUTLINE)
-        ring = [_cs_xy(p, "outline") for p in given]
-        poly = Polygon(ring)
+        ring = self.outline_corners(given)
+        poly = Polygon(_cs_chords(ring))
         if not poly.is_valid or poly.area < 0.01:
             raise DataspatiumError("the outline crosses itself or encloses less than 0.01 m²")
         storey = parent if parent.is_a("IfcBuildingStorey") else None
@@ -16800,17 +16956,17 @@ class _Takeovers:
                 raise DataspatiumError("height is at most %g m" % self.MAX_DEPTH)
         else:
             height = self.storey_height(storey) if storey is not None else 3.0
-        return poly, height
+        return poly, height, None if not _cs_curved(ring) else ring if poly.exterior.is_ccw else _cs_reversed(ring)
 
-    def draw_spatial(self, e, poly, height):
+    def draw_spatial(self, e, poly, height, corners=None):
         """The body of a space or a zone from its outline (spatial_outline), with a space's quantities."""
         from shapely.geometry.polygon import orient
-        ring = list(orient(poly).exterior.coords)[:-1]
+        ring = corners or list(orient(poly).exterior.coords)[:-1]
         back = _cs_invert(_cs_placement(e.ObjectPlacement))
-        curve = self.closed([_cs_at(back, (self.u(x), self.u(y), 0.0))[:2] for x, y in ring])
+        curve = self.outline_curve(_cs_moved(ring, lambda x, y: tuple(_cs_at(back, (self.u(x), self.u(y), 0.0))[:2])))
         e.Representation = self.shape(self.m.createIfcExtrudedAreaSolid(self.m.createIfcArbitraryClosedProfileDef("AREA", None, curve), self.axis3(0, 0, 0), self.direction(0, 0, 1), self.u(height)))
         if e.is_a("IfcSpace"):
-            self.space_quantities(e, {"inside": poly}, height)
+            self.space_quantities(e, {"inside": poly, "corners": corners}, height)
 
 
 class _Framing:
@@ -17686,6 +17842,8 @@ class _RoomParts:
 
     def draw_space(self, space, m, prism, poly):
         """A space's body drawn anew with the outline poly (metres in the world's plan) between the heights it has, and its quantities."""
+        if self.arced(space):
+            self.note_once("the arcs of space %s are drawn in straight pieces, since its outline is divided or joined anew" % self.element_label(space))
         self.own_shape(space)
         rep = next(r for r in space.Representation.Representations if (r.RepresentationIdentifier or "Body") == "Body" and r.Items)
         back, s = _cs_invert(m), self.scale
@@ -20784,8 +20942,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         change_class {ids, ifc_class, predefined_type, object_type, detach}
             building elements given another concrete class of IfcElement in place, keeping their STEP ids, GlobalIds and every
             relationship (reclass; IfcOpenShell's reassign_class would change the type's other occurrences too); their type changes
-            its class with them when the step names all its occurrences, else the step is refused unless detach takes them off it;
-            the standard sets IFC does not apply to the new class are taken off, their properties moved to the new class's set of the
+            its class with them when the step names all its occurrences, else the step is refused; detach takes them off it instead, and
+            the type stays as it is, with or without occurrences; the standard sets IFC does not apply to the new class are taken off, their properties moved to the new class's set of the
             same property where there is one, and the rest left out with a note (op_change_class, refit_sets).
         define_pset_template {name, description, applicable_entity, template_type, library, properties: [{name, description,
                               measure, values}]}
@@ -21326,7 +21484,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 rail_head_distance}, set_stationing {id, referents}, place_along {ids, alignment, distance, station, spacing,
                 offset_lateral, offset_vertical, rotation, follow}
             the lines of roads and railways in IFC 4.3, their stations and what stands along them (_Alignments); alignment_facts reads
-            a line for a form.
+            a line for a form. Since 1.101.0 each alignment is related to its stations and to what stands along it by one IfcRelPositions.
         create_element {shape: {alignment: {id, from, to, offset_lateral, offset_vertical, follow}}}
             a profile swept along an alignment (create_along).
         compute_space_boundaries {spaces, level}
@@ -21590,6 +21748,10 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
     Since 1.96.0 (catalogue 1.84.0): a move that reaches what keeps its place gives the last segment before it an offset with two bends (offset_plan);
         create_element's and edit_element's polygons take corners with arcs, a stair of boards takes nosing, and edit_port carries a flow on
         along a run (flow_along).
+
+    Since 1.100.0 (catalogue 1.86.0): the outlines of create_spaces, create_spatial, create_property_line and edit_property_line take corners with
+        arcs, and a setback line has the parallel arcs (_cs_arcs_again); a solid flight and a spiral or winding stair take nosing
+        (turning_steps); and define_type takes the kind junction_box, by which IFC2X3 knows a box.
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
@@ -24417,6 +24579,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         poly = room["inside"]
         if poly.interiors:
             profile = self.m.createIfcArbitraryProfileDefWithVoids("AREA", None, curve(poly.exterior), [curve(r) for r in poly.interiors])
+        elif room.get("corners"):  # drawn with arcs (1.100.0)
+            profile = self.m.createIfcArbitraryClosedProfileDef("AREA", None, self.outline_curve(_cs_moved(room["corners"], lambda x, y: tuple(_cs_at(back, (x / self.scale, y / self.scale, frame[3][2]))[:2]))))
         else:
             profile = self.m.createIfcArbitraryClosedProfileDef("AREA", None, curve(poly.exterior))
         space = self.root("IfcSpace", name)
@@ -25931,6 +26095,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         afterwards (moving_wall, fit_spaces). An opening that moves without its wall must stay within the wall's body."""
         for e in moved:
             self.seat(e)
+        stood = {e.id(): _cs_placement(e.ObjectPlacement) for e in moved if any(r.RelatingPositioningElement.is_a("IfcAlignment") or r.RelatingPositioningElement.is_a("IfcReferent")
+                                                                                for r in getattr(e, "PositionedRelativeTo", None) or ())}
         for e in moved:
             if not any(y.id() != e.id() and self.placed_in(e, y) for y in moved):
                 if e.is_a("IfcWall"):
@@ -25943,6 +26109,9 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 self.touch(x)
             for rel in getattr(e, "VoidsElements", None) or ():
                 self.touch(rel.RelatingBuildingElement)  # the host's net quantities
+            now = _cs_placement(e.ObjectPlacement) if stood.get(e.id()) is not None else None
+            if now is not None and math.dist(now[3], stood[e.id()][3]) * self.scale > 1e-6 and self.unposition(e):  # another program's: ours are moved with place_along
+                self.notes.append("%s was moved, so the file no longer says that the alignment places it (IfcRelPositions); place_along puts it along the line again" % self.element_label(e))
         hosts = {e.id() for e in moved}
         for o in (e for e in moved if e.is_a("IfcOpeningElement")):
             for wall in (r.RelatingBuildingElement for r in (getattr(o, "VoidsElements", None) or ())):
@@ -26962,7 +27131,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             others = [q for q, _ in affected if k is not None and q.id() != p.id() and best[q.id()] == k]
             why = None
             if body is None or outline is None:
-                why = "it is not drawn as create_spaces draws it"
+                why = "its outline has arcs" if self.arced(p) else "it is not drawn as create_spaces draws it"
             elif k is None:
                 why = "the walls no longer enclose a room there"
             elif others:
@@ -26984,6 +27153,12 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         wall that crosses the edge, or only meets it, does not."""
         part = line.intersection(zone)
         return max([g.length for g in getattr(part, "geoms", [part])] or [0.0]) > meets
+
+    def arced(self, space):
+        """Whether a space is one extrusion of an outline with arcs (1.100.0)."""
+        item = self.body_item(space)[1]
+        curve = getattr(item.SweptArea, "OuterCurve", None) if item is not None and item.is_a("IfcExtrudedAreaSolid") else None
+        return curve is not None and any(part[0] == "arc" for part in _cs_curve_parts(curve) or ())
 
     def space_body(self, space):
         """(the extruded solid, the absolute matrix of its profile's plane) of a space drawn as create_spaces draws it: one
@@ -27018,9 +27193,9 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         """Qto_SpaceBaseQuantities of a room `height` metres high, in metres, for space_quantities and write_qto: measured on its
         outline inside the walls' faces (room["inside"], room_inside; since 1.33.0, B-145), as IFC defines a space's quantities, so
         that the gross and the net floor area are the same (no columns or other elements inside are taken off)."""
-        poly = room["inside"]
-        return {"Height": ("length", height), "GrossPerimeter": ("length", poly.length), "GrossFloorArea": ("area", poly.area),
-                "NetFloorArea": ("area", poly.area), "GrossVolume": ("volume", poly.area * height), "NetVolume": ("volume", poly.area * height)}
+        area, around = _cs_outline_sizes(room["corners"]) if room.get("corners") else (room["inside"].area, room["inside"].length)
+        return {"Height": ("length", height), "GrossPerimeter": ("length", around), "GrossFloorArea": ("area", area),
+                "NetFloorArea": ("area", area), "GrossVolume": ("volume", area * height), "NetVolume": ("volume", area * height)}
 
     def fit_space(self, space, body, outline, room, topo, resized):
         """A space fitted to its room: its profile drawn anew when its outline differs (with a note), its boundaries made anew when they
@@ -30846,7 +31021,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             self.draw_spatial(e, *shaped)
         self.register(e, None if parent.is_a("IfcProject") else parent)
         if shaped is not None:
-            self.notes.append("%s %r has the shape of its outline, %.4g m², %g m high" % (ifc_class, name, shaped[0].area, round(shaped[1], 6)))
+            self.notes.append("%s %r has the shape of its outline, %.4g m², %g m high" % (ifc_class, name, _cs_outline_sizes(shaped[2])[0] if shaped[2] else shaped[0].area, round(shaped[1], 6)))
         self.notes.append("%s %r is in %s %r%s, at (%g, %g), %g m up, turned %g degrees%s" % (
             ifc_class, name, "project" if parent.is_a("IfcProject") else parent.is_a(), _ifc_text(parent.Name) or "",
             " as a part of it (CompositionType PARTIAL)" if partial and "CompositionType" in attributes else "", x, y, z, angle,
@@ -32552,7 +32727,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
     SETBACK_REACH = 2.0  # how far from a corner the parallels of its sides may meet, in the larger of the two distances
 
     def property_points(self, op):
-        """(corners in metres, whether they are closed) of a step's outline or points, checked."""
+        """(corners in metres, whether they are closed) of a step's outline or points, checked; a corner may have an arc to the next (1.100.0)."""
         from shapely.geometry import LineString, Polygon
         outline, points = op.get("outline"), op.get("points")
         if (outline is None) == (points is None):
@@ -32563,14 +32738,18 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             raise DataspatiumError("outline must be at least three [x, y] points" if closed else "points must be at least two [x, y] points")
         if len(given) > self.MAX_OUTLINE:
             raise DataspatiumError("a line has at most %d corners" % self.MAX_OUTLINE)
-        pts = [_cs_xy(p, "outline" if closed else "points") for p in given]
-        while closed and len(pts) > 1 and pts[-1] == pts[0]:
+        key = "outline" if closed else "points"
+        pts = [_cs_corner(p, key) for p in given]
+        while closed and len(pts) > 1 and pts[-1][:2] == pts[0][:2]:
             pts.pop()
-        if any(a == b for a, b in zip(pts, pts[1:])):
+        if any(a[:2] == b[:2] for a, b in zip(pts, pts[1:])):
             raise DataspatiumError("two points in a row are the same")
-        if closed and (len(pts) < 3 or not Polygon(pts).is_valid or Polygon(pts).area < 0.01):
+        if _cs_curved(pts):
+            pts = _cs_checked_corners(pts, key, closed, self.MAX_ARC_RADIUS)
+        chords = _cs_chords(pts, closed)
+        if closed and (len(pts) < 3 or not Polygon(chords).is_valid or Polygon(chords).area < 0.01):
             raise DataspatiumError("the outline crosses itself or encloses no area")
-        if not closed and (not LineString(pts).is_simple or LineString(pts).length < self.MIN_WALL):
+        if not closed and (not LineString(chords).is_simple or LineString(chords).length < self.MIN_WALL):
             raise DataspatiumError("the line crosses itself or is shorter than %g m" % self.MIN_WALL)
         return pts, closed
 
@@ -32584,7 +32763,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         if not isinstance(given, (list, tuple)) or not 1 <= len(given) <= self.MAX_OUTLINE:
             raise DataspatiumError("further_outlines must be 1 to %d outlines, each at least three [x, y] points" % self.MAX_OUTLINE)
         rings = [self.property_points({"outline": x})[0] for x in given]
-        areas = [Polygon(r) for r in [first] + rings]
+        areas = [Polygon(_cs_chords(r)) for r in [first] + rings]
         if any(a.intersection(b).area > 0.01 for i, a in enumerate(areas) for b in areas[:i]):
             raise DataspatiumError("two outlines of the setback line lie on each other; its areas lie apart")
         return rings
@@ -32633,17 +32812,29 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
     def property_curves(self, e):
         """The curves of a property line's 'Annotation' representation: one, or one round each area of a setback line (1.81.0)."""
         rep = getattr(e, "Representation", None)
-        return next((found for r in (rep.Representations if rep is not None else ()) if (found := [i for i in r.Items or () if i.is_a("IfcPolyline") or i.is_a("IfcIndexedPolyCurve")])), [])
+        return next((found for r in (rep.Representations if rep is not None else ()) if (found := [i for i in r.Items or () if i.is_a("IfcPolyline") or i.is_a("IfcIndexedPolyCurve") or i.is_a("IfcCompositeCurve")])), [])
 
     def property_rings(self, e):
         """(the corners of each of its curves in the project's coordinates in metres, whether they are closed) of a property line; None for
-        one that cannot be read."""
+        one that cannot be read. A corner has the arc to the next after it (1.100.0), as an outline is given."""
         m = _cs_placement(e.ObjectPlacement) if e.ObjectPlacement is not None else None
-        curves = [_topo_curve(c) for c in self.property_curves(e)]
-        if m is None or not curves or not all(curves):
+        parts = [_cs_curve_parts(c) for c in self.property_curves(e)]
+        if m is None or not parts or not all(parts):
             return None
-        rings = [[tuple(round(c * self.scale, 6) for c in _cs_at(m, (x, y, 0.0))[:2]) for x, y in pts] for pts in curves]
-        closed = all(len(pts) > 3 and math.dist(pts[0], pts[-1]) < 1e-4 for pts in rings)
+        rings, closed = [], True
+        for curve in parts:
+            pts = []
+            for part in curve:
+                if part[0] == "line":
+                    run = [tuple(p[:2]) for p in part[1]]
+                else:
+                    at = [tuple(part[1][i] + part[2] * f(part[3] + part[4] * k) for i, f in enumerate((math.cos, math.sin))) for k in (0.0, 0.5, 1.0)]
+                    run = [at[0] + at[1], at[2]]
+                if pts and math.dist(pts[-1][:2], run[0][:2]) * self.scale < 1e-4:
+                    pts[-1], run = pts[-1][:2] + run[0][2:], run[1:]
+                pts += run
+            rings.append(_cs_moved(pts, lambda x, y: tuple(round(c * self.scale, 6) for c in _cs_at(m, (x, y, 0.0))[:2])))
+            closed = closed and len(pts) > 2 and math.dist(rings[-1][0][:2], rings[-1][-1][:2]) < 1e-4
         return ([pts[:-1] for pts in rings] if closed else rings), closed
 
     def property_corners(self, e):
@@ -32676,8 +32867,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
 
     def boundary_sides(self, outline):
         """The sides of a boundary, each its points from corner to corner, counter-clockwise from the corner drawn first; what only bends, as a
-        curve of many points does, is one side."""
-        ring = self.tidy_ring(outline)
+        curve of many points or an arc does, is one side."""
+        ring = self.tidy_ring(_cs_fine_chords(outline))
         n = len(ring)
         if n < 3:
             return []
@@ -32687,18 +32878,22 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             u, v = (p[0] - a[0], p[1] - a[1]), (b[0] - p[0], b[1] - p[1])
             return abs(math.atan2(u[0] * v[1] - u[1] * v[0], u[0] * v[0] + u[1] * v[1]))
         corners = [i for i in range(n) if turn(i) >= self.SIDE_BEND] or [0]
-        first = next((k for k, i in enumerate(corners) if math.dist(ring[i], outline[0]) <= 0.001), 0)
+        first = next((k for k, i in enumerate(corners) if math.dist(ring[i], outline[0][:2]) <= 0.001), 0)
         corners = corners[first:] + corners[:first]
         return [[ring[(a + j) % n] for j in range(((b - a) % n or n) + 1)] for a, b in zip(corners, corners[1:] + corners[:1])]
 
     def setback_rings(self, outline, distances):
         """The outlines inside which every side of a boundary keeps its distance (metres, one per side of boundary_sides), the largest first. A
         distance is counted to the nearest point of the side: along it a parallel, and at a corner the two parallels carried on until they
-        meet, or the larger distance round it as an arc where they would not."""
+        meet, or the larger distance round it as an arc where they would not. The parallel of an arc is an arc again (1.100.0)."""
         from shapely.geometry import MultiPoint, Polygon
         from shapely.ops import unary_union
-        runs = []
-        for side, d in zip(self.boundary_sides(outline), distances):
+        runs, corners, sides = [], outline, self.boundary_sides(outline)
+        outline = _cs_fine_chords(corners)
+        area = sum(a[0] * b[1] - a[1] * b[0] for a, b in zip(outline, outline[1:] + outline[:1]))
+        circles = [(arc[0], arc[1] - d * (1.0 if arc[3] * area > 0 else -1.0)) for _, _, arc in _cs_sides(corners) if arc is not None for d in sorted(set(distances))]
+        circles = [(c, r) for c, r in circles if r > 0.01]
+        for side, d in zip(sides, distances):
             for a, b in zip(side, side[1:]):
                 w = math.dist(a, b)
                 u = ((b[0] - a[0]) / w, (b[1] - a[1]) / w)
@@ -32714,7 +32909,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             if abs(across) > 1e-9:  # where the parallels cross, from the corner
                 p = ((v[0] * d - u[0] * e) / across, (v[1] * d - u[1] * e) / across)
                 meet = at(b, p, 1.0) if math.hypot(*p) <= self.SETBACK_REACH * most else None
-            if meet is not None:
+            if meet is not None and not (circles and across > 0):  # where the boundary turns inward its sides' own bands meet, and an arc's tangent would cut off more
                 kite = MultiPoint([b, at(b, n, d), meet, at(b, m, e)]).convex_hull
                 if kite.geom_type == "Polygon":
                     bands.append(kite)
@@ -32730,8 +32925,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             if len(r) < 3:
                 continue
             k = min(range(len(r)), key=lambda i: math.dist(r[i], ring[0]))
-            out.append(r[k:] + r[:k])
-        return sorted(out, key=lambda r: -Polygon(r).area)
+            out.append(_cs_arcs_again(r[k:] + r[:k], circles) if circles else r[k:] + r[:k])
+        return sorted(out, key=lambda r: -Polygon(_cs_chords(r)).area)
 
     def setback_distances(self, given, sides):
         """create_property_line's distances checked: one for each side, or one for all."""
@@ -32751,8 +32946,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         rep = next(r for r in e.Representation.Representations if old[0] in (r.Items or ()))
         new = []
         for pts in rings:
-            u = [tuple(round(c, 9) + 0.0 for c in _cs_at(back, (self.u(x), self.u(y), 0.0))[:2]) for x, y in pts]
-            new.append(self.closed(u) if closed else self.m.createIfcPolyline([self.point(x, y) for x, y in u]))
+            new.append(self.outline_curve(_cs_moved(pts, lambda x, y: tuple(round(c, 9) + 0.0 for c in _cs_at(back, (self.u(x), self.u(y), 0.0))[:2])), closed))
         for was in old[len(new):]:
             rep.Items = [i for i in rep.Items if i != was]
             for x in list(self.m.get_inverse(was)):
@@ -32804,7 +32998,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             if held is None or not held[1] or not old or not new:
                 self.note_once("the setback line %s stays as it was: it is worked out anew only between closed lines" % self.element_label(line))
                 continue
-            areas = MultiLineString([r + r[:1] for r in held[0]])  # each side's distance is that of the area nearest to it
+            areas = MultiLineString([r + r[:1] for r in map(_cs_fine_chords, held[0])])  # each side's distance is that of the area nearest to it
             kept = [round(LineString(s).distance(areas), 3) for s in old]
             if len(new) != len(old):
                 if max(kept) - min(kept) > 0.002:
@@ -32853,7 +33047,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         if _ifc_enum_items(self.check_class("IfcAnnotation")) is not None:
             self.predefined(e, "SURVEY")
         e.ObjectPlacement = self.project_placement(site.ObjectPlacement, 0.0, 0.0, 0.0)
-        curves = [self.closed(u) if closed else self.m.createIfcPolyline([self.point(x, y) for x, y in u]) for u in ([(self.u(x), self.u(y)) for x, y in pts] for pts in rings)]
+        curves = [self.outline_curve(_cs_moved(pts, lambda x, y: (self.u(x), self.u(y))), closed) for pts in rings]
         e.Representation = self.m.createIfcProductDefinitionShape(None, None, [self.m.createIfcShapeRepresentation(context, "Annotation", "Curve2D", curves)])
         self.contain(e, site)
         if template is not None:
@@ -36177,7 +36371,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                           "pipe_segment": ("IfcPipeSegmentType", "NOTDEFINED"), "pipe_fitting": ("IfcPipeFittingType", "NOTDEFINED"),
                           "duct_segment": ("IfcDuctSegmentType", "NOTDEFINED"), "duct_fitting": ("IfcDuctFittingType", "NOTDEFINED"),
                           "cable_carrier_segment": ("IfcCableCarrierSegmentType", "NOTDEFINED"), "cable_carrier_fitting": ("IfcCableCarrierFittingType", "NOTDEFINED"),
-                          "cable_segment": ("IfcCableSegmentType", "NOTDEFINED"), "cable_fitting": ("IfcCableFittingType", "NOTDEFINED")}
+                          "cable_segment": ("IfcCableSegmentType", "NOTDEFINED"), "cable_fitting": ("IfcCableFittingType", "NOTDEFINED"),
+                          "junction_box": ("IfcJunctionBoxType", "NOTDEFINED")}
     # The OperationTypes and PartitioningTypes whose geometry IfcOpenShell draws; a window's as (panels, columns, rows).
     DOOR_OPERATIONS = ("SINGLE_SWING_LEFT", "SINGLE_SWING_RIGHT", "DOUBLE_SWING_LEFT", "DOUBLE_SWING_RIGHT", "DOUBLE_DOOR_SINGLE_SWING",
                        "DOUBLE_DOOR_DOUBLE_SWING", "SLIDING_TO_LEFT", "SLIDING_TO_RIGHT", "DOUBLE_DOOR_SLIDING", "NOTDEFINED")
@@ -37236,7 +37431,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
     PROFILED_TYPES = {"IfcColumnType": "column", "IfcBeamType": "beam", "IfcFootingType": "footing", "IfcMemberType": "member",
                       "IfcPipeSegmentType": "pipe_segment", "IfcPipeFittingType": "pipe_fitting", "IfcDuctSegmentType": "duct_segment", "IfcDuctFittingType": "duct_fitting",
                       "IfcCableCarrierSegmentType": "cable_carrier_segment", "IfcCableCarrierFittingType": "cable_carrier_fitting",
-                      "IfcCableSegmentType": "cable_segment", "IfcCableFittingType": "cable_fitting"}  # member and the runs since 1.62.0
+                      "IfcCableSegmentType": "cable_segment", "IfcCableFittingType": "cable_fitting", "IfcJunctionBoxType": "junction_box"}  # member and the runs since 1.62.0
 
     def profile_change(self, t, op, label):
         """edit_type's profile, material and material_category for a column, beam or footing type (catalogue 1.48.0), checked before anything
@@ -37667,8 +37862,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         into a concrete class of IfcElement: neither features such as openings nor the spatial structure. The type comes along as
         IFC 4.3 requires, since an occurrence takes only a type of its own class (the rule CorrectTypeAssigned of each class): a
         type of a class the new class takes stays; a type whose every occurrence the step names changes its class with them
-        (keeping its ids); otherwise the step is refused, unless detach takes the elements off it (never one whose shape is its
-        type's). predefined_type is checked against the new class's enumeration, on the type when the type changes with them, and
+        (keeping its ids), unless detach is given; otherwise the step is refused, unless detach takes the elements off it, the type
+        staying as it is (never one whose shape is its type's). predefined_type is checked against the new class's enumeration, on the type when the type changes with them, and
         object_type gives USERDEFINED its name. The standard sets of the old class that IFC does not apply to the new one are taken
         off (refit_sets): their properties go to the new class's set that has a property of the same name and kind, and the rest,
         and quantity sets, are left out with a note; sets of the model's own stay."""
@@ -37710,7 +37905,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 plan.append((e, t, "keep"))
                 continue
             others = [o for o in el.get_types(t) if o.id() not in ids]
-            if not others and type_classes:
+            if not others and type_classes and not detach:
                 follow[t.id()] = (t, type_classes[0])
                 plan.append((e, t, "follow"))
                 continue
@@ -37720,7 +37915,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 raise DataspatiumError("%s: %s, and an %s cannot keep a type of %s; name them all so that the type changes its class with them, or give detach true to take the element off its type"
                                        % (label, why, cls, t.is_a()))
             if self.mapped_from(e, t):
-                raise DataspatiumError("%s has its shape from its type %r, so it cannot leave it: name every element of the type so that the type changes its class with them" % (label, _ifc_text(t.Name) or ""))
+                raise DataspatiumError("%s has its shape from its type %r, so it cannot leave it: %s so that the type changes its class with them"
+                                       % (label, _ifc_text(t.Name) or "", "name every element of the type" if others else "leave detach out"))
             plan.append((e, t, "detach"))
         if predefined is not None:
             for e, t, how in plan:
@@ -39599,17 +39795,18 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         position = self.m.createIfcAxis2Placement3D(self.point(0.0, u(width) / 2.0, 0.0), self.direction(0, -1, 0), self.direction(1, 0, 0))
         return self.m.createIfcExtrudedAreaSolid(profile, position, self.direction(0, 0, 1), u(width))
 
-    def flight_outline(self, n, h, g, t):
+    def flight_outline(self, n, h, g, t, nosing=0.0):
         """A straight flight in the vertical plane of its walking line, [(x, z)] in metres, x the run and z the rise from the first
         riser's foot at (0, 0), which flight_solids extrudes across the width.
         It has the first n - 1 risers of h and the n - 1 treads of g; the last riser is the front edge of the landing or the floor
         above, which begins at x = (n - 1) g, where the flight ends in a vertical cut. Its underside runs parallel to the nosings' line,
-        t below it at right angles, and meets the floor, on which the first step stands."""
+        t below it at right angles, and meets the floor, on which the first step stands. With a nosing (1.100.0) each riser leans out
+        from its foot, so that the tread above it begins that far in front of it."""
         drop = t * math.hypot(g, h) / g  # the waist measured vertically, more than h since t >= h
         run, rise = (n - 1) * g, n * h
         pts = [(0.0, 0.0)]
         for i in range(n - 1):
-            pts += [(i * g, (i + 1) * h), ((i + 1) * g, (i + 1) * h)]
+            pts += [(i * g - nosing, (i + 1) * h), ((i + 1) * g, (i + 1) * h)]
         if rise - drop <= 1e-9:
             pts.append((run, 0.0))  # a short, thick flight is one block
         else:
@@ -45730,6 +45927,26 @@ def _merge_roles(schema, target, referrer, attribute):
     return found
 
 
+def _merge_belongs(rel, x):
+    """What belongs to x alone by the relationship rel, and so is not another object's too: its openings and projections, its parts
+    and its ports."""
+    for cls, whole, part in (("IfcRelVoidsElement", "RelatingBuildingElement", "RelatedOpeningElement"), ("IfcRelProjectsElement", "RelatingElement", "RelatedFeatureElement"),
+                             ("IfcRelConnectsPortToElement", "RelatedElement", "RelatingPort"), ("IfcRelAggregates", "RelatingObject", "RelatedObjects"),
+                             ("IfcRelNests", "RelatingObject", "RelatedObjects")):
+        if rel.is_a(cls):
+            if getattr(rel, whole) != x:
+                return ()
+            v = getattr(rel, part)
+            return v if isinstance(v, tuple) else (v,)
+    return ()
+
+
+def _merge_held(rel, name):
+    """The STEP ids of what an attribute of a relationship holds, one or several."""
+    v = getattr(rel, name, None)
+    return {m.id() for m in (v if isinstance(v, tuple) else () if v is None else (v,))}
+
+
 def _merge_unit(model, kind):
     """(scale to SI, name) of a model's unit of a kind; (None, None) for a model without one."""
     import ifcopenshell.util.unit
@@ -46500,7 +46717,7 @@ class _Merger:
                     for p, q in _merge_pairs(a[k], b[k]):
                         if p.id() in mapped or p.is_a("IfcRoot") or p.is_a() != q.is_a() or mine.value(p) != theirs.value(q):
                             continue
-                        if any(u.is_a("IfcRoot") and (u.id() not in mapped or u.id() in own) for u in o.get_inverse(p)):
+                        if any(u.is_a("IfcRoot") and u.id() not in joins and (u.id() not in mapped or u.id() in own) for u in o.get_inverse(p)):
                             continue
                         mapped[p.id()] = q
                         stack.append((p, q))
@@ -46541,7 +46758,7 @@ class _Merger:
 
         # Identity by GlobalId.
         spatial = ("IfcSpatialStructureElement",) if self.schema == "IFC2X3" else ("IfcSpatialElement",)
-        renewed, replaced, joins, walks = {}, [], {}, []
+        renewed, replaced, joins, walks, alike_roots = {}, [], {}, [], {}
         for x in o.by_type("IfcRoot"):
             if x.id() in mapped:
                 continue
@@ -46555,8 +46772,7 @@ class _Merger:
             conflict = {"input": index, "global_id": x.GlobalId, "ifc_class": x.is_a(), "base_class": b.is_a()}
             if alike and mine.of(x) == theirs.of(b):
                 mapped[x.id()] = b
-                rep["objects_merged"] += 1
-                walks.append((x, b))
+                alike_roots[x.id()] = b  # follow says whether it stays so
                 continue
             if alike and "types" in self.named and x.is_a("IfcTypeObject") and whole[0].of(x) == whole[1].of(b):
                 match(x, b)  # one type, whose property sets have other GlobalIds in the two files
@@ -46587,6 +46803,9 @@ class _Merger:
                 conflict["resolution"] = "new"
                 conflict["new_global_id"] = renewed[x.id()]
             self.conflicts.append(conflict)
+        self.follow(o, index, mapped, alike_roots, renewed, joins, mine, theirs, rep)
+        rep["objects_merged"] += len(alike_roots)
+        walks += [(o.by_id(i), b) for i, b in alike_roots.items()] + [(o.by_id(i), b) for i, b in joins.items()]
         own = {x.id() for x, _b in replaced}
         for x, b in walks:
             walk(x, b)
@@ -46673,6 +46892,9 @@ class _Merger:
             self.sources[t.id()] = (o, x.id())
             mapped[x.id()] = copies[x.id()] = t
             others_ids.add(t.id())
+        # What the base's relationships relate before the other's take their places, to give back what the other's leave without.
+        before = [(b, {n: b[k] for k, n in _merge_names(b)}) for b in (mapped[x.id()] for x, _b in replaced if x.is_a("IfcRelationship"))]
+        before = [(b.is_a(), self.source(b.id()), held) for b, held in before]
 
         def target(v):
             i = v.id()
@@ -46715,6 +46937,7 @@ class _Merger:
             IFC relates once, and joins the result's where IFC allows one (the occurrences of a type both have)."""
             rel, droppable = x.is_a("IfcRelationship"), x.id() in looseness or x.is_a("IfcRelationship")
             values, join, repointed = {}, joins.get(x.id()), False
+            i_own = x.id() in own  # the other's relationship was chosen before the base's: what it relates follows it
             about = _merge_about(x) if same and x.id() in looseness else None  # what it says of a thing merged by name, that has
             for k, n in _merge_names(x):
                 v = x[k]
@@ -46737,13 +46960,13 @@ class _Merger:
                                 return "dropped"
                     values[k] = tv
                 elif droppable and isinstance(v, tuple) and v and all(isinstance(m, ifcopenshell.entity_instance) and m.id() for m in v):
-                    keep = []
+                    keep = {}  # by STEP id: a storey may hold thousands
                     for m in v:
                         tm = target(m)
                         if existing(tm):
                             repointed = True
                             held = self.occupants(tm, x.is_a(), n, t)
-                            if held and tm.id() in others_ids and all(h.id() not in fresh and h.is_a("IfcRelationship") for h in held):
+                            if held and (tm.id() in others_ids or i_own) and all(h.id() not in fresh and h.is_a("IfcRelationship") for h in held):
                                 for h in held:  # the other's replaces the base's: the base's relationship lets it go
                                     left = tuple(e for e in (getattr(h, n, None) or ()) if e.id() != tm.id())
                                     rep["base_links_removed"] += 1
@@ -46756,11 +46979,10 @@ class _Merger:
                             elif held or (rel and duplicate(x, n, tm, t)):
                                 rep["links_dropped"] += 1
                                 continue
-                        if tm not in keep:
-                            keep.append(tm)
+                        keep.setdefault(tm.id(), tm)
                     if not keep:
                         return "dropped"
-                    values[k] = tuple(keep)
+                    values[k] = tuple(keep.values())
                 else:
                     values[k] = conv(v)
             if join is not None:
@@ -46768,7 +46990,8 @@ class _Merger:
                 for k, n in _merge_names(x):
                     old_v = getattr(join, n, None)
                     if isinstance(values.get(k), tuple) and isinstance(old_v, tuple):
-                        more = tuple(m for m in values[k] if m not in old_v)
+                        have = {m.id() for m in old_v if isinstance(m, ifcopenshell.entity_instance)}
+                        more = tuple(m for m in values[k] if (m.id() not in have if isinstance(m, ifcopenshell.entity_instance) and m.id() else m not in old_v))
                         if more:
                             join[k] = old_v + more
                             grown = True
@@ -46798,6 +47021,9 @@ class _Merger:
                 gone.add(t.id())
                 self.sources.pop(t.id(), None)
                 r.remove(t)
+
+        for cls, source, held in before:
+            self.give_back(cls, source, held)
 
         # Root contexts the base has none of join the base's project.
         for i, c in copies.items():
@@ -46833,7 +47059,165 @@ class _Merger:
                 rep["objects_added"] += 1
             elif c.is_a("IfcRelationship"):
                 rep["relationships_added"] += 1
+
+        def final(x):
+            c = mapped[x.id()] if x.id() in mapped else copies.get(x.id())
+            return None if c is None or _merge_gone(c, gone) else c
+
+        rep["lost"] = self.lost(o, final, mine)
+        rep["links_lost"] = len(rep["lost"])
         return rep
+
+    def follow(self, o, index, mapped, alike, renewed, joins, mine, theirs, rep):
+        """What an object with a new GlobalId takes with it. A relationship, a type or a set of properties names what it holds by its
+        GlobalId, so it looks the same in both models although the object it names there is another one now. What belongs to such an
+        object alone (its openings, parts and ports) gets a new GlobalId too, and so does what refers to it, but that a relationship
+        whose other side both models have is the base's, which takes the new object in (joins). alike: the other's STEP id -> the
+        base's instance, of what is the same by GlobalId and content; mapped, alike, renewed and joins are changed."""
+        import ifcopenshell
+        import ifcopenshell.guid
+
+        def refs(x):
+            return [v for k, n in _merge_names(x) if n not in _MERGE_SKIP for v in (x[k] if isinstance(x[k], tuple) else (x[k],))
+                    if isinstance(v, ifcopenshell.entity_instance) and v.id()]
+
+        def one_side(x, b):
+            """Whether what x relates others to (each attribute that holds one instance) is what the base's b does."""
+            for k, n in _merge_names(x):
+                v, w = x[k], b[k]
+                if n in _MERGE_SKIP or not (isinstance(v, ifcopenshell.entity_instance) and v.id()):
+                    continue
+                if w is None or (mapped.get(v.id()) != w if v.is_a("IfcRoot") else mine.value(v) != theirs.value(w)):
+                    return False
+            return True
+
+        def renew(x):
+            b = alike.pop(x.id()) if x.id() in alike else joins.pop(x.id(), None)
+            mapped.pop(x.id(), None)
+            renewed[x.id()] = ifcopenshell.guid.new()
+            rep["global_ids_renewed"] += 1
+            self.conflicts.append({"input": index, "global_id": x.GlobalId, "ifc_class": x.is_a(), "base_class": b.is_a() if b is not None else x.is_a(),
+                                   "resolution": "new", "new_global_id": renewed[x.id()]})
+
+        work = [o.by_id(i) for i in renewed]
+        relationships = {}
+        while work:
+            x = work.pop()
+            for u in o.get_inverse(x):
+                if not u.is_a("IfcRoot"):
+                    continue
+                if u.is_a("IfcRelationship"):
+                    relationships[u.id()] = u
+                    for child in _merge_belongs(u, x):
+                        if child.id() in alike:
+                            renew(child)
+                            work.append(child)
+                elif u.id() in alike and x in refs(u):
+                    renew(u)
+                    work.append(u)
+        for i, u in sorted(relationships.items()):
+            if i not in alike:
+                continue
+            b = alike[i]
+            if one_side(u, b) and any(isinstance(u[k], tuple) for k in range(len(u))):
+                del alike[i], mapped[i]
+                joins[i] = b
+            else:
+                renew(u)
+        # The base's relationship was to take in what the other's relates, but the two relate it to different things.
+        for i, b in list(joins.items()):
+            u = o.by_id(i)
+            if not one_side(u, b):
+                self.conflicts[:] = [c for c in self.conflicts if not (c["input"] == index and c["global_id"] == u.GlobalId and c["ifc_class"] == u.is_a())]
+                rep["kept_base"] -= 1
+                renew(u)
+
+    def give_back(self, cls, source, held):
+        """Relate again what a relationship of the base related before the other's took its place, where nothing else does now."""
+        import ifcopenshell
+        import ifcopenshell.guid
+        r = self.r
+        inst = ifcopenshell.entity_instance
+        singles = {n: v for n, v in held.items() if isinstance(v, inst) and v.id() and n != "OwnerHistory"}
+        several = {n: v for n, v in held.items() if isinstance(v, tuple) and v and all(isinstance(m, inst) and m.id() for m in v)}
+
+        def like(q):
+            return q.is_a() == cls and all(getattr(q, n, None) == v for n, v in singles.items())
+
+        def free(t, n):
+            roles = _merge_roles(self.schema, t.is_a(), cls, n)
+            return not any(getattr(t, role, None) for role in roles)
+
+        if not singles or any(not v.is_a("IfcRoot") and not cls.startswith("IfcRelAssociates") for v in singles.values()):
+            singles = {n: v for n, v in singles.items() if v.is_a("IfcRoot")}
+        if not singles:
+            return
+        hosts = [q for q in r.get_inverse(next(iter(singles.values()))) if like(q)]
+        if not several:
+            if not hosts and all(free(t, n) for n, t in singles.items()):
+                made = r.create_entity(cls, **{n: v for n, v in held.items() if v is not None and n != "GlobalId"}, GlobalId=ifcopenshell.guid.new())
+                self.created.add(made.id())
+                self.sources[made.id()] = source
+            return
+        for n, members in several.items():
+            have = {i for q in hosts for i in _merge_held(q, n)}
+            left = [m for m in members if m.id() not in have and free(m, n)]
+            if not left:
+                continue
+            if hosts:
+                setattr(hosts[0], n, tuple(getattr(hosts[0], n) or ()) + tuple(left))
+                self.sources.setdefault(hosts[0].id(), self.source(hosts[0].id()))
+                continue
+            made = r.create_entity(cls, **{k: v for k, v in held.items() if v is not None and k not in ("GlobalId", n)}, **{n: tuple(left)}, GlobalId=ifcopenshell.guid.new())
+            self.created.add(made.id())
+            self.sources[made.id()] = source
+            hosts = [made]
+
+    def lost(self, o, final, mine):
+        """What the other model o relates that the merged model does not: ``[{relationship, global_id, ifc_class, name, to_class, to_name,
+        kept_class, kept_name}]``, an object, what it was related to, and what of the kind the merged model relates it to instead (None
+        for nothing). final(x) is the merged model's instance of the other's x. Read from the result itself, so that nothing goes
+        without a word whatever the reason."""
+        import ifcopenshell
+        out, theirs, held = [], _MergeContent(), {}
+
+        def holds(q, n, t):  # read once a relationship: a storey may hold thousands
+            key = (q.id(), n)
+            if key not in held:
+                held[key] = _merge_held(q, n)
+            return t.id() in held[key]
+
+        def ends(x):
+            singles, several = [], []
+            for k, n in _merge_names(x):
+                v = x[k]
+                if n in _MERGE_SKIP or v is None:
+                    continue
+                if isinstance(v, tuple):
+                    several += [(k, n, m) for m in v if isinstance(m, ifcopenshell.entity_instance) and m.id() and m.is_a("IfcRoot")]
+                elif isinstance(v, ifcopenshell.entity_instance) and v.id() and (v.is_a("IfcRoot") or x.is_a("IfcRelAssociates")):
+                    singles.append((k, n, v))
+            return singles, several
+
+        def named(e):
+            return None if e is None else getattr(e, "Name", None) or getattr(e, "Identification", None) or getattr(e, "ItemReference", None)
+
+        for x in o.by_type("IfcRelationship"):
+            singles, several = ends(x)
+            if not singles:
+                continue
+            if not several:  # one to one: the last is the one related
+                several, singles = singles[-1:], singles[:-1]
+            for _k, n, m in several:
+                t = final(m)
+                rels = [] if t is None else [q for q in self.r.get_inverse(t) if q.is_a() == x.is_a() and holds(q, n, t)]
+                if any(all((q[k] == final(v)) if v.is_a("IfcRoot") else q[k] is not None and theirs.value(q[k]) == mine.value(v) for k, _n, v in singles) for q in rels):
+                    continue
+                k, n1, v = singles[0]
+                kept = next((q[k] for q in rels), None) if t is not None and _merge_roles(self.schema, t.is_a(), x.is_a(), n) else None
+                out.append({"relationship": x.is_a(), "global_id": m.GlobalId, "ifc_class": m.is_a(), "name": m.Name, "to_class": v.is_a(), "to_name": named(v),
+                            "kept_class": kept.is_a() if kept is not None else None, "kept_name": named(kept)})
+        return out
 
 
 def _merge_findings(model):
@@ -47041,6 +47425,9 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", named=Fa
     building with both models' contents in it. Otherwise ``guid_conflict`` decides: ``"new"`` gives the other's object a new
     GlobalId and keeps both, ``"base"`` keeps the base's and drops the other's (its relationships relate the base's instead), and
     ``"other"`` puts the other's in the place of the base's, keeping the GlobalId (and the STEP id where the class stays). A
+    object with a new GlobalId keeps what its model relates it to (its storey, type, materials, properties, classes): a relationship
+    both have takes it in, and its openings, parts and ports, which can belong to one object only, come with it with new GlobalIds.
+    What a relationship of the base related that the other's replaces stays related. A
     relationship relates nothing twice that IFC relates once: an object both have stays in the base's storey, of the base's type
     and in the base's whole (under ``"other"`` the other's), and a relationship that IFC allows once, such as a type's, takes the
     other's occurrences in.
@@ -47068,7 +47455,10 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", named=Fa
     The report: ``inputs``, one record per other model (``input`` counted from 1): ``instances_added``, ``products_added``,
     ``objects_added``, ``relationships_added``, ``objects_merged`` (by GlobalId), ``global_ids_renewed``, ``kept_base``,
     ``replaced_base``, ``relationships_repointed`` (that relate the base's objects), ``relationships_joined``,
-    ``relationships_dropped`` (that relate nothing new), ``links_dropped``, ``base_links_removed`` and ``contexts_added``, and for
+    ``relationships_dropped`` (that relate nothing new), ``links_dropped``, ``base_links_removed`` and ``contexts_added``, ``links_lost``
+    and ``lost``, what the other model relates that the merged one does not, read from the result: ``[{relationship, global_id,
+    ifc_class, name, to_class, to_name, kept_class, kept_name}]``, the object, what it was related to and what the merged model relates
+    it to instead (an object both have in another storey, or of another type, than in the base), and for
     each kind of ``named`` its number merged (``materials_merged`` ...);
     ``units``, what units="convert" converted (``{"length": ["mm", "m"]}``) or None; and ``placement``: ``{by, why, rotation, offset, crs, crs_unknown, placements}``, how it was laid (``map`` or ``origin``), why
     (``moved``, ``same`` already, ``none`` georeferenced or ``chosen``), its turn in degrees and its origin's offset in metres in the

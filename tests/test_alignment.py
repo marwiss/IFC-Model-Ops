@@ -592,6 +592,79 @@ class UnitTest(Close):
             self.assertEqual(rule_errors(model), [])
 
 
+class PositionTest(Close):
+    """An alignment's one IfcRelPositions: its stations and what stands along it (P-1913, 1.101.0)."""
+    COLUMN = {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcColumn", "at": [1, 1], "shape": {"profile": "rectangle", "x": 0.3, "y": 0.2, "depth": 6}}
+
+    @staticmethod
+    def related(model):
+        return {r.RelatingPositioningElement.Name: sorted(p.Name for p in r.RelatedProducts) for r in model.by_type("IfcRelPositions")}
+
+    def two(self):
+        model = model_in()
+        other = dict(straight(start_station=500), name="Other")
+        run(model, straight(start_station=0), other, *(dict(self.COLUMN, name=n) for n in "ABC"), {"tool": "place_along", "ids": ["new-3", "new-4"], "alignment": "Line", "distance": 20, "spacing": 10},
+            {"tool": "place_along", "ids": ["new-5"], "alignment": "Line", "distance": 60, "rotation": 30})
+        return model, {e.Name: e.GlobalId for e in model.by_type("IfcColumn")}
+
+    def test_one_each(self):
+        model, ids = self.two()
+        self.assertEqual(self.related(model), {"Line": ["0+000.000", "A", "B", "C"], "Other": ["0+500.000"]})
+        self.assertEqual(len(model.by_type("IfcRelPositions")), 2)
+        for e in model.by_type("IfcColumn"):  # SPS005 and SPS007, the rules in force
+            self.assertEqual([len(e.ContainedInStructure), len(e.Decomposes), len(e.Nests), len(e.ReferencedInStructures)], [1, 0, 0, 0])
+        for r in model.by_type("IfcReferent"):  # ALB005
+            self.assertTrue(r.PositionedRelativeTo[0].RelatingPositioningElement.is_a("IfcAlignment"))
+        guid = next(r for r in model.by_type("IfcRelPositions") if r.RelatingPositioningElement.Name == "Line").GlobalId
+        run(model, {"tool": "place_along", "ids": [ids["A"]], "alignment": "Line", "distance": 25}, {"tool": "place_along", "ids": [ids["B"]], "alignment": "Other", "distance": 5})
+        self.assertEqual(self.related(model), {"Line": ["0+000.000", "A", "C"], "Other": ["0+500.000", "B"]})
+        self.assertEqual(model.by_guid(guid).RelatingPositioningElement.Name, "Line")
+        run(model, {"tool": "set_stationing", "id": "Line", "referents": [{"distance": 0, "station": 0}, {"distance": 50, "station": 50}]})
+        self.assertEqual(self.related(model)["Line"], ["0+000.000", "0+050.000", "A", "C"])
+        run(model, {"tool": "set_stationing", "id": "Line", "referents": []}, {"tool": "delete_elements", "ids": [ids["A"], ids["C"]], "confirm": True})
+        self.assertEqual(self.related(model), {"Other": ["0+500.000", "B"]}, "an empty one goes")
+        run(model, {"tool": "delete_elements", "ids": [next(a.GlobalId for a in model.by_type("IfcAlignment") if a.Name == "Other")], "confirm": True})
+        self.assertEqual((self.related(model), len(model.by_type("IfcColumn"))), ({}, 1))
+        self.assertEqual(rule_errors(model), [])
+
+    def test_the_round_trip_and_an_older_file(self):
+        model, ids = self.two()
+        again = ifcopenshell.file.from_string(model.to_string())
+        run(again, {"tool": "edit_alignment", "id": "Line", "start": [500, 0]})
+        self.assertEqual(self.related(again), self.related(model))
+        old = ifcopenshell.file.from_string(model.to_string())
+        for r in old.by_type("IfcRelPositions"):
+            old.remove(r)
+        before = {n: placed(old.by_guid(g)) for n, g in ids.items()}
+        facts = core.facts(old)["alignments"]
+        self.assertEqual(facts, core.facts(model)["alignments"])
+        run(old, {"tool": "edit_alignment", "id": "Line", "description": "Main"})
+        self.assertEqual((self.related(old), {n: placed(old.by_guid(g)) for n, g in ids.items()}), ({}, before), "nothing is related by itself")
+        run(old, {"tool": "place_along", "ids": [ids["A"]], "alignment": "Line", "station": 40})
+        self.assertEqual(self.related(old), {"Line": ["A"]})
+        run(old, {"tool": "delete_elements", "ids": [ids["B"]], "confirm": True})
+        self.assertEqual(rule_errors(old), [])
+
+    def test_another_programs(self):
+        """An element with a local placement that a file relates to the line, and one related to a station."""
+        model, ids = self.two()
+        run(model, dict(self.COLUMN, name="D", at=[7, 7]))
+        d, a = [next(e for e in model.by_type("IfcColumn") if e.Name == n) for n in "DA"]
+        line = next(x for x in model.by_type("IfcAlignment") if x.Name == "Line")
+        rel = line.Positions[0]
+        rel.RelatedProducts = list(rel.RelatedProducts) + [d]
+        mark = next(r for r in model.by_type("IfcReferent") if r.Name == "0+500.000")
+        model.create_entity("IfcRelPositions", GlobalId=ifcopenshell.guid.new(), RelatingPositioningElement=mark, RelatedProducts=[a])
+        cs = run(model, {"tool": "rotate_elements", "ids": [d.GlobalId], "angle": 20, "about": [7, 7]})
+        self.assertIn("D", self.related(model)["Line"], "turned where it stands")
+        cs = run(model, {"tool": "transform_elements", "ids": [d.GlobalId], "dx": 1})
+        self.assertNotIn("D", self.related(model)["Line"])
+        self.assertTrue(any("IfcRelPositions" in n for n in cs.notes), cs.notes)
+        run(model, {"tool": "place_along", "ids": [a.GlobalId], "alignment": "Line", "distance": 30})
+        self.assertEqual([r.RelatingPositioningElement.Name for r in a.PositionedRelativeTo], ["Line"], "no longer at the other line's station")
+        self.assertEqual(rule_errors(model), [])
+
+
 class PlaceTest(Close):
     COLUMN = {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcColumn", "at": [1, 1], "shape": {"profile": "rectangle", "x": 0.3, "y": 0.2, "depth": 6}}
 
