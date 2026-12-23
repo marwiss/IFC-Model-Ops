@@ -9336,6 +9336,8 @@ class _Structures:
             if len(every) != 1:
                 return None
             home = every[0]
+        if not home.is_a("IfcBuilding"):
+            return None
         items = [item] if item is not None else self.items_of(model)
         own = next((i.ObjectPlacement for i in items if i.ObjectPlacement is not None), None) or getattr(model, "SharedPlacement", None)
         if item is None:
