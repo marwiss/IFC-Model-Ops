@@ -46,6 +46,48 @@ def area(cs, b):
     return (size(ring(s.OuterBoundary)) - sum(size(ring(c)) for c in s.InnerBoundaries or ())) * cs.scale ** 2
 
 
+class ReferenceLineTest(unittest.TestCase):
+    """Walls whose layers lie to one side of their Axis, as Bonsai draws them (IfcMaterialLayerSetUsage.OffsetFromReferenceLine)."""
+
+    def bounds(self, model):
+        return sorted((s.LongName or s.Name, b.RelatedBuildingElement.Name, round(area(core.ChangeSet(model), b), 2)) for s in model.by_type("IfcSpace") for b in s.BoundedBy)
+
+    def aside(self, model):
+        """Every wall's Axis moved to a face of the wall, its body where it stood."""
+        for w in model.by_type("IfcWall"):
+            for r in w.Representation.Representations:
+                if r.RepresentationIdentifier == "Axis":
+                    line = [p for p in core._topo_curve(r.Items[0])]
+                    r.Items = [model.createIfcPolyline([model.createIfcCartesianPoint((float(x), float(y) - 0.1 / core.ChangeSet(model).scale)) for x, y in line])]
+
+    def test_the_layers_on_one_side_of_the_axis(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model = house(schema)
+                run(model, {"tool": "compute_space_boundaries", "level": 1})
+                before, rooms = self.bounds(model), [[round(r["area"], 3) for r in s["rooms"]] for s in core._ifc_topology(model)]
+                self.assertTrue(before)
+                self.aside(model)
+                run(model, {"tool": "compute_space_boundaries", "level": 1})
+                self.assertEqual(self.bounds(model), before)
+                self.assertEqual([[round(r["area"], 3) for r in s["rooms"]] for s in core._ifc_topology(model)], rooms)
+
+    def test_a_room_a_fraction_of_a_millimetre_from_its_walls(self):
+        model = house("IFC4")
+        run(model, {"tool": "compute_space_boundaries", "level": 1})
+        walls = lambda: sorted((s.id(), b.RelatedBuildingElement.id()) for s in model.by_type("IfcSpace") for b in s.BoundedBy)
+        before = walls()
+        for s in model.by_type("IfcSpace"):
+            solid = next(r for r in s.Representation.Representations if r.RepresentationIdentifier == "Body").Items[0]
+            pts = [tuple(float(c) for c in p) for p in core._cs_profile_points(solid.SweptArea)]
+            cx, cy = (sum(p[k] for p in pts) / len(pts) for k in (0, 1))
+            gap = 0.0003 / core.ChangeSet(model).scale
+            pts = [(x + (gap if x < cx else -gap), y + (gap if y < cy else -gap)) for x, y in pts]
+            solid.SweptArea = model.createIfcArbitraryClosedProfileDef("AREA", None, model.createIfcPolyline([model.createIfcCartesianPoint(p) for p in pts + ([pts[0]] if pts[0] != pts[-1] else [])]))
+        run(model, {"tool": "compute_space_boundaries", "level": 1})
+        self.assertEqual(walls(), before)
+
+
 class SecondLevelTest(unittest.TestCase):
     def test_a_house(self):
         for schema in SCHEMAS:

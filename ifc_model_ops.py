@@ -1250,11 +1250,16 @@ def _cs_wall_solid(item):
     return None
 
 
-def _cs_wall_width(element):
-    """A wall's width in the plan, in file units, from its body when it is one of the forms wall_form reads; None otherwise."""
+def _cs_wall_body(element):
+    """A wall's body as _cs_wall_solid reads it, in the wall's coordinates and file units; None when it is of another form."""
     rep = getattr(element, "Representation", None)
     items = [i for r in (rep.Representations if rep is not None else ()) if (r.RepresentationIdentifier or "") == "Body" for i in (r.Items or ())]
-    form = _cs_wall_solid(_cs_wall_chain(items[0])[0]) if len(items) == 1 else None
+    return _cs_wall_solid(_cs_wall_chain(items[0])[0]) if len(items) == 1 else None
+
+
+def _cs_wall_width(element):
+    """A wall's width in the plan, in file units, from its body when it is one of the forms wall_form reads; None otherwise."""
+    form = _cs_wall_body(element)
     if form is None:
         return None
     return form["y1"] - form["y0"] if form["arc"] is None else abs(form["arc"]["parts"][0][2] - form["arc"]["parts"][1][2])
@@ -16442,6 +16447,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
     # opening's face overlaps its wall's, which is not cut, and names it as ParentBoundary (IFC4 and later).
     BOUND_CLASSES = ("IfcWall", "IfcSlab", "IfcDoor", "IfcWindow", "IfcOpeningElement", "IfcVirtualElement")
     BOUND_EPS = 1e-5  # metres: how near a wall's face a stretch of the outline inside the walls must lie to be that face
+    BOUND_FACE = 0.001  # metres: how far the outline may lie from a wall's face and still run along it, as rounded coordinates do
     BOUND_MIN = 0.01  # metres: the narrowest face written
     BOUND_TOUCH = 0.05  # metres: how far a wall may stand from a space, or a slab from its floor or top, and still bound it
 
@@ -16660,7 +16666,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         out = []
         for w in _storey_bounds(storey, self.scale):  # a room separation line too (1.33.0), of no thickness
             try:
-                line = _topo_axis(w, self.scale)
+                line = _topo_middle(w, self.scale)
                 width = (0.0 if w.is_a("IfcVirtualElement") else _topo_thickness(w, self.scale)) if line else None
             except Exception:
                 line = None
@@ -16794,7 +16800,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                         continue  # a line of no thickness bounds the space on its side only
                     fa = (a[0] + n[0] * sign * w["w"] / 2.0, a[1] + n[1] * sign * w["w"] / 2.0)
                     fb = (fa[0] + d[0] * length, fa[1] + d[1] * length)
-                    hit = edge.intersection(LineString([fa, fb]).buffer(eps, cap_style="flat"))
+                    hit = edge.intersection(LineString([fa, fb]).buffer(self.BOUND_FACE, cap_style="flat"))
                     spans = []
                     for g in getattr(hit, "geoms", [hit]):
                         ts = [(c[0] - fa[0]) * d[0] + (c[1] - fa[1]) * d[1] for c in getattr(g, "coords", ())]
@@ -18890,7 +18896,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         it, for fit_spaces."""
         if wall.id() not in self.moved:
             try:
-                self.moved[wall.id()] = (_topo_axis(wall, self.scale), _topo_thickness(wall, self.scale))
+                self.moved[wall.id()] = (_topo_middle(wall, self.scale), _topo_thickness(wall, self.scale))
             except Exception:
                 self.moved[wall.id()] = (None, None)
 
@@ -18950,7 +18956,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 w = self.m.by_id(i)
             except Exception:
                 continue  # deleted later in the change set
-            new, now = _topo_axis(w, self.scale), _topo_thickness(w, self.scale)
+            new, now = _topo_middle(w, self.scale), _topo_thickness(w, self.scale)
             if not axis or not new:
                 if getattr(w, "ProvidesBoundaries", None):
                     self.note_once("wall %s bounds spaces whose outlines stay as they were: the app cannot follow its axis" % self.element_label(w))
@@ -33556,8 +33562,15 @@ def _topo_arc(item):
     return _cs_arc_points(*arc) if arc is not None else None
 
 
-def _topo_axis(wall, scale):
-    """The wall's 'Axis' representation in plan, in metres in world coordinates through its placement; None without one."""
+def _topo_middle(wall, scale):
+    """_topo_axis moved to the middle of a straight wall's body where the body can be read: the Axis is the wall's reference line, and
+    its layers may lie all to one side of it (IfcMaterialLayerSetUsage.OffsetFromReferenceLine, as Bonsai draws walls)."""
+    return _topo_axis(wall, scale, middle=True)
+
+
+def _topo_axis(wall, scale, middle=False):
+    """The wall's 'Axis' representation in plan, in metres in world coordinates through its placement; None without one.
+    middle: see _topo_middle."""
     import ifcopenshell.util.placement as placement
     rep = getattr(wall, "Representation", None)
     for r in (rep.Representations if rep is not None else ()):
@@ -33566,6 +33579,10 @@ def _topo_axis(wall, scale):
         for item in (r.Items or ()):
             pts = _topo_curve(item) or _topo_arc(item)
             if pts and len(pts) >= 2:
+                if middle and len(pts) == 2 and wall.is_a("IfcWall") and abs(pts[1][1] - pts[0][1]) <= 1e-6 * abs(pts[1][0] - pts[0][0]):
+                    form = _cs_wall_body(wall)
+                    if form is not None and form["arc"] is None:
+                        pts = [(p[0], (form["y0"] + form["y1"]) / 2.0) for p in pts]
                 m = (getattr(placement, "get_local_placement", None) or placement.get_placement)(wall.ObjectPlacement)  # get_placement since IfcOpenShell 0.9.1
                 return [((m[0][0] * x + m[0][1] * y + m[0][3]) * scale, (m[1][0] * x + m[1][1] * y + m[1][3]) * scale) for x, y in pts]
     return None
@@ -34093,7 +34110,7 @@ def _ifc_topology(model, tolerance=None, storeys=None, shapes=False):
         read, widths, unread, missed = [], [], 0, []
         for w in walls:
             try:
-                line = _topo_axis(w, scale)
+                line = _topo_middle(w, scale)
                 width = (0.0 if w.is_a("IfcVirtualElement") else _topo_thickness(w, scale)) if line else None
             except Exception:
                 line = None
