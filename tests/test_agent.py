@@ -191,6 +191,27 @@ class ApplyTest(unittest.TestCase):
         self.assertEqual(again["errors"][0]["code"], "already_applied")
         self.assertFalse(os.path.exists(self.path("again.ifc")))
 
+    def test_letters_written_straight_into_the_file(self):
+        """Raw UTF-8, with and without its mark, and Windows-1252 are read as the names they are, and written as STEP writes them."""
+        name = "Vägg Å1, 100 €"
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "raw.ifc")
+            for codec, mark in (("utf-8", b""), ("utf-8", b"\xef\xbb\xbf"), ("cp1252", b"")):
+                with self.subTest(codec=codec, mark=mark):
+                    text = core.new_model("IFC4").to_string()
+                    project = next(line for line in text.splitlines() if "=IFCPROJECT(" in line)
+                    fields = project.split(",")
+                    fields[2] = "'%s'" % name
+                    with open(path, "wb") as fh:
+                        fh.write(mark + text.replace(project, ",".join(fields)).encode(codec))
+                    model, err = cli.open_model(path)
+                    self.assertIsNone(err)
+                    self.assertEqual(model.by_type("IfcProject")[0].Name, name)
+                    self.assertIsNone(cli.save_model(model, path))
+                    with open(path, "rb") as fh:
+                        self.assertTrue(fh.read().isascii())
+                    self.assertEqual(cli.open_model(path)[0].by_type("IfcProject")[0].Name, name)
+
     def test_dry_run_writes_nothing(self):
         out = self.path("out.ifc")
         code, result = run("apply", self.base, self.steps, "-o", out, "--dry-run")

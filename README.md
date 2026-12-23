@@ -829,6 +829,8 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **The revisions of a sheet or a drawing** (1.67.0, catalogue 1.58.0): `set_revisions` writes the issues of its document, the oldest
   first: the last on the document itself, each earlier one as an `IfcDocumentInformation` of its own that an
   `IfcDocumentInformationRelationship` "SupersededBy" relates to the document. They follow the document and go with it.
+- **Letters written straight into a file** (1.67.0): the command line and the MCP server read the characters a program has written into an
+  IFC file as raw UTF-8 or Windows-1252, which IfcOpenShell leaves out without a word, and write them back as ISO 10303-21 does.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

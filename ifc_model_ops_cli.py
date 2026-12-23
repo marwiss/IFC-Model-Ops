@@ -318,6 +318,25 @@ def ifc_path(path, must_exist):
     return path, None
 
 
+def spf_ascii(data):
+    """A STEP file's bytes with every character written straight into it, in UTF-8 or Windows-1252, as ISO 10303-21 writes it
+    (\\X2\\...\\X0\\): IfcOpenShell leaves such characters out without a word, so a wall named with an a-umlaut lost it. A file in ASCII
+    comes back as it is."""
+    if data.isascii():
+        return data
+
+    def coded(m):
+        try:
+            text = m.group().decode("utf-8")
+        except UnicodeDecodeError:
+            text = "".join(bytes([b]).decode("cp1252", "ignore") or chr(b) for b in m.group())
+        return b"\\X2\\" + text.encode("utf-16-be").hex().upper().encode("ascii") + b"\\X0\\"
+
+    if data.startswith(b"\xef\xbb\xbf"):
+        data = data[3:]
+    return re.sub(rb"[\x80-\xff]+", coded, data)
+
+
 def open_model(path):
     """(model, None) for an .ifc file, its STEP ids held (the core's id guard), or (None, error)."""
     path, err = ifc_path(path, True)
@@ -325,7 +344,9 @@ def open_model(path):
         return None, err
     try:
         import ifcopenshell
-        model = ifcopenshell.open(path)
+        with open(path, "rb") as fh:
+            data = fh.read()
+        model = ifcopenshell.open(path) if data.isascii() else ifcopenshell.file.from_string(spf_ascii(data).decode("ascii"))
     except Exception as exc:
         return None, error("file_error", "%s could not be read as IFC: %s" % (path, exc), field="path")
     core._ifc_hold_ids(model)
