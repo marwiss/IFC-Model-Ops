@@ -2781,6 +2781,121 @@
         {
           "tool": {"storey": null, "ifc_class": "IfcMechanicalFastener", "predefined_type": "BOLT", "object_type": null, "type": null, "name": "M16 bolt", "at": [0, 0], "z": 2.4, "rotation": 90, "shape": {"profile": "circle", "x": null, "y": null, "radius": 0.008, "outline": null, "depth": 0.2, "along": "x"}, "stair": null, "curtain": null, "part_of": "1D0ZfCMJ5Bxgpt1ZsYyNmQ", "host": null},
           "operation": {"tool": "create_element", "storey": null, "ifc_class": "IfcMechanicalFastener", "predefined_type": "BOLT", "object_type": null, "name": "M16 bolt", "at": [0, 0], "z": 2.4, "rotation": 90, "shape": {"profile": "circle", "x": null, "y": null, "radius": 0.008, "outline": null, "depth": 0.2, "along": "x"}, "stair": null, "part_of": "1D0ZfCMJ5Bxgpt1ZsYyNmQ", "host": null}
+        },
+        {
+          "tool": {
+            "storey": null,
+            "predefined_type": null,
+            "object_type": null,
+            "at": [1, 4],
+            "z": 1.4,
+            "rotation": 180,
+            "shape": null,
+            "stair": {"risers": 8, "riser_height": 0.175, "tread_length": 0.27, "width": 1, "thickness": 0.2, "landing": null},
+            "part_of": "1Fq8Wc3xT0vNb6Lr2Hk9sD",
+            "host": null,
+            "ifc_class": "IfcStairFlight",
+            "name": "Flight 2"
+          },
+          "operation": {
+            "tool": "create_element",
+            "storey": null,
+            "predefined_type": null,
+            "object_type": null,
+            "at": [1, 4],
+            "z": 1.4,
+            "rotation": 180,
+            "shape": null,
+            "stair": {"risers": 8, "riser_height": 0.175, "tread_length": 0.27, "width": 1, "thickness": 0.2, "landing": null},
+            "part_of": "1Fq8Wc3xT0vNb6Lr2Hk9sD",
+            "host": null,
+            "ifc_class": "IfcStairFlight",
+            "name": "Flight 2"
+          }
+        },
+        {
+          "tool": {
+            "storey": null,
+            "predefined_type": null,
+            "object_type": null,
+            "at": [1, 1],
+            "z": 0,
+            "rotation": 0,
+            "shape": null,
+            "stair": {
+              "risers": 8,
+              "riser_height": 0.175,
+              "tread_length": 0.27,
+              "width": 1,
+              "thickness": 0.2,
+              "landing": null,
+              "tread_thickness": 0.04,
+              "riser_thickness": 0.02,
+              "stringers": {"thickness": 0.05, "depth": 0.3, "sides": "both"}
+            },
+            "part_of": "1Fq8Wc3xT0vNb6Lr2Hk9sD",
+            "host": null,
+            "ifc_class": "IfcStairFlight",
+            "name": "Flight of boards"
+          },
+          "operation": {
+            "tool": "create_element",
+            "storey": null,
+            "predefined_type": null,
+            "object_type": null,
+            "at": [1, 1],
+            "z": 0,
+            "rotation": 0,
+            "shape": null,
+            "stair": {
+              "risers": 8,
+              "riser_height": 0.175,
+              "tread_length": 0.27,
+              "width": 1,
+              "thickness": 0.2,
+              "landing": null,
+              "tread_thickness": 0.04,
+              "riser_thickness": 0.02,
+              "stringers": {"thickness": 0.05, "depth": 0.3, "sides": "both"}
+            },
+            "part_of": "1Fq8Wc3xT0vNb6Lr2Hk9sD",
+            "host": null,
+            "ifc_class": "IfcStairFlight",
+            "name": "Flight of boards"
+          }
+        },
+        {
+          "tool": {
+            "storey": null,
+            "predefined_type": null,
+            "object_type": null,
+            "at": [1, 8],
+            "z": 0.5,
+            "rotation": 0,
+            "shape": null,
+            "stair": null,
+            "part_of": "1Fq8Wc3xT0vNb6Lr2Hk9sD",
+            "host": null,
+            "ifc_class": "IfcRampFlight",
+            "name": "Ramp flight 2",
+            "ramp": {"length": 6, "rise": 0.5, "width": 1.3, "thickness": 0.2, "landing": null}
+          },
+          "operation": {
+            "tool": "create_element",
+            "storey": null,
+            "predefined_type": null,
+            "object_type": null,
+            "at": [1, 8],
+            "z": 0.5,
+            "rotation": 0,
+            "shape": null,
+            "stair": null,
+            "part_of": "1Fq8Wc3xT0vNb6Lr2Hk9sD",
+            "host": null,
+            "ifc_class": "IfcRampFlight",
+            "name": "Ramp flight 2",
+            "ramp": {"length": 6, "rise": 0.5, "width": 1.3, "thickness": 0.2, "landing": null}
+          }
         }
       ]
     },
@@ -5720,6 +5835,27 @@
         {
           "tool": {"ids": ["new-6"], "predefined_type": "INSULATION", "type": null, "thickness": 0.1, "height": null, "side": "bottom", "name": "Ground insulation"},
           "operation": {"tool": "create_coverings", "ids": ["new-6"], "predefined_type": "INSULATION", "type": null, "thickness": 0.1, "height": null, "side": "bottom", "name": "Ground insulation"}
+        },
+        {
+          "tool": {
+            "ids": ["2kXq7Tn0b4Bv9sWcR1dYpL"],
+            "predefined_type": "CLADDING",
+            "type": null,
+            "thickness": 0.01,
+            "height": 2.1,
+            "side": null,
+            "name": "Tiles"
+          },
+          "operation": {
+            "tool": "create_coverings",
+            "ids": ["2kXq7Tn0b4Bv9sWcR1dYpL"],
+            "predefined_type": "CLADDING",
+            "type": null,
+            "thickness": 0.01,
+            "height": 2.1,
+            "side": null,
+            "name": "Tiles"
+          }
         }
       ]
     },
@@ -5776,6 +5912,35 @@
         {
           "tool": {"slab_id": "1Fq8Wc3xT0vNb6Lr2Hk9sD", "outline": [[1, 1], [3.4, 1], [3.4, 2.2], [1, 2.2]], "at": null, "width": null, "length": null, "depth": 0.05, "side": "top", "name": "Floor recess"},
           "operation": {"tool": "create_slab_opening", "slab_id": "1Fq8Wc3xT0vNb6Lr2Hk9sD", "outline": [[1, 1], [3.4, 1], [3.4, 2.2], [1, 2.2]], "at": null, "width": null, "length": null, "depth": 0.05, "side": "top", "name": "Floor recess"}
+        },
+        {
+          "tool": {
+            "slab_id": "1Fq8Wc3xT0vNb6Lr2Hk9sD",
+            "outline": null,
+            "at": null,
+            "width": null,
+            "length": null,
+            "depth": null,
+            "side": null,
+            "name": "Stairwell",
+            "stair": "3Hd9pLs2W7Cn0bQyV4rXeG",
+            "clear_height": 2.1,
+            "margin": 0.05
+          },
+          "operation": {
+            "tool": "create_slab_opening",
+            "slab_id": "1Fq8Wc3xT0vNb6Lr2Hk9sD",
+            "outline": null,
+            "at": null,
+            "width": null,
+            "length": null,
+            "depth": null,
+            "side": null,
+            "name": "Stairwell",
+            "stair": "3Hd9pLs2W7Cn0bQyV4rXeG",
+            "clear_height": 2.1,
+            "margin": 0.05
+          }
         }
       ]
     },
@@ -5966,6 +6131,23 @@
         {
           "tool": {"id": "new-35", "outline": [[-5, 2], [-2, 2], [-2, 5], [-5, 5]], "level": -0.3, "slope": null, "margin": 1.5, "within": null, "keep": null},
           "operation": {"tool": "cut_terrain", "id": "new-35", "outline": [[-5, 2], [-2, 2], [-2, 5], [-5, 5]], "level": -0.3, "margin": 1.5}
+        },
+        {
+          "tool": {
+            "id": "1Fq8Wc3xT0vNb6Lr2Hk9sD",
+            "outline": [[14, 2], [17, 2], [17, 6], [14, 6]],
+            "level": -0.1,
+            "slope": 0.33,
+            "earthworks": true
+          },
+          "operation": {
+            "tool": "cut_terrain",
+            "id": "1Fq8Wc3xT0vNb6Lr2Hk9sD",
+            "outline": [[14, 2], [17, 2], [17, 6], [14, 6]],
+            "level": -0.1,
+            "slope": 0.33,
+            "earthworks": true
+          }
         }
       ]
     },

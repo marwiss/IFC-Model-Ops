@@ -11,7 +11,8 @@ The second is **Planering** (`planering.json`): a small wall and floor with the 
 them, a boiler without a shape, and the project's units, contexts and true north. Since 1.59.0 it also has two columns made in one step, a
 glass wall whose grid is changed in place, and the calendar the schedule works by. Since 1.60.0 it
 has a door moved to another wall and turned, a drawn room whose flooring and ceiling are fitted to it, the boiler's constituents and a
-named part of a shape as well.
+named part of a shape, and a stair of boards with a second flight, a row of columns changed in a group, the plan symbol of the door
+and the finish of the walls of the room as well.
 
 ## The form of a case
 

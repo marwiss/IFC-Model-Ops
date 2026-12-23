@@ -6893,6 +6893,7 @@ class _StairParts:
     element as they are made (1.60.0, catalogue 1.51.0)."""
 
     MAX_FLIGHTS = 50  # the flights of one stair or ramp
+    STRINGER_SIDES = ("left", "right", "both")
 
     def op_create_element(self, op):
         """An element of its class (make_element), and since 1.60.0 nested in another one with nested_in: made in the storey of its host,
@@ -7086,7 +7087,7 @@ class _StairParts:
             if not isinstance(given, dict):
                 raise DataspatiumError("stair.stringers must be {thickness, depth, sides}, or null")
             sides = str(given.get("sides") or "both").strip().lower()
-            if sides not in ("left", "right", "both", "none"):
+            if sides not in self.STRINGER_SIDES + ("none",):
                 raise DataspatiumError("stair.stringers.sides must be left, right or both (null), seen as the stair rises")
             sides = {"both": ("left", "right"), "none": ()}.get(sides, (sides,))
             if sides:
@@ -8528,7 +8529,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             assemblies dissolved: their parts contained in the storey again, placed relative to it where they lie (op_remove_assembly).
         array_elements {ids, count, dx, dy, dz, assembly}
             a row of count elements along a line, the elements given and count - 1 ordinary copies (copy_elements), the k-th moved k
-            steps; with assembly they are its parts. Nothing records the row, as IFC has no place for it (op_array_elements).
+            steps; with assembly they are its parts. IFC has no entity for the row; edit_array reads it back from the placements (op_array_elements).
         create_opening {..., depth, side}
             with depth an IfcOpeningElement RECESS (IFC2X3: ObjectType Recess) that deep into the wall from its left face (side right:
             its right face), not through it; the wall's net volume loses the recess and its side area does not (recess_depth).
@@ -8993,6 +8994,21 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         set_constituents {set, name, description, constituents: [{name, material, fraction, category, description}], ids}
         set_shape_aspect {id, name, description, items, remove}
             the materials of an element's parts, and which parts of its shape they are (_Constituents); shape_parts reads them back.
+        create_element {ifc_class: IfcStairFlight | IfcRampFlight, part_of}, stair {tread_thickness, riser_thickness, stringers}, nested_in
+            one more flight of a stair or ramp, stairs of boards between stringers, and an element nested in another (_StairParts).
+        create_coverings {predefined_type: CLADDING} on a room, create_slab_opening {stair, clear_height, margin}
+            the finish of a room's walls, and a slab opened where a stair needs its clear height (_RoomFinishes).
+        cut_terrain {earthworks}
+            the cut and the fill as IfcEarthworksCut and IfcEarthworksFill with their volumes, IFC 4.3 (_Earthworks).
+        labels[].leader of create_drawing and update_drawing
+            a line from a label to what it names (_Leaders).
+        set_surface_texture {id, image, extent | coordinates, repeat, remove}
+            a picture on a surface, as an orthophoto on the terrain (_Pictures).
+        set_classification {system_description, description}
+        create_plan_symbols {ids, replace, remove}
+            the plan symbols of doors and windows in Plan/Annotation, kept in step with them after that (_PlanSymbols).
+        edit_array {id, count, step, rows, confirm}
+            the row or grid an assembly or a group holds, read back from the placements and changed (_Arrays); array_facts reads it.
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element")
@@ -23563,7 +23579,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         pts, sides, inset = None, None, None
         if path is None:
             sides = str(rl.get("sides") or "both").strip().lower()
-            if sides not in ("left", "right", "both"):
+            if sides not in self.STRINGER_SIDES:
                 raise DataspatiumError("railing.sides must be left, right or both (the default) of the stair, seen as it rises")
             inset = _cs_num(rl, "inset", self.RAILING_INSET)
             if inset < 0:

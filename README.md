@@ -709,6 +709,22 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **What the parts are made of** (1.60.0, catalogue 1.51.0): `set_constituents` makes or changes an `IfcMaterialConstituentSet` and gives it
   to elements and types (IFC4 and later), and `set_shape_aspect` names parts of a shape with an `IfcShapeAspect`, by the same name as the
   constituent's. `ChangeSet.shape_parts` reads the parts, aspects and constituents for a form, and `facts` gives `constituents` and `shape_aspects`.
+- **Flights, boards and stringers** (1.60.0, catalogue 1.51.0): `create_element` makes one more `IfcStairFlight` or `IfcRampFlight` of the
+  stair or ramp in `part_of`, with its Common set and quantities, and `Pset_StairCommon` counts them all. A stair with
+  `tread_thickness` is drawn as boards, with `riser_thickness` closed ones, and `stringers` are IfcMember STRINGER parts of it.
+  `nested_in` nests a new element in another (IfcRelNests, IFC4 and later).
+- **A room's walls, and the hole above a stair** (1.60.0, catalogue 1.51.0): `create_coverings` with CLADDING on a room finishes all its
+  walls in one IfcCovering, which `update_coverings` fits. `create_slab_opening` with `stair` and `clear_height` opens the slab where the
+  stair would otherwise have less headroom. The caller gives the height, as rules differ.
+- **Cut and fill** (1.60.0, catalogue 1.51.0): `cut_terrain` tells the volumes cut and filled, and with `earthworks` writes them as
+  IfcEarthworksCut and IfcEarthworksFill (IFC 4.3), without a shape of their own.
+- **Drawings and looks** (1.60.0, catalogue 1.51.0): a label's `leader` is a line to what it names. `set_surface_texture` puts a picture on a
+  surface, over an extent in plan or by the points' coordinates; the file holds the picture's relative name, so the picture has to go with
+  it. `create_plan_symbols` draws the plan symbols of doors and windows, with the swing of every leaf, in their types' Plan/Annotation
+  shape, and later changes keep them in step. Copies keep shape aspects, the styles of their parts and pictures.
+- **Rows and grids changed afterwards** (1.60.0, catalogue 1.51.0): `edit_array` reads the row or grid an assembly or a group holds from the
+  placements, as IFC has no entity for it, and changes its count and distances. `ChangeSet.array_facts` gives them to a form.
+- **What a classification says** (1.60.0, catalogue 1.51.0): `set_classification` takes `system_description` and `description`.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
