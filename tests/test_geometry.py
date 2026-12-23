@@ -618,7 +618,7 @@ class PathBeamTest(GeometryTest):
         self.refused([self.beam([[0, 0], [3, 0], [0, 0.1]])], "at most 150")
         self.refused([self.beam([[0, 0], [3, 0], [3, 0.05]])], "shorter than the mitres")
         self.refused([self.beam([[0, 0], [3, 0]], depth=2)], "leave shape.depth")
-        self.refused([self.beam([[0, 0], [3, 0]], ifc_class="IfcColumn")], "beam or a member")
+        self.refused([self.beam([[0, 0], [3, 0]], ifc_class="IfcColumn")], "a beam, a member, or a pipe")
         self.refused([dict(self.beam([[0, 0], [3, 0]]), at=[1, 1])], "leave at")
 
 
