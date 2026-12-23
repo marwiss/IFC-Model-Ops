@@ -1044,6 +1044,13 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Symbols on a drawing** (1.94.0, catalogue 1.82.0): `annotations` of `create_drawing` and `update_drawing` takes the type `SYMBOL`, `lines` (several in
   one annotation, instead of `points`) and `element`, the product it stands for: IfcRelAssignsToProduct, as a label's, and the symbol goes when the
   element is deleted. Bonsai's own symbols, a name in EPset_Annotation, are left as they are.
+- **The person of an approval** (1.95.0, catalogue 1.83.0): `requested_by_person` and `given_by_person` of `set_approval`, `{given_name, family_name}`, name
+  the person at the organisation that asks for the approval or gives it (IfcPersonAndOrganization), or the person alone (IfcPerson), in IFC2X3 through
+  IfcApprovalActorRelationship. They are optional, personal data that the user types, and never an AI's to fill in.
+- **Coverings in IFC2X3** (1.95.0), which cannot be parts of what they cover, go with it when it moves, turns or is copied: insulation round pipes and
+  ducts, also those that follow a turn, and the coverings of slabs and walls.
+- **Sub-contexts** (1.95.0): every step takes the model's own sub-context of a kind and an identifier and makes none beside its equal; a `Body` of the plan
+  is no longer taken for the model's.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

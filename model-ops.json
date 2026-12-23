@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.82.0",
+  "catalogue": "1.83.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -4866,7 +4866,7 @@
       "ref": "none",
       "server": true,
       "summary": "Approve or release objects under a name, such as a control area released for construction, with a status, level and date.",
-      "description": "Relate objects (ids or refs: elements, spaces, zones, storeys) to an approval (IfcApproval) by an IfcRelAssociatesApproval: name is the approval's name, such as Release of control area B2; identifier its identifier, such as a number in the project's register, or null; status its status in the project's words, such as Released, Approved or Not approved, or null; level its level, such as a maturity level (MMI 400) or the purpose it is approved for, or null; description a longer text, or null; date the day of the approval as YYYY-MM-DD, or null. IFC2X3 needs a date, and takes the name as the identifier when none is given. The model's approval of the identifier, or without one of the name, is changed in place, so a second call adds objects and changes the status, level, description or date given. With remove true the objects given leave the approval, and an approval that approves nothing is removed with its relations. requested_by and given_by (catalogue 1.74.0) are the organisations that ask for the approval and give it (RequestingApproval and GivingApproval; in IFC2X3 an IfcApprovalActorRelationship with that role), by name, the model's or new ones; null keeps, and an empty text takes one off. No person is written: who approved is the server's journal and signature. A control area is best a zone (set_group) whose GlobalId the approval names.",
+      "description": "Relate objects (ids or refs: elements, spaces, zones, storeys) to an approval (IfcApproval) by an IfcRelAssociatesApproval: name is the approval's name, such as Release of control area B2; identifier its identifier, such as a number in the project's register, or null; status its status in the project's words, such as Released, Approved or Not approved, or null; level its level, such as a maturity level (MMI 400) or the purpose it is approved for, or null; description a longer text, or null; date the day of the approval as YYYY-MM-DD, or null. IFC2X3 needs a date, and takes the name as the identifier when none is given. The model's approval of the identifier, or without one of the name, is changed in place, so a second call adds objects and changes the status, level, description or date given. With remove true the objects given leave the approval, and an approval that approves nothing is removed with its relations. requested_by and given_by (catalogue 1.74.0) are the organisations that ask for the approval and give it (RequestingApproval and GivingApproval; in IFC2X3 an IfcApprovalActorRelationship with that role), by name, the model's or new ones; null keeps, and an empty text takes one off. requested_by_person and given_by_person (catalogue 1.83.0), each {given_name, family_name} with at least one of them, are the person at that organisation (IfcPersonAndOrganization) or, without one, the person alone (IfcPerson); null keeps the one there unless the organisation becomes another, and {} takes the person off. A person is written only when the user typed one in a form of their own, never by an AI: who approved is the server's journal and signature. A control area is best a zone (set_group) whose GlobalId the approval names.",
       "operation": {
         "type": "object",
         "properties": {
@@ -4900,6 +4900,22 @@
           },
           "requested_by": {"type": ["string", "null"], "maxLength": 200},
           "given_by": {"type": ["string", "null"], "maxLength": 200},
+          "requested_by_person": {
+            "type": ["object", "null"],
+            "properties": {
+              "given_name": {"type": ["string", "null"], "maxLength": 200},
+              "family_name": {"type": ["string", "null"], "maxLength": 200}
+            },
+            "additionalProperties": false
+          },
+          "given_by_person": {
+            "type": ["object", "null"],
+            "properties": {
+              "given_name": {"type": ["string", "null"], "maxLength": 200},
+              "family_name": {"type": ["string", "null"], "maxLength": 200}
+            },
+            "additionalProperties": false
+          },
           "ids": {
             "type": "array",
             "items": {

@@ -40,7 +40,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.94.0"
+__version__ = "1.95.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1035,7 +1035,7 @@ OPERATION_FIELDS = {
     "set_responsible_party": "organization role user_role designation contact_role contact_person",
     "set_document": "ids name identification location description remove",
     "set_group": "kind name ids predefined_type long_name:200 remove id",
-    "set_approval": "name identifier status:200 level:200 description:200 date requested_by given_by ids remove",
+    "set_approval": "name identifier status:200 level:200 description:200 date requested_by given_by requested_by_person(given_name family_name) given_by_person(given_name family_name) ids remove",
     "append_type": "library type",
     "update_type": "id library",
     "change_type": "ids type",
@@ -6128,7 +6128,7 @@ class _Units:
             if precision is not None:
                 raise DataspatiumError("a sub-context has its parent's precision; leave precision out")
             for c in self.m.by_type("IfcGeometricRepresentationSubContext"):
-                if (c.ContextType or "Model") == kind and c.ContextIdentifier == identifier and c.TargetView == view and (parent is None or c.ParentContext == parent):
+                if self.context_kind(c) == kind and c.ContextIdentifier == identifier and c.TargetView == view and (parent is None or c.ParentContext == parent):
                     raise DataspatiumError("the model has the sub-context %s already (#%d)" % (self.context_label(c), c.id()))
             parent = parent or (roots[0] if roots else self.root_context(kind, None))
             made = self.m.create_entity("IfcGeometricRepresentationSubContext", ContextIdentifier=identifier, ContextType=kind, ParentContext=parent, TargetView=view)
@@ -11925,11 +11925,7 @@ class _Structures:
 
     # -- shapes: vertices, edges and faces the items share
     def reference_context(self):
-        subs = [c for c in self.m.by_type("IfcGeometricRepresentationSubContext") if c.ContextIdentifier == "Reference"]
-        if subs:
-            return subs[0]
-        import ifcopenshell.api.context
-        return ifcopenshell.api.context.add_context(self.m, context_type="Model", context_identifier="Reference", target_view="GRAPH_VIEW", parent=self.model_context())
+        return self.sub_context("Model", "Reference", "GRAPH_VIEW")
 
     def model_placement(self, model):
         """The placement every item of an analysis model shares: its SharedPlacement (IFC4 and later), or the one its items have, or a
@@ -16168,12 +16164,17 @@ class _Insulation:
         wall = getattr(run["profile"], "WallThickness", None) if run is not None else None
         return round(float(wall) * self.scale, 9) if wall else self.width_of(c)
 
-    def laid_round(self, moved):
-        """What covers segments and fittings that move and is neither placed in them nor among them (IFC2X3), which goes with them."""
+    def laid_round(self, moved, flowing=False):
+        """What covers elements that move or are copied and is neither placed in them nor among them, which goes with them: the coverings of
+        IFC2X3, which cannot be parts of what they cover (IFC4 and later). A room's go with the elements round it. With flowing only those
+        round segments and fittings."""
         ids, out = {e.id() for e in moved}, []
         for e in moved:
-            for c in self.insulations(e) if self.flowing(e) else ():
-                if c.id() not in ids and self.movable(c) and not self.placed_in(c, e):
+            if e.is_a("IfcSpace") or flowing and not self.flowing(e):
+                continue
+            for c in self.coverings_of(e):
+                if c.is_a("IfcCovering") and c.id() not in ids and self.whole_of(c) is None and self.movable(c) and not self.placed_in(c, e) and \
+                        all(r.RelatingBuildingElement.id() in ids for r in self.m.get_inverse(c) if r.is_a("IfcRelCoversBldgElements")):
                     ids.add(c.id())
                     out.append(c)
         return out
@@ -16354,11 +16355,7 @@ class _Insulation:
 
     def clearance_context(self):
         """The sub-context of the Clearance representations (Model/Clearance/MODEL_VIEW), made when the file has none."""
-        subs = [c for c in self.m.by_type("IfcGeometricRepresentationSubContext") if (c.ContextIdentifier or "") == self.CLEARANCE and (c.ContextType or "Model") == "Model"]
-        if subs:
-            return subs[0]
-        import ifcopenshell.api.context
-        return ifcopenshell.api.context.add_context(self.m, context_type="Model", context_identifier=self.CLEARANCE, target_view="MODEL_VIEW", parent=self.model_context())
+        return self.sub_context("Model", self.CLEARANCE, "MODEL_VIEW")
 
     def clearance_of(self, e):
         """The element's Clearance as set_clearance takes it: {box: {x, y, depth, at}, name}, box null for another form; None without one."""
@@ -21375,6 +21372,10 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
 
     Since 1.94.0 (catalogue 1.82.0): annotations of create_drawing and update_drawing take the type SYMBOL, lines (several in one annotation) and
         element, the product an annotation stands for, with which it is deleted.
+
+    Since 1.95.0 (catalogue 1.83.0): set_approval takes requested_by_person and given_by_person, the person at the organisation or alone (put_approver). The
+        coverings of IFC2X3 go with what they cover when it moves, turns or is copied (laid_round), and no step makes a sub-context beside
+        its equal (sub_context).
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
@@ -21977,28 +21978,33 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                     return unit
         return None
 
-    def body(self):
-        if self._body is not None:
-            return self._body
-        subs = [c for c in self.m.by_type("IfcGeometricRepresentationSubContext") if (c.ContextIdentifier or "") == "Body"]
-        if subs:
-            self._body = subs[0]
-            return subs[0]
+    def sub_context(self, kind, identifier, view, exact=False):
+        """The sub-context of a kind (Model or Plan) and an identifier that the model has, first one of the target view and of no scale of its
+        own; with exact only one of that view. Made when there is none. Every step that needs a sub-context asks here, so that none is made
+        beside its equal (P-1725, 1.95.0)."""
+        found = [c for c in self.m.by_type("IfcGeometricRepresentationSubContext") if (c.ContextIdentifier or "") == identifier and self.context_kind(c) == kind
+                 and (c.TargetView == view or not exact)]
+        if found:
+            return min(found, key=lambda c: (c.TargetView != view, c.TargetScale is not None))
         import ifcopenshell.api.context
-        self._body = ifcopenshell.api.context.add_context(self.m, context_type="Model", context_identifier="Body", target_view="MODEL_VIEW", parent=self.model_context())
+        return ifcopenshell.api.context.add_context(self.m, context_type=kind, context_identifier=identifier, target_view=view,
+                                                    parent=self.plan_context() if kind == "Plan" else self.model_context())
+
+    @staticmethod
+    def context_kind(c):
+        """The ContextType of a context; a sub-context that says none is of its parent's."""
+        return c.ContextType or getattr(getattr(c, "ParentContext", None), "ContextType", None) or "Model"
+
+    def body(self):
+        if self._body is None:
+            self._body = self.sub_context("Model", "Body", "MODEL_VIEW")
         return self._body
 
     def axis_context(self):
         """The sub-context of the 'Axis' representations of beams, runs and other lines in space (Model/Axis/GRAPH_VIEW), made when the
         file has none; a wall's is wall_axis_context's."""
-        if self._axis is not None:
-            return self._axis
-        subs = [c for c in self.m.by_type("IfcGeometricRepresentationSubContext") if (c.ContextIdentifier or "") == "Axis" and (c.ContextType or "Model") == "Model"]
-        if subs:
-            self._axis = subs[0]
-            return subs[0]
-        import ifcopenshell.api.context
-        self._axis = ifcopenshell.api.context.add_context(self.m, context_type="Model", context_identifier="Axis", target_view="GRAPH_VIEW", parent=self.model_context())
+        if self._axis is None:
+            self._axis = self.sub_context("Model", "Axis", "GRAPH_VIEW")
         return self._axis
 
     def wall_axis_context(self):
@@ -22009,9 +22015,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         if self._wall_axis is None:
             if self.plan_root() is None:
                 return self.axis_context()
-            import ifcopenshell.api.context
-            self._wall_axis = next((c for c in self.m.by_type("IfcGeometricRepresentationSubContext") if (c.ContextIdentifier or "") == "Axis" and (c.ContextType or "") == "Plan"), None) or (
-                ifcopenshell.api.context.add_context(self.m, context_type="Plan", context_identifier="Axis", target_view="GRAPH_VIEW", parent=self.plan_context()))
+            self._wall_axis = self.sub_context("Plan", "Axis", "GRAPH_VIEW")
         return self._wall_axis
 
     def contain(self, e, storey):
@@ -22472,12 +22476,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
 
     def footprint_context(self):
         """The Model context's 'FootPrint' sub-context (Model/FootPrint/MODEL_VIEW), made when the file has none."""
-        for c in self.m.by_type("IfcGeometricRepresentationSubContext"):
-            parent = c.ParentContext
-            if (c.ContextIdentifier or "") == "FootPrint" and parent is not None and (parent.ContextType or "Model") == "Model":
-                return c
-        import ifcopenshell.api.context
-        return ifcopenshell.api.context.add_context(self.m, context_type="Model", context_identifier="FootPrint", target_view="MODEL_VIEW", parent=self.model_context())
+        return self.sub_context("Model", "FootPrint", "MODEL_VIEW")
 
     def grid_footprint(self, g):
         """The grid's 'FootPrint' representation, IFC's shape of an IfcGrid: an IfcGeometricCurveSet of its axes' own curves (the same
@@ -25759,7 +25758,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 self.note_apart(moved, {p.id() for _, p, _, _ in self.turning_ports(flow, T)})
         if follow and not any(self.flow_links(e) for e in flow):
             self.note_once("follow takes along what is connected to a pipe, duct or cable that turns; nothing here does")
-        extra = added + [p for e in flow + added for p in self.own_ports(e) if self.movable(p) and not self.placed_in(p, e)]  # placed in the storey by another program
+        extra = added + self.laid_round(added) + [p for e in flow + added for p in self.own_ports(e) if self.movable(p) and not self.placed_in(p, e)]  # placed in the storey by another program
         extra = [e for e in extra if all(e.id() != x.id() for x in moved)]
         own = {e.id() for e in extra}
         self.relocate(moved + extra, lambda e, plane: self.turn(e, base if e.id() in own else plane, c, a), "turn")
@@ -25808,7 +25807,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                     if x.id() not in inside:
                         inside.add(x.id())
                         todo.append(x)
-        group += self.laid_round(group)
+        group += self.laid_round(group, True)
         self.mirror_group([e for e in group if e.id() not in inside], a, b)
 
     def mirror_whole(self, whole, plane, reflection, a, b):
@@ -25990,6 +25989,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             for x in self.with_fillings(e):
                 if all(x.id() != y.id() for y in group):
                     group.append(x)
+        group += self.laid_round(group)
         ids = {e.id() for e in group}
         # What is placed in another one copied, and a door or a window of an opening copied, is copied with it.
         tops = [e for e in group if not any(y.id() != e.id() and self.placed_in(e, y) for y in group)
@@ -31195,11 +31195,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
 
     def model_annotation_context(self):
         """The Model context's 'Annotation' sub-context (MODEL_VIEW), made when the file has none."""
-        for c in self.m.by_type("IfcGeometricRepresentationSubContext"):
-            if (c.ContextIdentifier or "") == "Annotation" and (c.TargetView or "") == "MODEL_VIEW" and (c.ContextType or "Model") == "Model":
-                return c
-        import ifcopenshell.api.context
-        return ifcopenshell.api.context.add_context(self.m, context_type="Model", context_identifier="Annotation", target_view="MODEL_VIEW", parent=self.model_context())
+        return self.sub_context("Model", "Annotation", "MODEL_VIEW", exact=True)
 
     def annotation_curve(self, coords):
         """A polyline through coords (file units, 2D or 3D) as Bonsai writes an annotation's: an IfcIndexedPolyCurve of an
@@ -32671,12 +32667,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
 
     def plan_annotation_context(self):
         """The 'Annotation' sub-context (PLAN_VIEW) of the Plan context (plan_context), each made when the file has none."""
-        import ifcopenshell.api.context
-        for c in self.m.by_type("IfcGeometricRepresentationSubContext"):
-            if (c.ContextIdentifier or "") == "Annotation" and (c.TargetView or "") == "PLAN_VIEW" and (c.ContextType or "") == "Plan":
-                return c
-        plan = self.plan_context()
-        return ifcopenshell.api.context.add_context(self.m, context_type="Plan", context_identifier="Annotation", target_view="PLAN_VIEW", parent=plan)
+        return self.sub_context("Plan", "Annotation", "PLAN_VIEW", exact=True)
 
     # -- the model's responsible party (recommendation 8 of the study of the IFC and BCF guidelines)
     def op_set_document(self, op):
@@ -33006,7 +32997,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         parent = self.model_context()
         ratio = 1.0 / float(scale)
         for c in self.m.by_type("IfcGeometricRepresentationSubContext"):
-            if (c.ParentContext == parent and (c.ContextIdentifier or "") == "Annotation" and c.TargetView == view and c.TargetScale is not None
+            if (self.context_kind(c) == "Model" and (c.ContextIdentifier or "") == "Annotation" and c.TargetView == view and c.TargetScale is not None
                     and abs(float(c.TargetScale) - ratio) <= 1e-9 * ratio):
                 return c
         if not make:
@@ -34961,9 +34952,12 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         without one by its name, and changed in place: a second call adds objects and changes the status, level, description or
         date given. IFC2X3 needs an identifier and a date (ApprovalDateTime, an IfcCalendarDate); the identifier is then the name
         when none is given. With remove true the objects given leave it, and an approval that approves nothing goes with its
-        relations. No person is written: who approved is the server's journal and signature (ADR 0039 at Dataregium). Since 1.85.0
+        relations. Who approved is the server's journal and signature (ADR 0039 at Dataregium). Since 1.85.0
         requested_by and given_by name the organisations that ask for the approval and give it (RequestingApproval and GivingApproval;
-        IFC2X3 has an IfcApprovalActorRelationship with the role instead, put_approver); null keeps, an empty text takes it off."""
+        IFC2X3 has an IfcApprovalActorRelationship with the role instead, put_approver); null keeps, an empty text takes it off.
+        Since 1.95.0 requested_by_person and given_by_person, {given_name, family_name}, name the person at the organisation
+        (IfcPersonAndOrganization), or alone (IfcPerson): optional personal data, there only when the user typed it. null keeps the one the
+        role has unless its organisation becomes another, and {} takes the person off."""
         import ifcopenshell.guid
         text = lambda key, n=200: str(op.get(key) or "").strip()[:n] or None  # noqa: E731
         name = text("name")
@@ -34984,6 +34978,9 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                  if (_ifc_text(a.Identifier) == key if identifier is not None else _ifc_text(a.Name) == name)]
         approval = found[0] if found else None
         rels = list(getattr(approval, "ApprovedObjects", None) or ()) if approval is not None else []
+        parties = {}
+        for key in self.APPROVERS if not op.get("remove") else ():
+            parties[key] = (None if op.get(key) is None else text(key) or "", self.person_given(op.get(key + "_person"), key + "_person"))
         if op.get("remove"):
             if approval is None:
                 raise DataspatiumError("the model has no approval %s %r" % ("with identifier" if identifier is not None else "named", key))
@@ -35002,7 +34999,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             self.deleted.append(self.record(approval))
             old = getattr(approval, "ApprovalDateTime", None) if x2 else None
             for key in self.APPROVERS:
-                self.put_approver(approval, key, None)
+                self.put_approver(approval, key, "", {})
             self.m.remove(approval)
             self.drop_date(old)
             return
@@ -35032,9 +35029,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                     self.drop_date(old)
                 else:
                     approval.TimeOfApproval = date + "T00:00:00"
-        for key in self.APPROVERS:
-            if op.get(key) is not None:
-                self.put_approver(approval, key, text(key))
+        for key, (asked, person) in parties.items():
+            self.put_approver(approval, key, asked, person)
         on = {o.id() for r in rels for o in r.RelatedObjects}
         new = [e for e in objects if e.id() not in on]
         if new:
@@ -35050,26 +35046,65 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
     # set_approval's parties: the attribute, and the role that says it in IFC2X3, whose IfcApproval has neither
     APPROVERS = {"requested_by": ("RequestingApproval", "Requesting approval"), "given_by": ("GivingApproval", "Giving approval")}
 
-    def put_approver(self, approval, key, name):
-        """An approval's requesting or giving organisation by its name, None for none; the one it had goes when nothing else uses it."""
+    def approver(self, approval, key):
+        """(who asks for or gives an approval, IFC2X3's relationships that say it)."""
         attribute, words = self.APPROVERS[key]
         if self.m.schema != "IFC2X3":
-            old = getattr(approval, attribute)
-            if name and _ifc_text(getattr(self.party_of(old), "Name", None)) == name:
-                return
-            setattr(approval, attribute, self.organisation(name) if name else None)
+            return getattr(approval, attribute), []
+        rels = [r for r in self.m.by_type("IfcApprovalActorRelationship") if r.Approval == approval and r.Role is not None and _ifc_text(r.Role.UserDefinedRole) == words]
+        return rels[0].Actor if rels else None, rels
+
+    def person_given(self, given, key):
+        """set_approval's person of a role, checked: None keeps, {} is none, else (family name, given name)."""
+        if given is None:
+            return None
+        if not isinstance(given, dict) or not set(given) <= {"given_name", "family_name"} or not all(v is None or isinstance(v, str) for v in given.values()):
+            raise DataspatiumError("%s must be {given_name, family_name}, {} to take the person off, or null" % key)
+        names = tuple(str(given.get(k) or "").strip()[:200] or None for k in ("family_name", "given_name"))
+        if given and names == (None, None):
+            raise DataspatiumError("%s needs a given_name or a family_name; {} takes the person off" % key)
+        return names if given else {}
+
+    def person_named(self, names):
+        """A person of a family name and a given name: the model's where it says nothing else of the person, else made."""
+        return next((p for p in self.m.by_type("IfcPerson") if (p.FamilyName, p.GivenName) == names and all(v is None or i in (1, 2) for i, v in enumerate(p))), None) \
+            or self.m.create_entity("IfcPerson", FamilyName=names[0], GivenName=names[1])
+
+    def person_at(self, person, organisation):
+        """A person at an organisation, the model's or made; the one alone where the other is None."""
+        if person is None or organisation is None:
+            return person or organisation
+        return next((w for w in self.m.by_type("IfcPersonAndOrganization") if (w.ThePerson, w.TheOrganization) == (person, organisation) and not w.Roles), None) \
+            or self.m.create_entity("IfcPersonAndOrganization", ThePerson=person, TheOrganization=organisation)
+
+    def put_approver(self, approval, key, name, person):
+        """Who asks for or gives an approval: an organisation by its name ("" is none), a person (person_given) or the person at the organisation.
+        None keeps, but a person is not kept at another organisation than before. What it had goes when nothing else uses it."""
+        if name is None and person is None:
+            return
+        attribute, words = self.APPROVERS[key]
+        old, rels = self.approver(approval, key)
+        at, who = self.party_of(old), old if old is not None and old.is_a("IfcPerson") else getattr(old, "ThePerson", None)
+        same = name is None or at is None or bool(name) and _ifc_text(at.Name) == name
+        if not (name is None or same and at is not None):
+            at = self.organisation(name) if name else None
+        if person is not None:
+            who = self.person_named(person) if person else None
+        elif not same:
+            who = None
+        who = old if old is not None and old.is_a("IfcPersonAndOrganization") and (old.ThePerson, old.TheOrganization) == (who, at) else self.person_at(who, at)
+        if who == old and (who is None or len(rels) < 2):
+            return
+        if self.m.schema != "IFC2X3":
+            setattr(approval, attribute, who)
             self.party_unused([old])
             return
-        rels = [r for r in self.m.by_type("IfcApprovalActorRelationship") if r.Approval == approval and r.Role is not None and _ifc_text(r.Role.UserDefinedRole) == words]
-        if name and any(_ifc_text(getattr(self.party_of(r.Actor), "Name", None)) == name for r in rels):
-            return
+        roles = [x for r in rels for x in (r.Actor, r.Role)]
         for r in rels:
-            old = [r.Actor, r.Role]
             self.m.remove(r)
-            self.party_unused(old)
-        if name:
-            self.m.create_entity("IfcApprovalActorRelationship", Actor=self.organisation(name), Approval=approval,
-                                 Role=self.m.create_entity("IfcActorRole", Role="USERDEFINED", UserDefinedRole=words))
+        if who is not None:
+            self.m.create_entity("IfcApprovalActorRelationship", Actor=who, Approval=approval, Role=self.m.create_entity("IfcActorRole", Role="USERDEFINED", UserDefinedRole=words))
+        self.party_unused(roles)
 
     # -- renovation: an element's status and the phases of the work (1.39.0, catalogue 1.35.0)
     ELEMENT_STATUSES = ("NEW", "EXISTING", "DEMOLISH", "TEMPORARY", "OTHER", "NOTKNOWN", "UNSET")  # PEnum_ElementStatus, IFC4 and later

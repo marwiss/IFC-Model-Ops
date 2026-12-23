@@ -70,6 +70,45 @@ class InsulationTest(Case):
                 self.around(model, n["B"], 0.08)
                 self.assertEqual(rule_errors(model), [])
 
+    def test_copied_and_turned(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, n = self.three(schema)
+                run(model, insulate(*(n[k].GlobalId for k in "AFBGC")))
+                copies = run(model, {"tool": "copy_elements", "ids": [n[k].GlobalId for k in "AFB"], "dx": 0, "dy": 5, "dz": 0, "angle": 30, "about": [0, 0]}).refs
+                self.assertEqual(len([c for c in model.by_type("IfcCovering")]), 8)
+                for i in (1, 3):
+                    self.around(model, copies["new-%d" % i])
+                self.cover(model, copies["new-2"])
+                for k in "AFBGC":
+                    self.cover(model, n[k])
+                self.around(model, n["A"])
+                run(model, {"tool": "rotate_elements", "ids": [copies["new-1"].GlobalId], "angle": 20, "about": [0, 5], "follow": False})
+                self.around(model, copies["new-1"])
+                run(model, {"tool": "rotate_elements", "ids": [n["A"].GlobalId], "angle": 10, "about": [0, 0], "follow": True})
+                for k in "ABC":
+                    self.around(model, n[k])
+                self.assertEqual(rule_errors(model), [])
+
+    def test_coverings_go_with_what_they_cover(self):
+        for schema in ("IFC2X3", "IFC4"):
+            with self.subTest(schema):
+                model = house(schema)
+                cs = run(model, {"tool": "create_slab", "storey": "Plan 1", "outline": [[0, 0], [4, 0], [4, 3], [0, 3]], "thickness": 0.2, "name": "S"},
+                         {"tool": "create_coverings", "ids": ["new-1"], "predefined_type": "INSULATION", "thickness": 0.05, "side": "bottom"},
+                         {"tool": "create_wall", "storey": "Plan 1", "start": [10, 0], "end": [14, 0], "thickness": 0.2, "height": 3, "name": "W"},
+                         {"tool": "create_coverings", "ids": ["new-3"], "predefined_type": "CLADDING", "side": "left", "thickness": 0.02})
+                s, c, w, k = (cs.refs["new-%d" % i] for i in (1, 2, 3, 4))
+                apart = lambda e, x: core._cs_compose(core._cs_invert(core._cs_placement(e.ObjectPlacement)), core._cs_placement(x.ObjectPlacement))  # noqa: E731
+                was = [apart(s, c), apart(w, k)]
+                for step in ({"tool": "transform_elements", "dx": 1, "dy": 2, "dz": 0}, {"tool": "rotate_elements", "angle": 90, "about": [0, 0]}, {"tool": "transform_elements", "dx": 1, "dy": 0, "dz": 0}):
+                    run(model, dict(step, ids=[s.GlobalId, w.GlobalId] + ([c.GlobalId] if step.get("dx") else [])))  # named too, it goes once
+                    for a, b in zip(was, (apart(s, c), apart(w, k))):
+                        self.assertLess(max(abs(x - y) for p, q in zip(a, b) for x, y in zip(p, q)), 1e-6)
+                run(model, {"tool": "copy_elements", "ids": [s.GlobalId, w.GlobalId], "dx": 20, "dy": 0, "dz": 0})
+                self.assertEqual(len(model.by_type("IfcCovering")), 4)
+                self.assertEqual(rule_errors(model), [])
+
     def test_a_tee_a_transition_and_a_cap(self):
         for schema in SCHEMAS:
             with self.subTest(schema):
@@ -157,6 +196,36 @@ class InsulationTest(Case):
         v = run(model, box("IFC4", "IfcValve", "V")).refs["new-1"].GlobalId
         refused(self, model, "is not a slab", insulate(v))
         refused(self, model, "cannot get insulation 300 mm thick", insulate(n["F"].GlobalId, thickness=0.3))
+
+
+class SubContextTest(unittest.TestCase):
+    """No step makes a sub-context beside its equal (P-1725)."""
+    def test_the_models_own_are_used(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model = house(schema)
+                cs = core.ChangeSet(model)
+                asked = lambda c: [getattr(c, n)() for n in ("body", "axis_context", "wall_axis_context", "footprint_context", "model_annotation_context", "plan_annotation_context", "reference_context", "clearance_context")] + (  # noqa: E731
+                    [c.drawing_context("PLAN_VIEW", 50)] if schema != "IFC2X3" else [])
+                asked(cs)
+                first, count = asked(core.ChangeSet(model)), len(model.by_type("IfcGeometricRepresentationContext"))
+                self.assertEqual(asked(core.ChangeSet(model)), first)
+                self.assertEqual(len(model.by_type("IfcGeometricRepresentationContext")), count)
+                keys = [(cs.context_kind(c), c.ContextIdentifier, c.TargetView, c.TargetScale) for c in model.by_type("IfcGeometricRepresentationSubContext")]
+                self.assertEqual(len(set(keys)), len(keys))
+                # A sub-context without a type of its own is of its parent's, and one of another program's under a second model context counts too.
+                for c in first:
+                    c.ContextType = None
+                self.assertEqual(asked(core.ChangeSet(model)), first)
+                self.assertEqual(len(model.by_type("IfcGeometricRepresentationContext")), count)
+
+    def test_a_plans_body_is_not_the_models(self):
+        model = house("IFC4")
+        body = core.ChangeSet(model).body()
+        body.ContextIdentifier = "Other"
+        plan = core.ChangeSet(model).plan_context()
+        model.create_entity("IfcGeometricRepresentationSubContext", ContextIdentifier="Body", ContextType="Plan", ParentContext=plan, TargetView="PLAN_VIEW")
+        self.assertEqual(core.ChangeSet(model).body().ContextType, "Model")
 
 
 class ClearanceTest(unittest.TestCase):
