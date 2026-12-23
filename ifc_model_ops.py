@@ -13011,14 +13011,13 @@ class _Framing:
         IfcBeams with rectangular sections: studs at `spacing` from the wall's start, one at each end, bottom and top plates, and round each
         opening a full stud and a trimmer on each side, a header, a sill under a window, and short studs above and below in step with the
         rest. It lies in one of the wall's layers (layer, its number from the wall's right side; null: the load-bearing one, or the whole wall
-        without layers). The wall keeps its shape."""
+        without layers). Under a roof (extend_walls) the top plates follow its slopes, meeting upright under a ridge, and the studs are cut
+        to them; in a wall that leans the frame leans with it, square in itself (1.78.0). The wall keeps its shape."""
         wall = self.entity(op.get("id"))
         if not wall.is_a("IfcWall"):
             raise DataspatiumError("id must name a wall, not the %s %s" % (wall.is_a(), self.element_label(wall)))
         f = self.wall_frame(wall)
         form = f["form"]
-        if form["roofs"] or f["slant"]:
-            raise DataspatiumError("%s is cut by a roof or leans; its frame has studs of many lengths, which this step does not make" % self.element_label(wall))
         s = self.scale
         W = _cs_placement(wall.ObjectPlacement)
         x0, x1 = sorted((f["line"][0][0] * s, f["line"][1][0] * s))
@@ -13035,7 +13034,53 @@ class _Framing:
             raise DataspatiumError("thickness, a stud's along the wall, must be 0.01 to 0.3 m")
         if spacing < 2.0 * thick or spacing > 5.0:
             raise DataspatiumError("spacing must be from two studs' thickness, %g m, to 5 m, between the studs' middles" % (2.0 * thick))
-        low, high = base + thick, base + height - tops * thick
+        frame, notes = None, []
+        lines = [(base + height, 0.0)]  # what the frame ends under: heights (metres) over x = 0, and their slopes along the wall
+        level = lambda z: z  # noqa: E731  a height on the wall as one in the frame
+        if f["slant"] or form["roofs"]:
+            frame = self.lean_frame(f["slant"])
+            back, sin, cos = _cs_invert(frame), math.sin(f["slant"]), math.cos(f["slant"])
+            x0, x1 = max(form["lo"]) * s, min(form["hi"]) * s  # the body's, as the wall is joined
+            if f["slant"]:  # in a frame that leans as the wall does, within the wall's level foot and top and its slanting ends
+                foot, right = base, (f["line"][0][1] + f["off"]) * s - f["width"] / 2.0
+                y0 += right * cos - foot * sin - right
+                width = width * cos if where == "the whole thickness" else width
+                on = (form["y0"] + form["y1"]) / 2.0 * s * sin + foot * cos
+                level = lambda z: on + (z - foot) / cos  # noqa: E731
+                reach = [y * sin for y in (y0, y0 + width)]
+                base, lines = (foot + max(reach)) / cos, [((foot + height + min(reach)) / cos, 0.0)]
+                for q, n in form["ends"]:
+                    q, n = [c * s for c in _cs_at(back, q)], _cs_turn(back, n)
+                    if abs(n[0]) > 1e-6:
+                        at = [q[0] - (n[1] * (y - q[1]) + n[2] * (z - q[2])) / n[0] for y in (y0, y0 + width) for z in (base, lines[0][0])]
+                        x0, x1 = (max(x0, max(at)), x1) if n[0] > 0 else (x0, min(x1, min(at)))
+                if form["ends"]:
+                    notes.append("the frame is square, so it stands clear of the slanting ends of %s" % self.element_label(wall))
+            for q, n in form["roofs"]:
+                q, n = [c * s for c in _cs_at(back, q)], _cs_turn(back, n)
+                if n[2] > 1e-6:
+                    lines.append((min(_cs_plane_z(q, n, 0.0, y) for y in (y0, y0 + width)), -n[0] / n[2]))
+            for c, g in lines:  # it ends where the roof comes down to its bottom plate
+                if abs(g) > 1e-9:
+                    x = (base + thick + 0.02 + tops * thick * math.hypot(1.0, g) - c) / g
+                    x0, x1 = (max(x0, x), x1) if g > 0 else (x0, min(x1, x))
+            length = x1 - x0
+        under = [(c - tops * thick * math.hypot(1.0, g), g) for c, g in lines]  # the top plates' undersides
+
+        def crests(rows, a, b):
+            """Where the lowest of the lines changes between a and b, with both ends."""
+            near = 0.001  # the wall's own top often just touches the ridge
+            xs = sorted({(d - c) / (g - h) for i, (c, g) in enumerate(rows) for d, h in rows[:i] if abs(g - h) > 1e-9 and a + near < (d - c) / (g - h) < b - near})
+            xs = [x for x, y in zip(xs, xs[1:] + [b]) if y - x > near]
+            least = lambda x: min(rows, key=lambda r: r[0] + r[1] * x)  # noqa: E731
+            xs = [a] + [x for x in xs if least(x - near) is not least(x + near)] + [b]
+            return xs, [least((p + q) / 2.0) for p, q in zip(xs, xs[1:])]
+
+        def head(x, last=None):
+            """The least height of the top plates' underside from x to last, which is at one of the two."""
+            return min(c + g * v for c, g in under for v in (x, x if last is None else last))
+        low = base + thick
+        high = max(head(x) for x in crests(under, x0, x1)[0]) if x1 > x0 else low
         if high - low < 0.1 or length < 2.0 * thick:
             raise DataspatiumError("%s is %.4g m long and %.4g m high, too small for a frame of %g m studs" % (self.element_label(wall), length, height, thick))
         holes = []
@@ -13045,25 +13090,33 @@ class _Framing:
             if box is None:
                 raise DataspatiumError("opening %s in %s is not a box along the wall, so the studs round it cannot be placed" % (self.element_label(o), self.element_label(wall)))
             a, b, z0, z1 = (v * s for v in box)
-            holes.append((max(a, x0), min(b, x1), max(z0, base), min(z1, base + height), o))
+            z0, z1 = level(z0), level(z1)
+            holes.append((max(a, x0), min(b, x1), max(z0, base), min(z1, lines[0][0]), o))
         holes.sort(key=lambda h: h[:4])
         for p, q in zip(holes, holes[1:]):
             if q[0] - p[1] < 2.0 * thick - 1e-6:
                 raise DataspatiumError("openings %s and %s stand %.3g m apart, with no room for the studs between them (%g m)" % (self.element_label(p[4]), self.element_label(q[4]), q[0] - p[1], 2.0 * thick))
-        parts, notes = [], []  # (what, name, x from, x to, z from, z to)
+        parts = []  # (what, name, x from, x to, z from, z to (at the first x), the lines that cut a stud, or a plate's one)
 
-        def stud(name, x, z0, z1):
+        def stud(name, x, z0, z1=None):
+            cuts = []
+            if z1 is None:  # up to the top plates, cut as they slope
+                z1 = max(head(v) for v in crests(under, x, x + thick)[0])
+                cuts = [(c, g) for c, g in under if min(c + g * x, c + g * (x + thick)) < z1 - 1e-6]
             if z1 - z0 > 0.02:
-                parts.append(("STUD", name, x, x + thick, z0, z1))
+                parts.append(("STUD", name, x, x + thick, z0, z1, cuts))
         taken = []
         doors = [(h[0], h[1]) for h in holes if h[2] <= low + 1e-6]
         at = x0
         for a, b in doors + [(x1, x1)]:  # the bottom plate stops at a door
             if a - at > 0.02:
-                parts.append(("PLATE", "Bottom plate", at, a, base, low))
+                parts.append(("PLATE", "Bottom plate", at, a, base, low, []))
             at = b
         for n in range(tops):
-            parts.append(("PLATE", "Top plate", x0, x1, high + n * thick, high + (n + 1) * thick))
+            xs, rows = crests(lines, x0, x1)
+            for a, b, (c, g) in zip(xs, xs[1:], rows):
+                deep, z = thick * math.hypot(1.0, g), c + g * a - tops * thick * math.hypot(1.0, g)
+                parts.append(("PLATE", "Top plate", a, b, z + n * deep, z + (n + 1) * deep, [(c, g)] if abs(g) > 1e-9 else []))
         grid = []
         at = x0
         while at < x1 - thick - 1e-6:
@@ -13074,14 +13127,14 @@ class _Framing:
             left, right = a - x0 >= 2.0 * thick - 1e-6, x1 - b >= 2.0 * thick - 1e-6
             if not (left and right):
                 raise DataspatiumError("opening %s lies less than two studs (%g m) from the end of %s, with no room for the studs beside it" % (self.element_label(o), 2.0 * thick, self.element_label(wall)))
-            top = min(z1 + header, high)
+            top = min(z1 + header, head(a - thick, b + thick))
             over = top - z1 >= 0.02
             for x in (a - 2.0 * thick, b + thick):
-                stud("King stud", x, low, high)
+                stud("King stud", x, low)
             for x in (a - thick, b):
-                stud("Trimmer", x, low, z1 if over else high)
+                stud("Trimmer", x, low, z1 if over else None)
             if over:
-                parts.append(("LINTEL", "Header", a - thick, b + thick, z1, top))
+                parts.append(("LINTEL", "Header", a - thick, b + thick, z1, top, []))
                 if top - z1 < header - 1e-6:
                     notes.append("the header over %s is %.3g m high, what is left under the top plate" % (self.element_label(o), top - z1))
             else:
@@ -13089,12 +13142,12 @@ class _Framing:
             window = z0 > low + 1e-6
             sill = z0 - thick if window and z0 - thick >= low else None
             if sill is not None:
-                parts.append(("PLATE", "Sill", a, b, sill, z0))
+                parts.append(("PLATE", "Sill", a, b, sill, z0, []))
             for x in grid:
                 if x < a - 1e-6 or x + thick > b + 1e-6:
                     continue
                 if over:
-                    stud("Cripple stud", x, top, high)
+                    stud("Cripple stud", x, top)
                 if sill is not None:
                     stud("Cripple stud", x, low, sill)
             taken.append((a - 2.0 * thick, b + 2.0 * thick))
@@ -13102,7 +13155,7 @@ class _Framing:
             last = i == len(grid) - 1
             if any(x < b - 1e-6 and x + thick > a + 1e-6 for a, b in taken) or not last and x + thick > grid[-1] + 1e-6:
                 continue
-            stud("Stud", x, low, high)
+            stud("Stud", x, low)
         if len(parts) > self.MAX_FRAME_PARTS:
             raise DataspatiumError("the frame would have %d parts, at most %d; space the studs wider or split the wall" % (len(parts), self.MAX_FRAME_PARTS))
 
@@ -13111,7 +13164,7 @@ class _Framing:
         whole = self.root("IfcElementAssembly", name.strip())
         self.element_predefined(whole, None, None)
         whole.ObjectPlacement = self.placement(wall.ObjectPlacement.PlacementRelTo, 0, 0, 0)
-        self.set_local(whole.ObjectPlacement, _cs_compose(_cs_invert(_cs_placement(wall.ObjectPlacement.PlacementRelTo)), W))
+        self.set_local(whole.ObjectPlacement, _cs_compose(_cs_invert(_cs_placement(wall.ObjectPlacement.PlacementRelTo)), W if frame is None else _cs_compose(W, frame)))
         self.contain(whole, f["storey"])
         self.register(whole, f["storey"])
         category = str(op.get("material_category") or "").strip().lower() or None
@@ -13119,9 +13172,9 @@ class _Framing:
             raise DataspatiumError("material_category must be one of %s, or null" % ", ".join(self.MATERIAL_CATEGORIES))
         material = str(op.get("material") or "").strip()[:255]
         profiles, members = {}, []
-        for kind, title, a, b, z0, z1 in parts:
+        for kind, title, a, b, z0, z1, cuts in parts:
             standing = kind == "STUD"
-            across = thick if standing else z1 - z0  # a stud's along the wall, a lying part's height
+            across = thick if standing or cuts else z1 - z0  # a stud's along the wall, a lying part's height
             key = (round(across, 6), standing)
             if key not in profiles:
                 centre = self.m.createIfcAxis2Placement2D(self.point(0.0, 0.0), None)
@@ -13138,9 +13191,22 @@ class _Framing:
             origin = ((a + b) / 2.0, middle, z0) if standing else (a, middle, (z0 + z1) / 2.0)
             e.ObjectPlacement = self.placement(whole.ObjectPlacement, *[self.u(v) for v in origin])
             if standing:
-                e.Representation = self.shape(self.solid(profiles[key], (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0), z1 - z0))
+                solid = self.solid(profiles[key], (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0), z1 - z0)
+                planes = [((0.0, 0.0, c + g * origin[0] - z0), (-g, 0.0, 1.0), (1.0, 0.0, g)) for c, g in cuts]
+            elif cuts:  # up along the slope, cut upright at its ends
+                g = cuts[0][1]
+                size = math.hypot(1.0, g)
+                d, past = (1.0 / size, 0.0, g / size), thick * abs(g) + 0.01
+                solid = self.solid(profiles[key], [-past * v for v in d], d, (0.0, 1.0, 0.0), (b - a) * size + 2.0 * past)
+                planes = [((0.0, 0.0, 0.0), (-1.0, 0.0, 0.0), (0.0, 1.0, 0.0)), ((b - a, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0))]
             else:
-                e.Representation = self.shape(self.solid(profiles[key], (0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), b - a))
+                solid, planes = self.solid(profiles[key], (0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), b - a), []
+            for at, n, x in planes:  # what lies on the normal's side goes
+                plane = self.m.createIfcPlane(self.m.createIfcAxis2Placement3D(self.point(*[round(self.u(v), 9) + 0.0 for v in at]), *[self.direction(*[round(v, 12) + 0.0 for v in _cs_unit(d)]) for d in (n, x)]))
+                solid = self.m.createIfcBooleanClippingResult("DIFFERENCE", solid, self.m.createIfcHalfSpaceSolid(plane, False))
+            e.Representation = self.shape(solid)
+            if planes:
+                e.Representation.Representations[0].RepresentationType = "Clipping"
             self.register(e, f["storey"], ref=False)
             members.append(e)
         ifcopenshell.api.aggregate.assign_object(self.m, products=members, relating_object=whole)
@@ -17316,6 +17382,17 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         extend_walls and create_spaces join the walls of the change set first (join_now), and extend_walls mitres a corner under a valley.
         change_type gives what is drawn with its type's profile or layers the new type's shape (fit_to_type).
         a task in working time keeps it when its days change, counted by its work calendar.
+
+    Since 1.78.0 (catalogue 1.68.0), with no new operation, a new field:
+        annotations of create_drawing and update_drawing: a drawing's signs, such as a breakline or a level mark (put_signs).
+    and a changed behaviour:
+        create_coverings clads walls that curve or lean, and update_coverings fits those, and what lies on slabs (refit_on_slab).
+        create_wall_framing takes walls under a roof and walls that lean, and create_stirrups a body drawn by the type.
+        compute_space_boundaries' second level follows later changes (following_seconds).
+        copy_elements gives an assembly's parts in several storeys a storey each (storey_by), and update_alike_assemblies keeps a
+        mirrored assembly mirrored.
+        delete_elements takes the drawings' labels that name only what goes along (labels_of).
+        a storey without Elevation gets its height in the topology from its placement over its building's.
 
     Since 1.79.0 (catalogue 1.69.0):
 

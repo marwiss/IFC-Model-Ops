@@ -11,8 +11,10 @@ notifications/initialized, ping, tools/list and tools/call. Written with the sta
     list_operations {}                                  the catalogue's operations
     describe_operation {name}                           one operation's schema, limits and examples
     open_model {path}                                   an .ifc file opened in a session; returns its id
-    preview_changeset {session, steps, changeset_id}    the steps applied to a copy: per step what they did, findings, summary
-    apply_changeset {session, steps, changeset_id}      the same, applied to the session's model (all steps or none)
+    preview_changeset {session, steps, changeset_id, libraries}
+                                                        the steps applied to a copy: per step what they did, findings, summary
+    apply_changeset {session, steps, changeset_id, libraries}
+                                                        the same, applied to the session's model (all steps or none)
     save_model {session, path}                          the session's model written to an .ifc file
     model_facts {session}                               the facts of the session's model (the core's facts)
     close_model {session}                               the session closed
@@ -24,6 +26,7 @@ content, and a refused change set all its errors as "errors" and the steps the c
 
 import contextlib
 import json
+import os
 import sys
 import uuid
 
@@ -40,6 +43,9 @@ _CHANGESET_ID = {"type": ["string", "null"],
                  "description": "Optional: derive the new GlobalIds from this id, so that a preview and an apply with the same id give "
                                 "the same GlobalIds. An id applied to a model once cannot be applied to it again."}
 _SESSION = {"type": "string", "description": "The session id that open_model returned."}
+_LIBRARIES = {"type": ["object", "null"], "additionalProperties": {"type": "string"}, "propertyNames": {"pattern": "\\S"},
+              "description": "Optional: the .ifc files on this computer that steps take types and elements of (append_type, update_type, "
+                             "lift_type, append_element), as {name: path}; a step names one in its library."}
 _PATH = {"type": "string", "description": "The path of an .ifc file on this computer."}
 
 TOOLS = [
@@ -51,11 +57,11 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {"path": _PATH}, "required": ["path"], "additionalProperties": False}},
     {"name": "preview_changeset", "description": "Apply steps to a copy of the session's model and report per step what it created (with refs "
                                                  "and GlobalIds), changed and deleted, the schema findings and a summary; the model stays as it was.",
-     "inputSchema": {"type": "object", "properties": {"session": _SESSION, "steps": _STEPS, "changeset_id": _CHANGESET_ID},
+     "inputSchema": {"type": "object", "properties": {"session": _SESSION, "steps": _STEPS, "changeset_id": _CHANGESET_ID, "libraries": _LIBRARIES},
                      "required": ["session", "steps"], "additionalProperties": False}},
     {"name": "apply_changeset", "description": "Apply steps to the session's model, all of them or, when one is refused, none, and report as "
                                                "preview_changeset does. save_model writes the result.",
-     "inputSchema": {"type": "object", "properties": {"session": _SESSION, "steps": _STEPS, "changeset_id": _CHANGESET_ID},
+     "inputSchema": {"type": "object", "properties": {"session": _SESSION, "steps": _STEPS, "changeset_id": _CHANGESET_ID, "libraries": _LIBRARIES},
                      "required": ["session", "steps"], "additionalProperties": False}},
     {"name": "save_model", "description": "Write the session's model to an .ifc file.",
      "inputSchema": {"type": "object", "properties": {"session": _SESSION, "path": _PATH}, "required": ["session", "path"],
@@ -111,15 +117,38 @@ class Server:
         return {"session": sid, "path": args["path"], "schema": model.schema,
                 "storeys": [s.Name for s in model.by_type("IfcBuildingStorey")], "elements": len(model.by_type("IfcElement"))}
 
+    @staticmethod
+    def libraries(s, paths):
+        """The libraries of a call, as ChangeSet takes them; a file stays open in the session until it is written anew or not named."""
+        kept, found = s.get("libraries", {}), {}
+        for name, path in (paths or {}).items():
+            try:
+                stamp = (path, os.stat(path).st_mtime_ns)
+            except (OSError, ValueError):
+                stamp = None
+            if stamp is not None and name in kept and kept[name][0] == stamp:
+                found[name] = kept[name]
+                continue
+            opened, err = agent.open_libraries({name: path})
+            if err:
+                raise ToolError(err)
+            found[name] = (stamp, opened[name])
+        for name, (_, lib) in kept.items():
+            if name not in found or found[name][1] is not lib:
+                core._ifc_ids.pop(id(lib["file"]), None)
+        s["libraries"] = found
+        return {name: lib for name, (_, lib) in found.items()}
+
     def run(self, args, keep):
         s = self.session(args)
         steps = args.get("steps")
+        libraries = self.libraries(s, args.get("libraries"))
         problems = agent.check_steps(steps)
         if problems:  # refused before the model is copied
             raise ToolError(problems[0], errors=problems, steps_done=0)
         copy = agent.copy_model(s["model"])
         try:
-            result = agent.run_changeset(copy, steps, changeset_id=args.get("changeset_id"))
+            result = agent.run_changeset(copy, steps, changeset_id=args.get("changeset_id"), libraries=libraries)
         except Exception:
             core._ifc_ids.pop(id(copy), None)
             raise
@@ -151,6 +180,7 @@ class Server:
 
     def tool_close_model(self, args):
         s = self.session(args)
+        self.libraries(s, None)
         core._ifc_ids.pop(id(s["model"]), None)
         del self.sessions[args["session"]]
         return {"session": args["session"], "closed": True}
