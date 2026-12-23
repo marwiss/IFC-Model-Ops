@@ -932,7 +932,7 @@ LIMITS = {
 }
 OPERATION_FIELDS = {
     "create_storeys_and_grid": "storeys(name:200 elevation description:200 long_name:200) building grid(x_spacing x_count y_spacing y_count)",
-    "define_type": "kind name:200 layers(material thickness category role) predefined_type material material_category operation partitioning width height lining_depth panel_material member_width member_depth transom_width transom_depth panel_thickness profile(profile x y radius wall flange fillet section outer_fillet edge_radius)",
+    "define_type": "kind name:200 layers(material thickness category role:200) predefined_type material material_category operation partitioning width height lining_depth panel_material member_width member_depth transom_width transom_depth panel_thickness profile(profile x y radius wall flange fillet section outer_fillet edge_radius)",
     "create_wall": "storey start end thickness height name:200 type base partition load_bearing status slant through",
     "create_slab": "storey outline thickness name:200 type load_bearing status part_of slope(direction angle rise at) falls(drains fall depth underside) top",
     "create_roof": "storey shape outline pitch overhang thickness ridge base name:200 type status lower_pitch break direction pitches",
@@ -943,7 +943,7 @@ OPERATION_FIELDS = {
     "set_classification": "ids materials profiles system code name:200 uri edition:200 source:200 dictionary_uri parents(code name:200 uri) system_description:2000 description:2000",
     "remove_classification": "ids materials profiles system code name",
     "assign": "ids storey material category container",
-    "set_material": "material category density resource(library version date library_uri code name:200 uri) rename:200 description:200",
+    "set_material": "material category density resource(library version:200 date library_uri code name:200 uri) rename:200 description:200",
     "edit_element": "id name:200 start end outline thickness height width offset sill base pitch overhang type slant through pitches slope(direction angle rise at) depth stair(risers riser_height tread_length thickness landing turn first angle rise max_riser tread_thickness riser_thickness stringers(thickness depth sides) spiral(inner_radius outer_radius angle column) winders) heights top shape(profile x y radius wall flange fillet section depth outer_fillet edge_radius) falls(drains fall depth underside) level straight",
     "transform_elements": "ids dx dy dz",
     "delete_elements": "ids confirm contents container",
@@ -986,7 +986,7 @@ OPERATION_FIELDS = {
     "create_property_line": "outline points kind name:200 land_id:200",
     "copy_building": "id name:200 at elevation rotation mirror",
     "remove_properties": "ids materials profiles pset properties confirm",
-    "set_quantities": "ids qto method quantities",
+    "set_quantities": "ids qto method:200 quantities",
     "remove_psets": "ids materials profiles psets confirm",
     "compute_quantities": "ids",
     "tidy_owner_history": "anonymise confirm",
@@ -999,7 +999,7 @@ OPERATION_FIELDS = {
     "create_phase": "name:200 identification:200 description:200 schedule predefined_type start finish sequence_after",
     "assign_phase": "ids phase remove",
     "remove_phase": "id confirm",
-    "edit_type": "id name:200 predefined_type layers(material thickness category role) profile(profile x y radius wall flange fillet section outer_fillet edge_radius) material material_category",
+    "edit_type": "id name:200 predefined_type layers(material thickness category role:200) profile(profile x y radius wall flange fillet section outer_fillet edge_radius) material material_category",
     "create_site": "name:200 long_name:200 description:200 at elevation rotation",
     "create_grid": "name:200 container storeys rectangular(x_spacing x_count y_spacing y_count) radial(center radii angles start_angle end_angle inner outer) u_axes(tag start end arc(center radius start_angle end_angle)) v_axes(tag start end arc(center radius start_angle end_angle)) origin rotation",
     "edit_grid": "grid changes(tag move rename:200 add start end arc(center radius start_angle end_angle) remove)",
@@ -1062,8 +1062,8 @@ OPERATION_FIELDS = {
     "create_fitting": "kind segments radius length name:200 type predefined_type",
     "append_element": "library element storey at z rotation name:200",
     "create_wall_framing": "id spacing thickness layer top_plates header name:200 material material_category",
-    "create_reinforcing_bar": "storey path diameter mandrel mark shape_code parameters count spacing direction surface predefined_type material part_of name:200",
-    "create_stirrups": "id spacing diameter mandrel mark shape_code parameters cover hook start end surface predefined_type material part_of name:200",
+    "create_reinforcing_bar": "storey path diameter mandrel mark:200 shape_code:200 parameters count spacing direction surface predefined_type material part_of name:200",
+    "create_stirrups": "id spacing diameter mandrel mark:200 shape_code:200 parameters cover hook start end surface predefined_type material part_of name:200",
     "create_alignment": "name:255 description:255 start direction horizontal(type length start_radius end_radius gravity_height) start_height vertical(type length start_gradient end_gradient) cant(type length left right) rail_head_distance start_station",
     "edit_alignment": "id name:255 description:255 start direction horizontal(type length start_radius end_radius gravity_height) start_height vertical(type length start_gradient end_gradient) cant(type length left right) rail_head_distance",
     "set_stationing": "id referents(distance station incoming_station name:255 increasing)",
@@ -1072,11 +1072,11 @@ OPERATION_FIELDS = {
     "create_structural_model": "name:200 description:200 predefined_type building",
     "create_structural_connection": "model name:200 description:200 at support(x y z rx ry rz) members",
     "create_structural_member": "model name:200 description:200 start end axis start_release end_release outline thickness predefined_type element",
-    "create_load_group": "model name:200 description:200 type action_type action_source coefficient purpose self_weight groups(id factor)",
+    "create_load_group": "model name:200 description:200 type action_type action_source coefficient purpose:200 self_weight groups(id factor)",
     "create_structural_load": "on group name:200 description:200 force end_force moment distance coordinates projected",
-    "edit_structural_item": "id name:200 description:200 at support(x y z rx ry rz) predefined_type axis start_release end_release thickness element force end_force moment distance coordinates projected group action_type action_source coefficient purpose self_weight groups(id factor)",
-    "create_resource": "name:200 kind identification:200 description:200 predefined_type parent tasks work usage quantity(value unit) costs(amount category unit_basis(value unit))",
-    "edit_resource": "resource name:200 identification:200 description:200 work usage quantity(value unit) costs(amount category unit_basis(value unit))",
+    "edit_structural_item": "id name:200 description:200 at support(x y z rx ry rz) predefined_type axis start_release end_release thickness element force end_force moment distance coordinates projected group action_type action_source coefficient purpose:200 self_weight groups(id factor)",
+    "create_resource": "name:200 kind identification:200 description:200 predefined_type parent tasks work usage quantity(value unit) costs(amount category:200 unit_basis(value unit))",
+    "edit_resource": "resource name:200 identification:200 description:200 work usage quantity(value unit) costs(amount category:200 unit_basis(value unit))",
     "assign_resource": "resource tasks remove",
     "create_objective": "name:200 description:200 source:200 grade qualifier aggregator metrics(name:200 benchmark value unit source:200 property(set name:200)) ids",
     "edit_objective": "objective name:200 description:200 source:200 grade qualifier aggregator metrics(name:200 benchmark value unit source:200 property(set name:200))",
@@ -5497,7 +5497,7 @@ class _Landscape:
                 out.append(tuple(float(v) for v in p))
         if key == "outline" and len(out) > 1 and math.dist(out[0][:2], out[-1][:2]) < OUTLINE_MERGE:
             out.pop()
-        if len(out) < least or len(given) > self.MAX_OUTLINE + 1:
+        if len(out) < least or len(given) > self.MAX_OUTLINE:
             raise DataspatiumError("%s must be %d to %d different points seen from above" % (key, least, self.MAX_OUTLINE))
         return out
 
@@ -6338,8 +6338,8 @@ class _Calendars:
             if not isinstance(x, dict):
                 raise DataspatiumError("%s is {name, weekdays, hours, start, finish}" % at)
             days, hours = x.get("weekdays"), x.get("hours") or []
-            if days is not None and (not isinstance(days, (list, tuple)) or not days or any(isinstance(d, bool) or not isinstance(d, (int, float)) or d not in range(1, 8) for d in days)):
-                raise DataspatiumError("%s.weekdays is a list of the days of the week, 1 for Monday to 7 for Sunday, or null for every day" % at)
+            if days is not None and (not isinstance(days, (list, tuple)) or not 1 <= len(days) <= 7 or any(isinstance(d, bool) or not isinstance(d, (int, float)) or d not in range(1, 8) for d in days)):
+                raise DataspatiumError("%s.weekdays is a list of at most seven days of the week, 1 for Monday to 7 for Sunday, or null for every day" % at)
             if not isinstance(hours, (list, tuple)) or len(hours) > self.MAX_PERIODS or any(not isinstance(h, dict) for h in hours):
                 raise DataspatiumError("%s.hours is a list of at most %d {start, finish}, times of day HH:MM, or null for the whole day" % (at, self.MAX_PERIODS))
             periods = sorted((self.time_of_day(h.get("start"), "%s.hours[%d].start" % (at, k)), self.time_of_day(h.get("finish"), "%s.hours[%d].finish" % (at, k))) for k, h in enumerate(hours))
