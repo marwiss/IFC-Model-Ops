@@ -40,7 +40,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.68.0"
+__version__ = "1.69.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -942,6 +942,8 @@ OPERATION_FIELDS = {
     "create_opening": "wall_id offset width height sill fill name:200 type side depth",
     "create_element": "storey ifc_class predefined_type object_type:200 name:200 at z rotation shape(profile x y radius path outline wall flange fillet section depth along outer_fillet edge_radius bend alignment(id from to offset_lateral offset_vertical follow)) stair(risers riser_height tread_length width thickness landing turn first angle rise max_riser end tread_thickness riser_thickness stringers(thickness depth sides) spiral(inner_radius outer_radius angle column) winders) part_of host type curtain(start end height base bays bay_width rows row_height) part_names(panel:60 mullion:60 transom:60) ramp(length rise width thickness landing) railing(path height rail spacing panel sides inset) nested_in ports(flow system_type)",
     "create_spaces": "storey rooms(at index name:200 long_name:200 number:60 room_type:200 external outline) height default_name",
+    "split_space": "id rooms(number:60 name:200)",
+    "join_spaces": "ids",
     "set_properties": "ids materials profiles pset properties",
     "set_classification": "ids materials profiles system code name:200 uri edition:200 source:200 dictionary_uri parents(code name:200 uri) system_description:2000 description:2000",
     "remove_classification": "ids materials profiles system code name",
@@ -12953,6 +12955,322 @@ class _RoomFinishes:
         return [(round(p[0] * s, 6) + 0.0, round(p[1] * s, 6) + 0.0) for p in pts]
 
 
+class _RoomParts:
+    """A room that walls divide, and rooms that no wall parts any more (1.69.0, catalogue 1.60.0)."""
+
+    PART_FILL = 0.5  # the share of a space that lies in a room for the space to be that room's
+
+    def room_topology(self, storey):
+        """The topology of one storey as it stands, with its shapes, or None."""
+        return next((t for t in _ifc_topology(self.m, storeys={_ifc_text(storey.Name)}, shapes=True) if t["_storey"].id() == storey.id()), None)
+
+    def room_space(self, space, verb):
+        """(storey, prism, the matrix of its placement) of a space that split_space or join_spaces can draw anew; else an error."""
+        label = self.full_label(space)
+        if not space.is_a("IfcSpace"):
+            raise DataspatiumError("%s is not a space (IfcSpace): %s" % (label, verb))
+        storey, prism, m = self.space_storey(space), self.prism_of(space), _cs_placement(getattr(space, "ObjectPlacement", None))
+        if storey is None:
+            raise DataspatiumError("%s lies in no storey, so no walls can be told to stand round it" % label)
+        if prism is None or m is None or abs(m[2][2] - 1.0) > 1e-6:
+            raise DataspatiumError("%s has no body of one outline extruded straight up, so its outline cannot be drawn anew; delete it and make it anew with create_spaces when the person asks" % label)
+        return storey, prism, m
+
+    def space_pieces(self, space, storey, prism, topo, ctx):
+        """The parts of a space's outline that the walls of its storey divide it into, the largest first: inside each room of the topology
+        (room_inside), and what lies outside them all, for a space drawn by its own outline, less the walls' bodies. A part as large as
+        another goes before it when it lies nearer the plan's origin."""
+        from shapely.ops import unary_union
+        outline, bottom, top = prism
+        rooms = topo["rooms"] + topo["courtyards"] if topo is not None else []
+        found = [outline.intersection(self.room_inside(r, storey, ctx, bottom, top)) for r in rooms if r["polygon"].intersects(outline)]
+        rest = outline.difference(unary_union([r["polygon"] for r in rooms])) if rooms else outline
+        feet = self.wall_feet(ctx, storey, bottom, top)
+        found.append(rest.difference(feet) if feet is not None else rest)
+        out = []
+        for shape in found:
+            broad = shape.buffer(-0.05, join_style=2).buffer(0.05, join_style=2)  # no part where only a sliver along a wall is left
+            out += [p for p in self.covering_pieces(shape) if p.area >= TOPOLOGY_MIN_ROOM and p.intersection(broad).area >= TOPOLOGY_MIN_ROOM]
+        return sorted(out, key=lambda p: (-round(p.area, 2), round(p.centroid.x + p.centroid.y, 3)))
+
+    def free_number(self, name):
+        """A Name no space of the model has, from a space's: the next free number after the one it ends with, else the name with 2, 3 ..."""
+        taken = {str(s.Name or "").strip() for s in self.m.by_type("IfcSpace")}
+        stem, digits = re.match(r"^(.*?)(\d*)$", str(_ifc_text(name) or "").strip() or "Room", re.S).groups()
+        n = int(digits[-9:]) if digits else 1
+        head = stem + digits[:-9] if digits else stem.rstrip() + " "
+        while True:
+            n += 1
+            text = "%s%s" % (head, str(n).zfill(len(digits[-9:])))
+            if text not in taken:
+                return text
+
+    def draw_space(self, space, m, prism, poly):
+        """A space's body drawn anew with the outline poly (metres in the world's plan) between the heights it has, and its quantities."""
+        self.own_shape(space)
+        rep = next(r for r in space.Representation.Representations if (r.RepresentationIdentifier or "Body") == "Body" and r.Items)
+        back, s = _cs_invert(m), self.scale
+
+        def at(x, y):
+            return _cs_at(back, (x / s, y / s, m[3][2]))[:2]
+        solid = self.m.createIfcExtrudedAreaSolid(self.covering_profile(poly, at), self.axis3(0, 0, round(prism[1] / s - m[3][2], 9) + 0.0), self.direction(0, 0, 1), round((prism[2] - prism[1]) / s, 9))
+        self.swap_solids(rep, list(rep.Items), [solid])
+        rep.RepresentationType = "SweptSolid"
+        self.measure_space(space, poly, prism[2] - prism[1])
+        self.touch(space)
+
+    def measure_space(self, space, poly, height):
+        if self.write_qto(space, "Qto_SpaceBaseQuantities", self.space_values({"inside": poly}, height)) is None:
+            self.note_once("the quantities of space %s are measured by another method or shared, and are as they were: measure them again" % self.element_label(space))
+
+    def plan_middle(self, e):
+        """The middle of an element's body in the world's plan, or where it is placed; None when neither can be read."""
+        pts = self.world_points(e)
+        if pts:
+            return tuple((min(p[i] for p in pts) + max(p[i] for p in pts)) / 2.0 for i in (0, 1))
+        return self.plan_point(e)
+
+    def uncover(self, c):
+        """Take a covering off the space IfcRelCoversSpaces relates it to; one the space contains moves with its container (contain)."""
+        for r in [r for r in self.m.get_inverse(c) if r.is_a("IfcRelCoversSpaces")]:
+            left = [x for x in r.RelatedCoverings if x != c]
+            if left:
+                r.RelatedCoverings = left
+            else:
+                self.remove_relation(r)
+
+    def clip_covering(self, c, area, ctx):
+        """A flooring or ceiling fitted to its room, but only within area, what it covered before (metres in the plan)."""
+        plan = self.covering_plan(c, None, None, ctx)
+        plan["pieces"] = [p for q in plan["pieces"] for p in self.covering_pieces(q.intersection(area))]
+        if plan["pieces"]:
+            self.lay_covering(plan)
+        return bool(plan["pieces"])
+
+    def covered_area(self, c):
+        """What a covering covers of the plan, in metres; None when its body is of another form."""
+        from shapely.ops import unary_union
+        m = _cs_placement(getattr(c, "ObjectPlacement", None))
+        got = [self.swept_prism(i, m) if i.is_a("IfcExtrudedAreaSolid") else None for i in self.solids_of(c)] if m is not None else []
+        return unary_union([p[0] for p in got]) if got and None not in got else None
+
+    def part_coverings(self, parts, coverings):
+        """The floorings, ceilings and wall finishes of a space that has been divided, parts [(space, its outline)], the old space first:
+        each keeps what it covers of the old room, and a copy of it, of the same type and materials, covers the rest in the others. One
+        that covers nothing of the old room moves to the first where it does."""
+        ctx = self.bound_context()
+        for c in coverings:
+            kind, area = self.covering_kind(c), self.covered_area(c)
+            try:
+                if kind not in self.ROOM_COVERINGS + ("CLADDING",) or area is None:
+                    raise DataspatiumError("it is not drawn as create_coverings draws it")
+                homes = [(s, p) for s, p in parts if kind == "CLADDING" or self.covering_pieces(area.intersection(p))]
+                copies = [self.copy_product(c, {}) for _ in homes[1:]]
+                for e, (s, _) in zip([c] + copies, homes):
+                    if s != parts[0][0]:
+                        self.uncover(e)
+                        self.cover_host(s, e)
+                    if kind == "CLADDING":
+                        self.lay_covering(self.covering_plan(e, None, None, ctx))
+                    else:
+                        self.clip_covering(e, area, ctx)
+                    if e != c:
+                        self.register(e, self.space_storey(s), ref=False)
+            except DataspatiumError as why:
+                self.notes.append("the covering %s was not divided with its room: %s" % (self.element_label(c), why))
+
+    def op_split_space(self, op):
+        """A space that walls divide made one space for each room they now make of it (1.69.0). The larger part keeps the IfcSpace with
+        its GlobalId, name, properties, type and classes; every other part becomes a space of its own between the same heights, in the
+        same whole and zones (IfcZone), indoors or outdoors as the old one is, with the Name a room of `rooms` gives it (a ref each, the
+        largest first), else a number that is free (free_number). What the space contains follows the part it stands in, the
+        floorings, ceilings and wall finishes are divided with it (part_coverings), and Qto_SpaceBaseQuantities and the space
+        boundaries are made for each."""
+        import ifcopenshell.api.aggregate
+        space = self.entity(op.get("id"))
+        storey, prism, m = self.room_space(space, "split_space divides a space along the walls that stand in it")
+        rooms = op.get("rooms")
+        if rooms is not None and (not isinstance(rooms, list) or not rooms or not all(isinstance(r, dict) for r in rooms)):
+            raise DataspatiumError("rooms must be a list of {number, name}, or null for free numbers")
+        self.join_now()
+        pieces = self.space_pieces(space, storey, prism, self.room_topology(storey), self.bound_context())
+        label = self.element_label(space)
+        if len(pieces) < 2:
+            raise DataspatiumError("no walls divide space %s from edge to edge: draw the wall until it meets the walls on both sides, or a room separation line (create_separation_line), first" % label)
+        rooms = list(rooms or ())
+        if len(rooms) > len(pieces) - 1:
+            raise DataspatiumError("rooms names %d new rooms, but the walls divide space %s into %d, of which the largest keeps the space" % (len(rooms), label, len(pieces)))
+        names, taken = [], {str(s.Name or "").strip() for s in self.m.by_type("IfcSpace")}
+        for i, r in enumerate(rooms):
+            number, name = (str(r.get(k) if r.get(k) is not None else "").strip()[:255] for k in ("number", "name"))
+            if number and number in taken:
+                raise DataspatiumError("room %d: a space has the number %r already; a room number is unique in the building" % (i + 1, number))
+            taken.add(number)
+            names.append((number or name or None, name if number and name else None))
+        import ifcopenshell.api.pset
+        outside, second = _space_external(space), any(self.is_second(b) for b in space.BoundedBy or ())
+        contents = [e for e in self.held_by(space)[0] if not e.is_a("IfcCovering")]
+        coverings = [c for c in self.coverings_of(space) if c.is_a("IfcCovering") and self.whole_of(c) is None]
+        frame, whole = _cs_placement(storey.ObjectPlacement), self.whole_of(space) or storey
+        zones = [r for r in getattr(space, "HasAssignments", None) or () if r.is_a("IfcRelAssignsToGroup") and r.RelatingGroup is not None and r.RelatingGroup.is_a("IfcZone")]
+        height = prism[2] - prism[1]
+        self.draw_space(space, m, prism, pieces[0])
+        parts = [(space, pieces[0])]
+        for i, poly in enumerate(pieces[1:]):
+            name, long_name = names[i] if i < len(names) else (None, None)
+            new = self.make_space(storey, frame, {"inside": poly, "ifc": {"external": outside}}, name or self.free_number(space.Name), long_name, height)
+            self.set_local(new.ObjectPlacement, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, prism[1] / self.scale - frame[3][2]]])
+            ifcopenshell.api.aggregate.assign_object(self.m, products=[new], relating_object=whole)
+            self.measure_space(new, poly, height)
+            if self.m.schema == "IFC4X3":  # as create_spaces: no INTERNAL to say it
+                pset = ifcopenshell.api.pset.add_pset(self.m, product=new, name="Pset_SpaceCommon")
+                ifcopenshell.api.pset.edit_pset(self.m, pset=pset, properties={"IsExternal": outside})
+            for rel in zones:
+                rel.RelatedObjects = list(rel.RelatedObjects) + [new]
+            self.register(new, storey, ref=i < len(names))
+            parts.append((new, poly))
+        for e in contents:
+            at = self.plan_middle(e)
+            home = min(parts, key=lambda x: x[1].distance(_topo_point(at)))[0] if at is not None else space
+            if home != space:
+                self.contain(e, home)
+                self.touch(e)
+        self.part_coverings(parts, coverings)
+        if second:
+            self.second_level.update(s.id() for s, _ in parts)
+        self.notes.append("space %s was divided by the walls in it: it keeps the largest part, %.2f m² of %.2f m², and %s" % (
+            label, pieces[0].area, prism[0].area, ", ".join("the new space %s has %.2f m²" % (self.element_label(s), p.area) for s, p in parts[1:])))
+
+    def op_join_spaces(self, op):
+        """Spaces that no wall parts any more made one (1.69.0): the largest keeps its GlobalId, name and all else said of it and gets
+        the whole room between the heights it has; the others are deleted. What they contain moves to it. Its flooring and its ceiling
+        reach over the whole room when the others' are of the same type, and theirs go with them; those of another type keep the part
+        they cover and move to the room that is left."""
+        spaces = list({s.id(): s for s in self.elements(op)}.values())
+        if len(spaces) < 2:
+            raise DataspatiumError("ids must be two spaces or more, which become one")
+        read = {s.id(): self.room_space(s, "join_spaces makes several spaces one") for s in spaces}
+        storey = read[spaces[0].id()][0]
+        if any(read[s.id()][0].id() != storey.id() for s in spaces):
+            raise DataspatiumError("the spaces are on different storeys")
+        self.join_now()
+        topo, ctx = self.room_topology(storey), self.bound_context()
+        spaces.sort(key=lambda s: (-round(read[s.id()][1][0].area, 2), s.id()))
+        keep, gone = spaces[0], spaces[1:]
+        prism, m = read[keep.id()][1:]
+        room = next((r for r in (topo["rooms"] + topo["courtyards"] if topo is not None else []) if all(self.lies_in(read[s.id()][1][0], r) for s in spaces)), None)
+        if room is None:
+            raise DataspatiumError("%s do not lie in one room: a wall still parts them, or the walls round them are not closed. Take the wall between them away first" % ", ".join(self.element_label(s) for s in spaces))
+        ids = {s.id() for s in spaces}
+        other = next((s for s, o in self.storey_outlines(storey) if s.id() not in ids and self.lies_in(o, room)), None)
+        if other is not None:
+            raise DataspatiumError("space %s lies in the same room: name it in ids too, or delete it first" % self.element_label(other))
+        poly, label = self.room_inside(room, storey, ctx, prism[1], prism[2]), self.element_label(keep)
+        levels = [read[s.id()][1][1:] for s in gone]
+        if any(abs(z[k] - prism[k + 1]) > 0.001 for z in levels for k in (0, 1)):
+            self.notes.append("the joined spaces have different floors or heights; space %s keeps its own, %.4g m" % (label, prism[2] - prism[1]))
+        names, before = [self.element_label(s) for s in gone], [read[s.id()][1][0].area for s in spaces]
+        self.draw_space(keep, m, prism, poly)
+        for s in gone:
+            for e in self.held_by(s)[0]:
+                if not e.is_a("IfcCovering"):
+                    self.contain(e, keep)
+                    self.touch(e)
+        self.join_coverings(keep, gone)
+        if any(self.is_second(b) for s in spaces for b in s.BoundedBy or ()):
+            self.second_level.add(keep.id())
+        self.unbounded.add(keep.id())
+        self.op_delete_elements({"ids": [s.id() for s in gone], "confirm": True})
+        self.notes.append("space %s has the whole room now, %.2f m² where it had %.2f m²; %s went into it and %s deleted" % (
+            label, poly.area, before[0], ", ".join(names), "is" if len(names) == 1 else "are"))
+
+    def join_coverings(self, keep, gone):
+        """The coverings of joined spaces (op_join_spaces), before those that go are deleted with what is left on them."""
+        import ifcopenshell.util.element as el
+        ctx = self.bound_context()
+
+        def type_of(c):
+            t = el.get_type(c)
+            return t.id() if t is not None else None
+
+        def mine(s):
+            return [c for c in self.coverings_of(s) if c.is_a("IfcCovering") and self.whole_of(c) is None]
+        for kind in self.ROOM_COVERINGS + ("CLADDING",):
+            own = [c for c in mine(keep) if self.covering_kind(c) == kind]
+            theirs = [c for s in gone for c in mine(s) if self.covering_kind(c) == kind]
+            alike = len(own) == 1 and all(type_of(c) == type_of(own[0]) for c in theirs)
+            try:
+                if kind == "CLADDING" and theirs and not own:  # a finish goes round the whole room, so the first one does
+                    self.uncover(theirs[0])
+                    self.cover_host(keep, theirs[0])
+                    own = theirs[:1]
+                if own and (alike or kind == "CLADDING"):
+                    self.lay_covering(self.covering_plan(own[0], None, None, ctx))
+                    if not alike and len(theirs) > 1:
+                        self.notes.append("the wall finish of the joined room is %s; those of the others went with them" % self.element_label(own[0]))
+                    continue
+            except DataspatiumError as why:
+                self.notes.append("the covering %s was not fitted to the joined room: %s" % (self.element_label(own[0]), why))
+                continue
+            for c in theirs:
+                self.uncover(c)
+                self.cover_host(keep, c)
+                self.touch(c)
+            if theirs:
+                self.notes.append("the %s of the joined room are of different types or cover only parts of it: each keeps the part it covered, and where the wall stood there is none" % ("floorings" if kind == "FLOORING" else "ceilings"))
+
+    def lies_in(self, outline, room):
+        """Whether the larger part of a space's outline lies in a room of the topology."""
+        return outline is not None and outline.area > 0 and outline.intersection(room["polygon"]).area > self.PART_FILL * outline.area
+
+    def storey_outlines(self, storey):
+        """[(space, its outline)] of the spaces of a storey that have a shape."""
+        return [(s, self.space_outline(s)) for s in self.m.by_type("IfcSpace") if s.Representation is not None and self.space_storey(s) == storey]
+
+    def topo_width(self, wall):
+        """A wall's thickness in metres, 0 for a room separation line, None when it cannot be read."""
+        return 0.0 if wall.is_a("IfcVirtualElement") else _topo_thickness(wall, self.scale)
+
+    def tell_rooms(self):
+        """At the end of apply: a note for each space that a wall or a separation line of the change set divides, and for the spaces that lie
+        in one room now that a wall between them is deleted (self.opened). Nothing is changed: split_space and join_spaces do that when
+        the person wants it."""
+        from shapely.geometry import LineString
+        made, topologies, told = {}, {}, set()
+        for r in self.created:
+            e = self.space_by_id(r["id"]) if r.get("ifc_class") in ("IfcWall", "IfcWallStandardCase", "IfcVirtualElement") else None
+            s = self.container(e) if e is not None else None
+            line = _topo_middle(e, self.scale) if s is not None and s.is_a("IfcBuildingStorey") else None
+            if line and len(line) > 1:
+                made.setdefault(s.id(), (s, []))[1].append((e, LineString(line)))
+        for storey, walls in made.values():
+            for space, outline in self.storey_outlines(storey):
+                inner = outline.buffer(-0.05, join_style=2) if outline is not None else None
+                through = [e for e, line in walls if inner is not None and line.intersection(inner).length > 0.05]
+                prism = self.prism_of(space) if through else None
+                if prism is None:
+                    continue
+                if storey.id() not in topologies:
+                    topologies[storey.id()] = self.room_topology(storey)
+                topo = topologies[storey.id()]
+                pieces = self.space_pieces(space, storey, prism, topo, self.bound_context())
+                sides = [(e, [p for p in pieces if self.runs_along(line, p.buffer((self.topo_width(e) or 0.2) / 2.0 + 0.05), 0.3)]) for e, line in walls if e in through]
+                through = [e for e, beside in sides if len(beside) > 1]  # a wall that ends in the room divides nothing
+                if through:
+                    self.note_once("%s divide%s space %s into %d rooms (%s m²), and the space keeps its outline: split_space gives each room its space when the person wants it" % (
+                        _ifc_list(["wall %s" % self.element_label(e) for e in through]), "s" if len(through) == 1 else "", self.element_label(space), len(pieces), ", ".join("%.2f" % p.area for p in pieces)))
+        for ids in self.opened:
+            spaces = [s for s in (self.space_by_id(i) for i in sorted(ids)) if s is not None and s.is_a("IfcSpace")]
+            storey = self.space_storey(spaces[0]) if len(spaces) > 1 else None
+            topo = self.room_topology(storey) if storey is not None else None
+            for room in (topo["rooms"] + topo["courtyards"] if topo is not None else []):
+                here = [s for s in spaces if self.space_storey(s) == storey and self.lies_in(self.space_outline(s), room)]
+                key = frozenset(s.id() for s in here)
+                if len(here) > 1 and key not in told:
+                    told.add(key)
+                    self.note_once("spaces %s lie in one room now that the wall between them is gone, and keep their outlines: join_spaces makes them one when the person wants it" % ", ".join(self.element_label(s) for s in here))
+
+
 class _Earthworks:
     """The volumes of earth a cut in the terrain moves (1.60.0, catalogue 1.51.0)."""
 
@@ -14151,7 +14469,7 @@ class _Arrays:
             self._step_touched.add(holder.id())
 
 
-class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Alignments, _SecondBoundaries, _Structures, _Resources, _Objectives, _Layers, _FaceStyles, _Pipes, _Takeovers, _Framing, _Rebars, _RoomFinishes, _Earthworks, _Grading, _Leaders, _DrawingAxes, _Pictures, _PlanSymbols, _Arrays):
+class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Alignments, _SecondBoundaries, _Structures, _Resources, _Objectives, _Layers, _FaceStyles, _Pipes, _Takeovers, _Framing, _Rebars, _RoomFinishes, _RoomParts, _Earthworks, _Grading, _Leaders, _DrawingAxes, _Pictures, _PlanSymbols, _Arrays):
     """Applies a change set to an IfcOpenShell model and reports what it created, changed and deleted.
 
     The operations are the form "dataspatium-tools/1", which Dataregium takes in a change proposal as well; new operations and fields
@@ -15065,9 +15383,16 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
 
         set_revisions {document, revisions: [{revision, date, description, status}], adopt}
             what a document says follows its revision, and several documents of one Identification become the issues of one.
+
+    Since 1.69.0 (catalogue 1.60.0):
+
+        split_space {id, rooms: [{number, name}]}
+            a space that walls divide made one space for each room: the largest part keeps it, its GlobalId and data (_RoomParts).
+        join_spaces {ids}
+            spaces that no wall parts any more made one, the largest.
     """
 
-    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective")
+    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
@@ -15124,6 +15449,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         self.moved = {}  # wall id -> (axis, thickness) before the change set first moved or resized it, for fit_spaces
         self.slid = set()  # ids of doors and windows that moved along a wall that stayed, for fit_spaces
         self.fill_sizes = {}  # (width, height) in metres of the door and window types this change set defines, by STEP id
+        self.opened = []  # per deleted wall the ids of the spaces it bounded, for tell_rooms (1.69.0)
         self.unbounded = set()  # ids of spaces a deleted element bounded, whose other faces space_boundaries writes anew
         self.second_level = set()  # ids of spaces compute_space_boundaries gives second-level boundaries at the end of the change set
         self.rebounded = set()  # ids of the spaces whose first-level boundaries were written anew
@@ -21850,7 +22176,10 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                     rec["with"] = eid if fid != eid else held[fid]
                 self.deleted.append(rec)
                 self.changed.pop(fid, None)
-                self.unbounded.update(b.RelatingSpace.id() for b in (getattr(f, "ProvidesBoundaries", None) or ()) if b.RelatingSpace is not None)
+                beside = {b.RelatingSpace.id() for b in (getattr(f, "ProvidesBoundaries", None) or ()) if b.RelatingSpace is not None}
+                self.unbounded.update(beside)
+                if len(beside) > 1 and (f.is_a("IfcWall") or f.is_a("IfcVirtualElement")):
+                    self.opened.append(beside)
                 for v in getattr(f, "VoidsElements", None) or ():
                     if v.RelatingBuildingElement.id() not in ids:
                         self.touch(v.RelatingBuildingElement)  # the host's net quantities without the opening (1.33.0)
@@ -31231,7 +31560,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         for step, what in ((self.join_walls, "the wall joins"), (self.check_openings, "the check of the openings in the joined walls"),
                            (self.fit_spaces, "the spaces along the moved walls"),
                            (self.fit_coverings, "the coverings of the rooms"), (self.fit_symbols, "the plan symbols of the doors and windows"), (self.base_quantities, "the base quantities"),
-                           (self.space_boundaries, "the space boundaries"), (self.second_boundaries, "the second-level space boundaries")):
+                           (self.space_boundaries, "the space boundaries"), (self.tell_rooms, "the reading of the divided rooms"), (self.second_boundaries, "the second-level space boundaries")):
             try:
                 step()
             except Exception as exc:

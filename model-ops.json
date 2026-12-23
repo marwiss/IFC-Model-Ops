@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.59.0",
+  "catalogue": "1.60.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -3209,6 +3209,103 @@
             "height": 2.7,
             "default_name": null
           }
+        }
+      ]
+    },
+    {
+      "name": "split_space",
+      "since": "1.60.0",
+      "effect": "create",
+      "ref": "per_item",
+      "server": true,
+      "summary": "Give each room its own space when a wall divides a space.",
+      "description": "Make one space for each room of a space (IfcSpace) that walls now divide, as after create_wall across a room, also earlier in the same change set. id is the space. Its largest part keeps the space with its GlobalId, number, name, properties, classes and relations, so that whatever names it still finds it; two parts of the same area are told apart by their place. Every other part becomes a new space between the same heights, in the same storey and zones, indoors or outdoors as the old one is. rooms names the new spaces, the largest first: number (unique in the building) becomes the space's Name and name its LongName, and with number null the name is the Name; a room with both null, one not listed, and all of them with rooms null get the next number that is free after the old one's (101 gives 102, Kitchen gives Kitchen 2). Nothing else is copied to a new space, since only the person knows what the room is. Furniture and other elements in the space follow the part they stand in; floorings, ceilings and wall finishes are divided, the other part getting its own of the same type; the outlines run along the walls' faces, and Qto_SpaceBaseQuantities and the space boundaries are made for each. The walls must divide the space from edge to edge; a room separation line (create_separation_line) divides it too. A space whose body is not one outline extruded straight up is refused. create_wall does not do this by itself: a note of the change set says when a new wall divides a space, and the person decides. Answers one ref per listed room, in order; with rooms null the new spaces get no refs.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "split_space"},
+          "id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "rooms": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "number": {"type": ["string", "null"], "maxLength": 60},
+                "name": {"type": ["string", "null"], "maxLength": 200}
+              },
+              "required": ["number", "name"],
+              "additionalProperties": false
+            },
+            "minItems": 1,
+            "maxItems": 200
+          }
+        },
+        "required": ["tool", "id", "rooms"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {"type": ["integer", "string"]},
+          "rooms": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "number": {"type": ["string", "null"]},
+                "name": {"type": ["string", "null"]}
+              },
+              "required": ["number", "name"],
+              "additionalProperties": false
+            }
+          }
+        }
+      },
+      "limits": ["text_length", "max_rooms", "room_number_length"],
+      "examples": [
+        {
+          "tool": {"id": "2Pz5Yd8vR3tQw0Ks6Lm1Xa", "rooms": [{"number": "104", "name": "Storage"}]},
+          "operation": {"tool": "split_space", "id": "2Pz5Yd8vR3tQw0Ks6Lm1Xa", "rooms": [{"number": "104", "name": "Storage"}]}
+        },
+        {
+          "tool": {"id": "2Pz5Yd8vR3tQw0Ks6Lm1Xa", "rooms": null},
+          "operation": {"tool": "split_space", "id": "2Pz5Yd8vR3tQw0Ks6Lm1Xa", "rooms": null}
+        }
+      ]
+    },
+    {
+      "name": "join_spaces",
+      "since": "1.60.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Make rooms one space when the wall between them is gone.",
+      "description": "Make two spaces (IfcSpace) or more one, when no wall parts them any more, as after delete_elements on the wall between two rooms, also earlier in the same change set. ids names the spaces; all that lie in the room must be named. The largest keeps its GlobalId, number, name, properties, classes, zones and height, and gets the whole room; the others are deleted with their properties. Furniture and other elements in them move to it. Its flooring and ceiling reach over the whole room when the others' are of the same type; those of another type keep the part they cover and move to it. Qto_SpaceBaseQuantities and the space boundaries are made anew. Spaces that a wall still parts, on different storeys, or in a room whose walls do not close are refused. Deleting a wall does not do this by itself: a note of the change set says when rooms have become one, and the person decides.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "join_spaces"},
+          "ids": {
+            "type": "array",
+            "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+            "minItems": 2,
+            "maxItems": 200
+          }
+        },
+        "required": ["tool", "ids"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {"type": "array", "items": {"type": ["integer", "string"]}}
+        }
+      },
+      "limits": ["max_ids"],
+      "examples": [
+        {
+          "tool": {"ids": ["2Pz5Yd8vR3tQw0Ks6Lm1Xa", "1Hn4Uc7wT9sPe2Jr5Gb8Vo"]},
+          "operation": {"tool": "join_spaces", "ids": ["2Pz5Yd8vR3tQw0Ks6Lm1Xa", "1Hn4Uc7wT9sPe2Jr5Gb8Vo"]}
         }
       ]
     },

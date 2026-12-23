@@ -837,6 +837,11 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Letters written straight into a file** (1.67.0): the command line and the MCP server read the characters a program has written into an
   IFC file as raw UTF-8 or Windows-1252, which IfcOpenShell leaves out without a word, and write them back as ISO 10303-21 does.
   A character outside the first plane (an emoji) that a file has as a surrogate pair in `\X2\` is read too and written in `\X4\` (1.68.0).
+- **A room that a wall divides** (1.69.0, catalogue 1.60.0): `split_space` gives each room its own space when walls divide one. The largest
+  part keeps the space with its GlobalId, number, name and data; the others become new spaces with the next free number, or the one given.
+  Furniture follows the part it stands in, floorings, ceilings and wall finishes are divided, and boundaries and quantities are made for each.
+  `join_spaces` makes the spaces one again when the wall between them is gone. Neither happens by itself: a note of the change set says when a
+  new wall divides a space, or when deleting one leaves two spaces in one room.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
