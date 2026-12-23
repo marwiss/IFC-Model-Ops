@@ -40,7 +40,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.95.0"
+__version__ = "1.96.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1019,7 +1019,7 @@ OPERATION_FIELDS = {
     "create_slab": "storey outline thickness name:200 type load_bearing status part_of slope(direction angle rise at) falls(drains fall depth underside) top",
     "create_roof": "storey shape outline pitch overhang thickness ridge base name:200 type status lower_pitch break direction pitches",
     "create_opening": "wall_id offset width height sill fill name:200 type side depth diameter",
-    "create_element": "storey ifc_class predefined_type object_type:200 name:200 at z rotation shape(profile x y radius path outline wall flange fillet section depth along line outer_fillet edge_radius bend alignment(id from to offset_lateral offset_vertical follow)) stair(risers riser_height tread_length width thickness landing turn first angle rise max_riser end tread_thickness riser_thickness stringers(thickness depth sides) spiral(inner_radius outer_radius angle column) winders) part_of host type curtain(start end height base bays bay_width rows row_height) part_names(panel:60 mullion:60 transom:60) ramp(length rise width thickness landing) railing(path height rail spacing panel sides inset start end wall(side distance start end rise)) nested_in ports(flow system_type)",
+    "create_element": "storey ifc_class predefined_type object_type:200 name:200 at z rotation shape(profile x y radius path outline wall flange fillet section depth along line outer_fillet edge_radius bend alignment(id from to offset_lateral offset_vertical follow)) stair(risers riser_height tread_length width thickness landing turn first angle rise max_riser end tread_thickness riser_thickness stringers(thickness depth sides) spiral(inner_radius outer_radius angle column) winders nosing) part_of host type curtain(start end height base bays bay_width rows row_height) part_names(panel:60 mullion:60 transom:60) ramp(length rise width thickness landing) railing(path height rail spacing panel sides inset start end wall(side distance start end rise)) nested_in ports(flow system_type)",
     "create_spaces": "storey rooms(at index name:200 long_name:200 number:60 room_type:200 external outline) height default_name",
     "split_space": "id rooms(number:60 name:200)",
     "join_spaces": "ids",
@@ -1028,7 +1028,7 @@ OPERATION_FIELDS = {
     "remove_classification": "ids materials profiles system code name",
     "assign": "ids storey material category container",
     "set_material": "material category density resource(library version:200 date library_uri code name:200 uri) rename:200 description:200",
-    "edit_element": "id name:200 start end outline thickness height width diameter offset sill base pitch overhang lower_pitch break type slant through pitches slope(direction angle rise at) depth stair(risers riser_height tread_length thickness landing turn first angle rise max_riser tread_thickness riser_thickness stringers(thickness depth sides) spiral(inner_radius outer_radius angle column) winders) heights top shape(profile x y radius wall flange fillet section depth line outer_fillet edge_radius) falls(drains fall depth underside) level follow straight railing(path height rail spacing panel sides inset start end wall(side distance start end rise))",
+    "edit_element": "id name:200 start end outline thickness height width diameter offset sill base pitch overhang lower_pitch break type slant through pitches slope(direction angle rise at) depth stair(risers riser_height tread_length thickness landing turn first angle rise max_riser tread_thickness riser_thickness stringers(thickness depth sides) spiral(inner_radius outer_radius angle column) winders nosing) heights top shape(profile x y radius wall flange fillet section depth line outer_fillet edge_radius) falls(drains fall depth underside) level follow straight railing(path height rail spacing panel sides inset start end wall(side distance start end rise))",
     "transform_elements": "ids dx dy dz follow",
     "delete_elements": "ids confirm contents container",
     "set_site": "latitude longitude elevation crs eastings northings rotation site_name:200 vertical_datum:60",
@@ -1182,7 +1182,7 @@ OPERATION_FIELDS = {
     "set_service_life": "ids years source:2000",
     "copy_work_schedule": "schedule name:200 identification:200 description:200 predefined_type progress",
     "edit_property_line": "id outline points further_outlines boundary distances name:200",
-    "edit_port": "port name:200 flow_direction predefined_type system_type object_type:200 at connected",
+    "edit_port": "port name:200 flow_direction predefined_type system_type object_type:200 at connected along",
     "change_group_class": "ids ifc_class predefined_type object_type:200",
     "relate_interference": "element other interference_type implied_order name:200 description:200 remove",
     "set_library": "ids library identification name location remove",
@@ -3327,10 +3327,10 @@ class _SolidForms:
         """The outline of a polygon along a path (1.64.0), checked and counter-clockwise: x to the left of the path and y up, in metres
         from the path, which runs through [0, 0]."""
         from shapely.geometry import Polygon
-        ring = Polygon(outline)
+        ring = Polygon(_cs_chords(outline))
         if not ring.is_valid or ring.area < 1e-8:
             raise DataspatiumError("shape.outline crosses itself or encloses nothing; give the profile's corners in order round it")
-        return list(outline) if ring.exterior.is_ccw else list(reversed(outline))
+        return list(outline) if ring.exterior.is_ccw else _cs_reversed(outline)
 
     def path_frames(self, pts, twist=False):
         """The stretches of a path: [(direction, the profile's x across it, its y up)], unit vectors. The profile stands upright, its x
@@ -4194,7 +4194,7 @@ class _SolidForms:
 
 
     # -- form changes: stairs and terrains (P-74)
-    STAIR_KEYS = ("risers", "riser_height", "tread_length", "thickness", "landing", "turn", "first", "angle", "rise", "max_riser", "tread_thickness", "riser_thickness", "stringers", "spiral", "winders")
+    STAIR_KEYS = ("risers", "riser_height", "tread_length", "thickness", "landing", "turn", "first", "angle", "rise", "max_riser", "tread_thickness", "riser_thickness", "stringers", "spiral", "winders", "nosing")
     MAX_HEIGHTS = LIMITS["terrain_max_heights"]  # edit_element's heights, points of a terrain
 
     def stair_frame(self, stair):
@@ -4289,7 +4289,7 @@ class _SolidForms:
         elif st.get("stringers") and any(k in given for k in ("risers", "riser_height", "rise", "max_riser", "tread_length", "tread_thickness")):
             st["stringers"] = dict(st["stringers"], depth=None)  # deep enough for the new steps, found again
         if given.get("tread_thickness") == 0:
-            st["riser_thickness"] = None
+            st["riser_thickness"] = st["nosing"] = None
         was = dict(f["stair"], width=f["width"])
         if given.get("spiral") is not None:  # 1.61.0: what is given of it, the rest as it is
             if not isinstance(given["spiral"], dict):
@@ -4367,6 +4367,8 @@ class _SolidForms:
             old = el.get_pset(p, pset, should_inherit=False) or {}
             have = old.get("id")
             values.update({k: None for k in ("WalkingLineOffset", "TreadLengthAtOffset", "TreadLengthAtInnerSide") if k in old and k not in values and (f["stair"].get("spiral") or f["stair"].get("winders"))})
+            if "NosingLength" in old and "NosingLength" not in values and f["stair"].get("nosing"):
+                values["NosingLength"] = None
             ifcopenshell.api.pset.edit_pset(self.m, pset=self.m.by_id(have) if have else ifcopenshell.api.pset.add_pset(self.m, product=p, name=pset), properties=values)
         if own == "NOTDEFINED":
             key = "ShapeType" if self.m.schema == "IFC2X3" else "PredefinedType"
@@ -6563,6 +6565,10 @@ class _Shapes:
             if len(pts) > 3 and math.dist(pts[0], pts[-1]) < 1e-9:
                 pts = pts[:-1]
             out.update(profile="polygon", outline=[(x * s, y * s) for x, y in pts])
+        elif cls == "IfcArbitraryClosedProfileDef":  # with arcs (1.96.0)
+            pts = _cs_curve_corners(profile.OuterCurve)
+            if pts:
+                out.update(profile="polygon", outline=_cs_moved(pts, lambda x, y: (x * s, y * s)))
         return out
 
     # -- the line a lying profile is laid along (1.77.0): IFC's cardinal points at the middle of its width
@@ -6572,7 +6578,7 @@ class _Shapes:
         """(how far a profile reaches up, and how far down) from its own origin, in file units; None for one whose sizes are not read."""
         shape = self.profile_shape(profile)
         if shape["profile"] == "polygon":
-            ys = [y for _, y in shape["outline"]]
+            ys = [y for _, y in _cs_chords(shape["outline"])]
             return self.u(max(ys)), -self.u(min(ys))
         half = shape.get("radius") or (shape["y"] / 2.0 if shape.get("y") else None)
         position = _cs_axes(profile.Position) if half and getattr(profile, "Position", None) is not None else None
@@ -6685,8 +6691,7 @@ class _Shapes:
             if shape["line"] != "middle":
                 out["base"] = (M[3][2] - M[1][2] * self.line_offset(item.SweptArea, shape["line"])) * s
         elif shape["profile"] == "polygon":
-            at = [_cs_at(M, (x / s, y / s, 0.0)) for x, y in shape["outline"]]
-            out["outline"] = [(q[0] * s, q[1] * s) for q in at]
+            out["outline"] = _cs_moved(shape["outline"], lambda x, y: tuple(c * s for c in _cs_at(M, (x / s, y / s, 0.0))[:2]))
         return out
 
     def edit_shape(self, e, op):
@@ -6762,7 +6767,7 @@ class _Shapes:
         if op.get("outline") is not None:
             if not f["upright"]:
                 raise DataspatiumError("%s lies, so it takes start and end; outline is a standing element's" % label)
-            corners = self.shape_outline(op["outline"])
+            corners = self.shape_outline(op["outline"], True)
         held, going, joints, follow = self.ports_held(e, item), [], [], self.follows(op)
         if follow and held["ports"]:
             up = 0.0 if base is None else base - f["base"]
@@ -6777,8 +6782,8 @@ class _Shapes:
         # The step is checked; now the element changes.
         if corners is not None:
             back = _cs_invert(f["M"])
-            local = [_cs_at(back, (u(x), u(y), f["M"][3][2]))[:2] for x, y in corners]
-            self.swap_profile(item, self.m.createIfcArbitraryClosedProfileDef("AREA", None, self.closed([(round(x, 9), round(y, 9)) for x, y in local])))
+            local = _cs_moved(corners, lambda x, y: tuple(round(c, 9) for c in _cs_at(back, (u(x), u(y), f["M"][3][2]))[:2]))
+            self.swap_profile(item, self.m.createIfcArbitraryClosedProfileDef("AREA", None, self.outline_curve(local)))
         elif profile is not None:
             centre = getattr(item.SweptArea, "Position", None)
             if centre is None:  # a polygon's middle; one drawn to IFC's default stands at the origin
@@ -9420,6 +9425,8 @@ class _StairParts:
         values = {"NumberOfRiser": n, "NumberOfTreads": n - 1, "RiserHeight": self.u(h), "TreadLength": self.u(g)}
         if build["tread"] is None:
             values["WaistThickness"] = self.u(t)
+        if build["nosing"]:
+            values["NosingLength"] = self.u(build["nosing"])
         return values
 
     def count_stair(self, stair):
@@ -9432,7 +9439,7 @@ class _StairParts:
         if any(not s.get("NumberOfRiser") or not s.get("RiserHeight") or not s.get("TreadLength") for s in sets):
             return self.note_once("%s has flights that do not state their risers, so its Pset_StairCommon is left as it was" % self.full_label(stair))
         values = {"NumberOfRiser": int(sum(s["NumberOfRiser"] for s in sets)), "NumberOfTreads": int(sum(s.get("NumberOfTreads") or s["NumberOfRiser"] - 1 for s in sets))}
-        for key in ("RiserHeight", "TreadLength", "WaistThickness"):
+        for key in ("RiserHeight", "TreadLength", "WaistThickness", "NosingLength"):
             alike = [s.get(key) for s in sets]
             values[key] = alike[0] if None not in alike and max(alike) - min(alike) < self.u(1e-6) else None
         have = el.get_pset(stair, "Pset_StairCommon", should_inherit=False) or {}
@@ -9477,13 +9484,19 @@ class _StairParts:
 
     def stair_build(self, st, h, g, width, t):
         """How a stair's flights are built, checked: {"tread": a tread board's thickness or None for a solid flight, "riser": a riser board's
-        or None for an open stair, "stringers": {"thickness", "depth", "sides": ("left", "right")} or None}, in metres."""
+        or None for an open stair, "stringers": {"thickness", "depth", "sides": ("left", "right")} or None, "nosing": how far each tread
+        reaches out over the one below, in front of its riser (1.96.0)}, in metres."""
         tread = None if st.get("tread_thickness") in (None, 0) else _cs_num(st, "tread_thickness", positive=True)
         riser = None if st.get("riser_thickness") in (None, 0) else _cs_num(st, "riser_thickness", positive=True)
         if tread is None and riser is not None:
             raise DataspatiumError("stair.riser_thickness is the boards between treads: give tread_thickness too; a solid flight has its risers in its body")
         if tread is not None and tread > h - 0.01:
             raise DataspatiumError("stair.tread_thickness (%g m) must leave at least 0.01 m under a riser of %.4g m" % (tread, h))
+        nosing = 0.0 if st.get("nosing") in (None, 0) else _cs_num(st, "nosing", positive=True)
+        if nosing and tread is None:
+            raise DataspatiumError("stair.nosing is how far tread boards reach out in front of their risers: give tread_thickness too; a solid flight has none")
+        if nosing > g - 0.01:
+            raise DataspatiumError("stair.nosing (%g m) must be less than the tread length (%.4g m)" % (nosing, g))
         if riser is not None and riser > g - 0.01:
             raise DataspatiumError("stair.riser_thickness (%g m) must be less than the tread length (%.4g m)" % (riser, g))
         if tread is None and t < h - 1e-9:
@@ -9505,7 +9518,7 @@ class _StairParts:
                 if thick * len(sides) > width - 0.1:
                     raise DataspatiumError("stringers of %g m leave less than 0.1 m of the stair's width (%g m) for the treads" % (thick, width))
                 stringers = {"thickness": thick, "depth": depth, "sides": sides}
-        return {"tread": tread, "riser": riser, "stringers": stringers}
+        return {"tread": tread, "riser": riser, "stringers": stringers, "nosing": nosing}
 
     def upright_plate(self, pts, y0, y1):
         """A profile [(x, z)] in the vertical plane of a flight's walking line, extruded across it from y1 to y0 (metres in, file units out)."""
@@ -9524,7 +9537,7 @@ class _StairParts:
         tread, riser = build["tread"], build["riser"]
         if tread is None:
             return [self.upright_plate(self.flight_outline(n, h, g, t), y0, y1)]
-        out = [self.upright_plate([(i * g, (i + 1) * h - tread), ((i + 1) * g, (i + 1) * h - tread), ((i + 1) * g, (i + 1) * h), (i * g, (i + 1) * h)], y0, y1) for i in range(n - 1)]
+        out = [self.upright_plate([(i * g - build["nosing"], (i + 1) * h - tread), ((i + 1) * g, (i + 1) * h - tread), ((i + 1) * g, (i + 1) * h), (i * g - build["nosing"], (i + 1) * h)], y0, y1) for i in range(n - 1)]
         if riser is not None:
             out += [self.upright_plate([(i * g, i * h), (i * g + riser, i * h), (i * g + riser, (i + 1) * h - tread), (i * g, (i + 1) * h - tread)], y0, y1) for i in range(n - 1)]
         return out
@@ -9600,6 +9613,8 @@ class _StairParts:
         n = layout[0]["n"]
         if low * s > 1e-6:
             out["tread_thickness"] = round((high - low) * s, 9)
+            if min(p[0] for p in pts) * s < -1e-6:
+                out["nosing"] = round(-min(p[0] for p in pts) * s, 9)
             if len(solids) == 2 * (n - 1):
                 xs = [p[0] for p in _cs_profile_points(solids[n - 1].SweptArea)]
                 out["riser_thickness"] = round((max(xs) - min(xs)) * s, 9)
@@ -9726,6 +9741,8 @@ class _TurningStairs:
         return {"kind": "winders", "n": n, "h": h, "g": g, "width": width, "t": t, "tread": build["tread"], "side": side, "angle": math.radians(degrees), "first": first, "k": k}
 
     def turning_build(self, build):
+        if build["nosing"]:
+            raise DataspatiumError("stair.nosing is for a stair of straight flights; leave it null for a spiral or winding one (0 in edit_element)")
         if build["riser"] is not None or build["stringers"]:
             raise DataspatiumError("a spiral or winding stair is drawn solid or as boards, without risers between them and stringers: leave stair.riser_thickness and stair.stringers null (0 and sides none in edit_element)")
 
@@ -11183,7 +11200,7 @@ class _Alignments:
                 raise DataspatiumError("shape.profile type takes the profile of a type with one; this element's type has none, so give its shape")
             profile = profiles.MaterialProfiles[0].Profile
         elif shape["profile"] == "polygon":
-            profile = self.m.createIfcArbitraryClosedProfileDef("AREA", None, self.closed([(self.u(x), self.u(y)) for x, y in shape["outline"]]))
+            profile = self.m.createIfcArbitraryClosedProfileDef("AREA", None, self.outline_curve(_cs_moved(shape["outline"], lambda x, y: (self.u(x), self.u(y)))))
         else:
             profile = self.profile_def(shape, self.m.createIfcAxis2Placement2D(self.point(0.0, 0.0), None), shape.get("section"))
         e = self.root(cls, str(op.get("name") or "").strip()[:255] or cls[3:])
@@ -14049,17 +14066,37 @@ class _Pipes:
         """What a move by d (metres, in the project's axes) of distribution elements takes along through the network, so that every connection
         holds (1.86.0): ([the elements that go along whole], [the segments made longer or shorter, as run_of has them after the move]).
         The move goes on from port to port. A fitting, a valve and a segment that does not lie along the move go along whole; the first
-        segment along it that stays at its other end becomes longer or shorter (takes_up), and there the move stops. It is refused, with
-        nothing changed, where it reaches what keeps its place (equipment, a terminal, what is nested in or fills something that stays, what
-        another party answers for), a segment too short for it, or, with ports (ids: only what is connected to those of what moves), the
-        moved element itself again at a port that does not move so."""
-        first, along, ends, todo, parties = {e.id() for e in moved}, [], {}, list(moved), set().union(*(self.answering(e) for e in moved))
+        segment along it that stays at its other end becomes longer or shorter (takes_up), and there the move stops. Where it reaches what
+        keeps its place (equipment, a terminal, what is nested in or fills something that stays), the last straight segment before that keeps
+        its far end and gets an offset with two bends (offset_plan, 1.96.0). It is refused, with nothing changed, where there is no room for
+        one, where it reaches what another party answers for or a segment too short for it, or, with ports (ids: only what is connected to
+        those of what moves), the moved element itself again at a port that does not move so."""
+        stay = {}  # what cannot go along, since it is connected to what keeps its place, with that one's name
+        while True:
+            got = self.flow_reach(moved, d, ports, stay)
+            if got is not None:
+                break
+        along, ends, offsets = got
+        first, parties = {e.id() for e in moved}, set().union(*(self.answering(e) for e in moved))
+        self.may_go_along(along, first | {x.id() for x in along}, parties)
+        self.may_change([self.m.by_id(i) for i in ends] + [x["e"] for x in offsets], parties)
+        runs = [self.runnable(i, "what is connected") for i in ends]
+        for run, end in zip(runs, ends.values()):
+            self.stretch_run(run, end, d)
+        return along, runs + offsets
+
+    def flow_reach(self, moved, d, ports, stay):
+        """One round of flow_following: ([what goes along whole], {segment: the end that moves}, [offset_plan]), or None when an element more
+        has to stay, which is then in `stay`."""
+        first, along, ends, offsets, todo = {e.id() for e in moved}, [], {}, {}, list(moved)
         ids = set(first)
         while todo:
             e = todo.pop(0)
             for mine, port, other in self.flow_links(e):
                 if e.id() in first and ports is not None and mine.id() not in ports:
                     continue
+                if other.id() in offsets and offsets[other.id()]["held"] == port.id():
+                    raise DataspatiumError(self.TWO_WAYS % (self.full_label(other), self.full_label(e)))
                 if other.id() in ids:
                     if other.id() in first and e.id() not in first and ports is not None and port.id() not in ports:
                         raise DataspatiumError(self.TWO_WAYS % (self.full_label(e), self.full_label(other)))
@@ -14069,19 +14106,90 @@ class _Pipes:
                     if end is not None and ends.setdefault(other.id(), end) == end:
                         continue
                     ends.pop(other.id(), None)  # not along the move, or both its ends move: it goes along whole
-                elif not (other.is_a("IfcFlowFitting") or other.is_a("IfcFlowController")):
-                    raise DataspatiumError(self.KEEPS % self.full_label(other))
+                if other.id() in stay or self.stands_fast(other, ids):
+                    by = stay.get(other.id()) or self.full_label(other)
+                    if e.id() in first:
+                        raise DataspatiumError(self.KEEPS % by)
+                    plan = self.offset_plan(e, mine, d)
+                    if plan is None:
+                        stay[e.id()] = by
+                        return None
+                    offsets[e.id()] = dict(plan, held=mine.id(), by=by)
+                    along = [x for x in along if x.id() != e.id()]
+                    break
                 if not self.movable(other):
                     raise DataspatiumError("%s is connected to what moves and has no local placement to move; leave follow out" % self.full_label(other))
                 ids.add(other.id())
                 along.append(other)
                 todo.append(other)
-        self.may_go_along(along, ids, parties)
-        self.may_change([self.m.by_id(i) for i in ends], parties)
-        runs = [self.runnable(i, "what is connected") for i in ends]
-        for run, end in zip(runs, ends.values()):
-            self.stretch_run(run, end, d)
-        return along, runs
+        return along, ends, list(offsets.values())
+
+    def stands_fast(self, x, ids):
+        """Whether what is connected to what moves keeps its place: it is no segment, fitting or valve, or it is nested in or fills something
+        that stays."""
+        host = self.nest_of(x)
+        return not any(x.is_a(c) for c in ("IfcFlowSegment", "IfcFlowFitting", "IfcFlowController")) or host is not None and host.id() not in ids or bool(getattr(x, "FillsVoids", None))
+
+    # -- an offset with two bends, where a segment's one end moves and its other stays (P-1567, 1.96.0)
+    OFFSET_ANGLES = (90.0, 60.0, 45.0, 30.0, 22.5, 15.0)  # what its bends may turn; the largest there is room for
+
+    def offset_plan(self, e, held, d):
+        """The offset of a straight segment that keeps its end at the port `held` while its other end moves by d (metres): a world_run with
+        offset, {corners: the segment's points after the move, its first end first, radius, angle}; None where none can be drawn or there
+        is no room for one."""
+        if not e.is_a("IfcFlowSegment") or not self.movable(e) or self.nest_of(e) is not None or getattr(e, "HasOpenings", None):
+            return None
+        try:
+            run = self.world_run(e)
+            section = self.section(run["profile"], self.element_label(e))
+        except DataspatiumError:
+            return None
+        far = self.port_end(run, held)
+        if len(run["pts"]) != 2 or far is None or self.side_ports(run):
+            return None
+        fast, near = run["pts"][far], run["pts"][-1 - far]
+        u = _cs_unit([b - a for a, b in zip(near, fast)])
+        if u is None:
+            return None
+        gain = _cs_dot(d, u)
+        across = [c - gain * k for c, k in zip(d, u)]
+        h, long = math.hypot(*across), math.dist(near, fast) - gain
+        if h < 1e-6 or long < self.MIN_RUN:
+            return None
+        side, (_, x, y) = [c / h for c in across], self.run_frames(run["pts"], run["x"])[0]
+        reach = section["x"] if section["round"] else abs(_cs_dot(x, side)) * section["x"] + abs(_cs_dot(y, side)) * section["y"]
+        radius = round(3.0 * reach, 6)
+        for angle in self.OFFSET_ANGLES:
+            turn = math.radians(angle)
+            t, step = radius * math.tan(turn / 2.0), 0.0 if angle == 90.0 else h / math.tan(turn)
+            if h / math.sin(turn) < 2.0 * t + self.MIN_RUN or (long - step) / 2.0 < t + self.MIN_RUN:
+                continue
+            start = [a + b for a, b in zip(near, d)]
+            corners = [start, [a + b * (long - step) / 2.0 for a, b in zip(start, u)], [a - b * (long - step) / 2.0 for a, b in zip(fast, u)], list(fast)]
+            return dict(run, offset={"corners": corners[::-1] if far == 0 else corners, "radius": radius, "angle": angle})
+        return None
+
+    def follow_run(self, run):
+        """A segment of flow_following drawn as it is after the move."""
+        if run.get("offset") is None:
+            return self.write_run(run)
+        got, e = run["offset"], run["e"]
+        run = self.runnable(e.id())
+        pts, frames = got["corners"], self.run_frames(got["corners"], run["x"])
+        parts = [run]
+        for at in (1.0 / 3.0, 2.0 / 3.0):  # cut in three, so that each part has what lies on it, and laid afterwards
+            a, b = run["was"] if at < 0.5 else parts[-1]["was"]
+            point = [p + (q - p) * (at if at < 0.5 else 0.5) for p, q in zip(a, b)]
+            new, _ = self.cut_out(parts[-1], 0, point, point, True)
+            self.register(new["e"], self.container(new["e"]), ref=False)
+            parts.append(new)
+        for part, a, b, (_, x, _) in zip(parts, pts, pts[1:], frames):
+            part.update(pts=[list(a), list(b)], x=x)
+            self.write_run(part)
+        for a, b in zip(parts, parts[1:]):
+            self.insulate_like(self.make_fitting({"kind": "bend", "radius": got["radius"]}, "bend", [a, b], False), e)
+        for x in parts:
+            self.touch(x["e"])
 
     def may_go_along(self, along, ids, parties):
         """Refuse to take along what is nested in or fills something that stays, or what another party answers for."""
@@ -14205,6 +14313,9 @@ class _Pipes:
         return out if math.dist([sum(a * u[k] for a, u in zip(out, ways)) for k in range(3)], d) < 5e-4 else None
 
     def note_flow(self, along, runs):
+        for x in [x for x in runs if x.get("offset")]:
+            self.note_once("%s got an offset with two bends of %g degrees, since %s keeps its place; it is now three segments" % (self.full_label(x["e"]), x["offset"]["angle"], x["by"]))
+        runs = [x for x in runs if not x.get("offset")]
         if runs:
             self.note_once("%s became longer or shorter to stay connected to what moved" % _ifc_list([self.full_label(x["e"]) for x in runs], 10))
         for x in runs:
@@ -14312,7 +14423,10 @@ class _Pipes:
             seen |= {x.id() for x in along} | {r["e"].id() for r in runs}
             out.append((d, along, runs))
         whole = {x.id() for _, along, _ in out for x in along}
+        offset = {r["e"].id(): r["by"] for _, _, runs in out for r in runs if r.get("offset")}
         for j in joints:
+            if j["b"].id() in offset:  # the joint is its end's, and it would be cut in three
+                raise DataspatiumError(self.KEEPS % offset[j["b"].id()])
             if j["d"] is None and j["b"].id() in whole:
                 raise DataspatiumError(self.TWO_WAYS % (self.full_label(j["b"]), self.full_label(moved[0])))
         return out
@@ -14505,7 +14619,7 @@ class _Pipes:
             if along or loose:
                 self.relocate(along + loose, lambda x, plane, by=by: self.shift(x, world, by), "move")
             for run in runs:
-                self.write_run(run)
+                self.follow_run(run)
             self.note_flow(along, runs)
 
     def ends_apart(self, e, held, follow):
@@ -21376,6 +21490,10 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
     Since 1.95.0 (catalogue 1.83.0): set_approval takes requested_by_person and given_by_person, the person at the organisation or alone (put_approver). The
         coverings of IFC2X3 go with what they cover when it moves, turns or is copied (laid_round), and no step makes a sub-context beside
         its equal (sub_context).
+
+    Since 1.96.0 (catalogue 1.84.0): a move that reaches what keeps its place gives the last segment before it an offset with two bends (offset_plan);
+        create_element's and edit_element's polygons take corners with arcs, a stair of boards takes nosing, and edit_port carries a flow on
+        along a run (flow_along).
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
@@ -25500,7 +25618,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         self.relocate(moved, lambda e, plane: self.shift(e, base if e.id() in added or e.is_a("IfcPort") else plane, d), "move")
         self.set_ends(ends)
         for run in runs:
-            self.write_run(run)
+            self.follow_run(run)
         self.note_flow(along, runs)
 
     # -- walls that go with those they are joined to (1.77.0)
@@ -34781,7 +34899,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         and ObjectType, and its place (at, metres in its element's own coordinates). null keeps what it has. A connected port must still go
         with the port it is connected to (fit_ports); with connected true that port gets the counterpart in the same step: the opposite
         flow, and the same kind and system type. The connection is turned when the flow asks for it (its RelatingPort is where the flow
-        comes from), and a port with a new flow or place is aimed as create_port aims one (aim_port)."""
+        comes from), and a port with a new flow or place is aimed as create_port aims one (aim_port). With along true (1.96.0) the flow
+        goes on both ways through the run the port is on (flow_along)."""
         p = self.entity(op.get("port"))
         if not p.is_a("IfcDistributionPort"):
             raise DataspatiumError("%s must name a port (IfcDistributionPort, as create_port makes one), not the %s #%d %r" % ("port", p.is_a(), p.id(), _ifc_text(getattr(p, "Name", None)) or ""))
@@ -34809,9 +34928,12 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             raise DataspatiumError("%s is on no element with a placement, so it cannot be placed at %s; leave at null" % (self.port_label(p), list(at)))
         rel = next(iter(self.port_links(p)), None)
         other = None if rel is None else rel.RelatedPort if rel.RelatingPort == p else rel.RelatingPort
-        both = op.get("connected") is True
-        if both and other is None:
+        along = op.get("along") is True
+        if along and flow is None:
+            raise DataspatiumError("along carries a flow on through the run: give flow_direction too, or leave along null")
+        if op.get("connected") is True and other is None:
             raise DataspatiumError("%s is connected to no port; leave connected null" % self.port_label(p))
+        both = other is not None and (along or op.get("connected") is True)
         before = p.ObjectType
         if object_type:
             p.ObjectType = object_type  # USERDEFINED needs it
@@ -34860,6 +34982,54 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 self.note_once("%s now lies %.3f m from %s, which it is connected to" % (self.port_label(p), gap, self.port_label(other)))
 
     # -- two elements that meet or cross (1.85.0): IfcRelInterferesElements, IFC4 and later
+        if along:
+            self.flow_along(p)
+
+    def flow_along(self, port):
+        """The flow at a port carried on both ways through the run it is on (1.96.0): in at one end of each segment, fitting and valve with two
+        ports is out at its other, and what that is connected to gets the counterpart. It stops at a branch, whose flows it does not
+        tell, at equipment and where the run ends; the ports there have their counterpart too."""
+        first = self.port_owner(port)
+        link = next(iter(self.port_links(port)), None)
+        other = None if link is None else link.RelatedPort if link.RelatingPort == port else link.RelatingPort
+        seen, stops, turned = set(), [], []
+
+        def give(p, flow):
+            if (p.FlowDirection or "NOTDEFINED") == flow:
+                return
+            p.FlowDirection = flow
+            at = self.port_place(p)
+            if at is not None:
+                self.aim_port(p, self.port_way(self.port_owner(p), at))
+            for x in (p, self.port_owner(p)):
+                self.touch(x)
+            turned.append(self.port_owner(p))
+        for p in (port, other):
+            while p is not None:
+                x = self.port_owner(p)
+                if x is None or x.id() in seen or not any(x.is_a(c) for c in ("IfcFlowSegment", "IfcFlowFitting", "IfcFlowController")):
+                    break
+                seen.add(x.id())
+                rest = [q for q in self.own_ports(x) if q.id() != p.id()]
+                if len(rest) != 1:
+                    if len(rest) > 1:
+                        stops.append(x)
+                    break
+                out = rest[0]
+                give(out, self.OTHER_WAY.get(p.FlowDirection or "", "NOTDEFINED"))
+                link = next(iter(self.port_links(out)), None)
+                if link is None:
+                    break
+                p = link.RelatedPort if link.RelatingPort == out else link.RelatingPort
+                give(p, self.OTHER_WAY.get(out.FlowDirection or "", "NOTDEFINED"))
+                if link.RelatingPort.FlowDirection == "SINK" or link.RelatedPort.FlowDirection == "SOURCE":
+                    link.RelatingPort, link.RelatedPort = link.RelatedPort, link.RelatingPort
+        names = list(dict.fromkeys(self.full_label(x) for x in turned if x is not None and x != first))
+        if names:
+            self.note_once("the flow was carried on to %s" % _ifc_list(names, 10))
+        for x in stops:
+            self.note_once("the flow was not carried on past %s, which has more than two ports; tell which way it goes there (edit_port)" % self.full_label(x))
+
     def interferences(self, e):
         """The relationships that say an element meets or crosses another (either way round)."""
         return list({r.id(): r for k in ("InterferesElements", "IsInterferedByElements") for r in (getattr(e, k, None) or ())}.values())
@@ -38383,7 +38553,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             outline = shape.get("outline")
             if not isinstance(outline, (list, tuple)) or len(outline) < 3 or len(outline) > self.MAX_OUTLINE:
                 raise DataspatiumError("shape.outline must be three to %d [x, y] corners in metres" % self.MAX_OUTLINE)
-            out.update(outline=[_cs_xy(p, "shape.outline") for p in outline])
+            out.update(outline=self.outline_corners(outline, "shape.outline"))  # with arcs since 1.96.0
         else:
             raise DataspatiumError("shape.profile must be rectangle, circle, polygon, i, l, u, t, rectangle_hollow, circle_hollow or type")
         return out
@@ -38541,7 +38711,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         if profile is not None:
             pass  # the type's profile, shared (IfcMaterialProfileSet)
         elif shape["profile"] == "polygon":
-            profile = self.m.createIfcArbitraryClosedProfileDef("AREA", None, self.closed([(u(px), u(py)) for px, py in shape["outline"]]))
+            profile = self.m.createIfcArbitraryClosedProfileDef("AREA", None, self.outline_curve(_cs_moved(shape["outline"], lambda px, py: (u(px), u(py)))))
         else:
             profile = self.profile_def(shape, self.m.createIfcAxis2Placement2D(self.point(0.0, 0.0), None), shape.get("section"))
         if shape.get("path"):
@@ -38755,6 +38925,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         values = {"NumberOfRiser": n, "NumberOfTreads": n - len(flights), "RiserHeight": self.u(h), "TreadLength": self.u(g)}
         if build["tread"] is None:
             values["WaistThickness"] = self.u(t)
+        if build["nosing"]:
+            values["NosingLength"] = self.u(build["nosing"])
         if plan is not None:
             values.update(self.turning_values(plan))
         pset = ifcopenshell.api.pset.add_pset(self.m, product=stair, name="Pset_StairCommon")
