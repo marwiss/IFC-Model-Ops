@@ -11238,8 +11238,8 @@
       "limits": ["text_length", "type_tolerance"],
       "examples": [
         {
-          "tool": {"id": "new-10", "fill": "window", "type": null, "width": null, "height": null, "sill": 0.9, "side": null, "name": "Window 2"},
-          "operation": {"tool": "swap_fill", "id": "new-10", "fill": "window", "sill": 0.9, "name": "Window 2"}
+          "tool": {"id": "new-11", "fill": "window", "type": null, "width": null, "height": null, "sill": 0.9, "side": null, "name": "Window 2"},
+          "operation": {"tool": "swap_fill", "id": "new-11", "fill": "window", "sill": 0.9, "name": "Window 2"}
         }
       ]
     },
