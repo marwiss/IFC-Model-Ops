@@ -1018,7 +1018,7 @@ OPERATION_FIELDS = {
     "create_slab": "storey outline thickness name:200 type load_bearing status part_of slope(direction angle rise at) falls(drains fall depth underside) top",
     "create_roof": "storey shape outline pitch overhang thickness ridge base name:200 type status lower_pitch break direction pitches",
     "create_opening": "wall_id offset width height sill fill name:200 type side depth diameter",
-    "create_element": "storey ifc_class predefined_type object_type:200 name:200 at z rotation shape(profile x y radius path outline wall flange fillet section depth along line outer_fillet edge_radius bend alignment(id from to offset_lateral offset_vertical follow)) stair(risers riser_height tread_length width thickness landing turn first angle rise max_riser end tread_thickness riser_thickness stringers(thickness depth sides) spiral(inner_radius outer_radius angle column) winders) part_of host type curtain(start end height base bays bay_width rows row_height) part_names(panel:60 mullion:60 transom:60) ramp(length rise width thickness landing) railing(path height rail spacing panel sides inset wall(side distance start end rise)) nested_in ports(flow system_type)",
+    "create_element": "storey ifc_class predefined_type object_type:200 name:200 at z rotation shape(profile x y radius path outline wall flange fillet section depth along line outer_fillet edge_radius bend alignment(id from to offset_lateral offset_vertical follow)) stair(risers riser_height tread_length width thickness landing turn first angle rise max_riser end tread_thickness riser_thickness stringers(thickness depth sides) spiral(inner_radius outer_radius angle column) winders) part_of host type curtain(start end height base bays bay_width rows row_height) part_names(panel:60 mullion:60 transom:60) ramp(length rise width thickness landing) railing(path height rail spacing panel sides inset start end wall(side distance start end rise)) nested_in ports(flow system_type)",
     "create_spaces": "storey rooms(at index name:200 long_name:200 number:60 room_type:200 external outline) height default_name",
     "split_space": "id rooms(number:60 name:200)",
     "join_spaces": "ids",
@@ -1027,7 +1027,7 @@ OPERATION_FIELDS = {
     "remove_classification": "ids materials profiles system code name",
     "assign": "ids storey material category container",
     "set_material": "material category density resource(library version:200 date library_uri code name:200 uri) rename:200 description:200",
-    "edit_element": "id name:200 start end outline thickness height width diameter offset sill base pitch overhang type slant through pitches slope(direction angle rise at) depth stair(risers riser_height tread_length thickness landing turn first angle rise max_riser tread_thickness riser_thickness stringers(thickness depth sides) spiral(inner_radius outer_radius angle column) winders) heights top shape(profile x y radius wall flange fillet section depth line outer_fillet edge_radius) falls(drains fall depth underside) level follow straight railing(path height rail spacing wall(side distance start end rise))",
+    "edit_element": "id name:200 start end outline thickness height width diameter offset sill base pitch overhang lower_pitch break type slant through pitches slope(direction angle rise at) depth stair(risers riser_height tread_length thickness landing turn first angle rise max_riser tread_thickness riser_thickness stringers(thickness depth sides) spiral(inner_radius outer_radius angle column) winders) heights top shape(profile x y radius wall flange fillet section depth line outer_fillet edge_radius) falls(drains fall depth underside) level follow straight railing(path height rail spacing wall(side distance start end rise))",
     "transform_elements": "ids dx dy dz follow",
     "delete_elements": "ids confirm contents container",
     "set_site": "latitude longitude elevation crs eastings northings rotation site_name:200 vertical_datum:60",
@@ -1134,7 +1134,7 @@ OPERATION_FIELDS = {
     "move_opening": "id wall_id offset sill",
     "flip_fill": "ids flip",
     "swap_fill": "id fill type width height sill side name:200",
-    "update_coverings": "ids height under_slab",
+    "update_coverings": "ids height under_slab from_foot",
     "set_constituents": "set name:200 description:200 constituents(name:200 material fraction category:200 description:200) ids",
     "set_shape_aspect": "id name:200 description:200 items remove",
     "set_surface_texture": "id image extent(origin width height rotation) coordinates repeat remove",
@@ -2944,7 +2944,7 @@ class _SolidForms:
 
     def gable_sides(self, ring, shape, ridge=None):
         """The sides of a right-angled outline (roof_ring) that a gable or gambrel roof ends in with a gable, by index from the side after the
-        first corner: of a rectangle the two shorter ones, or those across `ridge` (x or y); of one with inner corners the end of each wing,
+        first corner: of a rectangle the two shorter ones, or those across `ridge` (x, y or a direction in degrees); of one with inner corners the end of each wing,
         a side between two outer corners beside a side with an inner one, the shorter of two such beside each other. Refused for an
         outline whose wings and ends that does not tell."""
         n = len(ring)
@@ -2958,8 +2958,8 @@ class _SolidForms:
         inner = [c * way < 0 for c in cross]
         if not any(inner):
             if ridge is not None:
-                along = 0 if ridge == "x" else 1
-                first = max((0, 1), key=lambda i: abs(sides[i][1 - along]) / size[i])
+                a = math.radians({"x": 0.0, "y": 90.0}.get(ridge, ridge))
+                first = max((0, 1), key=lambda i: abs(math.cos(a) * sides[i][1] - math.sin(a) * sides[i][0]) / size[i])
             else:
                 first = 0 if size[0] < size[1] else 1
             return {first, first + 2}
@@ -2975,14 +2975,14 @@ class _SolidForms:
             raise DataspatiumError("the outline has no wing that ends between two outer corners, so a %s roof has no gable there; make a hip or mansard roof" % shape)
         return ends
 
-    def outline_faces(self, op, pts, shape, pitch, overhang, ridge):
+    def outline_faces(self, op, pts, shape, pitch, overhang, ridge, gables=None):
         """create_roof's faces over an outline as pitched_faces gives them: a hip roof's or a mansard's from every side, a gable roof's or a
         gambrel's from the sides that are not gable_sides. A gambrel and a mansard (tiered) are parted at the break, `break` metres in
-        from the eaves, the lower face at lower_pitch and the upper at pitch, so that neighbours meet in one line at one height."""
+        from the eaves, the lower face at lower_pitch and the upper at pitch, so that neighbours meet in one line at one height. gables: the sides that end in a gable, where they are known."""
         ring = self.roof_ring(pts)
         if len(ring) < 3:
             raise DataspatiumError("the roof's outline must be a polygon that does not cross itself, of at least 0.01 m²")
-        gables = self.gable_sides(ring, shape, ridge) if shape in ("gable", "gambrel") else ()
+        gables = gables if gables is not None else self.gable_sides(ring, shape, ridge) if shape in ("gable", "gambrel") else ()
         tiered = shape in ("gambrel", "mansard")
         square = self.squared(ring)
         if square is not None and abs(square[0]) > 1e-9:  # drawn along its own axes, where its corners are right to the last digit, and turned back
@@ -3772,7 +3772,8 @@ class _SolidForms:
         """A roof of create_roof's form over any outline as edit_element reads it, from its slabs' faces: {"S", "rel": its placement in
         the storey, "slabs", "faces": per slab (fall, pitch in degrees, its face in the plan (shapely), its plane's k in fall . p + z /
         tan = k), "shape": gable, hip (also one with a pitch per side), shed or flat, "outline", "pitches" for a hip roof, "pitch",
-        "overhang", "thickness", "direction"}, in metres in the roof's own coordinates; else the refusal of cannot."""
+        "overhang", "thickness", "direction"}, in metres in the roof's own coordinates; else the refusal of cannot. A gambrel or mansard roof
+        (P-1468) has "pitch" of its upper faces, "lower_pitch", "break" and "gables", the sides of the outline without a face."""
         from shapely.geometry import Polygon
         from shapely.ops import unary_union
         s, why = self.scale, None
@@ -3784,10 +3785,9 @@ class _SolidForms:
         shape = self.roof_shape(roof)
         if rel is None or abs(rel[2][2] - 1.0) > 1e-6:
             why = "it is in no storey, or its placement cannot be read"
-        elif shape in ("gambrel", "mansard"):
-            why = "it has two pitches, so edit_element only lifts it (base)"
         elif not slabs:
             why = "it has no roof slabs"
+        tiered = shape in ("gambrel", "mansard")
         faces, thick, curved = [], [], None
         for slab in slabs if why is None else ():
             _, item = self.body_item(slab)
@@ -3810,6 +3810,9 @@ class _SolidForms:
             thick.append(float(item.Depth) * abs(d[2]) * s)
         if why is None and max(thick) - min(thick) > 0.0005:
             why = "its slabs are not of one thickness"
+        lower, upper = max((f[1] for f in faces), default=0.0), min((f[1] for f in faces), default=0.0)
+        if why is None and tiered and (upper < 0.01 or lower - upper < 0.01 or any(min(f[1] - upper, lower - f[1]) > 0.01 for f in faces)):
+            why = "its faces are not of two pitches"
         if why is None:
             if shape is None or shape in ("gable", "hip") and len(faces) < 2:
                 shape = "hip"
@@ -3862,6 +3865,18 @@ class _SolidForms:
                 pitches.append(next((round(p, 6) for f, p, _, k in faces if f and f[0] * out[0] + f[1] * out[1] > 0.99999 and abs(out[0] * a[0] + out[1] * a[1] - k) < 0.002), None))
             if len({p for p in pitches if p is not None}) == 0:
                 raise self.cannot(roof, "its faces do not rise from the sides of its outline", "create_roof")
+        if tiered:  # the sides without a lower face are gables, and a lower face ends at the break
+            steep, size = [f for f in faces if f[1] > (lower + upper) / 2.0], [math.dist(a, b) for a, b in zip(ring, ring[1:] + ring[:1])]
+            out = [((b[1] - a[1]) / d, -(b[0] - a[0]) / d) for a, b, d in zip(ring, ring[1:] + ring[:1], size)]
+            gables = {i for i, (a, n) in enumerate(zip(ring, out)) if not any(f[0] * n[0] + f[1] * n[1] > 0.99999 and abs(n[0] * a[0] + n[1] * a[1] - k) < 0.002 for f, _, _, k in steep)}
+            inset = max(k - f[0] * x - f[1] * y for f, _, region, k in steep for x, y in region.exterior.coords)
+            if len(gables) == len(ring) or inset <= 0 or shape == "mansard" and gables:
+                raise self.cannot(roof, "its faces do not rise from the sides of its outline", "create_roof")
+            f = steep[0][0]
+            one = shape == "gambrel" and all(abs(g[0][0] * f[1] - g[0][1] * f[0]) < 1e-4 for g in steep)
+            return {"S": S, "rel": rel, "slabs": slabs, "faces": faces, "shape": shape, "outline": ring, "pitches": None, "pitch": round(upper, 6), "lower_pitch": round(lower, 6),
+                    "break": round(inset, 5), "gables": gables, "overhang": overhang, "thickness": thick[0], "direction": (math.degrees(math.atan2(f[1], f[0])) + 90.0) % 180.0 if one else None,
+                    "base": rel[3][2] * s}
         fall = faces[0][0]
         direction = None if shape in ("hip", "flat") or not fall else math.degrees(math.atan2(fall[1], fall[0])) % 360.0 if shape == "shed" else (math.degrees(math.atan2(fall[1], fall[0])) + 90.0) % 180.0
         return {"S": S, "rel": rel, "slabs": slabs, "faces": faces, "shape": shape, "outline": ring, "pitches": pitches, "pitch": 0.0 if shape == "flat" else round(faces[0][1], 6),
@@ -3872,7 +3887,8 @@ class _SolidForms:
         along x and y: its faces are made anew over the outline as create_roof makes them, the IfcRoof keeps its GlobalId and each
         slab that has a new face its own (the one in the same plane, else that falls the same way), further faces become new slabs with
         the type of the others, and slabs without a face go. Openings stay where they lie in the plan, in the slab that is there now;
-        dormers stay where they stand, and are refused when the face under them changes."""
+        dormers stay where they stand, and are refused when the face under them changes. A gambrel or mansard roof also takes lower_pitch and
+        break (P-1468), and keeps the way its ridge runs."""
         import ifcopenshell.util.element as el
         from shapely.geometry import MultiPoint, Point, Polygon
         p, s = self.roof_plan(roof), self.scale
@@ -3912,6 +3928,10 @@ class _SolidForms:
             made = [((0.0, -1.0), self.flat_outline_over(ring, overhang), 0.0)]
         elif shape == "hip":
             made = self.pitched_faces({"pitches": pitches}, ring, overhang)
+        elif shape in ("gambrel", "mansard"):
+            own = op.get("outline") is None
+            made = self.outline_faces({k: op[k] if op.get(k) is not None else p[k] for k in ("lower_pitch", "break")}, ring, shape, pitch, overhang,
+                                      p["direction"] if len(self.roof_ring(ring)) == 4 else None, p["gables"] if own else None)
         else:
             poly = self.roof_outline(ring, shape, (0.0, 0.0))
             made = self.outline_faces(op, ring, shape, pitch, overhang, None) if poly is None else [
@@ -3930,9 +3950,10 @@ class _SolidForms:
                 return a[0] is b[0]
             return a[0][0] * b[0][0] + a[0][1] * b[0][1] > 1.0 - 1e-8 and abs(a[1] - b[1]) < 0.001 and abs(a[3] - b[3]) < 0.001
         dot = lambda a, b: 1.0 if a[0] is None or b[0] is None else a[0][0] * b[0][0] + a[0][1] * b[0][1]
-        pairs = sorted(((same(a, b), round(dot(a, b), 3), a[2].intersection(b[2]).area, -i, -j) for i, a in enumerate(p["faces"]) for j, b in enumerate(new)), reverse=True)
+        middle = (p["pitch"] + p.get("lower_pitch", 90.0)) / 2.0, (min(f[1] for f in new) + (max(f[1] for f in new) if "lower_pitch" in p else 90.0)) / 2.0
+        pairs = sorted(((same(a, b), round(dot(a, b), 3), (a[1] > middle[0]) == (b[1] > middle[1]), a[2].intersection(b[2]).area, -i, -j) for i, a in enumerate(p["faces"]) for j, b in enumerate(new)), reverse=True)
         keeps, taken = {}, set()
-        for _, _, _, i, j in pairs:
+        for *_, i, j in pairs:
             if -i not in taken and -j not in keeps:
                 keeps[-j] = -i
                 taken.add(-i)
@@ -6825,6 +6846,8 @@ class _Handrails:
         wall = rl.get("wall") if rl.get("wall") is not None else {}
         if not isinstance(wall, dict) or any(k not in ("side", "distance", "start", "end", "rise") for k in wall):
             raise DataspatiumError("railing.wall must be {side, distance, start, end, rise}, with null for what is left to the core")
+        if any(rl.get(k) is not None for k in ("start", "end")):
+            raise DataspatiumError("railing.start and railing.end are for a railing along a stair; a handrail along a wall has its ends in railing.wall")
         if any(rl.get(k) is not None for k in ("panel", "sides", "inset")):
             raise DataspatiumError("railing.panel is for a railing along an edge, and railing.sides and railing.inset for one along a stair; a handrail along a wall takes path, height, rail, spacing and wall")
         was = was or dict(self.HANDRAIL, side="left", start="wall", end="wall", rise=0.0, path=None)
@@ -8446,7 +8469,8 @@ class _CoveringFits:
         underside `height` metres above the floor, under the lowest slab with under_slab, or else where it is, lowered when it would reach
         past the slab or the room's top; with the thickness of their layers, and their base quantities. A wall's cladding (or a wall, whose
         claddings are taken) is fitted to the wall on the side it lies on (refit_cladding), and insulation or a membrane, or a slab with
-        them, to the slab (refit_on_slab, 1.78.0). They are fitted once more after the
+        them, to the slab (refit_on_slab, 1.78.0). A cladding that began at the foot of a wall whose foot the change set lowered goes down with
+        it, and with from_foot each begins at its wall's foot (P-1470). They are fitted once more after the
         change set's rooms have followed their walls (fit_coverings)."""
         height = None if op.get("height") is None else _cs_num(op, "height", positive=True)
         under = op.get("under_slab")
@@ -8456,6 +8480,9 @@ class _CoveringFits:
             raise DataspatiumError("give height or under_slab, not both")
         if height is not None and height > self.MAX_DEPTH:
             raise DataspatiumError("height is at most %g m" % self.MAX_DEPTH)
+        foot = op.get("from_foot")
+        if foot not in (None, True, False):
+            raise DataspatiumError("from_foot must be true, false or null")
         found = {}
         for e in self.elements(op):
             if e.is_a("IfcSpace"):
@@ -8475,22 +8502,25 @@ class _CoveringFits:
             found.update((c.id(), c) for c in mine)
         if (height is not None or under) and not any(self.covering_kind(c) == "CEILING" or under and self.covering_kind(c) == "CLADDING" for c in found.values()):
             raise DataspatiumError("height and under_slab are for ceilings, and none is given; a flooring lies on the room's floor and a cladding on its wall")
+        if foot and not any(self.covering_kind(c) == "CLADDING" and self.covered_space(c) is None for c in found.values()):
+            raise DataspatiumError("from_foot is for claddings on walls, and none is given")
         self.join_now()
-        ctx = self.bound_context()
+        ctx = dict(self.bound_context(), from_foot=foot)
         plans = [self.covering_plan(c, height, under, ctx) for c in found.values()]
         same = [plan["e"] for plan in plans if not self.lay_covering(plan)]
         if same:
             on = {"slab" if self.covering_kind(c) in self.SLAB_COVERINGS else "wall" if self.covering_kind(c) == "CLADDING" and self.covered_space(c) is None else "room" for c in same}
             self.notes.append("%d covering%s fitted the %s already: %s" % (len(same), "" if len(same) == 1 else "s", " or the ".join(sorted(on)), ", ".join(self.element_label(c) for c in same[:10])))
         for i in found:
-            self.fitted[i] = (height, under)
+            self.fitted[i] = (height, under, foot)
 
     def fit_coverings(self):
         """After the rooms have followed their walls: the coverings update_coverings named fitted to them as they are then."""
         if not self.fitted:
             return
         ctx = self.bound_context()
-        for i, (height, under) in self.fitted.items():
+        for i, (height, under, foot) in self.fitted.items():
+            ctx["from_foot"] = foot
             try:
                 c = self.m.by_id(i)
             except Exception:
@@ -8546,7 +8576,8 @@ class _CoveringFits:
     def refit_cladding(self, c, wall, under, ctx):
         """covering_plan of a wall's cladding (1.76.0): covering_wall's plan on the side of the wall it lies on, as thick as its layers
         or as it is, from its lower to its upper edge but never past the wall's body, up under the roof a wall extended to one reaches
-        when it followed the roof already, and with under_slab to the wall's whole height."""
+        when it followed the roof already, and with under_slab to the wall's whole height; from the wall's foot when it began at the one the wall had before this change set lowered it,
+        or with from_foot."""
         label, m, rep = self.full_label(c), _cs_placement(getattr(c, "ObjectPlacement", None)), getattr(c, "Representation", None)
         f, items = self.arc_frame(wall) or self.wall_frame(wall), self.solids_of(c)
         rel = _cs_compose(_cs_invert(_cs_placement(wall.ObjectPlacement)), m) if m is not None and self.movable(c) else None
@@ -8596,7 +8627,8 @@ class _CoveringFits:
         if lean:  # up along the lean, as heights on the face
             on = (near if side == "left" else far) * sin
             bottom, top = bottom * cos - on, top * cos - on
-        base = (bottom + lift) * s if bottom > low + tol else None
+        began = any(abs(bottom + lift - z) < tol for z in self.wall_feet.get(wall.id(), ()))  # at the foot the wall had (P-1470)
+        base = (bottom + lift) * s if bottom > low + tol and not began and not ctx.get("from_foot") else None
         upper = (top + lift) * s if top < high - tol and not under else None
         if (bottom if base is not None else low) > (top if upper is not None else high) - self.u(0.01):
             raise DataspatiumError("%s begins at or above the top of its wall %s, so nothing of it is left on the wall" % (label, self.element_label(wall)))
@@ -19223,6 +19255,15 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
     and changed behaviours:
         follow of edit_element, for a pipe that turns, gives a bend its new angle and puts one in where two ran on in one line.
         set_properties writes a bounded value of a set point alone (IFC4 and later).
+
+    Since the version after 1.89.0, with no new operation, new fields:
+        lower_pitch and break of edit_element, for a gambrel or mansard roof, whose other measures and outline change too (reshape_roof).
+        from_foot of update_coverings: a cladding from its wall's foot (refit_cladding).
+        start and end of create_element's railing along a stair: floor, wall or open (stair_railing_shape).
+    and changed behaviours:
+        edit_element changes the pitch and overhang of a roof with dormers, which follow the new face (refit_dormer).
+        mirror_elements makes a roof with its parts its exact mirror image (mirror_roof).
+        update_coverings takes a cladding down with the foot of its wall, when the change set lowered it (wall_feet).
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
@@ -19286,6 +19327,7 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         self.rejoin = set()  # ids of walls whose joins edit_element or transform_elements undid, for join_walls
         self.moved = {}  # wall id -> (axis, thickness) before the change set first moved or resized it, for fit_spaces
         self.slid = set()  # ids of doors and windows that moved along a wall that stayed, for fit_spaces
+        self.wall_feet = {}  # wall id -> the feet (file units above the storey) it had before edit_element moved its foot, for refit_cladding (P-1470)
         self.fill_sizes = {}  # (width, height) in metres of the door and window types this change set defines, by STEP id
         self.opened = []  # per deleted wall the ids of the spaces it bounded, for tell_rooms (1.69.0)
         self.unbounded = set()  # ids of spaces a deleted element bounded, whose other faces space_boundaries writes anew
@@ -19298,7 +19340,7 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         self.bevels = {}  # (wall id, end) -> whether a mitred end of the wall was moved, and so cut square, for note_bevels
         self._outdoors = set()  # the walls round the outdoor spaces that create_spaces makes (external, P-411)
         self.port_copies = {}  # {(the copy's id, a port's id): the port's copy on it} (place_ports, P-289)
-        self.fitted = {}  # covering id -> (height, under_slab) of update_coverings, fitted again after the rooms (fit_coverings, 1.60.0)
+        self.fitted = {}  # covering id -> (height, under_slab, from_foot) of update_coverings, fitted again after the rooms (fit_coverings, 1.60.0)
         self.repairs = []  # what each repair of an imported file found, changed and left (repaired, catalogue 1.48.0)
 
     # -- units, lookups and bookkeeping
@@ -20813,8 +20855,6 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         span = L if along_y else W
         origin = rel[3][0] * s_ if along_y else rel[3][1] * s_
         c = (_cs_num(op, "center") - origin) if op.get("center") is not None else span / 2.0
-        P = math.radians(f["pitch"])
-        tanP, lift = math.tan(P), f["thickness"] / math.cos(P)
         pitch = _cs_num(op, "pitch", 35.0 if shape == "gable" else 10.0, unit="degrees")
         if shape == "gable" and not 5.0 <= pitch <= 75.0:
             raise DataspatiumError("a gable dormer's pitch must be 5 to 75 degrees")
@@ -20834,20 +20874,7 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
             raise DataspatiumError("width must leave at least 0.3 m between the cheek walls (%g m thick)" % wall)
         hw = width / 2.0
 
-        def ztop(v):  # the roof's surface above the eaves, v metres in from the wall line
-            return v * tanP + lift
-        zb, ze = ztop(setback), ztop(setback) + height
-        if shape == "gable":
-            zr = ze + hw * tanq
-            back = (zr - lift) / tanP  # where the ridge meets the roof
-            end = setback + height / tanP  # where the cheeks' tops meet it
-        else:
-            back = end = setback + height / (tanP - tanq)
-        if end < setback + wall + 0.05:
-            raise DataspatiumError("the dormer is too low for its walls: give a greater height")
-        for u, v in ((c - hw, setback), (c + hw, setback), (c - hw, end), (c + hw, end), (c, back)):
-            if not _cs_in_convex(poly, self.dormer_xy(side, L, W, u, v)):
-                raise DataspatiumError("the dormer does not fit on the roof's face toward %s: keep it below the ridge and between the face's hips or ends; make it narrower or lower, or move center" % side)
+        g = self.dormer_form(f, side, shape, c, q, width, height, setback, overhang, wall)
         storey = self.container(host)
         name = op.get("name") or "Dormer"
         dormer = self.root("IfcRoof", name)
@@ -20860,26 +20887,8 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
             self.predefined(dormer, kind)
         self.register(dormer, storey)
         ax, ay = (1.0, 0.0) if along_y else (0.0, 1.0)  # u's direction in the roof's plane
-        xy = lambda u, v: self.dormer_xy(side, L, W, u, v)  # noqa: E731
-        parts, o = [], overhang
-        if shape == "gable":
-            def vmeet(d):  # where the dormer's face, d in from the ridge, meets the roof's surface
-                return (zr - d * tanq - lift) / tanP
-            if vmeet(hw + o) <= setback - o + 0.01:
-                raise DataspatiumError("the dormer's overhang reaches the roof's surface before its eaves: give a smaller overhang")
-            faces = []
-            for k in (-1.0, 1.0):
-                pts = [(c, setback - o, zr), (c + k * (hw + o), setback - o, zr - (hw + o) * tanq),
-                       (c + k * (hw + o), vmeet(hw + o), zr - (hw + o) * tanq), (c, vmeet(0.0), zr)]
-                faces.append(((k * ax, k * ay), pts))
-        else:
-            def zs(v):
-                return ze + (v - setback) * tanq
-            pts = [(c - hw - o, setback - o, zs(setback - o)), (c + hw + o, setback - o, zs(setback - o)),
-                   (c + hw + o, back, zs(back)), (c - hw - o, back, zs(back))]
-            faces = [(fall, pts)]
-        for i, (fl, pts) in enumerate(faces):
-            corners = [xy(u, v) + (z,) for u, v, z in pts]
+        parts = []
+        for i, (fl, corners) in enumerate(g["faces"]):
             s = self.root("IfcSlab", "%s %d" % (name, i + 1))
             s.ObjectPlacement = self.placement(dormer.ObjectPlacement, 0, 0, 0)
             s.Representation = self.shape(self.face_solid(corners, fl, q, thickness))
@@ -20887,9 +20896,8 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
             parts.append(s)
         # The front wall: create_wall's form (a box on its axis, with the axis as 'Axis'), so create_opening can put a window in it;
         # a gable dormer's wall has the gable's triangle above it as a second solid.
-        fx, fy = xy(c - hw, setback + wall / 2.0)
         front = self.root("IfcWall", "%s front wall" % name)
-        front.ObjectPlacement = self.placement(dormer.ObjectPlacement, self.u(fx), self.u(fy), self.u(zb), ax, ay)
+        front.ObjectPlacement = self.placement(dormer.ObjectPlacement, *(self.u(v) for v in g["front"]), ax, ay)
         front.Representation = self.box(self.u(width), self.u(wall), self.u(height), 0, -self.u(wall) / 2.0, 0)
         if shape == "gable":
             tri = [(0.0, -wall / 2.0, height), (hw, -wall / 2.0, height + hw * tanq), (width, -wall / 2.0, height)]
@@ -20899,14 +20907,8 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         front.Representation.Representations = list(front.Representation.Representations) + [self.m.createIfcShapeRepresentation(self.wall_axis_context(), "Axis", "Curve2D", [line])]
         self.predefined(front, "SOLIDWALL")
         parts.append(front)
-        for k in (-1.0, 1.0):  # the cheek walls, from behind the front wall back to where they meet the roof, thick inward
-            u = c + k * hw
-            v0 = setback + wall
-            top0 = ze if shape == "gable" else ze + wall * tanq
-            top1 = ze if shape == "gable" else ze + (end - setback) * tanq
-            pts = [xy(u, v0) + (ztop(v0),), xy(u, v0) + (top0,), xy(u, end) + (top1,)]
-            n = (-k * ax, -k * ay, 0.0)
-            cheek = self.root("IfcWall", "%s cheek wall %d" % (name, 1 if k < 0 else 2))
+        for i, (pts, n) in enumerate(g["cheeks"]):  # the cheek walls, from behind the front wall back to where they meet the roof, thick inward
+            cheek = self.root("IfcWall", "%s cheek wall %d" % (name, i + 1))
             cheek.ObjectPlacement = self.placement(dormer.ObjectPlacement, 0, 0, 0)
             cheek.Representation = self.shape(self.plane_solid(pts, n, _cs_cross((0.0, 0.0, 1.0), n), wall))
             self.predefined(cheek, "SOLIDWALL")
@@ -20916,12 +20918,9 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         for e in parts:
             self.register(e, storey, ref=False)
         # The hole in the roof's face between the cheeks, from the front wall back to where the dormer meets the roof.
-        (x0, y0), (x1, y1) = xy(c - hw + wall, setback), xy(c + hw - wall, end)
-        bx0, by0, bx1, by1 = min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)
-        z0 = setback * tanP - 0.1
         opening = self.root("IfcOpeningElement", "%s opening" % name)
         opening.ObjectPlacement = self.placement(slab.ObjectPlacement, 0, 0, 0)
-        opening.Representation = self.box(self.u(bx1 - bx0), self.u(by1 - by0), self.u(ztop(end) + 0.1 - z0), self.u(bx0), self.u(by0), self.u(z0))
+        opening.Representation = self.box(*(self.u(v) for v in g["hole"]))
         self.predefined(opening, "OPENING")
         ifcopenshell.api.feature.add_feature(self.m, feature=opening, element=slab)
         self.register(opening, storey, ref=False)
@@ -20945,6 +20944,145 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
                 if e.is_a("IfcWindow") and storey is not None:
                     self.contain(e, storey)
             self.n_created = n0
+
+    def dormer_form(self, f, side, shape, c, q, width, height, setback, overhang, wall):
+        """Where the parts of a dormer lie on a roof (roof_frame's f), in metres in the roof's placement: {"faces": per roof slab the direction
+        it falls and its underside, "front": the front wall's origin, "cheeks": per cheek wall its outer side and the direction it is thick
+        toward, "hole": the opening's box (its size, then its lower corner)}; refused where it does not fit on the face."""
+        L, W, fall = f["length"], f["width"], self.DORMER_SIDES[side]
+        poly = next(corners for fl, corners in _cs_roof_faces(f["shape"], L, W, 0.0, f["ridge"]) if fl == fall)
+        P, tanq, hw, o = math.radians(f["pitch"]), math.tan(q), width / 2.0, overhang
+        tanP, lift = math.tan(P), f["thickness"] / math.cos(P)
+        ax, ay = (1.0, 0.0) if side in ("-y", "+y") else (0.0, 1.0)
+
+        def ztop(v):  # the roof's surface above the eaves, v metres in from the wall line
+            return v * tanP + lift
+        zb, ze = ztop(setback), ztop(setback) + height
+        if shape == "gable":
+            zr = ze + hw * tanq
+            back = (zr - lift) / tanP  # where the ridge meets the roof
+            end = setback + height / tanP  # where the cheeks' tops meet it
+        else:
+            back = end = setback + height / (tanP - tanq)
+        if end < setback + wall + 0.05:
+            raise DataspatiumError("the dormer is too low for its walls: give a greater height")
+        for u, v in ((c - hw, setback), (c + hw, setback), (c - hw, end), (c + hw, end), (c, back)):
+            if not _cs_in_convex(poly, self.dormer_xy(side, L, W, u, v)):
+                raise DataspatiumError("the dormer does not fit on the roof's face toward %s: keep it below the ridge and between the face's hips or ends; make it narrower or lower, or move center" % side)
+        xy = lambda u, v: self.dormer_xy(side, L, W, u, v)  # noqa: E731
+        if shape == "gable":
+            def vmeet(d):  # where the dormer's face, d in from the ridge, meets the roof's surface
+                return (zr - d * tanq - lift) / tanP
+            if vmeet(hw + o) <= setback - o + 0.01:
+                raise DataspatiumError("the dormer's overhang reaches the roof's surface before its eaves: give a smaller overhang")
+            faces = []
+            for k in (-1.0, 1.0):
+                pts = [(c, setback - o, zr), (c + k * (hw + o), setback - o, zr - (hw + o) * tanq),
+                       (c + k * (hw + o), vmeet(hw + o), zr - (hw + o) * tanq), (c, vmeet(0.0), zr)]
+                faces.append(((k * ax, k * ay), pts))
+        else:
+            def zs(v):
+                return ze + (v - setback) * tanq
+            pts = [(c - hw - o, setback - o, zs(setback - o)), (c + hw + o, setback - o, zs(setback - o)),
+                   (c + hw + o, back, zs(back)), (c - hw - o, back, zs(back))]
+            faces = [(fall, pts)]
+        cheeks = []
+        for k in (-1.0, 1.0):
+            u = c + k * hw
+            v0 = setback + wall
+            top0 = ze if shape == "gable" else ze + wall * tanq
+            top1 = ze if shape == "gable" else ze + (end - setback) * tanq
+            cheeks.append(([xy(u, v0) + (ztop(v0),), xy(u, v0) + (top0,), xy(u, end) + (top1,)], (-k * ax, -k * ay, 0.0)))
+        (x0, y0), (x1, y1) = xy(c - hw + wall, setback), xy(c + hw - wall, end)
+        z0 = setback * tanP - 0.1
+        return {"faces": [(fl, [xy(u, v) + (z,) for u, v, z in pts]) for fl, pts in faces], "front": xy(c - hw, setback + wall / 2.0) + (zb,), "cheeks": cheeks,
+                "hole": (abs(x1 - x0), abs(y1 - y0), ztop(end) + 0.1 - z0, min(x0, x1), min(y0, y1), z0)}
+
+    def dormer_measures(self, dormer, roof, f):
+        """A dormer of create_dormer's form read from its parts (P-1468): the arguments of dormer_form with its slabs' thickness, its parts and
+        the opening under it, for refit_dormer; else a refusal."""
+        s, back = self.scale, _cs_invert(_cs_placement(roof.ObjectPlacement))
+        inside = lambda x: [tuple(c * s for c in _cs_at(back, q)) for q in self.world_points(x)]
+        level = lambda x: self.movable(x) and all(abs(a - (1.0 if i == j else 0.0)) < 1e-6 for i, r in enumerate(_cs_compose(back, _cs_placement(x.ObjectPlacement))) for j, a in enumerate(r[:3]))
+        parts = self.direct_parts(dormer)
+        slabs, walls = [x for x in parts if x.is_a("IfcSlab")], [x for x in parts if x.is_a("IfcWall")]
+        fronts = [w for w in walls if self.movable(w) and not level(w)]
+        cheeks = [w for w in walls if level(w)]
+        shape = self.roof_shape(dormer)
+        refusal = DataspatiumError("dormer %s on roof %s is not of the form create_dormer gives it, so it would not follow new faces: delete it first, or change only base, which lifts it with the roof"
+                                   % (self.element_label(dormer), self.element_label(roof)))
+        if shape not in ("gable", "shed") or len(slabs) != (2 if shape == "gable" else 1) or len(fronts) != 1 or len(cheeks) != 2 or not all(level(x) for x in slabs + [dormer]):
+            raise refusal
+        front, points = fronts[0], inside(fronts[0])
+        turned = _cs_compose(back, _cs_placement(front.ObjectPlacement))[0]
+        along_y = abs(turned[0]) > 0.5
+        mean = lambda pts, k: sum(p[k] for p in pts) / max(1, len(pts))
+        k = 1 if along_y else 0  # the coordinate in from the eaves
+        inward = mean([p for w in cheeks for p in inside(w)], k) > mean(points, k)
+        side = ("-" if inward else "+") + ("y" if along_y else "x")
+        us = [p[1 - k] for p in points]
+        vs = [p[k] if inward else f["width" if along_y else "length"] - p[k] for p in points]
+        zs = sorted({round(p[2], 5) for p in points})
+        zs = [z for i, z in enumerate(zs) if not i or z - zs[i - 1] > 1e-3]
+        items = [self.body_item(x)[1] for x in slabs + cheeks]
+        if len(zs) < 2 or any(i is None or i.is_a() != "IfcExtrudedAreaSolid" for i in items):
+            raise refusal
+        n = _cs_axes(items[0].Position)[2]
+        q, c = math.atan2(math.hypot(n[0], n[1]), n[2]), (min(us) + max(us)) / 2.0
+        reach = max(abs(p[1 - k] - c) for x in slabs for p in inside(x))
+        m = {"side": side, "shape": shape, "c": c, "q": q, "width": max(us) - min(us), "height": zs[1] - zs[0], "setback": min(vs), "wall": max(vs) - min(vs)}
+        m["overhang"] = max(0.0, reach - m["width"] / 2.0)
+        try:
+            g = self.dormer_form(f, **m)
+        except (DataspatiumError, StopIteration, ZeroDivisionError):
+            raise refusal
+        corners = [inside(x) for x in slabs + cheeks]
+        near = lambda want, have: all(min(math.dist(p, r) for r in have) < 0.003 for p in want)
+        order = []
+        for want, have in [(pts, range(len(slabs))) for _, pts in g["faces"]] + [(pts, range(len(slabs), len(items))) for pts, _ in g["cheeks"]]:
+            j = next((j for j in have if j not in order and near(want, corners[j])), None)
+            if j is None:
+                raise refusal
+            order.append(j)
+        host = [(o, w) for x in f["faces"] for r in (getattr(x["slab"], "HasOpenings", None) or ()) for o in [r.RelatedOpeningElement] for w in [inside(o)] if w]
+        lo, size = g["hole"][3:5], g["hole"][:2]
+        hole = next((o for o, w in host if max(abs(min(p[i] for p in w) - lo[i]) + abs(max(p[i] for p in w) - lo[i] - size[i]) for i in (0, 1)) < 0.004 and self.direct_parts(o) == []), None)
+        if hole is None:
+            raise refusal
+        d = _cs_unit([float(v) for v in items[0].ExtrudedDirection.DirectionRatios])
+        ordered = [(slabs + cheeks)[j] for j in order]
+        return {"form": m, "thickness": float(items[0].Depth) * abs(d[2]) * s, "slabs": ordered[:len(slabs)], "cheeks": ordered[len(slabs):], "front": front, "hole": hole, "dormer": dormer, "low": zs[0]}
+
+    def dormer_fit(self, d, f):
+        """dormer_form of a dormer (dormer_measures) on its roof's new faces (f); refused where it does not fit."""
+        m = d["form"]
+        if m["shape"] == "shed" and math.degrees(m["q"]) > f["pitch"] - 2.0 + 1e-6:
+            raise DataspatiumError("shed dormer %s falls at %g degrees, and must be at least 2 degrees gentler than the roof: give the roof a steeper pitch, or delete the dormer first" % (self.element_label(d["dormer"]), round(math.degrees(m["q"]), 3)))
+        try:
+            return self.dormer_form(f, **m)
+        except DataspatiumError as exc:
+            raise DataspatiumError("dormer %s on the new faces: %s" % (self.element_label(d["dormer"]), exc))
+
+    def refit_dormer(self, d, g):
+        """A dormer (dormer_measures) drawn anew on its roof's new faces (g, dormer_fit): it keeps its measures, its place along the eaves and
+        its front wall with the window, which moves up or down with the roof's surface; its slabs and cheeks reach to where they meet the
+        roof now."""
+        m = d["form"]
+        solids = [self.face_solid(pts, fall, m["q"], d["thickness"]) for fall, pts in g["faces"]] + [self.plane_solid(pts, n, _cs_cross((0.0, 0.0, 1.0), n), m["wall"]) for pts, n in g["cheeks"]]
+        for x, solid in zip(d["slabs"] + d["cheeks"], solids):
+            rep, item = self.body_item(x)
+            self.replace_item(rep, item, solid)
+            self.touch(x)
+        pl = d["front"].ObjectPlacement
+        local = _cs_axes(pl.RelativePlacement)
+        self.set_local(pl, local[:3] + [[local[3][0], local[3][1], local[3][2] + self.u(g["front"][2] - d["low"])]])
+        self.touch(d["front"])
+        box = self.box(*(self.u(v) for v in g["hole"]))
+        self.set_local(d["hole"].ObjectPlacement, _cs_compose(_cs_invert(_cs_placement(d["hole"].ObjectPlacement.PlacementRelTo)), _cs_placement(d["dormer"].ObjectPlacement)))
+        self.redraw(d["hole"].Representation, list(box.Representations))
+        self.m.remove(box)
+        self.touch(d["hole"])
+        self.touch(d["dormer"])
 
     def dormer_xy(self, side, length, width, u, v):
         """The point of a roof's rectangle (metres in the roof's placement) u along the eaves of its face toward side and v in from the
@@ -23535,7 +23673,8 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         mirrored side, with its openings, doors and windows where their mirror images lie along it (edit_wall); a slab of
         create_slab's form and a space of create_spaces's form get their outlines mirrored. Doors and windows keep their types, whose
         shapes are not mirrored, so a door opens to the side its type gives, which a note says. Any other element is turned so that
-        it lies as its mirror image would, its own shape not mirrored, with a note. An assembly's parts are each mirrored so, in the
+        it lies as its mirror image would, its own shape not mirrored, with a note. A roof of several slabs becomes its exact mirror image, with its
+        openings and dormers (P-1469). An assembly's parts are each mirrored so, in the
         assemblies in it too (1.80.0). A door, a window or an opening goes with its wall, and the spatial structure is refused. Walls are joined anew and the spaces along them fitted."""
         a = _cs_xy(op.get("start"), "start")
         b = _cs_xy(op.get("end"), "end")
@@ -23638,6 +23777,9 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
                 self.redraw(e.Representation, self.handrail_shape(h, place))
             elif self.run_of(e) is not None and self.run_of(e)["bend"] is not None and self.movable(e):  # a run with round bends (1.62.0): along the mirrored path
                 self.mirror_bent_run(e, self.plane_of(e), reflection)
+            elif e.is_a("IfcRoof") and self.direct_parts(e) and self.movable(e):
+                plane = self.plane_of(e)
+                self.mirror_roof(e, _cs_compose(plane, _cs_compose(reflection, _cs_invert(plane))))
             elif self.path_run(e) is not None:  # a beam along a path (1.57.0): its exact mirror image, as a sloping slab's
                 plane, pl = self.plane_of(e), e.ObjectPlacement
                 R = _cs_compose(plane, _cs_compose(reflection, _cs_invert(plane)))
@@ -24640,9 +24782,9 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
 
     # -- edit_element (recommendation 7 of the Praxi study, 17 of the native IFC study)
     EDITS = {"wall": ("start", "end", "through", "thickness", "height", "slant", "base", "straight", "type"), "slab": ("outline", "thickness", "slope", "falls", "level", "top", "type"),
-             "opening": ("offset", "width", "height", "sill", "outline", "depth", "diameter"), "stair": ("start", "end", "width", "base", "stair"), "terrain": ("heights",), "roof": ("outline", "pitch", "pitches", "overhang", "base"), "handrail": ("railing",),
+             "opening": ("offset", "width", "height", "sill", "outline", "depth", "diameter"), "stair": ("start", "end", "width", "base", "stair"), "terrain": ("heights",), "roof": ("outline", "pitch", "lower_pitch", "break", "pitches", "overhang", "base"), "handrail": ("railing",),
              "shape": ("shape", "outline", "start", "end", "base")}
-    EDIT_FIELDS = ("name", "start", "end", "through", "thickness", "height", "slant", "type", "outline", "slope", "top", "offset", "width", "sill", "depth", "stair", "heights", "pitch", "pitches", "overhang", "base", "shape", "straight", "falls", "level", "railing", "diameter")
+    EDIT_FIELDS = ("name", "start", "end", "through", "thickness", "height", "slant", "type", "outline", "slope", "top", "offset", "width", "sill", "depth", "stair", "heights", "pitch", "lower_pitch", "break", "pitches", "overhang", "base", "shape", "straight", "falls", "level", "railing", "diameter")
 
     def op_edit_element(self, op):
         """Change an existing element in place and keep its GlobalId. The fields given (not null) must be name or those of the element's
@@ -24679,7 +24821,10 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
                 self.own_shapes(x)
             hosts = [e] if kind == "slab" else [p for p in self.parts_of(e) if p.is_a("IfcSlab")] if kind == "roof" else []
             holes = [(x, self.slab_holes(x)) for x in hosts if getattr(x, "HasOpenings", None)]
+            f = (self.arc_frame(e) or self.wall_frame(e)) if kind == "wall" and op.get("base") is not None else None
             getattr(self, "edit_" + kind)(e, op)
+            if f is not None:
+                self.wall_feet.setdefault(e.id(), []).append(f["form"]["base"] + f["rel"][3][2])
             for _, held in holes:  # openings in a slab or a roof's slabs stay where they lie in the plan (1.33.0), whichever slab is there now
                 for h in held:
                     self.refit_slab_holes(h["opening"].VoidsElements[0].RelatingBuildingElement, [h])
@@ -25266,7 +25411,7 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         elif shape is None:
             why = "its shape is none of create_roof's (gable, hip, shed, flat, gambrel, mansard)"
         elif shape in ("gambrel", "mansard"):
-            why = "it has two pitches, so edit_element only lifts it (base)"
+            why = "it has two pitches"
         elif not parts:
             why = "it has no roof slabs"
         for slab in parts if why is None else ():
@@ -25290,7 +25435,7 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
             plan = sum(abs(sum(p[0] * q[1] - q[0] * p[1] for p, q in zip(x["corners"], x["corners"][1:] + x["corners"][:1]))) / 2.0 for x in faces) * s * s
             box = (max(xs) - min(xs)) * (max(ys) - min(ys))
             if abs(plan - box) > 1e-4 * max(1.0, box):
-                why = "it follows an outline that is not a rectangle along x and y (catalogue 1.34.0), so edit_element only lifts it (base)"
+                why = "it follows an outline that is not a rectangle along x and y (catalogue 1.34.0), so it is not read as one"
             elif abs(overhang + min(ys)) > 0.001 or overhang < -0.001 or thickness <= 0 or any(abs(x["pitch"] - pitch) > 0.01 or abs(x["thickness"] - thickness) > 0.0005 for x in faces):
                 why = "its faces are not of one pitch, overhang and thickness"
         if why is None:
@@ -25321,20 +25466,27 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
     def redraw_roof(self, roof, op, held):
         """edit_element on a roof (roof_frame): base (the eaves' height above the storey) lifts it, and pitch and overhang make its faces
         anew over the same rectangle as create_roof does (roof_solid), each slab keeping its GlobalId, its type and its layers with a
-        new body; a flat roof has no pitch."""
+        new body; a flat roof has no pitch. Dormers of create_dormer's form keep their measures and follow the new face (refit_dormer, P-1468)."""
         reshaped = any(op.get(k) is not None for k in ("outline", "pitches"))  # catalogue 1.48.0
-        if self.roof_shape(roof) in ("gambrel", "mansard"):
-            return self.lift_roof(roof, op)
+        tiered = self.roof_shape(roof) in ("gambrel", "mansard")
+        if tiered and op.get("pitches") is not None:
+            raise DataspatiumError("a %s roof has one pitch and one lower_pitch for all its sides, not pitches" % self.roof_shape(roof))
+        if not tiered and (op.get("lower_pitch") is not None or op.get("break") is not None):
+            raise DataspatiumError("lower_pitch and break are for a gambrel or mansard roof; roof %s has one tier of faces" % self.element_label(roof))
+        if tiered:
+            if op.get("base") is not None:
+                self.lift_roof(roof, op)
+            if any(op.get(k) is not None for k in ("outline", "pitch", "lower_pitch", "break", "overhang")):
+                self.reshape_roof(roof, op, held)
+            return
         if reshaped or self.roof_follows_outline(roof):
             if op.get("base") is not None:
                 self.lift_roof(roof, {"base": op["base"]})
             if reshaped or op.get("pitch") is not None or op.get("overhang") is not None:
                 self.reshape_roof(roof, op, held)
             return
-        if self.dormers(roof) and (op.get("pitch") is not None or op.get("overhang") is not None):
-            raise DataspatiumError("roof #%d carries %d dormers, which would not follow new faces: edit_element only lifts it (base), dormers and all; for another pitch or overhang delete the dormers first"
-                                   % (roof.id(), len(self.dormers(roof))))
         f = self.roof_frame(roof)
+        dormers = [self.dormer_measures(d, roof, f) for d in self.dormers(roof)] if op.get("pitch") is not None or op.get("overhang") is not None else []
         flat = f["shape"] == "flat"
         if flat and op.get("pitch") is not None:
             raise DataspatiumError("roof #%d is flat and has no pitch; another shape is a new roof, which only the person can ask for" % roof.id())
@@ -25344,6 +25496,7 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         overhang = _cs_num(op, "overhang") if op.get("overhang") is not None else f["overhang"]
         if overhang < 0:
             raise DataspatiumError("overhang must be zero or more (metres)")
+        dormers = [(d, self.dormer_fit(d, dict(f, pitch=pitch))) for d in dormers]
         base = _cs_num(op, "base") if op.get("base") is not None else f["base"]
         if abs(base - f["base"]) > 1e-9:
             self.shift(roof, f["S"], (0.0, 0.0, self.u(base - f["base"])))
@@ -25353,6 +25506,8 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
                 face = f["faces"][0] if flat else next(x for x in f["faces"] if x["fall"] and x["fall"][0] * fall[0] + x["fall"][1] * fall[1] > 0.999)
                 self.replace_item(face["rep"], face["item"], self.roof_solid(fall, corners, f["length"], f["width"], p, f["thickness"]))
                 self.touch(face["slab"])
+            for d, g in dormers:
+                self.refit_dormer(d, g)
         self.touch(roof)
 
     def roof_follows_outline(self, roof):
@@ -25379,12 +25534,8 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         return {v: k for k, v in self.ROOF_TYPES.items()}.get(str(getattr(roof, "ShapeType" if self.m.schema == "IFC2X3" else "PredefinedType", None) or ""))
 
     def lift_roof(self, roof, op):
-        """edit_element on a gambrel or mansard roof: base lifts it, with its storey's matrix and the eaves' height read from its
-        placement; its pitches and overhang are not changed, since they are a new roof."""
-        if any(op.get(k) is not None for k in ("pitch", "overhang", "outline", "pitches")):
-            raise DataspatiumError("edit_element only lifts a gambrel or mansard roof (base); for another outline, other pitches or overhang, delete it and make it anew with create_roof")
-        if op.get("base") is None:
-            return
+        """edit_element's base on a roof that is not over a rectangle or has two pitches: it is lifted, with its storey's matrix and the eaves'
+        height read from its placement."""
         storey = self.container(roof)
         S = _cs_placement(storey.ObjectPlacement) if storey is not None else None
         R = _cs_placement(roof.ObjectPlacement) if self.movable(roof) else None
@@ -25483,6 +25634,8 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
                 out["direction"] = None if f["direction"] is None else r6((f["direction"] + turn) % (360.0 if f["shape"] == "shed" else 180.0))
                 if f["pitches"] is not None and len(set(f["pitches"])) > 1:
                     out.update(pitch=None, pitches=f["pitches"])
+                if "lower_pitch" in f:
+                    out.update({"lower_pitch": r6(f["lower_pitch"]), "break": r6(f["break"])})
             elif kind == "stair":
                 f = self.stair_frame(e)
                 out.update(start=[r6(v) for v in f["start"]], end=None if f["end"] is None else [r6(v) for v in f["end"]], base=r6(f["base"]), rotation=r6(f["rotation"]), width=r6(f["width"]),
@@ -29604,7 +29757,11 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         other one."""
         NB = _cs_placement(nb.ObjectPlacement)
         R = _cs_compose(NB, _cs_compose(self.MIRROR_X, _cs_invert(NB)))
-        things = [p for p in made if p.id() != nb.id() and getattr(p, "ObjectPlacement", None) is not None]
+        self.mirror_things([p for p in made if p.id() != nb.id() and getattr(p, "ObjectPlacement", None) is not None], R)
+
+    def mirror_things(self, things, R, middles=None):
+        """mirror_building's work on the things given, across the reflection R of the world; middles: by element id the x (file units) in its own
+        coordinates that an element is mirrored about, where that is not mirror_run's."""
         for e in things:
             if not e.ObjectPlacement.is_a("IfcLocalPlacement") or _cs_placement(e.ObjectPlacement) is None:
                 raise DataspatiumError("%s has no local placement to mirror" % self.element_label(e))
@@ -29614,9 +29771,9 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
             while pl is not None and pl.is_a("IfcLocalPlacement") and n < 64:
                 n, pl = n + 1, pl.PlacementRelTo
             return n
-        things.sort(key=lambda e: (depth(e), e.id()))
+        things = sorted(things, key=lambda e: (depth(e), e.id()))
         world = {e.id(): _cs_placement(e.ObjectPlacement) for e in things}
-        runs = {e.id(): self.mirror_run(e) for e in things}
+        runs = {e.id(): (middles or {}).get(e.id(), self.mirror_run(e)) for e in things}
         for e in things:
             if self.give_hand(e, R, world[e.id()]):  # a door or window of a handed type takes the type of the other hand (1.36.0)
                 self.touch(e)
@@ -29633,6 +29790,29 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
                 x = getattr(rel, side + "Element")
                 if x is not None and runs.get(x.id()) and getattr(rel, side + "ConnectionType") in ("ATSTART", "ATEND"):
                     setattr(rel, side + "ConnectionType", "ATEND" if getattr(rel, side + "ConnectionType") == "ATSTART" else "ATSTART")
+
+    def mirror_roof(self, roof, R):
+        """A roof mirrored exactly across the reflection R of the world, with all that is placed in it: its slabs, their openings and insulation, its
+        dormers with their windows and what is nested in it (P-1469). It is mirrored about the middle of its outline, so that its placement still
+        lies at the outline's corner, as create_roof lays it, and edit_element reads it as before; one of another form about its own y axis."""
+        held, todo = {}, [roof.ObjectPlacement]
+        while todo:
+            pl = todo.pop()
+            for x in pl.PlacesObject:
+                held[x.id()] = x
+            todo += list(getattr(pl, "ReferencedByPlacements", None) or ())
+        try:
+            c = self.u(max(p[0] for p in _cs_chords(self.roof_plan(roof)["outline"]))) / 2.0
+        except DataspatiumError:
+            c = 0.0
+        W = _cs_invert(_cs_placement(roof.ObjectPlacement))
+        middles = {}
+        for i, x in held.items():  # what shares the roof's own coordinates is mirrored about the same line
+            P = _cs_placement(x.ObjectPlacement)
+            inner = _cs_compose(W, P) if P is not None else None
+            if inner is not None and all(abs(inner[k][j] - (1.0 if k == j else 0.0)) < 1e-9 for k in range(4) for j in range(3)):
+                middles[i] = c
+        self.mirror_things(list(held.values()), R, middles)
 
     def mirror_run(self, e):
         """Half the length (file units) of an element whose Axis is one straight line from its origin along its x, as create_wall
@@ -36563,11 +36743,12 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         (the top rail's width and depth, default 0.05, less than half the height), spacing (the most between posts, default 1.2, at
         least the rail) and panel (a panel's thickness, at most the rail's, or None). Since catalogue 1.34.0 path may be null, for a
         railing along a stair (stair_rails), whose sides are left, right or both (the default) and whose inset is the distance from
-        a flight's side to the rail's centre (default RAILING_INSET); both are None with a path."""
+        a flight's side to the rail's centre (default RAILING_INSET); both are None with a path. start and end, at the stair's foot and top,
+        are how its rails end (P-1645): open (the default), floor or wall, as a handrail's along a wall."""
         if not isinstance(rl, dict):
             raise DataspatiumError("an IfcRailing along an edge needs railing: {path, height, rail, spacing, panel}")
         path = rl.get("path")
-        pts, sides, inset = None, None, None
+        pts, sides, inset, ends = None, None, None, {"start": "open", "end": "open"}
         if path is None:
             sides = str(rl.get("sides") or "both").strip().lower()
             if sides not in self.STRINGER_SIDES:
@@ -36575,7 +36756,15 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
             inset = _cs_num(rl, "inset", self.RAILING_INSET)
             if inset < 0:
                 raise DataspatiumError("railing.inset must be zero or more (metres from the flight's side to the rail's centre)")
+            for key in ends:
+                ends[key] = str(rl.get(key) or "open").strip().lower()
+                if ends[key] not in self.HANDRAIL_ENDS:
+                    raise DataspatiumError("railing.%s must be %s" % (key, " or ".join(self.HANDRAIL_ENDS)))
+            if "wall" in ends.values() and inset < 0.01:
+                raise DataspatiumError("railing.inset must be at least 0.01 m for a rail that turns to the wall at the flight's side")
         else:
+            if any(rl.get(k) is not None for k in ends):
+                raise DataspatiumError("railing.start and railing.end are for a railing along a stair, with path null; a handrail along a wall has its ends in railing.wall")
             if rl.get("sides") is not None or rl.get("inset") is not None:
                 raise DataspatiumError("railing.sides and railing.inset are for a railing along a stair, with path null")
             if not isinstance(path, (list, tuple)) or len(path) < 2 or len(path) > self.MAX_OUTLINE:
@@ -36600,7 +36789,7 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
             raise DataspatiumError("railing.panel (%g m) must be at most the rail's width (%g m), so that it stands under the rail" % (panel, rail))
         if panel is not None and height - rail - self.RAILING_PANEL_GAP <= 0.01:
             raise DataspatiumError("railing.height leaves no room for a panel under the rail")
-        return {"path": pts, "height": height, "rail": rail, "spacing": spacing, "panel": panel, "sides": sides, "inset": inset}
+        return {"path": pts, "height": height, "rail": rail, "spacing": spacing, "panel": panel, "sides": sides, "inset": inset, **(ends if path is None else {})}
 
     def create_railing(self, op):
         """create_element's IfcRailing along an edge (element_railing): placed at the storey's origin and z, unturned, since its path
@@ -36763,7 +36952,9 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
         top at the height above the walking line, swept along each run (IfcSweptDiskSolidPolygonal; IfcSweptDiskSolid in IFC2X3);
         a post rail by rail at every corner and between them at most rl's spacing apart, from the tread or landing it stands on up to
         the rail's centre; and with a panel, panel thick, under the rail along each segment from RAILING_PANEL_GAP above the walking
-        line. Its body is an AdvancedSweptSolid (a SolidModel in IFC2X3), and its 'Axis' (Curve3D) the walking line of each run."""
+        line. At rl's start and end (the stair's foot and top; P-1645) a rail that is not open turns down to what the post there would
+        stand on, in the post's stead (floor), or out to the flight's side, where the wall is (wall). Its body is an AdvancedSweptSolid (a
+        SolidModel in IFC2X3), and its 'Axis' (Curve3D) the walking line of each run, without those turns."""
         u, H, r = self.u, rl["height"], rl["rail"]
         centre = H - r / 2.0
         items, lines = [], []
@@ -36773,7 +36964,7 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
             along = (x - f["o"][0]) * f["d"][0] + (y - f["o"][1]) * f["d"][1]
             return f["o"][2] + min(f["n"], int(math.floor(along / f["g"] + 1e-6)) + 1) * f["h"]
 
-        for segs in runs:
+        for side, segs in zip({"left": (1.0,), "right": (-1.0,), "both": (1.0, -1.0)}[rl["sides"]], runs):
             if isinstance(segs, dict):  # a turning stair's (turning_runs)
                 walk, posts = segs["walk"], segs["posts"]
             else:
@@ -36785,10 +36976,22 @@ class _ChangeSet(_Handrails, _WallForms, _SolidForms, _Schedules, _Costs, _Units
                     for j in range(k + 1 if i == len(segs) - 1 else k):
                         x, y, z = (p[c] + (q[c] - p[c]) * j / k for c in range(3))
                         posts.append((x, y, z, tread(f, x, y) if f is not None else p[2]) + way)  # between flights the landing's top, where the segment begins
-            rail = self.m.createIfcPolyline([self.point(u(x), u(y), u(z + centre)) for x, y, z in walk])
+            along = [(x, y, z + centre) for x, y, z in walk]
+            for key, i, here, after in (("start", 0, walk[0], walk[1]), ("end", -1, walk[-2], walk[-1])):
+                kind, (x, y, z) = rl.get(key) or "open", along[i]
+                if kind == "floor":
+                    turn = (x, y, posts[i][3])
+                    if len(posts) > 1 and math.dist(posts[i][:2], (x, y)) < 1e-6:
+                        posts.pop(i)
+                elif kind == "wall":
+                    way = _cs_unit([after[0] - here[0], after[1] - here[1], 0.0])
+                    turn = (x - way[1] * side * rl["inset"], y + way[0] * side * rl["inset"], z)
+                if kind != "open":
+                    along = [turn] + along if i == 0 else along + [turn]
+            rail = self.m.createIfcPolyline([self.point(u(x), u(y), u(z)) for x, y, z in along])
             if self.m.schema == "IFC2X3":
                 # IFC2X3 requires the parameters: a polyline's run from its first point (0) to its last (one per segment).
-                items.append(self.m.create_entity("IfcSweptDiskSolid", Directrix=rail, Radius=u(r / 2.0), StartParam=0.0, EndParam=float(len(walk) - 1)))
+                items.append(self.m.create_entity("IfcSweptDiskSolid", Directrix=rail, Radius=u(r / 2.0), StartParam=0.0, EndParam=float(len(along) - 1)))
             else:
                 items.append(self.m.create_entity("IfcSweptDiskSolidPolygonal", Directrix=rail, Radius=u(r / 2.0)))
             lines.append(self.m.createIfcPolyline([self.point(u(x), u(y), u(z)) for x, y, z in walk]))

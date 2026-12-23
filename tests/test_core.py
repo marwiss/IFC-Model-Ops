@@ -1428,10 +1428,9 @@ class DormerTest(unittest.TestCase):
 
     def test_edit_roof(self):
         model, cs = self.house(self.dormer())
-        with self.assertRaises(core.ModelOpsError) as caught:
-            cs.apply([{"tool": "edit_element", "id": "new-1", "pitch": 30}])
-        self.assertIn("carries 1 dormers", str(caught.exception))
         roof = cs.refs["new-1"]
+        cs.apply([{"tool": "edit_element", "id": "new-1", "pitch": 38}])
+        self.assertAlmostEqual(cs.roof_frame(roof)["pitch"], 38)
         cs.apply([{"tool": "edit_element", "id": "new-1", "base": 3.5}])
         self.assertAlmostEqual(cs.roof_frame(roof)["base"], 3.5)
         self.assertEqual(cs.refs["new-2"].ObjectPlacement.PlacementRelTo, roof.ObjectPlacement, "the dormer follows")

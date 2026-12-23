@@ -125,7 +125,7 @@ for every program that models through them: buttons and the mouse, code and AI, 
   before the turn, for a quarter-turn stair (QUARTER_TURN_STAIR) of two flights with a square landing between them.
 - **Roofs of two pitches** (1.18.0, catalogue 1.14.0): `create_roof`'s shape can be gambrel (two sides, gable ends) or mansard
   (four sides, hipped), with a steep lower face at `lower_pitch` up to the break, `break` metres in from the eaves, and a gentler
-  upper face at `pitch` above it. `edit_element` only lifts them.
+  upper face at `pitch` above it. `edit_element` changes the pitches, the break, the overhang and the outline too (below).
 - **Zones and systems** (1.19.0, catalogue 1.15.0): `set_group` groups spaces into a zone (IfcZone), such as a flat or a fire
   compartment, or elements into a system: an IfcDistributionSystem or IfcBuildingSystem by `predefined_type`, else an IfcSystem,
   serving the buildings its members stand in. A second call with the same name adds members; `remove` takes them out again.
@@ -993,6 +993,12 @@ for every program that models through them: buttons and the mouse, code and AI, 
   those with openings on their geometry, and compares them with the file's. One that differs by more than 0.1 per cent (0.5 on the geometry)
   gets the reckoned value in the copy, and the report's `quantities` tells of each: element, set, quantity, what it was and what it is now.
   A set of another method of measurement is told of and left, and the model itself is not touched.
+- **A roof with its measures and its mirror image**: `edit_element` changes the `pitch`, `lower_pitch`, `break`, `overhang` and `outline` of a gambrel
+  or mansard roof, which `get_parameters` reads, and the pitch and overhang of a roof with dormers, which keep their measures and follow the
+  new face. `mirror_elements` makes an IfcRoof its exact mirror image where it belongs, with its openings, dormers and windows.
+- **A cladding down to the wall's foot**: `update_coverings` lets a cladding that began at the foot of its wall go down when the same change set
+  lowers the foot, and `from_foot` takes each cladding down to its wall's foot now.
+- **The ends of a stair's rails**: a railing along a stair takes `start` and `end`: `floor`, `wall` or `open`.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
