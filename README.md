@@ -125,7 +125,7 @@ for every program that models through them: buttons and the mouse, code and AI, 
   before the turn, for a quarter-turn stair (QUARTER_TURN_STAIR) of two flights with a square landing between them.
 - **Roofs of two pitches** (1.18.0, catalogue 1.14.0): `create_roof`'s shape can be gambrel (two sides, gable ends) or mansard
   (four sides, hipped), with a steep lower face at `lower_pitch` up to the break, `break` metres in from the eaves, and a gentler
-  upper face at `pitch` above it. `edit_element` only lifts them.
+  upper face at `pitch` above it. `edit_element` changes the pitches, the break, the overhang and the outline too (below).
 - **Zones and systems** (1.19.0, catalogue 1.15.0): `set_group` groups spaces into a zone (IfcZone), such as a flat or a fire
   compartment, or elements into a system: an IfcDistributionSystem or IfcBuildingSystem by `predefined_type`, else an IfcSystem,
   serving the buildings its members stand in. A second call with the same name adds members; `remove` takes them out again.
@@ -993,6 +993,31 @@ for every program that models through them: buttons and the mouse, code and AI, 
   those with openings on their geometry, and compares them with the file's. One that differs by more than 0.1 per cent (0.5 on the geometry)
   gets the reckoned value in the copy, and the report's `quantities` tells of each: element, set, quantity, what it was and what it is now.
   A set of another method of measurement is told of and left, and the model itself is not touched.
+- **Networks of pipes and ducts** (1.89.0, catalogue 1.77.0), each keeping GlobalIds, connections and systems, and refused with nothing changed and
+  what is in the way named when it cannot be done:
+  - `insert_in_segment` puts a valve, a damper, a pump or the like in a segment, which is cut for it and connected to it on both sides.
+  - `resize_run` gives segments another section, those named, the run they are in or the whole system, makes the bends, tees, crosses and caps anew,
+    and puts in or takes away transitions where the size changes.
+  - `set_run_fall` gives pipes a fall toward an outlet, which stays. A pipe keeps its place in the plan, and one that stands takes up the difference.
+  - `create_fitting` makes a `cross`, with two branches opposite each other, and a `cap` on an open `end`. A tee of full segments is one Boolean
+    result, since an extruded solid beside one breaks the rule of IfcShapeRepresentation for CSG.
+  - Insulation drawn along a segment, and what is nested in it, goes along when the segment is cut, lengthened, turned or resized. Before, a cut
+    doubled the nested elements.
+  - `create_elements` takes `create_port` and `connect_ports`, for a file whose installations have no ports. A port on the side of a body that is no
+    segment or fitting faces out of that side, also when the body is extruded. `connect_ports` notes when it joins two systems.
+- **Roofs, claddings and stairs' rails** (1.90.0, catalogue 1.78.0), with no new operation:
+  - **A roof with its measures and its mirror image**: `edit_element` changes the `pitch`, `lower_pitch`, `break`, `overhang` and `outline` of a gambrel
+    or mansard roof, which `get_parameters` reads, and the pitch and overhang of a roof with dormers, which keep their measures and follow the
+    new face. `mirror_elements` makes an IfcRoof its exact mirror image where it belongs, with its openings, dormers and windows.
+  - **A cladding down to the wall's foot**: `update_coverings` lets a cladding that began at the foot of its wall go down when the same change set
+    lowers the foot, and `from_foot` takes each cladding down to its wall's foot now.
+  - **The ends of a stair's rails**: a railing along a stair takes `start` and `end`: `floor`, `wall` or `open`.
+- **Corners in an alignment** (1.91.0, catalogue 1.79.0): a segment in `horizontal` of `create_alignment` and `edit_alignment` takes `turn`, the
+  degrees it goes to the left of the way the segment before ended, so that a path of straight lines is an IfcAlignment without curves put in.
+  IFC joins the two segments with the transition CONTINUOUS, and a note says where the corners are. `alignment_facts` gives `turn` where a
+  line has a corner, whoever drew it. A new `start` or `direction` moves and turns the line as it is; before, it made such a line smooth
+  without a word, up to tens of metres from where it lay. A new `horizontal` without `turn` in its place says which corners went.
+  `grade_terrain` mitres the ground at a corner as at a path's, up to 120 degrees, and a profile swept past a corner is noted.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

@@ -168,6 +168,25 @@ class GradeTest(unittest.TestCase):
                     self.assertAlmostEqual(float(words[words.index("takes") + 1]) / (6 * (10 + math.sqrt(50))), 1, 2)
                     self.assertEqual(rule_errors(model), [])
 
+    def test_an_alignment_with_a_corner_forms_the_ground_as_a_path_does(self):
+        path = [[45, 10, -1], [45, 20, -1], [50, 25, -1]]
+        plane = {"tool": "create_terrain", "points": [[0, 0, 0], [60, 0, 0], [60, 60, 0], [0, 60, 0]], "triangles": [[0, 1, 2], [0, 2, 3]]}
+        line = road(start=[45, 10], direction=90, horizontal=[{"type": "line", "length": 10}, {"type": "line", "length": math.sqrt(50), "turn": -45}], start_height=-1,
+                    vertical=[{"type": "gradient", "length": None, "start_gradient": 0}])
+        got = []
+        for along in ({"path": path}, {"alignment": "Road"}):
+            model = house("IFC4X3_ADD2")
+            e = run(model, plane, line).refs["new-1"]
+            was = surface(model, e)
+            run(model, dict({"tool": "grade_terrain", "id": e.GlobalId, "section": [[2, 0], [-2, 0]], "slope": 0.5}, **along))
+            self.closed(model, e, was)
+            got.append(ground(model, e))
+        for x, y in ((45, 15), (48, 15), (43.2, 20.5), (46.5, 19.5), (47, 22), (45.5, 23.5), (44, 23), (50, 20), (20, 20)):
+            self.assertAlmostEqual(got[0](x, y), got[1](x, y), 5, (x, y))
+        model = house("IFC4X3_ADD2")
+        e = run(model, plane, dict(line, horizontal=[{"type": "line", "length": 10}, {"type": "line", "length": 10, "turn": 150}])).refs["new-1"]
+        refused(self, model, "turns back on itself", {"tool": "grade_terrain", "id": e.GlobalId, "section": [[2, 0], [-2, 0]], "slope": 0.5, "alignment": "Road"})
+
     def test_the_road_on_the_ground_itself(self):
         """Where the edge lies on the ground already, there is no slope and nothing breaks."""
         model = house("IFC4")

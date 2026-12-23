@@ -89,6 +89,26 @@ class WallsTest(unittest.TestCase):
                         self.as_new(model, w, c, side)
                     self.assertEqual(rule_errors(model), [])
 
+    def test_the_wall_s_foot(self):
+        """A cladding from the wall's foot goes down with it, one that began above it stays, and from_foot takes any down (P-1470)."""
+        for schema in SCHEMAS:
+            for w0 in (wall([0, 0], [6, 0], thickness=0.3, height=3), ARC):
+                with self.subTest("%s %s" % (schema, "through" in w0)):
+                    model = house(schema)
+                    cs = run(model, w0, clad("left"), clad("left", base=0.4, top=2.5))
+                    w, whole, band = (cs.refs["new-%d" % i] for i in (1, 2, 3))
+                    fit = {"tool": "update_coverings", "ids": [w.GlobalId]}
+                    run(model, {"tool": "edit_element", "id": w.GlobalId, "base": -0.3}, fit)
+                    near(self, [spans(whole)[2], spans(band)[2]], ((-0.3, 3), (0.4, 2.5)))
+                    run(model, {"tool": "edit_element", "id": w.GlobalId, "base": 0.2}, fit)
+                    near(self, [spans(whole)[2], spans(band)[2]], ((0.2, 3), (0.4, 2.5)))
+                    run(model, {"tool": "edit_element", "id": w.GlobalId, "base": -0.5})
+                    run(model, fit)
+                    near(self, spans(whole)[2:], ((0.2, 3),), 5)
+                    run(model, dict(fit, from_foot=True))
+                    near(self, [spans(whole)[2], spans(band)[2]], ((-0.5, 3), (-0.5, 2.5)))
+                    self.assertEqual(rule_errors(model), [])
+
     def test_outer_face(self):
         """Without a side the outer face of a room with a curved and a leaning wall is found."""
         model = house("IFC4")
