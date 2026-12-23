@@ -229,6 +229,182 @@ class FollowTest(unittest.TestCase):
         self.meet(cs, (a, tap, f, rest))
 
 
+def change(e, **fields):
+    return dict({"tool": "edit_element", "id": e.GlobalId}, **fields)
+
+
+class LengthTest(unittest.TestCase):
+    """The ports of a pipe that edit_element changes, and what is connected to them (P-1576, 1.82.1)."""
+    run_of_three, meet, ends = FollowTest.run_of_three, FollowTest.meet, FollowTest.ends
+
+    def pair(self, schema):
+        model, c = house(schema), cls_of(schema)
+        cs = run(model, dict(pipe([(0, 0, 2), (3.925, 0, 2)], TUBE, c, name="A", ports={"flow": "along"})), pipe([(3.925, 0, 2), (8, 0, 2)], TUBE, c, name="B", ports={"flow": "along"}))
+        a, b = cs.refs["new-1"], cs.refs["new-2"]
+        run(model, {"tool": "connect_ports", "port": cs.own_ports(a)[1].GlobalId, "other": cs.own_ports(b)[0].GlobalId})
+        return model, cs, a, b
+
+    def test_the_port_goes_with_its_end(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model = house(schema)
+                cs = run(model, pipe([(1, 1, 2), (4.925, 1, 2)], TUBE, cls_of(schema), ports={"flow": "along"}))
+                a = cs.refs["new-1"]
+                run(model, {"tool": "create_port", "element": a.GlobalId, "name": "Drain", "at": [3.5, 0, -0.05]})
+                run(model, change(a, shape={"depth": 5.0}))
+                self.assertEqual(sorted(v[1] for v in ports(cs, a).values()), [[1, 1, 2], [4.5, 1, 1.95], [6, 1, 2]])
+                got = run(model, change(a, start=[1, 2], end=[1, 5], base=2.5))
+                self.assertEqual(sorted(v[1] for v in ports(cs, a).values()), [[1, 2, 2.5], [1, 5, 2.5], [1, 5.5, 2.45]])
+                self.assertTrue(any("'Drain'" in n and "beyond its new end" in n for n in got.notes), got.notes)
+                self.assertEqual(rule_errors(model), [])
+
+    def test_a_standing_pipe(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model = house(schema)
+                cs = run(model, {"tool": "create_element", "storey": "Plan 1", "ifc_class": cls_of(schema), "at": [2, 2], "z": 0.5, "shape": dict(TUBE, depth=2.0), "ports": {"flow": "along"}})
+                a = cs.refs["new-1"]
+                run(model, change(a, shape={"depth": 2.6}))
+                self.assertEqual(sorted(v[1] for v in ports(cs, a).values()), [[2, 2, 0.5], [2, 2, 3.1]])
+                run(model, change(a, base=0))
+                self.assertEqual(sorted(v[1] for v in ports(cs, a).values()), [[2, 2, 0], [2, 2, 2.6]])
+
+    def test_what_is_connected_follows(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs, a, b = self.pair(schema)
+                got = run(model, change(a, shape={"depth": 5.0}, follow=True))
+                self.assertEqual((self.ends(cs, a), self.ends(cs, b)), ([[0, 0, 2], [5, 0, 2]], [[5, 0, 2], [8, 0, 2]]))
+                self.meet(cs, (a, b))
+                self.assertTrue(any("'B'" in n and "became longer or shorter" in n for n in got.notes), got.notes)
+                self.assertFalse(any("nothing here does" in n for n in got.notes), got.notes)
+                self.assertEqual(rule_errors(model), [])
+
+    def test_a_transition_goes_along(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, c = house(schema), cls_of(schema)
+                cs = run(model, pipe([(0, 0, 2), (3, 0, 2)], TUBE, c, name="A"), pipe([(3, 0, 2), (6, 0, 2)], dict(TUBE, radius=0.03), c, name="B"),
+                         {"tool": "create_fitting", "kind": "transition", "segments": ["new-1", "new-2"], "length": 0.2})
+                a, b, f = (cs.refs["new-%d" % i] for i in (1, 2, 3))
+                was = self.ends(cs, a)[1][0]
+                run(model, change(a, shape={"depth": was + 0.5}, follow=True))
+                self.assertEqual((self.ends(cs, a)[1][0], self.ends(cs, b)), (was + 0.5, [[round(was + 0.7, 6), 0, 2], [6, 0, 2]]))
+                self.meet(cs, (a, b, f))
+                run(model, change(a, base=2.4))  # the ports go with the pipe
+                self.assertEqual({v[1][2] for v in ports(cs, a).values()}, {2.4})
+
+    def test_without_follow_it_is_told(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs, a, b = self.pair(schema)
+                got = run(model, change(a, shape={"depth": 5.0}))
+                self.assertEqual(self.ends(cs, b), [[3.925, 0, 2], [8, 0, 2]])
+                self.assertTrue(any("'B'" in n and "no longer meets what moved" in n for n in got.notes), got.notes)
+                got = run(model, change(b, name="C"))
+                self.assertEqual(got.notes, [])
+
+    def test_refused(self):
+        model, cs, a, b = self.pair("IFC4")
+        refused(self, model, "cannot be made longer", change(a, end=[3.925, 1], follow=True))
+        model, cs, all_ = self.run_of_three("IFC4")
+        refused(self, model, "'C' is connected to what moves and cannot be made longer", change(all_[1], end=[5, 3], follow=True))  # the bend there would have to go sideways
+        refused(self, model, "would no longer lie in its line", change(all_[1], end=[4, 3.5], follow=True))
+
+
+class FlowTest(unittest.TestCase):
+    """The flow directions of what is copied or cut, and of what it is connected to (P-1577, 1.82.1)."""
+
+    def flows(self, cs, *elements):
+        return [[p.FlowDirection for p in cs.own_ports(e)] for e in elements]
+
+    def test_copies(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs, a, b = LengthTest.pair(self, schema)
+                was = self.flows(cs, a, b)
+                self.assertEqual(was, [["SINK", "SOURCE"], ["SINK", "SOURCE"]])
+                before = {e.id() for e in model.by_type("IfcFlowSegment")}
+                run(model, {"tool": "copy_elements", "ids": [a.GlobalId], "dx": 0, "dy": 3, "dz": 0})
+                run(model, {"tool": "copy_elements", "ids": [a.GlobalId, b.GlobalId], "dx": 0, "dy": 6, "dz": 0})
+                self.assertEqual(self.flows(cs, a, b), was)
+                new = [e for e in model.by_type("IfcFlowSegment") if e.id() not in before]
+                self.assertEqual(self.flows(cs, *new), [["SINK", "SOURCE"]] * 3)
+                self.assertEqual([len([1 for p in cs.own_ports(e) for r in cs.port_links(p)]) for e in [a, b] + new], [1, 1, 0, 1, 1])
+                self.assertEqual(rule_errors(model), [])
+
+    def test_a_cut(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs, a, b = LengthTest.pair(self, schema)
+                got = run(model, {"tool": "split_segment", "id": a.GlobalId, "at": 2})
+                new = got.refs["new-1"]
+                self.assertEqual(self.flows(cs, b), [["SINK", "SOURCE"]])
+                self.assertEqual(sorted(self.flows(cs, a, new)[0] + self.flows(cs, new)[0]), ["SINK", "SINK", "SOURCE", "SOURCE"])
+                run(model, pipe([(6, 2, 2), (6, 0.5, 2)], dict(TUBE, radius=0.03), cls_of(schema), name="Tap"), {"tool": "create_fitting", "kind": "tee", "segments": [b.GlobalId, "new-1"], "length": 0.2})
+                self.assertEqual(sorted(p.FlowDirection for p in cs.own_ports(b)), ["SINK", "SOURCE"])
+                self.assertEqual(sorted(p.FlowDirection for p in cs.own_ports(new)), ["SINK", "SOURCE"])
+                self.assertEqual([p for p in model.by_type("IfcDistributionPort") if p.FlowDirection is None], [])
+
+
+class PortAxesTest(unittest.TestCase):
+    """A port's Axis points the way the flow goes and its RefDirection along the profile's x (IFC4 and IFC 4.3's IfcDistributionPort, 1.83.0)."""
+
+    def axes(self, cs, p):
+        m = core._cs_placement(p.ObjectPlacement)
+        return [[round(c, 6) + 0.0 for c in m[k]] for k in (2, 0)]
+
+    def named(self, cs, e):
+        return {p.Name: self.axes(cs, p) for p in cs.own_ports(e)}
+
+    def test_the_ends(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, c = house(schema), cls_of(schema, "IfcDuctSegment")
+                cs = run(model, pipe([(0, 0, 2), (0, 4, 2)], DUCT, c, ports={"flow": "along"}), pipe([(1, 0, 2), (1, 4, 2)], DUCT, c, ports={"flow": "against"}),
+                         pipe([(2, 0, 2), (2, 4, 2), (4, 4, 2)], dict(DUCT, bend=0.5), c, ports={"flow": "along"}))
+                a, b, bent = (cs.refs["new-%d" % i] for i in (1, 2, 3))
+                x = self.named(cs, a)["Start"][1]
+                self.assertEqual(self.named(cs, a), {"Start": [[0, 1, 0], x], "End": [[0, 1, 0], x]})
+                self.assertEqual({n: v[0] for n, v in self.named(cs, b).items()}, {"Start": [0, -1, 0], "End": [0, -1, 0]})
+                self.assertEqual({n: v[0] for n, v in self.named(cs, bent).items()}, {"Start": [0, 1, 0], "End": [1, 0, 0]})
+                run(model, {"tool": "create_port", "element": a.GlobalId, "name": "Side", "at": [1, 0.2, 0]}, {"tool": "create_port", "element": a.GlobalId, "name": "Low", "at": [1, 0, -0.1], "flow_direction": "SINK"})
+                self.assertEqual((self.named(cs, a)["Side"][0], self.named(cs, a)["Low"][0]), ([-1, 0, 0], [0, 0, 1]))
+                run(model, {"tool": "mirror_elements", "ids": [bent.GlobalId], "start": [6, 0], "end": [6, 1]})
+                self.assertEqual({n: v[0] for n, v in self.named(cs, bent).items()}, {"Start": [0, 1, 0], "End": [-1, 0, 0]})
+                self.assertEqual(rule_errors(model), [])
+
+    def test_a_cut_and_a_tee(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, c = house(schema), cls_of(schema, "IfcDuctSegment")
+                cs = run(model, pipe([(0, 0, 2), (8, 0, 2)], DUCT, c, ports={"flow": "along"}), pipe([(6, 3, 2), (6, 0.5, 2)], dict(DUCT, x=0.2), c, name="Branch"),
+                         {"tool": "split_segment", "id": "new-1", "at": 2}, {"tool": "create_fitting", "kind": "tee", "segments": ["new-3", "new-2"], "length": 0.4})
+                self.assertEqual(rule_errors(model), [])
+                seen = 0
+                for r in model.by_type("IfcRelConnectsPorts"):
+                    (z, x), (z2, x2) = self.axes(cs, r.RelatingPort), self.axes(cs, r.RelatedPort)
+                    ways = {r.RelatingPort.FlowDirection, r.RelatedPort.FlowDirection}
+                    self.assertEqual(z2, z if ways == {"SOURCE", "SINK"} else [-c + 0.0 for c in z])
+                    self.assertEqual(x2, x)
+                    seen += 1
+                self.assertEqual(seen, 4)
+
+    def test_another_programs_ports_stay(self):
+        model = house("IFC4")
+        cs = run(model, pipe([(0, 0, 2), (3, 0, 2)], ports={"flow": "along"}), pipe([(3, 0, 2), (6, 0, 2)], ports={"flow": "along"}))
+        a, b = cs.refs["new-1"], cs.refs["new-2"]
+        for p in cs.own_ports(a) + cs.own_ports(b):  # as the core wrote them before: the element's axes
+            p.ObjectPlacement.RelativePlacement.Axis = p.ObjectPlacement.RelativePlacement.RefDirection = None
+        run(model, {"tool": "connect_ports", "port": cs.own_ports(a)[1].GlobalId, "other": cs.own_ports(b)[0].GlobalId}, change(a, shape={"depth": 4.0}, follow=True))
+        self.assertEqual({tuple(self.axes(cs, p)[0]) for p in cs.own_ports(a) + cs.own_ports(b)}, {(0, 0, 1)})
+        run(model, {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcFlowTerminal", "at": [1, 1], "name": "Box", "shape": {"profile": "rectangle", "x": 0.4, "y": 0.4, "depth": 0.2}})
+        box = model.by_type("IfcFlowTerminal")[-1]
+        run(model, {"tool": "create_port", "element": box.GlobalId, "name": "Top", "at": [0.1, 0, 0.2]}, {"tool": "create_port", "element": box.GlobalId, "name": "Side", "at": [0, -0.2, 0.1]},
+            {"tool": "create_port", "element": box.GlobalId, "name": "Origin"})
+        self.assertEqual({n: v[0] for n, v in self.named(cs, box).items()}, {"Top": [0, 0, 1], "Side": [0, -1, 0], "Origin": [0, 0, 1]})
+
+
 class FittingTest(unittest.TestCase):
     def test_a_bend(self):
         for schema in SCHEMAS:

@@ -189,6 +189,18 @@ def schema_problems(schema, value, where):
     return out
 
 
+def wall_problems(step, at, item=False):
+    """What create_wall's schema leaves open for the sake of like: a wall that is not like another gives its height, and a step
+    of its own, which is no item of create_elements, names storey, thickness and name too, though they may be null."""
+    if step.get("like") is not None:
+        return []
+    out = [("%s.%s" % (at, k), "required", None, "%s.%s is required" % (at, k))
+           for k in ("storey", "thickness", "height", "name") if k not in step and (k == "height" or not item)]
+    if "height" in step and step["height"] is None:
+        out.append(("%s.height" % at, "type", None, "%s.height is null, not number: only a wall like another may leave it out" % at))
+    return out
+
+
 def item_problems(ops, step, at):
     """The problems of create_elements' items, each with the common fields a step of the operation the step repeats: a required
     field that may be null and that neither gives is null."""
@@ -196,7 +208,10 @@ def item_problems(ops, step, at):
     nullable = {k: None for k in schema.get("required", ()) if k != "tool" and "null" in (schema["properties"][k].get("type") or ())}
     out = []
     for i, item in enumerate(step["items"]):
-        out += schema_problems(schema, {**nullable, **(step.get("common") or {}), **item, "tool": step["operation"]}, "%s.items[%d]" % (at, i))
+        whole, where = {**nullable, **(step.get("common") or {}), **item, "tool": step["operation"]}, "%s.items[%d]" % (at, i)
+        out += schema_problems(schema, whole, where)
+        if step["operation"] == "create_wall":
+            out += wall_problems(whole, where, True)
     return out
 
 
@@ -229,6 +244,8 @@ def check_steps(steps, cat=None):
         problems = list(schema_problems(op["operation"], step, at))
         if name == "create_elements" and not problems:
             problems = item_problems(ops, step, at)
+        if name == "create_wall":
+            problems += wall_problems(step, at)
         for path, keyword, limit, message in problems:
             named = [n for n in limit_values.get(limit, ()) if n in op["limits"]] if keyword in LIMIT_KEYWORDS else []
             if named:

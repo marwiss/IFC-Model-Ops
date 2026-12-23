@@ -89,6 +89,10 @@ class CheckTest(unittest.TestCase):
         del step["height"]
         [e] = cli.check_steps([step])
         self.assertEqual((e["code"], e["field"]), ("validation_error", "steps[0].height"))
+        [e] = cli.check_steps([dict(step, height=None)])
+        self.assertEqual((e["code"], e["field"]), ("validation_error", "steps[0].height"))
+        self.assertEqual(cli.check_steps([{"tool": "create_wall", "like": "new-1", "start": [0, 0], "end": [4, 0]}]), [])
+        self.assertEqual([e["field"] for e in cli.check_steps([{"tool": "create_elements", "operation": "create_wall", "items": [{"start": [0, 0], "end": [4, 0]}]}])], ["steps[0].items[0].height"])
 
     def test_limits(self):
         cat = cli.catalogue()
