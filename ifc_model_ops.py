@@ -4985,9 +4985,23 @@ class _Units:
         x = curve.CoefficientsX or ()
         return len(x) == 2 and x[1] == 1 and bool(curve.CoefficientsY) and not curve.CoefficientsZ
 
-    def converted(self, factors):
+    def taken_units(self, source, top, added=False):
+        """The numbers of what was copied from another file (the STEP ids above top) put in this model's units (1.67.0). IfcOpenShell's
+        append_asset converts the lengths but not areas, volumes and angles, and its file.add (added) not a length that is a
+        property's value either."""
+        import ifcopenshell.util.unit as uu
+        size = lambda f, what: float(uu.calculate_unit_scale(f, what) or 1.0)  # noqa: E731
+        factors = {k: size(source, v[0]) / size(self.m, v[0]) for k, v in self.UNIT_KINDS.items() if k != "length" or added}
+        factors = {k: v for k, v in factors.items() if not math.isclose(v, 1.0, rel_tol=1e-9)}
+        length = factors.pop("length", None)
+        for some, valued in ((factors, False), ({"length": length} if length else {}, True)):
+            for e, i, value in list(self.converted(some, top, valued)) if some else ():
+                e[i] = value
+
+    def converted(self, factors, above=0, valued=False):
         """Every value that changes when the units do: yields (the instance, the attribute's index, its new value), and refuses a file
-        that holds a length or an angle in a form whose conversion is not sure. factors: {kind: what its numbers are multiplied by}."""
+        that holds a length or an angle in a form whose conversion is not sure. factors: {kind: what its numbers are multiplied by}.
+        Only the instances with a STEP id over `above` are looked at, and with valued only the values that name their own type."""
         by_measure = {m: factors[k] for k in factors for m in self.UNIT_KINDS[k][1]}
         length, angle = factors.get("length"), factors.get("angle")
         spatial = length is not None or angle is not None
@@ -5011,11 +5025,11 @@ class _Units:
                     derived[v.is_a()] = derived.get(v.is_a(), 0) + 1
                 k = by_measure.get(v.is_a())
                 return v if k is None else self.m.create_entity(v.is_a(), number(v.wrappedValue, k))
-            k = next((by_measure[n] for n, select in got.items() if not select and n in by_measure), None)
+            k = None if valued else next((by_measure[n] for n, select in got.items() if not select and n in by_measure), None)
             return v if k is None else number(v, k)
         for cls, found in attributes.items():
             for e in self.m.by_type(cls, False):
-                if e.is_a("IfcMeasureWithUnit") or e.is_a("IfcNamedUnit"):
+                if e.id() <= above or e.is_a("IfcMeasureWithUnit") or e.is_a("IfcNamedUnit") or valued and not (e.is_a("IfcProperty") or e.is_a("IfcAppliedValue")):
                     continue
                 if spatial and e.is_a("IfcPolynomialCurve") and self.measures_itself(e):
                     if length is not None:  # y of the x of the same unit: the n:th power's coefficient is a length to 1 - n
@@ -5059,7 +5073,7 @@ class _Units:
                     now = new(was, got)
                     if not self.same_value(was, now):
                         yield e, i, now
-        if length is not None:
+        if length is not None and not above:
             for c in self.m.by_type("IfcGeometricRepresentationContext", False):
                 if c.Precision is not None:
                     yield c, [a.name() for a in self.check_class(c.is_a()).all_attributes()].index("Precision"), number(c.Precision, length)
@@ -11545,6 +11559,8 @@ class _Pipes:
             raise DataspatiumError("%s must name a pipe, duct or cable segment (IfcFlowSegment), not the %s %s" % (key, e.is_a(), self.element_label(e)))
         if getattr(e, "HasOpenings", None):
             raise DataspatiumError("%s has openings, which would not follow a changed length" % self.element_label(e))
+        self.own_shape(e)  # another may be drawn with it, or placed by its placement (1.67.0)
+        self.seat(e)
         run = self.world_run(e)
         run["was"] = (run["pts"][0], run["pts"][-1])
         if math.dist(*run["was"]) < 1e-6:
@@ -12192,20 +12208,38 @@ class _Takeovers:
         own.add(lib["file"].by_type("IfcProject")[0])
         halfway = dict(zip([p.id() for p, _w in parts], self.append_assets(own, lib["file"], [p for p, _w in parts])))
         holes = {i: own.by_guid(h.GlobalId) for i, h in filled.items()}
+        old = self.m.schema == "IFC2X3"  # append_asset leaves the ports there, which IfcRelConnectsPortToElement relates
+        loose = [(h, p.id()) for p, _w in parts for h in self.own_ports(p)] if old else []
+        between = self.append_assets(own, lib["file"], [h for h, _w in loose])
+        # The openings and ports, which IFC places in their element and another program may have placed in the storey or the world.
+        inner = [(own.by_guid(h.GlobalId), p.id(), _cs_compose(_cs_invert(frames[p.id()]), h_at[:3] + [[c * scale for c in h_at[3]]])) for p, _w in parts
+                 for h in [r.RelatedOpeningElement for r in (getattr(p, "HasOpenings", None) or ())] + self.own_ports(p)
+                 for h_at in [_cs_placement(getattr(h, "ObjectPlacement", None))] if h_at is not None and h.ObjectPlacement.is_a("IfcLocalPlacement")]
         kept = {x.id() for t in own.by_type("IfcTypeObject") for x in [t] + list(t.HasPropertySets or ())} | {x.id() for x in own.by_type("IfcProject")}
         for r in own.by_type("IfcRoot"):
             if r.id() not in kept:
                 r.GlobalId = ifcopenshell.guid.new()
         top = int(self.m.get_max_id() or 0)
         made = dict(zip(halfway, self.append_assets(self.m, own, list(halfway.values()))))
+        for (_h, w), port in zip(loose, self.append_assets(self.m, own, between)):
+            self.nest_port(made[w], port)
         self.adopt(top)
+        self.taken_units(lib["file"], top)
         holes = {i: self.m.by_guid(h.GlobalId) for i, h in holes.items()}
+        inner = [(self.m.by_guid(h.GlobalId), w, m) for h, w, m in inner]
         for rel in [r for r in self.m.by_type("IfcRelDefinesByType") if r.id() > top]:
             for other in (getattr(rel.RelatingType, "Types", None) or getattr(rel.RelatingType, "ObjectTypeOf", None) or ()):
                 if other.id() < rel.id():  # one relationship a type
                     other.RelatedObjects = list(other.RelatedObjects) + [x for x in rel.RelatedObjects if x not in other.RelatedObjects]
                     self.remove_relation(rel)
                     break
+        for h, w, m in inner:
+            local = m[:3] + [[self.u(v) for v in m[3]]]
+            if h.ObjectPlacement is not None and len(h.ObjectPlacement.PlacesObject) == 1:
+                h.ObjectPlacement.PlacementRelTo = made[w].ObjectPlacement
+                self.set_local(h.ObjectPlacement, local)
+            else:
+                h.ObjectPlacement = self.m.createIfcLocalPlacement(made[w].ObjectPlacement, self.matrix_axis(local))
         for p, whole in parts:
             e = made[p.id()]
             m = _cs_compose(move, frames[p.id()])
@@ -24874,7 +24908,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         if parents:
             plan = parents[0]
         else:
-            plan = ifcopenshell.api.context.add_context(self.m, context_type="Plan")
+            plan = self.root_context("Plan", None)  # with the precision and the true north of the model's own (1.67.0)
             if self.m.schema != "IFC2X3":
                 for conversion in [c for c in self.m.by_type("IfcMapConversion") if c.SourceCRS is not None and c.SourceCRS.is_a("IfcGeometricRepresentationContext")][:1]:
                     info = {k: v for k, v in conversion.get_info(recursive=False).items() if k not in ("id", "type")}
@@ -28000,6 +28034,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         top = int(self.m.get_max_id() or 0)
         t = self.append_assets(self.m, lib["file"], [lt])[0]
         self.adopt(top)
+        self.taken_units(lib["file"], top)
         self.library_cite(t, lib, lt)
         self.register(t)
 
@@ -28022,6 +28057,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         top = int(self.m.get_max_id() or 0)
         t = self.append_assets(self.m, lib["file"], [lt])[0]
         self.adopt(top)
+        self.taken_units(lib["file"], top)
         for rel in list(getattr(t, "HasAssociations", None) or ()):
             if rel.is_a("IfcRelAssociatesLibrary"):
                 ref = rel.RelatingLibrary
@@ -28100,6 +28136,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             import ifcopenshell.guid
             self.m.create_entity("IfcRelAssociatesMaterial", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=[t], RelatingMaterial=made)
         self.adopt(top)
+        self.taken_units(lib["file"], top, added=True)
         occurrences = [o for rel in (getattr(t, "Types", None) or getattr(t, "ObjectTypeOf", None) or ()) for o in (rel.RelatedObjects or ())]
         if old is not None and old.is_a("IfcMaterialLayerSet"):
             total = lambda s: sum(float(x.LayerThickness or 0.0) for x in (s.MaterialLayers or ()))  # noqa: E731

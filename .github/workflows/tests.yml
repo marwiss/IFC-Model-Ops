@@ -34,4 +34,6 @@ jobs:
           .venv/bin/python tools/check_catalogue.py
           .venv/bin/python tools/operation_fields.py
       - name: Suite
+        env:  # [variants] in the commit message tries every way of writing a model by itself (tests/test_variants.py)
+          VARIANTS: ${{ contains(github.event.head_commit.message, '[variants]') && 'all' || '' }}
         run: .venv/bin/python -m pytest -q -n auto tests
