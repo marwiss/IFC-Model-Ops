@@ -13116,16 +13116,24 @@ class _Framing:
         rest. It lies in one of the wall's layers (layer, its number from the wall's right side; null: the load-bearing one, or the whole wall
         without layers). Under a roof (extend_walls) the top plates follow its slopes, meeting upright under a ridge, and the studs are cut
         to them; in a wall that leans the frame leans with it, square in itself (1.78.0). It runs as far as the wall's body does once its
-        corners are joined, so that the frames of two walls do not lie in each other (1.80.0). The wall keeps its shape."""
+        corners are joined, so that the frames of two walls do not lie in each other, and up to the slanting ends of a wall that leans; in a
+        curved wall the studs stand along the arc and what lies follows it (1.80.0). The wall keeps its shape."""
         wall = self.entity(op.get("id"))
         if not wall.is_a("IfcWall"):
             raise DataspatiumError("id must name a wall, not the %s %s" % (wall.is_a(), self.element_label(wall)))
         self.join_now("the frame")
-        f = self.wall_frame(wall)
-        form = f["form"]
         s = self.scale
+        f = self.arc_frame(wall)
+        curve = None if f is None else dict(f["form"]["arc"])
+        if curve is not None:  # laid out straight, its lengths those of its inner side, where the studs come nearest each other
+            if f["form"]["roofs"]:
+                raise DataspatiumError("%s curves under a roof, whose slope a frame does not follow there" % self.element_label(wall))
+            f = dict(f, line=[[0.0, 0.0], [1.0, 0.0]], off=self.u(f["off"]), width=f["thickness"], base=_cs_axes(f["form"]["item"].Position)[3][2], slant=0.0)
+        else:
+            f = self.wall_frame(wall)
+        form = f["form"]
         W = _cs_placement(wall.ObjectPlacement)
-        x0, x1 = max(form["lo"]) * s, min(form["hi"]) * s  # the body's, square within its joined ends
+        x0, x1 = (max(form["lo"]) * s, min(form["hi"]) * s) if curve is None else (0.0, 0.0)  # the body's, square within its joined ends
         length, base, height = x1 - x0, f["base"] * s, f["height"]
         thick = _cs_num(op, "thickness", 0.045, positive=True)
         spacing = _cs_num(op, "spacing", 0.6, positive=True)
@@ -13139,7 +13147,14 @@ class _Framing:
             raise DataspatiumError("thickness, a stud's along the wall, must be 0.01 to 0.3 m")
         if spacing < 2.0 * thick or spacing > 5.0:
             raise DataspatiumError("spacing must be from two studs' thickness, %g m, to 5 m, between the studs' middles" % (2.0 * thick))
-        frame, notes = None, []
+        frame, notes, slants, step = None, [], {}, spacing
+        if curve is not None:
+            curve["face"] = min(curve["r"] * s - curve["sign"] * y for y in (y0, y0 + width))
+            curve["middle"] = curve["r"] * s - curve["sign"] * (y0 + width / 2.0)
+            if curve["face"] < 4.0 * thick:
+                raise DataspatiumError("%s curves too tightly for a frame of %g m studs" % (self.element_label(wall), thick))
+            x0, x1 = max(curve["from"]) * curve["face"], min(curve["to"]) * curve["face"]
+            length, step = x1 - x0, spacing * curve["face"] / curve["middle"]
         lines = [(base + height, 0.0)]  # what the frame ends under: heights (metres) over x = 0, and their slopes along the wall
         level = lambda z: z  # noqa: E731  a height on the wall as one in the frame
         if f["slant"] or form["roofs"]:
@@ -13156,10 +13171,17 @@ class _Framing:
                 for q, n in form["ends"]:
                     q, n = [c * s for c in _cs_at(back, q)], _cs_turn(back, n)
                     if abs(n[0]) > 1e-6:
-                        at = [q[0] - (n[1] * (y - q[1]) + n[2] * (z - q[2])) / n[0] for y in (y0, y0 + width) for z in (base, lines[0][0])]
-                        x0, x1 = (max(x0, max(at)), x1) if n[0] > 0 else (x0, min(x1, min(at)))
-                if form["ends"]:
-                    notes.append("the frame is square, so it stands clear of the slanting ends of %s" % self.element_label(wall))
+                        ways = [q[0] - (n[1] * (y - q[1]) - n[2] * q[2]) / n[0] for y in (y0, y0 + width)]  # its x at height 0, at the frame's faces
+                        m, side = -n[2] / n[0], 1.0 if n[0] > 0 else -1.0
+                        foot_x = max(ways) if side > 0 else min(ways)  # the frame is square across the wall, within both
+                        at = [foot_x + m * z for z in (base, lines[0][0])]
+                        if abs(m) > 1e-4:  # the frame ends in a stud along the slant (1.80.0)
+                            slants[side] = (foot_x, m, min(at) if side > 0 else max(at))
+                            at = [x + side * thick * math.hypot(1.0, m) for x in at]
+                        x0, x1 = (max(x0, max(at)), x1) if side > 0 else (x0, min(x1, min(at)))
+                        if max(ways) - min(ways) > 1e-3:
+                            notes.append("the frame is square across the wall, so it stands clear of the bevelled ends of %s" % self.element_label(wall))
+                notes = notes[:1]
             for q, n in form["roofs"]:
                 q, n = [c * s for c in _cs_at(back, q)], _cs_turn(back, n)
                 if n[2] > 1e-6:
@@ -13167,9 +13189,11 @@ class _Framing:
             for c, g in lines:  # it ends where the roof comes down to its bottom plate
                 if abs(g) > 1e-9:
                     x = (base + thick + 0.02 + tops * thick * math.hypot(1.0, g) - c) / g
+                    if slants.get(math.copysign(1.0, g)) is not None and (x - slants[math.copysign(1.0, g)][2]) * g > 0:
+                        del slants[math.copysign(1.0, g)]
                     x0, x1 = (max(x0, x), x1) if g > 0 else (x0, min(x1, x))
             length = x1 - x0
-        else:
+        elif curve is None:
             line = sorted(p[0] * s for p in f["line"])
             if max(abs(x0 - line[0]), abs(x1 - line[1])) > 1e-4:
                 notes.append("the frame follows the body of %s as it is joined, from %.4g to %.4g m along the wall; its line runs from %.4g to %.4g m" % (
@@ -13196,6 +13220,9 @@ class _Framing:
         for rel in getattr(wall, "HasOpenings", None) or ():
             o = rel.RelatedOpeningElement
             box = self.opening_box(o, wall)
+            if box is not None and curve is not None:  # from the arc of the Axis to the frame's inner face, where the opening takes most of the turn
+                at, half = (box[0] + box[1]) / 2.0 / curve["r"], (box[1] - box[0]) / 2.0 * s / curve["face"]
+                box = None if half >= 1.0 else [self.u((at + k * math.asin(half)) * curve["face"]) for k in (-1.0, 1.0)] + list(box[2:])
             if box is None:
                 raise DataspatiumError("opening %s in %s is not a box along the wall, so the studs round it cannot be placed" % (self.element_label(o), self.element_label(wall)))
             a, b, z0, z1 = (v * s for v in box)
@@ -13205,7 +13232,9 @@ class _Framing:
         for p, q in zip(holes, holes[1:]):
             if q[0] - p[1] < 2.0 * thick - 1e-6:
                 raise DataspatiumError("openings %s and %s stand %.3g m apart, with no room for the studs between them (%g m)" % (self.element_label(p[4]), self.element_label(q[4]), q[0] - p[1], 2.0 * thick))
-        parts = []  # (what, name, x from, x to, z from, z to (at the first x), the lines that cut a stud, or a plate's one)
+        parts = []  # (what, name, x from, x to, z from, z to (at the first x), the lines that cut a stud, or a plate's one, and what slants: a stud, or a plate's ends)
+        start, end = slants.get(1.0), slants.get(-1.0)
+        reach = lambda way, z0, z1: (min if way is start else max)(way[0] + way[1] * z for z in (z0, z1))  # noqa: E731  how far a slanting end goes between two heights
 
         def stud(name, x, z0, z1=None):
             cuts = []
@@ -13213,24 +13242,33 @@ class _Framing:
                 z1 = max(head(v) for v in crests(under, x, x + thick)[0])
                 cuts = [(c, g) for c, g in under if min(c + g * x, c + g * (x + thick)) < z1 - 1e-6]
             if z1 - z0 > 0.02:
-                parts.append(("STUD", name, x, x + thick, z0, z1, cuts))
+                parts.append(("STUD", name, x, x + thick, z0, z1, cuts, None))
         taken = []
         doors = [(h[0], h[1]) for h in holes if h[2] <= low + 1e-6]
         at = x0
-        for a, b in doors + [(x1, x1)]:  # the bottom plate stops at a door
-            if a - at > 0.02:
-                parts.append(("PLATE", "Bottom plate", at, a, base, low, []))
+        for a, b in doors + [(None, x1)]:  # the bottom plate stops at a door
+            trims = [w for w, own in ((start, at == x0), (end, a is None)) if w is not None and own]
+            p, q = reach(start, base, low) if start in trims else at, reach(end, base, low) if end in trims else x1 if a is None else a
+            if q - p > 0.02:
+                parts.append(("PLATE", "Bottom plate", p, q, base, low, [], trims))
             at = b
         for n in range(tops):
-            xs, rows = crests(lines, x0, x1)
+            xs, rows = crests(lines, start[2] if start else x0, end[2] if end else x1)
             for a, b, (c, g) in zip(xs, xs[1:], rows):
                 deep, z = thick * math.hypot(1.0, g), c + g * a - tops * thick * math.hypot(1.0, g)
-                parts.append(("PLATE", "Top plate", a, b, z + n * deep, z + (n + 1) * deep, [(c, g)] if abs(g) > 1e-9 else []))
+                trims = [w for w, own in ((start, a == xs[0]), (end, b == xs[-1])) if w is not None and own]
+                if abs(g) <= 1e-9:
+                    a, b = reach(start, z + n * deep, z + (n + 1) * deep) if start in trims else a, reach(end, z + n * deep, z + (n + 1) * deep) if end in trims else b
+                parts.append(("PLATE", "Top plate", a, b, z + n * deep, z + (n + 1) * deep, [(c, g)] if abs(g) > 1e-9 else [], trims))
+        for side, (x, m, _) in slants.items():  # a stud along a slanting end, cut level by the bottom plate and by the top plates
+            x += side * thick * math.hypot(1.0, m) / 2.0
+            ends = [x + m * z + k * thick * math.hypot(1.0, m) / 2.0 for z in (low, lines[0][0]) for k in (-1.0, 1.0)]
+            parts.append(("STUD", "End stud", x, x, low, max(head(v) for v in crests(under, min(ends), max(ends))[0]), under, m))
         grid = []
         at = x0
         while at < x1 - thick - 1e-6:
             grid.append(at)
-            at = round(at + spacing if len(grid) > 1 else x0 + spacing - thick / 2.0, 9)
+            at = round(at + step if len(grid) > 1 else x0 + step - thick / 2.0, 9)
         grid.append(x1 - thick)
         for a, b, z0, z1, o in holes:
             left, right = a - x0 >= 2.0 * thick - 1e-6, x1 - b >= 2.0 * thick - 1e-6
@@ -13243,7 +13281,7 @@ class _Framing:
             for x in (a - thick, b):
                 stud("Trimmer", x, low, z1 if over else None)
             if over:
-                parts.append(("LINTEL", "Header", a - thick, b + thick, z1, top, []))
+                parts.append(("LINTEL", "Header", a - thick, b + thick, z1, top, [], None))
                 if top - z1 < header - 1e-6:
                     notes.append("the header over %s is %.3g m high, what is left under the top plate" % (self.element_label(o), top - z1))
             else:
@@ -13251,7 +13289,7 @@ class _Framing:
             window = z0 > low + 1e-6
             sill = z0 - thick if window and z0 - thick >= low else None
             if sill is not None:
-                parts.append(("PLATE", "Sill", a, b, sill, z0, []))
+                parts.append(("PLATE", "Sill", a, b, sill, z0, [], None))
             for x in grid:
                 if x < a - 1e-6 or x + thick > b + 1e-6:
                     continue
@@ -13281,11 +13319,12 @@ class _Framing:
             raise DataspatiumError("material_category must be one of %s, or null" % ", ".join(self.MATERIAL_CATEGORIES))
         material = str(op.get("material") or "").strip()[:255]
         profiles, members = {}, []
-        for kind, title, a, b, z0, z1, cuts in parts:
+        for kind, title, a, b, z0, z1, cuts, way in parts:
             standing = kind == "STUD"
             across = thick if standing or cuts else z1 - z0  # a stud's along the wall, a lying part's height
             key = (round(across, 6), standing)
-            if key not in profiles:
+            bent = curve is not None and not standing
+            if key not in profiles and not bent:
                 centre = self.m.createIfcAxis2Placement2D(self.point(0.0, 0.0), None)
                 dims = (across, width) if standing else (width, across)
                 profiles[key] = self.m.create_entity("IfcRectangleProfileDef", ProfileType="AREA", ProfileName="%gx%g" % tuple(round(v * 1000.0, 3) for v in sorted(dims)), Position=centre,
@@ -13299,7 +13338,28 @@ class _Framing:
             middle = y0 + width / 2.0
             origin = ((a + b) / 2.0, middle, z0) if standing else (a, middle, (z0 + z1) / 2.0)
             e.ObjectPlacement = self.placement(whole.ObjectPlacement, *[self.u(v) for v in origin])
-            if standing:
+            if curve is not None:  # a stud across the arc where it stands, and what lies along it as a piece of the ring
+                turn = lambda x: x / curve["face"]  # noqa: E731
+                if standing:
+                    at = curve["a0"] + curve["sign"] * turn((a + b) / 2.0)
+                    d = [-curve["sign"] * math.sin(at), curve["sign"] * math.cos(at), 0.0]
+                    spot = [curve["c"][0] + self.u(curve["middle"]) * math.cos(at), curve["c"][1] + self.u(curve["middle"]) * math.sin(at), self.u(z0)]
+                    self.set_local(e.ObjectPlacement, [d, [-d[1], d[0], 0.0], [0.0, 0.0, 1.0], spot])
+                    solid = self.solid(profiles[key], (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0), z1 - z0)
+                else:
+                    self.set_local(e.ObjectPlacement, _cs_axes(None))
+                    radius = lambda y: curve["r"] - curve["sign"] * self.u(y)  # noqa: E731
+                    piece = dict(curve, right=radius(y0), left=radius(y0 + width), **{"from": (turn(a),) * 2, "to": (turn(b),) * 2})
+                    solid = self.m.createIfcExtrudedAreaSolid(self.arc_profile(piece), self.axis3(0, 0, round(self.u(z0), 9) + 0.0), self.direction(0, 0, 1), round(self.u(z1 - z0), 9))
+                planes = []
+            elif standing and way is not None:
+                size, past = math.hypot(1.0, way), thick * abs(way) + 0.05
+                origin = (a + way * z0, middle, z0)
+                self.set_local(e.ObjectPlacement, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [self.u(v) for v in origin]])
+                d = (way / size, 0.0, 1.0 / size)
+                solid = self.solid(profiles[key], [-past * v for v in d], d, (1.0 / size, 0.0, -way / size), (z1 - z0) * size + 2.0 * past)
+                planes = [((0.0, 0.0, 0.0), (0.0, 0.0, -1.0), (1.0, 0.0, 0.0))] + [((0.0, 0.0, c + g * origin[0] - z0), (-g, 0.0, 1.0), (1.0, 0.0, g)) for c, g in cuts]
+            elif standing:
                 solid = self.solid(profiles[key], (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0), z1 - z0)
                 planes = [((0.0, 0.0, c + g * origin[0] - z0), (-g, 0.0, 1.0), (1.0, 0.0, g)) for c, g in cuts]
             elif cuts:  # up along the slope, cut upright at its ends
@@ -13310,6 +13370,9 @@ class _Framing:
                 planes = [((0.0, 0.0, 0.0), (-1.0, 0.0, 0.0), (0.0, 1.0, 0.0)), ((b - a, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0))]
             else:
                 solid, planes = self.solid(profiles[key], (0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), b - a), []
+            for w in way or () if not standing else ():  # a plate's end cut along the wall's slanting end
+                k = 1.0 if w is start else -1.0
+                planes.append(((w[0] - a, 0.0, -origin[2]), (-k, 0.0, k * w[1]), (0.0, 1.0, 0.0)))
             for at, n, x in planes:  # what lies on the normal's side goes
                 plane = self.m.createIfcPlane(self.m.createIfcAxis2Placement3D(self.point(*[round(self.u(v), 9) + 0.0 for v in at]), *[self.direction(*[round(v, 12) + 0.0 for v in _cs_unit(d)]) for d in (n, x)]))
                 solid = self.m.createIfcBooleanClippingResult("DIFFERENCE", solid, self.m.createIfcHalfSpaceSolid(plane, False))
@@ -15926,8 +15989,9 @@ class _Alike:
             return [sum(p[k] for p in pts) / len(pts) for k in range(3)] if pts else self.lies(e)[3]
 
         def walk(e):
-            c = middle(e)
-            out.setdefault(self.part_key(e), []).append((complex(c[0], c[1]) * self.scale, c[2] * self.scale))
+            if not (e.is_a("IfcElementAssembly") and self.direct_parts(e)):
+                c = middle(e)
+                out.setdefault(self.part_key(e), []).append((complex(c[0], c[1]) * self.scale, c[2] * self.scale))
             for held in self.below(e).values():
                 for x in held:
                     walk(x)
@@ -15971,10 +16035,8 @@ class _Alike:
 
     def reflects(self, a, o):
         """Whether the assembly o is a mirror image of a: mirrored, more of a's parts and doors lie on its own than any move or turn of a
-        lays there. As many either way, as in an assembly that is its own mirror image, is no mirror image. One with assemblies in it is
-        never read as one."""
-        if any(p.is_a("IfcElementAssembly") for w in (a, o) for p in self.direct_parts(w)):
-            return False
+        lays there. As many either way, as in an assembly that is its own mirror image, is no mirror image. The parts of the assemblies in
+        it count too, wherever those have their own placements (1.80.0)."""
         mine, theirs = self.lying_points(a), self.lying_points(o)
         return self.most_laid(mine, theirs, True) > self.most_laid(mine, theirs, False)
 
@@ -15987,7 +16049,7 @@ class _Alike:
         group = []
         for p in self.direct_parts(o):
             group += [x_ for x_ in self.with_fillings(p) if x_ not in group]
-        self.mirror_group(group, at, [at[0] + x[0], at[1] + x[1]])
+        self.mirror_group(group, at, [at[0] + x[0], at[1] + x[1]], o)
         self.notes[:], self.changed = notes, changed
 
     def op_release_assemblies(self, op):
@@ -17514,7 +17576,10 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
 
     Since 1.80.0 (catalogue 1.70.0), with no new operation or field, a changed behaviour:
         create_wall_framing frames an upright wall as far as its joined body goes, no longer as far as its line, with a note where they
-        differ, and joins the corners drawn in the same change set first (join_now).
+        differ, and joins the corners drawn in the same change set first (join_now). It ends in a stud along a leaning wall's slanting end,
+        and frames a curved wall.
+        mirror_elements mirrors each part of an assembly, no longer only its place (mirror_whole), and update_alike_assemblies knows a mirrored
+        assembly with assemblies in it (reflects).
 
     Since 1.81.0 (catalogue 1.71.0):
 
@@ -21490,8 +21555,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         mirrored side, with its openings, doors and windows where their mirror images lie along it (edit_wall); a slab of
         create_slab's form and a space of create_spaces's form get their outlines mirrored. Doors and windows keep their types, whose
         shapes are not mirrored, so a door opens to the side its type gives, which a note says. Any other element is turned so that
-        it lies as its mirror image would, its own shape not mirrored, with a note. A door, a window or an opening goes with its
-        wall, and the spatial structure is refused. Walls are joined anew and the spaces along them fitted."""
+        it lies as its mirror image would, its own shape not mirrored, with a note. An assembly's parts are each mirrored so, in the
+        assemblies in it too (1.80.0). A door, a window or an opening goes with its wall, and the spatial structure is refused. Walls are joined anew and the spaces along them fitted."""
         a = _cs_xy(op.get("start"), "start")
         b = _cs_xy(op.get("end"), "end")
         if math.dist(a, b) < 0.01:
@@ -21504,11 +21569,48 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             for x in self.with_fillings(e):
                 if all(x.id() != y.id() for y in group):
                     group.append(x)
-        self.mirror_group(group, a, b)
+        inside, todo = set(), [e for e in group if e.is_a("IfcElementAssembly")]
+        while todo:  # what an assembly given holds is mirrored with it, once
+            for held in self.below(todo.pop()).values():
+                for x in held:
+                    if x.id() not in inside:
+                        inside.add(x.id())
+                        todo.append(x)
+        self.mirror_group([e for e in group if e.id() not in inside], a, b)
 
-    def mirror_group(self, group, a, b):
+    def mirror_whole(self, whole, plane, reflection, a, b):
+        """An assembly mirrored (1.80.0): its own placement as any element's, or as a mirrored frame where it does not stand upright, and
+        each of its parts where it stood, as mirror_group mirrors it."""
+        parts = self.direct_parts(whole)
+        for p in parts:
+            if not self.movable(p):
+                raise DataspatiumError("element %d has no local placement to mirror" % p.id())
+        was = [_cs_placement(p.ObjectPlacement) for p in parts]
+        self.mirror_upright(whole, plane, reflection, True)
+        for p, w in zip(parts, was):
+            if self.placed_in(p, whole):
+                self.set_local(p.ObjectPlacement, _cs_compose(_cs_invert(_cs_placement(p.ObjectPlacement.PlacementRelTo)), w))
+        group = []
+        for p in parts:
+            group += [x for x in self.with_fillings(p) if x not in group]
+        self.mirror_group(group, a, b, whole)
+
+    def mirror_upright(self, e, plane, reflection, tilted):
+        """mirror_placement; with tilted also for one that does not stand upright, which becomes its exact mirror image, its shape too."""
+        up = _cs_compose(_cs_invert(plane), _cs_placement(e.ObjectPlacement))[2][2]
+        if not tilted or abs(up - 1.0) <= 1e-6:
+            self.mirror_placement(e, plane, reflection)
+            return True
+        pl = e.ObjectPlacement
+        R = _cs_compose(plane, _cs_compose(reflection, _cs_invert(plane)))
+        self.set_local(pl, _cs_compose(_cs_invert(_cs_placement(pl.PlacementRelTo)), _cs_compose(R, _cs_compose(_cs_placement(pl), self.MIRROR_X))))
+        self.mirror_shape(e, 0.0)
+        return False
+
+    def mirror_group(self, group, a, b, whole=None):
         """mirror_elements' work on a group of elements with what goes along with them (with_fillings), across the line from a to b
-        (metres in the plane of the group's storey)."""
+        (metres in the plane of the group's storey); whole is the assembly whose parts they are."""
+        turned = 0
         for e in group:
             self.seat(e)
             self.own_shapes(e)
@@ -21562,10 +21664,16 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             else:
                 if not self.movable(e):
                     raise DataspatiumError("element %d has no local placement to mirror" % e.id())
-                self.mirror_placement(e, self.plane_of(e), reflection)
-                self.note_once("%s is turned to lie as its mirror image would; its own shape is not mirrored" % self.element_label(e))
+                if e.is_a("IfcElementAssembly") and self.direct_parts(e):
+                    self.mirror_whole(e, self.plane_of(e), reflection, a, b)
+                elif self.mirror_upright(e, self.plane_of(e), reflection, whole is not None):
+                    turned += 1
+                    if whole is None:
+                        self.note_once("%s is turned to lie as its mirror image would; its own shape is not mirrored" % self.element_label(e))
             for x in [e] + self.borne(e):
                 self.touch(x)
+        if whole is not None and turned:
+            self.note_once("%d parts of %s are turned to lie as their mirror images would; their own shapes are not mirrored" % (turned, self.element_label(whole)))
         # Since 1.36.0 a door or window of a type that states its hand becomes its exact mirror image with the type of the other
         # hand (give_hand); any other keeps its type and its shape, which goes with its wall.
         for e, before in fills.values():

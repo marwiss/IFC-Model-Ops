@@ -902,7 +902,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Sliding doors with a light above and casings** (1.79.0, catalogue 1.69.0): `define_type` and `edit_fill_type` take a transom and casings
   for them too, and a casing on the other side of a lining shallower than the wall stands on the wall's face.
 - **Frames that meet at a corner** (1.80.0, catalogue 1.70.0): `create_wall_framing` frames a wall as far as its joined body goes, so that
-  the frames of two walls at a corner do not lie in each other. Change sets that have run already are not worked out anew.
+  the frames of two walls at a corner do not lie in each other. It follows the slanting ends of a leaning wall, and frames a curved wall.
+- **Mirrored assemblies** (1.80.0, catalogue 1.70.0): `mirror_elements` mirrors an assembly part by part, with the assemblies in it, and
+  `update_alike_assemblies` keeps such a mirror image mirrored.
 - **Tasks moved in the plan** (1.81.0, catalogue 1.71.0): `move_task` moves a task with what is nested in it into another task, to a
   schedule's root or before a task. It keeps its days, sequences and elements.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
