@@ -4878,9 +4878,10 @@ class CopyBuildingTest(unittest.TestCase):
 
     @staticmethod
     def pairs(model, cs):
-        """The originals and their copies by the GlobalIds the note lists."""
-        note = next(n for n in cs.notes if n.startswith("copy_building copied"))
-        return [(model.by_guid(a), model.by_guid(b)) for a, b in (x.split(" > ") for x in note.rsplit("copy's: ", 1)[1].split(", "))]
+        """The originals and their copies by the GlobalIds the change set keeps; its note only counts them."""
+        [note] = [n for n in cs.notes if n.startswith("copy_building copied")]
+        assert len(note) < 200 and cs.copies[0][0] not in note, note
+        return [(model.by_guid(a), model.by_guid(b)) for a, b in cs.copies]
 
     def test_copy(self):
         import ifcopenshell.util.element as el
@@ -5523,6 +5524,152 @@ class DrawingTest(unittest.TestCase):
         self.assertEqual(sorted(x.Identification for x in model.by_type("IfcDocumentInformation") if x.Scope == "SHEET"), ["S-2"], "S-1 holds nothing and goes")
         self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
         self.assertEqual(rule_errors(model), [])
+
+    def test_remove_takes_a_program_s_own_annotations(self):
+        """An annotation of another context (Bonsai's texts and dimensions) that is on the drawing alone goes with it; one on another
+        drawing too, or in a storey, stays."""
+        import ifcopenshell.guid
+        model, cs = self.model()
+        plan = cs.drawing_parts(cs.refs["new-3"])
+        section = cs.drawing_parts(cs.drawing_of("Section A"))
+        alone, shared, placed = (cs.annotation(n, "DIMENSION") for n in ("Alone", "Shared", "Placed"))
+        plan["assigns"].RelatedObjects = list(plan["assigns"].RelatedObjects) + [alone, shared, placed]
+        section["assigns"].RelatedObjects = list(section["assigns"].RelatedObjects) + [shared]
+        model.createIfcRelContainedInSpatialStructure(ifcopenshell.guid.new(), None, None, None, [placed], model.by_type("IfcBuildingStorey")[0])
+        cs.apply([{"tool": "remove_drawing", "id": plan["group"].GlobalId, "confirm": True}])
+        self.assertEqual(sorted(a.Name for a in model.by_type("IfcAnnotation") if a.ObjectType == "DIMENSION"), ["Placed", "Shared"])
+
+    def foreign(self, scale="1/50", view="PLAN_VIEW", perspective=False):
+        """A drawing as Bonsai stores one, made here by hand: contained in nothing, its view volume a CSG block, its view and scale in
+        EPset_Drawing, its texts (one through its type's shape) and a dimension in Model/Annotation/MODEL_VIEW and in no spatial
+        structure, and its sheet known by a reference to the drawing's file. Returns (model, change set, drawing, sheet)."""
+        import ifcopenshell.api.pset
+        import ifcopenshell.guid
+        model, cs = self.model(drawings=False)
+        w1 = cs.refs["new-1"]
+        body = next(c for c in model.by_type("IfcGeometricRepresentationSubContext") if c.ContextIdentifier == "Body")
+        notes = cs.model_annotation_context()
+        at = lambda *p: model.createIfcAxis2Placement3D(cs.point(*p), None, None)  # noqa: E731
+        rooted = lambda cls, **a: model.create_entity(cls, GlobalId=ifcopenshell.guid.new(), **a)  # noqa: E731
+        shape = lambda context, name, kind, items: model.createIfcProductDefinitionShape(None, None, [model.createIfcShapeRepresentation(context, name, kind, items)])  # noqa: E731
+        solid = model.createIfcRectangularPyramid(at(0, 0, -8), 10.0, 6.0, 8.0) if perspective else model.createIfcBlock(at(-5, -3, -8), 10.0, 6.0, 8.0)
+        drawing = cs.annotation("Ground floor", "DRAWING")
+        drawing.ObjectPlacement = model.createIfcLocalPlacement(None, at(3, 2, 1.5))
+        drawing.Representation = shape(body, "Body", "CSG", [model.createIfcCsgSolid(solid)])
+        pset = ifcopenshell.api.pset.add_pset(model, product=drawing, name="EPset_Drawing")
+        ifcopenshell.api.pset.edit_pset(model, pset=pset, properties={"TargetView": view, "Scale": scale, "HumanScale": "1:50", "HasUnderlay": False})
+        literal = lambda text: model.createIfcTextLiteralWithExtent(text, at(0, 0, 0), "RIGHT", model.createIfcPlanarExtent(1.0, 0.2), "center")  # noqa: E731
+        text, tag, line = cs.annotation("T", "TEXT"), cs.annotation("Tag", "TEXT"), cs.annotation("D", "DIMENSION")
+        for i, a in enumerate((text, tag, line)):
+            a.ObjectPlacement = model.createIfcLocalPlacement(None, at(1 + i, 4, 0))
+        text.Representation = shape(notes, "Annotation", "Annotation3D", [literal("Hall"), literal("12 m2")])
+        source = model.createIfcRepresentationMap(at(0, 0, 0), model.createIfcShapeRepresentation(notes, "Annotation", "Annotation3D", [literal("{{Name}}")]))
+        rooted("IfcTypeProduct", Name="Wall tag", RepresentationMaps=[source])
+        operator = model.createIfcCartesianTransformationOperator3D(None, None, cs.point(0, 0, 0), None, None)
+        tag.Representation = shape(notes, "Annotation", "MappedRepresentation", [model.createIfcMappedItem(source, operator)])
+        rooted("IfcRelAssignsToProduct", RelatedObjects=[tag], RelatingProduct=w1)
+        line.Representation = shape(notes, "Annotation", "GeometricSet", [model.createIfcGeometricCurveSet([cs.annotation_curve([[0, 0, 0], [6, 0, 0]])])])
+        group = rooted("IfcGroup", Name="Ground floor", ObjectType="DRAWING")
+        rooted("IfcRelAssignsToGroup", RelatedObjects=[drawing, text, tag, line, w1], RelatingGroup=group)
+        information = model.create_entity("IfcDocumentInformation", Identification="X", Name="Ground floor", Scope="DRAWING")
+        reference = model.create_entity("IfcDocumentReference", Location="drawings/ground.svg", Identification="X", ReferencedDocument=information)
+        rooted("IfcRelAssociatesDocument", RelatedObjects=[drawing], RelatingDocument=reference)
+        sheet = model.create_entity("IfcDocumentInformation", Identification="S-9", Name="Plans", Scope="SHEET")
+        model.create_entity("IfcDocumentReference", Location="drawings\\ground.svg", Identification="1", Description="DRAWING", ReferencedDocument=sheet)
+        model.create_entity("IfcDocumentReference", Location="sheets/S-9.svg", Identification="X", Description="SHEET", ReferencedDocument=sheet)
+        return model, cs, drawing, sheet
+
+    def test_a_program_s_own_form_read(self):
+        """drawing_facts of a drawing as Bonsai stores it: its volume, view, scale and sheet, and its annotations not its members."""
+        model, cs, drawing, _ = self.foreign()
+        facts = cs.drawing_facts("Ground floor")
+        w1 = cs.refs["new-1"].GlobalId
+        self.assertEqual((facts["target_view"], facts["target_scale"], facts["storey"], facts["camera"]["location"], facts["volume"]),
+                         ("PLAN_VIEW", 50.0, None, [3.0, 2.0, 1.5], {"width": 10.0, "height": 6.0, "near": 0.0, "far": 8.0}))
+        self.assertEqual((facts["sheet"]["identification"], facts["sheet"]["name"], facts["members"]), ("S-9", "Plans", [w1]))
+        self.assertEqual([(x["text"], x["element"], x["position"], x["extent"]) for x in facts["labels"]],
+                         [("Hall\n12 m2", None, [1.0, 4.0, 0.0], [1.0, 0.2]), ("{{Name}}", w1, [2.0, 4.0, 0.0], [1.0, 0.2])])
+        self.assertEqual([(x["object_type"], x["name"]) for x in facts["annotations"]], [("DIMENSION", "D")])
+        for scale, told in (("1:20", 20.0), ("1/48", 48.0), ("2/1", 0.5), ("NTS", None), ("1/0", None)):
+            with self.subTest(scale):
+                _, cs, drawing, _ = self.foreign(scale)
+                self.assertEqual(cs.drawing_facts(drawing)["target_scale"], told)
+        _, cs, drawing, _ = self.foreign(perspective=True)
+        self.assertEqual(cs.drawing_facts(drawing)["volume"], None, "a view in perspective has no such volume")
+
+    def test_a_program_s_own_form_changed(self):
+        """update_drawing writes such a drawing IFC's way and keeps its annotations where they are; a dimension attached before or
+        after is the drawing's own; removed, nothing of it is left."""
+        import ifcopenshell.util.element as el
+        model, cs, drawing, sheet = self.foreign()
+        cs.apply([{"tool": "create_dimension", "container": "Plan 1", "points": [[0, 1, 0], [6, 1, 0]], "name": "Attached", "drawing": "Ground floor"}])
+        attached = cs.refs["new-3"]
+        self.assertEqual([x["name"] for x in cs.drawing_facts(drawing)["annotations"]], ["D", "Attached"])
+        before = cs.drawing_facts(drawing)
+        cs.apply([{"tool": "update_drawing", "id": "Ground floor", "target_scale": 100}])
+        p = cs.drawing_parts(drawing)
+        [rep] = drawing.Representation.Representations
+        self.assertEqual((rep.RepresentationIdentifier, rep.Items[0].is_a(), rep.ContextOfItems.TargetView, rep.ContextOfItems.TargetScale),
+                         ("Box", "IfcBoundingBox", "PLAN_VIEW", 0.01))
+        self.assertEqual((attached.Representation.Representations[0].ContextOfItems, len(model.by_type("IfcCsgSolid")), len(model.by_type("IfcBlock"))), (rep.ContextOfItems, 0, 0))
+        self.assertEqual([r.RelatingDocument for r in p["sheets"]], [sheet])
+        self.assertEqual(el.get_container(drawing).is_a(), "IfcSite")
+        self.assertEqual({k: v for k, v in el.get_pset(drawing, "EPset_Drawing").items() if k != "id"},
+                         {"TargetView": "PLAN_VIEW", "Scale": "1/100", "HumanScale": "1:100", "HasUnderlay": False})
+        self.assertEqual({**before, "target_scale": 100.0}, cs.drawing_facts(drawing), "all else is as it was")
+        self.assertEqual([c for c in model.by_type("IfcGeometricRepresentationSubContext") if c.TargetScale == 0.02], [], "the 1:50 sub-context goes")
+        cs.apply([{"tool": "update_drawing", "id": "Ground floor", "labels": [{"element": "new-1", "text": "W1", "position": [1, 4, 0], "extent": [1, 0.2]}],
+                   "sheet": {"identification": "S-1", "name": "New"}}])
+        facts = cs.drawing_facts(drawing)
+        self.assertEqual(([x["text"] for x in facts["labels"]], len(facts["annotations"]), facts["sheet"]["identification"]), (["W1"], 2, "S-1"))
+        self.assertEqual([r.Location for r in model.by_type("IfcDocumentReference")], ["drawings/ground.svg", "sheets/S-9.svg"], "off the sheet it was on")
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        self.assertEqual(rule_errors(model), [])
+        cs.apply([{"tool": "remove_drawing", "id": "Ground floor", "confirm": True}])
+        self.assertEqual((len(model.by_type("IfcAnnotation")), len(model.by_type("IfcGroup")), len(model.by_type("IfcWall"))), (0, 0, 2))
+        self.assertEqual([x.Identification for x in model.by_type("IfcDocumentInformation")], ["S-9"], "the sheet has files of its own")
+
+    def test_a_program_s_own_form_refused(self):
+        for given, op, words in (({"perspective": True}, {"target_scale": 100}, "in perspective"), ({"view": "MODEL_VIEW"}, {"target_scale": 100}, "give target_view"),
+                                 ({"scale": "NTS"}, {"name": "X"}, "give target_scale")):
+            with self.subTest(words):
+                model, cs, drawing, _ = self.foreign(**given)
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    cs.apply([{"tool": "update_drawing", "id": "Ground floor", **op}])
+                self.assertIn(words, str(caught.exception))
+                self.assertEqual(drawing.Name, "Ground floor")
+        model, cs, drawing, _ = self.foreign(view="MODEL_VIEW")
+        with self.assertRaises(core.ModelOpsError) as caught:
+            cs.apply([{"tool": "create_dimension", "container": "Plan 1", "points": [[0, 1, 0], [6, 1, 0]], "drawing": "Ground floor"}])
+        self.assertIn("states no view and scale", str(caught.exception))
+        model, cs, drawing, _ = self.foreign(perspective=True)
+        cs.apply([{"tool": "update_drawing", "id": "Ground floor", "volume": {"width": 9, "height": 5, "near": 1, "far": 4}}])
+        self.assertEqual(cs.drawing_facts(drawing)["volume"], {"width": 9.0, "height": 5.0, "near": 1.0, "far": 4.0})
+
+    def test_dimension_on_a_drawing(self):
+        """create_dimension's drawing (catalogue 1.58.0): in the drawing's group and sub-context, moving with its scale, removed with it
+        unless another drawing has it too."""
+        model, cs = self.model()
+        plan, section = cs.refs["new-3"], cs.refs["new-4"]
+        step = {"tool": "create_dimension", "container": "Plan 1", "points": [[0, -1, 1.2], [6, -1, 1.2]], "drawing": "new-3"}
+        cs.apply([{**step, "name": "One"}, {**step, "name": "Two"}])
+        one, two = cs.refs["new-5"], cs.refs["new-6"]
+        p = cs.drawing_parts(plan)
+        self.assertEqual((p["annotations"], p["members"], len(p["labels"])), ([one, two], [cs.refs["new-1"]], 2))
+        [rep] = one.Representation.Representations
+        self.assertEqual((rep.ContextOfItems, rep.RepresentationType, cs.container(one).Name), (p["context"], "GeometricSet", "Plan 1"))
+        self.assertIn("on the drawing 'Plan 1, 1:100'", cs.notes[-1])
+        other = cs.drawing_parts(section)["assigns"]
+        other.RelatedObjects = list(other.RelatedObjects) + [two]
+        cs.apply([{"tool": "update_drawing", "id": "new-3", "target_scale": 200, "members": []}])
+        self.assertEqual((cs.drawing_parts(plan)["annotations"], one.Representation.Representations[0].ContextOfItems.TargetScale), ([one, two], 0.005))
+        self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
+        self.assertEqual(rule_errors(model), [])
+        with self.assertRaises(core.ModelOpsError) as caught:
+            cs.apply([{**step, "drawing": "Plan 9"}])
+        self.assertIn("no drawing named", str(caught.exception))
+        cs.apply([{"tool": "remove_drawing", "id": "new-3", "confirm": True}])
+        self.assertEqual([a.Name for a in model.by_type("IfcAnnotation") if a.ObjectType == "DIMENSION"], ["Two"])
 
     def test_remove(self):
         """Removing both leaves nothing of them, only the walls, and no sub-context of theirs."""
