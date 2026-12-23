@@ -828,9 +828,15 @@ for every program that models through them: buttons and the mouse, code and AI, 
   and the type and its panel say so; it is drawn closed and gets no swing in plan.
 - **The revisions of a sheet or a drawing** (1.67.0, catalogue 1.58.0): `set_revisions` writes the issues of its document, the oldest
   first: the last on the document itself, each earlier one as an `IfcDocumentInformation` of its own that an
-  `IfcDocumentInformationRelationship` "SupersededBy" relates to the document. They follow the document and go with it.
+  `IfcDocumentInformationRelationship` "Replacement" ("SupersededBy" before 1.68.0) relates to the document. They follow the document and
+  go with it. Since 1.68.0 (catalogue 1.59.0) the status, the owner and all else a document says follow the revision it was said of, `status`
+  gives an issue's, and `adopt` makes several sheets of one identification, as other programs write new issues, the issues of one.
+- **A grid's axes on a drawing** (1.68.0, catalogue 1.59.0): `create_drawing` and `update_drawing` take `axes`, the lines of an IfcGrid's
+  axes on the drawing, each an `IfcAnnotation` of ObjectType GRID that an `IfcRelAssignsToProduct` named by the axis's tag assigns to the
+  grid, as Bonsai stores them. They are the drawing's own and no members. `edit_grid` renames and removes them with the axis.
 - **Letters written straight into a file** (1.67.0): the command line and the MCP server read the characters a program has written into an
   IFC file as raw UTF-8 or Windows-1252, which IfcOpenShell leaves out without a word, and write them back as ISO 10303-21 does.
+  A character outside the first plane (an emoji) that a file has as a surrogate pair in `\X2\` is read too and written in `\X4\` (1.68.0).
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

@@ -40,7 +40,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.67.0"
+__version__ = "1.68.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -922,6 +922,7 @@ LIMITS = {
     "max_drawing_extent": 10000,
     "max_revisions": 50,
     "max_labels": 500,
+    "max_drawing_axes": 500,
     "max_dimension_points": 100,
     "max_property_values": 250,
     "entity_text_length": 10000,
@@ -993,9 +994,9 @@ OPERATION_FIELDS = {
     "compute_quantities": "ids",
     "tidy_owner_history": "anonymise confirm",
     "tidy_relations": "confirm",
-    "create_drawing": "name:200 identification:200 target_view target_scale camera(location axis ref_direction) volume(width height near far) storey members labels(element text:200 position extent leader) sheet(identification name revision status)",
-    "update_drawing": "id name:200 identification:200 target_view target_scale camera(location axis ref_direction) volume(width height near far) storey members labels(element text:200 position extent leader) sheet(identification name revision status)",
-    "set_revisions": "document revisions(revision:200 date description:200)",
+    "create_drawing": "name:200 identification:200 target_view target_scale camera(location axis ref_direction) volume(width height near far) storey members labels(element text:200 position extent leader) axes(grid tag points) sheet(identification name revision status)",
+    "update_drawing": "id name:200 identification:200 target_view target_scale camera(location axis ref_direction) volume(width height near far) storey members labels(element text:200 position extent leader) axes(grid tag points) sheet(identification name revision status)",
+    "set_revisions": "document revisions(revision:200 date description:200 status) adopt",
     "remove_drawing": "id confirm",
     "set_material_style": "material target_view target_scale curve(colour width) hatching(angle spacing colour width) fill remove surface(colour transparency reflectance roughness) remove_surface",
     "set_status": "ids status",
@@ -13435,6 +13436,106 @@ class _Leaders:
             self.drop(i)
 
 
+class _DrawingAxes:
+    """The axes of a grid drawn on a drawing (1.68.0, catalogue 1.59.0): an IfcAnnotation of ObjectType GRID for each, the drawing's own,
+    assigned to the IfcGrid by an IfcRelAssignsToProduct whose Name is the axis's tag. IFC has no relation from a product to an
+    IfcGridAxis; Bonsai knows an axis on a drawing by this one and draws the others itself."""
+
+    MAX_DRAWING_AXES = LIMITS["max_drawing_axes"]
+    AXIS = "GRID"  # the ObjectType of an axis on a drawing
+
+    def axes_to_draw(self, given):
+        """create_drawing's and update_drawing's axes, checked: [{grid: IfcGrid, tag, points}], or None. A tag is given as many times as
+        the grid has axes of it at most."""
+        if given is None:
+            return None
+        if not isinstance(given, (list, tuple)):
+            raise DataspatiumError("axes must be a list of {grid, tag, points}, or null")
+        if len(given) > self.MAX_DRAWING_AXES:
+            raise DataspatiumError("a drawing has at most %d axes" % self.MAX_DRAWING_AXES)
+        out, left = [], {}
+        for i, x in enumerate(given):
+            key = "axes[%d]" % i
+            if not isinstance(x, dict) or set(x) != {"grid", "tag", "points"}:
+                raise DataspatiumError("%s must be {grid, tag, points: [[x, y, z]]}" % key)
+            grid, tag = self.grid_named(x["grid"]), self.drawing_text(x["tag"], key + ".tag", required=True)
+            tags = left.setdefault(grid.id(), [str(a.AxisTag or "").strip() for d in ("UAxes", "VAxes", "WAxes") for a in getattr(grid, d, None) or ()])
+            if tag not in tags:
+                raise DataspatiumError("%s: grid %r has no axis %r%s" % (key, _ifc_text(grid.Name) or "", tag, " that is not given already" if any(o["grid"] == grid and o["tag"] == tag for o in out) else "; it has %s" % self.grid_tags(grid)))
+            tags.remove(tag)
+            points = x["points"]
+            if not isinstance(points, (list, tuple)) or not 2 <= len(points) <= self.MAX_DIMENSION_POINTS:
+                raise DataspatiumError("%s.points must be 2 to %d points [x, y, z]" % (key, self.MAX_DIMENSION_POINTS))
+            points = [self.drawing_vector(p, "%s.points[%d]" % (key, k)) for k, p in enumerate(points)]
+            if any(math.dist(a, b) < 1e-6 for a, b in zip(points, points[1:])):
+                raise DataspatiumError("%s.points has the same point twice in a row" % key)
+            out.append({"grid": grid, "tag": tag, "points": points})
+        return out
+
+    @staticmethod
+    def grid_relations(a):
+        return [r for r in (a.HasAssignments or ()) if r.is_a("IfcRelAssignsToProduct") and r.RelatingProduct is not None and r.RelatingProduct.is_a("IfcGrid")]
+
+    def is_axis(self, a):
+        return a.is_a("IfcAnnotation") and str(a.ObjectType or "").upper() == self.AXIS
+
+    def put_axis(self, a, given, context, parent, storey, m):
+        """An axis (an IfcAnnotation given or made) with its line in the drawing's context, placed at the camera m, contained where the
+        drawing is and assigned to its grid by the axis's tag. Returns it."""
+        import ifcopenshell.guid
+        made = a is None
+        a = a or self.annotation(given["tag"], self.AXIS)
+        a.Name = given["tag"]
+        self.place_at(a, parent, m)
+        frame, old = self.frame_of(storey or None), a.Representation
+        a.Representation = self.m.createIfcProductDefinitionShape(None, None, [self.leader_shape(context, m, [_cs_at(frame, [self.u(c) for c in p]) for p in given["points"]])])
+        self.drop(old, keep=[r.ContextOfItems for r in (old.Representations if old is not None else ())])
+        if self.container(a) != parent:
+            self.contain(a, parent)
+        rels = self.grid_relations(a)
+        if rels:
+            rels[0].Name = given["tag"]
+        else:
+            rel = self.m.create_entity("IfcRelAssignsToProduct", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, Name=given["tag"], RelatedObjects=[a], RelatingProduct=given["grid"])
+            self.register(rel, ref=False)
+        if made:
+            self.register(a, parent, ref=False)
+        else:
+            self.touch(a)
+        return a
+
+    def put_axes(self, old, given, context, parent, storey, m):
+        """The drawing's axes replaced: one of the same grid and tag changed in place, the rest of the old ones gone. Returns them."""
+        old, out = list(old), []
+        for x in given:
+            a = next((o for o in old if any(r.RelatingProduct == x["grid"] and r.Name == x["tag"] and len(r.RelatedObjects) == 1 for r in self.grid_relations(o))), None)
+            if a is not None:
+                old.remove(a)
+            out.append(self.put_axis(a, x, context, parent, storey, m))
+        self.remove_axes(old)
+        return out
+
+    def remove_axes(self, axes):
+        for a in axes:
+            self.deleted.append(self.record(a))
+            self.remove_object(a)
+
+    def axes_drawn(self, grid, tag):
+        """What draws an axis of a grid on the drawings: [(relationship, annotation)]."""
+        return [(r, o) for r in self.m.get_inverse(grid) if r.is_a("IfcRelAssignsToProduct") and r.RelatingProduct == grid and r.Name == tag
+                for o in r.RelatedObjects if self.is_axis(o)]
+
+    def axis_facts(self, a, back, r):
+        """An axis of a drawing as axes gives it, back the inverse of the drawing's coordinates and r a rounding to metres; None for one
+        without its grid or its line."""
+        rel = next(iter(self.grid_relations(a)), None)
+        line = self.leader_of(a)[1] if self.is_axis(a) and rel is not None and rel.Name and a.Representation is not None else None
+        if line is None:
+            return None
+        place = _cs_placement(a.ObjectPlacement)
+        return {"grid": rel.RelatingProduct.GlobalId, "tag": rel.Name, "points": [[r(c) for c in _cs_at(back, _cs_at(place, q))] for q in line]}
+
+
 class _Pictures:
     """A picture on an element's surface, and what a copied shape takes along of its original's look (1.60.0, catalogue 1.51.0)."""
 
@@ -14050,7 +14151,7 @@ class _Arrays:
             self._step_touched.add(holder.id())
 
 
-class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Alignments, _SecondBoundaries, _Structures, _Resources, _Objectives, _Layers, _FaceStyles, _Pipes, _Takeovers, _Framing, _Rebars, _RoomFinishes, _Earthworks, _Grading, _Leaders, _Pictures, _PlanSymbols, _Arrays):
+class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Alignments, _SecondBoundaries, _Structures, _Resources, _Objectives, _Layers, _FaceStyles, _Pipes, _Takeovers, _Framing, _Rebars, _RoomFinishes, _Earthworks, _Grading, _Leaders, _DrawingAxes, _Pictures, _PlanSymbols, _Arrays):
     """Applies a change set to an IfcOpenShell model and reports what it created, changed and deleted.
 
     The operations are the form "dataspatium-tools/1", which Dataregium takes in a change proposal as well; new operations and fields
@@ -14861,6 +14962,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             the cut and the fill as IfcEarthworksCut and IfcEarthworksFill with their volumes, IFC 4.3 (_Earthworks).
         labels[].leader of create_drawing and update_drawing
             a line from a label to what it names (_Leaders).
+        axes of create_drawing and update_drawing (1.68.0, catalogue 1.59.0)
+            a grid's axes drawn on the drawing, as Bonsai stores them (_DrawingAxes).
         set_surface_texture {id, image, extent | coordinates, repeat, remove}
             a picture on a surface, as an orthophoto on the terrain (_Pictures).
         set_classification {system_description, description}
@@ -14957,6 +15060,11 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             take a drawing as Bonsai stores it; a change writes it IFC's way.
         delete_elements
             takes a broken record that nothing refers to.
+
+    Since 1.68.0 (catalogue 1.59.0):
+
+        set_revisions {document, revisions: [{revision, date, description, status}], adopt}
+            what a document says follows its revision, and several documents of one Identification become the issues of one.
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective")
@@ -23672,6 +23780,11 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 raise DataspatiumError("%s must be one of %s" % (where, self.GRID_CHANGES))
         # Everything is checked: change the grid.
         moved = []
+        drawn = [(x["rename"], self.axes_drawn(g, x["axis"].AxisTag)) for x in axes if x["axis"] is not None and x["rename"] is not None]
+        self.remove_axes([o for a in removed for _, o in self.axes_drawn(g, a.AxisTag)])
+        for tag, on in drawn:  # an axis on a drawing is known by its tag
+            for r, o in on:
+                r.Name = o.Name = tag
         for x in axes:
             a = x["axis"]
             if a is None:  # added, and perhaps moved after: drawn where it ends up
@@ -24988,7 +25101,9 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
     SHEET = "SHEET"  # the Scope of a sheet's IfcDocumentInformation
     LABEL = "TEXT"  # the ObjectType of a drawing's label
     MAX_REVISIONS = LIMITS["max_revisions"]
-    SUPERSEDED = "SupersededBy"  # the RelationshipType from an earlier issue to the document in force (set_revisions)
+    # The RelationshipType from an earlier issue to the document in force (set_revisions): the word the standard has for it, where a
+    # document replaces another and both are kept. 1.67.0 wrote SupersededBy, which is read too (is_replacement).
+    REPLACEMENT = "Replacement"
     ON_SHEET = "Includes"  # the RelationshipType of a sheet's IfcDocumentInformationRelationship to the drawings on it
 
     def drawing_schema(self):
@@ -25025,7 +25140,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
 
     def drawing_input(self, op, drawing=None):
         """create_drawing's fields (drawing None) or update_drawing's (the drawing's IfcAnnotation), all checked before anything is
-        made: {name, identification, view, scale, camera, volume, storey, members, labels, sheet}. camera is (x, y, z axes, origin) in
+        made: {name, identification, view, scale, camera, volume, storey, members, labels, axes, sheet}. camera is (x, y, z axes, origin) in
         metres in the coordinates it is given in: x the drawing's right, y its up and z toward the viewer (the view direction
         reversed, as a camera of OpenGL or Blender looks along its -z). storey is the storey, False for the project's coordinates. For
         update_drawing a field left out or null is None, and the drawing keeps it."""
@@ -25127,18 +25242,17 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 d["labels"].append({"element": element, "text": self.drawing_text(label["text"], key + ".text", required=True),
                                     "position": self.drawing_vector(label["position"], key + ".position"), "extent": extent,
                                     "leader": self.leader_given(label.get("leader"), key + ".leader")})
+        d["axes"] = self.axes_to_draw(op.get("axes"))
         sheet = op.get("sheet")
         d["sheet"] = None
         if sheet is not None:
             if not isinstance(sheet, dict) or not {"identification", "name"} <= set(sheet) or not set(sheet) <= {"identification", "name", "revision", "status"}:
                 raise DataspatiumError("sheet must be {identification, name, revision, status}")
-            status = sheet.get("status")
-            if status is not None and str(status).strip().upper() not in self.DOCUMENT_STATUSES:
-                raise DataspatiumError("sheet.status must be %s, or null" % ", ".join(self.DOCUMENT_STATUSES))
             d["sheet"] = {"identification": self.drawing_text(sheet["identification"], "sheet.identification", required=True),
                           "name": self.drawing_text(sheet["name"], "sheet.name", required=True),
                           "revision": self.drawing_text(sheet.get("revision"), "sheet.revision"),
-                          "status": str(status).strip().upper() if status is not None else None}
+                          "status": self.document_status(sheet.get("status"), "sheet.status")}
+            self.sheet_in_force(d["sheet"]["identification"], d["sheet"]["revision"])  # which of several, told before anything is made
         return d
 
     def drawings(self):
@@ -25271,7 +25385,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         reference = associates.RelatingDocument if associates is not None else None
         information = reference.ReferencedDocument if reference is not None else None
         holders = [r for r in (self.m.get_inverse(information) if information is not None else ())
-                   if r.is_a("IfcDocumentInformationRelationship") and information in (r.RelatedDocuments or ()) and r.RelationshipType != self.SUPERSEDED]
+                   if r.is_a("IfcDocumentInformationRelationship") and information in (r.RelatedDocuments or ()) and not self.is_replacement(r)]
         sheets = [r for r in holders if str(r.RelatingDocument.Scope or "").upper() == self.SHEET]
         file = str(getattr(reference, "Location", None) or "").replace("\\", "/")
         placed = [r for r in (self.m.by_type("IfcDocumentReference") if file else ())
@@ -25388,20 +25502,23 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
     def put_sheet(self, information, sheet, found=None):
         """The drawing's document on the sheet: the sheet's IfcDocumentInformation (Scope SHEET) of the identification, made or
         changed in place, relates the drawings' documents on it by one IfcDocumentInformationRelationship. Returns the sheet."""
-        found = found or next((x for x in self.m.by_type("IfcDocumentInformation") if str(x.Scope or "").upper() == self.SHEET
-                      and x.Identification == sheet["identification"]), None)
+        found = found or self.sheet_in_force(sheet["identification"], sheet["revision"])
         s = found or self.m.create_entity("IfcDocumentInformation", Identification=sheet["identification"], Name=sheet["name"], Scope=self.SHEET)
         s.Name = sheet["name"]
         if sheet["revision"] is not None:
             s.Revision = sheet["revision"]
         if sheet["status"] is not None:
             s.Status = sheet["status"]
-        rel = next((r for r in self.m.by_type("IfcDocumentInformationRelationship") if r.RelatingDocument == s), None)
+        self.include(s, information)
+        return s
+
+    def include(self, sheet, information):
+        """A drawing's document among those on a sheet."""
+        rel = next((r for r in self.pointers_of(sheet) if not self.is_replacement(r)), None)
         if rel is None:
-            self.m.create_entity("IfcDocumentInformationRelationship", RelatingDocument=s, RelatedDocuments=[information], RelationshipType=self.ON_SHEET)
+            self.m.create_entity("IfcDocumentInformationRelationship", RelatingDocument=sheet, RelatedDocuments=[information], RelationshipType=self.ON_SHEET)
         elif information not in rel.RelatedDocuments:
             rel.RelatedDocuments = list(rel.RelatedDocuments) + [information]
-        return s
 
     def take_off_sheets(self, information, rels):
         """The drawing's document taken off the sheets of rels; a relationship left without documents goes, and so does a sheet that
@@ -25417,7 +25534,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
 
     def earlier_issues(self, information):
         """The relationships from the earlier issues of a document that set_revisions wrote, each issue its RelatingDocument."""
-        return sorted((r for r in self.m.get_inverse(information) if r.is_a("IfcDocumentInformationRelationship") and r.RelationshipType == self.SUPERSEDED
+        return sorted((r for r in self.m.get_inverse(information) if self.is_replacement(r) and r.RelatingDocument != information
                        and information in (r.RelatedDocuments or ())), key=lambda r: r.id())
 
     def drop_issue(self, information):
@@ -25473,6 +25590,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         group.ObjectType = self.DRAWING
         self.register(group, ref=False)
         labels = [self.put_label(None, given, context, parent, storey, m) for given in d["labels"] or ()]
+        labels += self.put_axes([], d["axes"] or [], context, parent, storey, m)
         assigns = self.m.create_entity("IfcRelAssignsToGroup", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner,
                                        RelatedObjects=[e] + labels + list(d["members"] or ()), RelatingGroup=group)
         self.register(assigns, ref=False)
@@ -25500,7 +25618,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         e = self.drawing_of(op.get("id"))
         d = self.drawing_input(op, e)
         if all(d[k] is None for k in d):
-            raise DataspatiumError("nothing to change: give at least one of name, identification, target_view, target_scale, camera, volume, storey, members, labels and sheet")
+            raise DataspatiumError("nothing to change: give at least one of name, identification, target_view, target_scale, camera, volume, storey, members, labels, axes and sheet")
         p = self.drawing_parts(e)
         if p["group"] is None or (p["box"] is None and p["body"] is None) or p["information"] is None:
             raise DataspatiumError("the drawing #%d is not one create_drawing makes (its group, its volume or its document is missing)" % e.id())
@@ -25558,12 +25676,15 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 self.deleted.append(self.record(a))
                 self.remove_object(a)
             labels = kept
+        axes, annotations = [a for a in p["annotations"] if self.is_axis(a)], [a for a in p["annotations"] if not self.is_axis(a)]
+        if d["axes"] is not None:
+            axes = self.put_axes(axes, d["axes"], context, parent, storey, m)
         # What is in the drawing's sub-context follows it; another program's annotations stay in their own.
-        for a in ([] if d["labels"] is not None else labels) + p["annotations"]:
+        for a in ([] if d["labels"] is not None else labels) + ([] if d["axes"] is not None else axes) + annotations:
             if self.in_context(a, p["context"]):
                 for rep in a.Representation.Representations:
                     rep.ContextOfItems = context
-                if a in labels and (d["camera"] is not None or parent != was):
+                if a in labels + axes and (d["camera"] is not None or parent != was):
                     at = _cs_placement(a.ObjectPlacement)
                     self.place_at(a, parent, [m[0], m[1], m[2], at[3]])
                     self.turn_leader(a, at)
@@ -25572,7 +25693,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                     self.touch(a)
         members = d["members"] if d["members"] is not None else p["members"]
         assigns = p["assigns"]
-        assigns.RelatedObjects = list({o.id(): o for o in [e] + labels + p["annotations"] + list(members)}.values())
+        assigns.RelatedObjects = list({o.id(): o for o in [e] + labels + axes + annotations + list(members)}.values())
         if d["sheet"] is not None:
             sheet = self.put_sheet(p["information"], d["sheet"])
             self.take_off_sheets(p["information"], [r for r in p["sheets"] if r.RelatingDocument != sheet])
@@ -25594,12 +25715,19 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                             for r in (a.HasAssignments or ())))
 
     def op_set_revisions(self, op):
-        """The issues of a sheet's or a drawing's document (1.67.0), the oldest first and the document's own last: {revision, date,
-        description}. The last is written on the document itself (Revision, Description and LastRevisionTime), each earlier one as an
-        IfcDocumentInformation of the same Identification and Name without a Scope, so that it is taken for no sheet and no drawing,
-        and an IfcDocumentInformationRelationship "SupersededBy" relates it to the document: a document is the RelatingDocument of one
-        relationship at most (IsPointer), and a sheet is that of the drawings on it. The list replaces what the operation
-        wrote before; an issue of the same revision keeps its record. [] takes the earlier ones away and leaves the document."""
+        """The issues of a sheet's or a drawing's document (1.67.0), the oldest first and the one in force last: {revision, date,
+        description, status}; a field left out or null keeps what the document says. The last is written on the document in force
+        (Revision, LastRevisionTime, Description and Status), each earlier one on an IfcDocumentInformation of the same Identification
+        that an IfcDocumentInformationRelationship of type Replacement relates to it, the original its RelatingDocument and the
+        replacing one its RelatedDocuments, as the standard has them. The list replaces what the operation wrote before; an issue of
+        the same revision keeps its record. [] takes the earlier ones away and leaves the document.
+
+        Since 1.68.0 what a document says follows its revision: a new issue in force leaves the whole of the one before (its status,
+        owner, times and the rest) on that one's record, and starts without status and validity. Documents of the Identification that
+        are no sheet and no drawing and have a revision of the list become its record instead of a new one. Several sheets with the
+        Identification, as other programs write a new issue, are refused unless adopt is true: then the latest in the list is in
+        force and takes over the drawings on the others, which keep all they say but their Scope: SHEET and DRAWING are how this
+        core, and Bonsai, know the sheets and drawings that are in force, so with it an earlier issue would be another sheet."""
         import datetime
         self.drawing_schema()
         ident = self.drawing_text(op.get("document"), "document", required=True)
@@ -25608,15 +25736,18 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             raise DataspatiumError("revisions must be a list of {revision, date, description}, the oldest first; [] takes the earlier ones away")
         if len(given) > self.MAX_REVISIONS:
             raise DataspatiumError("at most %d revisions for a document" % self.MAX_REVISIONS)
-        rows, met = [], set()
+        adopt = op.get("adopt")
+        if adopt is not None and not isinstance(adopt, bool):
+            raise DataspatiumError("adopt must be true or false")
+        rows, order = [], {}
         for i, r in enumerate(given):
             key = "revisions[%d]" % i
             if not isinstance(r, dict):
-                raise DataspatiumError("%s must be {revision, date, description}" % key)
+                raise DataspatiumError("%s must be {revision, date, description, status}" % key)
             name = self.drawing_text(r.get("revision"), key + ".revision", required=True)
-            if name.lower() in met:
+            if name.lower() in order:
                 raise DataspatiumError("the revision %r is given twice" % name)
-            met.add(name.lower())
+            order[name.lower()] = i
             date = self.drawing_text(r.get("date"), key + ".date")
             if date is not None:
                 try:
@@ -25625,33 +25756,162 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                     date = datetime.date.fromisoformat(date).isoformat()
                 except ValueError:
                     raise DataspatiumError("%s.date must be a day as YYYY-MM-DD, or null" % key)
-            rows.append((name, date, self.drawing_text(r.get("description"), key + ".description")))
-        scopes = {self.SHEET: 0, self.DRAWING: 1}
-        named = [x for x in self.m.by_type("IfcDocumentInformation") if str(x.Scope or "").upper() in scopes]
-        found = sorted((x for x in named if x.Identification == ident), key=lambda x: scopes[str(x.Scope).upper()])
+            rows.append((name, date, self.drawing_text(r.get("description"), key + ".description"), self.document_status(r.get("status"), key + ".status")))
+        found, kind = self.documents_in_force(ident, self.SHEET), self.SHEET
         if not found:
-            raise DataspatiumError("no sheet or drawing has the document %r; the documents are %s" % (ident, ", ".join(sorted({str(x.Identification) for x in named})) or "none"))
+            found, kind = self.documents_in_force(ident, self.DRAWING), self.DRAWING
+        if not found:
+            named = {str(x.Identification) for x in self.m.by_type("IfcDocumentInformation") if str(x.Scope or "").upper() in (self.SHEET, self.DRAWING)}
+            raise DataspatiumError("no sheet or drawing has the document %r; the documents are %s" % (ident, ", ".join(sorted(named)) or "none"))
         document = found[0]
-        old = {str(r.RelatingDocument.Revision or "").lower(): r for r in self.earlier_issues(document)}
-        if rows:
-            self.write_issue(document, rows[-1])
+        if len(found) > 1:
+            document = self.adopted(ident, found, kind, order, adopt)
+        records = {self.issue_mark(r.RelatingDocument): r.RelatingDocument for r in self.earlier_issues(document)}
+        written = set(records)
+        for x in [x for x in found if x != document] + [x for x in self.m.by_type("IfcDocumentInformation") if x.Identification == ident and x not in found
+                                                        and str(x.Scope or "").upper() not in (self.SHEET, self.DRAWING)]:
+            if self.issue_mark(x) in order:
+                records.setdefault(self.issue_mark(x), x)
+        was, last = self.issue_mark(document), rows[-1][0].lower() if rows else None
+        back = records.pop(last, None) if last in written else None  # the one in force taken back to an earlier issue
         for row in rows[:-1]:
-            rel = old.pop(row[0].lower(), None)
-            if rel is None:
+            mark = row[0].lower()
+            x = records.pop(mark, None)
+            if x is None:
                 x = self.m.create_entity("IfcDocumentInformation", Identification=ident, Name=document.Name)
-                rel = self.m.create_entity("IfcDocumentInformationRelationship", RelatingDocument=x, RelatedDocuments=[document], RelationshipType=self.SUPERSEDED)
-            self.write_issue(rel.RelatingDocument, row)
-        for rel in old.values():
-            self.drop_earlier(rel)
+            if mark == was:
+                self.keep_issue(document, x)
+            self.replaced_by(x, document, kind)
+            self.write_issue(x, row)
+        if rows:
+            if was and was != last and was in order or back is not None:
+                for k in self.OF_ISSUE:
+                    setattr(document, k, None)
+            if back is not None:
+                self.keep_issue(back, document, over=True)
+                records[last] = back
+            self.write_issue(document, rows[-1])
+        for r in self.earlier_issues(document):
+            mark = self.issue_mark(r.RelatingDocument)
+            if records.get(mark) == r.RelatingDocument and mark in written:
+                self.drop_earlier(r)
         for e in self.drawings():
             p = self.drawing_parts(e)
             if p["information"] == document or any(r.RelatingDocument == document for r in p["sheets"]):
                 self.touch(e)
 
+    # What is said of one issue and not of the document through its issues; the rest stays when a new one is written.
+    OF_ISSUE = ("Description", "LastRevisionTime", "ValidFrom", "ValidUntil", "Status")
+
+    def document_status(self, value, key):
+        if value is None:
+            return None
+        status = str(value).strip().upper()
+        if status not in self.DOCUMENT_STATUSES:
+            raise DataspatiumError("%s must be %s, or null" % (key, ", ".join(self.DOCUMENT_STATUSES)))
+        return status
+
+    @staticmethod
+    def issue_mark(x):
+        return str(x.Revision or "").strip().lower()
+
+    def is_replacement(self, r):
+        """Whether r relates an earlier issue to the one that replaces it, also as 1.67.0 named it."""
+        return r.is_a("IfcDocumentInformationRelationship") and str(r.RelationshipType or "").strip().lower() in (self.REPLACEMENT.lower(), "supersededby")
+
+    def pointers_of(self, x):
+        """The relationships whose RelatingDocument a document is (the standard allows one, IsPointer)."""
+        return sorted((r for r in self.m.get_inverse(x) if r.is_a("IfcDocumentInformationRelationship") and r.RelatingDocument == x), key=lambda r: r.id())
+
+    def documents_in_force(self, ident, scope):
+        """The documents of an Identification with a Scope that no other of them replaces, in the file's order."""
+        return [x for x in self.m.by_type("IfcDocumentInformation") if x.Identification == ident and str(x.Scope or "").upper() == scope
+                and not any(self.is_replacement(r) and any(o.Identification == ident for o in r.RelatedDocuments) for r in self.pointers_of(x))]
+
+    def sheet_in_force(self, ident, revision=None):
+        """The sheet a drawing is put on: of several with the Identification the one of the revision given, else the latest, so that
+        one issue's revision is never written over another's; None when the model has none."""
+        found = self.documents_in_force(ident, self.SHEET)
+        if len(found) < 2:
+            return found[0] if found else None
+        if revision is None:
+            return max(found, key=lambda x: str(x.LastRevisionTime or x.CreationTime or ""))
+        hit = next((x for x in found if self.issue_mark(x) == revision.lower()), None)
+        if hit is None:
+            raise DataspatiumError("%d sheets have the identification %r (revisions %s) and none the revision %r: write it with set_revisions and adopt first"
+                                   % (len(found), ident, ", ".join(str(x.Revision or "-") for x in found), revision))
+        return hit
+
+    def adopted(self, ident, found, kind, order, adopt):
+        """Which of several documents is in force: the one latest in the list, when adopt says that they are issues of one."""
+        marks = [self.issue_mark(x) for x in found]
+        told = ", ".join(str(x.Revision or "-") for x in found)
+        if not adopt:
+            raise DataspatiumError("%d documents have the identification %r (revisions %s): adopt true makes them issues of one, the latest in the list in force" % (len(found), ident, told))
+        if len(set(marks)) < len(marks):
+            raise DataspatiumError("two documents %r have the same revision (%s), so which is which cannot be told" % (ident, told))
+        if any(k not in order for k in marks):
+            raise DataspatiumError("the documents %r have the revisions %s: give every one of them in revisions" % (ident, told))
+        document = max(found, key=lambda x: order[self.issue_mark(x)])
+        if kind == self.SHEET:  # Bonsai says that a drawing is on a sheet by a reference from it to the drawing's file, which stays
+            for p in [self.drawing_parts(e) for e in self.drawings()]:
+                if p["information"] is not None and not p["sheets"] and any(r.ReferencedDocument in found for r in p["placed"]):
+                    self.include(document, p["information"])
+        if kind == self.DRAWING:
+            holders = [(e, p) for e, p in ((e, self.drawing_parts(e)) for e in self.drawings()) if p["information"] in found]
+            if len(holders) > 1:
+                raise DataspatiumError("%d drawings have the document %r: give each its own identification with update_drawing" % (len(holders), ident))
+            for _e, p in holders:
+                if p["information"] != document:
+                    p["reference"].ReferencedDocument = document
+                    for r in p["sheets"] + p["lists"]:
+                        r.RelatedDocuments = list({x.id(): x for x in [document if x == p["information"] else x for x in r.RelatedDocuments]}.values())
+        return document
+
+    def replaced_by(self, x, document, kind):
+        """An earlier issue related to the one in force. The drawings on it go to that sheet, and its Scope goes. One that is the
+        RelatingDocument of another relationship, which IFC allows one of, keeps that; its Identification and Revision still tell."""
+        pointers = self.pointers_of(x)
+        for r in [r for r in pointers if not self.is_replacement(r)]:
+            drawn = [d for d in r.RelatedDocuments if str(d.Scope or "").upper() == self.DRAWING]
+            if kind != self.SHEET or str(x.Scope or "").upper() != kind or not drawn:
+                continue
+            for d in drawn:
+                self.include(document, d)
+            rest = [d for d in r.RelatedDocuments if d not in drawn]
+            if rest:
+                r.RelatedDocuments = rest
+            else:
+                self.m.remove(r)
+                pointers.remove(r)
+        if str(x.Scope or "").upper() == kind:
+            x.Scope = None
+        for r in pointers:
+            if self.is_replacement(r) and document in r.RelatedDocuments:
+                r.RelationshipType = self.REPLACEMENT
+        if not pointers:
+            self.m.create_entity("IfcDocumentInformationRelationship", RelatingDocument=x, RelatedDocuments=[document], RelationshipType=self.REPLACEMENT)
+
+    @staticmethod
+    def keep_issue(source, x, over=False):
+        """What a document says of an issue, on the record of that issue: all but its Scope, where the record says nothing itself
+        (or over what it says)."""
+        for k, v in source.get_info(recursive=False).items():
+            if k not in ("id", "type", "Scope", "Revision") and v is not None and (over or getattr(x, k) is None):
+                setattr(x, k, v)
+
     @staticmethod
     def write_issue(x, row):
-        """An issue's revision, day and description on its IfcDocumentInformation."""
-        x.Revision, x.LastRevisionTime, x.Description = row[0], row[1] and row[1] + "T00:00:00", row[2]
+        """An issue's revision, day, description and status on its IfcDocumentInformation; a day it has already keeps its time."""
+        name, date, description, status = row
+        if x.Revision != name:
+            x.Revision = name
+        if date is not None and str(x.LastRevisionTime or x.CreationTime or "")[:10] != date:
+            x.LastRevisionTime = date + "T00:00:00"
+        if description is not None:
+            x.Description = description
+        if status is not None:
+            x.Status = status
 
     def op_remove_drawing(self, op):
         """A drawing removed (1.37.0) with what is its own: its labels and their relationships, its group, its document's
@@ -25894,7 +26154,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         A drawing of Bonsai's is read as it stores it: the volume its block, the view and the scale its EPset_Drawing's (the view may
         be MODEL_VIEW, and the volume is null for a view in perspective), the sheet the one that refers to the drawing's file, a
         label's text the literals', also those of its type, one line each. annotations, only when it has any, are its own annotations
-        without a text (dimensions, markers, lines): [{id (GlobalId), object_type, name}]."""
+        without a text (dimensions, markers, lines): [{id (GlobalId), object_type, name}]; axes, only when it has any, are a grid's axes on it
+        (1.68.0), also those Bonsai drew."""
         e = self.drawing_of(drawing) if not hasattr(drawing, "is_a") else drawing
         p = self.drawing_parts(e)
         at = self.container(e)
@@ -25923,8 +26184,11 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 "storey": storey.GlobalId if storey is not None else None,
                 "members": [x.GlobalId for x in p["members"]] or None, "labels": labels,
                 "sheet": {"identification": sheet.Identification, "name": sheet.Name, "revision": sheet.Revision, "status": sheet.Status} if sheet is not None else None}
-        if p["annotations"]:
-            facts["annotations"] = [{"id": a.GlobalId, "object_type": a.ObjectType, "name": _ifc_text(a.Name)} for a in p["annotations"]]
+        axes = [(a, self.axis_facts(a, back, r)) for a in p["annotations"]]
+        if any(x for _, x in axes):
+            facts["axes"] = [x for _, x in axes if x]
+        if any(x is None for _, x in axes):
+            facts["annotations"] = [{"id": a.GlobalId, "object_type": a.ObjectType, "name": _ifc_text(a.Name)} for a, x in axes if x is None]
         return facts
 
     def group_class(self, kind, predefined):
