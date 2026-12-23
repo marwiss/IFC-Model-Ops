@@ -40,7 +40,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.83.0"
+__version__ = "1.84.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -43843,8 +43843,565 @@ def _header_anonymise(model):
 
 # ---- the public names --------------------------------------------------------------------------------------------------------
 # The names above keep the wheel's, so that each copy of the core is a diff away from the others. These are the ones to use.
+
+# ---- copies after a model view (P-1513 and P-1514, 1.84.0) ---------------------------------------------------------------------------
+# The Reference View 1.2 for IFC4 ADD2 TC1 (standards.buildingsmart.org/MVD/RELEASE/IFC4/ADD2_TC1/RV1_2/HTML) has no Boolean operations: the hole
+# is in the 'Body' of the voided element, and the opening's own shape is its 'Reference', "not subtracted, it is provided in addition to the hole
+# in the Body shape representation of the voided element" (IfcOpeningElement). A 'Body' is 'Tessellation' (IfcTessellatedFaceSet), 'SweptSolid'
+# (extruded or revolved, of arbitrary profiles of IfcIndexedPolyCurve) or 'MappedRepresentation'. RV_CLASSES are the view's entities.
+RV_CLASSES = frozenset("""IfcActorRole IfcActuator IfcActuatorType IfcAddress IfcAirTerminal IfcAirTerminalBox IfcAirTerminalBoxType IfcAirTerminalType IfcAirToAirHeatRecovery
+IfcAirToAirHeatRecoveryType IfcAlarm IfcAlarmType IfcApplication IfcArbitraryClosedProfileDef IfcArbitraryProfileDefWithVoids IfcAudioVisualAppliance
+IfcAudioVisualApplianceType IfcAxis1Placement IfcAxis2Placement3D IfcBeam IfcBeamType IfcBoiler IfcBoilerType IfcBoundedCurve IfcBoundingBox IfcBuilding
+IfcBuildingElement IfcBuildingElementPart IfcBuildingElementPartType IfcBuildingElementProxy IfcBuildingElementProxyType IfcBuildingElementType IfcBuildingStorey
+IfcBuildingSystem IfcBurner IfcBurnerType IfcCableCarrierFitting IfcCableCarrierFittingType IfcCableCarrierSegment IfcCableCarrierSegmentType IfcCableFitting
+IfcCableFittingType IfcCableSegment IfcCableSegmentType IfcCartesianPoint IfcCartesianPointList IfcCartesianPointList2D IfcCartesianPointList3D
+IfcCartesianTransformationOperator IfcCartesianTransformationOperator3D IfcCartesianTransformationOperator3DnonUniform IfcChiller IfcChillerType IfcChimney IfcChimneyType
+IfcCircle IfcCivilElement IfcCivilElementType IfcClassification IfcClassificationReference IfcCoil IfcCoilType IfcColourRgb IfcColourRgbList IfcColourSpecification
+IfcColumn IfcColumnType IfcCommunicationsAppliance IfcCommunicationsApplianceType IfcComplexProperty IfcCompressor IfcCompressorType IfcCondenser IfcCondenserType
+IfcConic IfcContext IfcController IfcControllerType IfcConversionBasedUnit IfcConversionBasedUnitWithOffset IfcCooledBeam IfcCooledBeamType IfcCoolingTower
+IfcCoolingTowerType IfcCoordinateOperation IfcCoordinateReferenceSystem IfcCovering IfcCoveringType IfcCurtainWall IfcCurtainWallType IfcCurve IfcDamper IfcDamperType
+IfcDerivedUnit IfcDerivedUnitElement IfcDimensionalExponents IfcDirection IfcDiscreteAccessory IfcDiscreteAccessoryType IfcDistributionChamberElement
+IfcDistributionChamberElementType IfcDistributionCircuit IfcDistributionControlElement IfcDistributionControlElementType IfcDistributionElement IfcDistributionElementType
+IfcDistributionFlowElement IfcDistributionFlowElementType IfcDistributionPort IfcDistributionSystem IfcDoor IfcDoorLiningProperties IfcDoorPanelProperties IfcDoorType
+IfcDuctFitting IfcDuctFittingType IfcDuctSegment IfcDuctSegmentType IfcDuctSilencer IfcDuctSilencerType IfcElectricAppliance IfcElectricApplianceType
+IfcElectricDistributionBoard IfcElectricDistributionBoardType IfcElectricFlowStorageDevice IfcElectricFlowStorageDeviceType IfcElectricGenerator IfcElectricGeneratorType
+IfcElectricMotor IfcElectricMotorType IfcElectricTimeControl IfcElectricTimeControlType IfcElement IfcElementAssembly IfcElementAssemblyType IfcElementComponent
+IfcElementComponentType IfcElementQuantity IfcElementType IfcEnergyConversionDevice IfcEnergyConversionDeviceType IfcEngine IfcEngineType IfcEvaporativeCooler
+IfcEvaporativeCoolerType IfcEvaporator IfcEvaporatorType IfcExtendedProperties IfcExternalInformation IfcExternalReference IfcExtrudedAreaSolid IfcFan IfcFanType
+IfcFastener IfcFastenerType IfcFeatureElement IfcFeatureElementSubtraction IfcFilter IfcFilterType IfcFireSuppressionTerminal IfcFireSuppressionTerminalType
+IfcFlowController IfcFlowControllerType IfcFlowFitting IfcFlowFittingType IfcFlowInstrument IfcFlowInstrumentType IfcFlowMeter IfcFlowMeterType IfcFlowMovingDevice
+IfcFlowMovingDeviceType IfcFlowSegment IfcFlowSegmentType IfcFlowStorageDevice IfcFlowStorageDeviceType IfcFlowTerminal IfcFlowTerminalType IfcFlowTreatmentDevice
+IfcFlowTreatmentDeviceType IfcFooting IfcFootingType IfcFurnishingElement IfcFurnishingElementType IfcFurniture IfcFurnitureType IfcGeographicElement
+IfcGeographicElementType IfcGeometricCurveSet IfcGeometricRepresentationContext IfcGeometricRepresentationItem IfcGeometricRepresentationSubContext IfcGeometricSet
+IfcGrid IfcGridAxis IfcGroup IfcHeatExchanger IfcHeatExchangerType IfcHumidifier IfcHumidifierType IfcIndexedColourMap IfcIndexedPolyCurve IfcIndexedPolygonalFace
+IfcIndexedPolygonalFaceWithVoids IfcInterceptor IfcInterceptorType IfcJunctionBox IfcJunctionBoxType IfcLamp IfcLampType IfcLightFixture IfcLightFixtureType IfcLine
+IfcLocalPlacement IfcMapConversion IfcMappedItem IfcMaterial IfcMaterialConstituent IfcMaterialConstituentSet IfcMaterialDefinition IfcMaterialProperties
+IfcMeasureWithUnit IfcMechanicalFastener IfcMechanicalFastenerType IfcMedicalDevice IfcMedicalDeviceType IfcMember IfcMemberType IfcMonetaryUnit IfcMotorConnection
+IfcMotorConnectionType IfcNamedUnit IfcObject IfcObjectDefinition IfcObjectPlacement IfcOpeningElement IfcOrganization IfcOutlet IfcOutletType IfcOwnerHistory IfcPerson
+IfcPersonAndOrganization IfcPhysicalComplexQuantity IfcPhysicalQuantity IfcPhysicalSimpleQuantity IfcPile IfcPileType IfcPipeFitting IfcPipeFittingType IfcPipeSegment
+IfcPipeSegmentType IfcPlacement IfcPlate IfcPlateType IfcPoint IfcPolygonalFaceSet IfcPort IfcPostalAddress IfcPreDefinedPropertySet IfcPresentationItem
+IfcPresentationLayerAssignment IfcPresentationStyle IfcProduct IfcProductDefinitionShape IfcProductRepresentation IfcProfileDef IfcProject IfcProjectedCRS IfcProperty
+IfcPropertyAbstraction IfcPropertyBoundedValue IfcPropertyDefinition IfcPropertyEnumeratedValue IfcPropertyEnumeration IfcPropertyListValue IfcPropertySet
+IfcPropertySetDefinition IfcPropertySingleValue IfcPropertyTableValue IfcProtectiveDevice IfcProtectiveDeviceTrippingUnit IfcProtectiveDeviceTrippingUnitType
+IfcProtectiveDeviceType IfcPump IfcPumpType IfcQuantityArea IfcQuantityCount IfcQuantityLength IfcQuantitySet IfcQuantityTime IfcQuantityVolume IfcQuantityWeight
+IfcRailing IfcRailingType IfcRamp IfcRampFlight IfcRampFlightType IfcRampType IfcReinforcingBar IfcReinforcingBarType IfcReinforcingElement IfcReinforcingElementType
+IfcReinforcingMesh IfcReinforcingMeshType IfcRelAggregates IfcRelAssigns IfcRelAssignsToGroup IfcRelAssociates IfcRelAssociatesClassification IfcRelAssociatesMaterial
+IfcRelConnects IfcRelConnectsPorts IfcRelContainedInSpatialStructure IfcRelDeclares IfcRelDecomposes IfcRelDefines IfcRelDefinesByProperties IfcRelDefinesByType
+IfcRelFillsElement IfcRelNests IfcRelServicesBuildings IfcRelVoidsElement IfcRelationship IfcRepresentation IfcRepresentationContext IfcRepresentationItem
+IfcRepresentationMap IfcRevolvedAreaSolid IfcRoof IfcRoofType IfcRoot IfcSIUnit IfcSanitaryTerminal IfcSanitaryTerminalType IfcSensor IfcSensorType IfcShadingDevice
+IfcShadingDeviceType IfcShapeAspect IfcShapeModel IfcShapeRepresentation IfcSimpleProperty IfcSite IfcSlab IfcSlabType IfcSolarDevice IfcSolarDeviceType IfcSolidModel
+IfcSpace IfcSpaceHeater IfcSpaceHeaterType IfcSpaceType IfcSpatialElement IfcSpatialElementType IfcSpatialStructureElement IfcSpatialStructureElementType IfcSpatialZone
+IfcSpatialZoneType IfcStackTerminal IfcStackTerminalType IfcStair IfcStairFlight IfcStairFlightType IfcStairType IfcStyledItem IfcSurfaceStyle IfcSurfaceStyleRendering
+IfcSurfaceStyleShading IfcSweptAreaSolid IfcSweptDiskSolid IfcSwitchingDevice IfcSwitchingDeviceType IfcSystem IfcSystemFurnitureElement IfcSystemFurnitureElementType
+IfcTank IfcTankType IfcTelecomAddress IfcTendon IfcTendonAnchor IfcTendonAnchorType IfcTendonType IfcTessellatedFaceSet IfcTessellatedItem IfcTransformer
+IfcTransformerType IfcTransportElement IfcTransportElementType IfcTriangulatedFaceSet IfcTubeBundle IfcTubeBundleType IfcTypeObject IfcTypeProduct IfcUnitAssignment
+IfcUnitaryControlElement IfcUnitaryControlElementType IfcUnitaryEquipment IfcUnitaryEquipmentType IfcValve IfcValveType IfcVector IfcVibrationIsolator
+IfcVibrationIsolatorType IfcVoidingFeature IfcWall IfcWallType IfcWasteTerminal IfcWasteTerminalType IfcWindow IfcWindowLiningProperties IfcWindowPanelProperties
+IfcWindowType IfcZone""".split())
+RV_REFERRERS = ("IfcStyledItem", "IfcMapConversion", "IfcPresentationLayerAssignment", "IfcIndexedColourMap", "IfcMaterialProperties", "IfcShapeAspect")  # what nothing refers to
+RV_FOOTPRINTS = ("IfcBuilding", "IfcBuildingStorey", "IfcGrid", "IfcSite", "IfcSpace")
+VIEWS = ("ReferenceView", "DesignTransferView")
+
+
+class _ReferenceCopy:
+    """A model, already a copy, turned after the Reference View; what was done is counted in changed (turned) and removed (left out),
+    and what could not be turned is in left, each {kind: ids or count}."""
+
+    def __init__(self, model):
+        import ifcopenshell.geom
+        import ifcopenshell.util.unit
+        self.m, self.changed, self.removed, self.left = model, {}, {}, {}
+        self.scale = float(ifcopenshell.util.unit.calculate_unit_scale(model) or 1.0)
+        self.settings = ifcopenshell.geom.settings()
+        self.sets, self.maps = {}, {}
+
+    def tell(self, where, kind, n=1):
+        if n:
+            where[kind] = where.get(kind, 0) + n
+
+    def leave(self, kind, e):
+        self.left.setdefault(kind, [])
+        if e.id() not in self.left[kind]:
+            self.left[kind].append(e.id())
+
+    # -- shapes
+    def curve(self, corners):
+        """A closed IfcIndexedPolyCurve through corners, an arc from one of four numbers (_cs_corner)."""
+        flat, parts = [], []
+        for c in corners:
+            flat.append(tuple(round(v, 9) + 0.0 for v in c[:2]))
+            here = len(flat)
+            if len(c) == 4:
+                flat.append(tuple(round(v, 9) + 0.0 for v in c[2:]))
+                parts.append(("IfcArcIndex", [here, here + 1, here + 2]))
+            elif parts and parts[-1][0] == "IfcLineIndex":
+                parts[-1][1].append(here + 1)
+            else:
+                parts.append(("IfcLineIndex", [here, here + 1]))
+        parts[-1][1][-1] = 1
+        return self.m.createIfcIndexedPolyCurve(self.m.createIfcCartesianPointList2D(flat), [self.m.create_entity(k, v) for k, v in parts], False)
+
+    def profile_curves(self, p):
+        """The curves of a profile as corners, the outer one first; None for one of another form than lines and arcs give exactly."""
+        kind = p.is_a()
+        if kind in ("IfcArbitraryClosedProfileDef", "IfcArbitraryProfileDefWithVoids"):
+            out = [_cs_curve_corners(c) for c in (p.OuterCurve,) + tuple(getattr(p, "InnerCurves", None) or ())]
+            return out if all(c and (len(c) > 2 or _cs_curved(c)) for c in out) else None
+        ring = lambda r: [(r * math.cos(a), r * math.sin(a), r * math.cos(a + 1.0), r * math.sin(a + 1.0)) for a in (0.0, 2.0 * math.pi / 3.0, 4.0 * math.pi / 3.0)]  # noqa: E731
+        box = lambda x, y: [(-x, -y), (x, -y), (x, y), (-x, y)]  # noqa: E731
+        if kind == "IfcRectangleProfileDef":
+            out = [box(float(p.XDim) / 2.0, float(p.YDim) / 2.0)]
+        elif kind == "IfcRectangleHollowProfileDef" and not p.InnerFilletRadius and not p.OuterFilletRadius:
+            x, y, t = float(p.XDim) / 2.0, float(p.YDim) / 2.0, float(p.WallThickness)
+            out = [box(x, y), box(x - t, y - t)]
+        elif kind == "IfcCircleProfileDef":
+            out = [ring(float(p.Radius))]
+        elif kind == "IfcCircleHollowProfileDef":
+            out = [ring(float(p.Radius)), ring(float(p.Radius) - float(p.WallThickness))]
+        else:
+            return None
+        at = _cs_axes(p.Position)
+        return [_cs_moved(c, lambda x, y: tuple(_cs_at(at, (x, y, 0.0))[:2])) for c in out]
+
+    def profile(self, p):
+        """A profile as the view has it, or None."""
+        curves = [p.OuterCurve] + list(getattr(p, "InnerCurves", None) or ()) if p.is_a() in ("IfcArbitraryClosedProfileDef", "IfcArbitraryProfileDefWithVoids") else None
+        if curves and all(c.is_a("IfcIndexedPolyCurve") for c in curves):
+            return p
+        corners = self.profile_curves(p)
+        if corners is None:
+            return None
+        made = [self.curve(c) for c in corners]
+        self.tell(self.changed, "profile")
+        if len(made) > 1:
+            return self.m.createIfcArbitraryProfileDefWithVoids("AREA", p.ProfileName, made[0], made[1:])
+        return self.m.createIfcArbitraryClosedProfileDef("AREA", p.ProfileName, made[0])
+
+    def faces(self, inst):
+        """The kernel's triangles of a product, with its openings cut out, or of an item, as [(IfcTriangulatedFaceSet, its style)], one of each
+        style, in the shape's own coordinates; [] when it makes none."""
+        import ifcopenshell.geom
+        try:
+            held = ifcopenshell.geom.create_shape(self.settings, inst)
+        except Exception:
+            return []
+        g = getattr(held, "geometry", held)
+        k = _kernel_scale(inst) / self.scale
+        verts, faces, of, looks = list(g.verts), list(g.faces), list(g.material_ids), list(g.materials)
+        parts = {}
+        for i in range(len(faces) // 3):
+            parts.setdefault(of[i] if i < len(of) else -1, []).append(faces[3 * i:3 * i + 3])
+        out = []
+        for look, mine in parts.items():
+            at, points, index = {}, [], []
+            for t in mine:
+                tri = []
+                for v in t:
+                    p = tuple(round(verts[3 * v + c] * k, 9) + 0.0 for c in range(3))
+                    if p not in at:
+                        points.append(p)
+                        at[p] = len(points)
+                    tri.append(at[p])
+                if len(set(tri)) == 3:
+                    index.append(tri)
+            edges = {}
+            for a, b, c in index:
+                for e in ((a, b), (b, c), (c, a)):
+                    edges[e] = edges.get(e, 0) + 1
+            closed = bool(index) and all(n == 1 and edges.get((b, a)) == 1 for (a, b), n in edges.items())
+            style = None
+            if 0 <= look < len(looks):
+                try:
+                    style = self.m.by_id(int(looks[look].instance_id()))
+                except Exception:
+                    style = None
+            if index:
+                out.append((self.m.createIfcTriangulatedFaceSet(self.m.createIfcCartesianPointList3D(points), None, closed, index, None), style if style is not None and style.is_a("IfcSurfaceStyle") else None))
+        return out
+
+    def swept(self, item):
+        """Turn a swept solid's profile; whether the item is one the view has."""
+        if item.is_a("IfcTessellatedFaceSet"):
+            return "Tessellation"
+        if item.is_a() in ("IfcExtrudedAreaSolid", "IfcRevolvedAreaSolid"):
+            p = self.profile(item.SweptArea)
+            if p is not None:
+                item.SweptArea = p
+                return "SweptSolid"
+        if item.is_a("IfcMappedItem"):
+            return "MappedRepresentation" if self.map(item.MappingSource) else None
+        return None
+
+    def map(self, source):
+        """Turn a type's map; whether its body is one the view has."""
+        if source.id() not in self.maps:
+            self.maps[source.id()] = True  # a map that maps itself
+            self.maps[source.id()] = self.body(source.MappedRepresentation)
+        return self.maps[source.id()]
+
+    def body(self, rep, product=None):
+        """Turn a body representation: its items' profiles, or triangles for what is not swept so; whether all of it could be."""
+        kinds = [self.swept(i) for i in rep.Items or ()]
+        if kinds and None not in kinds and len(set(kinds)) == 1:
+            rep.RepresentationType = kinds[0]
+            return True
+        items = []
+        for item, kind in zip(rep.Items or (), kinds):
+            if kind == "Tessellation":
+                items.append(item)
+                continue
+            made = self.faces(item)
+            if not made:
+                self.leave("shape", product if product is not None else rep)
+                return False
+            looks = [r for r in item.StyledByItem or ()]
+            for f, _ in made:
+                for look in looks:
+                    self.m.createIfcStyledItem(f, look.Styles, look.Name)
+                items.append(f)
+            for look in looks:
+                self.m.remove(look)
+            self.tell(self.changed, "tessellated")
+        rep.Items, rep.RepresentationType = items, "Tessellation"
+        return True
+
+    def cut(self, e, rep):
+        """The body of an element with its openings cut out of it, as triangles."""
+        made = self.faces(e)
+        if not made:
+            self.leave("opening", e)
+            return
+        rep.Items, rep.RepresentationType = [f for f, _ in made], "Tessellation"
+        for f, style in made:
+            if style is not None:
+                self.m.createIfcStyledItem(f, [style], None)
+        self.tell(self.changed, "cut")
+
+    def cut_by_whole(self, e):
+        seen = set()
+        while e is not None and e.id() not in seen:
+            seen.add(e.id())
+            if any(r.RelatedOpeningElement.Representation is not None for r in getattr(e, "HasOpenings", None) or ()):
+                return True
+            e = next((r.RelatingObject for r in (getattr(e, "Decomposes", None) or ()) if r.is_a("IfcRelAggregates")), None)
+        return False
+
+    def own_shape(self, e):
+        """The element's shape its own, where products share one and an opening would cut them all."""
+        import ifcopenshell.util.element as el
+        shape = e.Representation
+        if len([i for i in self.m.get_inverse(shape) if i.is_a("IfcProduct")]) > 1:
+            e.Representation = el.copy_deep(self.m, shape, exclude=["IfcGeometricRepresentationContext", "IfcRepresentationMap"])
+        return e.Representation
+
+    @staticmethod
+    def said(rep):
+        """What a representation is called, one in a plan of two dimensions, whose placement the view lacks, marked as such."""
+        name = rep.RepresentationIdentifier or "without a name"
+        place = getattr(rep.ContextOfItems, "WorldCoordinateSystem", None)
+        return name + " in the plan" if place is not None and place.is_a() not in RV_CLASSES else name
+
+    def shapes(self):
+        products = [p for p in self.m.by_type("IfcProduct") if p.Representation is not None and p.Representation.is_a("IfcProductDefinitionShape")]
+        voided = [p for p in products if p.is_a("IfcElement") and not p.is_a("IfcFeatureElement") and self.cut_by_whole(p)]
+        made = []
+        for e in voided:  # all of them before any opening is changed
+            shape = self.own_shape(e)
+            made += [(e, r) for r in shape.Representations if self.said(r) == "Body"]
+        for e, r in made:
+            self.cut(e, r)
+        done = {r.id() for _, r in made}
+        for p in products:
+            keep = []
+            for r in p.Representation.Representations:
+                name = self.said(r)
+                if p.is_a("IfcOpeningElement") and name == "Body":
+                    if self.body(r, p):
+                        r.RepresentationIdentifier = "Reference"
+                        self.tell(self.changed, "opening shape")
+                        keep.append(r)
+                elif name in ("Body", "Reference"):
+                    if r.id() not in done:
+                        if any(i.is_a("IfcSweptDiskSolid") for i in r.Items or ()) and p.is_a("IfcReinforcingElement") and all(i.Directrix.is_a("IfcIndexedPolyCurve") for i in r.Items):
+                            r.RepresentationType = "AdvancedSweptSolid"
+                        else:
+                            self.body(r, p)
+                    keep.append(r)
+                elif name in ("Box", "CoG") or name == "FootPrint" and any(p.is_a(c) for c in RV_FOOTPRINTS) and all(i.is_a() in RV_CLASSES for i in r.Items or ()):
+                    keep.append(r)
+                else:
+                    self.tell(self.removed, "representation %s" % name)
+            if not keep:
+                p.Representation = None
+            elif len(keep) < len(p.Representation.Representations):
+                p.Representation.Representations = keep
+        for t in self.m.by_type("IfcTypeProduct"):
+            keep = []
+            for source in t.RepresentationMaps or ():
+                rep = source.MappedRepresentation
+                used = any(i.is_a("IfcMappedItem") for i in self.m.get_inverse(source))
+                if self.said(rep) == "Body" and (self.map(source) or used):
+                    keep.append(source)
+                else:
+                    self.tell(self.removed, "representation %s" % self.said(rep))
+                    if rep.id() in self.left.get("shape", ()):  # curves that a type calls its body, and that nothing shows
+                        self.left["shape"].remove(rep.id())
+            if len(keep) < len(t.RepresentationMaps or ()):
+                t.RepresentationMaps = keep or None
+        for a in self.m.by_type("IfcGridAxis"):
+            if a.AxisCurve.is_a("IfcPolyline"):
+                pts = [tuple(float(v) for v in p.Coordinates)[:2] for p in a.AxisCurve.Points]
+                a.AxisCurve = self.m.createIfcIndexedPolyCurve(self.m.createIfcCartesianPointList2D(pts), None, False)
+                self.tell(self.changed, "grid axis")
+
+    # -- what a material says
+    def looks(self):
+        """The colour a material gives its elements on their bodies' items, since the view has no style of a material; and only surface
+        styles, without the assignment IFC4 deprecated."""
+        import ifcopenshell.util.element as el
+        for s in self.m.by_type("IfcSurfaceStyle"):
+            kept = [x for x in s.Styles if x.is_a() in RV_CLASSES]
+            if len(kept) < len(s.Styles):
+                self.tell(self.removed, "texture or external style")
+                s.Styles = kept or [self.m.createIfcSurfaceStyleShading(self.m.createIfcColourRgb(None, 0.8, 0.8, 0.8), None)]
+        for s in self.m.by_type("IfcStyledItem"):
+            styles = [x for y in s.Styles for x in (y.Styles if y.is_a("IfcPresentationStyleAssignment") else (y,))]
+            mine = [x for x in styles if hasattr(x, "is_a") and x.is_a("IfcSurfaceStyle")]
+            if s.Item is not None and not mine:
+                self.m.remove(s)
+            elif s.Item is not None and list(s.Styles) != mine:
+                s.Styles = mine
+        given = {}
+        for d in self.m.by_type("IfcMaterialDefinitionRepresentation"):
+            for r in d.Representations or ():
+                for s in r.Items or ():
+                    if s.is_a("IfcStyledItem"):
+                        found = [x for y in s.Styles for x in (y.Styles if y.is_a("IfcPresentationStyleAssignment") else (y,)) if hasattr(x, "is_a") and x.is_a("IfcSurfaceStyle")]
+                        if found:
+                            given.setdefault(d.RepresentedMaterial.id(), found[:1])
+        if not given:
+            return
+        for e in self.m.by_type("IfcElement"):
+            style = next((given[x.id()] for x in el.get_materials(e) if x.id() in given), None) if e.Representation is not None else None
+            for r in e.Representation.Representations if style else ():
+                for i in r.Items or () if r.RepresentationIdentifier == "Body" else ():
+                    for j in i.MappingSource.MappedRepresentation.Items if i.is_a("IfcMappedItem") else (i,):
+                        if not i.StyledByItem and not j.StyledByItem:
+                            self.m.createIfcStyledItem(j, style, None)
+                            self.tell(self.changed, "colour of a material")
+
+    def materials(self):
+        """Layers, profiles and lists as an IfcMaterialConstituentSet of the same materials; a set of one is that material."""
+        def constituents(d):
+            if d.is_a("IfcMaterialLayerSetUsage"):
+                return constituents(d.ForLayerSet)
+            if d.is_a("IfcMaterialProfileSetUsage"):
+                return constituents(d.ForProfileSet)
+            if d.id() in self.sets:
+                return self.sets[d.id()]
+            if d.is_a("IfcMaterialLayerSet"):
+                rows = [(x.Material, x.Name, float(x.LayerThickness or 0.0), x.Category) for x in d.MaterialLayers]
+                name = d.LayerSetName
+            elif d.is_a("IfcMaterialProfileSet"):
+                rows, name = [(x.Material, x.Name, 0.0, x.Category) for x in d.MaterialProfiles], d.Name
+            elif d.is_a("IfcMaterialList"):
+                rows, name = [(x, None, 0.0, None) for x in d.Materials], None
+            else:
+                return d
+            rows = [r for r in rows if r[0] is not None]
+            total, taken, made = sum(r[2] for r in rows), {}, []
+            if len(rows) == 1:
+                out = rows[0][0]
+            elif not rows:
+                out = None
+            else:
+                for mat, called, size, category in rows:
+                    called = called or mat.Name
+                    taken[called] = taken.get(called, 0) + 1
+                    made.append(self.m.createIfcMaterialConstituent(called if taken[called] == 1 else "%s %d" % (called, taken[called]), None, mat, round(size / total, 9) if total else None, category))
+                out = self.m.createIfcMaterialConstituentSet(name, None, made)
+            self.sets[d.id()] = out
+            return out
+        for r in self.m.by_type("IfcRelAssociatesMaterial"):
+            now = r.RelatingMaterial
+            new = constituents(now)
+            if new is None:
+                self.m.remove(r)
+                self.tell(self.removed, "IfcRelAssociatesMaterial")
+            elif new.id() != now.id():
+                r.RelatingMaterial = new
+                self.tell(self.changed, "layers" if "Layer" in now.is_a() else "materials")
+
+    # -- what the view does not have
+    def classes(self):
+        import ifcopenshell
+        import ifcopenshell.util.schema
+        schema = ifcopenshell.schema_by_name(self.m.schema_identifier)
+        for e in [e for e in self.m.by_type("IfcElement") if e.is_a().endswith(("StandardCase", "ElementedCase"))]:
+            ifcopenshell.util.schema.reassign_class(self.m, e, re.sub("(StandardCase|ElementedCase)$", "", e.is_a()))
+            self.tell(self.changed, "class")
+        out = [e.id() for e in self.m.by_type("IfcRoot") if e.is_a() not in RV_CLASSES]
+        for i in sorted(out, key=lambda i: not self.m.by_id(i).is_a("IfcRelationship")):
+            try:
+                e = self.m.by_id(i)
+            except RuntimeError:
+                continue  # gone with another
+            rels = [r.id() for r in self.m.get_inverse(e) if r.is_a("IfcRelationship")]
+            for x in [x for x in self.m.get_inverse(e) if e.is_a("IfcObjectPlacement")]:
+                x.PlacementRelTo = None
+            self.tell(self.removed, e.is_a())
+            self.m.remove(e)
+            for k in rels:
+                r = self.m.by_id(k)
+                want = [a for a in schema.declaration_by_name(r.is_a()).as_entity().all_attributes() if not a.optional()]
+                if any(getattr(r, a.name()) in (None, ()) for a in want):
+                    self.m.remove(r)
+
+    def orphans(self):
+        """Take out the resources that nothing uses any more, and what the view lacks of those that only refer."""
+        for e in [e for e in self.m if not e.is_a("IfcRoot") and e.is_a() not in RV_CLASSES and not self.m.get_total_inverses(e) and not e.is_a("IfcRepresentationItem")]:
+            if any(x.is_a("IfcRoot") or x.is_a("IfcMaterialDefinition") for x in self.m.traverse(e, max_levels=1)[1:]):
+                self.tell(self.removed, e.is_a())
+            self.m.remove(e)
+        self.sweep()
+        for c in [c for c in self.m.by_type("IfcGeometricRepresentationContext") if c.is_a() == "IfcGeometricRepresentationContext"]:
+            subs = list(c.HasSubContexts or ())  # a plan context of two dimensions that nothing is drawn in any more
+            if c.WorldCoordinateSystem.is_a() not in RV_CLASSES and not any(x.RepresentationsInContext for x in [c] + subs):
+                for x in subs + [c]:
+                    self.m.remove(x)
+                self.tell(self.removed, "context")
+        self.sweep()
+
+    def sweep(self):
+        """Take out what nothing refers to, and then what only that referred to."""
+        refers = lambda r: any(r.is_a(k) for k in RV_REFERRERS)  # noqa: E731
+        holds = lambda r: r.is_a("IfcMapConversion") or r.is_a("IfcShapeAspect")  # noqa: E731
+
+        def loose(e):
+            if e.is_a("IfcRoot"):
+                return False
+            if refers(e):
+                return any(e.is_a(k) and getattr(e, a) in (None, ()) for k, a in (("IfcStyledItem", "Item"), ("IfcPresentationLayerAssignment", "AssignedItems"), ("IfcIndexedColourMap", "MappedTo"), ("IfcMaterialProperties", "Material")))
+            users = self.m.get_inverse(e)
+            return not users or (e.is_a("IfcRepresentationItem") or e.is_a("IfcRepresentation")) and all(refers(r) and not holds(r) for r in users)
+        look = [e.id() for e in self.m]
+        while look:
+            more = {}
+            for i in look:
+                try:
+                    e = self.m.by_id(i)
+                except RuntimeError:
+                    continue
+                if loose(e):
+                    more.update((x.id(), None) for x in self.m.traverse(e, max_levels=1)[1:] if x.id())
+                    more.update((x.id(), None) for x in self.m.get_inverse(e))
+                    self.m.remove(e)
+            look = list(more)
+
+    def run(self):
+        self.looks()
+        self.materials()
+        self.classes()
+        self.sweep()
+        self.shapes()
+        self.orphans()
+        self.left = {k: v for k, v in self.left.items() if v}
+        for e in self.m:
+            if e.is_a() not in RV_CLASSES:
+                self.leave(e.is_a(), e)
+
+
+def _view_quantities(model):
+    """Base quantities, gross and net, for the elements that lack them, from their own forms (base_quantities), before a view takes those
+    away; the number that got them, and the walls and slabs with openings that still have no net volume."""
+    import ifcopenshell.util.element as el
+    cs = _ChangeSet(model)
+    bare = lambda: [e for e in model.by_type("IfcElement") if not any(  # noqa: E731
+        r.is_a("IfcRelDefinesByProperties") and r.RelatingPropertyDefinition.is_a("IfcElementQuantity") for r in getattr(e, "IsDefinedBy", None) or ())]
+    before = bare()
+    for e in before:
+        cs.changed[e.id()] = True
+    cs.base_quantities()
+    without, got = [], len(before) - len(bare())
+    for e in model.by_type("IfcWall") + model.by_type("IfcSlab"):
+        if getattr(e, "HasOpenings", None):
+            name = "Qto_WallBaseQuantities" if e.is_a("IfcWall") else "Qto_SlabBaseQuantities"
+            q = el.get_pset(e, name) or {}
+            if q.get("NetVolume") is None or q.get("GrossVolume") is None:
+                gross, net = _view_volume(e, True), _view_volume(e, False)  # of another form: on the geometry
+                if gross and net:
+                    cs.write_qto(e, name, {"GrossVolume": ("volume", gross), "NetVolume": ("volume", net)})
+                    got += 1
+                else:
+                    without.append(e.id())
+    return got, without
+
+
+def _view_volume(e, whole):
+    """An element's volume in m³ on the kernel's triangles, whole without its openings cut out; None when they are not closed."""
+    import ifcopenshell.geom
+    settings = ifcopenshell.geom.settings()
+    settings.set("disable-opening-subtractions", bool(whole))
+    try:
+        held = ifcopenshell.geom.create_shape(settings, e)
+    except Exception:
+        return None
+    v, f, k = held.geometry.verts, held.geometry.faces, _kernel_scale(e)
+    p = [[float(c) * k for c in v[i:i + 3]] for i in range(0, len(v), 3)]
+    edges = {}
+    for i in range(0, len(f), 3):
+        for a, b in ((f[i], f[i + 1]), (f[i + 1], f[i + 2]), (f[i + 2], f[i])):
+            edges[(a, b)] = edges.get((a, b), 0) + 1
+    if not edges or any(edges.get((b, a)) != n for (a, b), n in edges.items()):
+        return None
+    return abs(sum(_cs_dot(p[f[i]], _cs_cross(p[f[i + 1]], p[f[i + 2]])) for i in range(0, len(f), 3))) / 6.0
+
+
+def to_view(model, view="ReferenceView"):
+    """A copy of an IFC4 model after one of buildingSMART's model views (1.84.0), as ``(copy, report)``; ``model`` is not changed, and
+    every element keeps its GlobalId. Not an operation of the catalogue, since it makes another file; the host saves it beside its own.
+
+    ReferenceView is the Reference View 1.2: openings are cut out of the bodies and their own shape is a 'Reference', bodies are triangles, or
+    swept solids where the profile is lines and arcs, layers and profiles are material constituents, and what the view has no class for
+    is left out. DesignTransferView is the model as it is, with its parameters, layers and Boolean operations: version 1.1 of that view is a
+    draft whose text and list of entities buildingSMART has not published, so the copy is checked against nothing.
+
+    The report: ``view``, ``header`` (the view the header names, notYetAssigned when none can be), ``why`` (why not), ``changed`` and
+    ``removed`` ([{kind, n}]: what was turned, and what was left out), ``left`` ([{kind, n, ids}]: what the view does not take and
+    could not be turned) and ``unchecked`` (what nobody has checked: the copy is never said to conform)."""
+    import ifcopenshell
+    if view not in VIEWS:
+        raise ModelOpsError("view must be ReferenceView or DesignTransferView, not %r" % (view,))
+    if str(model.schema).upper() != "IFC4":
+        raise ModelOpsError("the %s is published for IFC4, and the model is %s%s" % ("Reference View 1.2" if view == VIEWS[0] else "Design Transfer View", model.schema_identifier,
+                                                                                    ": migrate it to IFC4 first" if model.schema == "IFC2X3" else ""))
+    copy = ifcopenshell.file.from_string(model.to_string())
+    measured, without = _view_quantities(copy)
+    changed, removed, left = {}, {}, {}
+    if view == VIEWS[0]:
+        turn = _ReferenceCopy(copy)
+        turn.run()
+        changed, removed, left = turn.changed, turn.removed, turn.left
+        unchecked = ["the rules of the view's concept templates, such as which attributes, property sets and quantities each class has",
+                     "that the view's exchange requirements are met"]
+        why = "classes or shapes outside the view are left in the copy" if left else None
+    else:
+        unchecked = ["everything: the view's text and list of entities are not published"]
+        why = "Design Transfer View 1.1 is a draft, and buildingSMART has published no name for it in a file's header"
+    if measured:
+        changed["quantities"] = measured
+    if without:
+        left["net volume"] = without
+    header = "ReferenceView_V1.2" if why is None else "notYetAssigned"
+    entries = [str(x) for x in copy.header.file_description.description or () if str(x).strip() and not str(x).strip().startswith("ViewDefinition")]
+    copy.header.file_description.description = tuple(["ViewDefinition [%s]" % header] + entries)
+    rows = lambda d: [{"kind": k, "n": n} for k, n in sorted(d.items())]  # noqa: E731
+    return copy, {"view": view, "header": header, "why": why, "changed": rows(changed), "removed": rows(removed),
+                  "left": [{"kind": k, "n": len(v), "ids": v[:50]} for k, v in sorted(left.items())], "unchecked": unchecked}
+
+
 ChangeSet = _ChangeSet
 topology = _ifc_topology
 __all__ = ["FORM", "__version__", "ModelOpsError", "DataspatiumError", "ChangeSet", "named_in", "service_lives", "topology", "new_model", "facts", "read_properties", "FACT_CLASSES",
            "derived_global_id", "meridian_convergence", "catalogue", "entity_attributes", "merge_models", "MERGE_CHOICES", "MERGE_PLACEMENTS", "MERGE_NAMED", "MERGE_UNIT_CHOICES", "georeference_report", "migrate_schema", "MIGRATE_SCHEMAS",
-           "set_header", "header_facts"]
+           "set_header", "header_facts", "to_view", "VIEWS"]

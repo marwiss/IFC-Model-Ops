@@ -954,6 +954,12 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **A wall like another** (1.83.0): `create_wall` with `like` takes over a wall's type or own layers and where they lie, its PredefinedType,
   property sets, classes, groups and measures, straight or with `through` along an arc; `through` in `edit_element` bends a straight wall in place
   with its openings.
+- **Copies after a model view** (1.84.0): `to_view(model, view)` gives `(copy, report)` for an IFC4 model and leaves the model as it is.
+  ReferenceView is buildingSMART's Reference View 1.2: the holes are in the bodies and an opening's own shape is its Reference, which the view says is
+  not subtracted; bodies are triangles or swept solids of IfcIndexedPolyCurve; layers and profiles are IfcMaterialConstituentSet; a material's colour
+  is on the bodies; and what the view has no class for is left out. Base quantities, gross and net, are written first. DesignTransferView is the model as
+  it is, since version 1.1 of that view is a draft without a published text, and its header says notYetAssigned. The report says what was
+  turned, left out and could not be turned, and what nobody has checked; it never says that the copy conforms.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
