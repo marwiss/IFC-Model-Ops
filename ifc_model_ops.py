@@ -1048,6 +1048,7 @@ OPERATION_FIELDS = {
     "assign_work_calendar": "calendar ids remove",
     "move_opening": "id wall_id offset sill",
     "flip_fill": "ids flip",
+    "swap_fill": "id fill type width height sill side name:200",
     "update_coverings": "ids height under_slab",
     "set_constituents": "set name:200 description:200 constituents(name:200 material fraction category:200 description:200) ids",
     "set_shape_aspect": "id name:200 description:200 items remove",
@@ -6594,7 +6595,8 @@ class _CostEdits:
 
 
 class _FillMoves:
-    """An opening moved to another wall with its door or window, and doors and windows flipped (1.60.0, catalogue 1.51.0)."""
+    """An opening moved to another wall with its door or window, and doors and windows flipped (1.60.0, catalogue 1.51.0) or swapped
+    for each other (1.67.0, catalogue 1.58.0)."""
 
     FLIPS = {"side": (1.0, -1.0), "hand": (-1.0, 1.0), "both": (-1.0, -1.0)}  # what a flip turns along the wall and across it
 
@@ -6733,6 +6735,98 @@ class _FillMoves:
         sides = [k for k in (1.0, -1.0) if sum(abs(y - k * half) <= self.u(0.002) for y in ys) >= 4]
         toward = 1.0 if _cs_dot(_cs_placement(e.ObjectPlacement)[1], frame[1]) > 0 else -1.0
         return toward if toward in sides else sides[0] if sides else 0.0
+
+    def op_swap_fill(self, op):
+        """A door made a window, a window a door, or either given another type of its own kind (id: it, or the opening it fills), in the
+        opening it stands in: both keep their GlobalIds and STEP ids, the opening its placement along the wall, and the door or window its
+        storey, classes, groups and relationships. fill is door or window (null: the type's, or the other kind); type is a door or window
+        type, whose size, shape and lining it takes, else it is drawn as create_opening draws one without a type. width, height and sill
+        (metres; the sill above the wall's base) are for one without a type or whose type has no size yet; null keeps what the opening has,
+        but another width goes around the same middle, a door stands on the wall's base, and a window's top stays at the height it had. It
+        opens toward the face it opened toward, or the one side names. The standard sets of its old class are fitted to the new one
+        (refit_sets), and the plan symbol is drawn anew when it had one. The opening must be of create_opening's form (opening_frame)."""
+        import ifcopenshell.util.element as el
+        e = self.entity(op.get("id"))
+        f = self.opening_frame(e)
+        opening, wall = f["opening"], f["wall"]
+        if len(f["fillings"]) != 1 or not (f["fillings"][0].is_a("IfcDoor") or f["fillings"][0].is_a("IfcWindow")):
+            raise DataspatiumError("opening %s holds %s: swap_fill takes an opening with one door or window; create_opening makes one with a door or a window in it"
+                                   % (self.element_label(opening), "nothing" if not f["fillings"] else "more than one door or window, or something else"))
+        e = f["fillings"][0]
+        fill = str(op.get("fill") or "").strip().lower() or None
+        if fill not in (None, "door", "window"):
+            raise DataspatiumError("fill must be door, window or null")
+        side = str(op.get("side") or "").strip().lower() or None
+        if side not in (None, "left", "right"):
+            raise DataspatiumError("side must be left or right (seen from the wall's start toward its end), or null to keep it")
+        was = "door" if e.is_a("IfcDoor") else "window"
+        typed, old = self.fill_type(op, fill), el.get_type(e)
+        fill = typed["fill"] if typed is not None else fill or ("window" if was == "door" else "door")
+        if fill == was and (typed is None or (old is not None and old.id() == typed["type"].id())):
+            raise DataspatiumError("%s is a %s%s already; give the other kind (fill) or another type" % (self.element_label(e), fill, " of that type" if typed is not None else ""))
+        # The size: the type's, else the one given, else the opening's; a window keeps its top and a door stands on the wall's base.
+        top = f["sill"] + f["height"]
+        width = typed["width"] if typed else _cs_num(op, "width", f["width"], positive=True)
+        if op.get("sill") is not None:
+            sill = _cs_num(op, "sill")
+        elif fill == "door":
+            sill = f["bz0"] if was == "window" else f["sill"]
+        else:
+            sill = None
+        height = typed["height"] if typed else _cs_num(op, "height", positive=True) if op.get("height") is not None else top - (f["sill"] if sill is None else sill)
+        if height <= 0:
+            raise DataspatiumError("sill %g m leaves no height under the top of the opening, %g m up; give height too" % (sill, top))
+        if sill is None:
+            sill = max(f["bz0"], top - height)
+        now = {"offset": f["offset"] + (f["width"] - width) / 2.0, "width": width, "height": height, "sill": sill}
+        self.check_within(e, f, now)
+        frame = self.fill_frame_in(opening, wall)[0]
+        if side is None:
+            side = "left" if _cs_dot(_cs_placement(e.ObjectPlacement)[1], frame[1]) > 0 else "right"
+        cls = "IfcDoor" if fill == "door" else "IfcWindow"
+        decl = self.schema_def().declaration_by_name(cls)
+        fills = self.class_fills(e, decl) if fill != was else {}
+        symbol = bool(self.plan_reps(e))
+        # Off its type and its shape, and the opening made the size, before it takes the new ones.
+        for rel in [r for r in (getattr(e, "IsTypedBy", None) or getattr(e, "IsDefinedBy", None) or ()) if r.is_a("IfcRelDefinesByType")]:
+            rest = [o for o in rel.RelatedObjects if o.id() != e.id()]
+            if rest:
+                rel.RelatedObjects = rest
+            else:
+                self.remove_relation(rel)
+        shape = e.Representation
+        leaf = self.u(0.05)
+        e.Representation = self.box(self.u(f["width"]), leaf, self.u(f["height"]), 0, -leaf / 2.0, 0)
+        self.drop(shape)
+        self.edit_opening(opening, {k: v for k, v in now.items() if abs(v - f[k]) > 1e-9})
+        if fill != was:
+            e = self.reclass(e, cls, fills)
+        for attribute in ("OperationType", "PartitioningType", "UserDefinedOperationType", "UserDefinedPartitioningType", "PredefinedType"):
+            if getattr(e, attribute, None) is not None:
+                setattr(e, attribute, None)
+        stood = e.ObjectPlacement
+        if typed is None:
+            e.ObjectPlacement = self.placement(opening.ObjectPlacement, *((0, 0, 0) if side == "left" else (self.u(width), 0, 0, -1.0, 0.0)))
+            self.predefined(e, "DOOR" if fill == "door" else "WINDOW")
+        else:
+            form = f["form"]
+            drawn = e.Representation
+            self.place_typed_fill(e, opening, wall, typed, self.wall_thickness(wall) * (f["cos"] if form["arc"] is None else 1.0), side)
+            self.drop(drawn)
+        self.drop(stood)
+        e.OverallWidth, e.OverallHeight = round(self.u(width), 9), round(self.u(height), 9)
+        if typed is not None:
+            self.relate_type(e, typed["type"])
+        if op.get("name") is not None:
+            e.Name = str(op["name"]).strip() or e.Name
+        self.refit_sets(e)
+        if symbol:
+            self.op_create_plan_symbols({"ids": [e.id()]})
+        self.slid.add(e.id())  # the spaces it bounds (fit_spaces)
+        if old is not None and not el.get_types(old):
+            self.note_once("type %s %r types nothing any more; purge_unused removes such types" % (old.is_a(), _ifc_text(old.Name) or ""))
+        for x in (e, opening, wall):
+            self.touch(x)
 
     def op_flip_fill(self, op):
         """Doors and windows (ids: them, or the openings they fill) flipped where they stand, keeping their GlobalIds and their openings:
@@ -13999,7 +14093,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         change_type {ids, type}
             occurrences given another type of their class, in place: a wall or slab of create_wall's or create_slab's form takes the
             type's layers and thickness (edit_element's type), and other elements, whose shape is their own, the type alone; a door
-            or window, whose shape is its type's, is refused with what to do instead (op_change_type).
+            or window, whose shape is its type's, is refused: swap_fill gives it another type (op_change_type).
         purge_unused {confirm}
             what nothing uses any more removed: types without occurrences that no library declares, material layer, profile and
             constituent sets and material lists that nothing uses, then materials that only their own properties, representations
@@ -14637,6 +14731,8 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             an opening with its door or window moved to another wall, GlobalIds kept (_FillMoves).
         flip_fill {ids, flip: side | hand | both}
             doors and windows opening toward the other face, or with their hinges at the other jamb.
+        swap_fill {id, fill: door | window, type, width, height, sill, side, name}
+            a door made a window, a window a door, or either given another type, in its opening (catalogue 1.58.0).
         update_coverings {ids, height, under_slab}
             floorings and ceilings fitted to their rooms as they are now (_CoveringFits).
         set_constituents {set, name, description, constituents: [{name, material, fraction, category, description}], ids}
@@ -19900,6 +19996,15 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 "offset": box[0] * s, "width": (box[1] - box[0]) * s, "sill": box[2] * s, "height": (box[3] - box[2]) * s / cos,
                 "bx0": bx0 * s, "bx1": bx1 * s, "bz0": bz * s, "bz1": (bz + form["height"]) * s}
 
+    def check_within(self, e, f, new):
+        """A DataspatiumError when an opening of the offset, width, sill and height of new would reach beyond the body of its wall
+        (f: opening_frame)."""
+        wall = f["wall"]
+        bx0, bx1, bz0, bz1 = f["bx0"], f["bx1"], f["bz0"], f["bz1"]
+        if new["offset"] < bx0 - 0.001 or new["offset"] + new["width"] > bx1 + 0.001 or new["sill"] < bz0 - 0.001 or new["sill"] + new["height"] * f["cos"] > bz1 + 0.001:
+            raise DataspatiumError("%s #%d would reach beyond wall #%d %r, whose body runs from %.3g to %.3g m from its start and from %.3g to %.3g m up; give an offset, width, sill and height within it"
+                                   % (e.is_a(), e.id(), wall.id(), _ifc_text(wall.Name) or "", bx0, bx1, bz0, bz1))
+
     def edit_opening(self, e, op):
         """edit_element on an opening (opening_frame) or the door or window in it: offset (metres from the wall's start, along it), sill
         (above the wall's base), width and height, the opening and its doors and windows together; the opening must stay within the
@@ -19922,10 +20027,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         offset, width, sill, height = f["offset"], f["width"], f["sill"], f["height"]
         new = {k: (_cs_num(op, k, positive=k in ("width", "height")) if op.get(k) is not None else v)
                for k, v in (("offset", offset), ("width", width), ("sill", sill), ("height", height))}
-        bx0, bx1, bz0, bz1 = f["bx0"], f["bx1"], f["bz0"], f["bz1"]
-        if new["offset"] < bx0 - 0.001 or new["offset"] + new["width"] > bx1 + 0.001 or new["sill"] < bz0 - 0.001 or new["sill"] + new["height"] * f["cos"] > bz1 + 0.001:
-            raise DataspatiumError("%s #%d would reach beyond wall #%d %r, whose body runs from %.3g to %.3g m from its start and from %.3g to %.3g m up; give an offset, width, sill and height within it"
-                                   % (e.is_a(), e.id(), wall.id(), _ifc_text(wall.Name) or "", bx0, bx1, bz0, bz1))
+        self.check_within(e, f, new)
         resize = abs(new["width"] - width) > 1e-9 or abs(new["height"] - height) > 1e-9
         boxes = [item]
         for x in fillings:
@@ -27554,7 +27656,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             if t.is_a() not in applicable:
                 raise DataspatiumError("%s takes a type of %s, not the %s %r" % (label, ", ".join(applicable) or "no class", t.is_a(), _ifc_text(t.Name)))
             if e.is_a("IfcDoor") or e.is_a("IfcWindow"):
-                raise DataspatiumError("%s has its shape from its type: delete it and make it anew with create_opening and the type" % label)
+                raise DataspatiumError("%s has its shape from its type: swap_fill gives it another door or window type in its opening" % label)
             kind = self.edit_kind(e)
             if kind in ("wall", "slab"):
                 self.op_edit_element({"id": e.id(), "type": t.id()})
