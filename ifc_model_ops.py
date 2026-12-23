@@ -2254,7 +2254,7 @@ class _WallForms:
         solid = self.m.createIfcExtrudedAreaSolid(self.arc_profile(arc), self.axis3(0, 0, base), self.direction(0, 0, 1), float(height))
         shape = self.shape(solid)
         axis = self.arc_curve(arc["c"], arc["r"], arc["a0"], arc["sweep"])
-        shape.Representations = list(shape.Representations) + [self.m.createIfcShapeRepresentation(self.axis_context(), "Axis", "Curve2D", [axis])]
+        shape.Representations = list(shape.Representations) + [self.m.createIfcShapeRepresentation(self.wall_axis_context(), "Axis", "Curve2D", [axis])]
         return shape
 
     def arc_frame(self, wall):
@@ -17678,6 +17678,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         source of set_service_life: where the years come from, in the property's own text (service_lives reads both).
     and a changed behaviour:
         follow of transform_elements takes along what is connected to a pipe, duct or cable by ports (flow_following).
+        a new wall's Axis is written in the context Plan/Axis (wall_axis_context); beams, columns and runs keep Model/Axis.
         the walls' joins that a step makes before their turn get the GlobalIds they had before 1.77.0 (settle_joins), and ``named`` and
         ``written`` tell a replay with another version of the core what the steps named (as_written).
     """
@@ -17736,7 +17737,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         owners = model.by_type("IfcOwnerHistory")
         self.owner = owners[0] if owners else None
         self._body = None
-        self._axis = None
+        self._axis = self._wall_axis = None
         self._schema = None
         self.marks = {"LoadBearing": {}, "Status": {}}  # element id -> what its create step gave (write_marked)
         self.written = set()  # (element id, set, property) that set_properties wrote, which write_external may replace
@@ -18292,16 +18293,26 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
         return self._body
 
     def axis_context(self):
-        """The sub-context of the walls' 'Axis' representations (Model/Axis/GRAPH_VIEW), made when the file has none."""
+        """The sub-context of the 'Axis' representations of beams, runs and other lines in space (Model/Axis/GRAPH_VIEW), made when the
+        file has none; a wall's is wall_axis_context's."""
         if self._axis is not None:
             return self._axis
-        subs = [c for c in self.m.by_type("IfcGeometricRepresentationSubContext") if (c.ContextIdentifier or "") == "Axis"]
+        subs = [c for c in self.m.by_type("IfcGeometricRepresentationSubContext") if (c.ContextIdentifier or "") == "Axis" and (c.ContextType or "Model") == "Model"]
         if subs:
             self._axis = subs[0]
             return subs[0]
         import ifcopenshell.api.context
         self._axis = ifcopenshell.api.context.add_context(self.m, context_type="Model", context_identifier="Axis", target_view="GRAPH_VIEW", parent=self.model_context())
         return self._axis
+
+    def wall_axis_context(self):
+        """The sub-context of the walls' 'Axis' representations (Plan/Axis/GRAPH_VIEW), a line in the plan, where Bonsai looks for it
+        when it splits or rounds walls (P-1456, 1.82.0). A wall drawn before keeps its own; every reader here finds an Axis by its identifier alone."""
+        if self._wall_axis is None:
+            import ifcopenshell.api.context
+            self._wall_axis = next((c for c in self.m.by_type("IfcGeometricRepresentationSubContext") if (c.ContextIdentifier or "") == "Axis" and (c.ContextType or "") == "Plan"), None) or (
+                ifcopenshell.api.context.add_context(self.m, context_type="Plan", context_identifier="Axis", target_view="GRAPH_VIEW", parent=self.plan_context()))
+        return self._wall_axis
 
     def contain(self, e, storey):
         import ifcopenshell.api.spatial
@@ -18752,7 +18763,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
                 self.set_slant(self.body_item(wall)[1], slant, self.u(height))
             # The centreline as the wall's 'Axis' (Curve2D), after the body, so that the topology reads it without the geometry kernel.
             axis = self.m.createIfcPolyline([self.point(0, 0), self.point(self.u(length), 0)])
-            wall.Representation.Representations = list(wall.Representation.Representations) + [self.m.createIfcShapeRepresentation(self.axis_context(), "Axis", "Curve2D", [axis])]
+            wall.Representation.Representations = list(wall.Representation.Representations) + [self.m.createIfcShapeRepresentation(self.wall_axis_context(), "Axis", "Curve2D", [axis])]
         # STANDARD is deprecated (IFC102): a wall the AI calls a non-load-bearing interior wall partitions, any other is solid.
         self.predefined(wall, "PARTITIONING" if op.get("partition") is True else "SOLIDWALL")
         self.contain(wall, storey)
@@ -19205,7 +19216,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             body = front.Representation.Representations[0]
             body.Items = list(body.Items) + [self.plane_solid(tri, (0.0, 1.0, 0.0), (-1.0, 0.0, 0.0), wall)]
         line = self.m.createIfcPolyline([self.point(0, 0), self.point(self.u(width), 0)])
-        front.Representation.Representations = list(front.Representation.Representations) + [self.m.createIfcShapeRepresentation(self.axis_context(), "Axis", "Curve2D", [line])]
+        front.Representation.Representations = list(front.Representation.Representations) + [self.m.createIfcShapeRepresentation(self.wall_axis_context(), "Axis", "Curve2D", [line])]
         self.predefined(front, "SOLIDWALL")
         parts.append(front)
         for k in (-1.0, 1.0):  # the cheek walls, from behind the front wall back to where they meet the roof, thick inward
@@ -28450,23 +28461,26 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             self.touch_old(boundary)
         self.register(e, site)
 
-    def plan_annotation_context(self):
-        """The 'Annotation' sub-context (PLAN_VIEW) of the Plan context, each made when the file has none; a Plan context made here
-        gets the map conversion the model context has, so that every context has the same one (buildingSMART's rule GRF001)."""
-        import ifcopenshell.api.context
-        for c in self.m.by_type("IfcGeometricRepresentationSubContext"):
-            if (c.ContextIdentifier or "") == "Annotation" and (c.TargetView or "") == "PLAN_VIEW" and (c.ContextType or "") == "Plan":
-                return c
-        parents = [c for c in self.m.by_type("IfcGeometricRepresentationContext") if not c.is_a("IfcGeometricRepresentationSubContext")
-                   and (c.ContextType or "") == "Plan"]
-        if parents:
-            plan = parents[0]
-        else:
+    def plan_context(self):
+        """The Plan context, made when the file has none; one made here gets the map conversion the model context has, so that every
+        context has the same one (buildingSMART's rule GRF001)."""
+        plan = next((c for c in self.parent_contexts() if (c.ContextType or "") == "Plan"), None)
+        if plan is None:
+            self.model_context()
             plan = self.root_context("Plan", None)  # with the precision and the true north of the model's own (1.67.0)
             if self.m.schema != "IFC2X3":
                 for conversion in [c for c in self.m.by_type("IfcMapConversion") if c.SourceCRS is not None and c.SourceCRS.is_a("IfcGeometricRepresentationContext")][:1]:
                     info = {k: v for k, v in conversion.get_info(recursive=False).items() if k not in ("id", "type")}
                     self.m.create_entity("IfcMapConversion", **dict(info, SourceCRS=plan))
+        return plan
+
+    def plan_annotation_context(self):
+        """The 'Annotation' sub-context (PLAN_VIEW) of the Plan context (plan_context), each made when the file has none."""
+        import ifcopenshell.api.context
+        for c in self.m.by_type("IfcGeometricRepresentationSubContext"):
+            if (c.ContextIdentifier or "") == "Annotation" and (c.TargetView or "") == "PLAN_VIEW" and (c.ContextType or "") == "Plan":
+                return c
+        plan = self.plan_context()
         return ifcopenshell.api.context.add_context(self.m, context_type="Plan", context_identifier="Annotation", target_view="PLAN_VIEW", parent=plan)
 
     # -- the model's responsible party (recommendation 8 of the study of the IFC and BCF guidelines)
@@ -37792,7 +37806,7 @@ class _ChangeSet(_WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _
             for i in old:
                 self.drop(self.m.by_id(i))
         else:
-            rep.Representations = list(rep.Representations) + [self.m.createIfcShapeRepresentation(self.axis_context(), "Axis", "Curve2D", [line])]
+            rep.Representations = list(rep.Representations) + [self.m.createIfcShapeRepresentation(self.wall_axis_context(), "Axis", "Curve2D", [line])]
         return True
 
     def lay_layers(self, e, plain, p, first):
