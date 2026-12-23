@@ -398,7 +398,7 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Every kind of property, on materials and profiles too** (1.48.0, catalogue 1.41.0): `set_properties` writes a property as the
   kind its template names (IfcSimplePropertyTemplate.TemplateType), and a set of one's own takes each kind as well: a single value
   as before (an IfcComplexNumber as `[real, imaginary]`), an enumeration's value or a list of them, a bounded value
-  `{"lower", "upper", "set_point"}` (IfcPropertyBoundedValue; no set point in IFC2X3), a list `{"list": [...]}`
+  `{"lower", "upper", "set_point"}` (IfcPropertyBoundedValue, at least one of them; no set point in IFC2X3), a list `{"list": [...]}`
   (IfcPropertyListValue, one measure), a table `{"defining": [...], "defined": [...]}` (IfcPropertyTableValue, the template's
   PrimaryMeasureType the defining values', its SecondaryMeasureType the defined values'), a reference `{"material": name or id}`
   or `{"reference": id}` (IfcPropertyReferenceValue) to what the model has and IFC lets a property name, of the template's class,
@@ -974,6 +974,11 @@ for every program that models through them: buttons and the mouse, code and AI, 
   does becomes longer or shorter, and there it stops; before, a segment across the move refused it. The step is refused, with nothing changed,
   when the move reaches equipment, a terminal, something nested in what stays or something another organisation answers for, when a segment would
   be too short, and when a loop would have to go two ways. A note names each pipe whose fall changed.
+- **Round openings** (1.87.0, catalogue 1.76.0): `create_opening` and `create_slab_opening` take `diameter`, for a round opening or recess
+  with an IfcCircleProfileDef. In a wall `offset` and `sill` are where the square around the circle starts, in a slab `at` is its centre;
+  in a sloping slab it is drawn in straight pieces. `edit_element` takes `diameter` too, the net quantities lose the circle, and a wall
+  that moves, bends, leans or changes its thickness keeps it as it keeps a box. A circle through a wall that another program drew is read so too.
+- **A set point alone** (1.87.0): `set_properties` writes a bounded value with only `set_point`, in IFC4 and later.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
