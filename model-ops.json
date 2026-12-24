@@ -16485,7 +16485,7 @@
       "ref": "one",
       "server": true,
       "summary": "Add an element of even thickness under a surface of triangles, such as a course in a junction.",
-      "description": "Add an element that is as thick everywhere, measured plumb, under a surface given as triangles: a course of a road in a junction, a kerb round a corner or an island, whose top follows no profile swept along a line. Use create_element with shape.alignment for what runs along a line. surface is {points, triangles}: points are [x, y, z] in metres in the project's coordinates and triangles three indices of points, from 0; it is the element's top, exactly as given. The underside is the same surface thickness metres lower and the sides stand plumb. The surface may have holes and several pieces, but no triangle stands upright and none folds back over the next. Give the courses of a road one step each, each surface as much lower as the courses above it are thick, and make them one pavement with create_pavement. ifc_class is any class create_element takes that is not made of parts, such as IfcCourse (predefined_type PAVEMENT, or USERDEFINED with object_type), IfcKerb or IfcSlab; storey is a storey, a facility or a facility's part, such as the IfcRoadPart of the junction, null for the lowest storey. length is a course's or a kerb's length in metres along its middle, which the surface does not tell, or null. The body is a closed IfcTriangulatedFaceSet. The base quantities of a course and a kerb are counted exactly: the thickness, and the volume as the area seen from above times it. No heights are reckoned and nothing is laid on the ground. IFC2X3 is refused. Answers the ref of the element.",
+      "description": "Add an element that is as thick everywhere, measured plumb, under a surface given as triangles: a course of a road in a junction, a kerb round a corner or an island, whose top follows no profile swept along a line. Use create_element with shape.alignment for what runs along a line. surface is {points, triangles}: points are [x, y, z] in metres in the project's coordinates and triangles three indices of points, from 0; it is the element's top, exactly as given. The underside is the same surface thickness metres lower and the sides stand plumb, unless underside is given: a list of points [x, y, z], one for each of the surface's points in the same order, joined by the same triangles. Give it where the sides slope, as the courses of the road beside a junction do, so that neither gap nor overlap is left between them; every point must lie below the surface, and thickness is then only written as the Thickness, while the volume is counted from the body. The surface may have holes and several pieces, but no triangle stands upright and none folds back over the next. Give the courses of a road one step each, each surface as much lower as the courses above it are thick, and make them one pavement with create_pavement. ifc_class is any class create_element takes that is not made of parts, such as IfcCourse (predefined_type PAVEMENT, or USERDEFINED with object_type), IfcKerb or IfcSlab; storey is a storey, a facility or a facility's part, such as the IfcRoadPart of the junction, null for the lowest storey. length is a course's or a kerb's length in metres along its middle, which the surface does not tell, or null. The body is a closed IfcTriangulatedFaceSet. The base quantities of a course and a kerb are counted exactly: the thickness, and the volume as the area seen from above times it when the sides are plumb. No heights are reckoned and nothing is laid on the ground. IFC2X3 is refused. Answers the ref of the element.",
       "operation": {
         "type": "object",
         "properties": {
@@ -16504,6 +16504,7 @@
             "required": ["points", "triangles"],
             "additionalProperties": false
           },
+          "underside": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, "minItems": 3, "maxItems": 20000},
           "thickness": {"type": "number", "minimum": 0.001, "maximum": 200},
           "length": {"type": ["number", "null"], "exclusiveMinimum": 0},
           "description": {"type": ["string", "null"], "maxLength": 200}
@@ -16526,6 +16527,7 @@
               "triangles": {"type": "array", "items": {"type": "array", "items": {"type": "integer"}}}
             }
           },
+          "underside": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}}},
           "thickness": {"type": "number"},
           "length": {"type": ["number", "null"]},
           "description": {"type": ["string", "null"]}
@@ -16541,6 +16543,7 @@
             "object_type": null,
             "name": "Wearing course",
             "surface": {"points": [[0, 0, 10], [6, 0, 10.1], [6, 4, 10.1], [0, 4, 10]], "triangles": [[0, 1, 2], [0, 2, 3]]},
+            "underside": [[-0.06, -0.06, 9.96], [6.06, -0.06, 10.06], [6.06, 4.06, 10.06], [-0.06, 4.06, 9.96]],
             "thickness": 0.04,
             "length": null,
             "description": null
@@ -16553,6 +16556,7 @@
             "object_type": null,
             "name": "Wearing course",
             "surface": {"points": [[0, 0, 10], [6, 0, 10.1], [6, 4, 10.1], [0, 4, 10]], "triangles": [[0, 1, 2], [0, 2, 3]]},
+            "underside": [[-0.06, -0.06, 9.96], [6.06, -0.06, 10.06], [6.06, 4.06, 10.06], [-0.06, 4.06, 9.96]],
             "thickness": 0.04,
             "length": null,
             "description": null

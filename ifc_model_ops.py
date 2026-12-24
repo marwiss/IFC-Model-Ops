@@ -1263,7 +1263,7 @@ OPERATION_FIELDS = {
     "create_pavement": "ids name:200 kind object_type:200 description:200",
     "split_along": "id at",
     "array_along": "id alignment count spacing distance station offset_lateral offset_vertical rotation follow outer_offset",
-    "create_surface_layer": "storey ifc_class predefined_type object_type:200 name:200 surface(points triangles) thickness length description:200",
+    "create_surface_layer": "storey ifc_class predefined_type object_type:200 name:200 surface(points triangles) underside thickness length description:200",
     "mark_junction": "part lines(alignment distance)",
     "edit_surface_feature": "id faces length name:200 description:200",
     "edit_sections": "id sections(distance outline holes)",
@@ -30860,7 +30860,10 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         triangles may leave holes, but none stands upright, folds back over another or shares an edge with more than one other. It is
         any class create_element takes, contained in storey (a storey, a facility or its part), and its 'Body' is a closed
         IfcTriangulatedFaceSet whose first half of points is the top, which is how its quantities are counted (surface_layer_of).
-        length, when given, is a course's or a kerb's Length, which the surface does not tell."""
+        length, when given, is a course's or a kerb's Length, which the surface does not tell.
+        underside gives the element's sides a slope, as the courses of the road beside a junction have: the points of its underside, one
+        for each of the surface's in the same order, which the same triangles join (under_surface). The volume is then counted from the
+        body, and thickness is only written as the Thickness, which such a body does not tell."""
         if self.m.schema == "IFC2X3":
             raise DataspatiumError("create_surface_layer needs IFC4 or later: IFC2X3 has no triangulated solids")
         cls = self.element_class(op.get("ifc_class"))
@@ -30873,13 +30876,14 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         name = str(op.get("name") or "").strip()[:self.IFC_TEXT]
         if not name:
             raise DataspatiumError("the element needs a name")
-        points, triangles = self.top_surface(op.get("surface"))
+        points, triangles, came = self.top_surface(op.get("surface"))
+        under = [(x, y, z - thickness) for x, y, z in points] if op.get("underside") is None else self.under_surface(op["underside"], points, triangles, came)
         home = self.element_home(op.get("storey"))
         frame = _cs_placement(home.ObjectPlacement)
         if frame is None:
             raise DataspatiumError("the placement of %r cannot be followed, so nothing can be placed in it" % (_ifc_text(home.Name) or ""))
         back, n = _cs_invert(frame), len(points)
-        both = [_cs_at(back, [self.u(x), self.u(y), self.u(z - down)]) for down in (0.0, thickness) for x, y, z in points]
+        both = [_cs_at(back, [self.u(x), self.u(y), self.u(z)]) for x, y, z in points + under]
         low = [round(min(c[k] for c in both), 9) + 0.0 for k in range(3)]
         coords = [[round(c[k] - low[k], 9) + 0.0 for k in range(3)] for c in both]
         ways = {(t[i], t[(i + 1) % 3]) for t in triangles for i in range(3)}
@@ -30906,10 +30910,15 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             if qto is None or not self.qto_props(qto, {"Length": ("length", length)}):
                 raise DataspatiumError("length is for a class whose base quantities have a Length, such as IfcCourse or IfcKerb, not %s" % cls)
             self.write_qto(e, qto, {"Length": ("length", length)})
+        if op.get("underside") is not None:
+            told = {k: ("length", thickness) for k in ("Thickness", "Height") if k == "Thickness" or cls == "IfcKerb"}
+            qto = next((q for c, q, _ in self.QUANTITIES if e.is_a(c)), None)
+            if qto is not None and self.qto_props(qto, told):
+                self.write_qto(e, qto, told)
 
     def top_surface(self, given):
         """create_surface_layer's surface, checked: its points in metres, those that coincide within a micrometre made one and those no triangle
-        has left out, and its triangles counter-clockwise seen from above."""
+        has left out, its triangles counter-clockwise seen from above, and for each point given which of its points it became (None: left out)."""
         points = given.get("points") if isinstance(given, dict) else None
         triangles = given.get("triangles") if isinstance(given, dict) else None
         if not isinstance(points, (list, tuple)) or not isinstance(triangles, (list, tuple)) or set(given) - {"points", "triangles"}:
@@ -30943,11 +30952,50 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 ways[way] = True
             out.append(t)
         used = {i: k for k, i in enumerate(sorted({i for t in out for i in t}))}
-        return [pts[i] for i in used], [tuple(used[i] for i in t) for t in out]
+        return [pts[i] for i in used], [tuple(used[i] for i in t) for t in out], [used.get(i) for i in merged]
+
+    def under_surface(self, given, points, triangles, came):
+        """create_surface_layer's underside, checked: a point for each of the surface's as it was given (came: top_surface's), no triangle of it
+        turned over, and at least a millimetre below the surface in each of its points, and the surface as far over it in each of its own."""
+        import numpy as np
+        from shapely import STRtree, points as dots, polygons
+        if not isinstance(given, (list, tuple)) or len(given) != len(came):
+            raise DataspatiumError("underside must have as many points as the surface: %d, not %s" % (len(came), len(given) if isinstance(given, (list, tuple)) else "none"))
+        out = [None] * len(points)
+        at = lambda p: "(%s)" % ", ".join("%g" % round(v, 3) for v in p)  # noqa: E731
+        for p, k in zip(given, came):
+            if not isinstance(p, (list, tuple)) or len(p) != 3 or not all(_terrain_number(v) for v in p):
+                raise DataspatiumError("each point of the underside must be [x, y, z] in metres")
+            p = tuple(float(v) for v in p)
+            if k is None:
+                continue
+            if out[k] is None:
+                out[k] = p
+            elif max(abs(a - b) for a, b in zip(out[k], p)) > 1e-6:
+                raise DataspatiumError("the surface has one point at %s and the underside two, %s and %s" % (at(points[k]), at(out[k]), at(p)))
+        for p, q in zip(points, out):
+            if p[2] - q[2] < 0.001:
+                raise DataspatiumError("the underside must lie below the surface: its point %s belongs to %s" % (at(q), at(p)))
+        for a, b, c in triangles:
+            if (out[b][0] - out[a][0]) * (out[c][1] - out[a][1]) - (out[b][1] - out[a][1]) * (out[c][0] - out[a][0]) < 1e-8:
+                raise DataspatiumError("the underside is folded: its triangle %s, %s, %s is turned over or has no area seen from above" % (at(out[a]), at(out[b]), at(out[c])))
+        x0, y0 = points[0][:2]
+        near = lambda p: (p[0] - x0, p[1] - y0, p[2])  # noqa: E731
+        for mine, other, sign in ((out, points, 1.0), (points, out, -1.0)):
+            mine, other = np.array([near(p) for p in mine]), np.array([near(p) for p in other])
+            tris = other[np.array(triangles)]
+            i, j = STRtree(polygons(tris[:, :, :2])).query(dots(mine[:, :2]), predicate="intersects")
+            a, n = tris[j, 0], np.cross(tris[j, 1] - tris[j, 0], tris[j, 2] - tris[j, 0])
+            over = a[:, 2] - ((mine[i, 0] - a[:, 0]) * n[:, 0] + (mine[i, 1] - a[:, 1]) * n[:, 1]) / n[:, 2]
+            wrong = np.nonzero(sign * (over - mine[i, 2]) < 0.001 - 1e-9)[0]
+            if len(wrong):
+                k = int(i[wrong[0]])
+                raise DataspatiumError("the underside must lie below the surface, and it does not at %s" % at((out if sign > 0 else points)[k]))
+        return out
 
     def surface_layer_of(self, e):
         """What a layer under a surface of triangles is, read from its own shape as create_surface_layer writes it: {area (seen from above),
-        surface (along the slope), thickness}, metres; None for another shape."""
+        surface (along the slope), thickness, volume}, metres; None for another shape. thickness is None where the sides slope (underside)."""
         reps = [r for r in (e.Representation.Representations if getattr(e, "Representation", None) else ()) if r.RepresentationIdentifier == "Body"]
         items = reps[0].Items if len(reps) == 1 else ()
         if len(items) != 1 or not items[0].is_a("IfcTriangulatedFaceSet") or not items[0].Closed or getattr(items[0], "PnIndex", None):
@@ -30958,12 +31006,17 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             return None
         down = [pts[n][k] - pts[0][k] for k in range(3)]
         t = math.sqrt(_cs_dot(down, down))
-        if t * self.scale < 1e-4 or any(abs(pts[i + n][k] - pts[i][k] - down[k]) * self.scale > 1e-6 for i in range(n) for k in range(3)):
+        if t * self.scale < 1e-4:
             return None
+        even = all(abs(pts[i + n][k] - pts[i][k] - down[k]) * self.scale <= 1e-6 for i in range(n) for k in range(3))
         top = [f for f in faces if max(f) <= n]
         under = {frozenset(i - n for i in f) for f in faces if min(f) > n}
         if not top or {frozenset(f) for f in top} != under or len(top) != len(under):
             return None
+        if not even:  # as create_surface_layer places it, plumb is its own z
+            if any(pts[i + n][2] >= pts[i][2] for i in range(n)):
+                return None
+            down, t = [0.0, 0.0, -1.0], 1.0
         area = surface = 0.0
         for f in top:
             a, b, c = (pts[i - 1] for i in f)
@@ -30972,17 +31025,26 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             surface += math.sqrt(_cs_dot(x, x)) / 2.0
         if area <= 0:
             return None
-        return {"area": area * self.scale ** 2, "surface": surface * self.scale ** 2, "thickness": t * self.scale}
+        if even:
+            return {"area": area * self.scale ** 2, "surface": surface * self.scale ** 2, "thickness": t * self.scale, "volume": area * t * self.scale ** 3}
+        volume = 0.0
+        for f in faces:
+            a, b, c = ([pts[i - 1][k] - pts[0][k] for k in range(3)] for i in f)
+            volume += _cs_dot(a, _cs_cross(b, c)) / 6.0
+        return {"area": area * self.scale ** 2, "surface": surface * self.scale ** 2, "thickness": None, "volume": volume * self.scale ** 3} if volume > 0 else None
 
     def qto_surface_layer(self, e):
-        """The quantities of a layer under a surface of triangles, exactly: its volume is the area seen from above times the thickness."""
+        """The quantities of a layer under a surface of triangles, exactly: its volume is the area seen from above times the thickness, or
+        counted from its faces where its sides slope; the thickness is then as it was written."""
         layer = self.surface_layer_of(e)
         if layer is None:
             return None
-        volume = layer["area"] * layer["thickness"]
-        values = {"Thickness": ("length", layer["thickness"]), "GrossVolume": ("volume", volume)}
-        if e.is_a("IfcKerb"):
-            values["Height"] = values["Thickness"]
+        volume = layer["volume"]
+        values = {"GrossVolume": ("volume", volume)}
+        if layer["thickness"] is not None:
+            values["Thickness"] = ("length", layer["thickness"])
+            if e.is_a("IfcKerb"):
+                values["Height"] = values["Thickness"]
         if not (getattr(e, "HasOpenings", None) or ()):
             values.update(Volume=("volume", volume), CompactedVolume=("volume", volume), NetVolume=("volume", volume))
         return values

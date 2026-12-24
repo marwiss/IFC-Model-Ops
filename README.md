@@ -1145,6 +1145,7 @@ for every program that models through them: buttons and the mouse, code and AI, 
   `{"month": "2025-03", "value": 310}`; a kind has years or months, never both.
 - **Junctions** (1.117.0, catalogue 1.101.0): `create_surface_layer` makes an element as thick everywhere under a surface of triangles, such as a course in a junction or a kerb round
   its corner, with exact quantities, and `mark_junction` marks the junction on the lines that meet in it (IfcReferent INTERSECTION).
+  With `underside`, the points below the surface's, its sides slope as the courses of the road beside it do.
 - **A cut wall longer and higher** (1.118.0, catalogue 1.102.0): a wall that a roof cuts keeps the cut when it is drawn longer, shorter, lower or
   higher, with its openings, doors and windows in place. One connected to its roof is fitted under it anew; one that another program cut along
   the roof's planes, without a connection, keeps the planes where they lie. A height or a length the cut leaves no room for is refused in words,

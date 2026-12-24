@@ -82,6 +82,55 @@ class SurfaceLayerTest(Case):
         model, cs = self.start("IFC4", [dict(LAYER, ifc_class="IfcSlab", predefined_type="FLOOR", name="Ramp")])
         self.assertAlmostEqual(self.shape(model.by_type("IfcSlab")[0])[0], 1.6, 4)
 
+    def test_sides_that_slope(self):
+        """A frustum with its hole: 0.2 m thick, wider below by 0.3 m on every side, on far coordinates, and its volume as IfcOpenShell draws it."""
+        def out(c, middle, by):
+            return c + (by if c > middle else -by)
+        under = [[X + out(x, 3, 0.3 if i < 4 else -0.3), Y + out(y, 3, 0.3 if i < 4 else -0.3), 9.8] for i, (x, y, _) in enumerate(RING)]
+        level = [[X + x, Y + y, 10] for x, y, _ in RING]
+        op = dict(LAYER, surface={"points": level, "triangles": SURFACE["triangles"]}, thickness=0.2, underside=under)
+        model, cs = self.start("IFC4X3_ADD2", [op])
+        cs.base_quantities()
+        e, q = model.by_type("IfcCourse")[0], self.qto(model.by_type("IfcCourse")[0])
+        frustum = lambda a, b: 0.2 / 3 * (a * a + a * b + b * b)  # noqa: E731
+        want = frustum(6, 6.6) - frustum(2, 1.4)
+        self.assertAlmostEqual(q["Thickness"], 0.2, 6)
+        self.assertAlmostEqual(q["Volume"], want, 6)
+        volume, low, high = self.shape(e)
+        self.assertAlmostEqual(volume, want, 4)
+        for got, there in zip(low + high, [X - 0.3, Y - 0.3, 9.8, X + 6.3, Y + 6.3, 10]):
+            self.assertAlmostEqual(got, there, 3)
+        cs.base_quantities()
+        self.assertEqual(self.qto(e), q)
+        self.assertEqual(rule_errors(model), [])
+
+    def test_a_plumb_underside_is_the_thickness(self):
+        given = [[x, y, z - 0.05] for x, y, z in SURFACE["points"]]
+        shapes = []
+        for op in (LAYER, dict(LAYER, underside=given), dict(LAYER, underside=None)):
+            model, cs = self.start("IFC4X3_ADD2", [op])
+            cs.base_quantities()
+            e = model.by_type("IfcCourse")[0]
+            shapes.append((e.Representation.Representations[0].Items[0].Coordinates.CoordList, self.qto(e)))
+        self.assertEqual(shapes[0], shapes[1])
+        self.assertEqual(shapes[0], shapes[2])
+
+    def test_undersides_that_are_refused(self):
+        model, cs = self.start("IFC4X3_ADD2", [])
+        flat = {"points": [[0, 0, 0], [4, 0, 0], [4, 4, 0], [0, 4, 0]], "triangles": [[0, 1, 2], [0, 2, 3]]}
+        ridge = {"points": [[0, 0, 0], [4, 0, 2], [4, 4, 2], [0, 4, 0]], "triangles": [[0, 1, 2], [0, 2, 3]]}
+        twice = {"points": flat["points"] + [[0, 0, 0]], "triangles": [[0, 1, 2], [4, 2, 3]]}
+        below = [[x, y, -0.1] for x, y, _ in flat["points"]]
+        for surface, under, words in ((flat, below[:3], "as many points as the surface: 4, not 3"), (flat, 7, "as many points"), (flat, below[:3] + [[0, 4]], r"must be \[x, y, z\]"),
+                                      (flat, below[:3] + [[0, 4, 0]], "must lie below the surface"), (flat, [below[2], below[1], below[0], below[3]], "folded"),
+                                      # each point lies lower than its own, and the underside still comes up through the slope beside it
+                                      (ridge, [[-2, 0, -0.1], [1, 0, 1.9], [1, 4, 1.9], [-2, 4, -0.1]], "it does not at"),
+                                      (twice, below + [[0.5, 0, -0.1]], "one point at")):
+            before = model.to_string()
+            with self.assertRaisesRegex(Exception, words):
+                cs.apply([dict(LAYER, surface=surface, underside=under)])
+            self.assertEqual(model.to_string(), before)
+
     def test_what_is_refused(self):
         model, cs = self.start("IFC4X3_ADD2", [])
         with_surface = lambda pts, tris, **more: dict(LAYER, surface={"points": pts, "triangles": tris}, **more)  # noqa: E731
