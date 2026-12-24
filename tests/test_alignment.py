@@ -353,9 +353,9 @@ class CornerTest(Close):
 
     def test_profiles(self):
         outline = [[0, 0], [2, 0], [2, 0.5], [1, 0.3], [1, 1], [0, 1]]
-        area, tube = 1.4, 0.3 * 0.2 - 0.28 * 0.18 + (4 - math.pi) * (0.01 ** 2 - 0.02 ** 2)
+        area, tube = 1.4, 0.3 * 0.2 - 0.28 * 0.18 + (4 - 24 * math.sin(math.pi / 24)) * (0.01 ** 2 - 0.02 ** 2)
         way = {"polygon": None, "circle": 100, "rectangle_hollow": 100}
-        for shape, face in (({"profile": "polygon", "outline": outline}, area), ({"profile": "circle", "radius": 0.5}, math.pi / 4),
+        for shape, face in (({"profile": "polygon", "outline": outline}, area), ({"profile": "circle", "radius": 0.5}, 6 * math.sin(math.pi / 24)),
                             ({"profile": "rectangle_hollow", "x": 0.3, "y": 0.2, "wall": 0.01, "fillet": 0.01, "outer_fillet": 0.02}, tube)):
             with self.subTest(shape["profile"]):
                 model, e, _ = self.bent(50, shape, ifc_class="IfcBeam")

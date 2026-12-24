@@ -1162,6 +1162,11 @@ for every program that models through them: buttons and the mouse, code and AI, 
   corners, arcs and holes, and each goes evenly to the next.
 - **Sleepers spaced over the outer rail** (1.120.0, catalogue 1.104.0): `outer_offset` of `array_along` measures the spacing on the outer side of
   the bends, to the left or the right as the line turns.
+- **Round profiles along a line** (1.121.0, catalogue 1.105.0): a circle, a tube, a polygon with arcs or a section with rounded corners that
+  `create_element` sweeps along an alignment is drawn as straight pieces of at most 7.5 degrees each, with a note, since IfcOpenShell draws neither a
+  profile with arcs nor an IfcSweptDiskSolid along such a line. Files made before keep the profile they have.
+- **One material, type and class after a merge** (1.121.0): an object both files have gets one material, one type and one reference in each
+  classification system from `merge_models`, the chosen side's; the report's `lost` and `lost_base` name what the other side said.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

@@ -220,6 +220,58 @@ class VaryingTest(Case):
         drawn = shape.get_volume(ifcopenshell.geom.create_shape(settings, e).geometry)
         self.assertLess(abs(drawn / self.qto(cs, e)["GrossVolume"] - 1), 0.01, drawn)
 
+    ROUND = ({"profile": "circle", "radius": 0.5}, {"profile": "circle_hollow", "radius": 0.5, "wall": 0.05}, {"profile": "polygon", "outline": [[-1, 0], [1, 0], [1, 1, 0, 2], [-1, 1]]},
+             {"profile": "rectangle_hollow", "x": 0.4, "y": 0.3, "wall": 0.02, "fillet": 0.02, "outer_fillet": 0.04}, {"profile": "i", "x": 0.2, "y": 0.3, "wall": 0.01, "flange": 0.015, "fillet": 0.02},
+             {"profile": "u", "x": 0.1, "y": 0.2, "wall": 0.01, "flange": 0.015, "fillet": 0.01}, {"profile": "t", "x": 0.1, "y": 0.2, "wall": 0.01, "flange": 0.015, "fillet": 0.01},
+             {"profile": "l", "x": 0.1, "y": 0.2, "wall": 0.01, "fillet": 0.01})
+
+    def test_round_profiles_are_seen(self):
+        """A circle, a tube and rounded corners along a line (1.121.0): straight pieces and a note, drawn by IfcOpenShell with the volume counted."""
+        import ifcopenshell.geom
+        import ifcopenshell.util.element as el
+        import ifcopenshell.util.shape as measure
+        beam = lambda shape: {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcBeam", "name": "Round", "shape": dict(shape, alignment={"id": "Line"})}  # noqa: E731
+        for shape in self.ROUND:
+            with self.subTest(shape["profile"]):
+                model, cs = self.start("IFC4X3_ADD2", [LINE, beam(shape)])
+                e = cs.refs["new-2"]
+                [solid] = e.Representation.Representations[0].Items
+                self.assertEqual({p.is_a() for p in solid.CrossSections}, {"IfcArbitraryProfileDefWithVoids" if "hollow" in shape["profile"] else "IfcArbitraryClosedProfileDef"})
+                self.assertEqual(len([n for n in cs.notes if "arcs of the profile are drawn as straight pieces" in n]), 1, cs.notes)
+                self.assertEqual([p for k in ("IfcCircleProfileDef", "IfcCircleHollowProfileDef", "IfcParameterizedProfileDef") for p in model.by_type(k)], [], "the one with arcs is not left behind")
+                cs.base_quantities()
+                counted = next(iter(el.get_psets(e, qtos_only=True).values()))["GrossVolume"]
+                drawn = measure.get_volume(ifcopenshell.geom.create_shape(ifcopenshell.geom.settings(), e).geometry)
+                self.assertLess(abs(drawn / counted - 1), 0.01, (drawn, counted))
+                self.assertEqual((cs.findings()[1], rule_errors(model)), (0, []))
+        model, cs = self.start("IFC4X3_ADD2", [LINE, beam({"profile": "i", "x": 0.2, "y": 0.3, "wall": 0.01, "flange": 0.015})])
+        self.assertEqual({p.is_a() for i in cs.refs["new-2"].Representation.Representations[0].Items for p in i.CrossSections}, {"IfcIShapeProfileDef"}, "one without arcs is as it was")
+
+    def test_a_round_type_along_a_line(self):
+        """The type and its material keep the circle, the element is drawn with straight pieces, and another profile of the type redraws it."""
+        model, cs = self.start("IFC4X3_ADD2", [LINE, {"tool": "define_type", "kind": "beam", "name": "B", "profile": {"profile": "circle", "radius": 0.2}, "material": "Steel"},
+                                               {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcBeam", "name": "Beam", "type": "new-2", "shape": {"profile": "type", "alignment": {"id": "Line"}}}])
+        e = cs.refs["new-3"]
+        [held] = model.by_type("IfcMaterialProfile")
+        width = lambda: max(p[0] for p in cs.profile_rings(cs.swept_along(e)["profile"])[0]) * 2  # noqa: E731
+        self.assertEqual(held.Profile.is_a(), "IfcCircleProfileDef")
+        self.assertAlmostEqual(width(), 0.4, 6)
+        self.refused(cs, {"tool": "edit_sections", "id": "new-3", "sections": SECTIONS}, "is the one of its material or its type")
+        for profile, wide in (({"profile": "circle", "radius": 0.3}, 0.6), ({"profile": "rectangle", "x": 0.5, "y": 0.2}, 0.5), ({"profile": "circle_hollow", "radius": 0.4, "wall": 0.01}, 0.8)):
+            cs.apply([{"tool": "edit_type", "id": "new-2", "profile": profile}])
+            self.assertAlmostEqual(width(), wide, 6)
+            self.assertEqual((cs.findings()[1], rule_errors(model)), (0, []))
+
+    def test_a_file_from_before_keeps_its_circle(self):
+        """What was swept with a circle keeps it when its line is changed."""
+        model, cs = self.start("IFC4X3_ADD2", [LINE, {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcBeam", "name": "Old", "shape": {"profile": "rectangle", "x": 1, "y": 1, "alignment": {"id": "Line"}}}])
+        e = cs.refs["new-2"]
+        [solid] = e.Representation.Representations[0].Items
+        circle = model.createIfcCircleProfileDef("AREA", None, None, 0.5 / cs.scale)
+        solid.CrossSections = [circle] * 2
+        cs.apply([{"tool": "edit_alignment", "id": "Line", "start_height": 7, "vertical": LINE["vertical"]}])
+        self.assertEqual({p.is_a() for i in e.Representation.Representations[0].Items for p in i.CrossSections}, {"IfcCircleProfileDef"})
+
     def test_arcs_and_holes_refused(self):
         model, cs = self.start("IFC4X3_ADD2", [LINE])
         n = len(list(model))

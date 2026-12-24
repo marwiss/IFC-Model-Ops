@@ -42,7 +42,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.120.0"
+__version__ = "1.121.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -3587,9 +3587,9 @@ class _SolidForms:
     def relay_swept(self, e, was, new):
         """What is swept along an alignment drawn anew with another profile; False for an element of another form or profile."""
         swept = self.swept_along(e)
-        if swept is None or swept.get("sections") or swept["profile"] != was:
+        if swept is None or swept.get("sections") or not self.drawn_after(was, swept["profile"]):
             return False
-        self.redraw(e.Representation, [self.swept_body(swept["line"], dict(swept, profile=new), self.full_label(e))])
+        self.redraw(e.Representation, [self.swept_body(swept["line"], dict(swept, profile=self.line_profile(new)), self.full_label(e))])
         return True
 
     def qto_path(self, e):
@@ -11958,6 +11958,9 @@ class _Alignments:
             profile = self.m.createIfcArbitraryClosedProfileDef("AREA", None, self.outline_curve(_cs_moved(shape["outline"], lambda x, y: (self.u(x), self.u(y)))))
         else:
             profile = self.profile_def(shape, self.m.createIfcAxis2Placement2D(self.point(0.0, 0.0), None), shape.get("section"))
+        given, profile = profile, self.line_profile(profile)
+        if given != profile:
+            self.drop(given)
         e = self.root(cls, str(op.get("name") or "").strip()[:255] or cls[3:])
         e.ObjectType = str(op.get("object_type") or "").strip()[:255] or None
         self.element_predefined(e, typ, op.get("predefined_type"))
@@ -12093,6 +12096,29 @@ class _Alignments:
                              for (a, _, arc), n in zip(ring, counts) for k in range(n)] for ring, counts in zip(rings, pieces)]))
         return out
 
+    def line_profile(self, profile):
+        """The profile that is drawn along a line for this one (1.121.0): itself, or, when it has arcs (a circle, a tube, rounded corners), a
+        new one of straight sides with the same name, as section_chords draws the arcs of the sections and for the same reason. An
+        IfcSweptDiskSolid along the line would be exact, but IfcOpenShell draws nothing of that either."""
+        curves = _cs_profile_curves(profile)
+        fillets = any(getattr(profile, n, None) for n in ("FilletRadius", "InnerFilletRadius", "OuterFilletRadius"))
+        rings = self.profile_rings(profile) if fillets or any(_cs_curved(c) for c in curves or ()) else None
+        if not rings:
+            return profile
+        self.note_once("the arcs of the profile are drawn as straight pieces that turn at most %g degrees each, since programs do not draw a profile with arcs along a line" % math.degrees(ARC_STEP))
+        new = self.rings_profile([[(self.u(x), self.u(y)) for x, y in r] for r in rings])
+        new.ProfileName = profile.ProfileName
+        return new
+
+    def drawn_after(self, given, profile):
+        """Whether `profile`, swept along a line, is `given` itself or what line_profile draws for it."""
+        if given == profile:
+            return True
+        if self.section_rings(profile) is None:
+            return False
+        a, b = self.profile_rings(given) or [], self.profile_rings(profile) or []
+        return bool(a) and [len(r) for r in a] == [len(r) for r in b] and all(math.dist(p, q) < 1e-6 for r, s in zip(a, b) for p, q in zip(r, s))
+
     def section_rings(self, profile):
         """The rings (file units) of an arbitrary profile with straight sides, the outline first, in the file's order; None for another one."""
         if profile.is_a() not in ("IfcArbitraryClosedProfileDef", "IfcArbitraryProfileDefWithVoids"):
@@ -12209,10 +12235,10 @@ class _Alignments:
                 ring = [(-x, -y), (x, -y), (x, flange - y), (web - x, flange - y), (web - x, y), (-x, y)]
             shape = Polygon(ring)
             if f("FilletRadius"):
-                shape = shape.buffer(f("FilletRadius"), join_style=2, mitre_limit=10).buffer(-f("FilletRadius"), quad_segs=8)
+                shape = shape.buffer(f("FilletRadius"), join_style=2, mitre_limit=10).buffer(-f("FilletRadius"), quad_segs=12)
         elif kind == "IfcRectangleHollowProfileDef":
             x, y, t = f("XDim") / 2.0, f("YDim") / 2.0, f("WallThickness")
-            box = lambda x, y, r: list(Polygon([(-x, -y), (x, -y), (x, y), (-x, y)]).buffer(-r).buffer(r, quad_segs=8).exterior.coords)[:-1]  # noqa: E731
+            box = lambda x, y, r: list(Polygon([(-x, -y), (x, -y), (x, y), (-x, y)]).buffer(-r).buffer(r, quad_segs=12).exterior.coords)[:-1]  # noqa: E731
             shape = Polygon(box(x, y, f("OuterFilletRadius")), [box(x - t, y - t, f("InnerFilletRadius"))])
         else:
             return None
@@ -12458,7 +12484,9 @@ class _Alignments:
         if len(e.Representation.ShapeOfProduct) > 1 or len([x for x in self.m.get_inverse(swept["body"]) if x.is_a("IfcProductDefinitionShape")]) > 1:
             raise DataspatiumError("%s shares its shape with another element, which would change with it" % label)
         profiles = [p for _, p, _ in swept.get("sections") or ()] or [swept["profile"]]
-        if any(x.is_a("IfcMaterialProfile") for p in profiles for x in self.m.get_inverse(p)):
+        import ifcopenshell.util.element as el
+        held = getattr(el.get_material(e, should_skip_usage=True), "MaterialProfiles", None) or ()
+        if any(x.is_a("IfcMaterialProfile") for p in profiles for x in self.m.get_inverse(p)) or any(x.Profile is not None and self.drawn_after(x.Profile, profiles[0]) for x in held):
             raise DataspatiumError("the profile of %s is the one of its material or its type, which another shape would contradict; change that, or draw the element anew with a polygon" % label)
         sections, line = self.polygon_sections(op.get("sections")), swept["line"]
         start, end = sections[0][0], sections[-1][0]
@@ -23370,6 +23398,10 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         the sections of create_element's shape.alignment and of edit_sections take arcs in their outlines and holes, such as a culvert or a
             tunnel that widens along its line.
         array_along {outer_offset}: the spacing measured on the outer side of the bends, as sleepers' is over the outer rail.
+
+    Since 1.121.0 (catalogue 1.105.0):
+        a circle, a tube, a polygon with arcs or a section with rounded corners that create_element sweeps along an alignment is drawn with
+            straight pieces in the place of its arcs, and a note says so.
     """
 
     CREATES = ("create_wall", "create_line", "create_surface_feature", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "create_pavement", "split_along", "create_surface_layer", "array_along", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
@@ -48639,6 +48671,31 @@ def _merge_roles(schema, target, referrer, attribute):
     return found
 
 
+# What an object has one of, by a relationship that relates several objects to it: the attribute that holds it (_Merge.rivals).
+_MERGE_ONE = {"IfcRelAssociatesMaterial": "RelatingMaterial", "IfcRelDefinesByType": "RelatingType", "IfcRelAssociatesClassification": "RelatingClassification"}
+
+
+def _merge_system(e):
+    """The name of the classification system that a classification or a reference is of, in small letters; None when it does not say."""
+    seen = set()
+    while e is not None and not e.is_a("IfcClassification") and e.id() not in seen:
+        seen.add(e.id())
+        e = getattr(e, "ReferencedSource", None)
+    return (str(e.Name or "").strip().lower() or None) if e is not None and e.is_a("IfcClassification") else None
+
+
+def _merge_called(e):
+    """What the report calls the end of a relationship: its name or its designation; a set of materials without one by its materials."""
+    if e is None:
+        return None
+    e = getattr(e, "ForLayerSet", None) or getattr(e, "ForProfileSet", None) or e
+    name = next((v for v in (getattr(e, n, None) for n in ("Name", "LayerSetName", "Identification", "ItemReference")) if v), None)
+    if name:
+        return name
+    parts = [getattr(x, "Material", None) for n in ("MaterialLayers", "MaterialProfiles", "MaterialConstituents") for x in getattr(e, n, None) or ()] or list(getattr(e, "Materials", None) or ())
+    return ", ".join(dict.fromkeys(m.Name for m in parts if m is not None and m.Name)) or None
+
+
 def _merge_belongs(rel, x):
     """What belongs to x alone by the relationship rel, and so is not another object's too: its openings and projections, its parts
     and its ports."""
@@ -49343,6 +49400,16 @@ class _Merger:
                     out.append(x)
         return out
 
+    def rivals(self, cls, end, t, apart=()):
+        """The relationships that say another thing of ``t`` than one of the class ``cls`` to ``end`` would, where an object has one: its
+        material, its type and its reference in a classification system (1.121.0). IFC's inverse attributes do not say that these are
+        one: an object is given its material by HasAssociations, as its documents are, and its type in IFC2X3 as its properties are."""
+        if cls not in _MERGE_ONE:
+            return []
+        end = _merge_system(end) if cls == "IfcRelAssociatesClassification" else None
+        return [q for q in self.r.get_inverse(t) if q.is_a() == cls and q.id() not in apart and t.id() in _merge_held(q, "RelatedObjects")
+                and (cls != "IfcRelAssociatesClassification" or end is not None and _merge_system(q.RelatingClassification) == end)]
+
     def georeference(self, context):
         """A representation context that comes along gets the base's map conversion, one with the same values for every context (bSI
         rule GRF001), and its TrueNorth, when the base has a conversion."""
@@ -49388,7 +49455,7 @@ class _Merger:
         r, choice = self.r, self.choice
         rep = {"input": index, "instances_added": 0, "products_added": 0, "objects_added": 0, "relationships_added": 0,
                "objects_merged": 0, "global_ids_renewed": 0, "kept_base": 0, "replaced_base": 0, "relationships_repointed": 0,
-               "relationships_joined": 0, "relationships_dropped": 0, "links_dropped": 0, "base_links_removed": 0, "contexts_added": 0}
+               "relationships_joined": 0, "relationships_dropped": 0, "links_dropped": 0, "base_links_removed": 0, "contexts_added": 0, "lost_base": []}
         mapped = {}  # the other's STEP id -> the result's instance that stands for it
         mine, theirs = _MergeContent(), _MergeContent()  # the other's content, and the result's
         for kind in self.named:
@@ -49650,6 +49717,8 @@ class _Merger:
             rel, droppable = x.is_a("IfcRelationship"), x.id() in looseness or x.is_a("IfcRelationship")
             values, join, repointed = {}, joins.get(x.id()), False
             i_own = x.id() in own  # the other's relationship was chosen before the base's: what it relates follows it
+            one = getattr(x, _MERGE_ONE[x.is_a()]) if x.is_a() in _MERGE_ONE else None
+            apart = fresh | {t.id()} | ({join.id()} if join is not None else set()) if one is not None else ()
             about = _merge_about(x) if same and x.id() in looseness else None  # what it says of a thing merged by name, that has
             for k, n in _merge_names(x):
                 v = x[k]
@@ -49678,8 +49747,17 @@ class _Merger:
                         if existing(tm):
                             repointed = True
                             held = self.occupants(tm, x.is_a(), n, t)
-                            if held and (tm.id() in others_ids or i_own) and all(h.id() not in fresh and h.is_a("IfcRelationship") for h in held):
+                            if one is not None and n == "RelatedObjects":
+                                held += [q for q in self.rivals(x.is_a(), one, tm, apart) if q.id() not in {h.id() for h in held}]
+                            alike = one is not None and any(theirs.value(getattr(h, _MERGE_ONE[x.is_a()])) == mine.value(one) for h in held if h.is_a() == x.is_a())
+                            if held and not alike and (tm.id() in others_ids or i_own or one is not None and choice == "other") and all(h.id() not in fresh and h.is_a("IfcRelationship") for h in held):
                                 for h in held:  # the other's replaces the base's: the base's relationship lets it go
+                                    if one is not None and h.is_a() == x.is_a():
+                                        end = getattr(h, _MERGE_ONE[x.is_a()])
+                                        rep["lost_base"].append({"relationship": x.is_a(), "global_id": tm.GlobalId, "ifc_class": tm.is_a(), "name": tm.Name, "to_class": end.is_a(),
+                                                                 "to_name": _merge_called(end), "kept_class": one.is_a(), "kept_name": _merge_called(one)})
+                                        if not end.is_a("IfcRoot"):
+                                            old.append(end)
                                     left = tuple(e for e in (getattr(h, n, None) or ()) if e.id() != tm.id())
                                     rep["base_links_removed"] += 1
                                     if left:
@@ -49858,7 +49936,7 @@ class _Merger:
 
         def free(t, n):
             roles = _merge_roles(self.schema, t.is_a(), cls, n)
-            return not any(getattr(t, role, None) for role in roles)
+            return not any(getattr(t, role, None) for role in roles) and not (n == "RelatedObjects" and cls in _MERGE_ONE and self.rivals(cls, held.get(_MERGE_ONE[cls]), t))
 
         if not singles or any(not v.is_a("IfcRoot") and not cls.startswith("IfcRelAssociates") for v in singles.values()):
             singles = {n: v for n, v in singles.items() if v.is_a("IfcRoot")}
@@ -49911,9 +49989,6 @@ class _Merger:
                     singles.append((k, n, v))
             return singles, several
 
-        def named(e):
-            return None if e is None else getattr(e, "Name", None) or getattr(e, "Identification", None) or getattr(e, "ItemReference", None)
-
         for x in o.by_type("IfcRelationship"):
             singles, several = ends(x)
             if not singles:
@@ -49926,9 +50001,12 @@ class _Merger:
                 if any(all((q[k] == final(v)) if v.is_a("IfcRoot") else q[k] is not None and theirs.value(q[k]) == mine.value(v) for k, _n, v in singles) for q in rels):
                     continue
                 k, n1, v = singles[0]
-                kept = next((q[k] for q in rels), None) if t is not None and _merge_roles(self.schema, t.is_a(), x.is_a(), n) else None
-                out.append({"relationship": x.is_a(), "global_id": m.GlobalId, "ifc_class": m.is_a(), "name": m.Name, "to_class": v.is_a(), "to_name": named(v),
-                            "kept_class": kept.is_a() if kept is not None else None, "kept_name": named(kept)})
+                once = t is not None and (x.is_a() in _MERGE_ONE or _merge_roles(self.schema, t.is_a(), x.is_a(), n))
+                if once and x.is_a() == "IfcRelAssociatesClassification":
+                    rels = [q for q in rels if _merge_system(q[k]) == _merge_system(v) is not None]
+                kept = next((q[k] for q in rels), None) if once else None
+                out.append({"relationship": x.is_a(), "global_id": m.GlobalId, "ifc_class": m.is_a(), "name": m.Name, "to_class": v.is_a(), "to_name": _merge_called(v),
+                            "kept_class": kept.is_a() if kept is not None else None, "kept_name": _merge_called(kept)})
         return out
 
 
@@ -50144,7 +50222,8 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", named=Fa
     What a relationship of the base related that the other's replaces stays related. A
     relationship relates nothing twice that IFC relates once: an object both have stays in the base's storey, of the base's type
     and in the base's whole (under ``"other"`` the other's), and a relationship that IFC allows once, such as a type's, takes the
-    other's occurrences in.
+    other's occurrences in. An object both have gets one material, one type and one reference in each classification system (1.121.0):
+    the base's where it has one, or the other's under ``"other"``; a reference in a system of another name stays beside.
 
     ``named`` also merges what is the same by name and content though its GlobalId is another or it has none (1.56.0): False
     (nothing, as before), True, or some of ``"materials"`` (IfcMaterial), ``"material_sets"`` (named IfcMaterialLayerSet,
@@ -50172,7 +50251,8 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", named=Fa
     ``relationships_dropped`` (that relate nothing new), ``links_dropped``, ``base_links_removed`` and ``contexts_added``, ``links_lost``
     and ``lost``, what the other model relates that the merged one does not, read from the result: ``[{relationship, global_id,
     ifc_class, name, to_class, to_name, kept_class, kept_name}]``, the object, what it was related to and what the merged model relates
-    it to instead (an object both have in another storey, or of another type, than in the base), and for
+    it to instead (an object both have in another storey, or of another type or material, than in the base), ``lost_base``, the same of
+    what the base said and the other's replaced under ``"other"`` (its material, type and class; 1.121.0), and for
     each kind of ``named`` its number merged (``materials_merged`` ...);
     ``units``, what units="convert" converted (``{"length": ["mm", "m"]}``) or None; and ``placement``: ``{by, why, rotation, offset, crs, crs_unknown, placements}``, how it was laid (``map`` or ``origin``), why
     (``moved``, ``same`` already, ``none`` georeferenced or ``chosen``), its turn in degrees and its origin's offset in metres in the

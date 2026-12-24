@@ -178,6 +178,69 @@ class SharedTest(unittest.TestCase):
                 self.assertEqual(said(m), said(base), "also the wall only the base has")
                 self.assertEqual(rep["lost"], [])
 
+    def test_an_element_has_one_material_type_and_class(self):
+        """The same slab in both files with other layers, another type and another code (P-2210): one of each, the chosen side's, and the report
+        tells what the other said."""
+        def slab(schema, layers, kind, code, base=None):
+            m = base_model(schema) if base is None else copy(base)
+            cs = core.ChangeSet(m)
+            if base is None:
+                cs.apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}], "grid": None},
+                          {"tool": "create_slab", "storey": "Plan 1", "outline": [[0, 0], [5, 0], [5, 4], [0, 4]], "thickness": 0.2, "name": "S1"}])
+            e = m.by_type("IfcSlab")[0]
+            for r in list(e.HasAssociations):
+                m.remove(r)
+            for r in [r for r in m.get_inverse(e) if r.is_a("IfcRelDefinesByType")]:
+                m.remove(r)
+            history, new = e.OwnerHistory, ifcopenshell.guid.new
+            stack = m.create_entity("IfcMaterialLayerSet", MaterialLayers=[m.create_entity("IfcMaterialLayer", Material=m.create_entity("IfcMaterial", Name=n), LayerThickness=t) for n, t in layers], LayerSetName="-".join(n for n, _ in layers))
+            m.create_entity("IfcRelAssociatesMaterial", GlobalId=new(), OwnerHistory=history, RelatedObjects=[e],
+                            RelatingMaterial=m.create_entity("IfcMaterialLayerSetUsage", ForLayerSet=stack, LayerSetDirection="AXIS3", DirectionSense="POSITIVE", OffsetFromReferenceLine=0.0))
+            t = m.create_entity("IfcSlabType", GlobalId=new(), OwnerHistory=history, Name=kind, PredefinedType="FLOOR")
+            m.create_entity("IfcRelDefinesByType", GlobalId=new(), OwnerHistory=history, RelatedObjects=[e], RelatingType=t)
+            system = m.create_entity("IfcClassification", **({"Source": "X", "Edition": "1"} if schema == "IFC2X3" else {}), Name="Codes")
+            other = m.create_entity("IfcClassification", **({"Source": "X", "Edition": "1"} if schema == "IFC2X3" else {}), Name="Own " + code)
+            for s in (system, other):
+                key = {"ItemReference" if schema == "IFC2X3" else "Identification": code, "ReferencedSource": s}
+                m.create_entity("IfcRelAssociatesClassification", GlobalId=new(), OwnerHistory=history, RelatedObjects=[e], RelatingClassification=m.create_entity("IfcClassificationReference", **key))
+            return m
+        for schema in SCHEMAS:
+            base = slab(schema, [("Concrete", 0.2)], "Type A", "A1")
+            other = slab(schema, [("Wood", 0.1), ("Wool", 0.1)], "Type B", "B2", base)
+            for choice, renamed in (("base", False), ("base", True), ("other", False), ("other", True), ("new", False)):
+                with self.subTest(schema=schema, choice=choice, renamed=renamed):
+                    mine = copy(other)
+                    if renamed:
+                        mine.by_type("IfcSlab")[0].Name = "S1 other"
+                    m, rep, _report = self.merged(base, mine, guid_conflict=choice)
+                    [e] = [x for x in m.by_type("IfcSlab")]
+                    rels = [r for r in e.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]
+                    self.assertEqual(len(rels), 1)
+                    won, gone = (("Wood-Wool", "Type B", "B2"), ("Concrete", "Type A", "A1")) if choice == "other" else (("Concrete", "Type A", "A1"), ("Wood-Wool", "Type B", "B2"))
+                    self.assertEqual(rels[0].RelatingMaterial.ForLayerSet.LayerSetName, won[0])
+                    self.assertEqual([r.RelatingType.Name for r in m.get_inverse(e) if r.is_a("IfcRelDefinesByType")], [won[1]])
+                    codes = [(r.RelatingClassification.ReferencedSource.Name, getattr(r.RelatingClassification, "Identification", None) or getattr(r.RelatingClassification, "ItemReference", None))
+                             for r in e.HasAssociations if r.is_a("IfcRelAssociatesClassification")]
+                    self.assertEqual(sorted(codes), sorted([("Codes", won[2]), ("Own A1", "A1"), ("Own B2", "B2")]), "a reference in another system stays beside")
+                    told, silent = (rep["lost_base"], rep["lost"]) if choice == "other" else (rep["lost"], rep["lost_base"])
+                    self.assertEqual(silent, [])
+                    self.assertEqual({x["relationship"]: (x["global_id"], x["to_name"], x["kept_name"]) for x in told},
+                                     {k: (e.GlobalId, g, w) for k, g, w in zip(("IfcRelAssociatesMaterial", "IfcRelDefinesByType", "IfcRelAssociatesClassification"), gone, won)})
+                    self.assertEqual(len(m.by_type("IfcMaterialLayerSetUsage")), 1, "no use of a layer set hangs loose")
+
+    def test_the_same_material_said_twice_is_one(self):
+        """Both files relate the element to a material alike by relationships of their own: it has one, and nothing is lost."""
+        base = origin("IFC4")
+        other = copy(base)
+        for r in other.by_type("IfcRelAssociatesMaterial"):
+            r.GlobalId = ifcopenshell.guid.new()
+        for choice in ("base", "other", "new"):
+            with self.subTest(choice=choice):
+                m, rep, _report = self.merged(base, other, guid_conflict=choice)
+                self.assertEqual((said(m), rep["lost"], rep["lost_base"]), (said(base), [], []))
+                for b in m.by_type("IfcBeam"):
+                    self.assertEqual(len([r for r in b.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]), 1)
+
     def test_nothing_shared(self):
         base, other = origin("IFC4X3_ADD2"), origin("IFC4X3_ADD2", 20)
         for named in (False, True):
