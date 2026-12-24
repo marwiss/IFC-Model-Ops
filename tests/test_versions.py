@@ -310,7 +310,7 @@ class CompareTest(Versions):
 class OrderTest(Versions):
     def test_the_same_rows(self):
         """The catalogue's examples on two copies of a model, in memory at different places, give the same rows: no set is written in the order of a hash."""
-        stamp = re.compile(r"\b1[5-9]\d{8}\b")
+        stamp = re.compile(r"\b1[5-9]\d{8}\b|\b20\d\d-\d\d-\d\dT\d\d:\d\d:\d\d")  # when it was done
         for schema in SCHEMAS:
             text = base_model(schema).to_string()
             one, two = (ifcopenshell.file.from_string(text) for _ in range(2))
@@ -346,6 +346,18 @@ class OrderTest(Versions):
         self.assertEqual(now[:29], was[:4] + was[5:])
         self.assertEqual(now[29:], sorted(now[29:]))
         self.assertEqual(len(now), 32)
+
+
+    def test_an_order_that_is_meant(self):
+        """The root tasks of a schedule stand in the order that move_task gives them, not by STEP id, also when a step after it writes them anew."""
+        for schema in ("IFC4", "IFC4X3_ADD2"):
+            model = base_model(schema)
+            cs = core.ChangeSet(model)
+            cs.apply([{"tool": "create_work_schedule", "name": "S"}] + [{"tool": "create_task", "schedule": "S", "name": n} for n in "ABC"] + [{"tool": "move_task", "task": "C", "before": "A"}])
+            names = lambda: [t.Name for r in model.by_type("IfcRelAssignsToControl") for t in r.RelatedObjects if t.is_a("IfcTask")]  # noqa: E731, B023
+            self.assertEqual(names(), ["C", "A", "B"])
+            cs.apply([{"tool": "create_task", "schedule": "S", "name": "D"}])
+            self.assertEqual(names(), ["C", "A", "B", "D"])
 
 
 class CheckTest(Versions):

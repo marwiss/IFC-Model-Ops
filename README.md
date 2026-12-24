@@ -1201,8 +1201,8 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Two versions compared faster** (1.126.0): `compare_versions` compares the rows to the byte, and answers as before in less than half the time.
 - **Rows with too few arguments** (1.126.0): `compare_versions` reads the files whole when a part of them cannot be read (`why` is `unread`), and
   `check_changes` and `broken_rules` name the instances they could not check whole (`unread`); a row with a wrong number of arguments is a finding.
-- **Sets keep their order** (1.126.0): the instances a relationship, a layer or the units already held stay in their order when a step writes them,
-  and new ones come last by STEP id. The same steps on the same file give the same rows.
+- **Sets keep their order** (1.126.0): what a relationship, a layer or the units held stays in its order when IfcOpenShell's API writes it anew,
+  and new instances come last by STEP id; an order that a step gives, such as a schedule's tasks, stands. The first `compute_quantities` in a process derives the same GlobalIds as the later ones. The same steps on the same file give the same rows.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

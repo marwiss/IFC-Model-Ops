@@ -95,7 +95,7 @@ def _guid_hold():
         ifcopenshell.guid.new = _guid_new
 
 
-_ORDERS = threading.local()  # .seen: what a step has written anew, {(STEP id, attribute's index): the STEP ids it held before}
+_ORDERS = threading.local()  # .on: whether a step works in this thread
 _SET_PLACES = {}  # (schema, class) -> the indexes of the attributes that hold a set of instances in no order
 
 
@@ -118,24 +118,41 @@ def _set_places(schema, cls):
 
 
 def _set_hold():
-    """Have an instance's attributes, once for all, tell _ORDERS what a set held before it was written."""
+    """Have IfcOpenShell, once for all, write the sets of its own API in a fixed order while a step works (_ORDERS.on): what the set held in its
+    order, and what is new last by STEP id. The API goes through Python sets, whose order follows the memory, so that rows changed that say the
+    same. What the core writes by itself has the order that it means, such as a schedule's tasks."""
     import ifcopenshell
     kind = next(c for c in ifcopenshell.entity_instance.__mro__ if "__setitem__" in vars(c))
     write = vars(kind)["__setitem__"]
-    if getattr(write, "tells", False):
+    if getattr(write, "ordered", False):
         return
 
-    def tells(self, idx, value):
-        seen = getattr(_ORDERS, "seen", None)
-        if seen is not None and isinstance(value, (list, tuple)) and (self.id(), idx) not in seen:
-            try:
-                if idx in _set_places(_ORDERS.schema, self.is_a()):
-                    seen[(self.id(), idx)] = [x.id() for x in self[idx] or ()]
-            except Exception:
-                pass  # the write itself says what is wrong
+    def from_api(frame):
+        while frame is not None and frame.f_code.co_name == "__setattr__":
+            frame = frame.f_back
+        return frame is not None and str(frame.f_globals.get("__name__", "")).startswith("ifcopenshell.api.")
+
+    def in_order(value, held):
+        rank = {x.id(): n for n, x in enumerate(held or ())}
+        return sorted(value, key=lambda x: (rank.get(x.id(), len(rank)), x.id()))
+
+    def setitem(self, idx, value):
+        if getattr(_ORDERS, "on", False) and isinstance(value, (list, tuple)) and len(value) > 1 and self.file and from_api(sys._getframe(1)) and idx in _set_places(str(self.file.schema_identifier), self.is_a()):
+            value = in_order(value, self[idx])
         return write(self, idx, value)
-    tells.tells = True
-    kind.__setitem__ = tells
+    setitem.ordered = True
+    kind.__setitem__ = setitem
+    kind = next(c for c in ifcopenshell.file.__mro__ if "create_entity" in vars(c))
+    make = vars(kind)["create_entity"]
+
+    def create_entity(self, type, *args, **kwargs):
+        e = make(self, type, *args, **kwargs)
+        if getattr(_ORDERS, "on", False) and type.upper().startswith(("IFCREL", "IFCPRESENTATIONLAYER", "IFCUNITASSIGNMENT", "IFCEXTERNALREFERENCEREL")) and from_api(sys._getframe(1)):
+            for k in _set_places(str(self.schema_identifier), e.is_a()):
+                if len(e[k] or ()) > 1:
+                    write(e, k, in_order(e[k], ()))
+        return e
+    kind.create_entity = create_entity
 
 
 def _ifc_guid_derived(guid):
@@ -46514,7 +46531,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         try:
             self.apply_all(ops)
             mark = self.step_mark()
-            with self.deriving(0), self.ordering(mark["top"]):
+            with self.deriving(0), self.ordering():
                 self.finish()
                 self.owner_copies(mark["top"])
         finally:
@@ -46726,7 +46743,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 raise DataspatiumError("step %d: unknown operation %r" % (i + 1, name))
             mark = self.step_mark()
             try:
-                with self.deriving(self.steps_done + 1), self.ordering(mark["top"]):
+                with self.deriving(self.steps_done + 1), self.ordering():
                     self._now = self.steps_done + 1
                     given = self.checked_fields(self.as_named(op), name)
                     before = self.ports_sized(self.step_segments(name, given))
@@ -46791,36 +46808,14 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             ifcopenshell.api.aggregate.assign_object(self.m, products=[e], relating_object=whole)
 
     @contextlib.contextmanager
-    def ordering(self, top):
-        """The sets a step writes keep an order (1.126.0): what a relationship held stays in its order, and what is new comes last by STEP id.
-        IfcOpenShell's API goes through Python sets, whose order follows the memory, so that rows changed that say the same."""
+    def ordering(self):
+        """While the block runs, the sets that IfcOpenShell's API writes in this thread have a fixed order (_set_hold, 1.126.0)."""
         _set_hold()
-        schema = str(self.m.schema_identifier)
-        before = getattr(_ORDERS, "seen", None), getattr(_ORDERS, "schema", None)
-        seen, _ORDERS.schema = {}, schema
-        _ORDERS.seen = seen
+        before, _ORDERS.on = getattr(_ORDERS, "on", False), True
         try:
             yield
         finally:
-            _ORDERS.seen, _ORDERS.schema = before
-        todo = {k: v for k, v in seen.items() if k[0] <= top}
-        for i in range(int(top) + 1, int(self.m.get_max_id() or 0) + 1):
-            try:
-                e = self.m.by_id(i)
-            except RuntimeError:
-                continue
-            todo.update({(i, k): () for k in _set_places(schema, e.is_a())})
-        for (i, k), old in todo.items():
-            try:
-                e = self.m.by_id(i)
-            except RuntimeError:  # gone since
-                continue
-            now = [x.id() for x in e[k] or ()]
-            if len(now) > 1 and all(now):
-                rank = {x: n for n, x in enumerate(old)}
-                want = sorted(now, key=lambda x: (rank.get(x, len(rank)), x))
-                if want != now:
-                    e[k] = [self.m.by_id(x) for x in want]
+            _ORDERS.on = before
 
     def deriving(self, step):
         """While the block runs, the GlobalIds made in this thread are derived for the step (derived_global_id), when the change
@@ -47103,7 +47098,7 @@ _KERNEL_READS_PAST = []  # whether this kernel reads the project's units past a 
 def _kernel_reads_past():
     """Whether the geometry kernel leaves a project library (IfcProjectLibrary) without units out when it reads the file's units:
     0.9.1 does, 0.9.0 does not. Measured on a triangle a thousand millimetres long, not taken from the version, which the browser's
-    build gives as 0.0.0."""
+    build gives as 0.0.0. Its GlobalIds are its own: a step's would be counted on, the first time in a process alone (1.126.0)."""
     if not _KERNEL_READS_PAST:
         import ifcopenshell
         import ifcopenshell.geom
@@ -47111,12 +47106,12 @@ def _kernel_reads_past():
         point = m.create_entity("IfcCartesianPoint", (0.0, 0.0, 0.0))
         ctx = m.create_entity("IfcGeometricRepresentationContext", None, "Model", 3, 1e-5, m.create_entity("IfcAxis2Placement3D", point))
         units = m.create_entity("IfcUnitAssignment", [m.create_entity("IfcSIUnit", None, "LENGTHUNIT", "MILLI", "METRE")])
-        m.create_entity("IfcProject", ifcopenshell.guid.new(), RepresentationContexts=[ctx], UnitsInContext=units)
-        m.create_entity("IfcProjectLibrary", ifcopenshell.guid.new(), Name="L")
+        m.create_entity("IfcProject", derived_global_id("kernel", 0, 1), RepresentationContexts=[ctx], UnitsInContext=units)
+        m.create_entity("IfcProjectLibrary", derived_global_id("kernel", 0, 2), Name="L")
         face = m.create_entity("IfcTriangulatedFaceSet", m.create_entity("IfcCartesianPointList3D", ((0.0, 0.0, 0.0), (1000.0, 0.0, 0.0), (0.0, 1000.0, 0.0))),
                                CoordIndex=((1, 2, 3),))
         body = m.create_entity("IfcShapeRepresentation", ctx, "Body", "Tessellation", [face])
-        e = m.create_entity("IfcBuildingElementProxy", ifcopenshell.guid.new(), Representation=m.create_entity("IfcProductDefinitionShape", None, None, [body]))
+        e = m.create_entity("IfcBuildingElementProxy", derived_global_id("kernel", 0, 3), Representation=m.create_entity("IfcProductDefinitionShape", None, None, [body]))
         settings = ifcopenshell.geom.settings()
         made = ifcopenshell.geom.create_shape(settings, e)  # held, with the file and the settings, while its geometry is read
         _KERNEL_READS_PAST.append(max(made.geometry.verts) < 10)
