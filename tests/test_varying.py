@@ -99,6 +99,16 @@ class VaryingTest(Case):
         self.assertAlmostEqual(q["Depth"] * cs.scale, 1.0, 6)
         self.assertAlmostEqual(q["GrossVolume"], sum(self.qto(cs, cs.refs[r])["GrossVolume"] for r in ("new-2", "new-3")), 6)
 
+    def test_cut_by_split_along(self):
+        model, cs = self.start("IFC4X3_ADD2", [LINE, layer()])
+        whole = self.qto(cs, cs.refs["new-2"])["GrossVolume"]
+        cs.apply([{"tool": "split_along", "id": "new-2", "at": [50, 60, 75]}])
+        made = [cs.refs["new-2"]] + [e for e in model.by_type("IfcCourse") if e != cs.refs["new-2"]]
+        at = [[p.Location.DistanceAlong.wrappedValue * cs.scale for p in e.Representation.Representations[0].Items[0].CrossSectionPositions] for e in made]
+        self.assertEqual(sorted(at), [[10, 40, 50], [50, 60], [60, 75], [75, 90, 110]])
+        self.assertAlmostEqual(sum(self.qto(cs, e)["GrossVolume"] for e in made), whole, 6)
+        self.assertEqual((cs.findings()[1], rule_errors(model)), (0, []))
+
     def test_refused_with_nothing_changed(self):
         model, cs = self.start("IFC4X3_ADD2", [LINE])
         n = len(list(model))
