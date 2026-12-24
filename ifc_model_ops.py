@@ -42,7 +42,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.102.0"
+__version__ = "1.103.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1071,7 +1071,7 @@ OPERATION_FIELDS = {
     "create_wall": "storey start end thickness height name:200 type base partition load_bearing status slant through like",
     "create_slab": "storey outline thickness name:200 type load_bearing status part_of slope(direction angle rise at) falls(drains fall depth underside) top",
     "create_roof": "storey shape outline pitch overhang thickness ridge base name:200 type status lower_pitch break direction pitches",
-    "create_opening": "wall_id offset width height sill fill name:200 type side depth diameter",
+    "create_opening": "wall_id offset width height sill fill name:200 type side depth diameter operation",
     "create_element": "storey ifc_class predefined_type object_type:200 name:200 at z rotation shape(profile x y radius path outline wall flange fillet section depth along line outer_fillet edge_radius bend alignment(id from to offset_lateral offset_vertical follow)) stair(risers riser_height tread_length width thickness landing turn first angle rise max_riser end tread_thickness riser_thickness stringers(thickness depth sides) spiral(inner_radius outer_radius angle column) winders nosing) part_of host type curtain(start end height base bays bay_width rows row_height) part_names(panel:60 mullion:60 transom:60) ramp(length rise width thickness landing) railing(path height rail spacing panel sides inset start end wall(side distance start end rise)) nested_in ports(flow system_type)",
     "create_spaces": "storey rooms(at index name:200 long_name:200 number:60 room_type:200 external outline) height default_name",
     "split_space": "id rooms(number:60 name:200)",
@@ -1187,7 +1187,7 @@ OPERATION_FIELDS = {
     "assign_work_calendar": "calendar ids remove",
     "move_opening": "id wall_id offset sill",
     "flip_fill": "ids flip",
-    "swap_fill": "id fill type width height sill side name:200",
+    "swap_fill": "id fill type width height sill side name:200 operation",
     "update_coverings": "ids height under_slab from_foot thickness",
     "set_constituents": "set name:200 description:200 constituents(name:200 material fraction category:200 description:200) ids",
     "set_clearance": "id box(x y depth at) name:200",
@@ -8420,6 +8420,21 @@ class _FillMoves:
         toward = 1.0 if _cs_dot(_cs_placement(e.ObjectPlacement)[1], frame[1]) > 0 else -1.0
         return toward if toward in sides else sides[0] if sides else 0.0
 
+    def open_as(self, e, typ, op):
+        """swap_fill of a door that stays one and is given how it opens (1.103.0): its OperationType alone, and its plan symbol anew when it has one."""
+        more = [k for k in ("width", "height", "sill", "side") if op.get(k) is not None]
+        if more:
+            raise DataspatiumError("%s is a door already, so operation alone is changed here; leave %s null (edit_element changes its size, flip_fill the face it opens toward)" % (self.element_label(e), " and ".join(more)))
+        value = self.door_operation(op, "door", typ)
+        if value is None or str(getattr(e, "OperationType", None) or "") == value:
+            raise DataspatiumError("%s opens as %s already" % (self.element_label(e), str(op["operation"]).strip().upper()))
+        e.OperationType = value
+        if op.get("name") is not None:
+            e.Name = str(op["name"]).strip() or e.Name
+        if self.plan_reps(e):
+            self.op_create_plan_symbols({"ids": [e.id()]})
+        self.touch(e)
+
     def op_swap_fill(self, op):
         """A door made a window, a window a door, or either given another type of its own kind (id: it, or the opening it fills), in the
         opening it stands in: both keep their GlobalIds and STEP ids, the opening its placement along the wall, and the door or window its
@@ -8445,7 +8460,10 @@ class _FillMoves:
             raise DataspatiumError("side must be left or right (seen from the wall's start toward its end), or null to keep it")
         was = "door" if e.is_a("IfcDoor") else "window"
         typed, old = self.fill_type(op, fill), el.get_type(e)
+        if op.get("operation") and typed is None and was == "door" and fill in (None, "door"):
+            return self.open_as(e, old, op)
         fill = typed["fill"] if typed is not None else fill or ("window" if was == "door" else "door")
+        operation = self.door_operation(op, fill, typed["type"] if typed is not None else None)
         if fill == was and (typed is None or (old is not None and old.id() == typed["type"].id())):
             raise DataspatiumError("%s is a %s%s already; give the other kind (fill) or another type" % (self.element_label(e), fill, " of that type" if typed is not None else ""))
         # The size: the type's, else the one given, else the opening's; a window keeps its top and a door stands on the wall's base.
@@ -8497,6 +8515,8 @@ class _FillMoves:
             drawn = e.Representation
             self.place_typed_fill(e, opening, wall, typed, self.wall_thickness(wall) * (f["cos"] if form["arc"] is None else 1.0), side)
             self.drop(drawn)
+        if operation:
+            e.OperationType = operation
         self.drop(stood)
         e.OverallWidth, e.OverallHeight = round(self.u(width), 9), round(self.u(height), 9)
         if typed is not None:
@@ -21776,6 +21796,10 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         volumes also with a later kernel (_caps_back), and compute_quantities measures cylinders and cones of CSG (_csg_copy). Quantities that
         remove_psets and remove_properties took off are not written again after the steps (not_taken), and rebuild_as_extrusion reads
         a shape with sides that face the wrong way (faced_alike).
+
+    Since 1.103.0 (catalogue 1.88.0): operation of create_opening and swap_fill, how a door without a type that says it opens (door_operation), and
+        create_opening's side also without a type; a setback line keeps every side's distance also across a notch of the plot, without a thin spike along a side with none
+        (setback_rings).
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
@@ -23670,6 +23694,9 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         typed = self.fill_type(op, fill or None)  # a door or window type gives the fill, its size and its geometry
         if typed is not None:
             fill = typed["fill"]
+        operation = self.door_operation(op, fill, typed["type"] if typed is not None else None)
+        if typed is None and fill and op.get("side") not in (None, "", "left", "right"):
+            raise DataspatiumError("side must be left or right (seen from the wall's start toward its end), or null for left")
         offset = _cs_num(op, "offset", 0.0)
         bore = _cs_num(op, "diameter", positive=True) if op.get("diameter") is not None else None
         if bore is not None and (fill or op.get("width") is not None or op.get("height") is not None):
@@ -23712,7 +23739,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         self.register(opening, storey, ref=False)
         e = self.root("IfcDoor" if fill == "door" else "IfcWindow", op.get("name") or ("Door" if fill == "door" else "Window"))
         if typed is None:
-            e.ObjectPlacement = self.placement(opening.ObjectPlacement, 0, 0, 0)
+            e.ObjectPlacement = self.placement(opening.ObjectPlacement, *((self.u(width), 0, 0, -1.0, 0.0) if op.get("side") == "right" else (0, 0, 0)))
             leaf = self.u(0.05)
             e.Representation = self.box(self.u(width), leaf, self.u(height), 0, -leaf / 2.0, 0)
         else:
@@ -23721,6 +23748,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         e.OverallWidth = self.u(width)
         if typed is None:
             self.predefined(e, "DOOR" if fill == "door" else "WINDOW")
+        if operation:
+            e.OperationType = operation
         ifcopenshell.api.feature.add_filling(self.m, opening=opening, element=e)
         if storey is not None:
             self.contain(e, storey)
@@ -23748,6 +23777,27 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             return 0.0
         across = [_cs_at(m, (p[0], p[1], 0.0))[1] for p in points]
         return (min(across) + max(across)) / 2.0 if abs(max(across) - min(across) - thickness) <= self.u(0.001) else 0.0
+
+    def door_operation(self, op, fill, typ):
+        """The operation of create_opening and swap_fill (1.103.0): how a door opens, a value of IfcDoorTypeOperationEnum as the file's schema
+        has it, for the door's own OperationType; None without one, and when its type says the same, since a type goes before its
+        occurrences there. Refused for what is no door, against another word of its type, and in IFC2X3, where only a type has it."""
+        value = str(op.get("operation") or "").strip().upper()
+        if not value:
+            return None
+        if fill != "door":
+            raise DataspatiumError("operation is how a door opens, and this holds %s; leave it null%s" % (
+                "a window" if fill else "neither door nor window", " (a window type's partitioning says how it is divided)" if fill else ", or give fill door"))
+        items = _ifc_enum_items(self.check_class("IfcDoor"), "OperationType")
+        if items is None:
+            raise DataspatiumError("a door has no OperationType of its own in %s, only its type has; make a door type with define_type (operation %s) and give it as type" % (self.m.schema, value))
+        allowed = [i for i in items if i != "USERDEFINED"]
+        if value not in allowed:
+            raise DataspatiumError("operation %s is not one that %s knows for a door here; it takes %s" % (value, self.schema_def().name(), ", ".join(allowed)))
+        said = str(getattr(typ, "OperationType", None) or "NOTDEFINED").upper() if typ is not None else "NOTDEFINED"
+        if said not in ("NOTDEFINED", value):
+            raise DataspatiumError("its type %r opens as %s, which goes for its doors; leave operation null, or give another type" % (_ifc_text(typ.Name), said))
+        return value if said == "NOTDEFINED" else None
 
     def recess_depth(self, op, wall, fill):
         """create_opening's depth (1.31.0): None for an opening through the wall; for a recess, an IfcOpeningElement RECESS that deep
@@ -33023,7 +33073,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         at = lambda p, n, d: (p[0] + n[0] * d, p[1] + n[1] * d)  # noqa: E731
         for (a, b, u, n, d), (_, _, v, m, e) in zip(runs, runs[1:] + runs[:1]):
             if d > 0:
-                bands.append(Polygon([a, b, at(b, n, d), at(a, n, d)]))
+                bands.append(Polygon([at(a, n, -d), at(b, n, -d), at(b, n, d), at(a, n, d)]))  # on both sides: the plot may come back round a notch
             most, across, meet = max(d, e), u[0] * v[1] - u[1] * v[0], None
             if not most > 0:
                 continue
@@ -33031,7 +33081,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 p = ((v[0] * d - u[0] * e) / across, (v[1] * d - u[1] * e) / across)
                 meet = at(b, p, 1.0) if math.hypot(*p) <= self.SETBACK_REACH * most else None
             if meet is not None and not (circles and across > 0):  # where the boundary turns inward its sides' own bands meet, and an arc's tangent would cut off more
-                kite = MultiPoint([b, at(b, n, d), meet, at(b, m, e)]).convex_hull
+                over = [at(p, w, -0.01) for w, o in ((n, d), (m, e)) if not o > 0 and across > 0 for p in (b, meet)]  # a side without a distance: past it, or a thin spike is left along it
+                kite = MultiPoint([b, at(b, n, d), meet, at(b, m, e)] + over).convex_hull
                 if kite.geom_type == "Polygon":
                     bands.append(kite)
             if abs(d - e) > 0.001 or (meet is None and abs(math.atan2(across, u[0] * v[0] + u[1] * v[1])) > 1e-3):

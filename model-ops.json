@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.87.0",
+  "catalogue": "1.88.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -1752,10 +1752,10 @@
       "ref": "one",
       "server": true,
       "summary": "Cut an opening in a wall, filled with a door or a window or empty.",
-      "description": "Cut an opening in a wall (wall_id: its id or ref), offset metres from the wall's start, width by height metres, sill metres above the storey, and fill it with a door or a window (fill: door, window or null). Defaults: width 0.9, height 2.1, sill 0. With type (the ref of a define_type door or window type, or such a type's GlobalId or id, with fill door or window) the door or window takes its width, height and geometry from the type, so leave width and height null; it stands flush with the wall's left face as seen from the wall's start toward its end (the inside of an outer wall drawn counter-clockwise), and a door opens toward that side, a LEFT door with its hinges at the opening's side nearest the wall's start; side right turns it around, flush with the right face and opening toward it (side null: left). Answers the ref of the door or window, or of the opening. Since catalogue 1.27.0 depth (metres, less than the wall's thickness) makes the opening a recess (IfcOpeningElement RECESS) cut that deep into the wall from its left face (side right: its right face), not through it, such as a pocket for a ledger or a niche; it holds no door or window (fill and type null), and the wall's net volume loses it while its side area stays whole. Since catalogue 1.76.0 diameter (metres) makes a round opening or recess instead, a circle through the wall (IfcCircleProfileDef), such as for a pipe or a duct: width and height are then null and it holds no door or window; offset and sill are where the square around the circle starts, so its centre lies half the diameter further along and up.",
+      "description": "Cut an opening in a wall (wall_id: its id or ref), offset metres from the wall's start, width by height metres, sill metres above the storey, and fill it with a door or a window (fill: door, window or null). Defaults: width 0.9, height 2.1, sill 0. With type (the ref of a define_type door or window type, or such a type's GlobalId or id, with fill door or window) the door or window takes its width, height and geometry from the type, so leave width and height null; it stands flush with the wall's left face as seen from the wall's start toward its end (the inside of an outer wall drawn counter-clockwise), and a door opens toward that side, a LEFT door with its hinges at the opening's side nearest the wall's start; side right turns it around, flush with the right face and opening toward it (side null: left). Answers the ref of the door or window, or of the opening. Since catalogue 1.27.0 depth (metres, less than the wall's thickness) makes the opening a recess (IfcOpeningElement RECESS) cut that deep into the wall from its left face (side right: its right face), not through it, such as a pocket for a ledger or a niche; it holds no door or window (fill and type null), and the wall's net volume loses it while its side area stays whole. Since catalogue 1.76.0 diameter (metres) makes a round opening or recess instead, a circle through the wall (IfcCircleProfileDef), such as for a pipe or a duct: width and height are then null and it holds no door or window; offset and sill are where the square around the circle starts, so its centre lies half the diameter further along and up. Since catalogue 1.88.0 operation says how a door opens (its OperationType, a value of IfcDoorTypeOperationEnum as the file's schema has it, such as SINGLE_SWING_LEFT, SINGLE_SWING_RIGHT, DOUBLE_DOOR_SINGLE_SWING, SLIDING_TO_LEFT, FOLDING_TO_RIGHT, REVOLVING or ROLLINGUP): LEFT and RIGHT are the hinges' side as seen looking the way the door opens, and side (left or right, also without a type) is the face it opens toward. create_plan_symbols then draws its leaf. Leave it null with a type that says how it opens; in IFC2X3 only a type can.",
       "operation": {
         "type": "object",
-        "description": "type and side come together, and fill is then door or window; width and height are null only with a type of the model or with diameter, which stands alone. depth comes with fill null and no type, and side then names the face it is cut from.",
+        "description": "type comes with side or without it, and fill is then door or window; operation comes with a door; width and height are null only with a type of the model or with diameter, which stands alone. depth comes with fill null and no type, and side then names the face it is cut from.",
         "properties": {
           "tool": {"const": "create_opening"},
           "wall_id": {
@@ -1797,7 +1797,8 @@
           "diameter": {
             "type": ["number", "null"],
             "exclusiveMinimum": 0
-          }
+          },
+          "operation": {"type": ["string", "null"], "pattern": "^[A-Z][A-Z_]*$", "maxLength": 60}
         },
         "required": ["tool", "wall_id", "offset", "width", "height", "sill", "fill", "name"],
         "additionalProperties": false
@@ -1837,6 +1838,9 @@
           },
           "diameter": {
             "type": ["number", "null"]
+          },
+          "operation": {
+            "type": ["string", "null"]
           }
         }
       },
@@ -11717,7 +11721,7 @@
       "ref": "none",
       "server": true,
       "summary": "Make a door a window or a window a door in its opening, or give it another type.",
-      "description": "Make a door a window, or a window a door, in the opening it stands in, or give a door or window another type of its own kind (id: the door's or window's id or GlobalId, or its opening's). Both it and the opening keep their GlobalIds, and it keeps its name, storey, classes, groups and the rooms it bounds. fill is door or window; null takes the type's kind, or without a type the other kind. type (the ref, GlobalId or id of a door or window type) gives the size, the shape and the lining; without one it is drawn as a plain panel, as create_opening draws it. width, height and sill in metres, the sill above the wall's base: leave them null with a type that has a size; null keeps the opening's width and the height its top has. Another width goes around the same middle; a window becoming a door reaches down to the wall's base, and a door becoming a window keeps its height unless sill, height or the type says otherwise, so give a sill such as 0.9. It opens toward the same face of the wall as before unless side (left or right, seen from the wall's start toward its end) says otherwise. Properties that both classes have move to the new class's standard set, and the rest of the old standard sets are left out, which a note names. The wall's quantities and the rooms follow. One whose opening is not drawn as create_opening draws it, or holds more than one door or window, is refused.",
+      "description": "Make a door a window, or a window a door, in the opening it stands in, or give a door or window another type of its own kind (id: the door's or window's id or GlobalId, or its opening's). Both it and the opening keep their GlobalIds, and it keeps its name, storey, classes, groups and the rooms it bounds. fill is door or window; null takes the type's kind, or without a type the other kind. type (the ref, GlobalId or id of a door or window type) gives the size, the shape and the lining; without one it is drawn as a plain panel, as create_opening draws it. width, height and sill in metres, the sill above the wall's base: leave them null with a type that has a size; null keeps the opening's width and the height its top has. Another width goes around the same middle; a window becoming a door reaches down to the wall's base, and a door becoming a window keeps its height unless sill, height or the type says otherwise, so give a sill such as 0.9. It opens toward the same face of the wall as before unless side (left or right, seen from the wall's start toward its end) says otherwise. Properties that both classes have move to the new class's standard set, and the rest of the old standard sets are left out, which a note names. The wall's quantities and the rooms follow. One whose opening is not drawn as create_opening draws it, or holds more than one door or window, is refused. Since catalogue 1.88.0 operation says how the door opens, as in create_opening; given for a door that stays a door, without type, width, height, sill and side, it changes that alone.",
       "operation": {
         "type": "object",
         "properties": {
@@ -11731,7 +11735,8 @@
           "height": {"type": ["number", "null"], "exclusiveMinimum": 0},
           "sill": {"type": ["number", "null"]},
           "side": {"type": ["string", "null"], "enum": ["left", "right", null]},
-          "name": {"type": ["string", "null"], "maxLength": 200}
+          "name": {"type": ["string", "null"], "maxLength": 200},
+          "operation": {"type": ["string", "null"], "pattern": "^[A-Z][A-Z_]*$", "maxLength": 60}
         },
         "required": ["tool", "id"],
         "additionalProperties": false
@@ -11746,7 +11751,8 @@
           "height": {"type": ["number", "null"]},
           "sill": {"type": ["number", "null"]},
           "side": {"type": ["string", "null"]},
-          "name": {"type": ["string", "null"]}
+          "name": {"type": ["string", "null"]},
+          "operation": {"type": ["string", "null"]}
         }
       },
       "limits": ["text_length", "type_tolerance"],

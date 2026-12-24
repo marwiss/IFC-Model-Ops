@@ -1095,6 +1095,11 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Quantities taken off stay off** (1.102.0): the base quantities that `remove_psets` and `remove_properties` take off an element are not written again
   after the steps of the same change set, unless `compute_quantities` asks for them.
 - **Sides that face the wrong way** (1.102.0): `rebuild_as_extrusion` turns the sides of a shape alike before it reads it as a prism.
+- **How a door opens** (1.103.0, catalogue 1.88.0): `create_opening` and `swap_fill` take `operation`, the door's OperationType as the schema's version
+  has it, for a door whose type does not say it; `swap_fill` with `operation` alone changes that of a door as it stands, and `create_opening` takes
+  `side` without a type too. In IFC2X3 only a door style has it, so there the step is refused with that word.
+- **A setback line round every side** (1.103.0): it keeps a side's distance also where the plot comes back across a notch, and leaves no thin spike
+  along a side without a distance.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
