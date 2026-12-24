@@ -199,6 +199,42 @@ class CompareTest(Versions):
             for p in paths:
                 os.remove(p)  # nothing holds the files
 
+    def test_rows_read(self):
+        """The rows read as numbers say what the file says (1.126.0): the rooted instances by GlobalId with their classes, what each row refers to, the owner histories,
+        and between two files which rows are not in both, whichever way the rows are spaced."""
+        for schema in SCHEMAS:
+            model = base_model(schema)
+            for op in examples()[:60]:
+                try:
+                    core.ChangeSet(model).apply([op])
+                except core.ModelOpsError:
+                    continue
+            model.create_entity("IfcPropertySingleValue", "IFCWALL('", None, model.create_entity("IfcLabel", "#1=IFCWALL('x;('')"))
+            a = bytes_of(model)
+            spaced = re.sub(rb"(?m)^(#\d+)=(\w+)\(", rb"\1 =\t\2 ( ", a)
+            for data in (a, spaced, spaced.replace(b" ( '", b"( '").lower().replace(b"ifc4", b"IFC4").replace(b"data;", b"DATA;").replace(b"endsec;", b"ENDSEC;") if schema == "IFC4" else a):
+                f = core._StepRows(data)
+                self.assertIsNone(f.odd)
+                if data is a or data is spaced:
+                    self.assertEqual({g.decode(): int(f.ids[r]) for g, r in f.guid.items()}, {e.GlobalId: e.id() for e in model.by_type("IfcRoot")})
+                    self.assertEqual({r: bool(f.kind[r] == core._STEP_OBJECT) for r in f.of}, {r: model.by_id(int(f.ids[r])).is_a("IfcObjectDefinition") for r in f.of})
+                self.assertEqual(sorted(int(f.ids[r]) for r in range(len(f.ids)) if f.kind[r] == core._STEP_HISTORY), sorted(e.id() for e in model.by_type("IfcOwnerHistory")))
+                named = {int(i): {int(f.ids[x]) for x in f.names([r])} for r, i in enumerate(f.ids)}
+                self.assertEqual(named, {e.id(): {x.id() for x in model.traverse(e, max_levels=1)[1:] if x.id()} for e in model})
+            rows = a.decode().split("\n")
+            draw = random.Random(7)
+            at = [i for i, r in enumerate(rows) if r.startswith("#")]
+            for n in (0, 1, 5, len(at) // 3):
+                changed = list(rows)
+                for i in draw.sample(at, n):
+                    changed[i] = draw.choice((None, rows[i].replace("(", "( ", 1), re.sub(r"\$", "*", rows[i], count=1), re.sub(r"\d\.\d", "7.7", rows[i], count=1)))
+                b = "\n".join(r for r in changed if r is not None).encode()
+                one, two = core._StepRows(a), core._StepRows(b)
+                here, there, order, _ = core._step_differences(one, two)
+                left, right = [[r for r in x.decode().split("\n") if r.startswith("#")] for x in (a, b)]
+                others = [set(left), set(right)]
+                self.assertEqual([here, there, order], [[i for i, r in enumerate(left) if r not in others[1]], [i for i, r in enumerate(right) if r not in others[0]], None])
+
     def test_large_change(self):
         """A change that reaches much of the model is read whole unless a part is asked for."""
         model = base_model("IFC4")

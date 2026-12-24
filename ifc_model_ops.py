@@ -52748,8 +52748,8 @@ def _step_refs(text):
 
 
 class _StepRows:
-    """An IFC file read as the rows of its data section, without IfcOpenShell: their ids, what each refers to, a print of each to compare
-    with another file's, and which are rooted (GlobalId). A file that breaks an instance over rows, or puts comments between them, is
+    """An IFC file read as the rows of its data section, without IfcOpenShell: their ids, what each refers to and which are
+    rooted (GlobalId). A file that breaks an instance over rows, or puts comments between them, is
     first written with an instance a row, in memory. `odd` says why a file cannot be read so, or is None."""
 
     def __init__(self, source):
@@ -52809,7 +52809,7 @@ class _StepRows:
         self.header = data[:begin.end()]
         named = re.search(rb"FILE_SCHEMA\s*\(\s*\(\s*'([A-Za-z0-9_]+)'", self.header)
         self.schema = named.group(1).decode().upper() if named else ""
-        starts, ends, prints, ids, refs, counts, self.heads, history, guards = [], [], [], [], [], [], [], [], []
+        starts, ends, ids, refs, counts, self.heads, history, guards = [], [], [], [], [], [], [], []
         at = begin.end()
         while at < end:
             stop = min(at + _STEP_CHUNK, end)
@@ -52817,7 +52817,7 @@ class _StepRows:
                 cut = data.find(b"\n", stop)
                 stop = end if cut < 0 or cut >= end else cut + 1
             piece = bytes(data[at:stop])
-            if b"\r" in piece or b"/*" in piece or re.search(rb"\)\s*;[ \t]*#", piece):
+            if b"\r" in piece or b"/*" in piece:
                 return False
             arr = np.frombuffer(piece + b"\0" * 24, dtype=np.uint8)
             n = len(piece)
@@ -52832,15 +52832,19 @@ class _StepRows:
                 quotes = np.flatnonzero(arr[:n] == 39)
                 if ((np.searchsorted(quotes, e) - np.searchsorted(quotes, s)) % 2).any():
                     return False
+                stops = np.flatnonzero(arr[:n] == 59)
+                if len(stops) != len(s) and (np.searchsorted(quotes, stops) % 2 == 0).sum() != len(s):
+                    return False  # two instances in a row
                 pos = np.flatnonzero(arr[:n] == 35)
                 pos = pos[np.searchsorted(quotes, pos) % 2 == 0]
-                value, alive, p = np.zeros(len(pos), np.int64), np.ones(len(pos), bool), pos + 1
+                value, alive, p, digits = np.zeros(len(pos), np.int64), np.ones(len(pos), bool), pos + 1, np.zeros(len(pos), np.int64)
                 for _ in range(18):
                     c = arr[p].astype(np.int64) - 48
                     alive &= (c >= 0) & (c <= 9)
                     if not alive.any():
                         break
                     value = np.where(alive, value * 10 + c, value)
+                    digits += alive
                     p = p + 1
                 row = np.searchsorted(s, pos, "right") - 1
                 own = pos == s[row]
@@ -52851,19 +52855,55 @@ class _StepRows:
                 ids.append(value[own])
                 refs.append(value[~own])
                 counts.append(np.bincount(row[~own], minlength=len(s)))
-                prints.append(np.fromiter((hash(x) for x in piece.split(b"\n") if x), np.int64, len(s)))
-                self.heads += [(int(f.group(1)), f.group(2).upper(), f.group(3)) for f in _STEP_HEAD.finditer(piece)]
-                history += [int(f.group(1)) for f in _STEP_OWNER.finditer(piece)]
+                for first, owner in zip(*self.first_of(arr, s, pos[own] + 1 + digits[own])):
+                    f = (_STEP_OWNER if owner else _STEP_HEAD).match(piece, first)
+                    if f and owner:
+                        history.append(int(f.group(1)))
+                    elif f:
+                        self.heads.append((int(f.group(1)), f.group(2).upper(), f.group(3)))
                 guards += [int(f.group(1)) for f in _STEP_GUARD.finditer(piece)] if b"StepIdGuard" in piece else []
             at = stop
         flat = lambda parts, kind=np.int64: np.concatenate(parts).astype(kind) if parts else np.zeros(0, kind)  # noqa: E731
-        self.start, self.end, self.prints, self.ids, self.named, self.counts = flat(starts), flat(ends), flat(prints), flat(ids), flat(refs), flat(counts, np.intp)  # np.repeat takes no wider number, and in a browser that is 32 bits
+        self.start, self.end, self.ids, self.named, self.counts = flat(starts), flat(ends), flat(ids), flat(refs), flat(counts, np.intp)  # np.repeat takes no wider number, and in a browser that is 32 bits
         self.history = history
         if guards:
             keep = ~np.isin(self.ids, np.array(guards, np.int64))
             self.named = self.named[np.repeat(keep, self.counts)]
-            self.start, self.end, self.prints, self.ids, self.counts = self.start[keep], self.end[keep], self.prints[keep], self.ids[keep], self.counts[keep]
+            self.start, self.end, self.ids, self.counts = self.start[keep], self.end[keep], self.ids[keep], self.counts[keep]
         return True
+
+    @staticmethod
+    def first_of(arr, s, p):
+        """The rows that may be rooted or are an owner history, for the patterns to read: (where each begins, whether it is a history). s says where
+        the rows begin and p where their ids end. A rooted row's first value is a text or missing, and those of properties, points and
+        quantities, which are the most of such rows, are passed over by the letters of their classes, as _STEP_HEAD does."""
+        import numpy as np
+        for _ in range(64):  # past the blanks and the sign between the id and the class
+            c = arr[p]
+            more = (c == 61) | (c == 32) | (c == 9)
+            if not more.any():
+                break
+            p = p + more
+        room = len(arr) - 1
+        letter = lambda rows, k: arr[np.minimum(rows + k, room)] & 0xDF  # noqa: E731
+        spells = lambda rows, word: np.logical_and.reduce([letter(rows, 3 + k) == ord(x) for k, x in enumerate(word) if x != "."])  # noqa: E731
+        owner = letter(p, 3) == 79
+        owner[owner] = spells(p[owner], "OWNERHISTORY")
+        opens = np.flatnonzero(arr == 40)
+        if not len(opens):
+            return [], []
+        first = opens[np.minimum(np.searchsorted(opens, p), len(opens) - 1)] + 1
+        for _ in range(64):
+            more = (arr[first] == 32) | (arr[first] == 9)
+            if not more.any():
+                break
+            first = first + more
+        c = arr[first]
+        take = (c == 39) | (c == 36) | (c == 32) | (c == 9)
+        at = np.flatnonzero(take)
+        take[at] = ~(spells(p[at], "PROPERTYSINGLEVALUE") | spells(p[at], "CARTESIAN") | spells(p[at], "QUANTITY"))
+        rows = np.flatnonzero(take | owner)
+        return s[rows].tolist(), owner[rows].tolist()
 
     def link(self):
         """What each row refers to as rows, and which rows are rooted."""
@@ -52896,16 +52936,13 @@ class _StepRows:
                 self.roles[d.name().upper().encode()] = (up, [k for k, a in enumerate(names) if a.startswith("Relating")], [k for k, a in enumerate(names) if a.startswith("Related")])
         rooted = [(i, c, g) for i, c, g in self.heads if c in kinds]
         self.heads = None
-        rows = self.rows_of(np.array([i for i, _c, _g in rooted], np.int64)).tolist()
-        for r, (_i, c, g) in zip(rows, rooted):
-            if r < 0:
-                continue
-            if g is None or g in self.guid or b"\\" in g:
-                self.odd = "guid"  # no GlobalId, or one that two have
-                return
-            self.kind[r] = kinds[c]
-            self.guid[g] = r
-            self.of[r] = g
+        rows = self.rows_of(np.array([i for i, _c, _g in rooted], np.int64))
+        self.kind[rows[rows >= 0]] = np.array([kinds[c] for _i, c, _g in rooted], np.uint8)[rows >= 0]
+        self.of = {r: g for r, (_i, _c, g) in zip(rows.tolist(), rooted) if r >= 0}
+        self.guid = {g: r for r, g in self.of.items()}
+        if len(self.guid) != len(self.of) or None in self.guid or b"\\" in b"".join(self.guid):
+            self.odd = "guid"  # no GlobalId, or one that two have
+            return
         past = self.rows_of(np.array(self.history, np.int64))
         self.kind[past[past >= 0]] = _STEP_HISTORY
 
@@ -53098,13 +53135,31 @@ class _StepRows:
 
 def _step_differences(a, b):
     """Two _StepRows compared row by row: (the rows of a that b has not so, the rows of b, why not each instance stands in the same order
-    in both or None), and the STEP ids added, removed and changed when what is only written another way is left out."""
+    in both or None), and the STEP ids added, removed and changed when what is only written another way is left out. The rows are compared to the byte."""
     import numpy as np
-    here, there = ~np.isin(a.prints, b.prints), ~np.isin(b.prints, a.prints)
+    here, there = np.ones(len(a.ids), bool), np.ones(len(b.ids), bool)
+    rows = b.rows_of(a.ids)
+    at = np.flatnonzero(rows >= 0)
+    at = at[(a.end - a.start)[at] == (b.end - b.start)[rows[at]]]  # the rows of one id and one length in both
+    to = rows[at].astype(np.int64)
+    if len(at):
+        # Rows that follow each other in both files are compared as one stretch of bytes; what differs in it is then looked up.
+        breaks = np.flatnonzero((np.diff(at) != 1) | (np.diff(to) != 1) | (np.diff(a.start[at] - b.start[to]) != 0)) + 1
+        same = np.ones(len(at), bool)
+        for i, j in zip(np.concatenate(([0], breaks)).tolist(), np.concatenate((breaks, [len(at)])).tolist()):
+            x, y, stop = int(a.start[at[i]]), int(b.start[to[i]]), int(a.end[at[j - 1]])
+            while x < stop:
+                n = min(_STEP_CHUNK, stop - x)
+                one, two = a.data[x:x + n], b.data[y:y + n]
+                if one != two:
+                    off = np.flatnonzero(np.frombuffer(one, np.uint8) != np.frombuffer(two, np.uint8)) + x
+                    same[i + np.unique(np.searchsorted(a.start[at[i:j]], off, "right") - 1)] = False
+                x, y = x + n, y + n
+        here[at[same]] = there[to[same]] = False
     moved = not np.array_equal(a.ids[~here], b.ids[~there])
     old = dict(zip(a.ids[here].tolist(), np.flatnonzero(here).tolist()))
     new = dict(zip(b.ids[there].tolist(), np.flatnonzero(there).tolist()))
-    # An id whose row the other file has elsewhere: the same row in both, as a print holds the id too.
+    # An id whose row the other file has elsewhere: the same row in both.
     added = sorted(i for i in new if i not in old)
     removed = sorted(i for i in old if i not in new)
     changed = sorted(i for i in new if i in old and _step_plain(a.row(old[i])) != _step_plain(b.row(new[i])))
