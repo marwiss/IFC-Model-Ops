@@ -1127,6 +1127,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **A pavement of its courses** (1.111.0, catalogue 1.96.0): `create_pavement` makes a road's courses parts of one IfcPavement (IFC 4.3),
   with their volumes, length and depth together; a course swept as a polygon says its thickness.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
+- **Upkeep by the week and use by the month** (NEXT, catalogue NEXT): `recurrence` of `set_task_time` takes `WEEKLY` with `weekdays`, `MONTHLY_BY_POSITION`
+  with a weekday and its `position`, such as the first Monday, and `DAILY`. The values of `set_performance_history` may be of months,
+  `{"month": "2025-03", "value": 310}`; a kind has years or months, never both.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
 IfcOpenShell and are skipped without it):

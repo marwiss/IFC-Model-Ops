@@ -46,7 +46,7 @@ class LogbookTest(Case):
                 self.assertEqual(b.TaskTime.is_a(), "IfcTaskTimeRecurring")
                 self.assertIn("has no start to count from", " ".join(cs.notes))
                 self.assertEqual(rule_errors(model), [])
-                for r, words in (({"type": "WEEKLY", "days": [1]}, "recurrence.type must be"), ({"type": "YEARLY_BY_DAY_OF_MONTH", "months": [2, 5], "days": [30]}, "month 2 has no day 30"),
+                for r, words in (({"type": "HOURLY", "days": [1]}, "recurrence.type must be"), ({"type": "YEARLY_BY_DAY_OF_MONTH", "months": [2, 5], "days": [30]}, "month 2 has no day 30"),
                                  ({"type": "YEARLY_BY_DAY_OF_MONTH", "days": [1]}, "recurrence.months lists"), ({"type": "MONTHLY_BY_DAY_OF_MONTH", "months": [1], "days": [1]}, "months goes with"),
                                  ({"type": "MONTHLY_BY_DAY_OF_MONTH", "days": [32]}, "recurrence.days lists"), ({"type": "MONTHLY_BY_DAY_OF_MONTH", "days": [1], "interval": 0}, "recurrence.interval is"),
                                  ({"days": [1]}, "recurrence.type must be"), ({"every": 2}, "takes no field every")):
@@ -59,6 +59,35 @@ class LogbookTest(Case):
                 self.assertEqual(sum(t.TaskTime.is_a("IfcTaskTimeRecurring") for t in model.by_type("IfcTask") if t.TaskTime), 2, "a copy comes back too")
         _, cs = self.start("IFC2X3", [{"tool": "create_work_schedule", "name": "Care", "identification": "M"}, task("A")])
         self.refused(cs, again(type="MONTHLY_BY_DAY_OF_MONTH", days=[1]), "IFC2X3 has no task time that comes back")
+
+    def test_a_task_that_comes_back_by_day_week_and_weekday(self):
+        """The patterns that IFC gives a weekday or nothing but an interval; each has its own components, all of them and no other."""
+        for schema in ("IFC4", "IFC4X3_ADD2"):
+            with self.subTest(schema):
+                model, cs = self.start(schema, [{"tool": "create_work_schedule", "name": "Care", "identification": "MAINTENANCE"}, task("A", start="2026-05-11"), task("B")])
+                again = lambda name="A", **k: {"tool": "set_task_time", "task": name, "recurrence": k}  # noqa: E731
+                fact = lambda: next(t for t in cs.schedule_facts()["tasks"] if t["name"] == "A")["recurrence"]  # noqa: E731
+                none = {"interval": 1, "months": None, "days": None, "weekdays": None, "position": None, "occurrences": None}
+                for given in ({"type": "WEEKLY", "interval": 2, "weekdays": [1, 4]}, {"type": "DAILY", "interval": 10, "occurrences": 5}, {"type": "DAILY"},
+                              {"type": "MONTHLY_BY_POSITION", "weekdays": [1], "position": 1}, {"type": "MONTHLY_BY_POSITION", "weekdays": [5], "position": -1, "interval": 3}):
+                    cs.apply([again(**given)])
+                    self.assertEqual(fact(), {**none, **given})
+                    self.assertEqual(rule_errors(model), [])
+                    cs.apply([again(**fact())])
+                    self.assertEqual(fact(), {**none, **given}, "what is read can be written")
+                p = model.by_type("IfcRecurrencePattern")
+                self.assertEqual([(x.RecurrenceType, x.DayComponent, x.WeekdayComponent, x.MonthComponent, x.Position, x.Interval, x.Occurrences) for x in p], [("MONTHLY_BY_POSITION", None, (5,), None, -1, 3, None)])
+                self.assertNotIn("not every month has", " ".join(cs.notes))
+                cs.apply([again(type="MONTHLY_BY_POSITION", weekdays=[1], position=5), again("B", type="WEEKLY", weekdays=[1], interval=2)])
+                self.assertIn("the fifth of a weekday in the month, which not every month has", " ".join(cs.notes))
+                self.assertIn("comes back every 2 weeks and has no start to count from", " ".join(cs.notes))
+                for r, words in (({"type": "WEEKLY"}, "recurrence.weekdays lists whole numbers from 1 to 7"), ({"type": "WEEKLY", "weekdays": [0]}, "recurrence.weekdays lists"),
+                                 ({"type": "WEEKLY", "weekdays": [1], "days": [1]}, "days goes with YEARLY_BY_DAY_OF_MONTH and MONTHLY_BY_DAY_OF_MONTH, not with WEEKLY"),
+                                 ({"type": "WEEKLY", "weekdays": [1], "position": 1}, "position goes with MONTHLY_BY_POSITION"), ({"type": "DAILY", "weekdays": [1]}, "weekdays goes with MONTHLY_BY_POSITION and WEEKLY, not with DAILY"),
+                                 ({"type": "MONTHLY_BY_POSITION", "weekdays": [1]}, "recurrence.position is which"), ({"type": "MONTHLY_BY_POSITION", "position": 1}, "recurrence.weekdays lists"),
+                                 ({"type": "MONTHLY_BY_POSITION", "weekdays": [1, 2], "position": 1}, "is one weekday"), ({"type": "MONTHLY_BY_POSITION", "weekdays": [1], "position": 0}, "recurrence.position is which"),
+                                 ({"type": "MONTHLY_BY_DAY_OF_MONTH", "days": [1], "weekdays": [1]}, "weekdays goes with"), ({"type": "DAILY", "interval": 0}, "recurrence.interval is")):
+                    self.refused(cs, again(**r), words)
 
     def test_how_long_a_document_is_valid(self):
         doc = lambda **k: {"tool": "set_document", "ids": ["new-1"], "identification": "BES-1", **k}  # noqa: E731
@@ -183,6 +212,37 @@ class LogbookTest(Case):
                 self.assertEqual(rule_errors(model), [])
         _, cs = self.start("IFC2X3", [])
         self.refused(cs, put(kind("Heat", "kWh", y2025=1)), "came with IFC4")
+
+    def test_what_a_building_uses_each_month(self):
+        """set_performance_history's months, each at its own end; a kind has years or months, never both."""
+        kind = lambda k, unit, *rows: {"kind": k, "unit": unit, "values": [{"month" if isinstance(at, str) else "year": at, "value": v} for at, v in rows]}  # noqa: E731
+        put = lambda *rows, **more: {"tool": "set_performance_history", "name": "Use", "consumption": list(rows), **more}  # noqa: E731
+        for schema in ("IFC4", "IFC4X3_ADD2"):
+            with self.subTest(schema):
+                model, cs = self.start(schema, [])
+                new = {"ids": [model.by_type("IfcBuilding")[0].GlobalId], "life_cycle_phase": "OPERATION", "source": {"name": "Meter readings"}}
+                cs.apply([put(kind("Heat", "kWh", ("2024-02", 29), ("2024-01", 31), ("2023-12", 30)), kind("Water", "m3", (2024, 310)), kind("Fuel", "m3", ("2024-12", 5)), **new)])
+                history = model.by_type("IfcPerformanceHistory")[0]
+                series = lambda k: next(p.PropertyReference for r in history.IsDefinedBy for p in r.RelatingPropertyDefinition.HasProperties if p.Name == k)  # noqa: E731
+                got = lambda k: (series(k).StartTime, series(k).EndTime, [(v.TimeStamp, v.ListValues[0].wrappedValue) for v in series(k).Values])  # noqa: E731
+                self.assertEqual(got("Heat"), ("2023-12-01T00:00:00", "2024-02-29T23:59:59", [("2023-12-31T23:59:59", 30.0), ("2024-01-31T23:59:59", 31.0), ("2024-02-29T23:59:59", 29.0)]))
+                self.assertEqual(got("Water"), ("2024-01-01T00:00:00", "2024-12-31T23:59:59", [("2024-12-31T23:59:59", 310.0)]))
+                self.assertEqual(got("Fuel"), ("2024-12-01T00:00:00", "2024-12-31T23:59:59", [("2024-12-31T23:59:59", 5.0)]), "a December alone is a month")
+                self.assertEqual(rule_errors(model), [])
+                cs.apply([put(kind("Heat", "kWh", ("2023-12", None), ("2024-02", 28), ("2024-03", 20)), kind("Fuel", "m3", ("2025-01", 6)))])
+                self.assertEqual(got("Heat"), ("2024-01-01T00:00:00", "2024-03-31T23:59:59", [("2024-01-31T23:59:59", 31.0), ("2024-02-29T23:59:59", 28.0), ("2024-03-31T23:59:59", 20.0)]))
+                self.assertEqual(len(series("Fuel").Values), 2)
+                for row, words in ((kind("Heat", "kWh", (2024, 1)), "is by the month; give its values by the month too"), (kind("Fuel", "m3", (2025, None)), "is by the month"),
+                                   (kind("Water", "m3", ("2025-01", 1)), "is not by the month; give months to a history of its own"),
+                                   (kind("Steam", "kg", ("2024-01", 1), (2025, 1)), "both years and months"), (kind("Steam", "kg", ("2024-13", 1)), "month is a year and a month"),
+                                   (kind("Steam", "kg", ("2024-1", 1)), "month is a year and a month"), (kind("Steam", "kg", ("2024-01", 1), ("2024-01", 2)), "each once"),
+                                   (kind("Steam", "kg", ("2024-01", None)), "has no months to take off"), (kind("Steam", "kg", ("2024-01", -1)), "used in 2024-01, at least 0"),
+                                   ({"kind": "Steam", "unit": "kg", "values": [{"year": 2024, "month": "2024-01", "value": 1}]}, "a year or a month, not both"),
+                                   ({"kind": "Steam", "unit": "kg", "values": [{"value": 1}]}, "year is a year of four digits")):
+                    self.refused(cs, put(row), words)
+                cs.apply([put(kind("Heat", "kWh", ("2024-01", None), ("2024-02", None), ("2024-03", None)))])
+                self.assertEqual(len(model.by_type("IfcIrregularTimeSeries")), 2, "a kind without months goes")
+                self.assertEqual(rule_errors(model), [])
 
 
 if __name__ == "__main__":
