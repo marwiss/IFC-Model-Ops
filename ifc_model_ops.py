@@ -42,7 +42,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.106.0"
+__version__ = "1.107.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -967,6 +967,7 @@ def _mesh_oriented(points, triangles):
 
 # ---- the operations' fields, written by tools/operation_fields.py from model-ops.json: begin ----
 LIMITS = {
+    "max_history_years": 200,
     "max_bars": 500,
     "max_frame_parts": 500,
     "max_alignment_segments": 500,
@@ -1233,6 +1234,7 @@ OPERATION_FIELDS = {
     "release_assemblies": "ids",
     "split_slab": "id line across drains",
     "reference_elements": "ids structures remove",
+    "set_performance_history": "name:200 ids identification:200 description:200 life_cycle_phase consumption(kind unit origin values(year value)) source(name:255 identification:255 location description:255)",
     "set_service_life": "ids years source:2000",
     "copy_work_schedule": "schedule name:200 identification:200 description:200 predefined_type progress",
     "edit_property_line": "id outline points further_outlines boundary distances name:200",
@@ -6089,6 +6091,10 @@ class _Units:
                         yield e, 1, tuple(number(c, length ** (1 - n)) for n, c in enumerate(e.CoefficientsX))
                         yield e, 2, tuple(number(c, length ** (1 - n)) for n, c in enumerate(e.CoefficientsY))
                     continue
+                if self.of_class(e, ("IfcTimeSeriesValue", "IfcIrregularTimeSeriesValue")):
+                    series = [x for x in self.m.get_inverse(e) if x.is_a("IfcTimeSeries")]
+                    if series and all(x.Unit is not None for x in series):
+                        continue  # the series names the unit of its values, which keep their numbers (1.107.0)
                 for c, why in self.UNSURE.items():
                     values = c in ("IfcTableRow", "IfcTimeSeriesValue", "IfcIrregularTimeSeriesValue")
                     if (spatial or values) and self.of_class(e, (c,)) and not (values and all(self.same_value(e[i], new(e[i], got)) for i, _, got in found)):
@@ -20574,6 +20580,194 @@ class _ServiceLives:
             raise DataspatiumError("source tells where the years come from, and years null takes the service life off: give both, or neither")
         (self.old_lives if self.m.schema == "IFC2X3" else self.set_lives)(items, None if years is None else int(years), source)
 
+    # What Pset_UtilityConsumptionPHistory holds, with the measure and the units (1.107.0).
+    CONSUMED = {"Electricity": ("IfcEnergyMeasure", ("kWh", "GJ")), "Heat": ("IfcEnergyMeasure", ("kWh", "GJ")), "Water": ("IfcVolumeMeasure", ("m3",)),
+                "Fuel": ("IfcVolumeMeasure", ("m3",)), "Steam": ("IfcMassMeasure", ("kg",))}
+    CONSUMPTION = "Pset_UtilityConsumptionPHistory"
+    ORIGINS = ("MEASURED", "PREDICTED", "SIMULATED")
+
+    def consumed_unit(self, unit):
+        """The IfcUnit of a unit of CONSUMED: one the file has, or a new one."""
+        if unit in self.COST_UNITS:
+            return self.unit_named(unit)
+        si = lambda prefix: next((u for u in self.m.by_type("IfcSIUnit") if (u.UnitType, u.Prefix, u.Name) == ("ENERGYUNIT", prefix, "JOULE")), None) \
+            or self.m.create_entity("IfcSIUnit", UnitType="ENERGYUNIT", Prefix=prefix, Name="JOULE")  # noqa: E731
+        if unit == "GJ":
+            return si("GIGA")
+        found = next((u for u in self.m.by_type("IfcConversionBasedUnit") if u.UnitType == "ENERGYUNIT" and self.unit_of(u) == "kWh"), None)
+        if found is not None:
+            return found
+        factor = self.m.create_entity("IfcMeasureWithUnit", ValueComponent=self.m.create_entity("IfcEnergyMeasure", 3.6e6), UnitComponent=si(None))
+        return self.m.create_entity("IfcConversionBasedUnit", Dimensions=self.m.create_entity("IfcDimensionalExponents", 2, 1, -2, 0, 0, 0, 0), UnitType="ENERGYUNIT", Name="kilowatt hour", ConversionFactor=factor)
+
+    def unit_of(self, u):
+        """The unit of CONSUMED that an IfcUnit is, by its size, or None."""
+        import ifcopenshell.util.unit as units
+        sizes = {"ENERGYUNIT": {3.6e6: "kWh", 1e9: "GJ"}, "VOLUMEUNIT": {1.0: "m3"}, "MASSUNIT": {1000.0: "kg"}}.get(getattr(u, "UnitType", None))
+        if not sizes:
+            return None
+        size = 1.0
+        while u.is_a("IfcConversionBasedUnit"):
+            size, u = size * u.ConversionFactor.ValueComponent.wrappedValue, u.ConversionFactor.UnitComponent
+        if not u.is_a("IfcSIUnit"):
+            return None
+        size *= units.get_prefix_multiplier(u.Prefix)
+        return next((name for s, name in sizes.items() if math.isclose(s, size, rel_tol=1e-6)), None)
+
+    def consumption_given(self, given):
+        """set_performance_history's consumption checked: [(kind, unit, origin or None, {year: value or None})]."""
+        if given is None:
+            return []
+        if not isinstance(given, (list, tuple)) or not given:
+            raise DataspatiumError("consumption is a list of {kind, unit, origin, values}, one for each kind, or null")
+        out = []
+        for i, x in enumerate(given):
+            at = "consumption[%d]" % i
+            if not isinstance(x, dict) or x.get("kind") not in self.CONSUMED:
+                raise DataspatiumError("%s.kind must be one of %s" % (at, ", ".join(self.CONSUMED)))
+            kind = x["kind"]
+            if any(kind == k for k, *_ in out):
+                raise DataspatiumError("%s: %s is there twice; give all its years together" % (at, kind))
+            allowed = self.CONSUMED[kind][1]
+            if x.get("unit") not in allowed:
+                raise DataspatiumError("%s.unit must be %s for %s" % (at, " or ".join(allowed), kind))
+            origin, rows, years = self.one_of(x, "origin", self.ORIGINS, "how the values were come by"), x.get("values"), {}
+            if not isinstance(rows, (list, tuple)) or not rows or len(rows) > LIMITS["max_history_years"]:
+                raise DataspatiumError("%s.values lists 1 to %d {year, value}" % (at, LIMITS["max_history_years"]))
+            for j, r in enumerate(rows):
+                y, v = (r.get("year"), r.get("value")) if isinstance(r, dict) else (None, None)
+                if isinstance(y, bool) or not isinstance(y, int) or not 1000 <= y <= 9999 or y in years:
+                    raise DataspatiumError("%s.values[%d].year is a year of four digits, each once" % (at, j))
+                if v is not None and (not _terrain_number(v) or v < 0):
+                    raise DataspatiumError("%s.values[%d].value is what was used in %d, at least 0, or null to take the year off, not %r" % (at, j, y, v))
+                years[y] = None if v is None else float(v)
+            out.append((kind, x["unit"], origin, years))
+        return out
+
+    def op_set_performance_history(self, op):
+        """What a building or a meter used each year (1.107.0): an IfcPerformanceHistory of the name, given to the buildings and meters of ids by an
+        IfcRelAssignsToControl, with a Pset_UtilityConsumptionPHistory whose Electricity, Heat, Water, Fuel and Steam each refer to an
+        IfcIrregularTimeSeries: a value at the end of each year, in the series' own unit. The source is a document on the history (op_set_document),
+        required of a new one, and each series refers to it by an IfcExternalReferenceRelationship, which IFC requires of a time series. The model's history of the name is changed in place: the years given are put in or replaced, a value of
+        null takes one off, and the others stay; a series without years goes."""
+        if self.m.schema == "IFC2X3":
+            raise DataspatiumError("the standard's set for what a building uses, %s, came with IFC4; upgrade the model to IFC4 or IFC 4.3" % self.CONSUMPTION)
+        import ifcopenshell.guid
+        name = self.own_name(op, "performance history")
+        ident, about, phase = self.own_texts(op, "identification", "description", "life_cycle_phase")
+        rows, source = self.consumption_given(op.get("consumption")), op.get("source")
+        objects = list({e.id(): e for e in self.elements(op)}.values()) if op.get("ids") is not None else []
+        for e in objects:
+            if not (e.is_a("IfcBuilding") or e.is_a("IfcFlowMeter")):
+                raise DataspatiumError("%s: what is used is given to a building or a meter (IfcFlowMeter)" % self.full_label(e))
+        if source is not None and (not isinstance(source, dict) or not any(str(source.get(k) or "").strip() for k in ("name", "identification", "location"))):
+            raise DataspatiumError("source is {name, identification, location, description}, at least one of the first three: the document or the service the values come from")
+        found = [h for h in self.m.by_type("IfcPerformanceHistory") if (_ifc_text(h.Name) or "").lower() == name.lower()]
+        if len(found) > 1:
+            raise DataspatiumError("the model has %d performance histories named %r; rename one with set_entity_attributes" % (len(found), name))
+        history = found[0] if found else None
+        if history is None:
+            missing = [k for k, v in (("ids", objects), ("life_cycle_phase", phase), ("consumption", rows), ("source", source)) if not v]
+            if missing:
+                raise DataspatiumError("the model has no performance history named %r, and a new one needs %s" % (name, ", ".join(missing)))
+        pset = next((r.RelatingPropertyDefinition for r in history.IsDefinedBy if r.is_a("IfcRelDefinesByProperties") and r.RelatingPropertyDefinition.is_a("IfcPropertySet")
+                     and r.RelatingPropertyDefinition.Name == self.CONSUMPTION), None) if history is not None else None
+        held = {p.Name: p for p in (pset.HasProperties if pset is not None else ())}
+        plans = []
+        for kind, unit, origin, years in rows:  # all of it checked before any of it is written
+            series = getattr(held.get(kind), "PropertyReference", None)
+            if held.get(kind) is not None and (series is None or not series.is_a("IfcIrregularTimeSeries")):
+                raise DataspatiumError("%s of the performance history %r is not a series of values at given times, and is left as it is" % (kind, name))
+            values = {}
+            if series is not None:
+                has = self.unit_of(series.Unit) if series.Unit is not None else None
+                if has != unit:
+                    raise DataspatiumError("%s of the performance history %r is in %s, not %s; give the values in the same unit" % (kind, name, has or "another unit", unit))
+                values = {v.TimeStamp: v for v in series.Values}
+            new = {stamp: v.ListValues[0].wrappedValue for stamp, v in values.items()}
+            for y, v in years.items():
+                for stamp in [s for s in new if s[:4] == "%04d" % y]:
+                    del new[stamp]
+                if v is not None:
+                    new["%04d-12-31T23:59:59" % y] = v
+            if series is None and not new:
+                raise DataspatiumError("%s has no years to take off" % kind)
+            plans.append((kind, unit, origin, series, new))
+        if source is None and any(series is None for _, _, _, series, _ in plans) and self.source_of(history) is None:
+            raise DataspatiumError("the performance history %r has no document the values come from: give source" % name)
+        if history is None:
+            history = self.root("IfcPerformanceHistory", name)
+            self.register(history, ref=False)
+        self.texts_changed(history, op, (("identification", "Identification"), ("description", "Description")))
+        history.LifeCyclePhase = phase or history.LifeCyclePhase
+        if source:
+            self.op_set_document(dict({k: source.get(k) for k in ("name", "identification", "location", "description")}, ids=[history.id()]))
+        document = self.source_of(history, source)
+        for kind, unit, origin, series, new in plans:
+            if series is not None and not new:
+                self.drop_series(pset, held.pop(kind))
+                continue
+            old = list(series.Values) if series is not None else []
+            values = [self.m.create_entity("IfcIrregularTimeSeriesValue", TimeStamp=s, ListValues=[self.m.create_entity(self.CONSUMED[kind][0], new[s])]) for s in sorted(new)]
+            first, last = min(new)[:4] + "-01-01T00:00:00", max(new)[:4] + "-12-31T23:59:59"
+            if series is None:
+                series = self.m.create_entity("IfcIrregularTimeSeries", Name=kind, StartTime=first, EndTime=last, TimeSeriesDataType="DISCRETE", DataOrigin=origin or "NOTDEFINED",
+                                              Unit=self.consumed_unit(unit), Values=values)
+                prop = self.m.create_entity("IfcPropertyReferenceValue", Name=kind, PropertyReference=series)
+                if pset is None:
+                    pset = self.m.create_entity("IfcPropertySet", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, Name=self.CONSUMPTION, HasProperties=[prop])
+                    self.m.create_entity("IfcRelDefinesByProperties", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=[history], RelatingPropertyDefinition=pset)
+                else:
+                    pset.HasProperties = list(pset.HasProperties) + [prop]
+            else:
+                series.StartTime, series.EndTime, series.DataOrigin, series.Values = first, last, origin or series.DataOrigin, values
+                for v in old:
+                    self.drop(v)
+            refers = [r.RelatingReference for r in series.HasExternalReference or ()]
+            if document is not None and document not in refers and (source or not refers):
+                self.m.create_entity("IfcExternalReferenceRelationship", RelatingReference=document, RelatedResourceObjects=[series])
+        if pset is not None and not pset.HasProperties:
+            self.drop_pset(pset)
+        if objects:
+            self.relate("IfcRelAssignsToControl", history, "RelatingControl", "RelatedObjects", objects)
+        for e in objects + [history]:
+            self.touch(e)
+
+    def source_of(self, history, source=None):
+        """The IfcDocumentReference on a performance history that a source names, or without one its first; None for none."""
+        refs = [r.RelatingDocument for r in (history.HasAssociations if history is not None else ()) if r.is_a("IfcRelAssociatesDocument") and r.RelatingDocument.is_a("IfcDocumentReference")]
+        for key, attribute in (("identification", "Identification"), ("location", "Location"), ("name", "Name")) if source else ():
+            value = str(source.get(key) or "").strip()
+            if value:
+                return next((r for r in refs if getattr(r, attribute) == value), None)
+        return refs[0] if refs else None
+
+    def drop_series(self, pset, prop):
+        """A property that refers to a time series taken out of its set, and the series with its values when nothing else has it: what gives it
+        its source goes with it."""
+        series = prop.PropertyReference
+        pset.HasProperties = [p for p in pset.HasProperties if p != prop]
+        self.m.remove(prop)
+        inverses = self.m.get_inverse(series)
+        if all(r.is_a("IfcExternalReferenceRelationship") for r in inverses):
+            for r in list(inverses):
+                rest = [x for x in r.RelatedResourceObjects if x != series]
+                if rest:
+                    r.RelatedResourceObjects = rest
+                else:
+                    self.m.remove(r)
+            self.drop(series)
+
+    def leave_histories(self, going):
+        """The time series that only the performance histories that go have, taken before they do."""
+        for e in going:
+            for r in list(e.IsDefinedBy or ()) if e.is_a("IfcPerformanceHistory") else ():
+                p = r.RelatingPropertyDefinition if r.is_a("IfcRelDefinesByProperties") else None
+                if p is not None and p.is_a("IfcPropertySet") and len(r.RelatedObjects) == 1 and self.m.get_total_inverses(p) == 1:
+                    for prop in [x for x in p.HasProperties if x.is_a("IfcPropertyReferenceValue") and x.PropertyReference is not None and x.PropertyReference.is_a("IfcTimeSeries")
+                                 and self.m.get_total_inverses(x) == 1]:
+                        self.drop_series(p, prop)
+
     def life_property(self, e):
         """The ServiceLifeDuration of an element's or a type's own Pset_ServiceLife, or None (IFC4 and later)."""
         import ifcopenshell.util.element as el
@@ -22128,6 +22322,10 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         set_document {..., valid_from, valid_until, purpose}: from and until when the document itself is valid, and what it is for.
         assign_phase takes groups, such as a system, besides products; delete_elements names the tasks done that lose a part.
         A logbook (is_logbook) is never the schedule chosen for a step that names none.
+
+    Since 1.107.0 (catalogue 1.92.0):
+        set_performance_history {name, ids, identification, description, life_cycle_phase, consumption, source}: what a building, or a meter in
+            it, used of electricity, heat, water, fuel and steam each year (IfcPerformanceHistory, Pset_UtilityConsumptionPHistory).
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
@@ -29997,6 +30195,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         self.leave_structure(gone)
         self.leave_tasks(gone)
         self.note_done_tasks(gone)
+        self.leave_histories(gone)
         aims = [o for o in self.m.by_type("IfcObjective") if any(x in gone for r in self.objective_rels(o) for x in r.RelatedObjects)]
         for fid in going:
             try:

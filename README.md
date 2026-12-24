@@ -1111,6 +1111,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   months or years (IfcTaskTimeRecurring); `set_document` takes `valid_from`, `valid_until` and `purpose` of the document itself; `assign_phase` takes
   groups, such as a system; `delete_elements` names the tasks done that lose a part; and a logbook (an ACTUAL IfcWorkSchedule whose Identification
   is LOGBOOK) is never the schedule chosen for a step that names none.
+- **What a building uses each year** (1.107.0, catalogue 1.92.0): `set_performance_history` writes the electricity, heat, water, fuel and steam that a
+  building or a meter used, with the document they come from, as an IfcPerformanceHistory with the standard's Pset_UtilityConsumptionPHistory and an
+  IfcIrregularTimeSeries for each. IFC4 and later.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.91.0",
+  "catalogue": "1.92.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -15,6 +15,7 @@
     "examples": "The examples of all operations, taken in the catalogue's order, are one change set: a ref new-n in an example names what an earlier example created. An example that names an element of another model by its GlobalId or STEP id, takes a type from a library, or makes rooms (create_spaces) is not of that change set, and its refs are not counted."
   },
   "limits": {
+    "max_history_years": {"value": 200, "unit": "count", "applies": "both", "where": "set_performance_history: the values of one kind"},
     "max_bars": {"value": 500, "unit": "count", "applies": "both", "where": "create_reinforcing_bar and create_stirrups: the bars of one step"},
     "max_frame_parts": {"value": 500, "unit": "count", "applies": "both", "where": "create_wall_framing: the parts of one frame"},
     "max_alignment_segments": {"value": 500, "unit": "count", "applies": "both", "where": "create_alignment and edit_alignment: the segments of horizontal, of vertical and of cant"},
@@ -15798,6 +15799,53 @@
         {
           "tool": {"ids": ["1Kb0aVn4X7yOeWq2PzLmRt"], "structures": null, "remove": true},
           "operation": {"tool": "reference_elements", "ids": ["1Kb0aVn4X7yOeWq2PzLmRt"], "structures": null, "remove": true}
+        }
+      ]
+    },
+    {
+      "name": "set_performance_history",
+      "since": "1.92.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Write what a building or a meter used of electricity, heat, water, fuel and steam each year.",
+      "description": "What a building, or a meter in it, used each year, such as in its logbook: an IfcPerformanceHistory named name, given to the buildings and meters (IfcFlowMeter) of ids by an IfcRelAssignsToControl, with the standard's Pset_UtilityConsumptionPHistory. consumption has one entry for each kind: Electricity and Heat in kWh or GJ, Water and Fuel in m3, Steam in kg; origin MEASURED, PREDICTED or SIMULATED, null when not known; and values, a year and what was used in it, never guessed. Each is an IfcIrregularTimeSeries in its own unit with a value at the end of each year. life_cycle_phase is the text IFC asks for, such as OPERATION. source is the document or the service the values come from, with a name, an identification or an address, as set_document takes them. A new history needs ids, life_cycle_phase, consumption and source. The model's history of the name is changed in place: the years given are put in or replace what they had, a value of null takes a year off, every other year stays, and ids adds buildings and meters; a kind keeps its unit. What one home uses may be personal data: ask before writing it. delete_elements removes a history. IFC2X3 is refused, since its standard has no such set.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "set_performance_history"},
+          "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "ids": {"type": ["array", "null"], "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "minItems": 1, "maxItems": 500},
+          "identification": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 200},
+          "life_cycle_phase": {"type": ["string", "null"], "maxLength": 200},
+          "consumption": {"type": ["array", "null"], "items": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["Electricity", "Heat", "Water", "Fuel", "Steam"]}, "unit": {"type": "string", "enum": ["kWh", "GJ", "m3", "kg"]}, "origin": {"type": ["string", "null"], "enum": ["MEASURED", "PREDICTED", "SIMULATED", null]}, "values": {"type": "array", "items": {"type": "object", "properties": {"year": {"type": "integer", "minimum": 1000, "maximum": 9999}, "value": {"type": ["number", "null"], "minimum": 0}}, "required": ["year", "value"], "additionalProperties": false}, "minItems": 1, "maxItems": 200}}, "required": ["kind", "unit", "values"], "additionalProperties": false}, "minItems": 1, "maxItems": 5},
+          "source": {"type": ["object", "null"], "properties": {"name": {"type": ["string", "null"], "maxLength": 255}, "identification": {"type": ["string", "null"], "maxLength": 255}, "location": {"type": ["string", "null"], "maxLength": 2000, "pattern": "^([a-zA-Z][a-zA-Z0-9+.-]*:\\S+)?$"}, "description": {"type": ["string", "null"], "maxLength": 255}}, "additionalProperties": false}
+        },
+        "required": ["tool", "name"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string"},
+          "ids": {"type": ["array", "null"], "items": {"type": ["integer", "string"]}},
+          "identification": {"type": ["string", "null"]},
+          "description": {"type": ["string", "null"]},
+          "life_cycle_phase": {"type": ["string", "null"]},
+          "consumption": {"type": ["array", "null"], "items": {"type": "object", "properties": {"kind": {"type": "string"}, "unit": {"type": "string"}, "origin": {"type": ["string", "null"]}, "values": {"type": "array", "items": {"type": "object", "properties": {"year": {"type": "integer"}, "value": {"type": ["number", "null"]}}, "required": ["year", "value"], "additionalProperties": false}}}, "required": ["kind", "unit", "origin", "values"], "additionalProperties": false}},
+          "source": {"type": ["object", "null"], "properties": {"name": {"type": ["string", "null"]}, "identification": {"type": ["string", "null"]}, "location": {"type": ["string", "null"]}, "description": {"type": ["string", "null"]}}, "required": ["name", "identification", "location", "description"], "additionalProperties": false}
+        }
+      },
+      "limits": ["max_ids", "text_length", "document_text_length", "location_length", "max_history_years"],
+      "examples": [
+        {
+          "tool": {"name": "Energy and water", "ids": ["new-37"], "identification": null, "description": null, "life_cycle_phase": "OPERATION", "consumption": [{"kind": "Heat", "unit": "kWh", "origin": "MEASURED", "values": [{"year": 2025, "value": 41200}, {"year": 2026, "value": 39800}]}, {"kind": "Water", "unit": "m3", "origin": "MEASURED", "values": [{"year": 2026, "value": 310}]}], "source": {"name": "Meter readings", "identification": null, "location": "https://example.org/meters/17", "description": null}},
+          "operation": {"tool": "set_performance_history", "name": "Energy and water", "ids": ["new-37"], "life_cycle_phase": "OPERATION", "consumption": [{"kind": "Heat", "unit": "kWh", "origin": "MEASURED", "values": [{"year": 2025, "value": 41200}, {"year": 2026, "value": 39800}]}, {"kind": "Water", "unit": "m3", "origin": "MEASURED", "values": [{"year": 2026, "value": 310}]}], "source": {"name": "Meter readings", "location": "https://example.org/meters/17"}}
+        },
+        {
+          "tool": {"name": "Energy and water", "ids": null, "identification": null, "description": null, "life_cycle_phase": null, "consumption": [{"kind": "Heat", "unit": "kWh", "origin": null, "values": [{"year": 2025, "value": null}, {"year": 2027, "value": 38500}]}], "source": null},
+          "operation": {"tool": "set_performance_history", "name": "Energy and water", "consumption": [{"kind": "Heat", "unit": "kWh", "values": [{"year": 2025, "value": null}, {"year": 2027, "value": 38500}]}]}
         }
       ]
     },

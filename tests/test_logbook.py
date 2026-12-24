@@ -124,6 +124,50 @@ class LogbookTest(Case):
                 cs.apply([task("A"), task("B", schedule="Loggbok")])
                 self.assertEqual([cs.schedule_of(t).Name for t in model.by_type("IfcTask") if t.Name in "AB"], ["Phases", "Loggbok"])
 
+    def test_what_a_building_uses_each_year(self):
+        """set_performance_history makes, extends and corrects the yearly values, each kind in its own unit, with a source."""
+        source = {"name": "Meter readings", "location": "https://example.org/meters/17"}
+        kind = lambda k, unit, origin=None, **years: {"kind": k, "unit": unit, "origin": origin, "values": [{"year": int(y[1:]), "value": v} for y, v in years.items()]}  # noqa: E731
+        put = lambda *rows, **more: {"tool": "set_performance_history", "name": "Use", "consumption": list(rows) or None, **more}  # noqa: E731
+        for schema in ("IFC4", "IFC4X3_ADD2"):
+            with self.subTest(schema):
+                model, cs = self.start(schema, [])
+                building = model.by_type("IfcBuilding")[0]
+                new = {"ids": [building.GlobalId], "life_cycle_phase": "OPERATION", "source": source}
+                for left in new:
+                    self.refused(cs, put(kind("Heat", "kWh", y2025=1), **{k: v for k, v in new.items() if k != left}), "a new one needs %s" % left)
+                self.assertEqual(len(model.by_type("IfcPerformanceHistory")), 0, "a step refused makes nothing")
+                cs.apply([put(kind("Heat", "kWh", "MEASURED", y2025=41200, y2026=39800), kind("Water", "m3", y2026=310), kind("Steam", "kg", y2026=0), **new)])
+                history = model.by_type("IfcPerformanceHistory")[0]
+                series = lambda: {p.Name: p.PropertyReference for r in history.IsDefinedBy for p in r.RelatingPropertyDefinition.HasProperties}  # noqa: E731
+                values = lambda k: [(v.TimeStamp[:10], v.ListValues[0].is_a(), v.ListValues[0].wrappedValue) for v in series()[k].Values]  # noqa: E731
+                self.assertEqual(values("Heat"), [("2025-12-31", "IfcEnergyMeasure", 41200.0), ("2026-12-31", "IfcEnergyMeasure", 39800.0)])
+                self.assertEqual([values("Water")[0][1:], values("Steam")[0][1:]], [("IfcVolumeMeasure", 310.0), ("IfcMassMeasure", 0.0)])
+                heat = series()["Heat"]
+                self.assertEqual((heat.StartTime[:10], heat.EndTime[:10], heat.DataOrigin, series()["Water"].DataOrigin), ("2025-01-01", "2026-12-31", "MEASURED", "NOTDEFINED"))
+                self.assertEqual([cs.unit_of(series()[k].Unit) for k in ("Heat", "Water", "Steam")], ["kWh", "m3", "kg"])
+                self.assertEqual([list(r.RelatedObjects) for r in history.Controls], [[building]])
+                self.assertEqual([r.RelatingDocument.Location for r in history.HasAssociations], [source["location"]])
+                self.assertEqual({r.RelatingReference.Location for k in series() for r in series()[k].HasExternalReference}, {source["location"]}, "IFC asks for a time series' source")
+                self.assertEqual((history.LifeCyclePhase, history.IsDefinedBy[0].RelatingPropertyDefinition.Name), ("OPERATION", "Pset_UtilityConsumptionPHistory"))
+                self.assertEqual(rule_errors(model), [])
+                cs.apply([put(kind("Heat", "kWh", y2025=None, y2026=40000, y2027=38500), kind("Electricity", "GJ", y2026=20))])
+                self.assertEqual([(d, v) for d, _, v in values("Heat")], [("2026-12-31", 40000.0), ("2027-12-31", 38500.0)])
+                self.assertEqual((series()["Heat"].StartTime[:10], series()["Heat"].DataOrigin, series()["Heat"]), ("2026-01-01", "MEASURED", heat), "in place, what is left out kept")
+                self.assertEqual([len(model.by_type(c)) for c in ("IfcPerformanceHistory", "IfcIrregularTimeSeriesValue", "IfcConversionBasedUnit")], [1, 5, len({u.id() for u in model.by_type("IfcConversionBasedUnit")})])
+                for row, words in ((kind("Heat", "GJ", y2028=1), "is in kWh, not GJ"), (kind("Water", "kWh", y2028=1), "unit must be m3"), (kind("Fuel", "m3", y2028=-1), "at least 0"),
+                                   (kind("Fuel", "m3", y2028=None), "has no years to take off"), (kind("Gas", "m3", y2028=1), "kind must be one of")):
+                    self.refused(cs, put(row), words)
+                self.refused(cs, put(kind("Heat", "kWh", y2028=1), ids=[model.by_type("IfcBuildingStorey")[0].GlobalId]), "given to a building or a meter")
+                cs.apply([put(kind("Water", "m3", y2026=None), kind("Steam", "kg", y2026=None), kind("Electricity", "GJ", y2026=None))])
+                self.assertEqual((list(series()), len(model.by_type("IfcIrregularTimeSeries"))), (["Heat"], 1), "a kind without years goes")
+                self.assertEqual(rule_errors(model), [])
+                cs.apply([{"tool": "delete_elements", "ids": [history.GlobalId], "confirm": True}])
+                self.assertEqual([len(model.by_type(c)) for c in ("IfcPerformanceHistory", "IfcIrregularTimeSeries", "IfcIrregularTimeSeriesValue", "IfcPropertySet", "IfcExternalReferenceRelationship")], [0] * 5, "nothing of it is left")
+                self.assertEqual(rule_errors(model), [])
+        _, cs = self.start("IFC2X3", [])
+        self.refused(cs, put(kind("Heat", "kWh", y2025=1)), "came with IFC4")
+
 
 if __name__ == "__main__":
     unittest.main()
