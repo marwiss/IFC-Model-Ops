@@ -286,7 +286,7 @@ TAKES_BY_OPERATION = {("cut_terrain", "id"): ("terrain",), ("grade_terrain", "id
                       ("edit_type", "id"): ("type",), ("create_building", "site"): ("site", "spatial"), ("create_grid", "container"): ("site", "building", "spatial"),
                       ("create_grid", "storeys"): (), ("edit_grid", "grid"): ("grid",),
                       ("create_dimension", "container"): ("site", "building", "spatial"),
-                      ("create_spatial", "parent"): ("site", "building", "spatial"), ("create_surface_feature", "element"): ("element",), ("edit_surface_feature", "id"): ("element",), ("edit_sections", "id"): ("element",), ("create_line", "element"): ("site", "building", "spatial", "element", "alignment"),
+                      ("create_spatial", "parent"): ("site", "building", "spatial"), ("create_surface_feature", "element"): ("element",), ("edit_surface_feature", "id"): ("element",), ("edit_sections", "id"): ("element",), ("edit_surface_layer", "id"): ("element",), ("create_line", "element"): ("site", "building", "spatial", "element", "alignment"),
                       ("set_group", "ids"): ("element", "terrain", "spatial", "port"), ("add_to_assembly", "whole"): ("element",),
                       ("create_group", "ids"): ("element", "terrain", "spatial", "group", "port"), ("create_group", "parent"): ("group",),
                       ("create_group", "spatial"): ("site", "building", "spatial"), ("create_group", "origin_port"): ("port",),
