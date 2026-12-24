@@ -60,6 +60,33 @@ class PaceTest(unittest.TestCase):
         cs.created = [{"id": 7}]
         self.assertEqual(list(cs.created.of(7)), [{"id": 7}])
 
+    def test_what_goes_leaves_each_relationship_once(self):
+        """delete_elements takes what goes out of a relationship's list in one go (leave_lists, 1.109.0): the file is the one it was when each
+        object was taken out for itself, and the list of a storey's elements is written once."""
+        def left(cs):
+            out = {}
+            for e in cs.m:
+                own = [sorted(x.id() for x in v) if e.is_a("IfcRelationship") and not e.is_a("IfcRelNests") and isinstance(v, tuple) and v and hasattr(v[0], "id") else str(v) for v in tuple(e)]
+                out[e.id()] = (e.is_a(), own)
+            return out
+        import ifcopenshell
+        for schema in SCHEMAS:
+            model = house(schema)
+            core.ChangeSet(model).apply([WALL, {**WALL, "start": [0, 5], "end": [6, 5]}, {"tool": "create_opening", "wall_id": "new-1", "fill": "door", "offset": 1, "width": 1, "height": 2},
+                                         {"tool": "create_group", "ids": ["new-1", "new-2"], "name": "G"}])
+            text = model.to_string()
+            walls, storey = [w.GlobalId for w in model.by_type("IfcWall")], model.by_type("IfcBuildingStorey")[0].GlobalId
+            for ids, more in ((walls[:1], {}), (walls[1:], {}), (walls, {}), ([storey], {"contents": "delete"}), (walls[:1] + [storey], {"contents": "delete"})):
+                with self.subTest(schema=schema, n=len(ids), **more):
+                    files = []
+                    for each in (True, False):
+                        cs = core.ChangeSet(ifcopenshell.file.from_string(text))
+                        if each:
+                            cs.leave_lists = lambda gone: None
+                        cs.apply([{"tool": "delete_elements", "ids": ids, "confirm": True, **more}])
+                        files.append((left(cs), cs.deleted, cs.notes))
+                    self.assertEqual(*files)
+
     def test_the_check_of_some_instances(self):
         for schema in SCHEMAS:
             with self.subTest(schema):

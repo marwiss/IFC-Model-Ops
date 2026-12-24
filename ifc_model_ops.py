@@ -42,7 +42,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.108.0"
+__version__ = "1.110.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -976,6 +976,7 @@ LIMITS = {
     "max_metrics": 50,
     "max_referents": 1000,
     "max_faces": 100000,
+    "max_feature_faces": 5000,
     "max_winders": 20,
     "max_spiral": 1080,
     "max_leader": 20,
@@ -1243,6 +1244,8 @@ OPERATION_FIELDS = {
     "relate_interference": "element other interference_type implied_order name:200 description:200 remove",
     "set_library": "ids library identification name location remove",
     "create_line": "name:200 points element description:200 object_type:200",
+    "set_line_events": "id superelevation(distance side value transition name:255) width(distance side value transition name:255) edges(side name:255)",
+    "create_surface_feature": "name:200 element kind faces length object_type:200 description:200",
 }
 # ---- the operations' fields: end ----
 
@@ -10743,7 +10746,9 @@ class _Alignments:
                 "start_height": r(spec["vertical"][0]["height"]) if spec["vertical"] else None,
                 "vertical": [{"type": names[1][v["type"]], "length": r(v["length"]), "start_gradient": r(v["g0"], 9), "end_gradient": r(v["g1"], 9)} for v in spec["vertical"]],
                 "cant": [{"type": names[2][c["type"]], "length": r(c["length"]), "left": [r(x) for x in c["left"]], "right": [r(x) for x in c["right"]]} for c in spec["cant"]],
-                "rail_head_distance": spec["rail"], "referents": [{k: v for k, v in x.items() if k != "entity"} for x in self.referents_of(e)]}
+                "rail_head_distance": spec["rail"], "referents": [{k: v for k, v in x.items() if k != "entity"} for x in self.referents_of(e)],
+                **({"events": [{k: v for k, v in x.items() if k != "entity"} for x in events]} if (events := self.events_of(e)) else {}),
+                **({"edges": [{"side": k, "name": _ifc_text(x.Name)} for k, x in edges.items()]} if (edges := self.edges_of(e)) else {})}
 
     # -- the parameters a step gives
     def alignment_segments(self, op, key, kinds):
@@ -10947,6 +10952,7 @@ class _Alignments:
         line = _AlignmentLine(spec)
         before = self.alignment_curves_of(e)
         followers = self.alignment_followers(before.values())
+        edges = self.edges_of(e, before) if before else {}
         earlier = _AlignmentLine(old) if old else None
         along = [(x, self.swept_along(x, earlier)) for x in self.swept_elements(before.values())] if earlier is not None else []
         for user, d in followers:
@@ -10987,6 +10993,9 @@ class _Alignments:
         for pl in self.linear_placements(curves.values()):
             if pl.id() in leans:
                 self.place_again(pl, line, earlier, leans[pl.id()])
+        for side, x in edges.items():  # 1.109.0
+            self.draw_edge(e, side, x)
+            self.touch(x)
 
     @staticmethod
     def alignment_curves_of(e):
@@ -11306,13 +11315,228 @@ class _Alignments:
         import ifcopenshell.util.element as el
         out = []
         for r in self.alignment_nested(e, "IfcReferent"):
+            if r.PredefinedType in self.EVENT_TYPES:  # what happens along the line is no station (1.109.0)
+                continue
             p = el.get_pset(r, "Pset_Stationing") or {}
-            pl = r.ObjectPlacement
-            d = pl.RelativePlacement.Location.DistanceAlong if pl is not None and pl.is_a("IfcLinearPlacement") and pl.RelativePlacement.Location.is_a("IfcPointByDistanceExpression") else None
             m = lambda v: None if v is None else round(float(v) * self.scale, 9) + 0.0
-            out.append({"entity": r, "distance": m(d.wrappedValue) if d is not None and d.is_a("IfcLengthMeasure") else None, "station": m(p.get("Station")),
+            out.append({"entity": r, "distance": self.referent_distance(r), "station": m(p.get("Station")),
                         "incoming_station": m(p.get("IncomingStation")), "name": _ifc_text(r.Name), "increasing": p.get("HasIncreasingStation")})
         return sorted(out, key=lambda r: r["distance"] if r["distance"] is not None else 0.0)
+
+    def referent_distance(self, r):
+        """How far along its line a referent stands, metres, or None when it stands on none."""
+        pl = r.ObjectPlacement
+        d = pl.RelativePlacement.Location.DistanceAlong if pl is not None and pl.is_a("IfcLinearPlacement") and pl.RelativePlacement.Location.is_a("IfcPointByDistanceExpression") else None
+        return round(float(d.wrappedValue) * self.scale, 9) + 0.0 if d is not None and d.is_a("IfcLengthMeasure") else None
+
+    # -- what happens along the line: crossfall and width, and the edges they give (1.109.0)
+    # The kinds as the operation names them: the PredefinedType, the set, its value and its transition from the event before, with the values IFC has.
+    EVENTS = {"superelevation": ("SUPERELEVATIONEVENT", "Pset_Superelevation", "Superelevation", "TransitionSuperelevation", ("LINEAR",)),
+              "width": ("WIDTHEVENT", "Pset_Width", "NominalWidth", "TransitionWidth", ("CONST", "LINEAR"))}
+    EVENT_TYPES = tuple(v[0] for v in EVENTS.values())
+    EVENT_SIDES = ("LEFT", "RIGHT", "BOTH")
+    EDGE_STEP = 5.0  # metres between an edge's points where both its width and its crossfall change, whose product is no straight line
+
+    def events_of(self, e):
+        """The events of an alignment by kind and in order along it: [{entity, kind, distance, side, value, transition, name}]; value is the
+        crossfall as a ratio or the width in metres."""
+        import ifcopenshell.util.element as el
+        out = []
+        for r in self.alignment_nested(e, "IfcReferent"):
+            for kind, (predefined, pset, field, change, _) in self.EVENTS.items():
+                if r.PredefinedType == predefined:
+                    p = el.get_pset(r, pset) or {}
+                    said = lambda v: v[0] if isinstance(v, (list, tuple)) and v else v  # noqa: E731
+                    value = p.get(field)
+                    out.append({"entity": r, "kind": kind, "distance": self.referent_distance(r), "side": said(p.get("Side")), "transition": said(p.get(change)), "name": _ifc_text(r.Name),
+                                "value": None if value is None else round(float(value) * (self.scale if kind == "width" else 1.0), 9) + 0.0})
+        return sorted(out, key=lambda x: (list(self.EVENTS).index(x["kind"]), x["distance"] if x["distance"] is not None else 0.0, str(x["side"])))
+
+    def edges_of(self, e, curves=None):
+        """{LEFT, RIGHT: the IfcAlignment that is that edge of an alignment}: the ones drawn by an IfcOffsetCurveByDistances from its line, with
+        the side as the curve's Tag."""
+        out = {}
+        for c in (curves or self.alignment_curves_of(e)).values():
+            for x in self.m.get_inverse(c):
+                if x.is_a("IfcOffsetCurveByDistances") and x.BasisCurve == c and x.Tag in ("LEFT", "RIGHT"):
+                    for rep in self.m.get_inverse(x):
+                        for shape in self.m.get_inverse(rep) if rep.is_a("IfcShapeRepresentation") else ():
+                            for a in self.m.get_inverse(shape) if shape.is_a("IfcProductDefinitionShape") else ():
+                                if a.is_a("IfcAlignment"):
+                                    out.setdefault(x.Tag, a)
+        return {k: out[k] for k in sorted(out)}
+
+    def given_events(self, op, kind, length):
+        """The events of a kind that a step gives, checked, in order along the line."""
+        _, _, _, _, changes = self.EVENTS[kind]
+        given, out = op[kind], []
+        if not isinstance(given, (list, tuple)) or len(given) > self.MAX_REFERENTS:
+            raise DataspatiumError("%s must be a list of at most %d {distance, side, value, transition, name}" % (kind, self.MAX_REFERENTS))
+        for i, r in enumerate(given):
+            where = "%s event %d" % (kind, i + 1)
+            if not isinstance(r, dict):
+                raise DataspatiumError("%s must be {distance, side, value, transition, name}" % where)
+            d, value = _cs_num(r, "distance"), _cs_num(r, "value")
+            side, change = str(r.get("side") or "").strip().upper(), str(r.get("transition") or "").strip().upper() or None
+            if d < 0 or d > length + 1e-3:
+                raise DataspatiumError("%s stands %g m along the line, which is %g m long" % (where, d, round(length, 3)))
+            if side not in self.EVENT_SIDES:
+                raise DataspatiumError("%s: side must be LEFT, RIGHT or BOTH, as seen along the line" % where)
+            if change is not None and change not in changes:
+                raise DataspatiumError("%s: transition, the way from the event before, must be %s or null" % (where, " or ".join(changes)))
+            if kind == "width" and value < 0:
+                raise DataspatiumError("%s: a width is at least 0 m" % where)
+            if kind == "superelevation" and abs(value) > 1:
+                raise DataspatiumError("%s: value is a ratio, 0.025 for 2.5 %%, not %g" % (where, value))
+            out.append({"distance": min(d, length), "side": side, "value": value, "transition": change, "name": str(r.get("name") or "").strip()[:255] or None})
+        out.sort(key=lambda r: (r["distance"], r["side"]))
+        for a, b in zip(out, out[1:]):
+            if b["distance"] - a["distance"] < 1e-3 and (a["side"] == b["side"] or "BOTH" in (a["side"], b["side"])):
+                raise DataspatiumError("two %s events for the same side stand %g m along the line" % (kind, round(a["distance"], 3)))
+        return out
+
+    def write_events(self, e, kind, rows):
+        """The events of a kind written, all of them: one that was at the same distance and side, else the n-th, keeps its GlobalId."""
+        predefined, pset, field, change, _ = self.EVENTS[kind]
+        had, line, curves = [x for x in self.events_of(e) if x["kind"] == kind], self.alignment_line(e), self.alignment_curves_of(e)
+        template, pset = self.property_template(pset)
+        said = lambda r: "%g %s %s" % ((round(r["value"] * 100, 3) if kind == "superelevation" else round(r["value"], 3)) + 0.0, "%" if kind == "superelevation" else "m", r["side"])  # noqa: E731
+        taken, left = {}, list(had)
+        for i, r in enumerate(rows):
+            at = next((x for x in left if x["distance"] is not None and abs(x["distance"] - r["distance"]) < 1e-3 and x["side"] == r["side"]), None)
+            if at is not None:
+                taken[i] = at
+                left.remove(at)
+        out = []
+        for i, r in enumerate(rows):
+            was = taken.get(i) or (left.pop(0) if left else None)
+            one = was["entity"] if was is not None else self.root("IfcReferent", "")
+            kept = was["name"] if was is not None and was["value"] is not None and was["name"] != said(was) else None
+            one.Name, one.PredefinedType = r["name"] or kept or said(r), predefined
+            placed, one.ObjectPlacement = one.ObjectPlacement, self.linear_placement(line, curves, r["distance"], "profile")
+            self.drop(placed)
+            values = {"Side": r["side"], field: r["value"]}
+            if r["transition"] is not None:
+                values[change] = r["transition"]
+            for x in list(one.IsDefinedBy or ()):
+                if x.is_a("IfcRelDefinesByProperties") and x.RelatingPropertyDefinition.Name == pset and was is not None and was["transition"] is not None and r["transition"] is None:
+                    self.remove_set(one, x.RelatingPropertyDefinition)
+            self.put_properties(one, template, pset, self.checked_properties(template, pset, values))
+            out.append(one)
+        for x in had:
+            if x["entity"] not in out:
+                self.leave_object(x["entity"])
+        self.position(e, out)
+        # the stations first, since the first referent an alignment nests is where it starts, then what happens along it
+        self.nest_order(e, [x["entity"] for x in self.referents_of(e)] + [x["entity"] for x in self.events_of(e) if x["entity"] not in out and x["kind"] != kind] + out)
+
+    @staticmethod
+    def event_at(rows, d, after=True):
+        """The value at d of events in order along the line: the way from one to the next is the next one's transition, and before the first
+        and after the last the value stays. after false: just before an event at d."""
+        for a, b in zip(rows, rows[1:]):
+            if a["distance"] <= d < b["distance"] or (d == b["distance"] and not after):
+                share = (d - a["distance"]) / (b["distance"] - a["distance"]) if b["transition"] == "LINEAR" else 0.0
+                return a["value"] + (b["value"] - a["value"]) * share
+        return rows[0]["value"] if d < rows[0]["distance"] else rows[-1]["value"]
+
+    def edge_points(self, e, side, events=None):
+        """An edge as [(distance, to the left, up)], metres, from the events of its side: the width beside the line, and the crossfall over it.
+        A crossfall is positive where the road rises to the left, as in a curve to the right. events: others than those the alignment has."""
+        events = [x for x in (self.events_of(e) if events is None else events) if x["side"] in (side, "BOTH") and x["distance"] is not None and x["value"] is not None]
+        width, fall = ([x for x in events if x["kind"] == k] for k in ("width", "superelevation"))
+        if not width:
+            raise DataspatiumError("the edge %s follows the widths on its side, and the alignment %r has none there; give width events, or take the edge away with edges" % (side, _ifc_text(e.Name)))
+        for rows in (width, fall):
+            for a, b in zip(rows, rows[1:]):
+                if b["transition"] is None and abs(a["value"] - b["value"]) > 1e-9:
+                    raise DataspatiumError("the %s event at %g m gives no transition from the one before, so the edge %s cannot be drawn there; give it one" % (b["kind"], round(b["distance"], 3), side))
+        sign, marks, out = 1.0 if side == "LEFT" else -1.0, sorted({x["distance"] for x in width + fall}), []
+
+        def point(d, after=True, at=None):
+            w = sign * self.event_at(width, d, after)
+            out.append((d if at is None else at, w, w * self.event_at(fall, d, after) if fall else 0.0))
+        for i, d in enumerate(marks):
+            if i and abs(self.event_at(width, d, False) - self.event_at(width, d)) > 1e-9 and d - marks[i - 1] > 2e-3:
+                point(d, False, d - 1e-3)  # a width that changes at once
+            point(d)
+            if i + 1 < len(marks):
+                n = marks[i + 1]
+                if all(rows and abs(self.event_at(rows, d) - self.event_at(rows, n, False)) > 1e-9 for rows in (width, fall)):
+                    steps = min(200, math.ceil((n - d) / self.EDGE_STEP))
+                    for k in range(1, steps):
+                        point(d + (n - d) * k / steps)
+        same = lambda a, b: math.dist(a[1:], b[1:]) < 1e-9  # noqa: E731
+        return [p for i, p in enumerate(out) if i == 0 or not same(out[i - 1], p) or (i + 1 < len(out) and not same(p, out[i + 1]))]
+
+    def draw_edge(self, e, side, x):
+        """The edge x of an alignment drawn anew: its Axis an IfcOffsetCurveByDistances from the line, in space where the line has heights. IFC
+        counts such a curve as one in space on any line (IfcCurveDim), so its representation is a Curve3D."""
+        curves = self.alignment_curves_of(e)
+        basis, space = curves.get("profile") or curves["plan"], "profile" in curves
+        pts = self.edge_points(e, side)
+        if not space and any(abs(p[2]) > 1e-9 for p in pts):
+            self.note_once("the alignment %r has no heights, so its edges are drawn in plan alone, without the crossfall" % _ifc_text(e.Name))
+        rows = [self.m.createIfcPointByDistanceExpression(self.m.createIfcLengthMeasure(self.u(d)), round(self.u(w), 9) + 0.0, (round(self.u(h), 9) + 0.0) if space else None, None, basis) for d, w, h in pts]
+        curve = self.m.createIfcOffsetCurveByDistances(basis, rows, side)
+        old = x.Representation
+        x.Representation = self.m.createIfcProductDefinitionShape(None, None, [self.m.createIfcShapeRepresentation(self.axis_context(), "Axis", "Curve3D", [curve])])
+        if old is not None:
+            self.drop(old, keep=[r.ContextOfItems for r in old.Representations or ()])
+
+    def op_set_line_events(self, op):
+        """Where the crossfall and the width of a road change along an alignment, and its edges (1.109.0). superelevation and width are each a
+        list of all the events of that kind, {distance along the line, side LEFT, RIGHT or BOTH, value, transition from the event before,
+        name}: IfcReferent SUPERELEVATIONEVENT with Pset_Superelevation, whose value is a ratio, positive where the road rises to the left
+        (a curve to the right), or WIDTHEVENT with Pset_Width, whose value is metres from the line; nested in the alignment after its
+        stations, placed on its line and related to it (position). null leaves a kind as it is, an empty list takes it away. edges is the
+        list of the edges {side LEFT or RIGHT, name} that are lines of their own: each an IfcAlignment of the project whose Axis is an
+        IfcOffsetCurveByDistances from this one (draw_edge), drawn anew whenever the events or the line change; null leaves them."""
+        import ifcopenshell.api.aggregate
+        self.needs_alignments("set_line_events")
+        e = self.alignment(op.get("id"))
+        length = self.alignment_line(e).length
+        rows = {k: self.given_events(op, k, length) for k in self.EVENTS if op.get(k) is not None}
+        edges, had = op.get("edges"), self.edges_of(e)
+        if not rows and edges is None:
+            raise DataspatiumError("give superelevation, width or edges, each a list, an empty one to take them away")
+        want = {k: None for k in had}
+        if edges is not None:
+            if not isinstance(edges, (list, tuple)) or len(edges) > 2 or not all(isinstance(x, dict) for x in edges):
+                raise DataspatiumError("edges must be a list of at most two {side, name}")
+            want = {}
+            for x in edges:
+                side = str(x.get("side") or "").strip().upper()
+                if side not in ("LEFT", "RIGHT") or side in want:
+                    raise DataspatiumError("an edge's side is LEFT or RIGHT, each once")
+                name = str(x.get("name") or "").strip()[:255] or (None if side in had else "%s %s" % (_ifc_text(e.Name) or "Alignment", side))
+                if name is not None and (any(str(a.Name or "").strip() == name and a != had.get(side) for a in self.m.by_type("IfcAlignment")) or name in want.values()):
+                    raise DataspatiumError("the model has another alignment named %r; give the edge another name" % name)
+                want[side] = name
+        then = [dict(x, kind=k) for k, given in rows.items() for x in given] + [x for x in self.events_of(e) if x["kind"] not in rows]
+        for side in want:
+            self.edge_points(e, side, then)  # refused before anything is written
+        for kind, given in rows.items():
+            self.write_events(e, kind, given)
+        for side, x in had.items():
+            if side not in want:
+                self.deleted.append(self.record(x))
+                self.changed.pop(x.id(), None)
+                self.remove_object(x)
+        for side, name in want.items():
+            x = had.get(side)
+            if x is None:
+                x = self.root("IfcAlignment", name)
+                x.PredefinedType = "NOTDEFINED"
+                x.ObjectPlacement = self.placement(None, 0, 0, 0)
+                ifcopenshell.api.aggregate.assign_object(self.m, products=[x], relating_object=self.m.by_type("IfcProject")[0])
+                self.register(x, ref=False)
+            elif name is not None:
+                x.Name = name
+            self.draw_edge(e, side, x)
+            if side in had:
+                self.touch(x)
+        self.touch(e)
 
     def station_distance(self, e, line, station):
         """How far along the line a station is; a station counts from its referent on, before the first one back from it."""
@@ -11366,7 +11590,7 @@ class _Alignments:
             there = el.get_pset(one, "Pset_Stationing") or {}
             ifcopenshell.api.pset.edit_pset(self.m, pset=pset, properties={k: v for k, v in values.items() if v is not None or k in there}, should_purge=True)
             out.append(one)
-        self.nest_order(e, out)
+        self.nest_order(e, out + [x["entity"] for x in self.events_of(e)])
         self.position(e, out)
         for x in had:
             if x["entity"] not in out:
@@ -11736,6 +11960,9 @@ class _Alignments:
         """An element swept along a line drawn anew when it has corners now or had them; without corners its solid follows by itself."""
         if len(swept["body"].Items) > 1 or any(swept["from"] < d < swept["to"] for _, d, _ in line.corners()):
             self.redraw(e.Representation, [self.swept_body(line, swept, self.full_label(e))])
+        lies = self.surface_features_of(e)
+        if lies:  # drawn as faces, which do not know the line (1.110.0)
+            self.note_once("%d marking%s on %s lie where they lay before the line changed; draw them anew" % (len(lies), "" if len(lies) == 1 else "s", self.element_label(e)))
         self.touch(e)
 
     def qto_along(self, e):
@@ -11792,7 +12019,7 @@ class _Alignments:
             if not e.is_a("IfcAlignment"):
                 continue
             curves = list(self.alignment_curves_of(e).values())
-            own = {r["entity"].id() for r in self.referents_of(e)}
+            own = {r["entity"].id() for r in self.referents_of(e) + self.events_of(e)}
             stayed = 0
             for pl in self.linear_placements(curves):
                 turned = [x for x in self.m.get_inverse(pl) if x.is_a("IfcLocalPlacement") and not pl.PlacesObject]  # put_along's turn
@@ -11817,7 +12044,7 @@ class _Alignments:
                 self.notes.append("%d elements stood along the alignment %r; they keep their places without it" % (stayed, _ifc_text(e.Name)))
             for r in [r for r in self.m.get_inverse(e) if r.is_a("IfcRelPositions") and r.RelatingPositioningElement == e]:
                 self.remove_relation(r)
-            for r in self.referents_of(e):
+            for r in self.referents_of(e) + self.events_of(e):
                 self.leave_object(r["entity"])
             for layout in self.alignment_layouts(e):
                 for one in self.alignment_nested(layout, "IfcAlignmentSegment"):
@@ -16888,6 +17115,11 @@ class _Insulation:
                         all(r.RelatingBuildingElement.id() in ids for r in self.m.get_inverse(c) if r.is_a("IfcRelCoversBldgElements")):
                     ids.add(c.id())
                     out.append(c)
+            if not flowing:  # a marking that another program placed elsewhere than in what it lies on (1.110.0)
+                for f in self.surface_features_of(e):
+                    if f.id() not in ids and self.movable(f) and not self.placed_in(f, e):
+                        ids.add(f.id())
+                        out.append(f)
         return out
 
     def tube(self, s, t):
@@ -22348,15 +22580,26 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         create_spatial puts an IfcSpatialZone under the project in IFC 4.3 too, and with a site, a road or another spatial structure element
             as parent, under the project and referenced there (zone_home); reference_elements takes zones.
         delete_elements names the tasks done under a plan of the waste or the maintenance that lose a part, too.
+
+    Since 1.109.0 (catalogue 1.94.0):
+        set_line_events {id, superelevation, width, edges}: where a road's crossfall and width change along an alignment (IfcReferent
+            SUPERELEVATIONEVENT and WIDTHEVENT), and its edges as lines of their own (IfcOffsetCurveByDistances); alignment_facts gives them as
+            events and edges, where there are any.
+        delete_elements writes each relationship that loses objects once (leave_lists), which makes it fast in a large model.
+
+    Since 1.110.0 (catalogue 1.95.0):
+        create_surface_feature {name, element, kind, faces, length, object_type, description}: a marking or another surface feature on an
+            element (IfcSurfaceFeature, IfcRelAdheresToElement, IFC 4.3), which moves, is copied and is deleted with the element.
     """
 
-    CREATES = ("create_wall", "create_line", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
+    CREATES = ("create_wall", "create_line", "create_surface_feature", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
     MAX_IDS = LIMITS["max_ids"]
     MAX_ROOMS = LIMITS["max_rooms"]
     MAX_OUTLINE = LIMITS["max_outline"]
+    MAX_FEATURE_FACES = LIMITS["max_feature_faces"]
     MAX_DEPTH = float(LIMITS["max_depth"])
     MAX_LAYERS_THICKNESS = float(LIMITS["max_layers_thickness"])
     MIN_WALL = LIMITS["min_wall_length"]
@@ -26850,6 +27093,9 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             for x in self.with_fillings(e):
                 if all(x.id() != y.id() for y in group):
                     group.append(x)
+        marked = next((x for e in group for x in [e] + self.borne(e) if x.is_a("IfcSurfaceFeature") or self.surface_features_of(x)), None)
+        if marked is not None:  # an arrow or a text would no longer say what it says (1.110.0)
+            raise DataspatiumError("%s is, or has, a marking on it, and a marking is not mirrored: remove the markings first, and draw them anew" % self.full_label(marked))
         inside, todo = set(), [e for e in group if e.is_a("IfcElementAssembly")]
         while todo:  # what an assembly given holds is mirrored with it, once
             for held in self.below(todo.pop()).values():
@@ -27043,7 +27289,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         ids = {e.id() for e in group}
         # What is placed in another one copied, and a door or a window of an opening copied, is copied with it.
         tops = [e for e in group if not any(y.id() != e.id() and self.placed_in(e, y) for y in group)
-                and not any(r.RelatingOpeningElement.id() in ids for r in (getattr(e, "FillsVoids", None) or ()))]
+                and not any(r.RelatingOpeningElement.id() in ids for r in (getattr(e, "FillsVoids", None) or ()))
+                and not any(r.RelatingElement.id() in ids for r in (getattr(e, "AdheresToElement", None) or ()))]
         for e in group:
             if not self.movable(e):
                 raise DataspatiumError("element %d has no local placement to copy" % e.id())
@@ -27284,6 +27531,20 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             if parts:
                 self.m.create_entity("IfcRelAggregates", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingObject=new, RelatedObjects=parts)
         self.copy_nested(e, new, copies, follow)
+        for r in list(getattr(new, "HasSurfaceFeatures", None) or ()):
+            self.remove_relation(r)  # copy_class let the copy have the original's markings, each of which adheres to one element
+        for f in self.surface_features_of(e):  # its markings (1.110.0): on the copy, where they are on e
+            if f.id() in copies:
+                continue
+            nf = self.copy_product(f, copies)
+            for r in list(getattr(nf, "AdheresToElement", None) or ()):
+                rest = [x for x in r.RelatedSurfaceFeatures if x != nf]
+                if rest:
+                    r.RelatedSurfaceFeatures = rest
+                else:
+                    self.remove_relation(r)
+            self.adhere(new, nf)
+            follow(f, nf)
         self.seat(new)
         return new
 
@@ -27530,6 +27791,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             x = todo.pop()
             for y in ([r.RelatedOpeningElement for r in (getattr(x, "HasOpenings", None) or ())]
                       + [r.RelatedBuildingElement for r in (getattr(x, "HasFillings", None) or ())]
+                      + [f for r in (getattr(x, "HasSurfaceFeatures", None) or ()) for f in (r.RelatedSurfaceFeatures or ())]
                       + [p for r in (getattr(x, "IsDecomposedBy", None) or ()) if r.is_a("IfcRelAggregates") for p in (r.RelatedObjects or ())]):
                 if y.id() != e.id() and y.id() not in out:
                     out[y.id()] = y
@@ -30183,7 +30445,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                     if f.RelatedBuildingElement.id() not in ids:
                         fillings.append(f.RelatedBuildingElement)
             ids |= {f.id() for f in fillings}
-            parts = list({p.id(): p for p in self.parts_of(e) + self.nested_of(e) + ([] if contents == "move" else self.coverings_of(e)) + self.ports_of(e) + self.structure_below(e) + self.resources_nested(e)
+            parts = list({p.id(): p for p in self.parts_of(e) + self.nested_of(e) + ([] if contents == "move" else self.coverings_of(e)) + self.surface_features_of(e) + self.ports_of(e) + self.structure_below(e) + self.resources_nested(e)
                           if p.id() not in ids}.values())
             ids |= {p.id() for p in parts}
             parts += [p for p in costs.get(eid, ()) if p.id() not in ids]
@@ -30218,7 +30480,9 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         self.leave_tasks(gone)
         self.note_done_tasks(gone)
         self.leave_histories(gone)
-        aims = [o for o in self.m.by_type("IfcObjective") if any(x in gone for r in self.objective_rels(o) for x in r.RelatedObjects)]
+        away = {x.id() for x in gone}
+        aims = [o for o in self.m.by_type("IfcObjective") if any(x.id() in away for r in self.objective_rels(o) for x in r.RelatedObjects)]
+        self.leave_lists(gone)
         for fid in going:
             try:
                 f = self.m.by_id(fid)
@@ -30239,6 +30503,33 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         self.sweep_left([i for i in left if i])
         self.drop_loose(loose)
         self.keep_objectives(aims)
+
+    # The lists of a relationship that IfcOpenShell and remove_object write anew for each object that goes.
+    RELATION_LISTS = ("RelatedObjects", "RelatedElements", "RelatedProducts", "RelatedCoverings", "RelatedSurfaceFeatures", "RelatedControlElements", "RealizingElements")
+
+    def leave_lists(self, gone):
+        """What goes taken out of the lists of the relationships it is in, each written once (1.109.0): one with the objects of a whole storey
+        was written anew for every object, so that the time grew with the number of objects that stay. A relationship that keeps nothing keeps
+        the last one that goes, which takes it away as before. One that nests ports in an object that goes is left as it is (remove_object)."""
+        import ifcopenshell.api.owner
+        order, rels = {e.id(): i for i, e in enumerate(gone)}, {}
+        for e in gone:
+            for r in self.m.get_inverse(e):
+                if r.is_a("IfcRelationship"):
+                    rels[r.id()] = r
+        for _, r in sorted(rels.items()):
+            if r.is_a("IfcRelNests") and r.RelatingObject.id() in order:
+                continue
+            for name in self.RELATION_LISTS:
+                held = getattr(r, name, None)
+                if not isinstance(held, tuple) or len(held) < 2:
+                    continue
+                stays = [x for x in held if x.id() not in order]
+                if len(stays) == len(held):
+                    continue
+                setattr(r, name, stays or [max(held, key=lambda x: order[x.id()])])
+                if stays and r.is_a() in ("IfcRelDefinesByType", "IfcRelAssociatesMaterial"):  # as IfcOpenShell's unassign_type and unassign_material do
+                    ifcopenshell.api.owner.update_owner_history(self.m, element=r)
 
     def labels_of(self, products, going):
         """The drawings' labels that name one of the products and nothing that stays (IfcRelAssignsToProduct), which go with it (1.78.0): a
@@ -30426,7 +30717,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         """The ids of what goes with an element or a space deleted without a choice for its contents."""
         out = {r.RelatedOpeningElement.id() for r in (getattr(e, "HasOpenings", None) or ())}
         out |= {f.RelatedBuildingElement.id() for r in (getattr(e, "HasOpenings", None) or ()) for f in (getattr(r.RelatedOpeningElement, "HasFillings", None) or ())}
-        return out | {x.id() for x in self.parts_of(e) + self.nested_of(e) + self.coverings_of(e) + self.ports_of(e)}
+        return out | {x.id() for x in self.parts_of(e) + self.nested_of(e) + self.coverings_of(e) + self.surface_features_of(e) + self.ports_of(e)}
 
     @staticmethod
     def counted(items):
@@ -32393,6 +32684,128 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             self.touch_old(product)
         self.notes.append("the line %r of %d points is %g m long and falls %g m, in %s" % (
             name, len(pts), round(sum(math.dist(a, b) for a, b in zip(pts, pts[1:])), 3), round(z0 - pts[-1][2], 3) + 0.0, self.home_label(home)))
+
+    # -- markings and other surface features (1.110.0)
+    FACE_FLAT = 0.001  # metres a corner may lie from its face's plane
+
+    def surface_features_of(self, e):
+        """The surface features that adhere to an element (IfcRelAdheresToElement, IFC 4.3), which cannot exist without it."""
+        return [f for r in (getattr(e, "HasSurfaceFeatures", None) or ()) for f in (r.RelatedSurfaceFeatures or ())]
+
+    def flat_face(self, given, i):
+        """create_surface_feature's face i as (its corners in metres, counter-clockwise seen from above where it is not upright, its area):
+        at least three corners apart from each other, in one plane, enclosing an area without crossing itself."""
+        from shapely.geometry import Polygon
+        what = "face %d" % (i + 1)
+        if not isinstance(given, (list, tuple)) or not 3 <= len(given) <= self.MAX_OUTLINE:
+            raise DataspatiumError("%s must be 3 to %d corners [x, y, z] in metres in the project's coordinates" % (what, self.MAX_OUTLINE))
+        for p in given:
+            if not isinstance(p, (list, tuple)) or len(p) != 3 or any(isinstance(c, bool) or not isinstance(c, (int, float)) or not math.isfinite(c) for c in p):
+                raise DataspatiumError("%s must have corners [x, y, z] in metres in the project's coordinates" % what)
+        pts = [tuple(float(c) for c in p) for p in given]
+        if len(pts) > 3 and math.dist(pts[0], pts[-1]) < 0.001:
+            pts.pop()  # closed as some programs write it
+        if any(math.dist(a, b) < 0.001 for a, b in zip(pts, pts[1:] + pts[:1])):
+            raise DataspatiumError("%s has two corners after each other less than 1 mm apart" % what)
+        o = pts[0]
+        near = [[c - k for c, k in zip(p, o)] for p in pts]
+        n = [sum(c) / 2.0 for c in zip(*[_cs_cross(a, b) for a, b in zip(near, near[1:] + near[:1])])]
+        area = math.sqrt(_cs_dot(n, n))
+        if area < 1e-6:
+            raise DataspatiumError("%s encloses no area" % what)
+        n = [c / area for c in n]
+        mid = [sum(c) / len(near) for c in zip(*near)]
+        off = max(abs(_cs_dot([c - k for c, k in zip(p, mid)], n)) for p in near)
+        if off > self.FACE_FLAT:
+            raise DataspatiumError("the corners of %s do not lie in one plane: one is %.3g m off; divide it into triangles" % (what, off))
+        x = _cs_unit([b - a for a, b in zip(near[0], near[1])])
+        y = _cs_cross(n, x)
+        if not Polygon([(_cs_dot(p, x), _cs_dot(p, y)) for p in near]).is_valid:
+            raise DataspatiumError("%s crosses itself" % what)
+        return (pts[::-1] if n[2] < -1e-6 else pts), area
+
+    @staticmethod
+    def joined_faces(faces):
+        """The numbers of the faces in groups that hang together by common corners, each group and all of them in their order."""
+        root = list(range(len(faces)))
+
+        def top(i):
+            while root[i] != i:
+                root[i] = root[root[i]]
+                i = root[i]
+            return i
+        seen = {}
+        for i, face in enumerate(faces):
+            for k in face:
+                a, b = top(seen.setdefault(k, i)), top(i)
+                root[max(a, b)] = min(a, b)
+        out = {}
+        for i in range(len(faces)):
+            out.setdefault(top(i), []).append(i)
+        return list(out.values())
+
+    def op_create_surface_feature(self, op):
+        """A marking or another surface feature on an element (1.110.0, IFC 4.3), such as a road's lane line or symbol: an IfcSurfaceFeature
+        with a ref and the PredefinedType `kind`, its shape the flat `faces` (rings of [x, y, z] in metres in the project's coordinates),
+        as an IfcShellBasedSurfaceModel with a shell for each group of faces that hang together. It adheres to `element`
+        (IfcRelAdheresToElement), whose place it is placed in and with which it moves, is copied and goes, and is by the standard in no
+        spatial container of its own. Its area is counted on the faces; `length`, the length painted, is written as given."""
+        import ifcopenshell.guid
+        if _ifc_declaration(self.schema_def(), "IfcRelAdheresToElement") is None:
+            raise DataspatiumError("create_surface_feature needs IFC 4.3: %s has no markings that adhere to an element" % self.m.schema)
+        name = str(op.get("name") or "").strip()[:self.IFC_TEXT]
+        if not name:
+            raise DataspatiumError("a surface feature needs a name")
+        host = self.entity(op.get("element"))
+        if not host.is_a("IfcElement") or host.is_a("IfcFeatureElement"):
+            raise DataspatiumError("element is what the feature lies on, an element such as a pavement or a slab, not %s" % self.full_label(host))
+        if _cs_placement(getattr(host, "ObjectPlacement", None)) is None:
+            raise DataspatiumError("the placement of %s cannot be followed, so nothing can be placed on it" % self.full_label(host))
+        said = {k: str(op.get(k) or "").strip()[:self.IFC_TEXT] or None for k in ("description", "object_type")}
+        kind = str(op.get("kind") or "").strip().upper()
+        if not kind:
+            raise DataspatiumError("kind says what the feature is, such as LINEMARKING")
+        length = None if op.get("length") is None else _cs_num(op, "length", positive=True)
+        given = op.get("faces")
+        if not isinstance(given, (list, tuple)) or not 1 <= len(given) <= self.MAX_FEATURE_FACES:
+            raise DataspatiumError("faces must be 1 to %d faces, each a list of corners [x, y, z]" % self.MAX_FEATURE_FACES)
+        got = [self.flat_face(f, i) for i, f in enumerate(given)]
+        x0, y0, z0 = got[0][0][0]
+        points, faces = {}, []  # corners within a tenth of a millimetre are one
+        for pts, _ in got:
+            near = [tuple(c - k for c, k in zip(p, (x0, y0, z0))) for p in pts]
+            faces.append([tuple(round(c, 4) + 0.0 for c in p) for p in near])
+            for key, p in zip(faces[-1], near):
+                points.setdefault(key, tuple(self.u(c) for c in p))
+        e = self.root("IfcSurfaceFeature", name)
+        e.Description, e.ObjectType = said["description"], said["object_type"]
+        self.predefined(e, kind)
+        e.ObjectPlacement = self.project_placement(host.ObjectPlacement, x0, y0, z0)
+        corners = {k: self.point(*p) for k, p in points.items()}
+        shells = [self.m.createIfcOpenShell([self.m.createIfcFace([self.m.createIfcFaceOuterBound(self.m.createIfcPolyLoop([corners[k] for k in faces[i]]), True)]) for i in group])
+                  for group in self.joined_faces(faces)]
+        e.Representation = self.m.createIfcProductDefinitionShape(None, None, [self.m.createIfcShapeRepresentation(
+            self.body(), "Body", "SurfaceModel", [self.m.createIfcShellBasedSurfaceModel(shells)])])
+        self.adhere(host, e)
+        self.register(e, self.container(host))
+        self.touch_old(host)
+        area = sum(a for _, a in got)
+        values = {"Area": ("area", area)}
+        if length is not None:
+            values["Length"] = ("length", length)
+        self.write_qto(e, "Qto_SurfaceFeatureBaseQuantities", values)
+        self.notes.append("%r lies on %s with an area of %g m² in %d %s" % (name, self.element_label(host), round(area, 3), len(shells), "part" if len(shells) == 1 else "parts"))
+
+    def adhere(self, host, e):
+        """Let the surface feature e adhere to host, in the relationship host has or a new one."""
+        import ifcopenshell.guid
+        rel = next(iter(getattr(host, "HasSurfaceFeatures", None) or ()), None)
+        if rel is None:
+            rel = self.m.create_entity("IfcRelAdheresToElement", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingElement=host, RelatedSurfaceFeatures=[e])
+            self.register(rel, ref=False)
+        elif e not in rel.RelatedSurfaceFeatures:
+            rel.RelatedSurfaceFeatures = list(rel.RelatedSurfaceFeatures) + [e]
+        return rel
 
     def op_create_dimension(self, op):
         """A measurement written into the model as a dimension that other programs draw, as Bonsai writes one: an IfcAnnotation with a
@@ -39755,7 +40168,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             if self.kind_of(decl, bound):
                 raise DataspatiumError("an %s cannot be made alone: %s" % (cls, why))
         if cls == "IfcSurfaceFeature" and _ifc_declaration(self.schema_def(), "IfcRelAdheresToElement") is not None:
-            raise DataspatiumError("an IfcSurfaceFeature cannot be made alone in %s: it adheres to one element (IfcRelAdheresToElement)" % self.m.schema)
+            raise DataspatiumError("an IfcSurfaceFeature cannot be made alone in %s: it adheres to one element (IfcRelAdheresToElement); create_surface_feature makes it on one" % self.m.schema)
         if cls.endswith("Case"):
             raise DataspatiumError("%s wants a material layer or profile usage and is deprecated; give %s" % (cls, re.sub("(Standard|Elemented)Case$", "", cls)))
         import ifcopenshell.util.attribute as at
