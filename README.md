@@ -1095,6 +1095,8 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Quantities taken off stay off** (1.102.0): the base quantities that `remove_psets` and `remove_properties` take off an element are not written again
   after the steps of the same change set, unless `compute_quantities` asks for them.
 - **Sides that face the wrong way** (1.102.0): `rebuild_as_extrusion` turns the sides of a shape alike before it reads it as a prism.
+- **A setback line round every side** (1.103.0): it keeps a side's distance also where the plot comes back across a notch, and leaves no thin spike
+  along a side without a distance.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

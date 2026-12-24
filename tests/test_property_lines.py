@@ -6,6 +6,7 @@ Skipped without IfcOpenShell:
     uv run --no-project --with ifcopenshell --with ifc5d python -I -m unittest discover -s tests
 """
 import importlib.util
+import math
 import os
 import sys
 import unittest
@@ -34,6 +35,32 @@ class PropertyLineTest(unittest.TestCase):
     @staticmethod
     def corners(cs, e):
         return cs.property_corners(e)[0]
+
+    def test_no_side_is_forgotten_and_no_spike_left(self):
+        """Some 300 made-up plots, always the same: every side keeps its distance, also across a notch of the plot, and no thin spike
+        runs along a side without a distance (1.103.0)."""
+        import random
+        from shapely.geometry import LineString, Polygon
+        (_, cs), rnd, plots = made([dict(LINE, outline=PLOT)]), random.Random(2047), []
+        plots.append(([[35.304, 2.799], [10.473, 26.848], [-35.002, 27.345], [-18.522, -4.181], [-9.427, -21.347], [24.8, -40.043]], [5.9, 0.6, 7.9, 0, 3.3]))
+        while len(plots) < 300:
+            turns = sorted(rnd.uniform(0, 2 * math.pi) for _ in range(rnd.randint(4, 8)))
+            ring = [[round(rnd.uniform(15, 45) * math.cos(a), 3), round(rnd.uniform(15, 45) * math.sin(a), 3)] for a in turns]
+            plot = Polygon(ring)
+            if plot.is_valid and plot.area > 300 and plot.exterior.is_ccw:
+                same = round(rnd.uniform(0.3, 9), 1)
+                plots.append((ring, [same if len(plots) % 5 == 0 else rnd.choice([0, round(rnd.uniform(0.3, 9), 1)]) for _ in cs.boundary_sides(ring)]))
+        for ring, distances in plots:
+            with self.subTest(ring=ring, distances=distances):
+                sides = cs.boundary_sides(ring)
+                for out in cs.setback_rings(ring, distances):
+                    area = Polygon(out)
+                    self.assertTrue(area.is_valid)
+                    self.assertGreater(min(area.distance(LineString(s)) - d for s, d in zip(sides, distances)), -0.002)
+                    for a, p, b in zip(out[-1:] + out[:-1], out, out[1:] + out[:1]):
+                        if min(math.dist(p, q) for q in ring) > 0.01:
+                            turn = abs(math.atan2((a[0] - p[0]) * (b[1] - p[1]) - (a[1] - p[1]) * (b[0] - p[0]), (a[0] - p[0]) * (b[0] - p[0]) + (a[1] - p[1]) * (b[1] - p[1])))
+                            self.assertGreater(turn, math.radians(0.5), p)
 
     def test_a_setback_line_follows(self):
         for schema in SCHEMAS:

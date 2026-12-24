@@ -42,7 +42,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.102.0"
+__version__ = "1.103.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -21776,6 +21776,9 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         volumes also with a later kernel (_caps_back), and compute_quantities measures cylinders and cones of CSG (_csg_copy). Quantities that
         remove_psets and remove_properties took off are not written again after the steps (not_taken), and rebuild_as_extrusion reads
         a shape with sides that face the wrong way (faced_alike).
+
+    Since 1.103.0: a setback line keeps every side's distance also across a notch of the plot, without a thin spike along a side with none
+        (setback_rings).
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
@@ -33023,7 +33026,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         at = lambda p, n, d: (p[0] + n[0] * d, p[1] + n[1] * d)  # noqa: E731
         for (a, b, u, n, d), (_, _, v, m, e) in zip(runs, runs[1:] + runs[:1]):
             if d > 0:
-                bands.append(Polygon([a, b, at(b, n, d), at(a, n, d)]))
+                bands.append(Polygon([at(a, n, -d), at(b, n, -d), at(b, n, d), at(a, n, d)]))  # on both sides: the plot may come back round a notch
             most, across, meet = max(d, e), u[0] * v[1] - u[1] * v[0], None
             if not most > 0:
                 continue
@@ -33031,7 +33034,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 p = ((v[0] * d - u[0] * e) / across, (v[1] * d - u[1] * e) / across)
                 meet = at(b, p, 1.0) if math.hypot(*p) <= self.SETBACK_REACH * most else None
             if meet is not None and not (circles and across > 0):  # where the boundary turns inward its sides' own bands meet, and an arc's tangent would cut off more
-                kite = MultiPoint([b, at(b, n, d), meet, at(b, m, e)]).convex_hull
+                over = [at(p, w, -0.01) for w, o in ((n, d), (m, e)) if not o > 0 and across > 0 for p in (b, meet)]  # a side without a distance: past it, or a thin spike is left along it
+                kite = MultiPoint([b, at(b, n, d), meet, at(b, m, e)] + over).convex_hull
                 if kite.geom_type == "Polygon":
                     bands.append(kite)
             if abs(d - e) > 0.001 or (meet is None and abs(math.atan2(across, u[0] * v[0] + u[1] * v[1])) > 1e-3):
