@@ -22575,6 +22575,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         set_line_events {id, superelevation, width, edges}: where a road's crossfall and width change along an alignment (IfcReferent
             SUPERELEVATIONEVENT and WIDTHEVENT), and its edges as lines of their own (IfcOffsetCurveByDistances); alignment_facts gives them as
             events and edges, where there are any.
+        delete_elements writes each relationship that loses objects once (leave_lists), which makes it fast in a large model.
     """
 
     CREATES = ("create_wall", "create_line", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
@@ -30445,7 +30446,9 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         self.leave_tasks(gone)
         self.note_done_tasks(gone)
         self.leave_histories(gone)
-        aims = [o for o in self.m.by_type("IfcObjective") if any(x in gone for r in self.objective_rels(o) for x in r.RelatedObjects)]
+        away = {x.id() for x in gone}
+        aims = [o for o in self.m.by_type("IfcObjective") if any(x.id() in away for r in self.objective_rels(o) for x in r.RelatedObjects)]
+        self.leave_lists(gone)
         for fid in going:
             try:
                 f = self.m.by_id(fid)
@@ -30466,6 +30469,33 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         self.sweep_left([i for i in left if i])
         self.drop_loose(loose)
         self.keep_objectives(aims)
+
+    # The lists of a relationship that IfcOpenShell and remove_object write anew for each object that goes.
+    RELATION_LISTS = ("RelatedObjects", "RelatedElements", "RelatedProducts", "RelatedCoverings", "RelatedSurfaceFeatures", "RelatedControlElements", "RealizingElements")
+
+    def leave_lists(self, gone):
+        """What goes taken out of the lists of the relationships it is in, each written once (1.109.0): one with the objects of a whole storey
+        was written anew for every object, so that the time grew with the number of objects that stay. A relationship that keeps nothing keeps
+        the last one that goes, which takes it away as before. One that nests ports in an object that goes is left as it is (remove_object)."""
+        import ifcopenshell.api.owner
+        order, rels = {e.id(): i for i, e in enumerate(gone)}, {}
+        for e in gone:
+            for r in self.m.get_inverse(e):
+                if r.is_a("IfcRelationship"):
+                    rels[r.id()] = r
+        for _, r in sorted(rels.items()):
+            if r.is_a("IfcRelNests") and r.RelatingObject.id() in order:
+                continue
+            for name in self.RELATION_LISTS:
+                held = getattr(r, name, None)
+                if not isinstance(held, tuple) or len(held) < 2:
+                    continue
+                stays = [x for x in held if x.id() not in order]
+                if len(stays) == len(held):
+                    continue
+                setattr(r, name, stays or [max(held, key=lambda x: order[x.id()])])
+                if stays and r.is_a() in ("IfcRelDefinesByType", "IfcRelAssociatesMaterial"):  # as IfcOpenShell's unassign_type and unassign_material do
+                    ifcopenshell.api.owner.update_owner_history(self.m, element=r)
 
     def labels_of(self, products, going):
         """The drawings' labels that name one of the products and nothing that stays (IfcRelAssignsToProduct), which go with it (1.78.0): a

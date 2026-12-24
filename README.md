@@ -1121,6 +1121,7 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Crossfall, width and edges along a line** (1.109.0, catalogue 1.94.0): `set_line_events` writes where a road's crossfall and width change along an
   alignment (IfcReferent SUPERELEVATIONEVENT and WIDTHEVENT with the standard's sets), and draws its edges as alignments of their own
   (IfcOffsetCurveByDistances), which follow the events and the line. `ChangeSet.alignment_facts` gives them as `events` and `edges`.
+  `delete_elements` writes each relationship once, so that many parts go as fast from a large model as from a small one.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
