@@ -926,7 +926,7 @@ class VolumeTest(Close):
         unit = ifcopenshell.util.unit.calculate_unit_scale(model)
         point = lambda *c: model.createIfcCartesianPoint(tuple(float(v) for v in c))  # noqa: E731
         up, at = model.createIfcDirection((0.0, 0.0, 1.0)), [v / unit for v in at]
-        tool = lambda c: model.createIfcExtrudedAreaSolid(model.createIfcCircleProfileDef("AREA", None, None, 0.8 / unit), model.createIfcAxis2Placement3D(point(*c)), up, 8.0 / unit)  # noqa: E731
+        tool = lambda c: model.createIfcExtrudedAreaSolid(model.createIfcCircleProfileDef("AREA", None, model.createIfcAxis2Placement2D(point(0, 0)), 0.8 / unit), model.createIfcAxis2Placement3D(point(*c)), up, 8.0 / unit)  # noqa: E731
         body = next(r for r in e.Representation.Representations if r.RepresentationIdentifier == "Body")
         if not voids:
             local = core._cs_at(core._cs_invert(core._cs_placement(e.ObjectPlacement)), at)
