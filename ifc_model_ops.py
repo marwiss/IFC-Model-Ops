@@ -43759,14 +43759,17 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             return
         found = {rec["_storey"].id(): rec for rec in _ifc_topology(self.m, places=list(storeys.values()), shapes=True)}
         for sid, s in storeys.items():
-            place = "storey %s" % _ifc_text(s.Name) if s.is_a("IfcBuildingStorey") else "%s %s" % (s.is_a(), _ifc_text(s.Name))
+            storey = s.is_a("IfcBuildingStorey")
+            place = _ifc_text(s.Name) if storey else "%s %s" % (s.is_a(), _ifc_text(s.Name))
             rec = found.get(sid)
             mine = [w for w, at in walls if at == sid]
             why = ("the app could not read its walls" if rec is None else "%d of its walls could not be read" % rec["unread"] if rec["unread"]
                    else "%d wall ends stand open" % len(rec["dangles"]) if rec["dangles"] else "its walls enclose no room" if not rec["closed"] else None)
             if why is not None:
-                self.note_once("IsExternal was left out on the walls of %s that the change set made or changed, and on their doors and windows: "
-                          "%s, so the app cannot tell outside from inside" % (place, why))
+                self.note_once(("IsExternal was left out on the walls of storey %s that the change set made or changed, and on their doors and windows: "
+                                "%s, so the app cannot tell outside from inside" if storey else
+                                "IsExternal was left out on the walls of %s that the change set made or changed, and on their doors and windows: "
+                                "%s, so the app cannot tell outside from inside") % (place, why))
                 continue
             outer = {x["wall"] for x in rec["external"]}
             inner = {w for room in rec["rooms"] for w in room["walls"]} - outer
@@ -43779,7 +43782,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 for f in self.fillings(w):
                     self.set_external(f, value)
             if alone:
-                self.note_once("IsExternal was left out on walls %s of %s: they bound no room" % (", ".join(self.element_label(w) for w in alone), place))
+                self.note_once(("IsExternal was left out on walls %s of storey %s: they bound no room" if storey else "IsExternal was left out on walls %s of %s: they bound no room") % (", ".join(self.element_label(w) for w in alone), place))
 
     # ==== repair of what other programs wrote (catalogue 1.48.0, P-301): begin ===================================================
     # Each operation says what it found, what it changed and what it left, in the notes and as a record in `repairs`; what cannot be
