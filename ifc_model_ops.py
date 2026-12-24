@@ -42,7 +42,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.103.0"
+__version__ = "1.104.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -14216,14 +14216,16 @@ class _Pipes:
         pl = port.ObjectPlacement
         self.set_local(pl, _cs_compose(_cs_invert(_cs_placement(pl.PlacementRelTo)), [x, y, z, _cs_placement(pl)[3]]))
 
-    def flow_port(self, e, name, point, flow="NOTDEFINED", system=None, way=None):
+    def flow_port(self, e, name, point, flow="NOTDEFINED", system=None, way=None, size=None):
         """A port of an element at a point of the project's coordinates (metres), as create_port makes one, without a ref, and turned as
-        aim_port turns it, by the way given or the element's own (port_way)."""
+        aim_port turns it, by the way given or the element's own (port_way). Its sizes (port_measures) are those of `size`, (a section, the
+        segment that has it), or of the element's own section."""
         import ifcopenshell.guid
         port = self.root("IfcDistributionPort", name)
         port.FlowDirection = flow
         if self.m.schema != "IFC2X3":
-            port.PredefinedType = self.port_kind(e)
+            kind = self.port_kind(e)
+            port.PredefinedType = self.port_kind(size[1]) if kind == "NOTDEFINED" and size else kind  # a valve's is its pipe's
             port.SystemType = system or "NOTDEFINED"
         world = _cs_placement(e.ObjectPlacement)
         at = _cs_at(_cs_invert(world), [self.u(c) for c in point])
@@ -14231,7 +14233,137 @@ class _Pipes:
         self.register(port, self.container(e), ref=False)
         self.nest_port(e, port)
         self.aim_port(port, way or self.port_way(e, point))
+        self.write_measures(port, self.port_measures(port, size[0] if size else self.flow_section(e)))
         return port
+
+    # -- the sizes of the ports along a run (P-2061, 1.104.0)
+    PORT_SIZES = {"PIPE": ("Pset_DistributionPortTypePipe", ("NominalDiameter", "InnerDiameter", "OuterDiameter")),
+                  "DUCT": ("Pset_DistributionPortTypeDuct", ("NominalWidth", "NominalHeight", "NominalThickness"))}
+    # The steps besides resize_run that may give a segment another section, and the fields that name what they change.
+    SIZING_STEPS = {"edit_element": "id", "edit_type": "id", "update_type": "id", "change_type": "ids"}
+
+    def flow_section(self, e):
+        """The section (section) of an element drawn with one round or rectangular profile, also through its type's map; None for
+        another form. It reads the profile alone, so it is quick."""
+        reps = [r for r in (e.Representation.Representations if getattr(e, "Representation", None) else ()) if (r.RepresentationIdentifier or "") == "Body"]
+        items = list(reps[0].Items or ()) if len(reps) == 1 else []
+        if len(items) == 1 and items[0].is_a("IfcMappedItem"):
+            t = items[0].MappingTarget
+            if any(abs(float(v) - 1.0) > 1e-9 for v in (getattr(t, k, None) for k in ("Scale", "Scale2", "Scale3")) if v is not None):
+                return None
+            items = list(items[0].MappingSource.MappedRepresentation.Items or ())
+        found = {}
+        for item in items:
+            while item.is_a("IfcBooleanClippingResult"):
+                item = item.FirstOperand
+            if not item.is_a("IfcSweptAreaSolid"):
+                return None
+            found[item.SweptArea.id()] = item.SweptArea
+        if len(found) != 1:
+            return None
+        try:
+            return self.section(next(iter(found.values())), "")
+        except DataspatiumError:
+            return None
+
+    def port_measures(self, port, s):
+        """What the standard's set for a port of this kind says of a section s, {property: value in the file's units}: a pipe's outer and
+        inner diameter; a duct's width or diameter, height and thickness. Only what the drawing says: a pipe's nominal size, or an inner
+        size of a full profile, is not known. {} for other ports."""
+        kind = str(getattr(port, "PredefinedType", None) or "")
+        if s is None or kind not in self.PORT_SIZES or self.m.schema == "IFC2X3":
+            return {}
+        out = {}
+        if kind == "DUCT":
+            out = {"NominalWidth": 2.0 * s["x"]}
+            if not s["round"]:
+                out["NominalHeight"] = 2.0 * s["y"]
+            if s["wall"]:
+                out["NominalThickness"] = s["wall"]
+        elif s["round"]:
+            out = {"OuterDiameter": 2.0 * s["x"]}
+            if s["wall"]:
+                out["InnerDiameter"] = 2.0 * (s["x"] - s["wall"])
+        return {k: round(self.u(v), 9) for k, v in out.items()}
+
+    def write_measures(self, port, values):
+        """port_measures written in the port's own set; a value None takes the property away, and the set with the last one."""
+        import ifcopenshell.api.pset
+        if not values:
+            return
+        name, _ = self.PORT_SIZES[port.PredefinedType]
+        known = _cs_pset_templates(getattr(self.m, "schema_identifier", None) or self.m.schema).get(name.lower())
+        names = {t.Name for t in (known.HasPropertyTemplates or ())} if known is not None else set()
+        values = {k: v for k, v in values.items() if k in names}
+        if not values:
+            return
+        pset = self.own_set(port, name)
+        if all(p.Name in values and values[p.Name] is None for p in (pset.HasProperties or ())) and not any(v is not None for v in values.values()):
+            ifcopenshell.api.pset.remove_pset(self.m, product=port, pset=pset)
+            return
+        ifcopenshell.api.pset.edit_pset(self.m, pset=pset, properties=values, should_purge=True)
+
+    def ports_sized(self, segments):
+        """The ports whose set gives sizes, on these segments and on the fittings they meet: {port id: (segment, whether the port is on a
+        fitting, port_measures as they are now)}, for renew_sizes after a change of the section."""
+        import ifcopenshell.util.element as el
+        out = {}
+        for e in segments if self.m.schema != "IFC2X3" else ():
+            theirs = [(p, False) for p in self.own_ports(e)] + [(q, True) for _, q, o in self.flow_links(e) if o.is_a("IfcFlowFitting")]
+            s = None
+            for p, met in theirs:
+                kind = str(getattr(p, "PredefinedType", None) or "")
+                if kind in self.PORT_SIZES and el.get_pset(p, self.PORT_SIZES[kind][0]):
+                    s = s or self.flow_section(e)
+                    out[p.id()] = (e, met, self.port_measures(p, s))
+        return out
+
+    def renew_sizes(self, before, remade=()):
+        """The sizes on the ports of ports_sized after the change: what said the old section says the new one, on a segment and on the
+        fittings made anew (remade, their ids). A value that said something else is another's, and is left and told of."""
+        import ifcopenshell.util.element as el
+        for i, (e, met, old) in before.items():
+            try:
+                port = self.m.by_id(i)
+                owner = self.port_owner(port)
+                new = self.port_measures(port, self.flow_section(e))
+            except RuntimeError:  # gone with what the step took away
+                continue
+            if new == old or owner is None or met and owner.id() not in remade:
+                continue
+            name, keys = self.PORT_SIZES[port.PredefinedType]
+            have, write, kept = el.get_pset(port, name) or {}, {}, []
+            same = lambda a, b: isinstance(a, (int, float)) and b is not None and abs(a - b) <= 1e-6 * max(abs(a), abs(b))  # noqa: E731
+            for k in keys:
+                if k not in have or same(have[k], new.get(k)) or k in old and old[k] == new.get(k):
+                    continue
+                if same(have[k], old.get(k)):
+                    write[k] = new.get(k)
+                else:
+                    kept.append(k)
+            if write:  # what the old section did not have, such as a height, comes with the new one
+                write.update({k: v for k, v in new.items() if k not in old and k not in have})
+                self.write_measures(port, write)
+                self.touch(owner)
+            if kept:
+                self.note_once("%s keeps %s in %s, which did not say its old section; see that it is right for the new one" % (self.port_label(port), _ifc_list(kept, 3), name))
+
+    def step_segments(self, name, op):
+        """The flow segments whose section a step of SIZING_STEPS may change: those it names, and those of the types it names."""
+        import ifcopenshell.util.element as el
+        key = self.SIZING_STEPS.get(name)
+        if key is None or self.m.schema == "IFC2X3" or not self.m.by_type("IfcDistributionPort"):
+            return []
+        given, out = op.get(key), {}
+        for x in given if isinstance(given, (list, tuple)) else [given]:
+            try:
+                x = self.entity(x)
+            except DataspatiumError:  # the step itself says what is wrong
+                continue
+            for e in el.get_types(x) if x.is_a("IfcTypeProduct") else [x]:
+                if e.is_a("IfcFlowSegment"):
+                    out[e.id()] = e
+        return list(out.values())
 
     def nest_port(self, e, port):
         import ifcopenshell.guid
@@ -14310,7 +14442,8 @@ class _Pipes:
             port = self.flow_port(run["e"], self.end_name(run, point), point, flow, system)
         way = self.port_way(run["e"], point)
         self.aim_port(port, way)
-        mine = self.flow_port(fitting, name, point, self.OTHER_WAY.get(port.FlowDirection or "", "NOTDEFINED"), getattr(port, "SystemType", None), ([-c for c in way[0]], way[1]) if way else None)
+        mine = self.flow_port(fitting, name, point, self.OTHER_WAY.get(port.FlowDirection or "", "NOTDEFINED"), getattr(port, "SystemType", None), ([-c for c in way[0]], way[1]) if way else None,
+                              (self.flow_section(run["e"]), run["e"]))
         self.link_ports(port, mine)
 
     # -- the segments that go with what they are connected to (P-974, 1.82.0)
@@ -15726,7 +15859,7 @@ class _Networks:
             part = (run, new)[n]
             way = self.port_way(part["e"], point)
             if mine is None:
-                mine = self.flow_port(x, name, point, self.OTHER_WAY.get(port.FlowDirection or "", "NOTDEFINED"), getattr(port, "SystemType", None), ([-c for c in way[0]], way[1]))
+                mine = self.flow_port(x, name, point, self.OTHER_WAY.get(port.FlowDirection or "", "NOTDEFINED"), getattr(port, "SystemType", None), ([-c for c in way[0]], way[1]), (self.flow_section(part["e"]), part["e"]))
             self.agree(port, mine)
             self.fit_ports(port, mine)
             self.aim_port(port, way)
@@ -15994,6 +16127,7 @@ class _Networks:
         parties = set().union(*(self.answering(e) for e in given))
         every, stops = self.reach_out(given, extent) if extent != "given" else (given, [])
         self.may_change([e for e in every if e.id() not in named], parties, self.THEIRS)
+        before = self.ports_sized(every)
         first = self.run_profile(shape)
         new, sized = self.section(first, "the new section"), {}
         self.drop(first)
@@ -16062,6 +16196,7 @@ class _Networks:
                 if step > 4.0 * gap:
                     more = {"length": round(max(0.1, 4.0 * step), 6)}
             self.remake(x, kind, links, more, stubs)
+        self.renew_sizes(before, again)
         for _, _, p in sized.values():
             self.drop(p)
         self.still_meet(meets)
@@ -16115,7 +16250,7 @@ class _Networks:
         cls, typ = self.fitting_class({}, e)
         f = self.new_fitting({}, "transition", e, cls, typ, got, False)
         self.fit_port(f, run, port, at, "Out")
-        mine = self.flow_port(f, "In", point, self.OTHER_WAY.get(far.FlowDirection or "", "NOTDEFINED"), getattr(far, "SystemType", None), (d, x))
+        mine = self.flow_port(f, "In", point, self.OTHER_WAY.get(far.FlowDirection or "", "NOTDEFINED"), getattr(far, "SystemType", None), (d, x), (self.section(old, ""), e))
         self.link_ports(far, mine)
         self.insulate_like(f, e)
         return f
@@ -21800,6 +21935,10 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
     Since 1.103.0 (catalogue 1.88.0): operation of create_opening and swap_fill, how a door without a type that says it opens (door_operation), and
         create_opening's side also without a type; a setback line keeps every side's distance also across a notch of the plot, without a thin spike along a side with none
         (setback_rings).
+
+    Since 1.104.0 (catalogue 1.89.0): the ports that create_element, create_fitting, split_segment, insert_in_segment, resize_run and create_port
+        make at the ends of pipes and ducts carry their sizes in the standard's sets (port_measures), and the steps that change the
+        section keep them up to date (renew_sizes).
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
@@ -35395,6 +35534,13 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             if at is not None:
                 self.aim_port(port, self.port_way(e, [c * self.scale for c in _cs_placement(port.ObjectPlacement)[3]]))
         self.register(port, self.container(e))
+        if any(e.is_a(c) for c in self.RUN_CLASSES):
+            try:
+                run = self.mapped_run(e) or self.world_run(e)
+            except DataspatiumError:
+                run = None
+            if run is not None and self.port_end(run, port) is not None:  # beside the line it is a branch, whose size the element does not say
+                self.write_measures(port, self.port_measures(port, self.flow_section(e)))
         if self.m.schema == "IFC2X3":
             rel = self.m.create_entity("IfcRelConnectsPortToElement", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingPort=port, RelatedElement=e)
             self.register(rel, ref=False)
@@ -43807,7 +43953,10 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 with self.deriving(self.steps_done + 1):
                     self._now = self.steps_done + 1
                     given = self.checked_fields(self.as_named(op), name)
+                    before = self.ports_sized(self.step_segments(name, given))
                     fn(given)
+                    if before:
+                        self.renew_sizes(before)
                     self.unused_fields(given, name)
                     self.owner_copies(mark["top"])
             except DataspatiumError as exc:
