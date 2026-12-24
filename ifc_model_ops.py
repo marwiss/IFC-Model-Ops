@@ -11970,7 +11970,7 @@ class _Alignments:
         cuts = sorted(float(d) for d in given)
         whole = getattr(e, "Representation", None) is None and e.is_a("IfcElement") and bool(self.direct_parts(e))
         parts = self.direct_parts(e) if whole else [e]
-        runs = [self.along_run(p) for p in parts]
+        runs = [self.split_run(p) for p in parts]
         if any(r["alignment"] != runs[0]["alignment"] for r in runs):
             raise DataspatiumError("the parts of %s lie along different lines, so one distance does not cut them all; cut them one by one" % self.element_label(e))
         start, end = min(r["from"] for r in runs), max(r["to"] for r in runs)
@@ -12009,7 +12009,7 @@ class _Alignments:
         self.m.create_entity("IfcRelAggregates", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingObject=new, RelatedObjects=parts)
         return new
 
-    def along_run(self, e):
+    def split_run(self, e):
         """swept_along of an element split_along can cut, with its alignment; refused for another."""
         swept = self.swept_along(e) if e.is_a("IfcElement") else None
         if swept is None:
