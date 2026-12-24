@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.101.0",
+  "catalogue": "1.103.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -25,7 +25,7 @@
     "max_referents": {"value": 1000, "unit": "count", "applies": "both", "where": "set_stationing: referents; set_line_events: superelevation and width, each"},
     "max_faces": {"value": 100000, "unit": "count", "applies": "both", "where": "set_face_style: the faces named in one step"},
     "max_along": {"value": 2000, "unit": "count", "applies": "both", "where": "array_along: count, the original included"},
-    "max_cross_sections": {"value": 500, "unit": "count", "applies": "both", "where": "create_element: shape.alignment.sections"},
+    "max_cross_sections": {"value": 500, "unit": "count", "applies": "both", "where": "create_element: shape.alignment.sections; edit_sections and grade_terrain: sections"},
     "max_feature_faces": {"value": 5000, "unit": "count", "applies": "both", "where": "create_surface_feature: faces"},
     "max_winders": {"value": 20, "unit": "count", "applies": "both", "where": "create_element and edit_element: the winding steps of a turn (stair.winders)"},
     "max_spiral": {"value": 1080, "unit": "deg", "applies": "both", "where": "create_element and edit_element: how far a spiral stair turns (stair.spiral.angle)"},
@@ -6628,7 +6628,7 @@
       "ref": "none",
       "server": true,
       "summary": "Form a terrain (IfcGeographicElement TERRAIN) under and beside a road along a line.",
-      "description": "Form the ground of a terrain (id: create_terrain's ref, or the id or GlobalId of an IfcGeographicElement TERRAIN whose body is one triangulated surface) along a line, in place: it keeps its GlobalId. The line is alignment (an IfcAlignment's name, ref, id or GlobalId, IFC 4.3, with heights), or path ([[x, y, z]] in metres in the project's coordinates, for a drive or a ditch in IFC4 too); give one of them. section [[x, y]] is the ground across the line, metres to the left of it and metres over it, such as the underside of a road's lowest layer, [[-4.2, -0.7], [0, -0.6], [4.2, -0.7]]; its points lie apart across the line. The ground lies as the section from the distance from to the distance to along the line (metres; null: the whole line), and from the section's edges, and past both its ends, a slope of slope (rise over run, 0.667 for 1:1.5) goes up where the ground is higher and down where it is lower, until it meets it. The ground inside is laid anew, a row of points every two metres, against the ground that is left, so that the surface stays closed; outside it the terrain is as it was. The road itself is not made: sweep its layers with create_element's shape.alignment. A note gives the volumes taken away and filled, in all and for the road's own stretch without the slopes past its ends; earthworks true writes them in IFC 4.3 as cut_terrain does, an IfcEarthworksCut and an IfcEarthworksFill with their volumes. Refused where the terrain does not reach, or its ground is taken away (from and to give another stretch), where a slope does not meet the ground within 50 metres, and where a bend is tighter than the road and its slopes are wide.",
+      "description": "Form the ground of a terrain (id: create_terrain's ref, or the id or GlobalId of an IfcGeographicElement TERRAIN whose body is one triangulated surface) along a line, in place: it keeps its GlobalId. The line is alignment (an IfcAlignment's name, ref, id or GlobalId, IFC 4.3, with heights), or path ([[x, y, z]] in metres in the project's coordinates, for a drive or a ditch in IFC4 too); give one of them. section [[x, y]] is the ground across the line, metres to the left of it and metres over it, such as the underside of a road's lowest layer, [[-4.2, -0.7], [0, -0.6], [4.2, -0.7]]; its points lie apart across the line. sections (1.103.0) is given in its place where the road widens or leans: 2 to 500 {distance, outline}, metres along the line, rising, and the ground across it there, points like those of section and not a closed polygon, as many in every one; from one to the next each point goes evenly, counted from the right, and the first and the last say where the stretch begins and ends, so that from and to are null. Give one of section and sections. The ground lies as the section from the distance from to the distance to along the line (metres; null: the whole line), and from the section's edges, and past both its ends, a slope of slope (rise over run, 0.667 for 1:1.5) goes up where the ground is higher and down where it is lower, until it meets it. The ground inside is laid anew, a row of points every two metres, against the ground that is left, so that the surface stays closed; outside it the terrain is as it was. The road itself is not made: sweep its layers with create_element's shape.alignment. A note gives the volumes taken away and filled, in all and for the road's own stretch without the slopes past its ends; earthworks true writes them in IFC 4.3 as cut_terrain does, an IfcEarthworksCut and an IfcEarthworksFill with their volumes. Refused where the terrain does not reach, or its ground is taken away (from and to give another stretch), where a slope does not meet the ground within 50 metres, and where a bend is tighter than the road and its slopes are wide.",
       "operation": {
         "type": "object",
         "properties": {
@@ -6638,11 +6638,12 @@
           "path": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, "minItems": 2, "maxItems": 500},
           "from": {"type": ["number", "null"]},
           "to": {"type": ["number", "null"]},
-          "section": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "minItems": 2, "maxItems": 50},
+          "section": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "minItems": 2, "maxItems": 50},
+          "sections": {"type": ["array", "null"], "items": {"type": "object", "properties": {"distance": {"type": "number", "minimum": 0}, "outline": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "minItems": 2, "maxItems": 50}}, "required": ["distance", "outline"], "additionalProperties": false}, "minItems": 2, "maxItems": 500},
           "slope": {"type": "number", "exclusiveMinimum": 0, "maximum": 10},
           "earthworks": {"type": ["boolean", "null"]}
         },
-        "required": ["tool", "id", "section", "slope"],
+        "required": ["tool", "id", "slope"],
         "additionalProperties": false
       },
       "tool": {
@@ -6653,12 +6654,13 @@
           "path": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}}},
           "from": {"type": ["number", "null"]},
           "to": {"type": ["number", "null"]},
-          "section": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+          "section": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}}},
+          "sections": {"type": ["array", "null"], "items": {"type": "object", "properties": {"distance": {"type": "number"}, "outline": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}}}, "required": ["distance", "outline"], "additionalProperties": false}},
           "slope": {"type": "number"},
           "earthworks": {"type": ["boolean", "null"]}
         }
       },
-      "limits": ["max_outline", "max_terrain_section", "max_terrain_slope", "max_terrain_points", "max_terrain_triangles"],
+      "limits": ["max_outline", "max_terrain_section", "max_cross_sections", "max_terrain_slope", "max_terrain_points", "max_terrain_triangles"],
       "examples": [
         {
           "tool": {"id": "new-36", "path": [[32, 5, 1], [38, 5, 1.1]], "section": [[-1, -0.3], [1, -0.3]], "slope": 0.667},
@@ -6667,6 +6669,10 @@
         {
           "tool": {"id": "1Fq8Wc3xT0vNb6Lr2Hk9sD", "alignment": "Access road", "from": 5, "to": 50, "section": [[-4.2, -0.7], [0, -0.6], [4.2, -0.7]], "slope": 0.667, "earthworks": true},
           "operation": {"tool": "grade_terrain", "id": "1Fq8Wc3xT0vNb6Lr2Hk9sD", "alignment": "Access road", "from": 5, "to": 50, "section": [[-4.2, -0.7], [0, -0.6], [4.2, -0.7]], "slope": 0.667, "earthworks": true}
+        },
+        {
+          "tool": {"id": "1Fq8Wc3xT0vNb6Lr2Hk9sD", "alignment": "Access road", "sections": [{"distance": 5, "outline": [[-4.2, -0.7], [0, -0.6], [4.2, -0.7]]}, {"distance": 30, "outline": [[-4.2, -0.7], [0, -0.6], [4.2, -0.7]]}, {"distance": 50, "outline": [[-4.2, -0.45], [0, -0.6], [5.7, -0.8]]}], "slope": 0.667, "earthworks": true},
+          "operation": {"tool": "grade_terrain", "id": "1Fq8Wc3xT0vNb6Lr2Hk9sD", "alignment": "Access road", "sections": [{"distance": 5, "outline": [[-4.2, -0.7], [0, -0.6], [4.2, -0.7]]}, {"distance": 30, "outline": [[-4.2, -0.7], [0, -0.6], [4.2, -0.7]]}, {"distance": 50, "outline": [[-4.2, -0.45], [0, -0.6], [5.7, -0.8]]}], "slope": 0.667, "earthworks": true}
         }
       ]
     },
@@ -16590,6 +16596,265 @@
         {
           "tool": {"part": "Carriageway", "lines": [{"alignment": "Track 1", "distance": 120}, {"alignment": "Access road", "distance": 0}]},
           "operation": {"tool": "mark_junction", "part": "Carriageway", "lines": [{"alignment": "Track 1", "distance": 120}, {"alignment": "Access road", "distance": 0}]}
+        }
+      ]
+    },
+    {
+      "name": "edit_surface_feature",
+      "since": "1.119.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Draw a marking or another surface feature anew in place, keeping its GlobalId.",
+      "description": "Draw a surface feature that is there anew in place, such as a marking when the line it follows was changed, in IFC 4.3. id (GlobalId, id or ref) is an IfcSurfaceFeature, as create_surface_feature makes one, or another program's with a body alone. faces is its whole shape now, under create_surface_feature's rules: 1 to 5000 faces, each a ring of 3 to 500 corners [x, y, z] in metres in the project's coordinates, flat within 1 mm, on the surface and not above it. It keeps its GlobalId, the element it adheres to, its kind, materials, property sets, classes and styles; the shape becomes a surface (Body, SurfaceModel) placed at the first corner, relative to its element. Another feature that shared its shape keeps the old one. The Area of Qto_SurfaceFeatureBaseQuantities is counted anew; length is the metres painted now, and null takes the old Length away, with a note, since it was of the old shape. name and description change those, and null keeps them; a description of \"\" takes it away. Refused with nothing changed: a feature that adheres to no element, one with another representation than its body, and faces that create_surface_feature refuses.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "edit_surface_feature"
+          },
+          "id": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "minimum": 1,
+            "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"
+          },
+          "faces": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 3,
+                "maxItems": 3
+              },
+              "minItems": 3,
+              "maxItems": 500
+            },
+            "minItems": 1,
+            "maxItems": 5000
+          },
+          "length": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "exclusiveMinimum": 0
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 200,
+            "pattern": "\\S"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 200
+          }
+        },
+        "required": [
+          "tool",
+          "id",
+          "faces"
+        ],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": [
+              "integer",
+              "string"
+            ]
+          },
+          "faces": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              }
+            }
+          },
+          "length": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "limits": [
+        "text_length",
+        "max_outline",
+        "max_feature_faces"
+      ],
+      "examples": [
+        {
+          "tool": {
+            "id": "1cT8Rk5ZnDgQ4mWv2hYxBa",
+            "faces": [
+              [
+                [
+                  0,
+                  -0.05,
+                  0
+                ],
+                [
+                  3,
+                  -0.05,
+                  0
+                ],
+                [
+                  3,
+                  0.05,
+                  0
+                ],
+                [
+                  0,
+                  0.05,
+                  0
+                ]
+              ],
+              [
+                [
+                  12,
+                  0.95,
+                  0
+                ],
+                [
+                  15,
+                  0.95,
+                  0
+                ],
+                [
+                  15,
+                  1.05,
+                  0
+                ],
+                [
+                  12,
+                  1.05,
+                  0
+                ]
+              ]
+            ],
+            "length": 6,
+            "name": null,
+            "description": null
+          },
+          "operation": {
+            "tool": "edit_surface_feature",
+            "id": "1cT8Rk5ZnDgQ4mWv2hYxBa",
+            "faces": [
+              [
+                [
+                  0,
+                  -0.05,
+                  0
+                ],
+                [
+                  3,
+                  -0.05,
+                  0
+                ],
+                [
+                  3,
+                  0.05,
+                  0
+                ],
+                [
+                  0,
+                  0.05,
+                  0
+                ]
+              ],
+              [
+                [
+                  12,
+                  0.95,
+                  0
+                ],
+                [
+                  15,
+                  0.95,
+                  0
+                ],
+                [
+                  15,
+                  1.05,
+                  0
+                ],
+                [
+                  12,
+                  1.05,
+                  0
+                ]
+              ]
+            ],
+            "length": 6,
+            "name": null,
+            "description": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "edit_sections",
+      "since": "1.119.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Give what is swept along a line other sections in place, keeping its GlobalId.",
+      "description": "Give what is swept along an alignment other sections, in place, in IFC 4.3, as when the line was changed and the road now widens or leans in other places. id (GlobalId, id or ref) is an element that create_element drew with shape.alignment, such as a course or a fill, with one profile or with sections. sections are its whole shape now, as in shape.alignment.sections: 2 to 500 {distance, outline}, the distances in metres along the line and rising, and at each the polygon across the line, [[x, y]] in metres to the left of the element's offsets from the line and over them, straight, with as many corners in every section and in the same order. The first and the last say where the element begins and ends. It is drawn on the same line with the offsets and follow it had, and keeps its GlobalId, name, type, material, property sets, classes, styles, place in the structure and the whole it is a part of. Its base quantities are counted anew, and those that the new shape does not give are taken away, with a note. Openings and markings stay where they lie; a note tells of the markings, which edit_surface_feature draws anew. A pavement has no shape of its own: give the sections of each of its courses. Refused with nothing changed: an element of another shape, one with another representation than its body or that shares its shape, a profile that comes from the material or the type, a stretch outside the line, an opening that the new stretch does not hold, and sections that create_element refuses.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "edit_sections"},
+          "id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "sections": {"type": "array", "items": {"type": "object", "properties": {"distance": {"type": "number", "minimum": 0}, "outline": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "minItems": 3, "maxItems": 500}}, "required": ["distance", "outline"], "additionalProperties": false}, "minItems": 2, "maxItems": 500}
+        },
+        "required": ["tool", "id", "sections"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {"type": ["integer", "string"]},
+          "sections": {"type": "array", "items": {"type": "object", "properties": {"distance": {"type": "number"}, "outline": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}}}, "required": ["distance", "outline"], "additionalProperties": false}}
+        }
+      },
+      "limits": ["max_outline", "max_cross_sections"],
+      "examples": [
+        {
+          "tool": {"id": "0yW1V6Kv5Ex9tqN$jYcN2H", "sections": [{"distance": 0, "outline": [[-3, -0.05], [3, -0.05], [3, 0], [-3, 0]]}, {"distance": 40, "outline": [[-4, -0.05], [3, -0.05], [3, 0], [-4, 0]]}]},
+          "operation": {"tool": "edit_sections", "id": "0yW1V6Kv5Ex9tqN$jYcN2H", "sections": [{"distance": 0, "outline": [[-3, -0.05], [3, -0.05], [3, 0], [-3, 0]]}, {"distance": 40, "outline": [[-4, -0.05], [3, -0.05], [3, 0], [-4, 0]]}]}
         }
       ]
     }
