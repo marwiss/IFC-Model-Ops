@@ -1088,6 +1088,8 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Swept along an alignment** (1.102.0): an element that `create_element` sweeps along a line is in the alignment's IfcRelPositions too.
 - **Volumes from an older kernel** (1.102.0): `volumes_along` knows the volumes that IfcOpenShell 0.9.0 gave for a solid along an alignment also when it
   runs with a later one, by reckoning the two faces too many from the shape.
+- **More of a road, a railway or a bridge without storeys** (1.102.0): `append_element`, `create_reinforcing_bar` and `create_stirrups` take a facility or
+  its part as `storey` too, as `create_element` does since 1.62.0.
 - **Cylinders and cones of CSG** (1.102.0): `compute_quantities` measures IfcRightCircularCylinder and IfcRightCircularCone, of which IfcOpenShell makes no
   shape, in a copy where they are solids it makes; the cone is given 48 sides.
 - **Quantities taken off stay off** (1.102.0): the base quantities that `remove_psets` and `remove_properties` take off an element are not written again

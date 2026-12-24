@@ -16811,7 +16811,7 @@ class _Takeovers:
         import ifcopenshell.guid
         lib = self.library(op)
         source = self.library_element(lib, op.get("element"))
-        storey = self.storey(op.get("storey"))
+        storey = self.element_home(op.get("storey"))  # in IFC 4.3 a facility or its part too (1.102.0)
         parts, todo, filled = [(source, None)], [source], {}  # each element with its whole, and the opening a door or a window fills
         while todo:
             whole = todo.pop()
@@ -17524,7 +17524,7 @@ class _Rebars:
             steps = self.bar_steps(count, spacing, 0.0, _cs_unit([float(v) for v in way]))
         elif op.get("spacing") is not None or op.get("direction") is not None:
             raise DataspatiumError("spacing and direction go with a count of more than 1")
-        whole, storey = self.element_storey(op)
+        whole, storey = self.element_storey(op, True)
         m = _cs_placement(storey.ObjectPlacement)
         origin = pts[0]
         frame = _cs_compose([m[0], m[1], m[2], [c * self.scale for c in m[3]]], [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], list(origin)])
@@ -17570,7 +17570,7 @@ class _Rebars:
         steps = self.bar_steps(count, spacing, first, (0.0, 0.0, 1.0))
         whole = None
         if op.get("part_of") not in (None, ""):
-            whole, storey = self.element_storey({"part_of": op["part_of"]})
+            whole, storey = self.element_storey({"part_of": op["part_of"]}, True)
         else:
             top = e
             while self.whole_of(top) is not None:
@@ -44310,6 +44310,7 @@ def _caps_back(model, geometry, along):
 
 
 ALONG_OFF, ALONG_SAME = 0.005, 1e-6  # in proportion: how far a stored volume may lie from the measured one, and how near the kernel's wrong one tells whence it came
+ALONG_RECKONED = 2e-4  # the same nearness for a wrong one that _caps_back reckoned: another kernel divides a curve otherwise, so the shape itself differs a little
 
 
 def volumes_along(model, ids=None):
@@ -44355,15 +44356,15 @@ def volumes_along(model, ids=None):
                 wrong = [abs(_plain_volume(held.geometry)), _mesh_volume(*_kernel_mesh(held.geometry, ()))]
             except Exception:
                 continue
-            now = _mesh_volume(verts, faces)
+            now, near = _mesh_volume(verts, faces), ALONG_SAME
             if len(faces) * 3 == len(held.geometry.faces):  # this kernel draws no stray faces
-                wrong = _caps_back(model, held.geometry, along)
-            measured[gross] = (exact[1] if exact and (gross or not holed) else now * k, [w * k for w in wrong if abs(w - now) > ALONG_SAME * now])
+                wrong, near = _caps_back(model, held.geometry, along), ALONG_RECKONED
+            measured[gross] = (exact[1] if exact and (gross or not holed) else now * k, [w * k for w in wrong if abs(w - now) > 2 * near * now], near)
         for s, q in stated:
             if (q.Name == "GrossVolume") not in measured:
                 continue
-            was, (now, wrong) = float(q[3]) * per, measured[q.Name == "GrossVolume"]
-            if now > 0 and (abs(was - now) > ALONG_OFF * now or any(abs(was - w) <= ALONG_SAME * w for w in wrong)):
+            was, (now, wrong, near) = float(q[3]) * per, measured[q.Name == "GrossVolume"]
+            if now > 0 and (abs(was - now) > ALONG_OFF * now or any(abs(was - w) <= near * w and abs(was - now) > near * now for w in wrong)):
                 out.append({"id": i, "guid": e.GlobalId, "name": _ifc_text(e.Name), "ifc_class": e.is_a(), "qto": _ifc_text(s.Name), "quantity": q.Name,
                             "was": was / per, "now": round(now / per, 9), "method": _ifc_text(s.MethodOfMeasurement)})
     return out

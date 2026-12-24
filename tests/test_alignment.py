@@ -835,6 +835,9 @@ class VolumeTest(Close):
                     for was in raws:
                         pset.edit_qto(model, qto=pset.add_qto(model, product=e, name="Own"), properties={"NetVolume": was})
                         self.assertEqual([r["was"] for r in core.volumes_along(model)], [was])
+                        if abs(was - volume) > 0.001 * volume:  # its curves divided otherwise, as another kernel does
+                            pset.edit_qto(model, qto=pset.add_qto(model, product=e, name="Own"), properties={"NetVolume": was * (1 + 1e-4)})
+                            self.assertEqual(len(core.volumes_along(model)), 1)
                     pset.edit_qto(model, qto=pset.add_qto(model, product=e, name="Own"), properties={"NetVolume": volume * 1.001})
                     self.assertEqual(core.volumes_along(model), [], "another program's rounding is not it")
         # A later kernel draws a straight stretch in one piece; 0.9.0 left its second face a step along it.
