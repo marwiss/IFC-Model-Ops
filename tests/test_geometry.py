@@ -952,10 +952,13 @@ class ReshapeTest(GeometryTest):
                 self.assertEqual((len(self.slabs(roof)), guids <= {s.GlobalId for s in self.slabs(roof)}), (6, True))
                 self.assertAlmostEqual(self.plan_area(roof), 60, 4)
                 self.assertEqual({el.get_type(s).Name for s in self.slabs(roof)}, {"Tak"})
+                self.assertEqual(len({s.Name for s in self.slabs(roof)}), 6, "a new one gets a number no other has (P-1988)")
                 self.assertEqual(rule_errors(model), [])
                 cs.apply([{"tool": "edit_element", "id": roof.GlobalId, "outline": self.BOX, "pitches": [30, None, 45, None]}])
                 self.assertEqual((len(self.slabs(roof)), cs.parameters(roof)["pitches"]), (2, [30.0, None, 45.0, None]))
                 self.assertAlmostEqual(self.plan_area(roof), 60, 4)
+                cs.apply([{"tool": "edit_element", "id": roof.GlobalId, "outline": self.BOX, "pitches": [30, 30, 30, 30]}])
+                self.assertEqual((len(self.slabs(roof)), len({s.Name for s in self.slabs(roof)})), (4, 4))
                 self.assertEqual(rule_errors(model), [])
 
     def test_sloping_slab(self):

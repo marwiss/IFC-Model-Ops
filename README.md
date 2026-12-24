@@ -1080,6 +1080,21 @@ for every program that models through them: buttons and the mouse, code and AI, 
   line, moved off it or deleted. The elements stay contained in their storey, site or part of a facility, which the rules SPS005 and SPS007 ask for;
   SPS006, which is turned off, would have them referenced there instead. A file without the relationship works as before and gets it for what is
   placed next. The relationship says which line places an element; where it stands is still its placement's to say.
+- **The parts of a dormer in the person's words** (1.102.0, catalogue 1.87.0): `create_dormer` takes `part_names` for its front and cheek walls, its
+  opening and its window, and the refusal of a dormer that does not fit says how high or how wide it may be there. A slab that `edit_element` adds to a
+  roof gets the next number that no other part of the roof has.
+- **Names of the nodes** (1.102.0): `create_structural_member` takes `node_names`, for the nodes it makes at the ends of a line.
+- **Axes that still cross** (1.102.0): `edit_grid` takes `extend`: the axes that cross a moved one are made longer where they no longer reach it.
+- **Swept along an alignment** (1.102.0): an element that `create_element` sweeps along a line is in the alignment's IfcRelPositions too.
+- **Volumes from an older kernel** (1.102.0): `volumes_along` knows the volumes that IfcOpenShell 0.9.0 gave for a solid along an alignment also when it
+  runs with a later one, by reckoning the two faces too many from the shape.
+- **More of a road, a railway or a bridge without storeys** (1.102.0): `append_element`, `create_reinforcing_bar` and `create_stirrups` take a facility or
+  its part as `storey` too, as `create_element` does since 1.62.0.
+- **Cylinders and cones of CSG** (1.102.0): `compute_quantities` measures IfcRightCircularCylinder and IfcRightCircularCone, of which IfcOpenShell makes no
+  shape, in a copy where they are solids it makes; the cone is given 48 sides.
+- **Quantities taken off stay off** (1.102.0): the base quantities that `remove_psets` and `remove_properties` take off an element are not written again
+  after the steps of the same change set, unless `compute_quantities` asks for them.
+- **Sides that face the wrong way** (1.102.0): `rebuild_as_extrusion` turns the sides of a shape alike before it reads it as a prism.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

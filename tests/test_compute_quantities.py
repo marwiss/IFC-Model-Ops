@@ -301,6 +301,37 @@ class ComputeQuantities(unittest.TestCase):
         self.assertTrue(queries and all(set(re.findall(r"\bIfc[A-Za-z0-9]+", q)) <= names for q in queries))
         self.assertIn("IfcWall", queries)
 
+    def test_cylinders_and_cones_of_csg(self):
+        """A block less a cylinder, a cone, a pyramid and a sphere, and a cylinder alone (P-1976, 1.102.0): the volumes, and the model's shapes as they were."""
+        import math
+        for schema in ("IFC4", "IFC4X3_ADD2"):
+            with self.subTest(schema):
+                m = self.house(schema)
+                strip_quantities(m)
+                body = rep.get_context(m, "Model", "Body", "MODEL_VIEW")
+                k = 1 / core.ChangeSet(m).scale
+
+                def solid(name, at, *sizes):
+                    return m.create_entity(name, m.create_entity("IfcAxis2Placement3D", m.create_entity("IfcCartesianPoint", tuple(c * k for c in at))), *[v * k for v in sizes])
+                tools = {"cylinder": (("IfcRightCircularCylinder", (1.5, 2, -1), 7, 0.5), 60 - math.pi * 0.25 * 5), "cone": (("IfcRightCircularCone", (1.5, 2, 0), 4, 0.5), 60 - math.pi / 3),
+                         "pyramid": (("IfcRectangularPyramid", (1, 1, 0), 1, 1, 3), 59), "sphere": (("IfcSphere", (1.5, 2, 2.5), 0.5), 60 - math.pi / 6),
+                         "alone": (("IfcRightCircularCylinder", (1.5, 2, -1), 7, 0.5), math.pi * 0.25 * 7)}
+                made = {}
+                for name, (tool, _) in tools.items():
+                    e = proxy(m, name, 1, 1, 1)
+                    root = solid(*tool) if name == "alone" else m.create_entity("IfcBooleanResult", "DIFFERENCE", solid("IfcBlock", (0, 0, 0), 3, 4, 5), solid(*tool))
+                    [shape] = e.Representation.Representations
+                    shape.Items, shape.RepresentationType, shape.ContextOfItems = [m.create_entity("IfcCsgSolid", root)], "CSG", body
+                    made[name] = e
+                count = len(m.by_type("IfcCsgSolid"))
+                core.ChangeSet(m).apply([{"tool": "compute_quantities", "ids": [e.GlobalId for e in made.values()]}])
+                for name, e in made.items():
+                    got = [v for q in el.get_psets(e, qtos_only=True).values() for key, v in q.items() if "Volume" in key]
+                    self.assertTrue(got, name)
+                    for v in got:
+                        self.assertLess(abs(v - tools[name][1]), 0.02, name)
+                self.assertEqual((len(m.by_type("IfcCsgSolid")), len(m.by_type("IfcRightCircularCylinder")), len(m.by_type("IfcRightCircularCone"))), (count, 2, 1))
+
     def test_without_ifc5d(self):
         m = self.house("IFC4")
         saved = sys.modules.get("ifc5d.qto")

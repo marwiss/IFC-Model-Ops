@@ -54,6 +54,32 @@ class FacilityTest(unittest.TestCase):
         self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
         self.assertEqual(rule_errors(model), [])
 
+    def test_railway_and_bridge(self):
+        """A model without storeys whose only facility is a railway or a bridge takes elements, bars and stirrups, also in its part (1.102.0)."""
+        bar = {"tool": "create_reinforcing_bar", "diameter": 0.016, "path": [[0, 0, 0], [2, 0, 0]]}
+        for cls, part in (("IfcRailway", "IfcRailwayPart"), ("IfcBridge", "IfcBridgePart")):
+            with self.subTest(cls):
+                model, cs = self.made(dict(ROAD, ifc_class=cls), dict(LANE, ifc_class=part))
+                whole, piece = cs.refs["new-1"], cs.refs["new-2"]
+                beam = element("Carriageway", "IfcBeam", shape=dict(BOX, x=0.4, y=0.6, depth=5, along="x"))
+                cs.apply([beam, element(None, "IfcPile"), dict(bar, storey="Carriageway"), dict(bar, part_of="new-3"),
+                          {"tool": "create_stirrups", "id": "new-3", "diameter": 0.01, "spacing": 0.2, "part_of": "new-3"}])
+                self.assertEqual([self.home(cs.refs[r]) for r in ("new-3", "new-4", "new-5")], [piece, whole, piece])
+                self.assertEqual([cs.refs[r].Decomposes[0].RelatingObject for r in ("new-6", "new-7")], [cs.refs["new-3"]] * 2)
+                self.assertEqual([round(c, 6) for c in core._cs_placement(cs.refs["new-5"].ObjectPlacement)[3]], [100.0, 50.0, 2.0])
+                self.assertEqual(rule_errors(model), [])
+
+    def test_from_a_library(self):
+        """An element of another file is copied into the road's part (1.102.0)."""
+        lib, made = self.made(ROAD, element(None))
+        model, there = self.made(ROAD, LANE)
+        cs = core.ChangeSet(model, libraries={"Lib": {"file": lib, "name": "Lib", "uri": "https://example.com/lib.ifc"}})
+        cs.apply([{"tool": "append_element", "library": "Lib", "element": made.refs["new-2"].GlobalId, "storey": "Carriageway", "at": [3, 0], "z": 1}])
+        sign = cs.refs["new-1"]
+        self.assertEqual(self.home(sign), there.refs["new-2"])
+        self.assertEqual([round(c, 6) for c in core._cs_placement(sign.ObjectPlacement)[3]], [100.0, 53.0, 3.0])
+        self.assertEqual(rule_errors(model), [])
+
     def test_forms(self):
         """What create_element makes in other ways: along a path, a stair and its railing, a ramp, a façade, a part, a component."""
         stair = {"risers": 5, "riser_height": 0.15, "tread_length": 0.3, "width": 1.2, "thickness": None, "landing": None}
