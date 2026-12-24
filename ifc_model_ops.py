@@ -42,7 +42,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.115.0"
+__version__ = "1.116.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1171,7 +1171,7 @@ OPERATION_FIELDS = {
     "clip_elements": "ids by keep remove",
     "create_work_schedule": "name:200 identification:200 description:200 predefined_type start finish plan",
     "create_task": "schedule parent name:200 identification:200 description:200 predefined_type milestone start finish duration worktime after",
-    "set_task_time": "task start finish duration worktime completion actual_start actual_finish recurrence(type interval months days occurrences)",
+    "set_task_time": "task start finish duration worktime completion actual_start actual_finish recurrence(type interval months days weekdays position occurrences)",
     "link_tasks": "from to type lag worktime remove",
     "move_task": "task parent schedule before",
     "create_cost_schedule": "name:200 identification:200 description:200 predefined_type status:200 currency",
@@ -1237,7 +1237,7 @@ OPERATION_FIELDS = {
     "release_assemblies": "ids",
     "split_slab": "id line across drains",
     "reference_elements": "ids structures remove",
-    "set_performance_history": "name:200 ids identification:200 description:200 life_cycle_phase consumption(kind unit origin values(year value)) source(name:255 identification:255 location description:255)",
+    "set_performance_history": "name:200 ids identification:200 description:200 life_cycle_phase consumption(kind unit origin values(year month value)) source(name:255 identification:255 location description:255)",
     "set_service_life": "ids years source:2000",
     "copy_work_schedule": "schedule name:200 identification:200 description:200 predefined_type progress",
     "edit_property_line": "id outline points further_outlines boundary distances name:200",
@@ -4792,13 +4792,16 @@ class _Schedules:
             elif key == "completion":
                 tt.Completion = value
 
-    RECURRENCES = ("YEARLY_BY_DAY_OF_MONTH", "MONTHLY_BY_DAY_OF_MONTH")
+    # The patterns, with the unit their interval counts and the components that IFC gives each (IfcRecurrenceTypeEnum, the same in IFC4 and IFC 4.3)
+    RECURRENCES = {"YEARLY_BY_DAY_OF_MONTH": ("years", ("days", "months")), "MONTHLY_BY_DAY_OF_MONTH": ("months", ("days",)),
+                   "MONTHLY_BY_POSITION": ("months", ("weekdays", "position")), "WEEKLY": ("weeks", ("weekdays",)), "DAILY": ("days", ())}
 
     def recurrence_given(self, given):
-        """set_task_time's recurrence read (1.106.0): the attributes of an IfcRecurrencePattern, or {} for an empty one."""
-        fields = ("type", "interval", "months", "days", "occurrences")
+        """set_task_time's recurrence read (1.106.0): the attributes of an IfcRecurrencePattern, or {} for an empty one. Each type has the components
+        of RECURRENCES, all of them and no other."""
+        fields = ("type", "interval", "months", "days", "weekdays", "position", "occurrences")
         if not isinstance(given, dict) or set(given) - set(fields):
-            raise DataspatiumError("recurrence is {type, interval, months, days, occurrences}, an empty one {} to take it off, or null")
+            raise DataspatiumError("recurrence is {%s}, an empty one {} to take it off, or null" % ", ".join(fields))
         if all(given.get(k) in (None, "", [], ()) for k in fields):
             return {}
         if self.m.schema == "IFC2X3":
@@ -4818,19 +4821,31 @@ class _Schedules:
             if not isinstance(v, (list, tuple)) or not v or any(isinstance(x, bool) or not isinstance(x, (int, float)) or x != int(x) or not 1 <= x <= most for x in v):
                 raise DataspatiumError("recurrence.%s lists whole numbers from 1 to %d, at least one" % (key, most))
             return sorted({int(x) for x in v})
-        yearly, days = kind == self.RECURRENCES[0], numbers("days", 31)
-        if not yearly and given.get("months") not in (None, [], ()):
-            raise DataspatiumError("recurrence.months goes with YEARLY_BY_DAY_OF_MONTH; a time that comes back by the month has interval, the months between")
-        months = numbers("months", 12) if yearly else None
+        unit, needs = self.RECURRENCES[kind]
+        for key in ("months", "days", "weekdays", "position"):
+            if key not in needs and given.get(key) not in (None, "", [], ()):
+                raise DataspatiumError("recurrence.%s goes with %s, not with %s, which takes %s and interval, the %s between" % (
+                    key, " and ".join(k for k, (_, n) in self.RECURRENCES.items() if key in n), kind, " and ".join(needs) or "no days", unit))
+        days, months = numbers("days", 31) if "days" in needs else None, numbers("months", 12) if "months" in needs else None
+        weekdays, position = numbers("weekdays", 7) if "weekdays" in needs else None, given.get("position") if "position" in needs else None
+        if "position" in needs:
+            if len(weekdays) > 1:  # the first of Monday and Tuesday could be one day or two
+                raise DataspatiumError("recurrence.weekdays of MONTHLY_BY_POSITION is one weekday, 1 (Monday) to 7 (Sunday), such as [2] for a Tuesday")
+            if isinstance(position, bool) or position not in (1, 2, 3, 4, 5, -1, -2, -3, -4, -5):
+                raise DataspatiumError("recurrence.position is which of the weekday in the month: 1 for the first to 5, or -1 for the last to -5, not %r" % (position,))
+            position = int(position)
+            if abs(position) == 5:
+                self.note_once("the time comes back on the fifth of a weekday in the month, which not every month has")
         longest = {2: 29, 4: 30, 6: 30, 9: 30, 11: 30}
         for m in months or ():
             if days[-1] > longest.get(m, 31):
                 raise DataspatiumError("recurrence: month %d has no day %d; give days that every month named has" % (m, days[-1]))
-        if yearly and 2 in months and 29 in days:
+        if months and 2 in months and 29 in days:
             self.note_once("the time comes back on 29 February, which only a leap year has")
-        elif not yearly and days[-1] > 28:
+        elif days and not months and days[-1] > 28:
             self.note_once("the time comes back on day %d of the month, which not every month has" % days[-1])
-        return {"RecurrenceType": kind, "DayComponent": days, "MonthComponent": months, "Interval": number("interval") or 1, "Occurrences": number("occurrences")}
+        return {"RecurrenceType": kind, "DayComponent": days, "WeekdayComponent": weekdays, "MonthComponent": months, "Position": position,
+                "Interval": number("interval") or 1, "Occurrences": number("occurrences")}
 
     def recur(self, task, pattern):
         """A task's IfcTaskTime made an IfcTaskTimeRecurring with an IfcRecurrencePattern, or with {} one that does not come back (1.106.0);
@@ -4845,7 +4860,7 @@ class _Schedules:
             made = self.m.create_entity("IfcRecurrencePattern", **{k: v for k, v in pattern.items() if v is not None})
             task.TaskTime = self.m.create_entity("IfcTaskTimeRecurring", *(list(was)[:plain] if was is not None else [None] * plain), made)
             if pattern["Interval"] > 1 and not task.TaskTime.ScheduleStart:
-                self.note_once("the task %r comes back every %d %s and has no start to count from; give start" % (_ifc_text(task.Name) or "", pattern["Interval"], "years" if pattern["MonthComponent"] else "months"))
+                self.note_once("the task %r comes back every %d %s and has no start to count from; give start" % (_ifc_text(task.Name) or "", pattern["Interval"], self.RECURRENCES[pattern["RecurrenceType"]][0]))
         self.drop(was)
 
     def recurrence_of(self, task):
@@ -4855,7 +4870,7 @@ class _Schedules:
         if p is None:
             return None
         out = {"type": p.RecurrenceType, "interval": p.Interval or 1, "months": sorted(p.MonthComponent or ()) or None, "days": sorted(p.DayComponent or ()) or None, "occurrences": p.Occurrences}
-        if p.RecurrenceType not in self.RECURRENCES or p.WeekdayComponent or p.Position is not None:
+        if p.RecurrenceType not in ("YEARLY_BY_DAY_OF_MONTH", "MONTHLY_BY_DAY_OF_MONTH") or p.WeekdayComponent or p.Position is not None:
             out.update(weekdays=sorted(p.WeekdayComponent or ()) or None, position=p.Position)
         return out
 
@@ -21294,7 +21309,7 @@ class _ServiceLives:
         return next((name for s, name in sizes.items() if math.isclose(s, size, rel_tol=1e-6)), None)
 
     def consumption_given(self, given):
-        """set_performance_history's consumption checked: [(kind, unit, origin or None, {year: value or None})]."""
+        """set_performance_history's consumption checked: [(kind, unit, origin or None, {the end of the year or month: value or None}, whether by month)]."""
         if given is None:
             return []
         if not isinstance(given, (list, tuple)) or not given:
@@ -21310,25 +21325,45 @@ class _ServiceLives:
             allowed = self.CONSUMED[kind][1]
             if x.get("unit") not in allowed:
                 raise DataspatiumError("%s.unit must be %s for %s" % (at, " or ".join(allowed), kind))
-            origin, rows, years = self.one_of(x, "origin", self.ORIGINS, "how the values were come by"), x.get("values"), {}
+            origin, rows, ends, by = self.one_of(x, "origin", self.ORIGINS, "how the values were come by"), x.get("values"), {}, set()
             if not isinstance(rows, (list, tuple)) or not rows or len(rows) > LIMITS["max_history_years"]:
-                raise DataspatiumError("%s.values lists 1 to %d {year, value}" % (at, LIMITS["max_history_years"]))
+                raise DataspatiumError("%s.values lists 1 to %d {year, value} or {month, value}" % (at, LIMITS["max_history_years"]))
             for j, r in enumerate(rows):
-                y, v = (r.get("year"), r.get("value")) if isinstance(r, dict) else (None, None)
-                if isinstance(y, bool) or not isinstance(y, int) or not 1000 <= y <= 9999 or y in years:
+                y, month, v = (r.get("year"), r.get("month"), r.get("value")) if isinstance(r, dict) else (None, None, None)
+                if y is not None and month is not None:
+                    raise DataspatiumError("%s.values[%d] has a year or a month, not both; a month is written with its year, such as 2025-03" % (at, j))
+                if month is not None:
+                    end = self.month_end(month) if isinstance(month, str) and re.fullmatch(r"[1-9][0-9]{3}-(0[1-9]|1[0-2])", month) else None
+                    if end is None or end in ends:
+                        raise DataspatiumError("%s.values[%d].month is a year and a month, such as 2025-03, each once" % (at, j))
+                elif isinstance(y, bool) or not isinstance(y, int) or not 1000 <= y <= 9999 or self.month_end("%04d-12" % y) in ends:
                     raise DataspatiumError("%s.values[%d].year is a year of four digits, each once" % (at, j))
+                by.add(month is not None)
+                if len(by) > 1:
+                    raise DataspatiumError("%s.values has both years and months; give %s by the year or by the month" % (at, kind))
                 if v is not None and (not _terrain_number(v) or v < 0):
-                    raise DataspatiumError("%s.values[%d].value is what was used in %d, at least 0, or null to take the year off, not %r" % (at, j, y, v))
-                years[y] = None if v is None else float(v)
-            out.append((kind, x["unit"], origin, years))
+                    raise DataspatiumError("%s.values[%d].value is what was used in %s, at least 0, or null to take the %s off, not %r" % (at, j, month or y, "month" if month else "year", v))
+                ends[end if month else self.month_end("%04d-12" % y)] = None if v is None else float(v)
+            out.append((kind, x["unit"], origin, ends, True in by))
         return out
+
+    def month_end(self, month):
+        """The last moment of a month YYYY-MM, which its value in a time series is stamped with."""
+        import calendar
+        return "%s-%02dT23:59:59" % (month, calendar.monthrange(int(month[:4]), int(month[5:]))[1])
+
+    def by_month(self, series):
+        """Whether a time series holds a value at the end of each month, as set_performance_history writes months: it starts with the month of its
+        first value, where one by the year starts with that year. (A December alone is told from a year by it.)"""
+        stamps = sorted(v.TimeStamp for v in series.Values)
+        return bool(stamps) and (series.StartTime or "")[:10] == stamps[0][:7] + "-01" and all(re.match(r"[0-9]{4}-(0[1-9]|1[0-2])-", s) and s[:19] == self.month_end(s[:7]) for s in stamps)
 
     def op_set_performance_history(self, op):
         """What a building or a meter used each year (1.107.0): an IfcPerformanceHistory of the name, given to the buildings and meters of ids by an
         IfcRelAssignsToControl, with a Pset_UtilityConsumptionPHistory whose Electricity, Heat, Water, Fuel and Steam each refer to an
-        IfcIrregularTimeSeries: a value at the end of each year, in the series' own unit. The source is a document on the history (op_set_document),
+        IfcIrregularTimeSeries: a value at the end of each year, or of each month, in the series' own unit. The source is a document on the history (op_set_document),
         required of a new one, and each series refers to it by an IfcExternalReferenceRelationship, which IFC requires of a time series. The model's history of the name is changed in place: the years given are put in or replaced, a value of
-        null takes one off, and the others stay; a series without years goes."""
+        null takes one off, and the others stay; a series without years goes. Months are handled alike, and a series has the one or the other."""
         if self.m.schema == "IFC2X3":
             raise DataspatiumError("the standard's set for what a building uses, %s, came with IFC4; upgrade the model to IFC4 or IFC 4.3" % self.CONSUMPTION)
         import ifcopenshell.guid
@@ -21353,7 +21388,7 @@ class _ServiceLives:
                      and r.RelatingPropertyDefinition.Name == self.CONSUMPTION), None) if history is not None else None
         held = {p.Name: p for p in (pset.HasProperties if pset is not None else ())}
         plans = []
-        for kind, unit, origin, years in rows:  # all of it checked before any of it is written
+        for kind, unit, origin, ends, monthly in rows:  # all of it checked before any of it is written
             series = getattr(held.get(kind), "PropertyReference", None)
             if held.get(kind) is not None and (series is None or not series.is_a("IfcIrregularTimeSeries")):
                 raise DataspatiumError("%s of the performance history %r is not a series of values at given times, and is left as it is" % (kind, name))
@@ -21363,16 +21398,19 @@ class _ServiceLives:
                 if has != unit:
                     raise DataspatiumError("%s of the performance history %r is in %s, not %s; give the values in the same unit" % (kind, name, has or "another unit", unit))
                 values = {v.TimeStamp: v for v in series.Values}
+                if self.by_month(series) != monthly:
+                    raise DataspatiumError("%s of the performance history %r is %s; give months to a history of its own, with another name" % (kind, name, "not by the month") if monthly else
+                                           "%s of the performance history %r is by the month; give its values by the month too, or years to a history of its own, with another name" % (kind, name))
             new = {stamp: v.ListValues[0].wrappedValue for stamp, v in values.items()}
-            for y, v in years.items():
-                for stamp in [s for s in new if s[:4] == "%04d" % y]:
+            for end, v in ends.items():
+                for stamp in [s for s in new if s[:7 if monthly else 4] == end[:7 if monthly else 4]]:
                     del new[stamp]
                 if v is not None:
-                    new["%04d-12-31T23:59:59" % y] = v
+                    new[end] = v
             if series is None and not new:
-                raise DataspatiumError("%s has no years to take off" % kind)
-            plans.append((kind, unit, origin, series, new))
-        if source is None and any(series is None for _, _, _, series, _ in plans) and self.source_of(history) is None:
+                raise DataspatiumError("%s has no %s to take off" % (kind, "months" if monthly else "years"))
+            plans.append((kind, unit, origin, series, new, monthly))
+        if source is None and any(plan[3] is None for plan in plans) and self.source_of(history) is None:
             raise DataspatiumError("the performance history %r has no document the values come from: give source" % name)
         if history is None:
             history = self.root("IfcPerformanceHistory", name)
@@ -21382,13 +21420,13 @@ class _ServiceLives:
         if source:
             self.op_set_document(dict({k: source.get(k) for k in ("name", "identification", "location", "description")}, ids=[history.id()]))
         document = self.source_of(history, source)
-        for kind, unit, origin, series, new in plans:
+        for kind, unit, origin, series, new, monthly in plans:
             if series is not None and not new:
                 self.drop_series(pset, held.pop(kind))
                 continue
             old = list(series.Values) if series is not None else []
             values = [self.m.create_entity("IfcIrregularTimeSeriesValue", TimeStamp=s, ListValues=[self.m.create_entity(self.CONSUMED[kind][0], new[s])]) for s in sorted(new)]
-            first, last = min(new)[:4] + "-01-01T00:00:00", max(new)[:4] + "-12-31T23:59:59"
+            first, last = (min(new)[:7] + "-01T00:00:00", max(new)) if monthly else (min(new)[:4] + "-01-01T00:00:00", max(new)[:4] + "-12-31T23:59:59")
             if series is None:
                 series = self.m.create_entity("IfcIrregularTimeSeries", Name=kind, StartTime=first, EndTime=last, TimeSeriesDataType="DISCRETE", DataOrigin=origin or "NOTDEFINED",
                                               Unit=self.consumed_unit(unit), Values=values)
@@ -23039,6 +23077,10 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
     Since 1.115.0 (catalogue 1.99.0):
         array_along {id, alignment, count, spacing, distance, station, offset_lateral, offset_vertical, rotation, follow}: a row of an element
             and its copies along an alignment, such as sleepers, each placed as place_along places it.
+
+    Since 1.116.0 (catalogue 1.100.0):
+        set_task_time's recurrence takes DAILY, WEEKLY (weekdays) and MONTHLY_BY_POSITION (weekdays and position) too.
+        set_performance_history's values are by the month too, {month, value}, a kind by the one or the other.
     """
 
     CREATES = ("create_wall", "create_line", "create_surface_feature", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "create_pavement", "split_along", "array_along", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")

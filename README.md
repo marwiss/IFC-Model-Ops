@@ -1134,11 +1134,15 @@ for every program that models through them: buttons and the mouse, code and AI, 
   delete a dense shape grew with the model. `delete_elements` takes the faces out of a body first and removes them together, and with
   `ChangeSet(model, defer=True)` they and the loose properties stay until `ChangeSet.write(path)` leaves them out of the file, which is the same
   file. A host that defers writes with that method and not with the model's own.
+  Measured in Dataspatium on a dense model of 350 MB, the core's own step took 79 s for 1500 parts and 41 s for 150, which took 217 s before.
 - **Rows along a line** (1.115.0, catalogue 1.99.0): `array_along` makes a row of an element and up to 1999 copies along an alignment, such as
   sleepers 0.6 m apart that lean with the track; the copies share the shape of their type.
   A whole with a part along a line, such as a turnout with its sleepers, is not moved, turned, mirrored or copied: that part would stay.
 - **Walls without a storey** (1.115.0): walls that stand right in a bridge, a road, a building or a part of one get `IsExternal` from their
   topology as a storey's walls do; one that stands elsewhere is named in a note.
+- **Upkeep by the week and use by the month** (1.116.0, catalogue 1.100.0): `recurrence` of `set_task_time` takes `WEEKLY` with `weekdays`, `MONTHLY_BY_POSITION`
+  with a weekday and its `position`, such as the first Monday, and `DAILY`. The values of `set_performance_history` may be of months,
+  `{"month": "2025-03", "value": 310}`; a kind has years or months, never both.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
