@@ -284,7 +284,7 @@ def _ifc_keep_guard(model, source=None):
     for g, n in _ifc_guards(model):
         if g.id() != made:
             high = max(high, n, g.id())
-    top = max((e.id() for e in model if e.id() != made), default=0)
+    top = max((i for i in model.entity_names() if i != made), default=0)  # the ids alone, without an instance made of each
     if made is not None and top >= high:
         try:
             model.remove(model.by_id(made))
