@@ -178,6 +178,176 @@ class SharedTest(unittest.TestCase):
                 self.assertEqual(said(m), said(base), "also the wall only the base has")
                 self.assertEqual(rep["lost"], [])
 
+    def test_an_element_has_one_material_type_and_class(self):
+        """The same slab in both files with other layers, another type and another code (P-2210): one of each, the chosen side's, and the report
+        tells what the other said."""
+        def slab(schema, layers, kind, code, base=None):
+            m = base_model(schema) if base is None else copy(base)
+            cs = core.ChangeSet(m)
+            if base is None:
+                cs.apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}], "grid": None},
+                          {"tool": "create_slab", "storey": "Plan 1", "outline": [[0, 0], [5, 0], [5, 4], [0, 4]], "thickness": 0.2, "name": "S1"}])
+            e = m.by_type("IfcSlab")[0]
+            for r in list(e.HasAssociations):
+                m.remove(r)
+            for r in [r for r in m.get_inverse(e) if r.is_a("IfcRelDefinesByType")]:
+                m.remove(r)
+            history, new = e.OwnerHistory, ifcopenshell.guid.new
+            stack = m.create_entity("IfcMaterialLayerSet", MaterialLayers=[m.create_entity("IfcMaterialLayer", Material=m.create_entity("IfcMaterial", Name=n), LayerThickness=t) for n, t in layers], LayerSetName="-".join(n for n, _ in layers))
+            m.create_entity("IfcRelAssociatesMaterial", GlobalId=new(), OwnerHistory=history, RelatedObjects=[e],
+                            RelatingMaterial=m.create_entity("IfcMaterialLayerSetUsage", ForLayerSet=stack, LayerSetDirection="AXIS3", DirectionSense="POSITIVE", OffsetFromReferenceLine=0.0))
+            t = m.create_entity("IfcSlabType", GlobalId=new(), OwnerHistory=history, Name=kind, PredefinedType="FLOOR")
+            m.create_entity("IfcRelDefinesByType", GlobalId=new(), OwnerHistory=history, RelatedObjects=[e], RelatingType=t)
+            system = m.create_entity("IfcClassification", **({"Source": "X", "Edition": "1"} if schema == "IFC2X3" else {}), Name="Codes")
+            other = m.create_entity("IfcClassification", **({"Source": "X", "Edition": "1"} if schema == "IFC2X3" else {}), Name="Own " + code)
+            for s in (system, other):
+                key = {"ItemReference" if schema == "IFC2X3" else "Identification": code, "ReferencedSource": s}
+                m.create_entity("IfcRelAssociatesClassification", GlobalId=new(), OwnerHistory=history, RelatedObjects=[e], RelatingClassification=m.create_entity("IfcClassificationReference", **key))
+            return m
+        for schema in SCHEMAS:
+            base = slab(schema, [("Concrete", 0.2)], "Type A", "A1")
+            other = slab(schema, [("Wood", 0.1), ("Wool", 0.1)], "Type B", "B2", base)
+            for choice, renamed in (("base", False), ("base", True), ("other", False), ("other", True), ("new", False)):
+                with self.subTest(schema=schema, choice=choice, renamed=renamed):
+                    mine = copy(other)
+                    if renamed:
+                        mine.by_type("IfcSlab")[0].Name = "S1 other"
+                    m, rep, _report = self.merged(base, mine, guid_conflict=choice)
+                    [e] = [x for x in m.by_type("IfcSlab")]
+                    rels = [r for r in e.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]
+                    self.assertEqual(len(rels), 1)
+                    won, gone = (("Wood-Wool", "Type B", "B2"), ("Concrete", "Type A", "A1")) if choice == "other" else (("Concrete", "Type A", "A1"), ("Wood-Wool", "Type B", "B2"))
+                    self.assertEqual(rels[0].RelatingMaterial.ForLayerSet.LayerSetName, won[0])
+                    self.assertEqual([r.RelatingType.Name for r in m.get_inverse(e) if r.is_a("IfcRelDefinesByType")], [won[1]])
+                    codes = [(r.RelatingClassification.ReferencedSource.Name, getattr(r.RelatingClassification, "Identification", None) or getattr(r.RelatingClassification, "ItemReference", None))
+                             for r in e.HasAssociations if r.is_a("IfcRelAssociatesClassification")]
+                    self.assertEqual(sorted(codes), sorted([("Codes", won[2]), ("Own A1", "A1"), ("Own B2", "B2")]), "a reference in another system stays beside")
+                    told, silent = (rep["lost_base"], rep["lost"]) if choice == "other" else (rep["lost"], rep["lost_base"])
+                    self.assertEqual(silent, [])
+                    self.assertEqual({x["relationship"]: (x["global_id"], x["to_name"], x["kept_name"]) for x in told},
+                                     {k: (e.GlobalId, g, w) for k, g, w in zip(("IfcRelAssociatesMaterial", "IfcRelDefinesByType", "IfcRelAssociatesClassification"), gone, won)})
+                    self.assertEqual(len(m.by_type("IfcMaterialLayerSetUsage")), 1, "no use of a layer set hangs loose")
+
+    def test_the_same_material_said_twice_is_one(self):
+        """Both files relate the element to a material alike by relationships of their own: it has one, and nothing is lost."""
+        base = origin("IFC4")
+        other = copy(base)
+        for r in other.by_type("IfcRelAssociatesMaterial"):
+            r.GlobalId = ifcopenshell.guid.new()
+        for choice in ("base", "other", "new"):
+            with self.subTest(choice=choice):
+                m, rep, _report = self.merged(base, other, guid_conflict=choice)
+                self.assertEqual((said(m), rep["lost"], rep["lost_base"]), (said(base), [], []))
+                for b in m.by_type("IfcBeam"):
+                    self.assertEqual(len([r for r in b.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]), 1)
+
+    @staticmethod
+    def slabs(schema):
+        m = base_model(schema)
+        core.ChangeSet(m).apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}], "grid": None}]
+                                + [{"tool": "create_slab", "storey": "Plan 1", "outline": [[x, 0], [x + 5, 0], [x + 5, 4], [x, 4]], "thickness": 0.2, "name": n} for x, n in ((0, "S1"), (9, "S2"))])
+        for r in m.by_type("IfcRelDefinesByProperties"):
+            m.remove(r)
+        for s in m.by_type("IfcElementQuantity") + m.by_type("IfcPropertySet") + m.by_type("IfcPhysicalQuantity") + m.by_type("IfcProperty"):
+            m.remove(s)
+        return m
+
+    @staticmethod
+    def give(m, names, values, name="Pset_Own", quantities=None, guid=None):
+        """A set of texts, or of lengths, on the slabs of the names, or on a type of that name."""
+        history = m.by_type("IfcSlab")[0].OwnerHistory
+        common = {"GlobalId": guid or ifcopenshell.guid.new(), "OwnerHistory": history, "Name": name}
+        if quantities:
+            s = m.create_entity("IfcElementQuantity", Quantities=[m.create_entity("IfcQuantityLength", Name=k, LengthValue=v) for k, v in values.items()], **common)
+        else:
+            s = m.create_entity("IfcPropertySet", HasProperties=[m.create_entity("IfcPropertySingleValue", Name=k, NominalValue=m.create_entity("IfcLabel", v)) for k, v in values.items()], **common)
+        on = [e for e in m.by_type("IfcSlab") if e.Name in names]
+        if on:
+            m.create_entity("IfcRelDefinesByProperties", GlobalId=ifcopenshell.guid.new(), OwnerHistory=history, RelatedObjects=on, RelatingPropertyDefinition=s)
+        for t in m.by_type("IfcSlabType"):
+            if t.Name in names:
+                t.HasPropertySets = tuple(t.HasPropertySets or ()) + (s,)
+        return s
+
+    @staticmethod
+    def sets(m, name):
+        """[(the set's name, {name: value})] of the slab or the type of the name."""
+        [t] = [t for t in m.by_type("IfcSlab") + m.by_type("IfcSlabType") if t.Name == name]
+        return sorted(((s.Name, {k: core._merge_said(p) for k, p in core._merge_set_values(s).items()}) for s in core._merge_set_rows(t)), key=str)
+
+    def whole(self, m):
+        """No set or property is left that nothing has."""
+        for s in m.by_type("IfcPropertySetDefinition") + m.by_type("IfcProperty") + m.by_type("IfcPhysicalQuantity"):
+            self.assertGreater(m.get_total_inverses(s), 0, str(s))
+
+    def test_one_set_of_a_name(self):
+        """Each file has a set of its own of the name (P-2210): one is left, with the chosen side's values and what only the other has, and one
+        that another element has too is not changed for that one."""
+        for schema in SCHEMAS:
+            origin_ = self.slabs(schema)
+            for choice in ("base", "other", "new"):
+                for shared in (False, True):
+                    with self.subTest(schema=schema, choice=choice, shared=shared):
+                        base, other = copy(origin_), copy(origin_)
+                        self.give(base, ("S1", "S2") if shared else ("S1",), {"Fire": "60", "Mine": "a"})
+                        self.give(base, ("S1",), {"Length": 5.0, "Width": 4.0}, "Qto_Own", True)
+                        self.give(other, ("S1",), {"Fire": "90", "Theirs": "b"})
+                        self.give(other, ("S1",), {"Length": 6.0, "Depth": 0.2}, "Qto_Own", True)
+                        m, rep, _report = self.merged(base, other, guid_conflict=choice)
+                        fire, length = ("90", 6.0) if choice == "other" else ("60", 5.0)
+                        self.assertEqual(self.sets(m, "S1"), [("Pset_Own", {"Fire": fire, "Mine": "a", "Theirs": "b"}), ("Qto_Own", {"Length": length, "Width": 4.0, "Depth": 0.2})])
+                        self.assertEqual(self.sets(m, "S2"), [("Pset_Own", {"Fire": "60", "Mine": "a"})] if shared else [])
+                        told, silent = (rep["lost_base"], rep["lost"]) if choice == "other" else (rep["lost"], rep["lost_base"])
+                        self.assertEqual(silent, [])
+                        gone = ("60", 5.0) if choice == "other" else ("90", 6.0)
+                        self.assertEqual(sorted((x["name"], x["to_name"], x["property"], x["value"], x["kept_value"]) for x in told),
+                                         [("S1", "Pset_Own", "Fire", gone[0], fire), ("S1", "Qto_Own", "Length", gone[1], length)])
+                        self.whole(m)
+
+    def test_one_set_both_have(self):
+        """The same set by its GlobalId, with other values in the other file."""
+        for schema in SCHEMAS:
+            base = self.slabs(schema)
+            guid = ifcopenshell.guid.new()
+            other = copy(base)
+            self.give(base, ("S1", "S2"), {"Fire": "60", "Mine": "a"}, guid=guid)
+            self.give(other, ("S1", "S2"), {"Fire": "90", "Theirs": "b"}, guid=guid)
+            for choice in ("base", "other", "new"):
+                with self.subTest(schema=schema, choice=choice):
+                    m, rep, _report = self.merged(base, other, guid_conflict=choice)
+                    for n in ("S1", "S2"):
+                        self.assertEqual(self.sets(m, n), [("Pset_Own", {"Fire": "90" if choice == "other" else "60", "Mine": "a", "Theirs": "b"})])
+                    self.assertEqual([(x["property"], x["value"], x["kept_value"]) for x in rep["lost_base" if choice == "other" else "lost"]],
+                                     [("Fire", "60", "90") if choice == "other" else ("Fire", "90", "60")] * (2 if choice == "new" else 1))
+                    self.assertEqual(len(m.by_type("IfcPropertySet")), 1)
+                    self.whole(m)
+
+    def test_one_set_of_a_name_on_a_type(self):
+        for schema in SCHEMAS:
+            base = self.slabs(schema)
+            base.create_entity("IfcSlabType", GlobalId=ifcopenshell.guid.new(), OwnerHistory=base.by_type("IfcSlab")[0].OwnerHistory, Name="T", PredefinedType="FLOOR")
+            other = copy(base)
+            self.give(base, ("T",), {"Fire": "60", "Mine": "a"})
+            self.give(other, ("T",), {"Fire": "90", "Theirs": "b"})
+            self.give(other, ("T",), {"Sound": "x"}, "Pset_More")
+            for choice in ("base", "other"):
+                with self.subTest(schema=schema, choice=choice):
+                    m, rep, _report = self.merged(base, other, guid_conflict=choice)
+                    self.assertEqual(self.sets(m, "T"), [("Pset_More", {"Sound": "x"}), ("Pset_Own", {"Fire": "90" if choice == "other" else "60", "Mine": "a", "Theirs": "b"})])
+                    self.assertEqual([(x["ifc_class"], x["property"]) for x in rep["lost_base" if choice == "other" else "lost"]], [("IfcSlabType", "Fire")])
+                    self.whole(m)
+
+    def test_twin_sets_are_found(self):
+        """The merge's own check sees two sets of a name on an element or a type, but not those a file had before."""
+        for schema in SCHEMAS:
+            base = self.slabs(schema)
+            base.create_entity("IfcSlabType", GlobalId=ifcopenshell.guid.new(), OwnerHistory=base.by_type("IfcSlab")[0].OwnerHistory, Name="T", PredefinedType="FLOOR")
+            self.give(base, ("S1", "T"), {"Fire": "60"})
+            twice = copy(base)
+            self.give(twice, ("S1", "T"), {"Fire": "90"})
+            self.assertEqual([(x["ifc_class"], x["attribute"], x["count"]) for x in core._merge_twin_sets(twice, [base], {})], [("IfcSlab", "IsDefinedBy", 1), ("IfcSlabType", "HasPropertySets", 1)])
+            self.assertEqual((core._merge_twin_sets(twice, [twice], {}), core._merge_twin_sets(base, [base], {})), ([], []))
+
     def test_nothing_shared(self):
         base, other = origin("IFC4X3_ADD2"), origin("IFC4X3_ADD2", 20)
         for named in (False, True):

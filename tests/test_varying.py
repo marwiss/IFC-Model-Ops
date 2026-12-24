@@ -165,6 +165,128 @@ class VaryingTest(Case):
             self.refused(cs, {"tool": "edit_sections", "id": i, "sections": sections}, words)
         self.assertEqual(len(list(model)), n)
 
+    @staticmethod
+    def pipe(r, wall, x=0.0):
+        """A tube of three arcs with a hole of three, r inside."""
+        half = lambda k: [[x + k, 0, x + k * 0.6, k * 0.8], [x, k, x - k * 0.6, k * 0.8], [x - k, 0, x, -k]]  # noqa: E731
+        return {"outline": half(r + wall), "holes": [half(r)]}
+
+    def test_arcs_and_holes(self):
+        """A culvert that widens and shifts (1.120.0): its volume, read back as it was drawn, mitred at a corner, and cut."""
+        import math
+        rows = [dict(self.pipe(1.0, 0.2), distance=10), dict(self.pipe(1.0, 0.2), distance=40), dict(self.pipe(2.0, 0.3, 1.5), distance=100)]
+        culvert = layer(rows, "Culvert")
+        model, cs = self.start("IFC4X3_ADD2", [LINE, culvert])
+        e = cs.refs["new-2"]
+        [solid] = e.Representation.Representations[0].Items
+        self.assertEqual({p.is_a() for p in solid.CrossSections}, {"IfcArbitraryProfileDefWithVoids"})
+        got = cs.swept_along(e)["sections"]
+        self.assertEqual([d for d, _, _ in got], [10, 40, 100])
+        # rings of r + wall and r whose centre goes from 0 to 1.5 to the left, on a line and then on a bend of 100 m to the left
+        area = lambda t: 48 * math.sin(math.pi / 48) * math.cos(math.pi / 48) * ((1.2 + 1.1 * t) ** 2 - (1.0 + 1.0 * t) ** 2)  # noqa: E731
+        n, want = 6000, area(0) * 30
+        for i in range(n):
+            t = (i + 0.5) / n
+            want += area(t) * 60 / n * (1 - 1.5 * t / 100 if 40 + 60 * t > 60 else 1)
+        self.assertLess(abs(self.qto(cs, e)["GrossVolume"] / want - 1), 1e-5)
+        self.assertEqual((cs.findings()[1], rule_errors(model)), (0, []))
+        # read and given again, it is the same
+        again = [{"distance": d, "outline": [[c * cs.scale for c in p] for p in r[0]], "holes": [[[c * cs.scale for c in p] for p in h] for h in r[1:]]} for d, _, r in got]
+        was = self.qto(cs, e)["GrossVolume"]
+        cs.apply([{"tool": "edit_sections", "id": "new-2", "sections": again}])
+        self.assertAlmostEqual(self.qto(cs, e)["GrossVolume"], was, 6)
+        for a, b in zip(got, cs.swept_along(e)["sections"]):
+            for r, q in zip(a[2], b[2]):
+                for v, w in zip(r, q):
+                    for x, y in zip(v, w):
+                        self.assertAlmostEqual(x, y, 6)
+        cs.apply([{"tool": "split_along", "id": "new-2", "at": [70]}])
+        parts = [x for x in model.by_type("IfcCourse")]
+        self.assertAlmostEqual(sum(self.qto(cs, x)["GrossVolume"] for x in parts), was, 4)
+        cs.apply([{"tool": "edit_alignment", "id": "Line", "start_height": 5, "vertical": LINE["vertical"], "horizontal": [{"type": "line", "length": 55}, {"type": "line", "length": 80, "turn": 30}]}])
+        [brep, other] = [i for i in e.Representation.Representations[0].Items if i.is_a("IfcFacetedBrep")]
+        self.assertEqual(sum(len(f.Bounds) for f in brep.Outer.CfsFaces), len(brep.Outer.CfsFaces) + 2, "both ends have the hole")
+        self.assertEqual([d for d, _, _ in cs.swept_along(e)["sections"]], [10, 40, 70])
+        self.assertEqual((cs.findings()[1], rule_errors(model)), (0, []))
+
+    def test_arcs_and_holes_drawn_by_the_kernel(self):
+        """What IfcOpenShell draws has the volume that is counted, so that the culvert is seen: a profile with arcs is not drawn at all."""
+        import ifcopenshell.geom
+        import ifcopenshell.util.shape as shape
+        rows = [dict(self.pipe(1.0, 0.2), distance=0), dict(self.pipe(2.0, 0.3), distance=60)]
+        model, cs = self.start("IFC4X3_ADD2", [LINE, layer(rows, "Culvert")])
+        e = cs.refs["new-2"]
+        settings = ifcopenshell.geom.settings()
+        drawn = shape.get_volume(ifcopenshell.geom.create_shape(settings, e).geometry)
+        self.assertLess(abs(drawn / self.qto(cs, e)["GrossVolume"] - 1), 0.01, drawn)
+
+    ROUND = ({"profile": "circle", "radius": 0.5}, {"profile": "circle_hollow", "radius": 0.5, "wall": 0.05}, {"profile": "polygon", "outline": [[-1, 0], [1, 0], [1, 1, 0, 2], [-1, 1]]},
+             {"profile": "rectangle_hollow", "x": 0.4, "y": 0.3, "wall": 0.02, "fillet": 0.02, "outer_fillet": 0.04}, {"profile": "i", "x": 0.2, "y": 0.3, "wall": 0.01, "flange": 0.015, "fillet": 0.02},
+             {"profile": "u", "x": 0.1, "y": 0.2, "wall": 0.01, "flange": 0.015, "fillet": 0.01}, {"profile": "t", "x": 0.1, "y": 0.2, "wall": 0.01, "flange": 0.015, "fillet": 0.01},
+             {"profile": "l", "x": 0.1, "y": 0.2, "wall": 0.01, "fillet": 0.01})
+
+    def test_round_profiles_are_seen(self):
+        """A circle, a tube and rounded corners along a line (1.121.0): straight pieces and a note, drawn by IfcOpenShell with the volume counted."""
+        import ifcopenshell.geom
+        import ifcopenshell.util.element as el
+        import ifcopenshell.util.shape as measure
+        beam = lambda shape: {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcBeam", "name": "Round", "shape": dict(shape, alignment={"id": "Line"})}  # noqa: E731
+        for shape in self.ROUND:
+            with self.subTest(shape["profile"]):
+                model, cs = self.start("IFC4X3_ADD2", [LINE, beam(shape)])
+                e = cs.refs["new-2"]
+                [solid] = e.Representation.Representations[0].Items
+                self.assertEqual({p.is_a() for p in solid.CrossSections}, {"IfcArbitraryProfileDefWithVoids" if "hollow" in shape["profile"] else "IfcArbitraryClosedProfileDef"})
+                self.assertEqual(len([n for n in cs.notes if "arcs of the profile are drawn as straight pieces" in n]), 1, cs.notes)
+                self.assertEqual([p for k in ("IfcCircleProfileDef", "IfcCircleHollowProfileDef", "IfcParameterizedProfileDef") for p in model.by_type(k)], [], "the one with arcs is not left behind")
+                cs.base_quantities()
+                counted = next(iter(el.get_psets(e, qtos_only=True).values()))["GrossVolume"]
+                drawn = measure.get_volume(ifcopenshell.geom.create_shape(ifcopenshell.geom.settings(), e).geometry)
+                self.assertLess(abs(drawn / counted - 1), 0.01, (drawn, counted))
+                self.assertEqual((cs.findings()[1], rule_errors(model)), (0, []))
+        model, cs = self.start("IFC4X3_ADD2", [LINE, beam({"profile": "i", "x": 0.2, "y": 0.3, "wall": 0.01, "flange": 0.015})])
+        self.assertEqual({p.is_a() for i in cs.refs["new-2"].Representation.Representations[0].Items for p in i.CrossSections}, {"IfcIShapeProfileDef"}, "one without arcs is as it was")
+
+    def test_a_round_type_along_a_line(self):
+        """The type and its material keep the circle, the element is drawn with straight pieces, and another profile of the type redraws it."""
+        model, cs = self.start("IFC4X3_ADD2", [LINE, {"tool": "define_type", "kind": "beam", "name": "B", "profile": {"profile": "circle", "radius": 0.2}, "material": "Steel"},
+                                               {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcBeam", "name": "Beam", "type": "new-2", "shape": {"profile": "type", "alignment": {"id": "Line"}}}])
+        e = cs.refs["new-3"]
+        [held] = model.by_type("IfcMaterialProfile")
+        width = lambda: max(p[0] for p in cs.profile_rings(cs.swept_along(e)["profile"])[0]) * 2  # noqa: E731
+        self.assertEqual(held.Profile.is_a(), "IfcCircleProfileDef")
+        self.assertAlmostEqual(width(), 0.4, 6)
+        self.refused(cs, {"tool": "edit_sections", "id": "new-3", "sections": SECTIONS}, "is the one of its material or its type")
+        for profile, wide in (({"profile": "circle", "radius": 0.3}, 0.6), ({"profile": "rectangle", "x": 0.5, "y": 0.2}, 0.5), ({"profile": "circle_hollow", "radius": 0.4, "wall": 0.01}, 0.8)):
+            cs.apply([{"tool": "edit_type", "id": "new-2", "profile": profile}])
+            self.assertAlmostEqual(width(), wide, 6)
+            self.assertEqual((cs.findings()[1], rule_errors(model)), (0, []))
+
+    def test_a_file_from_before_keeps_its_circle(self):
+        """What was swept with a circle keeps it when its line is changed."""
+        model, cs = self.start("IFC4X3_ADD2", [LINE, {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcBeam", "name": "Old", "shape": {"profile": "rectangle", "x": 1, "y": 1, "alignment": {"id": "Line"}}}])
+        e = cs.refs["new-2"]
+        [solid] = e.Representation.Representations[0].Items
+        circle = model.createIfcCircleProfileDef("AREA", None, None, 0.5 / cs.scale)
+        solid.CrossSections = [circle] * 2
+        cs.apply([{"tool": "edit_alignment", "id": "Line", "start_height": 7, "vertical": LINE["vertical"]}])
+        self.assertEqual({p.is_a() for i in e.Representation.Representations[0].Items for p in i.CrossSections}, {"IfcCircleProfileDef"})
+
+    def test_arcs_and_holes_refused(self):
+        model, cs = self.start("IFC4X3_ADD2", [LINE])
+        n = len(list(model))
+        a, b = dict(self.pipe(1.0, 0.2), distance=0), dict(self.pipe(1.0, 0.2), distance=50)
+        for more, words in (({"holes": None}, "has 0 holes and the first one 1"), ({"outline": [b["outline"][0], b["outline"][1], [-1.2, 0]], "holes": [[[0.3, 0.2], [0, 0.5], [-0.3, 0.2]]]}, "an arc where the first section has a straight side"),
+                            (self.pipe(1.0, -0.1), "must lie inside the outline"), ({"holes": b["holes"] * 2}, "apart from it and from each other"),
+                            ({"holes": [b["holes"][0][:2]]}, "at least three"), ({"holes": [[[0.1, -0.1], [0.1, 0.1], [-0.1, 0.1], [-0.1, -0.1]]]}, "hole 1 of section 2 has 4 corners and the first one 3"),
+                            ({"holes": 5}, "at most 20 outlines")):
+            self.refused(cs, layer([a, dict(b, **more)]), words)
+        # each section is whole, and the shape between them is not
+        square = lambda x: [[x, -0.2], [x + 0.4, -0.2], [x + 0.4, 0.2], [x, 0.2]]  # noqa: E731
+        box = [[-3, -1], [3, -1], [3, 1], [-3, 1]]
+        self.refused(cs, layer([{"distance": 0, "outline": box, "holes": [square(-2), square(1)]}, {"distance": 9, "outline": box, "holes": [square(1), square(-2)]}]), "the shape between section 1 and section 2")
+        self.assertEqual(len(list(model)), n)
+
     def test_refused_with_nothing_changed(self):
         model, cs = self.start("IFC4X3_ADD2", [LINE])
         n = len(list(model))
