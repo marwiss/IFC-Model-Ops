@@ -29013,7 +29013,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             self.connect_to(wall, None)
             self.notes.append("the roof's cut was taken off wall #%d, so it no longer follows roof #%d; extend it to the roof again with extend_walls" % (wall.id(), roof.id()))
         elif refit and roof is not None and not fitted:
-            along, fits = not mirror and not leaning and self.on_line(f, start, end), False
+            along, fits = not mirror and not leaning and self.on_wall_line(f, start, end), False
             try:
                 self.fit_to_roof(wall, roof)
                 fits = True
@@ -29969,7 +29969,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                                    % (self.element_label(wall), peak, height, "raise roof #%d with edit_element (base or pitch) and fit the wall with extend_walls" % roof.id() if roof is not None else "give at most that height"))
 
     @staticmethod
-    def on_line(f, start, end):
+    def on_wall_line(f, start, end):
         """Whether a wall drawn from start to end lies on the line it lay on (wall_frame's f), and runs the same way."""
         (ax, ay), (bx, by) = f["start"], f["end"]
         n = math.dist(f["start"], f["end"])
@@ -29983,7 +29983,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         clips, was = self.wall_clips(wall), f["line"]
         if leaning:
             raise DataspatiumError("wall %s is cut by a roof it is not connected to, so the cut cannot follow another lean; connect it with extend_walls first, or give uncut true to take the cut off" % self.element_label(wall))
-        if not mirror and self.on_line(f, start, end):
+        if not mirror and self.on_wall_line(f, start, end):
             now = _cs_compose(f["S"], [[u[0], u[1], 0.0], [-u[1], u[0], 0.0], [0.0, 0.0, 1.0], [self.u(start[0]), self.u(start[1]), f["z"]]])
             turn = _cs_compose(_cs_invert(now), _cs_compose(f["S"], f["rel"]))
             return [(_cs_at(turn, q), _cs_turn(turn, n)) for q, n in clips]
