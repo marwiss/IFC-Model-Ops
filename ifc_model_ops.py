@@ -21561,8 +21561,9 @@ class _Alike:
 
     # -- mirror images (1.78.0)
     def lying_points(self, whole):
-        """{part_key: [(x + iy, z)]} of a whole's parts and what stands in their openings, in metres of the world: the middle of a wall's
-        line, of an element's body, or its origin. A mirror image of an element has its middle where the mirror image of the middle is."""
+        """{part_key: [(x + iy, z, way)]} of a whole's parts and what stands in their openings, in metres of the world: the middle of a wall's
+        line, of an element's body, or its origin. A mirror image of an element has its middle where the mirror image of the middle is.
+        way is how a wall, or a door or window in one, runs, as a unit x + iy, and None of any other: mirrored, it runs the other way."""
         out, world = {}, _cs_axes(None)
 
         def middle(e):
@@ -21576,10 +21577,16 @@ class _Alike:
             pts = self.corners_in(e, world)
             return [sum(p[k] for p in pts) / len(pts) for k in range(3)] if pts else self.lies(e)[3]
 
+        def way(e):
+            if not (e.is_a("IfcWall") or e.is_a("IfcDoor") or e.is_a("IfcWindow")):
+                return None
+            x = complex(*self.lies(e)[0][:2])
+            return x / abs(x) if abs(x) > 1e-6 else None
+
         def walk(e):
             if not (e.is_a("IfcElementAssembly") and self.direct_parts(e)):
                 c = middle(e)
-                out.setdefault(self.part_key(e), []).append((complex(c[0], c[1]) * self.scale, c[2] * self.scale))
+                out.setdefault(self.part_key(e), []).append((complex(c[0], c[1]) * self.scale, c[2] * self.scale, way(e)))
             for held in self.below(e).values():
                 for x in held:
                     walk(x)
@@ -21589,17 +21596,18 @@ class _Alike:
 
     @staticmethod
     def most_laid(mine, theirs, mirrored):
-        """The most of the points of `mine` that an upright move of them, mirrored or not, lays on those of the same kind in `theirs`."""
+        """The most of the points of `mine` that an upright move of them, mirrored or not, lays on those of the same kind in `theirs`, and
+        how many of them then run as that move would have them run: what parts a move from a mirror image that lays as many (1.127.0)."""
         near = 0.02
         shared = sorted((k for k in mine if k in theirs), key=lambda k: (len(mine[k]) * len(theirs[k]), str(k)))
         a = [(k, p) for k in shared for p in mine[k][:3]][:8]
-        best, tried = 0, set()
-        for i, (k, (p, h)) in enumerate(a):
-            for l, (q, g) in a[i + 1:]:
+        best, tried = (0, 0), set()
+        for i, (k, (p, h, _)) in enumerate(a):
+            for l, (q, g, _) in a[i + 1:]:
                 if abs(q - p) < 0.1:
                     continue
-                for p2, h2 in theirs[k][:12]:
-                    for q2, g2 in theirs[l][:12]:
+                for p2, h2, _ in theirs[k][:12]:
+                    for q2, g2, _ in theirs[l][:12]:
                         if abs(abs(q2 - p2) - abs(q - p)) > near or abs((g2 - h2) - (g - h)) > near:
                             continue
                         u = (q2 - p2) / ((q - p).conjugate() if mirrored else q - p)
@@ -21609,22 +21617,24 @@ class _Alike:
                         if key in tried:
                             continue
                         tried.add(key)
-                        hit = 0
+                        hit = run = 0
                         for n in shared:
                             free = list(theirs[n])
-                            for z, up in mine[n]:
+                            for z, up, way in mine[n]:
                                 at = u * (z.conjugate() if mirrored else z) + t
                                 got = next((x for x in free if abs(x[0] - at) <= near and abs(x[1] - up - h2 + h) <= near), None)
                                 if got is not None:
                                     free.remove(got)
                                     hit += 1
-                        best = max(best, hit)
+                                    run += way is not None and got[2] is not None and abs(got[2] - (-u * way.conjugate() if mirrored else u * way)) < 0.02
+                        best = max(best, (hit, run))
         return best
 
     def reflects(self, a, o):
         """Whether the assembly o is a mirror image of a: mirrored, more of a's parts and doors lie on its own than any move or turn of a
-        lays there. As many either way, as in an assembly that is its own mirror image, is no mirror image. The parts of the assemblies in
-        it count too, wherever those have their own placements (1.80.0)."""
+        lays there. Where as many lie there either way, as in a flat whose copy is no longer quite like it, the way its walls and doors run
+        tells which (1.127.0), and when that says nothing it is no mirror image. The parts of the assemblies in it count too, wherever those
+        have their own placements (1.80.0)."""
         mine, theirs = self.lying_points(a), self.lying_points(o)
         return self.most_laid(mine, theirs, True) > self.most_laid(mine, theirs, False)
 
@@ -28298,10 +28308,16 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         if whole is not None and turned:
             self.note_once("%d parts of %s are turned to lie as their mirror images would; their own shapes are not mirrored" % (turned, self.element_label(whole)))
         # Since 1.36.0 a door or window of a type that states its hand becomes its exact mirror image with the type of the other
-        # hand (give_hand); any other keeps its type and its shape, which goes with its wall.
+        # hand (give_hand), since 1.127.0 also one that has no type and states its hand itself (own_hand); any other keeps its type and
+        # its shape, which goes with its wall.
         for e, before in fills.values():
             plane = self.plane_of(e)
-            if self.give_hand(e, _cs_compose(plane, _cs_compose(reflection, _cs_invert(plane))), before):
+            R = _cs_compose(plane, _cs_compose(reflection, _cs_invert(plane)))
+            if self.give_hand(e, R, before):
+                self.touch(e)
+            elif self.own_hand(e):  # 1.127.0: the hand is the door's own, so its own shape is mirrored with it, from where it stood
+                self.set_local(e.ObjectPlacement, _cs_compose(_cs_invert(_cs_placement(e.ObjectPlacement.PlacementRelTo)), before))
+                self.mirror_fill(e, R, before)
                 self.touch(e)
             else:
                 self.note_once("doors and windows without a type that states a hand keep their types and shapes, which are not mirrored: such a "
@@ -35560,6 +35576,11 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 setattr(e, attribute, swapped)
         self.retype_fill(e, typ, new)
         return True
+
+    def own_hand(self, e):
+        """Whether a door or window without a type states its hand itself, such as a door that create_opening's operation drew."""
+        import ifcopenshell.util.element as el
+        return el.get_type(e) is None and self.movable(e) and any(self.hand_swapped(getattr(e, k, None)) is not None for k in ("OperationType", "PartitioningType"))
 
     def mirror_shape(self, e, c):
         """Mirror each of e's shape representations in its own coordinates by x to 2c - x (mirror_item): its items made anew as their
