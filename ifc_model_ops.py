@@ -43736,8 +43736,9 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         bound its rooms otherwise, and the doors and windows in them take their wall's value; on a storey whose walls do not close,
         or that has walls the topology cannot read, they are left alone, and so is a wall that bounds no room, with a note. A curtain
         wall counts as a wall (Pset_CurtainWallCommon; its parts are parts of it). The roof slabs and roofs the change set created or
-        changed are external. A value that was in the model already stays (set_external)."""
-        walls, storeys = [], {}
+        changed are external. A value that was in the model already stays (set_external). Since 1.115.0 the walls that stand right in a building, a
+        facility such as a bridge or a part of one are read together as a storey's are, and a wall that stands elsewhere is named in a note."""
+        walls, storeys, apart = [], {}, []
         for i in dict.fromkeys(self.reshaped() + sorted(self._outdoors)):
             try:
                 e = self.m.by_id(i)
@@ -43747,20 +43748,25 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 self.set_external(e, True)
             elif e.is_a("IfcWall") or e.is_a("IfcCurtainWall"):
                 s = self.container(e)
-                if s is not None and s.is_a("IfcBuildingStorey"):
+                if s is not None and any(s.is_a(c) for c in ("IfcBuildingStorey", "IfcBuilding", "IfcFacility", "IfcFacilityPart") if c == "IfcBuildingStorey" or _ifc_declaration(self.schema_def(), c) is not None):
                     walls.append((e, s.id()))
                     storeys.setdefault(s.id(), s)
+                else:
+                    apart.append(e)
+        if apart:
+            self.note_once("IsExternal was left out on walls %s: they stand in no storey, building, facility or part of one, whose walls would tell outside from inside" % ", ".join(self.element_label(w) for w in apart))
         if not walls:
             return
-        found = {rec["_storey"].id(): rec for rec in _ifc_topology(self.m, storeys={_ifc_text(s.Name) for s in storeys.values()}, shapes=True)}
+        found = {rec["_storey"].id(): rec for rec in _ifc_topology(self.m, places=list(storeys.values()), shapes=True)}
         for sid, s in storeys.items():
+            place = "storey %s" % _ifc_text(s.Name) if s.is_a("IfcBuildingStorey") else "%s %s" % (s.is_a(), _ifc_text(s.Name))
             rec = found.get(sid)
             mine = [w for w, at in walls if at == sid]
             why = ("the app could not read its walls" if rec is None else "%d of its walls could not be read" % rec["unread"] if rec["unread"]
                    else "%d wall ends stand open" % len(rec["dangles"]) if rec["dangles"] else "its walls enclose no room" if not rec["closed"] else None)
             if why is not None:
-                self.note_once("IsExternal was left out on the walls of storey %s that the change set made or changed, and on their doors and windows: "
-                          "%s, so the app cannot tell outside from inside" % (_ifc_text(s.Name), why))
+                self.note_once("IsExternal was left out on the walls of %s that the change set made or changed, and on their doors and windows: "
+                          "%s, so the app cannot tell outside from inside" % (place, why))
                 continue
             outer = {x["wall"] for x in rec["external"]}
             inner = {w for room in rec["rooms"] for w in room["walls"]} - outer
@@ -43773,7 +43779,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 for f in self.fillings(w):
                     self.set_external(f, value)
             if alone:
-                self.note_once("IsExternal was left out on walls %s of storey %s: they bound no room" % (", ".join(self.element_label(w) for w in alone), _ifc_text(s.Name)))
+                self.note_once("IsExternal was left out on walls %s of %s: they bound no room" % (", ".join(self.element_label(w) for w in alone), place))
 
     # ==== repair of what other programs wrote (catalogue 1.48.0, P-301): begin ===================================================
     # Each operation says what it found, what it changed and what it left, in the notes and as a record in `repairs`; what cannot be
@@ -46622,7 +46628,7 @@ def _storey_bounds(storey, scale):
 def _topo_elevation(storey, scale):
     """A storey's height in metres above its building's own zero: its Elevation, or without one (IFC 4.3 deprecates it) its placement's
     height over its building's placement (1.78.0; before, over the world's zero), or over the world's when it is in no building."""
-    if storey.Elevation is not None:
+    if getattr(storey, "Elevation", None) is not None:
         return float(storey.Elevation) * scale
     own = _cs_placement(storey.ObjectPlacement) if storey.ObjectPlacement is not None else None
     if own is None:
@@ -46635,7 +46641,7 @@ def _topo_elevation(storey, scale):
     return (float(own[3][2]) - (float(base[3][2]) if base is not None else 0.0)) * scale
 
 
-def _ifc_topology(model, tolerance=None, storeys=None, shapes=False):
+def _ifc_topology(model, tolerance=None, storeys=None, shapes=False, places=None):
     """The building's topology per storey (decision F46 a), as a list in the storeys' order of elevation:
 
         {"storey", "elevation" (m), "rooms": [{"index" (from 1), "area" (m²), "perimeter" (m), "walls": [wall ids], "neighbours":
@@ -46650,7 +46656,7 @@ def _ifc_topology(model, tolerance=None, storeys=None, shapes=False):
     A wall's centreline is its 'Axis' representation through its placement, else the long axis of its body's footprint
     (ifcopenshell.geom); a curtain wall with an 'Axis' (create_element's) counts as a wall, one without is left out (_topo_curtain).
     The ends are snapped within `tolerance` metres (by default half the storey's thickest wall plus 0.05 m).
-    `storeys` (names) limits the storeys read. At most TOPOLOGY_MAX_WALLS walls. With shapes (for create_spaces, never for JSON) the
+    `storeys` (names) limits the storeys read; `places` (1.115.0) gives the spatial elements to read instead, storeys or others. At most TOPOLOGY_MAX_WALLS walls. With shapes (for create_spaces, never for JSON) the
     rooms carry their polygons and net areas (_topo_plan) and every storey its entity as "_storey".
     """
     import ifcopenshell.util.unit
@@ -46660,8 +46666,8 @@ def _ifc_topology(model, tolerance=None, storeys=None, shapes=False):
         scale = 1.0
     north = _topo_north(model)
     chosen = []
-    for s in model.by_type("IfcBuildingStorey"):
-        if storeys is not None and _ifc_text(s.Name) not in storeys:
+    for s in model.by_type("IfcBuildingStorey") if places is None else places:
+        if places is None and storeys is not None and _ifc_text(s.Name) not in storeys:
             continue
         chosen.append((s, [e for e in _storey_elements(s) if e.is_a("IfcWall") or _topo_curtain(e, scale) or _topo_line(e, scale)]))
     total = sum(len(walls) for _, walls in chosen)

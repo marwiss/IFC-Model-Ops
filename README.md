@@ -1137,6 +1137,8 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Rows along a line** (1.115.0, catalogue 1.99.0): `array_along` makes a row of an element and up to 1999 copies along an alignment, such as
   sleepers 0.6 m apart that lean with the track; the copies share the shape of their type.
   A whole with a part along a line, such as a turnout with its sleepers, is not moved, turned, mirrored or copied: that part would stay.
+- **Walls without a storey** (1.115.0): walls that stand right in a bridge, a road, a building or a part of one get `IsExternal` from their
+  topology as a storey's walls do; one that stands elsewhere is named in a note.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

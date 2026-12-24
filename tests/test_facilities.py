@@ -167,6 +167,25 @@ class FacilityTest(unittest.TestCase):
                 _model, cs = self.made(schema=schema)
                 self.refused(cs, element(None, "IfcColumn"), "the model has no storey")
 
+    def test_walls_in_a_part_take_is_external_from_its_topology(self):
+        """1.115.0: four walls round a room and one across it, in a bridge's part without a storey; a wall in the site is named in a note."""
+        import ifcopenshell.util.element as el
+
+        def wall(name, storey, at, rotation, length=6.0):
+            return element(storey, "IfcWall", name=name, at=at, z=0, rotation=rotation, shape=dict(BOX, x=length, y=0.2, depth=3))
+        bridge = {"tool": "create_spatial", "ifc_class": "IfcBridge", "parent": "Site", "name": "Bridge", "at": [0, 0], "elevation": 0, "rotation": 0}
+        part = {"tool": "create_spatial", "ifc_class": "IfcBridgePart", "parent": "Bridge", "name": "Tower"}
+        model, cs = self.made(bridge, part, wall("S", "Tower", [3, 0], 0), wall("N", "Tower", [3, 4], 0), wall("W", "Tower", [0, 2], 90, 4.0), wall("E", "Tower", [6, 2], 90, 4.0),
+                              wall("Across", "Tower", [3, 2], 90, 4.0), wall("Loose", "Bridge", [20, 0], 0))
+        value = {w.Name: el.get_pset(w, "Pset_WallCommon", "IsExternal") for w in model.by_type("IfcWall")}
+        self.assertEqual(value, {"S": True, "N": True, "W": True, "E": True, "Across": False, "Loose": None})
+        self.assertTrue([n for n in cs.notes if n.startswith("IsExternal was left out on the walls of IfcBridge Bridge")], cs.notes)
+        loose = next(w for w in model.by_type("IfcWall") if w.Name == "Loose")
+        loose.ContainedInStructure[0].RelatingStructure = model.by_type("IfcSite")[0]
+        cs.apply([{"tool": "transform_elements", "ids": [loose.GlobalId], "dx": 1, "dy": 0, "dz": 0}])
+        self.assertTrue([n for n in cs.notes if "Loose" in n and "stand in no storey" in n], cs.notes)
+        self.assertEqual(rule_errors(model), [])
+
 
 if __name__ == "__main__":
     unittest.main()
