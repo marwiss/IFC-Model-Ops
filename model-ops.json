@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.98.0",
+  "catalogue": "1.99.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -24,6 +24,7 @@
     "max_metrics": {"value": 50, "unit": "count", "applies": "both", "where": "create_objective and edit_objective: metrics"},
     "max_referents": {"value": 1000, "unit": "count", "applies": "both", "where": "set_stationing: referents; set_line_events: superelevation and width, each"},
     "max_faces": {"value": 100000, "unit": "count", "applies": "both", "where": "set_face_style: the faces named in one step"},
+    "max_along": {"value": 2000, "unit": "count", "applies": "both", "where": "array_along: count, the original included"},
     "max_cross_sections": {"value": 500, "unit": "count", "applies": "both", "where": "create_element: shape.alignment.sections"},
     "max_feature_faces": {"value": 5000, "unit": "count", "applies": "both", "where": "create_surface_feature: faces"},
     "max_winders": {"value": 20, "unit": "count", "applies": "both", "where": "create_element and edit_element: the winding steps of a turn (stair.winders)"},
@@ -16403,6 +16404,55 @@
         {
           "tool": {"id": "0yW1V6Kv5Ex9tqN$jYcN2H", "at": [100, 200, 300]},
           "operation": {"tool": "split_along", "id": "0yW1V6Kv5Ex9tqN$jYcN2H", "at": [100, 200, 300]}
+        }
+      ]
+    },
+    {
+      "name": "array_along",
+      "since": "1.115.0",
+      "effect": "create",
+      "ref": "per_item",
+      "server": true,
+      "summary": "Repeat an element along a line, such as sleepers.",
+      "description": "Make a row of count elements along an alignment (its name, ref, id or GlobalId): the element id (an id, GlobalId or ref) is placed at distance metres along the line from its start, or at station, and count - 1 copies of it follow, each spacing metres further along the line, such as sleepers 0.6 m apart. offset_lateral, offset_vertical, rotation and follow place every one as place_along does: follow plan (the default) stands them plumb, profile leans them with the gradient and cant with the track's cant too. The copies are ordinary elements with their own GlobalIds, the same type, material, property sets, classes, groups and place in the structure, and an element with its shape in its type shares that shape with its copies, so give a long row a type first (define_type_from_element). Each copy gets a ref, in the line's order, and all follow the line when edit_alignment changes it. A row that would go past the line's end is refused; use place_along for elements there are.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "array_along"},
+          "id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "alignment": {"type": ["integer", "string"], "minimum": 1, "maxLength": 255},
+          "count": {"type": "integer", "minimum": 2, "maximum": 2000},
+          "spacing": {"type": "number", "minimum": 0.01},
+          "distance": {"type": ["number", "null"], "minimum": 0},
+          "station": {"type": ["number", "null"]},
+          "offset_lateral": {"type": ["number", "null"]},
+          "offset_vertical": {"type": ["number", "null"]},
+          "rotation": {"type": ["number", "null"]},
+          "follow": {"type": ["string", "null"], "enum": ["plan", "profile", "cant", null]}
+        },
+        "required": ["tool", "id", "alignment", "count", "spacing"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {"type": ["integer", "string"]},
+          "alignment": {"type": ["integer", "string"]},
+          "count": {"type": "integer"},
+          "spacing": {"type": "number"},
+          "distance": {"type": ["number", "null"]},
+          "station": {"type": ["number", "null"]},
+          "offset_lateral": {"type": ["number", "null"]},
+          "offset_vertical": {"type": ["number", "null"]},
+          "rotation": {"type": ["number", "null"]},
+          "follow": {"type": ["string", "null"]}
+        }
+      },
+      "limits": ["max_along"],
+      "examples": [
+        {
+          "tool": {"id": "2Fh7Qz4WmE8uYdKb1cXa3t", "alignment": "3Xk7Tq1vB9wNe5Rs0Hc2Dz", "count": 101, "spacing": 0.6, "distance": 0, "station": null, "offset_lateral": null, "offset_vertical": -0.2, "rotation": null, "follow": "cant"},
+          "operation": {"tool": "array_along", "id": "2Fh7Qz4WmE8uYdKb1cXa3t", "alignment": "3Xk7Tq1vB9wNe5Rs0Hc2Dz", "count": 101, "spacing": 0.6, "distance": 0, "station": null, "offset_lateral": null, "offset_vertical": -0.2, "rotation": null, "follow": "cant"}
         }
       ]
     }

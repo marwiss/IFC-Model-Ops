@@ -42,7 +42,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.114.0"
+__version__ = "1.115.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -976,6 +976,7 @@ LIMITS = {
     "max_metrics": 50,
     "max_referents": 1000,
     "max_faces": 100000,
+    "max_along": 2000,
     "max_cross_sections": 500,
     "max_feature_faces": 5000,
     "max_winders": 20,
@@ -1249,6 +1250,7 @@ OPERATION_FIELDS = {
     "create_surface_feature": "name:200 element kind faces length object_type:200 description:200",
     "create_pavement": "ids name:200 kind object_type:200 description:200",
     "split_along": "id at",
+    "array_along": "id alignment count spacing distance station offset_lateral offset_vertical rotation follow",
 }
 # ---- the operations' fields: end ----
 
@@ -10643,12 +10645,66 @@ class _Alignments:
                 raise DataspatiumError("place_along places elements by themselves, not %s" % self.full_label(e))
             if e.is_a("IfcWall") and self.path_joins(e):
                 raise DataspatiumError("%s is joined to other walls, which it would leave; place_along places elements that stand by themselves" % self.full_label(e))
+            self.not_bound(e, "placed along the line")
         for i, e in enumerate(elements):
             d = min(max(first + i * (spacing or 0.0), 0.0), line.length)
             self.put_along(e, a, line, d, follow, lateral, vertical, turn)
             self.unposition(e, a, d)
             self.touch(e)
         self.position(a, elements)
+
+    def op_array_along(self, op):
+        """A row of `count` elements along an alignment (1.115.0): the element id placed `distance` metres along the line from its start,
+        or at `station`, and count - 1 copies of it, each `spacing` metres further, placed as place_along places them. The copies are
+        ordinary elements, as array_elements makes them, a ref each in the line's order; with a shape that lies in its type they
+        share it. All of them are in the alignment's IfcRelPositions and follow the line when that is changed."""
+        self.needs_alignments("array_along")
+        e = self.entity(op.get("id"))
+        count = op.get("count")
+        if isinstance(count, bool) or not isinstance(count, (int, float)) or count != int(count) or not 2 <= count <= self.MAX_ALONG:
+            raise DataspatiumError("count is the elements in the row, the original included: a whole number from 2 to %d" % self.MAX_ALONG)
+        count = int(count)
+        spacing = _cs_num(op, "spacing")
+        if spacing < 0.01:
+            raise DataspatiumError("spacing is the metres along the line from one element to the next, at least 0.01")
+        a = self.alignment(op.get("alignment"))
+        line = self.alignment_line(a)
+        if (op.get("distance") is None) == (op.get("station") is None):
+            raise DataspatiumError("give one of distance (metres along the line from its start) and station")
+        first = _cs_num(op, "distance") if op.get("distance") is not None else self.station_distance(a, line, _cs_num(op, "station"))
+        if first + (count - 1) * spacing > line.length + 1e-3:
+            raise DataspatiumError("the last of %d elements would stand %g m along the line, which is %g m long" % (count, round(first + (count - 1) * spacing, 3), round(line.length, 3)))
+        self.op_place_along(dict({k: v for k, v in op.items() if k not in ("id", "count")}, ids=[e.id()], spacing=None))
+        follow = str(op.get("follow") or "plan").strip().lower()
+        lateral, vertical, turn = _cs_num(op, "offset_lateral", 0.0), _cs_num(op, "offset_vertical", 0.0), _cs_num(op, "rotation", 0.0, unit="degrees")
+        top, made, along = int(self.m.get_max_id() or 0), [], []
+        # Each copy joins the relationships of the element: they hold it alone meanwhile, and get all of the copies at once, so that a long row is
+        # not slower for each one in it.
+        many = [(r, name, list(getattr(r, name))) for r in sorted(self.m.get_inverse(e), key=lambda r: r.id()) if r.is_a("IfcRelationship")
+                for name in ("RelatedObjects", "RelatedElements", "RelatedProducts") if e in (getattr(r, name, None) or ())]
+        for r, name, _ in many:
+            setattr(r, name, [e])
+        for k in range(1, count):
+            copies = {}
+            new = self.copy_product(e, copies)
+            self.put_along(new, a, line, min(first + k * spacing, line.length), follow, lateral, vertical, turn)
+            along.append(new)
+            made += copies.values()
+            for r, name, full in many:
+                got = list(getattr(r, name))
+                if len(got) > 1:
+                    full += [x for x in got if x != e]
+                    setattr(r, name, [e])
+        for r, name, full in many:
+            setattr(r, name, full)
+        self.owner_copies(top)
+        self.position(a, along)
+        home = self.container(e)
+        for x in along:
+            self.register(x, home)
+        for x in made:
+            if x not in along:
+                self.register(x, self.container(x), ref=False)
 
     # -- reading
     def needs_alignments(self, tool):
@@ -22976,13 +23032,16 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
     Since 1.113.0 (catalogue 1.98.0):
         create_element's shape.alignment takes sections [{distance, outline}]: a polygon that changes along the line, such as a road that widens
             or leans into a curve, one IfcSectionedSolidHorizontal with a cross section at each distance, with its exact volume.
-
     Since 1.114.0 (the catalogue as it was): ChangeSet(..., defer=True) leaves the faces of the bodies that delete_elements removes, and the
         properties that are dropped, in the model without anything that names them, and ChangeSet.write(path) writes the file without them: the
         same file as without defer, in a time that follows what is deleted and not the size of the model.
+
+    Since 1.115.0 (catalogue 1.99.0):
+        array_along {id, alignment, count, spacing, distance, station, offset_lateral, offset_vertical, rotation, follow}: a row of an element
+            and its copies along an alignment, such as sleepers, each placed as place_along places it.
     """
 
-    CREATES = ("create_wall", "create_line", "create_surface_feature", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "create_pavement", "split_along", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
+    CREATES = ("create_wall", "create_line", "create_surface_feature", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "create_pavement", "split_along", "array_along", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
@@ -27378,6 +27437,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                     moved.append(x)
         moved += self.laid_round(moved)
         for e in moved:
+            self.not_bound(e, done)
             if not self.movable(e):
                 along = _al_placement(e) is not None
                 raise DataspatiumError("element %d has no local placement to %s%s" % (e.id(), verb, "; " + self.PLACED_ALONG if along else
@@ -27498,6 +27558,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                         inside.add(x.id())
                         todo.append(x)
         group += self.laid_round(group, True)
+        for e in group:
+            self.not_bound(e, "mirrored")
         self.mirror_group([e for e in group if e.id() not in inside], a, b)
 
     def mirror_whole(self, whole, plane, reflection, a, b):
@@ -27686,6 +27748,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 and not any(r.RelatingOpeningElement.id() in ids for r in (getattr(e, "FillsVoids", None) or ()))
                 and not any(r.RelatingElement.id() in ids for r in (getattr(e, "AdheresToElement", None) or ()))]
         for e in group:
+            self.not_bound(e, "copied")
             if not self.movable(e):
                 raise DataspatiumError("element %d has no local placement to copy" % e.id())
         if len(given) * len(storeys) > self.MAX_IDS:
@@ -28175,6 +28238,16 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 if all(x.id() != y.id() for y in out):
                     out.append(x)
         return out
+
+    def not_bound(self, e, done):
+        """Refuses to move, turn, mirror or copy a whole of which a part stands along an alignment (1.115.0), such as a turnout with its
+        sleepers: that part would stay on its line while the rest went."""
+        todo = self.direct_parts(e)
+        while todo:
+            p = todo.pop()
+            if _al_placement(p) is not None:
+                raise DataspatiumError("%s is not %s: its part %s stands along an alignment and would stay there; move the parts themselves, those along the line with place_along" % (self.full_label(e), done, self.full_label(p)))
+            todo += self.direct_parts(p)
 
     @staticmethod
     def borne(e):
@@ -30069,6 +30142,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         self.touch(opening)
 
     # -- assemblies and rows (1.31.0, catalogue 1.27.0; phase K3 of the course rebuild)
+    MAX_ALONG = LIMITS["max_along"]  # the most elements in a row of array_along, the original included
     MAX_ARRAY = LIMITS["max_array"]  # the most elements in a row of array_elements, the original included
 
     @staticmethod
@@ -43662,8 +43736,9 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         bound its rooms otherwise, and the doors and windows in them take their wall's value; on a storey whose walls do not close,
         or that has walls the topology cannot read, they are left alone, and so is a wall that bounds no room, with a note. A curtain
         wall counts as a wall (Pset_CurtainWallCommon; its parts are parts of it). The roof slabs and roofs the change set created or
-        changed are external. A value that was in the model already stays (set_external)."""
-        walls, storeys = [], {}
+        changed are external. A value that was in the model already stays (set_external). Since 1.115.0 the walls that stand right in a building, a
+        facility such as a bridge or a part of one are read together as a storey's are, and a wall that stands elsewhere is named in a note."""
+        walls, storeys, apart = [], {}, []
         for i in dict.fromkeys(self.reshaped() + sorted(self._outdoors)):
             try:
                 e = self.m.by_id(i)
@@ -43673,20 +43748,28 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 self.set_external(e, True)
             elif e.is_a("IfcWall") or e.is_a("IfcCurtainWall"):
                 s = self.container(e)
-                if s is not None and s.is_a("IfcBuildingStorey"):
+                if s is not None and any(s.is_a(c) for c in ("IfcBuildingStorey", "IfcBuilding", "IfcFacility", "IfcFacilityPart") if c == "IfcBuildingStorey" or _ifc_declaration(self.schema_def(), c) is not None):
                     walls.append((e, s.id()))
                     storeys.setdefault(s.id(), s)
+                else:
+                    apart.append(e)
+        if apart:
+            self.note_once("IsExternal was left out on walls %s: they stand in no storey, building, facility or part of one, whose walls would tell outside from inside" % ", ".join(self.element_label(w) for w in apart))
         if not walls:
             return
-        found = {rec["_storey"].id(): rec for rec in _ifc_topology(self.m, storeys={_ifc_text(s.Name) for s in storeys.values()}, shapes=True)}
+        found = {rec["_storey"].id(): rec for rec in _ifc_topology(self.m, places=list(storeys.values()), shapes=True)}
         for sid, s in storeys.items():
+            storey = s.is_a("IfcBuildingStorey")
+            place = _ifc_text(s.Name) if storey else "%s %s" % (s.is_a(), _ifc_text(s.Name))
             rec = found.get(sid)
             mine = [w for w, at in walls if at == sid]
             why = ("the app could not read its walls" if rec is None else "%d of its walls could not be read" % rec["unread"] if rec["unread"]
                    else "%d wall ends stand open" % len(rec["dangles"]) if rec["dangles"] else "its walls enclose no room" if not rec["closed"] else None)
             if why is not None:
-                self.note_once("IsExternal was left out on the walls of storey %s that the change set made or changed, and on their doors and windows: "
-                          "%s, so the app cannot tell outside from inside" % (_ifc_text(s.Name), why))
+                self.note_once(("IsExternal was left out on the walls of storey %s that the change set made or changed, and on their doors and windows: "
+                                "%s, so the app cannot tell outside from inside" if storey else
+                                "IsExternal was left out on the walls of %s that the change set made or changed, and on their doors and windows: "
+                                "%s, so the app cannot tell outside from inside") % (place, why))
                 continue
             outer = {x["wall"] for x in rec["external"]}
             inner = {w for room in rec["rooms"] for w in room["walls"]} - outer
@@ -43699,7 +43782,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 for f in self.fillings(w):
                     self.set_external(f, value)
             if alone:
-                self.note_once("IsExternal was left out on walls %s of storey %s: they bound no room" % (", ".join(self.element_label(w) for w in alone), _ifc_text(s.Name)))
+                self.note_once(("IsExternal was left out on walls %s of storey %s: they bound no room" if storey else "IsExternal was left out on walls %s of %s: they bound no room") % (", ".join(self.element_label(w) for w in alone), place))
 
     # ==== repair of what other programs wrote (catalogue 1.48.0, P-301): begin ===================================================
     # Each operation says what it found, what it changed and what it left, in the notes and as a record in `repairs`; what cannot be
@@ -46548,7 +46631,7 @@ def _storey_bounds(storey, scale):
 def _topo_elevation(storey, scale):
     """A storey's height in metres above its building's own zero: its Elevation, or without one (IFC 4.3 deprecates it) its placement's
     height over its building's placement (1.78.0; before, over the world's zero), or over the world's when it is in no building."""
-    if storey.Elevation is not None:
+    if getattr(storey, "Elevation", None) is not None:
         return float(storey.Elevation) * scale
     own = _cs_placement(storey.ObjectPlacement) if storey.ObjectPlacement is not None else None
     if own is None:
@@ -46561,7 +46644,7 @@ def _topo_elevation(storey, scale):
     return (float(own[3][2]) - (float(base[3][2]) if base is not None else 0.0)) * scale
 
 
-def _ifc_topology(model, tolerance=None, storeys=None, shapes=False):
+def _ifc_topology(model, tolerance=None, storeys=None, shapes=False, places=None):
     """The building's topology per storey (decision F46 a), as a list in the storeys' order of elevation:
 
         {"storey", "elevation" (m), "rooms": [{"index" (from 1), "area" (m²), "perimeter" (m), "walls": [wall ids], "neighbours":
@@ -46576,7 +46659,7 @@ def _ifc_topology(model, tolerance=None, storeys=None, shapes=False):
     A wall's centreline is its 'Axis' representation through its placement, else the long axis of its body's footprint
     (ifcopenshell.geom); a curtain wall with an 'Axis' (create_element's) counts as a wall, one without is left out (_topo_curtain).
     The ends are snapped within `tolerance` metres (by default half the storey's thickest wall plus 0.05 m).
-    `storeys` (names) limits the storeys read. At most TOPOLOGY_MAX_WALLS walls. With shapes (for create_spaces, never for JSON) the
+    `storeys` (names) limits the storeys read; `places` (1.115.0) gives the spatial elements to read instead, storeys or others. At most TOPOLOGY_MAX_WALLS walls. With shapes (for create_spaces, never for JSON) the
     rooms carry their polygons and net areas (_topo_plan) and every storey its entity as "_storey".
     """
     import ifcopenshell.util.unit
@@ -46586,8 +46669,8 @@ def _ifc_topology(model, tolerance=None, storeys=None, shapes=False):
         scale = 1.0
     north = _topo_north(model)
     chosen = []
-    for s in model.by_type("IfcBuildingStorey"):
-        if storeys is not None and _ifc_text(s.Name) not in storeys:
+    for s in model.by_type("IfcBuildingStorey") if places is None else places:
+        if places is None and storeys is not None and _ifc_text(s.Name) not in storeys:
             continue
         chosen.append((s, [e for e in _storey_elements(s) if e.is_a("IfcWall") or _topo_curtain(e, scale) or _topo_line(e, scale)]))
     total = sum(len(walls) for _, walls in chosen)
