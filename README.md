@@ -1128,6 +1128,8 @@ for every program that models through them: buttons and the mouse, code and AI, 
   with their volumes, length and depth together; a course swept as a polygon says its thickness.
 - **Long objects cut by stretch** (1.112.0, catalogue 1.97.0): `split_along` cuts what is swept along an alignment at one or several distances,
   so that every stretch is an element of its own on the same line, with its openings, markings and quantities; a pavement is cut with its courses.
+- **A road that changes along its line** (1.113.0, catalogue 1.98.0): `create_element`'s `shape.alignment.sections` sweeps a polygon that
+  widens, narrows or leans from one section to the next, one IfcSectionedSolidHorizontal with its exact volume.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
