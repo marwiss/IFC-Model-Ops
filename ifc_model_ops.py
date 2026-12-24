@@ -52852,7 +52852,7 @@ class _StepRows:
                 guards += [int(f.group(1)) for f in _STEP_GUARD.finditer(piece)] if b"StepIdGuard" in piece else []
             at = stop
         flat = lambda parts, kind=np.int64: np.concatenate(parts).astype(kind) if parts else np.zeros(0, kind)  # noqa: E731
-        self.start, self.end, self.prints, self.ids, self.named, self.counts = flat(starts), flat(ends), flat(prints), flat(ids), flat(refs), flat(counts)
+        self.start, self.end, self.prints, self.ids, self.named, self.counts = flat(starts), flat(ends), flat(prints), flat(ids), flat(refs), flat(counts, np.intp)  # np.repeat takes no wider number, and in a browser that is 32 bits
         self.history = history
         if guards:
             keep = ~np.isin(self.ids, np.array(guards, np.int64))
