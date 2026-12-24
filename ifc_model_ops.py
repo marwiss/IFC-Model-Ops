@@ -95,6 +95,49 @@ def _guid_hold():
         ifcopenshell.guid.new = _guid_new
 
 
+_ORDERS = threading.local()  # .seen: what a step has written anew, {(STEP id, attribute's index): the STEP ids it held before}
+_SET_PLACES = {}  # (schema, class) -> the indexes of the attributes that hold a set of instances in no order
+
+
+def _set_places(schema, cls):
+    """The indexes of the SET attributes of a relationship, a layer or a unit assignment; none of another class, nor of IfcRelNests, whose
+    parts have an order (a SET in IFC2X3)."""
+    places = _SET_PLACES.get((schema, cls))
+    if places is None:
+        d = _ifc_schema(schema).declaration_by_name(cls).as_entity()
+        up, x = set(), d
+        while x is not None:
+            up.add(x.name())
+            x = x.supertype()
+        places = ()
+        if up & {"IfcRelationship", "IfcResourceLevelRelationship", "IfcPresentationLayerAssignment", "IfcUnitAssignment"} and "IfcRelNests" not in up:
+            kinds = [a.type_of_attribute().as_aggregation_type() for a in d.all_attributes()]
+            places = tuple(k for k, t in enumerate(kinds) if t is not None and t.type_of_aggregation_string() == "set")
+        _SET_PLACES[(schema, cls)] = places
+    return places
+
+
+def _set_hold():
+    """Have an instance's attributes, once for all, tell _ORDERS what a set held before it was written."""
+    import ifcopenshell
+    kind = next(c for c in ifcopenshell.entity_instance.__mro__ if "__setitem__" in vars(c))
+    write = vars(kind)["__setitem__"]
+    if getattr(write, "tells", False):
+        return
+
+    def tells(self, idx, value):
+        seen = getattr(_ORDERS, "seen", None)
+        if seen is not None and isinstance(value, (list, tuple)) and (self.id(), idx) not in seen:
+            try:
+                if idx in _set_places(_ORDERS.schema, self.is_a()):
+                    seen[(self.id(), idx)] = [x.id() for x in self[idx] or ()]
+            except Exception:
+                pass  # the write itself says what is wrong
+        return write(self, idx, value)
+    tells.tells = True
+    kind.__setitem__ = tells
+
+
 def _ifc_guid_derived(guid):
     """Whether a GlobalId has the version of a UUID (8, RFC 9562) that derived_global_id writes."""
     import ifcopenshell.guid
@@ -46471,7 +46514,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         try:
             self.apply_all(ops)
             mark = self.step_mark()
-            with self.deriving(0):
+            with self.deriving(0), self.ordering(mark["top"]):
                 self.finish()
                 self.owner_copies(mark["top"])
         finally:
@@ -46683,7 +46726,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 raise DataspatiumError("step %d: unknown operation %r" % (i + 1, name))
             mark = self.step_mark()
             try:
-                with self.deriving(self.steps_done + 1):
+                with self.deriving(self.steps_done + 1), self.ordering(mark["top"]):
                     self._now = self.steps_done + 1
                     given = self.checked_fields(self.as_named(op), name)
                     before = self.ports_sized(self.step_segments(name, given))
@@ -46739,6 +46782,38 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 "more": sum(n for _, n in made[cap:] + resources[cap:]), "instances": sum(n for _, n in made + resources),
                 "created": created, "changed": sorted(i for i in self._step_touched if i not in new),
                 "deleted": [r["id"] for r in self.deleted[mark["deleted"]:]]}
+
+    @contextlib.contextmanager
+    def ordering(self, top):
+        """The sets a step writes keep an order (1.126.0): what a relationship held stays in its order, and what is new comes last by STEP id.
+        IfcOpenShell's API goes through Python sets, whose order follows the memory, so that rows changed that say the same."""
+        _set_hold()
+        schema = str(self.m.schema_identifier)
+        before = getattr(_ORDERS, "seen", None), getattr(_ORDERS, "schema", None)
+        seen, _ORDERS.schema = {}, schema
+        _ORDERS.seen = seen
+        try:
+            yield
+        finally:
+            _ORDERS.seen, _ORDERS.schema = before
+        todo = {k: v for k, v in seen.items() if k[0] <= top}
+        for i in range(int(top) + 1, int(self.m.get_max_id() or 0) + 1):
+            try:
+                e = self.m.by_id(i)
+            except RuntimeError:
+                continue
+            todo.update({(i, k): () for k in _set_places(schema, e.is_a())})
+        for (i, k), old in todo.items():
+            try:
+                e = self.m.by_id(i)
+            except RuntimeError:  # gone since
+                continue
+            now = [x.id() for x in e[k] or ()]
+            if len(now) > 1 and all(now):
+                rank = {x: n for n, x in enumerate(old)}
+                want = sorted(now, key=lambda x: (rank.get(x, len(rank)), x))
+                if want != now:
+                    e[k] = [self.m.by_id(x) for x in want]
 
     def deriving(self, step):
         """While the block runs, the GlobalIds made in this thread are derived for the step (derived_global_id), when the change
@@ -53233,7 +53308,7 @@ def _version_value(value, depth=_VERSION_DEPTH):
         return _version_value(value.wrappedValue, depth)
     if hasattr(value, "is_a"):
         info = value.get_info(recursive=False, include_identifier=False)
-        if info.get("GlobalId"):
+        if isinstance(info.get("GlobalId"), str):
             return {"guid": info["GlobalId"]}
         if depth <= 0:
             return {"type": value.is_a()}
@@ -53272,7 +53347,7 @@ def _version_described(e, part=False):
     plain = {k: _version_value(v) for k, v in info.items() if k not in _VERSION_SKIPPED}
     try:
         container = ue.get_container(e) if e.is_a("IfcProduct") else None
-        who = {"guid": e.GlobalId, "type": e.is_a(), "name": _version_text(getattr(e, "Name", None)),
+        who = {"guid": _version_guid(e), "type": e.is_a(), "name": _version_text(getattr(e, "Name", None)),
                "storey": _version_text(container.Name) if container is not None and container.is_a("IfcBuildingStorey") else None}
         paths = dict(plain)
         if e.is_a("IfcObject"):
@@ -53281,19 +53356,19 @@ def _version_described(e, part=False):
                     if name != "id":
                         paths["%s.%s" % (pset, name)] = _version_value(value)
             t = ue.get_type(e)
-            paths["Type"] = t.GlobalId if t is not None else None
+            paths["Type"] = _version_guid(t) if t is not None else None
         if e.is_a("IfcProduct"):
             place = getattr(e, "ObjectPlacement", None)
             if place is not None and place.is_a("IfcLocalPlacement"):
                 paths["ObjectPlacement"] = [[round(float(x), 6) if x == x else None for x in row] for row in up.get_local_placement(place).tolist()]  # none where two axes are one
             shape = getattr(e, "Representation", None)
             paths["Representation"] = None if shape is None else hashlib.sha256(json.dumps(_version_value(shape, _VERSION_DEPTH + 4), sort_keys=True).encode("utf-8")).hexdigest()[:16]
-            paths["Container"] = container.GlobalId if container is not None else None
+            paths["Container"] = _version_guid(container) if container is not None else None
         return who, paths
     except Exception as x:  # a dangling reference or a row that lacks arguments leaves the helpers nothing to read
         if part and not isinstance(x, (AttributeError, TypeError)):
             raise
-        return {"guid": e.GlobalId, "type": e.is_a(), "name": _version_text(info.get("Name")), "storey": None}, plain
+        return {"guid": _version_guid(e), "type": e.is_a(), "name": _version_text(info.get("Name")), "storey": None}, plain
 
 
 def _version_guid(e):

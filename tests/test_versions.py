@@ -307,6 +307,46 @@ class CompareTest(Versions):
         self.assertEqual(self.alike(a, b)["same"] + 1, len(model.by_type("IfcObjectDefinition")))
 
 
+class OrderTest(Versions):
+    def test_the_same_rows(self):
+        """The catalogue's examples on two copies of a model, in memory at different places, give the same rows: no set is written in the order of a hash."""
+        stamp = re.compile(r"\b1[5-9]\d{8}\b")
+        for schema in SCHEMAS:
+            text = base_model(schema).to_string()
+            one, two = (ifcopenshell.file.from_string(text) for _ in range(2))
+            both = [core.ChangeSet(m, changeset_id="order") for m in (one, two)]
+            differs = []
+            for op in examples():
+                said = []
+                for cs in both:
+                    try:
+                        cs.apply([op])
+                        said.append(None)
+                    except core.ModelOpsError as x:
+                        said.append(str(x))
+                self.assertEqual(said[0] is None, said[1] is None, op["tool"])
+                a, b = ([stamp.sub("0", r) for r in m.to_string().split("\n") if r.startswith("#")] for m in (one, two))
+                if a != b:
+                    differs.append((op["tool"], [(x[:200], y[:200]) for x, y in zip(a, b) if x != y][:2]))
+                    break
+            self.assertEqual(differs, [], schema)
+
+    def test_a_container_keeps_its_order(self):
+        model = base_model("IFC4")
+        core.ChangeSet(model).apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "P", "elevation": 0}, {"name": "Q", "elevation": 3}], "grid": None}] + [
+            {"tool": "create_wall", "storey": "P", "start": [0, y], "end": [5, y], "thickness": 0.2, "height": 3} for y in range(30)])
+        rel = next(r for r in model.by_type("IfcRelContainedInSpatialStructure") if r.RelatingStructure.Name == "P")
+        turned = list(rel.RelatedElements)[::-1]
+        rel.RelatedElements = turned
+        was = [e.id() for e in rel.RelatedElements]
+        cs = core.ChangeSet(model)
+        cs.apply([{"tool": "create_wall", "storey": "P", "start": [0, 40 + y], "end": [5, 40 + y], "thickness": 0.2, "height": 3} for y in range(3)] + [{"tool": "delete_elements", "ids": [was[4]], "confirm": True}])
+        now = [e.id() for e in rel.RelatedElements]
+        self.assertEqual(now[:29], was[:4] + was[5:])
+        self.assertEqual(now[29:], sorted(now[29:]))
+        self.assertEqual(len(now), 32)
+
+
 class CheckTest(Versions):
     @staticmethod
     def all_wrong(text):
