@@ -42,7 +42,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.105.0"
+__version__ = "1.106.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1086,7 +1086,7 @@ OPERATION_FIELDS = {
     "delete_elements": "ids confirm contents container",
     "set_site": "latitude longitude elevation crs eastings northings rotation site_name:200 vertical_datum:60",
     "set_responsible_party": "organization role user_role designation contact_role contact_person",
-    "set_document": "ids name identification location description revision created revised remove",
+    "set_document": "ids name identification location description revision created revised valid_from valid_until purpose remove",
     "set_group": "kind name ids predefined_type long_name:200 remove id",
     "set_approval": "name identifier status:200 level:200 description:200 date requested_by given_by requested_by_person(given_name family_name) given_by_person(given_name family_name) ids remove",
     "append_type": "library type",
@@ -1167,7 +1167,7 @@ OPERATION_FIELDS = {
     "clip_elements": "ids by keep remove",
     "create_work_schedule": "name:200 identification:200 description:200 predefined_type start finish plan",
     "create_task": "schedule parent name:200 identification:200 description:200 predefined_type milestone start finish duration worktime after",
-    "set_task_time": "task start finish duration worktime completion actual_start actual_finish",
+    "set_task_time": "task start finish duration worktime completion actual_start actual_finish recurrence(type interval months days occurrences)",
     "link_tasks": "from to type lag worktime remove",
     "move_task": "task parent schedule before",
     "create_cost_schedule": "name:200 identification:200 description:200 predefined_type status:200 currency",
@@ -4781,6 +4781,73 @@ class _Schedules:
             elif key == "completion":
                 tt.Completion = value
 
+    RECURRENCES = ("YEARLY_BY_DAY_OF_MONTH", "MONTHLY_BY_DAY_OF_MONTH")
+
+    def recurrence_given(self, given):
+        """set_task_time's recurrence read (1.106.0): the attributes of an IfcRecurrencePattern, or {} for an empty one."""
+        fields = ("type", "interval", "months", "days", "occurrences")
+        if not isinstance(given, dict) or set(given) - set(fields):
+            raise DataspatiumError("recurrence is {type, interval, months, days, occurrences}, an empty one {} to take it off, or null")
+        if all(given.get(k) in (None, "", [], ()) for k in fields):
+            return {}
+        if self.m.schema == "IFC2X3":
+            raise DataspatiumError("IFC2X3 has no task time that comes back (IfcTaskTimeRecurring came with IFC4); leave recurrence out, or upgrade the model to IFC4 or IFC 4.3")
+        kind = str(given.get("type") or "").strip().upper()
+        if kind not in self.RECURRENCES:
+            raise DataspatiumError("recurrence.type must be %s" % " or ".join(self.RECURRENCES))
+
+        def number(key, least=1):
+            v = given.get(key)
+            if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or v != int(v) or not least <= v <= 1000):
+                raise DataspatiumError("recurrence.%s is a whole number, %d to 1000, or null, not %r" % (key, least, v))
+            return None if v is None else int(v)
+
+        def numbers(key, most):
+            v = given.get(key)
+            if not isinstance(v, (list, tuple)) or not v or any(isinstance(x, bool) or not isinstance(x, (int, float)) or x != int(x) or not 1 <= x <= most for x in v):
+                raise DataspatiumError("recurrence.%s lists whole numbers from 1 to %d, at least one" % (key, most))
+            return sorted({int(x) for x in v})
+        yearly, days = kind == self.RECURRENCES[0], numbers("days", 31)
+        if not yearly and given.get("months") not in (None, [], ()):
+            raise DataspatiumError("recurrence.months goes with YEARLY_BY_DAY_OF_MONTH; a time that comes back by the month has interval, the months between")
+        months = numbers("months", 12) if yearly else None
+        longest = {2: 29, 4: 30, 6: 30, 9: 30, 11: 30}
+        for m in months or ():
+            if days[-1] > longest.get(m, 31):
+                raise DataspatiumError("recurrence: month %d has no day %d; give days that every month named has" % (m, days[-1]))
+        if yearly and 2 in months and 29 in days:
+            self.note_once("the time comes back on 29 February, which only a leap year has")
+        elif not yearly and days[-1] > 28:
+            self.note_once("the time comes back on day %d of the month, which not every month has" % days[-1])
+        return {"RecurrenceType": kind, "DayComponent": days, "MonthComponent": months, "Interval": number("interval") or 1, "Occurrences": number("occurrences")}
+
+    def recur(self, task, pattern):
+        """A task's IfcTaskTime made an IfcTaskTimeRecurring with an IfcRecurrencePattern, or with {} one that does not come back (1.106.0);
+        every other value of the time stays."""
+        was, plain = task.TaskTime, 20  # the attributes that IfcTaskTime has, which IfcTaskTimeRecurring adds Recurrence to
+        if not pattern:
+            if was is None or not was.is_a("IfcTaskTimeRecurring"):
+                self.note_once("the task %r does not come back, so there is no recurrence to take off" % (_ifc_text(task.Name) or ""))
+                return
+            task.TaskTime = self.m.create_entity("IfcTaskTime", *list(was)[:plain])
+        else:
+            made = self.m.create_entity("IfcRecurrencePattern", **{k: v for k, v in pattern.items() if v is not None})
+            task.TaskTime = self.m.create_entity("IfcTaskTimeRecurring", *(list(was)[:plain] if was is not None else [None] * plain), made)
+            if pattern["Interval"] > 1 and not task.TaskTime.ScheduleStart:
+                self.note_once("the task %r comes back every %d %s and has no start to count from; give start" % (_ifc_text(task.Name) or "", pattern["Interval"], "years" if pattern["MonthComponent"] else "months"))
+        self.drop(was)
+
+    def recurrence_of(self, task):
+        """How a task comes back, as set_task_time takes it, or None; one of another form has its type and text alone."""
+        tt = getattr(task, "TaskTime", None)
+        p = tt.Recurrence if tt is not None and tt.is_a("IfcTaskTimeRecurring") else None
+        if p is None:
+            return None
+        out = {"type": p.RecurrenceType, "interval": p.Interval or 1, "months": sorted(p.MonthComponent or ()) or None, "days": sorted(p.DayComponent or ()) or None, "occurrences": p.Occurrences}
+        if p.RecurrenceType not in self.RECURRENCES or p.WeekdayComponent or p.Position is not None:
+            out.update(weekdays=sorted(p.WeekdayComponent or ()) or None, position=p.Position)
+        return out
+
     def drop_when(self, old):
         """An IFC2X3 date, or a date and time, that nothing names any more removed."""
         if old is not None and old.is_a("IfcDateAndTime"):
@@ -5140,9 +5207,10 @@ class _Schedules:
         elif named is not None:
             schedule = named
         else:
-            every = self.schedules()
+            every = self.unnamed_schedules()
             if len(every) != 1:
-                raise DataspatiumError("the model has %d work schedules: name one in schedule" % len(every) if every else "the model has no work schedule: make one with create_work_schedule")
+                raise DataspatiumError("the model has %d work schedules: name one in schedule" % len(every) if every else "the model has no work schedule%s: make one with create_work_schedule" % (
+                    " but its logbook, which a step must name in schedule" if self.schedules() else ""))
             schedule = every[0]
         calendar = self.calendar_for(parent) or self.calendar_for(schedule)
         given = op.get("after")
@@ -5184,7 +5252,8 @@ class _Schedules:
         takes it off, since IFC's Completion is above zero. The IfcTaskTime (IFC2X3's IfcScheduleTimeControl) is made when the task
         has none. The schedule spans its tasks' new days, and a sequence the days break is noted, not moved. A duration in working time
         (1.77.0) stays one when the task gets other days, counted by its work calendar; worktime makes it one, or elapsed time. A task moved as
-        a whole, its start and finish by as many days, keeps its duration as it is written (1.82.0)."""
+        a whole, its start and finish by as many days, keeps its duration as it is written (1.82.0). recurrence (1.106.0) makes it a time that
+        comes back (recur)."""
         task = self.one_named(op.get("task"), "task", "IfcTask", "task")
         done = op.get("completion")
         if done is not None and (isinstance(done, bool) or not isinstance(done, (int, float)) or not 0 <= done <= 1):
@@ -5193,9 +5262,13 @@ class _Schedules:
         values = self.planned(op, dict(self.times(task), written=getattr(tt, "ScheduleDuration", None) is not None), bool(task.IsMilestone), self.calendar_for(task))
         if done is not None:
             values["completion"] = float(done) or None
-        if not values:
-            raise DataspatiumError("give start, finish, duration, worktime, completion, actual_start or actual_finish")
-        self.write_times(task, values)
+        again = self.recurrence_given(op["recurrence"]) if op.get("recurrence") is not None else None
+        if not values and again is None:
+            raise DataspatiumError("give start, finish, duration, worktime, completion, actual_start, actual_finish or recurrence")
+        if values:
+            self.write_times(task, values)
+        if again is not None:
+            self.recur(task, again)
         for r in list(task.IsSuccessorFrom or ()) + list(task.IsPredecessorTo or ()):
             self.note_sequence(r)
         self.note_inside(task)
@@ -5453,7 +5526,8 @@ class _Schedules:
             tasks.append({"id": t.GlobalId, "name": _ifc_text(t.Name), "identification": p["identification"], "description": _ifc_text(t.Description), "predefined_type": p["predefined_type"],
                           "milestone": bool(t.IsMilestone), "schedule": guid(self.schedule_of(t)), "parent": guid(self.nested_in(t)), "start": day(got["start"]), "finish": day(got["finish"]),
                           "duration": got["duration"], "worktime": got["worktime"], "completion": got["completion"], "actual_start": day(got["actual_start"]),
-                          "actual_finish": day(got["actual_finish"]), "critical": got["critical"],
+                          "actual_finish": day(got["actual_finish"]), "critical": got["critical"], **({"recurrence": self.recurrence_of(t)} if self.recurrence_of(t) else {}),
+                          **({"groups": p["groups"]} if "groups" in p else {}),
                           "after": [{"task": r.RelatingProcess.GlobalId, "type": r.SequenceType, "lag": self.lag_of(r), **({"worktime": True} if self.lag_works(r) else {})} for r in (t.IsSuccessorFrom or ())], "elements": p["elements"]})
         schedules = [{"id": s.GlobalId, "name": _ifc_text(s.Name), "identification": _ifc_text(s.Identifier if old else s.Identification), "description": _ifc_text(s.Description),
                       "predefined_type": s.WorkControlType if old else s.PredefinedType, "start": day(s.StartTime), "finish": day(s.FinishTime),
@@ -13181,6 +13255,20 @@ class _Resources:
     def resources_nested(self, e):
         """The resources nested in one, all the way down, which go with it."""
         return [x for r in (self.nested_under(e, "IfcResource") if e.is_a("IfcResource") else ()) for x in [r] + self.resources_nested(r)]
+
+    def note_done_tasks(self, going):
+        """A note for each task of an ACTUAL work schedule, such as a logbook's event, that loses what it was done to (1.106.0): what has been
+        done stays in the file, without the part it tells of."""
+        lost = {}
+        for e in going:
+            for r in getattr(e, "HasAssignments", None) or ():
+                if r.is_a("IfcRelAssignsToProcess") and r.RelatingProcess is not None and r.RelatingProcess.is_a("IfcTask"):
+                    lost.setdefault(r.RelatingProcess.id(), (r.RelatingProcess, set()))[1].add(e.id())
+        for task, parts in lost.values():
+            s = self.schedule_of(task)
+            if s is not None and "ACTUAL" in (getattr(s, "PredefinedType", None), getattr(s, "WorkControlType", None)):
+                self.note_once("the task %r (%s) of the schedule %r, which holds what was done, loses %d of what it was done to; the status DEMOLISH keeps a part that is gone in the file"
+                               % (_ifc_text(task.Name) or "", task.GlobalId, _ifc_text(s.Name) or "", len(parts)))
 
     def leave_tasks(self, going):
         """The assignments to tasks of resources that go, taken before they do."""
@@ -22034,6 +22122,12 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
     Since 1.105.0 (catalogue 1.90.0):
         set_port_sizes {ids}: the ports at the ends of pipes, ducts and fittings given the sizes they lack, as the drawing shows them.
         create_wall, create_slab and create_roof take an IFC 4.3 facility or its part as storey, as create_element does (element_home).
+
+    Since 1.106.0 (catalogue 1.91.0), for a building's logbook, new fields and no new operation:
+        set_task_time {..., recurrence}: a task that comes back every month or year (IfcTaskTimeRecurring, recur).
+        set_document {..., valid_from, valid_until, purpose}: from and until when the document itself is valid, and what it is for.
+        assign_phase takes groups, such as a system, besides products; delete_elements names the tasks done that lose a part.
+        A logbook (is_logbook) is never the schedule chosen for a step that names none.
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
@@ -29902,6 +29996,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         gone = [self.m.by_id(i) for i in going]
         self.leave_structure(gone)
         self.leave_tasks(gone)
+        self.note_done_tasks(gone)
         aims = [o for o in self.m.by_type("IfcObjective") if any(x in gone for r in self.objective_rels(o) for x in r.RelatedObjects)]
         for fid in going:
             try:
@@ -33504,7 +33599,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         GlobalId, and a second call adds the elements it is not yet on. Since 1.85.0 a field left out or null keeps what a reused
         reference has, and an empty text takes it off (before, null did). With remove true the reference leaves the elements given, and
         a reference on nothing goes. The STEP id guard (a reference named StepIdGuard) is never touched. With revision, created or
-        revised (1.97.0) it is the document itself (document_issue)."""
+        revised (1.97.0), valid_from, valid_until or purpose (1.106.0) it is the document itself (document_issue)."""
         import ifcopenshell.guid
         import re
         text = lambda key, n=LIMITS["document_text_length"]: str(op.get(key) or "").strip()[:n] or None  # noqa: E731
@@ -33518,7 +33613,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             if not e.is_a("IfcObjectDefinition"):
                 raise DataspatiumError("#%d is an %s: a document reference goes on elements, types and the spatial structure (project, site, building, storey, space)" % (e.id(), e.is_a()))
         x2 = self.m.schema == "IFC2X3"
-        if any(op.get(k) is not None for k in ("revision", "created", "revised")):
+        if any(op.get(k) is not None for k in ("revision", "created", "revised", "valid_from", "valid_until", "purpose")):
             return self.document_issue(op, elements, name, ident, location, about)
         refs = [r for r in self.m.by_type("IfcDocumentReference") if not _ifc_is_guard(r)]
         ident_of = lambda r: (r.ItemReference if x2 else r.Identification) or None  # noqa: E731
@@ -33582,13 +33677,14 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         """The document itself on the elements (1.97.0): an IfcDocumentInformation with its Identification (DocumentId in IFC2X3), Name,
         Revision, CreationTime and LastRevisionTime, by an IfcRelAssociatesDocument. Each revision is one of its own, found by the
         identification and the revision and changed in place; elements that get one leave the document's others, and one on nothing
-        goes. A new revision has the name, description, address and creation of the one before it, unless they are given."""
+        goes. A new revision has the name, description, purpose, address and creation of the one before it, unless they are given, but not
+        its ValidFrom and ValidUntil (1.106.0), which are its own."""
         import datetime
         import ifcopenshell.guid
         if not ident:
-            raise DataspatiumError("identification is required with revision, created or revised: the document's identity in its register")
+            raise DataspatiumError("identification is required with revision, created, revised, valid_from, valid_until or purpose: the document's identity in its register")
         days = {}
-        for key in ("created", "revised"):
+        for key in ("created", "revised", "valid_from", "valid_until"):
             value = op.get(key)
             if value is None:
                 continue
@@ -33635,6 +33731,9 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 found = found[:1]
             else:
                 raise DataspatiumError("the document %r is there in the revisions %s: say which with revision" % (ident, ", ".join(repr(x.Revision or "") for x in found)))
+        valid = [days.get(k, (self.when(getattr(found[0], a)) or "")[:10] if found else "") for k, a in (("valid_from", "ValidFrom"), ("valid_until", "ValidUntil"))]
+        if all(valid) and valid[1] < valid[0]:
+            raise DataspatiumError("the document %r would be valid until %s, before %s, from when it is valid; give both when both change" % (ident, valid[1], valid[0]))
         if found:
             [doc] = found
         else:
@@ -33642,20 +33741,29 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             if not name and before is None:
                 raise DataspatiumError("name is required for a document that the model does not have: its title")
             doc = self.m.create_entity("IfcDocumentInformation", ident, name or before.Name)
-            for attribute in ("Description", "Location") if before is not None else ():
+            for attribute in ("Description", "Location", "Purpose") if before is not None else ():
                 if hasattr(before, attribute):
                     setattr(doc, attribute, getattr(before, attribute))
+            if before is not None and before.ValidUntil and "valid_until" not in days:
+                self.note_once("the document %r was valid until %s in revision %r, which its new revision does not take over; give valid_until for it" % (ident, self.when(before.ValidUntil)[:10], before.Revision or ""))
             if before is not None and before.CreationTime is not None and "created" not in days:
                 t = before.CreationTime
                 days["created"] = "%04d-%02d-%02d" % (t.DateComponent.YearComponent, t.DateComponent.MonthComponent, t.DateComponent.DayComponent) if x2 else t[:10]
         if name:
             doc.Name = name
-        for key, attribute, value in (("location", "Location", location), ("description", "Description", about), ("revision", "Revision", revision or None)):
+        purpose = str(op.get("purpose") or "").strip()[:LIMITS["document_text_length"]] or None
+        for key, attribute, value in (("location", "Location", location), ("description", "Description", about), ("revision", "Revision", revision or None), ("purpose", "Purpose", purpose)):
             if op.get(key) is not None and not (x2 and key == "location"):
                 setattr(doc, attribute, value)
         for key, attribute in (("created", "CreationTime"), ("revised", "LastRevisionTime")):
             if key in days:
                 self.document_day(doc, attribute, days[key])
+        for key, attribute in (("valid_from", "ValidFrom"), ("valid_until", "ValidUntil")):
+            was = getattr(doc, attribute)
+            if key in days and (self.when(was) or "")[:10] != days[key]:
+                setattr(doc, attribute, (self.calendar_date(days[key]) if x2 else days[key]) if days[key] else None)
+                if x2:
+                    self.drop_when(was)
         rels = rels_of(doc)
         on = {o.id() for rel in rels for o in rel.RelatedObjects}
         new = list({e.id(): e for e in elements if e.id() not in on}.values())
@@ -36206,14 +36314,29 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
     def schedules(self):
         return list(self.m.by_type("IfcWorkSchedule"))
 
+    @staticmethod
+    def is_logbook(s):
+        """Whether a work schedule is a building's logbook: what was done, ACTUAL, with the Identification LOGBOOK (1.106.0)."""
+        ident, kind = (getattr(s, "Identification", None) or getattr(s, "Identifier", None)), (getattr(s, "PredefinedType", None) or getattr(s, "WorkControlType", None))
+        return kind == "ACTUAL" and (_ifc_text(ident) or "").strip().upper() == "LOGBOOK"
+
+    def unnamed_schedules(self):
+        """The schedules a step that names none may mean: every one but a logbook, which a note then says was passed over (1.106.0)."""
+        every = self.schedules()
+        books = [s for s in every if self.is_logbook(s)]
+        for s in books:
+            self.note_once("the schedule %r is the logbook and is not chosen for a step that names no schedule; name it in schedule when it is meant" % (_ifc_text(s.Name) or ""))
+        return [s for s in every if s not in books]
+
     def schedule_named(self, given, make):
-        """create_phase's schedule: the IfcWorkSchedule of the name (null: the model's one schedule, or with none PHASE_SCHEDULE),
+        """create_phase's schedule: the IfcWorkSchedule of the name (null: the model's one schedule but a logbook, or with none PHASE_SCHEDULE),
         made with make when the model has none of the name: PredefinedType PLANNED, declared to the IfcProject by an IfcRelDeclares
         as IFC4 and later declare a work schedule, and its StartTime its phases' first start (phase_span)."""
         import ifcopenshell.api.project
         schedules = self.schedules()
         name = str(given or "").strip()[:self.IFC_TEXT]
         if not name:
+            schedules = self.unnamed_schedules()
             if len(schedules) == 1:
                 return schedules[0]
             if len(schedules) > 1:
@@ -36335,15 +36458,15 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         """Elements given to a phase (1.39.0): an IfcRelAssignsToProcess from the phase's IfcTask to the products it operates on,
         those it builds or takes down, one for each task, as IFC relates the objects a process operates on (IfcProcess.OperatesOn).
         An element may be in more than one phase, such as one built in one and taken down in another. With remove true the
-        elements leave the phase, and a relationship left without elements goes. Spaces and other products may be given; types,
-        processes and controls not."""
+        elements leave the phase, and a relationship left without elements goes. Spaces and other products may be given, and since
+        1.106.0 groups, such as a system, whose parts then are not given one by one; types, processes, controls and drawings not."""
         import ifcopenshell.guid
         self.phase_schema()
         task = self.phase_of(op.get("phase"))
         elements = self.elements(op)
-        wrong = [e for e in elements if not e.is_a("IfcProduct") or e.is_a("IfcAnnotation")]
+        wrong = [e for e in elements if not (e.is_a("IfcProduct") or e.is_a("IfcGroup")) or e.is_a("IfcAnnotation") or (e.is_a("IfcGroup") and e.ObjectType == self.DRAWING)]
         if wrong:
-            raise DataspatiumError("%s is not a product a phase can build or take down (an element, a space); give elements"
+            raise DataspatiumError("%s is not a product a phase can build or take down (an element, a space) nor a group of them (a system); give elements or groups"
                                    % ", ".join("#%d %s" % (e.id(), e.is_a()) for e in wrong[:5]))
         rels = [r for r in (getattr(task, "OperatesOn", None) or ()) if r.is_a("IfcRelAssignsToProcess")]
         held = {o.id() for r in rels for o in r.RelatedObjects}
@@ -36434,7 +36557,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         predefined_type, schedule, parent, start, finish, after, elements}], elements: {GlobalId: {status, phases}}}. The ids are
         GlobalIds; a phase's after the phases it follows (IfcRelSequence), its parent the task it is nested in, its elements the
         products it operates on (IfcRelAssignsToProcess) and those assigned to it as its outputs by an IfcRelAssignsToProduct, as
-        Bonsai writes them; the dates YYYY-MM-DD. elements holds every element with a status (status_of: NEW, EXISTING, DEMOLISH ...)
+        Bonsai writes them; the dates YYYY-MM-DD. groups, when there are any, lists the groups it operates on (1.106.0). elements holds every element with a status (status_of: NEW, EXISTING, DEMOLISH ...)
         or a phase, its phases in the model's order; one without either is not listed. Any program's tasks are read, in IFC2X3 too."""
         tasks = list(self.m.by_type("IfcTask"))
         day = lambda v: str(v)[:10] if v else None  # noqa: E731
@@ -36446,13 +36569,14 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             on = [o for r in (getattr(t, "OperatesOn", None) or ()) if r.is_a("IfcRelAssignsToProcess") for o in r.RelatedObjects if o.is_a("IfcProduct")]
             on += [r.RelatingProduct for r in (getattr(t, "HasAssignments", None) or ()) if r.is_a("IfcRelAssignsToProduct") and r.RelatingProduct.is_a("IfcProduct")]
             on = list(dict.fromkeys(on))
+            groups = list(dict.fromkeys(o.GlobalId for r in (getattr(t, "OperatesOn", None) or ()) if r.is_a("IfcRelAssignsToProcess") for o in r.RelatedObjects if o.is_a("IfcGroup")))
             phases.append({"id": t.GlobalId, "name": _ifc_text(t.Name), "identification": _ifc_text(getattr(t, "Identification", None) or getattr(t, "TaskId", None)),
                            "predefined_type": getattr(t, "PredefinedType", None), "schedule": schedule.GlobalId if schedule is not None else None,
                            "parent": parent.GlobalId if parent is not None else None,
                            "start": day(getattr(tt, "ScheduleStart", None)) if tt is not None else None,
                            "finish": day(getattr(tt, "ScheduleFinish", None)) if tt is not None else None,
                            "after": [r.RelatingProcess.GlobalId for r in (getattr(t, "IsSuccessorFrom", None) or ())],
-                           "elements": [o.GlobalId for o in on]})
+                           "elements": [o.GlobalId for o in on], **({"groups": groups} if groups else {})})
             for o in on:
                 elements.setdefault(o.GlobalId, {"status": None, "phases": [], "_e": o})["phases"].append(t.GlobalId)
         if self.m.schema != "IFC2X3":

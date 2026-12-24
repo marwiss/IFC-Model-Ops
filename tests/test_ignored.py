@@ -37,6 +37,8 @@ SAME = {
     ("remove_psets", "materials"): "the material has no such set",
     ("remove_psets", "ids"): "the element has no such set",
     ("set_task_time", "start"): "the task has it already",
+    ("set_task_time", "actual_start"): "the task has it already",
+    ("set_task_time", "completion"): "the task has it already",
     ("set_units", "currency"): "the project has it already",
     ("set_units", "angle"): "the project has it already",
     ("set_units", "convert"): "false is the default",

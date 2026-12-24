@@ -1107,6 +1107,10 @@ for every program that models through them: buttons and the mouse, code and AI, 
   its part as `storey` too, as `create_element` does since 1.62.0.
 - **Sizes for the ports that are there** (1.105.0): `set_port_sizes` gives ports made without them the sizes that their segment or fitting is drawn with.
   A port that says another size than the drawing is left as it is and named.
+- **For a building's logbook** (1.106.0, catalogue 1.91.0), in new fields: `set_task_time` takes `recurrence`, a task that comes back every so many
+  months or years (IfcTaskTimeRecurring); `set_document` takes `valid_from`, `valid_until` and `purpose` of the document itself; `assign_phase` takes
+  groups, such as a system; `delete_elements` names the tasks done that lose a part; and a logbook (an ACTUAL IfcWorkSchedule whose Identification
+  is LOGBOOK) is never the schedule chosen for a step that names none.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
