@@ -370,6 +370,58 @@ class PortSizeTest(Case):
         self.assertEqual(self.sizes(model, n["A"])[port.Name], {"OuterDiameter": 110, "InnerDiameter": 150})
         self.assertRegex(" ".join(cs.notes), "keeps OuterDiameter in Pset_DistributionPortTypePipe")
 
+    def bare(self, model):
+        """The model with its ports as they were made before 1.104.0, without sizes, and what they said: {port's GlobalId: its sizes}."""
+        import ifcopenshell.api.pset
+        import ifcopenshell.util.element as el
+        said = {}
+        for p in model.by_type("IfcDistributionPort"):
+            for name in (self.PIPE, self.DUCT):
+                s = el.get_pset(p, name)
+                if s:
+                    said[p.GlobalId] = {k: v for k, v in s.items() if k != "id"}
+                    ifcopenshell.api.pset.remove_pset(model, product=p, pset=model.by_id(s["id"]))
+        return said
+
+    def test_given_to_old_ports(self):
+        """set_port_sizes gives a segment's and a bend's ports all they had, and another fitting's what its body shows (1.105.0)."""
+        import ifcopenshell.util.element as el
+        outer = ("OuterDiameter", "NominalWidth", "NominalHeight")
+        for schema, shape, cls in (("IFC4", TUBE, "IfcPipeSegment"), ("IFC4X3", TUBE, "IfcPipeSegment"), ("IFC4", DUCT, "IfcDuctSegment")):
+            with self.subTest(schema, cls=cls):
+                model = house(schema)
+                small = dict(shape, radius=0.03, wall=0.003) if "radius" in shape else dict(shape, x=0.2, y=0.1)
+                run(model, pipe([(0, 0, 2), (6, 0, 2)], shape, cls, name="A"), pipe([(3, 0, 2), (3, 3, 2)], small, cls, name="B"), pipe([(6, 0, 2), (6, 4, 2)], shape, cls, name="C"),
+                    pipe([(6, 5, 2), (6, 8, 2)], small, cls, name="D"), fit("bend", "new-1", "new-3"), fit("transition", "new-3", "new-4"), fit("tee", "new-1", "new-2"), fit("cap", "new-4"))
+                said = self.bare(model)
+                cs = run(model, {"tool": "set_port_sizes", "ids": None})
+                self.assertGreater(len(said), 12)
+                self.assertIn("%d ports got their sizes" % len(said), cs.notes)
+                for p in model.by_type("IfcDistributionPort"):
+                    owner, name = cs.port_owner(p), self.PIPE if cls == "IfcPipeSegment" else self.DUCT
+                    got, want = {k: v for k, v in (el.get_pset(p, name) or {}).items() if k != "id"}, said[p.GlobalId]
+                    whole = owner.is_a("IfcFlowSegment") or cs.round_bend(owner) is not None
+                    want = want if whole else {k: v for k, v in want.items() if k in outer}
+                    self.assertEqual({k: round(v, 6) for k, v in got.items()}, {k: round(v, 6) for k, v in want.items()}, cs.port_label(p))
+                self.assertEqual(rule_errors(model), [])
+                self.assertRegex(" ".join(run(model, {"tool": "set_port_sizes", "ids": None}).notes), "none of the [0-9]+ ports lacks a size")
+                refused(self, model, "ids must be a list", {"tool": "set_port_sizes", "ids": []})
+
+    def test_what_does_not_fit_is_not_said_to(self):
+        model, n = self.three("IFC4")
+        run(model, {"tool": "edit_element", "id": n["A"].GlobalId, "shape": {"profile": "circle_hollow", "radius": 0.07, "wall": 0.005}})
+        self.bare(model)
+        cs = core.ChangeSet(model)
+        port = cs.own_ports(n["B"])[0]
+        run(model, {"tool": "set_properties", "ids": [port.GlobalId], "pset": self.PIPE, "properties": {"OuterDiameter": 0.11 / cs.scale}})
+        cs = run(model, {"tool": "set_port_sizes"})
+        self.assertEqual(list(self.sizes(model, n["F"]).values()), [self.OLD] * 2)
+        self.assertEqual({x["OuterDiameter"] for x in self.sizes(model, n["A"]).values()}, {140})
+        self.assertEqual(self.sizes(model, n["B"])[port.Name], {"OuterDiameter": 110})
+        self.assertRegex(" ".join(cs.notes), "says another OuterDiameter in Pset_DistributionPortTypePipe than its drawing does")
+        refused(self, model, "ids must name ports", {"tool": "set_port_sizes", "ids": [model.by_type("IfcBuildingStorey")[0].GlobalId]})
+        refused(self, house("IFC2X3"), "IFC2X3's ports have no set", {"tool": "set_port_sizes"})
+
     def test_create_port(self):
         model = house("IFC4")
         cs = run(model, pipe([(0, 0, 2), (4, 0, 2)]), *({"tool": "create_port", "element": "new-1", "name": k, "predefined_type": kind, "at": at} for k, kind, at in (

@@ -291,7 +291,7 @@ TAKES_BY_OPERATION = {("cut_terrain", "id"): ("terrain",), ("grade_terrain", "id
                       ("create_group", "ids"): ("element", "terrain", "spatial", "group", "port"), ("create_group", "parent"): ("group",),
                       ("create_group", "spatial"): ("site", "building", "spatial"), ("create_group", "origin_port"): ("port",),
                       ("create_port", "element"): ("element",), ("connect_ports", "port"): ("port",), ("connect_ports", "other"): ("port",),
-                      ("connect_ports", "realizing_element"): ("element",), ("edit_port", "port"): ("port",), ("change_group_class", "ids"): ("group",),
+                      ("connect_ports", "realizing_element"): ("element",), ("edit_port", "port"): ("port",), ("set_port_sizes", "ids"): ("element", "port"), ("change_group_class", "ids"): ("group",),
                       ("create_task", "schedule"): ("schedule",), ("create_task", "parent"): ("phase",), ("create_task", "after"): ("phase",),
                       ("set_task_time", "task"): ("phase",), ("link_tasks", "from"): ("phase",), ("link_tasks", "to"): ("phase",),
                       ("edit_property_line", "id"): ("annotation",), ("create_property_line", "boundary"): ("annotation",), ("edit_property_line", "boundary"): ("annotation",),
@@ -313,7 +313,8 @@ TAKES_BY_OPERATION = {("cut_terrain", "id"): ("terrain",), ("grade_terrain", "id
                       **{(op, "tasks"): ("phase",) for op in ("create_resource", "assign_resource")},
                       **{(op, "objective"): ("objective",) for op in ("edit_objective", "assign_objective", "remove_objective")},
                       **{(op, "ids"): ("element", "type", "terrain", "phase", "spatial", "group", "building", "site", "storey") for op in ("create_objective", "assign_objective")},
-                      ("set_service_life", "ids"): ("element", "type", "terrain"),
+                      ("set_service_life", "ids"): ("element", "type", "terrain"), ("set_performance_history", "ids"): ("building", "element"),
+                      ("assign_phase", "ids"): ("element", "terrain", "spatial", "group"),
                       ("set_constituents", "ids"): ("element", "type"), ("set_shape_aspect", "id"): ("element", "type"), ("set_clearance", "id"): ("element",),
                       ("assign_cost", "ids"): ("element", "terrain", "phase", "spatial"), ("assign_actor", "ids"): ("element", "terrain", "phase", "spatial", "group", "building", "site", "storey")}
 ELEMENTS = ("element", "terrain")

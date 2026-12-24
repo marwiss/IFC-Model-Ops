@@ -1103,6 +1103,17 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Sizes on the ports** (1.104.0, catalogue 1.89.0): the ports that `create_element`, `create_fitting`, `split_segment`, `insert_in_segment`, `resize_run`
   and `create_port` make at the ends of pipes and ducts carry the section's size in Pset_DistributionPortTypePipe or Pset_DistributionPortTypeDuct (IFC4
   and later), so that connected ports can be compared. The steps that change the section keep them up to date; what another has written is left and told.
+- **Walls, slabs and roofs in a road, a railway or a bridge** (1.105.0, catalogue 1.90.0): `create_wall`, `create_slab` and `create_roof` take a facility or
+  its part as `storey` too, as `create_element` does since 1.62.0.
+- **Sizes for the ports that are there** (1.105.0): `set_port_sizes` gives ports made without them the sizes that their segment or fitting is drawn with.
+  A port that says another size than the drawing is left as it is and named.
+- **For a building's logbook** (1.106.0, catalogue 1.91.0), in new fields: `set_task_time` takes `recurrence`, a task that comes back every so many
+  months or years (IfcTaskTimeRecurring); `set_document` takes `valid_from`, `valid_until` and `purpose` of the document itself; `assign_phase` takes
+  groups, such as a system; `delete_elements` names the tasks done that lose a part; and a logbook (an ACTUAL IfcWorkSchedule whose Identification
+  is LOGBOOK) is never the schedule chosen for a step that names none.
+- **What a building uses each year** (1.107.0, catalogue 1.92.0): `set_performance_history` writes the electricity, heat, water, fuel and steam that a
+  building or a meter used, with the document they come from, as an IfcPerformanceHistory with the standard's Pset_UtilityConsumptionPHistory and an
+  IfcIrregularTimeSeries for each. IFC4 and later.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

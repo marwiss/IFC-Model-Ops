@@ -42,7 +42,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.104.0"
+__version__ = "1.107.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -967,6 +967,7 @@ def _mesh_oriented(points, triangles):
 
 # ---- the operations' fields, written by tools/operation_fields.py from model-ops.json: begin ----
 LIMITS = {
+    "max_history_years": 200,
     "max_bars": 500,
     "max_frame_parts": 500,
     "max_alignment_segments": 500,
@@ -1086,7 +1087,7 @@ OPERATION_FIELDS = {
     "delete_elements": "ids confirm contents container",
     "set_site": "latitude longitude elevation crs eastings northings rotation site_name:200 vertical_datum:60",
     "set_responsible_party": "organization role user_role designation contact_role contact_person",
-    "set_document": "ids name identification location description revision created revised remove",
+    "set_document": "ids name identification location description revision created revised valid_from valid_until purpose remove",
     "set_group": "kind name ids predefined_type long_name:200 remove id",
     "set_approval": "name identifier status:200 level:200 description:200 date requested_by given_by requested_by_person(given_name family_name) given_by_person(given_name family_name) ids remove",
     "append_type": "library type",
@@ -1167,7 +1168,7 @@ OPERATION_FIELDS = {
     "clip_elements": "ids by keep remove",
     "create_work_schedule": "name:200 identification:200 description:200 predefined_type start finish plan",
     "create_task": "schedule parent name:200 identification:200 description:200 predefined_type milestone start finish duration worktime after",
-    "set_task_time": "task start finish duration worktime completion actual_start actual_finish",
+    "set_task_time": "task start finish duration worktime completion actual_start actual_finish recurrence(type interval months days occurrences)",
     "link_tasks": "from to type lag worktime remove",
     "move_task": "task parent schedule before",
     "create_cost_schedule": "name:200 identification:200 description:200 predefined_type status:200 currency",
@@ -1204,6 +1205,7 @@ OPERATION_FIELDS = {
     "insert_in_segment": "id at element reverse",
     "resize_run": "ids shape(profile x y radius wall) extent radius length",
     "set_run_fall": "outlet per_mille ids",
+    "set_port_sizes": "ids",
     "append_element": "library element storey at z rotation name:200",
     "create_wall_framing": "id spacing thickness layer top_plates header name:200 material material_category",
     "create_reinforcing_bar": "storey path diameter mandrel mark:200 shape_code:200 parameters count spacing direction surface predefined_type material part_of name:200",
@@ -1232,6 +1234,7 @@ OPERATION_FIELDS = {
     "release_assemblies": "ids",
     "split_slab": "id line across drains",
     "reference_elements": "ids structures remove",
+    "set_performance_history": "name:200 ids identification:200 description:200 life_cycle_phase consumption(kind unit origin values(year value)) source(name:255 identification:255 location description:255)",
     "set_service_life": "ids years source:2000",
     "copy_work_schedule": "schedule name:200 identification:200 description:200 predefined_type progress",
     "edit_property_line": "id outline points further_outlines boundary distances name:200",
@@ -4780,6 +4783,73 @@ class _Schedules:
             elif key == "completion":
                 tt.Completion = value
 
+    RECURRENCES = ("YEARLY_BY_DAY_OF_MONTH", "MONTHLY_BY_DAY_OF_MONTH")
+
+    def recurrence_given(self, given):
+        """set_task_time's recurrence read (1.106.0): the attributes of an IfcRecurrencePattern, or {} for an empty one."""
+        fields = ("type", "interval", "months", "days", "occurrences")
+        if not isinstance(given, dict) or set(given) - set(fields):
+            raise DataspatiumError("recurrence is {type, interval, months, days, occurrences}, an empty one {} to take it off, or null")
+        if all(given.get(k) in (None, "", [], ()) for k in fields):
+            return {}
+        if self.m.schema == "IFC2X3":
+            raise DataspatiumError("IFC2X3 has no task time that comes back (IfcTaskTimeRecurring came with IFC4); leave recurrence out, or upgrade the model to IFC4 or IFC 4.3")
+        kind = str(given.get("type") or "").strip().upper()
+        if kind not in self.RECURRENCES:
+            raise DataspatiumError("recurrence.type must be %s" % " or ".join(self.RECURRENCES))
+
+        def number(key, least=1):
+            v = given.get(key)
+            if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or v != int(v) or not least <= v <= 1000):
+                raise DataspatiumError("recurrence.%s is a whole number, %d to 1000, or null, not %r" % (key, least, v))
+            return None if v is None else int(v)
+
+        def numbers(key, most):
+            v = given.get(key)
+            if not isinstance(v, (list, tuple)) or not v or any(isinstance(x, bool) or not isinstance(x, (int, float)) or x != int(x) or not 1 <= x <= most for x in v):
+                raise DataspatiumError("recurrence.%s lists whole numbers from 1 to %d, at least one" % (key, most))
+            return sorted({int(x) for x in v})
+        yearly, days = kind == self.RECURRENCES[0], numbers("days", 31)
+        if not yearly and given.get("months") not in (None, [], ()):
+            raise DataspatiumError("recurrence.months goes with YEARLY_BY_DAY_OF_MONTH; a time that comes back by the month has interval, the months between")
+        months = numbers("months", 12) if yearly else None
+        longest = {2: 29, 4: 30, 6: 30, 9: 30, 11: 30}
+        for m in months or ():
+            if days[-1] > longest.get(m, 31):
+                raise DataspatiumError("recurrence: month %d has no day %d; give days that every month named has" % (m, days[-1]))
+        if yearly and 2 in months and 29 in days:
+            self.note_once("the time comes back on 29 February, which only a leap year has")
+        elif not yearly and days[-1] > 28:
+            self.note_once("the time comes back on day %d of the month, which not every month has" % days[-1])
+        return {"RecurrenceType": kind, "DayComponent": days, "MonthComponent": months, "Interval": number("interval") or 1, "Occurrences": number("occurrences")}
+
+    def recur(self, task, pattern):
+        """A task's IfcTaskTime made an IfcTaskTimeRecurring with an IfcRecurrencePattern, or with {} one that does not come back (1.106.0);
+        every other value of the time stays."""
+        was, plain = task.TaskTime, 20  # the attributes that IfcTaskTime has, which IfcTaskTimeRecurring adds Recurrence to
+        if not pattern:
+            if was is None or not was.is_a("IfcTaskTimeRecurring"):
+                self.note_once("the task %r does not come back, so there is no recurrence to take off" % (_ifc_text(task.Name) or ""))
+                return
+            task.TaskTime = self.m.create_entity("IfcTaskTime", *list(was)[:plain])
+        else:
+            made = self.m.create_entity("IfcRecurrencePattern", **{k: v for k, v in pattern.items() if v is not None})
+            task.TaskTime = self.m.create_entity("IfcTaskTimeRecurring", *(list(was)[:plain] if was is not None else [None] * plain), made)
+            if pattern["Interval"] > 1 and not task.TaskTime.ScheduleStart:
+                self.note_once("the task %r comes back every %d %s and has no start to count from; give start" % (_ifc_text(task.Name) or "", pattern["Interval"], "years" if pattern["MonthComponent"] else "months"))
+        self.drop(was)
+
+    def recurrence_of(self, task):
+        """How a task comes back, as set_task_time takes it, or None; one of another form has its type and text alone."""
+        tt = getattr(task, "TaskTime", None)
+        p = tt.Recurrence if tt is not None and tt.is_a("IfcTaskTimeRecurring") else None
+        if p is None:
+            return None
+        out = {"type": p.RecurrenceType, "interval": p.Interval or 1, "months": sorted(p.MonthComponent or ()) or None, "days": sorted(p.DayComponent or ()) or None, "occurrences": p.Occurrences}
+        if p.RecurrenceType not in self.RECURRENCES or p.WeekdayComponent or p.Position is not None:
+            out.update(weekdays=sorted(p.WeekdayComponent or ()) or None, position=p.Position)
+        return out
+
     def drop_when(self, old):
         """An IFC2X3 date, or a date and time, that nothing names any more removed."""
         if old is not None and old.is_a("IfcDateAndTime"):
@@ -5139,9 +5209,10 @@ class _Schedules:
         elif named is not None:
             schedule = named
         else:
-            every = self.schedules()
+            every = self.unnamed_schedules()
             if len(every) != 1:
-                raise DataspatiumError("the model has %d work schedules: name one in schedule" % len(every) if every else "the model has no work schedule: make one with create_work_schedule")
+                raise DataspatiumError("the model has %d work schedules: name one in schedule" % len(every) if every else "the model has no work schedule%s: make one with create_work_schedule" % (
+                    " but its logbook, which a step must name in schedule" if self.schedules() else ""))
             schedule = every[0]
         calendar = self.calendar_for(parent) or self.calendar_for(schedule)
         given = op.get("after")
@@ -5183,7 +5254,8 @@ class _Schedules:
         takes it off, since IFC's Completion is above zero. The IfcTaskTime (IFC2X3's IfcScheduleTimeControl) is made when the task
         has none. The schedule spans its tasks' new days, and a sequence the days break is noted, not moved. A duration in working time
         (1.77.0) stays one when the task gets other days, counted by its work calendar; worktime makes it one, or elapsed time. A task moved as
-        a whole, its start and finish by as many days, keeps its duration as it is written (1.82.0)."""
+        a whole, its start and finish by as many days, keeps its duration as it is written (1.82.0). recurrence (1.106.0) makes it a time that
+        comes back (recur)."""
         task = self.one_named(op.get("task"), "task", "IfcTask", "task")
         done = op.get("completion")
         if done is not None and (isinstance(done, bool) or not isinstance(done, (int, float)) or not 0 <= done <= 1):
@@ -5192,9 +5264,13 @@ class _Schedules:
         values = self.planned(op, dict(self.times(task), written=getattr(tt, "ScheduleDuration", None) is not None), bool(task.IsMilestone), self.calendar_for(task))
         if done is not None:
             values["completion"] = float(done) or None
-        if not values:
-            raise DataspatiumError("give start, finish, duration, worktime, completion, actual_start or actual_finish")
-        self.write_times(task, values)
+        again = self.recurrence_given(op["recurrence"]) if op.get("recurrence") is not None else None
+        if not values and again is None:
+            raise DataspatiumError("give start, finish, duration, worktime, completion, actual_start, actual_finish or recurrence")
+        if values:
+            self.write_times(task, values)
+        if again is not None:
+            self.recur(task, again)
         for r in list(task.IsSuccessorFrom or ()) + list(task.IsPredecessorTo or ()):
             self.note_sequence(r)
         self.note_inside(task)
@@ -5452,7 +5528,8 @@ class _Schedules:
             tasks.append({"id": t.GlobalId, "name": _ifc_text(t.Name), "identification": p["identification"], "description": _ifc_text(t.Description), "predefined_type": p["predefined_type"],
                           "milestone": bool(t.IsMilestone), "schedule": guid(self.schedule_of(t)), "parent": guid(self.nested_in(t)), "start": day(got["start"]), "finish": day(got["finish"]),
                           "duration": got["duration"], "worktime": got["worktime"], "completion": got["completion"], "actual_start": day(got["actual_start"]),
-                          "actual_finish": day(got["actual_finish"]), "critical": got["critical"],
+                          "actual_finish": day(got["actual_finish"]), "critical": got["critical"], **({"recurrence": self.recurrence_of(t)} if self.recurrence_of(t) else {}),
+                          **({"groups": p["groups"]} if "groups" in p else {}),
                           "after": [{"task": r.RelatingProcess.GlobalId, "type": r.SequenceType, "lag": self.lag_of(r), **({"worktime": True} if self.lag_works(r) else {})} for r in (t.IsSuccessorFrom or ())], "elements": p["elements"]})
         schedules = [{"id": s.GlobalId, "name": _ifc_text(s.Name), "identification": _ifc_text(s.Identifier if old else s.Identification), "description": _ifc_text(s.Description),
                       "predefined_type": s.WorkControlType if old else s.PredefinedType, "start": day(s.StartTime), "finish": day(s.FinishTime),
@@ -6014,6 +6091,10 @@ class _Units:
                         yield e, 1, tuple(number(c, length ** (1 - n)) for n, c in enumerate(e.CoefficientsX))
                         yield e, 2, tuple(number(c, length ** (1 - n)) for n, c in enumerate(e.CoefficientsY))
                     continue
+                if self.of_class(e, ("IfcTimeSeriesValue", "IfcIrregularTimeSeriesValue")):
+                    series = [x for x in self.m.get_inverse(e) if x.is_a("IfcTimeSeries")]
+                    if series and all(x.Unit is not None for x in series):
+                        continue  # the series names the unit of its values, which keep their numbers (1.107.0)
                 for c, why in self.UNSURE.items():
                     values = c in ("IfcTableRow", "IfcTimeSeriesValue", "IfcIrregularTimeSeriesValue")
                     if (spatial or values) and self.of_class(e, (c,)) and not (values and all(self.same_value(e[i], new(e[i], got)) for i, _, got in found)):
@@ -13181,6 +13262,20 @@ class _Resources:
         """The resources nested in one, all the way down, which go with it."""
         return [x for r in (self.nested_under(e, "IfcResource") if e.is_a("IfcResource") else ()) for x in [r] + self.resources_nested(r)]
 
+    def note_done_tasks(self, going):
+        """A note for each task of an ACTUAL work schedule, such as a logbook's event, that loses what it was done to (1.106.0): what has been
+        done stays in the file, without the part it tells of."""
+        lost = {}
+        for e in going:
+            for r in getattr(e, "HasAssignments", None) or ():
+                if r.is_a("IfcRelAssignsToProcess") and r.RelatingProcess is not None and r.RelatingProcess.is_a("IfcTask"):
+                    lost.setdefault(r.RelatingProcess.id(), (r.RelatingProcess, set()))[1].add(e.id())
+        for task, parts in lost.values():
+            s = self.schedule_of(task)
+            if s is not None and "ACTUAL" in (getattr(s, "PredefinedType", None), getattr(s, "WorkControlType", None)):
+                self.note_once("the task %r (%s) of the schedule %r, which holds what was done, loses %d of what it was done to; the status DEMOLISH keeps a part that is gone in the file"
+                               % (_ifc_text(task.Name) or "", task.GlobalId, _ifc_text(s.Name) or "", len(parts)))
+
     def leave_tasks(self, going):
         """The assignments to tasks of resources that go, taken before they do."""
         for e in going:
@@ -14347,6 +14442,96 @@ class _Pipes:
                 self.touch(owner)
             if kept:
                 self.note_once("%s keeps %s in %s, which did not say its old section; see that it is right for the new one" % (self.port_label(port), _ifc_list(kept, 3), name))
+
+    def section_shown(self, f, port, s):
+        """Whether a fitting's own body shows a section s at one of its ports: one of its solids is extruded or turned from a profile of that
+        form and size, or its faces' corners at the port reach as far across as the section does. What it is connected to does not tell."""
+        body = [r for r in (f.Representation.Representations if getattr(f, "Representation", None) else ()) if (r.RepresentationIdentifier or "") == "Body"]
+        items = list(body[0].Items or ()) if len(body) == 1 else []
+        todo = list(items)
+        while todo:
+            x = todo.pop()
+            if x.is_a("IfcBooleanResult"):
+                todo += [x.FirstOperand, x.SecondOperand]
+            elif x.is_a("IfcSweptAreaSolid"):
+                try:
+                    if self.same_size(self.section(x.SweptArea, ""), s):
+                        return True
+                except DataspatiumError:
+                    pass
+        m, at = _cs_placement(getattr(f, "ObjectPlacement", None)), _cs_placement(getattr(port, "ObjectPlacement", None))
+        if m is None or at is None or not items or any(not x.is_a("IfcFacetedBrep") for x in items):
+            return False
+        back, near = _cs_invert(at), self.u(0.002)
+        there = [q for x in items for q in (_cs_at(back, _cs_at(m, p)) for p in _cs_item_points(x)) if abs(q[2]) < near]
+        if not there:
+            return False
+        reach = [max(abs(q[k]) for q in there) * self.scale for k in (0, 1)]
+        close = 0.001 + (0.003 * s["x"] if s["round"] else 0.0)  # a round end is drawn with straight sides
+        return any(abs(reach[0] - a) < close and abs(reach[1] - b) < close for a, b in ((s["x"], s["y"]), (s["y"], s["x"])))
+
+    def op_set_port_sizes(self, op):
+        """The ports at the ends of pipes, ducts and their fittings given the sizes they lack (P-2083, 1.105.0), as the ports the core makes
+        have them (port_measures): ids names ports, segments and fittings, null every segment and fitting of the model. A segment's port
+        gets its section; a fitting's the section its own body shows there (section_shown), so that one which does not fit what it is
+        connected to is not said to. A port whose set says another size than the drawing is left as it is and told of; one whose shape
+        does not tell is left without."""
+        import ifcopenshell.util.element as el
+        if self.m.schema == "IFC2X3":
+            raise DataspatiumError("IFC2X3's ports have no set for their sizes (IFC4 added them)")
+        asked, ports = op.get("ids") is not None, {}
+        given = self.elements(op) if asked else [e for c in self.RUN_CLASSES for e in self.m.by_type(c)]
+        for e in given:
+            if e.is_a("IfcDistributionPort"):
+                ports[e.id()] = e
+            elif any(e.is_a(c) for c in self.RUN_CLASSES):
+                ports.update((p.id(), p) for p in self.own_ports(e) if p.is_a("IfcDistributionPort"))
+            else:
+                raise DataspatiumError("ids must name ports, or pipe and duct segments and fittings, not the %s" % self.full_label(e))
+        sized, untold, runs = 0, [], {}
+        for port in ports.values():
+            kind, e = str(port.PredefinedType or ""), self.port_owner(port)
+            if kind not in self.PORT_SIZES:
+                if asked and kind not in ("CABLE", "CABLECARRIER"):
+                    untold.append(port)
+                continue
+            s = self.shown_section(e, port, runs) if e is not None else None
+            values = self.port_measures(port, s)
+            if not values:
+                untold.append(port)
+                continue
+            name, keys = self.PORT_SIZES[kind]
+            have = el.get_pset(port, name) or {}
+            other = [k for k in keys if k in values and k in have and not (isinstance(have[k], (int, float)) and abs(have[k] - values[k]) <= self.u(0.0005))]
+            if other:
+                self.note_once("%s says another %s in %s than its drawing does, and is left as it is; see which is right" % (self.port_label(port), _ifc_list(other, 3), name))
+                continue
+            new = {k: v for k, v in values.items() if k not in have}
+            if new:
+                self.write_measures(port, new)
+                self.touch(e)
+                sized += 1
+        self.notes.append("%d ports got their sizes" % sized if sized else "none of the %d ports lacks a size that its drawing tells" % len(ports))
+        if untold:
+            self.note_once("%d ports got no size, since they are of no kind or the shape does not tell it there: %s" % (len(untold), _ifc_list([self.port_label(p) for p in untold], 5)))
+
+    def shown_section(self, e, port, runs):
+        """The section an element's own drawing shows at one of its ports, or None: a segment's or a round bend's at an end of its line, and a
+        fitting's of another form when its body shows (section_shown) the one of the segment it is connected to there, without its wall.
+        runs keeps each element's line (world_run) for its next port."""
+        if not any(e.is_a(c) for c in self.RUN_CLASSES):
+            return None
+        if e.id() not in runs:
+            try:
+                runs[e.id()] = self.mapped_run(e) or self.world_run(e)
+            except DataspatiumError:
+                runs[e.id()] = None
+        run = runs[e.id()]
+        if run is not None:
+            return self.flow_section(e) if self.port_end(run, port) is not None else None
+        met = next((o for p, _, o in self.flow_links(e) if p.id() == port.id() and o.is_a("IfcFlowSegment")), None)
+        s = self.flow_section(met) if met is not None else None
+        return dict(s, wall=None) if s is not None and self.section_shown(e, port, s) else None
 
     def step_segments(self, name, op):
         """The flow segments whose section a step of SIZING_STEPS may change: those it names, and those of the types it names."""
@@ -20395,6 +20580,194 @@ class _ServiceLives:
             raise DataspatiumError("source tells where the years come from, and years null takes the service life off: give both, or neither")
         (self.old_lives if self.m.schema == "IFC2X3" else self.set_lives)(items, None if years is None else int(years), source)
 
+    # What Pset_UtilityConsumptionPHistory holds, with the measure and the units (1.107.0).
+    CONSUMED = {"Electricity": ("IfcEnergyMeasure", ("kWh", "GJ")), "Heat": ("IfcEnergyMeasure", ("kWh", "GJ")), "Water": ("IfcVolumeMeasure", ("m3",)),
+                "Fuel": ("IfcVolumeMeasure", ("m3",)), "Steam": ("IfcMassMeasure", ("kg",))}
+    CONSUMPTION = "Pset_UtilityConsumptionPHistory"
+    ORIGINS = ("MEASURED", "PREDICTED", "SIMULATED")
+
+    def consumed_unit(self, unit):
+        """The IfcUnit of a unit of CONSUMED: one the file has, or a new one."""
+        if unit in self.COST_UNITS:
+            return self.unit_named(unit)
+        si = lambda prefix: next((u for u in self.m.by_type("IfcSIUnit") if (u.UnitType, u.Prefix, u.Name) == ("ENERGYUNIT", prefix, "JOULE")), None) \
+            or self.m.create_entity("IfcSIUnit", UnitType="ENERGYUNIT", Prefix=prefix, Name="JOULE")  # noqa: E731
+        if unit == "GJ":
+            return si("GIGA")
+        found = next((u for u in self.m.by_type("IfcConversionBasedUnit") if u.UnitType == "ENERGYUNIT" and self.unit_of(u) == "kWh"), None)
+        if found is not None:
+            return found
+        factor = self.m.create_entity("IfcMeasureWithUnit", ValueComponent=self.m.create_entity("IfcEnergyMeasure", 3.6e6), UnitComponent=si(None))
+        return self.m.create_entity("IfcConversionBasedUnit", Dimensions=self.m.create_entity("IfcDimensionalExponents", 2, 1, -2, 0, 0, 0, 0), UnitType="ENERGYUNIT", Name="kilowatt hour", ConversionFactor=factor)
+
+    def unit_of(self, u):
+        """The unit of CONSUMED that an IfcUnit is, by its size, or None."""
+        import ifcopenshell.util.unit as units
+        sizes = {"ENERGYUNIT": {3.6e6: "kWh", 1e9: "GJ"}, "VOLUMEUNIT": {1.0: "m3"}, "MASSUNIT": {1000.0: "kg"}}.get(getattr(u, "UnitType", None))
+        if not sizes:
+            return None
+        size = 1.0
+        while u.is_a("IfcConversionBasedUnit"):
+            size, u = size * u.ConversionFactor.ValueComponent.wrappedValue, u.ConversionFactor.UnitComponent
+        if not u.is_a("IfcSIUnit"):
+            return None
+        size *= units.get_prefix_multiplier(u.Prefix)
+        return next((name for s, name in sizes.items() if math.isclose(s, size, rel_tol=1e-6)), None)
+
+    def consumption_given(self, given):
+        """set_performance_history's consumption checked: [(kind, unit, origin or None, {year: value or None})]."""
+        if given is None:
+            return []
+        if not isinstance(given, (list, tuple)) or not given:
+            raise DataspatiumError("consumption is a list of {kind, unit, origin, values}, one for each kind, or null")
+        out = []
+        for i, x in enumerate(given):
+            at = "consumption[%d]" % i
+            if not isinstance(x, dict) or x.get("kind") not in self.CONSUMED:
+                raise DataspatiumError("%s.kind must be one of %s" % (at, ", ".join(self.CONSUMED)))
+            kind = x["kind"]
+            if any(kind == k for k, *_ in out):
+                raise DataspatiumError("%s: %s is there twice; give all its years together" % (at, kind))
+            allowed = self.CONSUMED[kind][1]
+            if x.get("unit") not in allowed:
+                raise DataspatiumError("%s.unit must be %s for %s" % (at, " or ".join(allowed), kind))
+            origin, rows, years = self.one_of(x, "origin", self.ORIGINS, "how the values were come by"), x.get("values"), {}
+            if not isinstance(rows, (list, tuple)) or not rows or len(rows) > LIMITS["max_history_years"]:
+                raise DataspatiumError("%s.values lists 1 to %d {year, value}" % (at, LIMITS["max_history_years"]))
+            for j, r in enumerate(rows):
+                y, v = (r.get("year"), r.get("value")) if isinstance(r, dict) else (None, None)
+                if isinstance(y, bool) or not isinstance(y, int) or not 1000 <= y <= 9999 or y in years:
+                    raise DataspatiumError("%s.values[%d].year is a year of four digits, each once" % (at, j))
+                if v is not None and (not _terrain_number(v) or v < 0):
+                    raise DataspatiumError("%s.values[%d].value is what was used in %d, at least 0, or null to take the year off, not %r" % (at, j, y, v))
+                years[y] = None if v is None else float(v)
+            out.append((kind, x["unit"], origin, years))
+        return out
+
+    def op_set_performance_history(self, op):
+        """What a building or a meter used each year (1.107.0): an IfcPerformanceHistory of the name, given to the buildings and meters of ids by an
+        IfcRelAssignsToControl, with a Pset_UtilityConsumptionPHistory whose Electricity, Heat, Water, Fuel and Steam each refer to an
+        IfcIrregularTimeSeries: a value at the end of each year, in the series' own unit. The source is a document on the history (op_set_document),
+        required of a new one, and each series refers to it by an IfcExternalReferenceRelationship, which IFC requires of a time series. The model's history of the name is changed in place: the years given are put in or replaced, a value of
+        null takes one off, and the others stay; a series without years goes."""
+        if self.m.schema == "IFC2X3":
+            raise DataspatiumError("the standard's set for what a building uses, %s, came with IFC4; upgrade the model to IFC4 or IFC 4.3" % self.CONSUMPTION)
+        import ifcopenshell.guid
+        name = self.own_name(op, "performance history")
+        ident, about, phase = self.own_texts(op, "identification", "description", "life_cycle_phase")
+        rows, source = self.consumption_given(op.get("consumption")), op.get("source")
+        objects = list({e.id(): e for e in self.elements(op)}.values()) if op.get("ids") is not None else []
+        for e in objects:
+            if not (e.is_a("IfcBuilding") or e.is_a("IfcFlowMeter")):
+                raise DataspatiumError("%s: what is used is given to a building or a meter (IfcFlowMeter)" % self.full_label(e))
+        if source is not None and (not isinstance(source, dict) or not any(str(source.get(k) or "").strip() for k in ("name", "identification", "location"))):
+            raise DataspatiumError("source is {name, identification, location, description}, at least one of the first three: the document or the service the values come from")
+        found = [h for h in self.m.by_type("IfcPerformanceHistory") if (_ifc_text(h.Name) or "").lower() == name.lower()]
+        if len(found) > 1:
+            raise DataspatiumError("the model has %d performance histories named %r; rename one with set_entity_attributes" % (len(found), name))
+        history = found[0] if found else None
+        if history is None:
+            missing = [k for k, v in (("ids", objects), ("life_cycle_phase", phase), ("consumption", rows), ("source", source)) if not v]
+            if missing:
+                raise DataspatiumError("the model has no performance history named %r, and a new one needs %s" % (name, ", ".join(missing)))
+        pset = next((r.RelatingPropertyDefinition for r in history.IsDefinedBy if r.is_a("IfcRelDefinesByProperties") and r.RelatingPropertyDefinition.is_a("IfcPropertySet")
+                     and r.RelatingPropertyDefinition.Name == self.CONSUMPTION), None) if history is not None else None
+        held = {p.Name: p for p in (pset.HasProperties if pset is not None else ())}
+        plans = []
+        for kind, unit, origin, years in rows:  # all of it checked before any of it is written
+            series = getattr(held.get(kind), "PropertyReference", None)
+            if held.get(kind) is not None and (series is None or not series.is_a("IfcIrregularTimeSeries")):
+                raise DataspatiumError("%s of the performance history %r is not a series of values at given times, and is left as it is" % (kind, name))
+            values = {}
+            if series is not None:
+                has = self.unit_of(series.Unit) if series.Unit is not None else None
+                if has != unit:
+                    raise DataspatiumError("%s of the performance history %r is in %s, not %s; give the values in the same unit" % (kind, name, has or "another unit", unit))
+                values = {v.TimeStamp: v for v in series.Values}
+            new = {stamp: v.ListValues[0].wrappedValue for stamp, v in values.items()}
+            for y, v in years.items():
+                for stamp in [s for s in new if s[:4] == "%04d" % y]:
+                    del new[stamp]
+                if v is not None:
+                    new["%04d-12-31T23:59:59" % y] = v
+            if series is None and not new:
+                raise DataspatiumError("%s has no years to take off" % kind)
+            plans.append((kind, unit, origin, series, new))
+        if source is None and any(series is None for _, _, _, series, _ in plans) and self.source_of(history) is None:
+            raise DataspatiumError("the performance history %r has no document the values come from: give source" % name)
+        if history is None:
+            history = self.root("IfcPerformanceHistory", name)
+            self.register(history, ref=False)
+        self.texts_changed(history, op, (("identification", "Identification"), ("description", "Description")))
+        history.LifeCyclePhase = phase or history.LifeCyclePhase
+        if source:
+            self.op_set_document(dict({k: source.get(k) for k in ("name", "identification", "location", "description")}, ids=[history.id()]))
+        document = self.source_of(history, source)
+        for kind, unit, origin, series, new in plans:
+            if series is not None and not new:
+                self.drop_series(pset, held.pop(kind))
+                continue
+            old = list(series.Values) if series is not None else []
+            values = [self.m.create_entity("IfcIrregularTimeSeriesValue", TimeStamp=s, ListValues=[self.m.create_entity(self.CONSUMED[kind][0], new[s])]) for s in sorted(new)]
+            first, last = min(new)[:4] + "-01-01T00:00:00", max(new)[:4] + "-12-31T23:59:59"
+            if series is None:
+                series = self.m.create_entity("IfcIrregularTimeSeries", Name=kind, StartTime=first, EndTime=last, TimeSeriesDataType="DISCRETE", DataOrigin=origin or "NOTDEFINED",
+                                              Unit=self.consumed_unit(unit), Values=values)
+                prop = self.m.create_entity("IfcPropertyReferenceValue", Name=kind, PropertyReference=series)
+                if pset is None:
+                    pset = self.m.create_entity("IfcPropertySet", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, Name=self.CONSUMPTION, HasProperties=[prop])
+                    self.m.create_entity("IfcRelDefinesByProperties", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=[history], RelatingPropertyDefinition=pset)
+                else:
+                    pset.HasProperties = list(pset.HasProperties) + [prop]
+            else:
+                series.StartTime, series.EndTime, series.DataOrigin, series.Values = first, last, origin or series.DataOrigin, values
+                for v in old:
+                    self.drop(v)
+            refers = [r.RelatingReference for r in series.HasExternalReference or ()]
+            if document is not None and document not in refers and (source or not refers):
+                self.m.create_entity("IfcExternalReferenceRelationship", RelatingReference=document, RelatedResourceObjects=[series])
+        if pset is not None and not pset.HasProperties:
+            self.drop_pset(pset)
+        if objects:
+            self.relate("IfcRelAssignsToControl", history, "RelatingControl", "RelatedObjects", objects)
+        for e in objects + [history]:
+            self.touch(e)
+
+    def source_of(self, history, source=None):
+        """The IfcDocumentReference on a performance history that a source names, or without one its first; None for none."""
+        refs = [r.RelatingDocument for r in (history.HasAssociations if history is not None else ()) if r.is_a("IfcRelAssociatesDocument") and r.RelatingDocument.is_a("IfcDocumentReference")]
+        for key, attribute in (("identification", "Identification"), ("location", "Location"), ("name", "Name")) if source else ():
+            value = str(source.get(key) or "").strip()
+            if value:
+                return next((r for r in refs if getattr(r, attribute) == value), None)
+        return refs[0] if refs else None
+
+    def drop_series(self, pset, prop):
+        """A property that refers to a time series taken out of its set, and the series with its values when nothing else has it: what gives it
+        its source goes with it."""
+        series = prop.PropertyReference
+        pset.HasProperties = [p for p in pset.HasProperties if p != prop]
+        self.m.remove(prop)
+        inverses = self.m.get_inverse(series)
+        if all(r.is_a("IfcExternalReferenceRelationship") for r in inverses):
+            for r in list(inverses):
+                rest = [x for x in r.RelatedResourceObjects if x != series]
+                if rest:
+                    r.RelatedResourceObjects = rest
+                else:
+                    self.m.remove(r)
+            self.drop(series)
+
+    def leave_histories(self, going):
+        """The time series that only the performance histories that go have, taken before they do."""
+        for e in going:
+            for r in list(e.IsDefinedBy or ()) if e.is_a("IfcPerformanceHistory") else ():
+                p = r.RelatingPropertyDefinition if r.is_a("IfcRelDefinesByProperties") else None
+                if p is not None and p.is_a("IfcPropertySet") and len(r.RelatedObjects) == 1 and self.m.get_total_inverses(p) == 1:
+                    for prop in [x for x in p.HasProperties if x.is_a("IfcPropertyReferenceValue") and x.PropertyReference is not None and x.PropertyReference.is_a("IfcTimeSeries")
+                                 and self.m.get_total_inverses(x) == 1]:
+                        self.drop_series(p, prop)
+
     def life_property(self, e):
         """The ServiceLifeDuration of an element's or a type's own Pset_ServiceLife, or None (IFC4 and later)."""
         import ifcopenshell.util.element as el
@@ -21939,6 +22312,20 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
     Since 1.104.0 (catalogue 1.89.0): the ports that create_element, create_fitting, split_segment, insert_in_segment, resize_run and create_port
         make at the ends of pipes and ducts carry their sizes in the standard's sets (port_measures), and the steps that change the
         section keep them up to date (renew_sizes).
+
+    Since 1.105.0 (catalogue 1.90.0):
+        set_port_sizes {ids}: the ports at the ends of pipes, ducts and fittings given the sizes they lack, as the drawing shows them.
+        create_wall, create_slab and create_roof take an IFC 4.3 facility or its part as storey, as create_element does (element_home).
+
+    Since 1.106.0 (catalogue 1.91.0), for a building's logbook, new fields and no new operation:
+        set_task_time {..., recurrence}: a task that comes back every month or year (IfcTaskTimeRecurring, recur).
+        set_document {..., valid_from, valid_until, purpose}: from and until when the document itself is valid, and what it is for.
+        assign_phase takes groups, such as a system, besides products; delete_elements names the tasks done that lose a part.
+        A logbook (is_logbook) is never the schedule chosen for a step that names none.
+
+    Since 1.107.0 (catalogue 1.92.0):
+        set_performance_history {name, ids, identification, description, life_cycle_phase, consumption, source}: what a building, or a meter in
+            it, used of electricity, heat, water, fuel and steam each year (IfcPerformanceHistory, Pset_UtilityConsumptionPHistory).
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
@@ -22313,11 +22700,12 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             return []
         return [e for c in ("IfcFacility", "IfcFacilityPart") for e in self.m.by_type(c) if not e.is_a("IfcBuilding")]
 
-    def element_home(self, given):
+    def element_home(self, given, top=False):
         """create_element's storey (1.62.0): a storey as storey() finds it or by its ref, or in IFC 4.3 a facility or a facility's part
         by its name, GlobalId or ref, in whose plane the element is then placed and in which it is contained. A storey goes before a
         facility of the same name, and a name two facilities or parts have is refused. Without one it is the storey storey() gives,
-        or in a model without storeys its only facility that is in no other."""
+        or in a model without storeys its only facility that is in no other; top as storey() has it. Since 1.105.0 create_wall,
+        create_slab and create_roof take it too."""
         places, text = self.facilities(), "" if given is None else str(given).strip()
         storeys = self.m.by_type("IfcBuildingStorey")
         if text in self.refs:
@@ -22326,10 +22714,10 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 return e
             raise DataspatiumError("storey must name a storey%s, not %s" % (", a facility or a facility's part" if self.m.schema == "IFC4X3" else "", self.full_label(e)))
         if not places:
-            return self.storey(given)
+            return self.storey(given, top)
         if not text:
             if storeys:
-                return self.storey(None)
+                return self.storey(None, top)
             top = [e for e in places if not any(r.RelatingObject in places for r in (e.Decomposes or ()))]
             if len(top) == 1:
                 return top[0]
@@ -23089,8 +23477,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         if self.parts_of(like):
             raise DataspatiumError("wall %s is made of parts, which would not follow another line: give the wall's type and measures instead of like" % label)
         frame = None if curved else self.wall_frame(like)
-        storey = self.storey(op["storey"]) if op.get("storey") not in (None, "") else None
-        home = self.copied_from(like, {like.id()}) if storey is not None else None
+        storey = self.element_home(op["storey"]) if op.get("storey") not in (None, "") else None
+        home = self.copied_from(like, {like.id()}, True) if storey is not None else None
         copies = {}
         new = self.copy_product(like, copies)
         for rel in list(getattr(new, "HasOpenings", None) or ()):
@@ -23127,7 +23515,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         if op.get("like") not in (None, ""):
             return self.wall_like(op)
         op, typ = self.with_type(op, "wall")
-        storey = self.storey(op.get("storey"))
+        storey = self.element_home(op.get("storey"))
         x1, y1 = _cs_xy(op.get("start"), "start")
         x2, y2 = _cs_xy(op.get("end"), "end")
         length = math.hypot(x2 - x1, y2 - y1)
@@ -23194,7 +23582,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         (negative below it), places it at a height of its own."""
         import ifcopenshell.api.aggregate
         op, typ = self.with_type(op, "slab")
-        whole, storey = self.element_storey(op)
+        whole, storey = self.element_storey(op, facility=True)
         thickness = _cs_num(op, "thickness", 0.25, positive=True)
         corners = self.outline_corners(op.get("outline") or self.grid_outline())
         pts = corners if op.get("slope") is None and op.get("falls") is None else self.straight_pieces(corners, "the slab's top is not level")
@@ -23290,7 +23678,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         tiered = shape in ("gambrel", "mansard")
         if not tiered and (op.get("lower_pitch") is not None or op.get("break") is not None):
             raise DataspatiumError("lower_pitch and break are for a gambrel or mansard roof; leave them null")
-        storey = self.storey(op.get("storey"), top=True)
+        storey = self.element_home(op.get("storey"), top=True)
         flat = shape == "flat"
         pitches = op.get("pitches")  # catalogue 1.48.0: a slope per side of the outline
         if pitches is not None and (shape != "hip" or not op.get("outline")):
@@ -26667,8 +27055,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             out.append(e)
         return out
 
-    def copied_from(self, e, ids):
-        """The storey that e, a product to copy to other storeys, lies in; refused where its copy could not lie alone in another: a part
+    def copied_from(self, e, ids, facility=False):
+        """The storey that e, a product to copy to other storeys, lies in, with facility also an IFC 4.3 facility or its part; refused where its copy could not lie alone in another: a part
         of a whole, an opening, a door or a window that is not copied with its whole or its wall, and what is in no storey."""
         what = "%s #%d %r" % (e.is_a(), e.id(), _ifc_text(getattr(e, "Name", None)) or "")
         held = next((r.RelatingBuildingElement for r in (getattr(e, "VoidsElements", None) or ())), None) \
@@ -26678,7 +27066,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         c = self.space_storey(e) if e.is_a("IfcSpace") else self.container(e)
         if c is not None and c.is_a("IfcSpace"):
             c = self.space_storey(c)
-        if c is None or not c.is_a("IfcBuildingStorey"):
+        if c is None or not (c.is_a("IfcBuildingStorey") or facility and c in self.facilities()):
             raise DataspatiumError("%s lies in no storey, so it has no place in another storey to be copied to" % what)
         return c
 
@@ -29806,6 +30194,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         gone = [self.m.by_id(i) for i in going]
         self.leave_structure(gone)
         self.leave_tasks(gone)
+        self.note_done_tasks(gone)
+        self.leave_histories(gone)
         aims = [o for o in self.m.by_type("IfcObjective") if any(x in gone for r in self.objective_rels(o) for x in r.RelatedObjects)]
         for fid in going:
             try:
@@ -33408,7 +33798,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         GlobalId, and a second call adds the elements it is not yet on. Since 1.85.0 a field left out or null keeps what a reused
         reference has, and an empty text takes it off (before, null did). With remove true the reference leaves the elements given, and
         a reference on nothing goes. The STEP id guard (a reference named StepIdGuard) is never touched. With revision, created or
-        revised (1.97.0) it is the document itself (document_issue)."""
+        revised (1.97.0), valid_from, valid_until or purpose (1.106.0) it is the document itself (document_issue)."""
         import ifcopenshell.guid
         import re
         text = lambda key, n=LIMITS["document_text_length"]: str(op.get(key) or "").strip()[:n] or None  # noqa: E731
@@ -33422,7 +33812,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             if not e.is_a("IfcObjectDefinition"):
                 raise DataspatiumError("#%d is an %s: a document reference goes on elements, types and the spatial structure (project, site, building, storey, space)" % (e.id(), e.is_a()))
         x2 = self.m.schema == "IFC2X3"
-        if any(op.get(k) is not None for k in ("revision", "created", "revised")):
+        if any(op.get(k) is not None for k in ("revision", "created", "revised", "valid_from", "valid_until", "purpose")):
             return self.document_issue(op, elements, name, ident, location, about)
         refs = [r for r in self.m.by_type("IfcDocumentReference") if not _ifc_is_guard(r)]
         ident_of = lambda r: (r.ItemReference if x2 else r.Identification) or None  # noqa: E731
@@ -33486,13 +33876,14 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         """The document itself on the elements (1.97.0): an IfcDocumentInformation with its Identification (DocumentId in IFC2X3), Name,
         Revision, CreationTime and LastRevisionTime, by an IfcRelAssociatesDocument. Each revision is one of its own, found by the
         identification and the revision and changed in place; elements that get one leave the document's others, and one on nothing
-        goes. A new revision has the name, description, address and creation of the one before it, unless they are given."""
+        goes. A new revision has the name, description, purpose, address and creation of the one before it, unless they are given, but not
+        its ValidFrom and ValidUntil (1.106.0), which are its own."""
         import datetime
         import ifcopenshell.guid
         if not ident:
-            raise DataspatiumError("identification is required with revision, created or revised: the document's identity in its register")
+            raise DataspatiumError("identification is required with revision, created, revised, valid_from, valid_until or purpose: the document's identity in its register")
         days = {}
-        for key in ("created", "revised"):
+        for key in ("created", "revised", "valid_from", "valid_until"):
             value = op.get(key)
             if value is None:
                 continue
@@ -33539,6 +33930,9 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 found = found[:1]
             else:
                 raise DataspatiumError("the document %r is there in the revisions %s: say which with revision" % (ident, ", ".join(repr(x.Revision or "") for x in found)))
+        valid = [days.get(k, (self.when(getattr(found[0], a)) or "")[:10] if found else "") for k, a in (("valid_from", "ValidFrom"), ("valid_until", "ValidUntil"))]
+        if all(valid) and valid[1] < valid[0]:
+            raise DataspatiumError("the document %r would be valid until %s, before %s, from when it is valid; give both when both change" % (ident, valid[1], valid[0]))
         if found:
             [doc] = found
         else:
@@ -33546,20 +33940,29 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             if not name and before is None:
                 raise DataspatiumError("name is required for a document that the model does not have: its title")
             doc = self.m.create_entity("IfcDocumentInformation", ident, name or before.Name)
-            for attribute in ("Description", "Location") if before is not None else ():
+            for attribute in ("Description", "Location", "Purpose") if before is not None else ():
                 if hasattr(before, attribute):
                     setattr(doc, attribute, getattr(before, attribute))
+            if before is not None and before.ValidUntil and "valid_until" not in days:
+                self.note_once("the document %r was valid until %s in revision %r, which its new revision does not take over; give valid_until for it" % (ident, self.when(before.ValidUntil)[:10], before.Revision or ""))
             if before is not None and before.CreationTime is not None and "created" not in days:
                 t = before.CreationTime
                 days["created"] = "%04d-%02d-%02d" % (t.DateComponent.YearComponent, t.DateComponent.MonthComponent, t.DateComponent.DayComponent) if x2 else t[:10]
         if name:
             doc.Name = name
-        for key, attribute, value in (("location", "Location", location), ("description", "Description", about), ("revision", "Revision", revision or None)):
+        purpose = str(op.get("purpose") or "").strip()[:LIMITS["document_text_length"]] or None
+        for key, attribute, value in (("location", "Location", location), ("description", "Description", about), ("revision", "Revision", revision or None), ("purpose", "Purpose", purpose)):
             if op.get(key) is not None and not (x2 and key == "location"):
                 setattr(doc, attribute, value)
         for key, attribute in (("created", "CreationTime"), ("revised", "LastRevisionTime")):
             if key in days:
                 self.document_day(doc, attribute, days[key])
+        for key, attribute in (("valid_from", "ValidFrom"), ("valid_until", "ValidUntil")):
+            was = getattr(doc, attribute)
+            if key in days and (self.when(was) or "")[:10] != days[key]:
+                setattr(doc, attribute, (self.calendar_date(days[key]) if x2 else days[key]) if days[key] else None)
+                if x2:
+                    self.drop_when(was)
         rels = rels_of(doc)
         on = {o.id() for rel in rels for o in rel.RelatedObjects}
         new = list({e.id(): e for e in elements if e.id() not in on}.values())
@@ -36110,14 +36513,29 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
     def schedules(self):
         return list(self.m.by_type("IfcWorkSchedule"))
 
+    @staticmethod
+    def is_logbook(s):
+        """Whether a work schedule is a building's logbook: what was done, ACTUAL, with the Identification LOGBOOK (1.106.0)."""
+        ident, kind = (getattr(s, "Identification", None) or getattr(s, "Identifier", None)), (getattr(s, "PredefinedType", None) or getattr(s, "WorkControlType", None))
+        return kind == "ACTUAL" and (_ifc_text(ident) or "").strip().upper() == "LOGBOOK"
+
+    def unnamed_schedules(self):
+        """The schedules a step that names none may mean: every one but a logbook, which a note then says was passed over (1.106.0)."""
+        every = self.schedules()
+        books = [s for s in every if self.is_logbook(s)]
+        for s in books:
+            self.note_once("the schedule %r is the logbook and is not chosen for a step that names no schedule; name it in schedule when it is meant" % (_ifc_text(s.Name) or ""))
+        return [s for s in every if s not in books]
+
     def schedule_named(self, given, make):
-        """create_phase's schedule: the IfcWorkSchedule of the name (null: the model's one schedule, or with none PHASE_SCHEDULE),
+        """create_phase's schedule: the IfcWorkSchedule of the name (null: the model's one schedule but a logbook, or with none PHASE_SCHEDULE),
         made with make when the model has none of the name: PredefinedType PLANNED, declared to the IfcProject by an IfcRelDeclares
         as IFC4 and later declare a work schedule, and its StartTime its phases' first start (phase_span)."""
         import ifcopenshell.api.project
         schedules = self.schedules()
         name = str(given or "").strip()[:self.IFC_TEXT]
         if not name:
+            schedules = self.unnamed_schedules()
             if len(schedules) == 1:
                 return schedules[0]
             if len(schedules) > 1:
@@ -36239,15 +36657,15 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         """Elements given to a phase (1.39.0): an IfcRelAssignsToProcess from the phase's IfcTask to the products it operates on,
         those it builds or takes down, one for each task, as IFC relates the objects a process operates on (IfcProcess.OperatesOn).
         An element may be in more than one phase, such as one built in one and taken down in another. With remove true the
-        elements leave the phase, and a relationship left without elements goes. Spaces and other products may be given; types,
-        processes and controls not."""
+        elements leave the phase, and a relationship left without elements goes. Spaces and other products may be given, and since
+        1.106.0 groups, such as a system, whose parts then are not given one by one; types, processes, controls and drawings not."""
         import ifcopenshell.guid
         self.phase_schema()
         task = self.phase_of(op.get("phase"))
         elements = self.elements(op)
-        wrong = [e for e in elements if not e.is_a("IfcProduct") or e.is_a("IfcAnnotation")]
+        wrong = [e for e in elements if not (e.is_a("IfcProduct") or e.is_a("IfcGroup")) or e.is_a("IfcAnnotation") or (e.is_a("IfcGroup") and e.ObjectType == self.DRAWING)]
         if wrong:
-            raise DataspatiumError("%s is not a product a phase can build or take down (an element, a space); give elements"
+            raise DataspatiumError("%s is not a product a phase can build or take down (an element, a space) nor a group of them (a system); give elements or groups"
                                    % ", ".join("#%d %s" % (e.id(), e.is_a()) for e in wrong[:5]))
         rels = [r for r in (getattr(task, "OperatesOn", None) or ()) if r.is_a("IfcRelAssignsToProcess")]
         held = {o.id() for r in rels for o in r.RelatedObjects}
@@ -36338,7 +36756,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         predefined_type, schedule, parent, start, finish, after, elements}], elements: {GlobalId: {status, phases}}}. The ids are
         GlobalIds; a phase's after the phases it follows (IfcRelSequence), its parent the task it is nested in, its elements the
         products it operates on (IfcRelAssignsToProcess) and those assigned to it as its outputs by an IfcRelAssignsToProduct, as
-        Bonsai writes them; the dates YYYY-MM-DD. elements holds every element with a status (status_of: NEW, EXISTING, DEMOLISH ...)
+        Bonsai writes them; the dates YYYY-MM-DD. groups, when there are any, lists the groups it operates on (1.106.0). elements holds every element with a status (status_of: NEW, EXISTING, DEMOLISH ...)
         or a phase, its phases in the model's order; one without either is not listed. Any program's tasks are read, in IFC2X3 too."""
         tasks = list(self.m.by_type("IfcTask"))
         day = lambda v: str(v)[:10] if v else None  # noqa: E731
@@ -36350,13 +36768,14 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             on = [o for r in (getattr(t, "OperatesOn", None) or ()) if r.is_a("IfcRelAssignsToProcess") for o in r.RelatedObjects if o.is_a("IfcProduct")]
             on += [r.RelatingProduct for r in (getattr(t, "HasAssignments", None) or ()) if r.is_a("IfcRelAssignsToProduct") and r.RelatingProduct.is_a("IfcProduct")]
             on = list(dict.fromkeys(on))
+            groups = list(dict.fromkeys(o.GlobalId for r in (getattr(t, "OperatesOn", None) or ()) if r.is_a("IfcRelAssignsToProcess") for o in r.RelatedObjects if o.is_a("IfcGroup")))
             phases.append({"id": t.GlobalId, "name": _ifc_text(t.Name), "identification": _ifc_text(getattr(t, "Identification", None) or getattr(t, "TaskId", None)),
                            "predefined_type": getattr(t, "PredefinedType", None), "schedule": schedule.GlobalId if schedule is not None else None,
                            "parent": parent.GlobalId if parent is not None else None,
                            "start": day(getattr(tt, "ScheduleStart", None)) if tt is not None else None,
                            "finish": day(getattr(tt, "ScheduleFinish", None)) if tt is not None else None,
                            "after": [r.RelatingProcess.GlobalId for r in (getattr(t, "IsSuccessorFrom", None) or ())],
-                           "elements": [o.GlobalId for o in on]})
+                           "elements": [o.GlobalId for o in on], **({"groups": groups} if groups else {})})
             for o in on:
                 elements.setdefault(o.GlobalId, {"status": None, "phases": [], "_e": o})["phases"].append(t.GlobalId)
         if self.m.schema != "IFC2X3":
