@@ -212,7 +212,7 @@ class CompareTest(Versions):
             model.create_entity("IfcPropertySingleValue", "IFCWALL('", None, model.create_entity("IfcLabel", "#1=IFCWALL('x;('')"))
             a = bytes_of(model)
             spaced = re.sub(rb"(?m)^(#\d+)=(\w+)\(", rb"\1 =\t\2 ( ", a)
-            for data in (a, spaced, spaced.replace(b" ( '", b"( '").lower().replace(b"ifc4", b"IFC4").replace(b"data;", b"DATA;").replace(b"endsec;", b"ENDSEC;") if schema == "IFC4" else a):
+            for data in (a, spaced, re.sub(rb"(?m)^#\d+ =\t\w+", lambda x: x.group().lower(), spaced)):
                 f = core._StepRows(data)
                 self.assertIsNone(f.odd)
                 if data is a or data is spaced:

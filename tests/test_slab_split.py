@@ -322,7 +322,8 @@ class DoorExtrasTest(Steps):
     def test_refused(self):
         _, cs = self.door()
         for more, words in (({"transom_offset": 2.45}, "transom_offset must be"), ({"transom_offset": 0.5}, "transom_offset"), ({"transom_thickness": 0.05}, "needs transom_offset"),
-                            ({"casing_depth": 0.01}, "casing_thickness"), ({"casing_thickness": 0.02}, "casing_thickness"),
+                            ({"casing_depth": 0.01}, "casing_thickness"), ({"casing_thickness": 0.07, "casing_depth": 0}, "casing_depth must be more"),
+                            ({"threshold_depth": 0}, "threshold_depth must be more"), ({"casing_thickness": 0.02}, "casing_thickness"),
                             ({"operation": "SLIDING_TO_LEFT", "transom_offset": 2.1, "transom_thickness": 0.12}, "twice the lining")):
             self.refused(cs, dict({"tool": "edit_fill_type", "type": "new-1"}, **more), words)
         cs.apply([{"tool": "define_type", "kind": "window", "name": "F1", "layers": None, "predefined_type": None}])

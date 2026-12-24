@@ -42,7 +42,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.125.0"
+__version__ = "1.126.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -14552,6 +14552,8 @@ class _Objectives:
 
     def constrained(self, ids):
         found = []
+        if len(ids) > self.MAX_IDS:
+            raise DataspatiumError("at most %d ids in one step" % self.MAX_IDS)
         for i, x in enumerate(ids):
             e = self.entity(x)
             if not (e.is_a("IfcObjectDefinition") or (self.m.schema != "IFC2X3" and e.is_a("IfcPropertyDefinition"))):
@@ -39585,6 +39587,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         for k, v in got.items():
             if v is not None and v < 0:
                 raise DataspatiumError("%s must be 0 m or more" % k)
+            if v == 0 and k in ("threshold_depth", "casing_depth"):
+                raise DataspatiumError("%s must be more than 0 m" % k)
         out = dict.fromkeys(self.DOOR_EXTRAS)
         sliding = "SLIDING" in operation
         if got["transom_thickness"] != 0.0 and (got["transom_offset"] is not None or got["transom_thickness"] is not None):
@@ -39857,7 +39861,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         merged = {"width": facts["width"], "height": facts["height"], keys[0]: facts.get(keys[0]),
                   "lining_depth": facts["lining_depth"], "lining_thickness": facts["lining_thickness"], "frame_depth": facts["frame_depth"]}
         if kind == "door":
-            merged.update({k: facts[k] for k in self.DOOR_EXTRAS})
+            merged.update({k: facts[k] or None if k in ("threshold_depth", "casing_depth") else facts[k] for k in self.DOOR_EXTRAS})  # a depth of 0 in the file says nothing
             if facts["threshold_depth"] is not None and facts["lining_depth"] is not None and abs(facts["threshold_depth"] - facts["lining_depth"]) < 1e-6:
                 merged["threshold_depth"] = None  # as deep as the lining, also when that changes
             if self.m.schema == "IFC2X3" and facts["lining_depth"] is not None and facts["threshold_thickness"] is None:

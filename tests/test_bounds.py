@@ -18,7 +18,18 @@ import ifc_model_ops as core  # noqa: E402
 
 HAS_IFCOPENSHELL = importlib.util.find_spec("ifcopenshell") is not None
 MOST = 2000  # a longer list than this is not made here
-TAKEN = {}
+EMPTY = "an empty list is the same as none given, and the step names others"
+TWICE = "a value named twice counts once, and there are no more values than the bound"
+TAKEN = {
+    ("create_structural_member", "end_release", "maxItems"): TWICE,
+    ("remove_properties", "profiles", "minItems"): EMPTY,
+    ("set_constituents", "ids", "minItems"): EMPTY,
+    ("set_properties", "materials", "minItems"): EMPTY,
+    ("set_properties", "profiles", "minItems"): EMPTY,
+    ("set_task_time", "recurrence.days", "maxItems"): TWICE,
+    ("set_task_time", "recurrence.months", "maxItems"): TWICE,
+    ("set_task_time", "recurrence.weekdays", "maxItems"): TWICE,
+}
 
 
 def outside(schema, value):

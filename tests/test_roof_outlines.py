@@ -121,6 +121,16 @@ class RoofOutlineTest(unittest.TestCase):
         run(model, {"tool": "edit_element", "id": cs.refs["new-1"].GlobalId, "pitch": 40, "overhang": 0.3})
         self.assertAlmostEqual(max(p[2] for f in self.closed(cs, L, 0.3) for p in f), 2 * math.tan(math.radians(40)), 3)
 
+    def test_new_faces_get_free_numbers(self):
+        """A roof whose sides get pitches of their own gets faces more, each named with the next number that is free (P-1988, G410)."""
+        model = house("IFC4")
+        e = run(model, roof([[0, 0], [9, 0], [9, 6], [0, 6]], "gable", name="Tak")).refs["new-1"]
+        names = lambda: sorted(x.Name for r in e.IsDecomposedBy for x in r.RelatedObjects)  # noqa: E731
+        self.assertEqual(names(), ["Tak 1", "Tak 2"])
+        run(model, {"tool": "edit_element", "id": e.GlobalId, "pitches": [30, 40, 30, 40]})
+        self.assertEqual(names(), ["Tak 1", "Tak 2", "Tak 3", "Tak 4"])
+        self.assertEqual(rule_errors(model), [])
+
     def test_refused(self):
         model = house("IFC4")
         refused(self, model, "right angles only", roof([[0, 0], [10, 0], [10, 4], [5, 5], [4, 9], [0, 9]], "gable"))
