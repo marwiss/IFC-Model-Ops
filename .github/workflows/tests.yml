@@ -34,6 +34,12 @@ jobs:
           .venv/bin/python tools/check_catalogue.py
           .venv/bin/python tools/operation_fields.py
       - name: Suite
+        if: ${{ !contains(github.event.head_commit.message, '[measure only]') }}
         env:  # [variants] in the commit message tries every way of writing a model by itself (tests/test_variants.py)
           VARIANTS: ${{ contains(github.event.head_commit.message, '[variants]') && 'all' || '' }}
         run: .venv/bin/python -m pytest -q -n auto tests
+      - name: Pace of comparing and checking versions
+        if: contains(github.event.head_commit.message, '[measure')
+        run: |
+          .venv/bin/python tools/measure_versions.py 50
+          .venv/bin/python tools/measure_versions.py 300

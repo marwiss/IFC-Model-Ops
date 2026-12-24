@@ -340,8 +340,10 @@ class PortSizeTest(Case):
         model = house("IFC4X3")
         a = run(model, pipe([(0, 0, 2), (4, 0, 2)], DUCT, "IfcDuctSegment", ports={"flow": "along"})).refs["new-1"]
         self.assertEqual(self.sizes(model, a, self.DUCT)["End"], {"NominalWidth": 400, "NominalHeight": 200, "NominalThickness": 2})
-        run(model, resize({"profile": "circle", "radius": 0.1}, a.GlobalId))
+        cs = run(model, resize({"profile": "circle", "radius": 0.1}, a.GlobalId))
         self.assertEqual(self.sizes(model, a, self.DUCT)["End"], {"NominalWidth": 200})
+        told = {i for step in cs.step_log for i in step["changed"]}
+        self.assertLessEqual({p.id() for p in cs.own_ports(a)}, told)  # a port that lost its height is told of (1.125.0)
         run(model, {"tool": "edit_element", "id": a.GlobalId, "shape": {"profile": "rectangle_hollow", "x": 0.3, "y": 0.2, "wall": 0.001}})
         self.assertEqual(self.sizes(model, a, self.DUCT)["Start"], {"NominalWidth": 300, "NominalHeight": 200, "NominalThickness": 1})
         self.assertEqual(rule_errors(model), [])
