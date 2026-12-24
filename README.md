@@ -1121,14 +1121,20 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Crossfall, width and edges along a line** (1.109.0, catalogue 1.94.0): `set_line_events` writes where a road's crossfall and width change along an
   alignment (IfcReferent SUPERELEVATIONEVENT and WIDTHEVENT with the standard's sets), and draws its edges as alignments of their own
   (IfcOffsetCurveByDistances), which follow the events and the line. `ChangeSet.alignment_facts` gives them as `events` and `edges`.
-  `delete_elements` writes each relationship once, so that many parts go as fast from a large model as from a small one.
+  `delete_elements` writes each relationship once, however many of its objects go.
 - **Markings on a road** (1.110.0, catalogue 1.95.0): `create_surface_feature` puts a line, a symbol or another marking on an element
   (IfcSurfaceFeature that adheres to it with IfcRelAdheresToElement, IFC 4.3), with its area; it moves, is copied and goes with the element.
 - **A pavement of its courses** (1.111.0, catalogue 1.96.0): `create_pavement` makes a road's courses parts of one IfcPavement (IFC 4.3),
   with their volumes, length and depth together; a course swept as a polygon says its thickness.
 - **Long objects cut by stretch** (1.112.0, catalogue 1.97.0): `split_along` cuts what is swept along an alignment at one or several distances,
   so that every stretch is an element of its own on the same line, with its openings, markings and quantities; a pavement is cut with its courses.
-- **Junctions**: `create_surface_layer` makes an element as thick everywhere under a surface of triangles, such as a course in a junction or a kerb round
+- **A road that changes along its line** (1.113.0, catalogue 1.98.0): `create_element`'s `shape.alignment.sections` sweeps a polygon that
+  widens, narrows or leans from one section to the next, one IfcSectionedSolidHorizontal with its exact volume.
+- **Parts deleted from a large model** (1.114.0): IfcOpenShell moves every later instance of a class for each one it removes, so that the time to
+  delete a dense shape grew with the model. `delete_elements` takes the faces out of a body first and removes them together, and with
+  `ChangeSet(model, defer=True)` they and the loose properties stay until `ChangeSet.write(path)` leaves them out of the file, which is the same
+  file. A host that defers writes with that method and not with the model's own.
+- **Junctions** (1.117.0, catalogue 1.101.0): `create_surface_layer` makes an element as thick everywhere under a surface of triangles, such as a course in a junction or a kerb round
   its corner, with exact quantities, and `mark_junction` marks the junction on the lines that meet in it (IfcReferent INTERSECTION).
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
