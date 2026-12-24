@@ -289,6 +289,97 @@ class ResizeTest(Case):
         refused(self, model, "takes no field outline", resize({"profile": "polygon", "outline": [[0, 0], [1, 0], [0, 1]]}, n["A"].GlobalId))
 
 
+class PortSizeTest(Case):
+    """The sizes in the standard's sets of the ports the core makes (P-2061, 1.104.0)."""
+    PIPE, DUCT = "Pset_DistributionPortTypePipe", "Pset_DistributionPortTypeDuct"
+    OLD, NEW = {"OuterDiameter": 100.0, "InnerDiameter": 90.0}, {"OuterDiameter": 160.0, "InnerDiameter": 150.0}
+
+    def sizes(self, model, e, name=PIPE):
+        """{port's name: its sizes, millimetres} of an element."""
+        import ifcopenshell.util.element as el
+        cs = core.ChangeSet(model)
+        return {p.Name: {k: round(v * cs.scale * 1000, 4) for k, v in (el.get_pset(p, name) or {}).items() if k != "id"} for p in cs.own_ports(e)}
+
+    def every(self, model, *names):
+        n = self.named(model)
+        return [s for k in names for s in self.sizes(model, n[k]).values()]
+
+    def test_made_and_resized(self):
+        for schema in ("IFC4", "IFC4X3"):
+            with self.subTest(schema):
+                model, n = self.three(schema)
+                first = [x for e in model.by_type("IfcFlowSegment") + model.by_type("IfcFlowFitting") for x in self.sizes(model, e).values()]
+                self.assertTrue(first and all(x == self.OLD for x in first), first)
+                run(model, resize(dict(TUBE, radius=0.08), n["A"].GlobalId))
+                cs = core.ChangeSet(model)
+                for f in model.by_type("IfcFlowFitting"):
+                    for p, _, o in cs.flow_links(f):
+                        if o.is_a("IfcFlowSegment"):
+                            self.assertEqual(self.sizes(model, f)[p.Name]["OuterDiameter"], round(2000 * cs.flow_section(o)["x"], 4))
+                self.assertTrue(all(x == self.NEW for x in self.every(model, "A")))
+                self.assertTrue(all(x == self.OLD for x in self.every(model, "B")))
+                self.assertEqual(rule_errors(model), [])
+
+    def test_a_whole_run(self):
+        model, n = self.three("IFC4")
+        run(model, resize(dict(TUBE, radius=0.08), n["A"].GlobalId, extent="system"))
+        got = [x for e in model.by_type("IfcFlowSegment") + model.by_type("IfcFlowFitting") for x in self.sizes(model, e).values()]
+        self.assertTrue(got and all(x == self.NEW for x in got), got)
+
+    def test_split_and_valve(self):
+        model, n = self.three("IFC4")
+        v = run(model, box("IFC4", "IfcValve", "V")).refs["new-1"]
+        cs = run(model, {"tool": "insert_in_segment", "id": n["B"].GlobalId, "at": 1, "element": v.GlobalId})
+        self.assertEqual(list(self.sizes(model, v).values()), [self.OLD] * 2)
+        self.assertEqual(list(self.sizes(model, cs.refs["new-1"]).values()), [self.OLD] * 2)
+        run(model, resize(dict(TUBE, radius=0.08), n["B"].GlobalId, extent="run"))
+        self.assertEqual(list(self.sizes(model, v).values()), [self.OLD] * 2)  # the valve keeps its size, so the check can tell
+        self.assertEqual(list(self.sizes(model, n["B"]).values()), [self.NEW] * 2)
+
+    def test_ducts_change_form(self):
+        model = house("IFC4X3")
+        a = run(model, pipe([(0, 0, 2), (4, 0, 2)], DUCT, "IfcDuctSegment", ports={"flow": "along"})).refs["new-1"]
+        self.assertEqual(self.sizes(model, a, self.DUCT)["End"], {"NominalWidth": 400, "NominalHeight": 200, "NominalThickness": 2})
+        run(model, resize({"profile": "circle", "radius": 0.1}, a.GlobalId))
+        self.assertEqual(self.sizes(model, a, self.DUCT)["End"], {"NominalWidth": 200})
+        run(model, {"tool": "edit_element", "id": a.GlobalId, "shape": {"profile": "rectangle_hollow", "x": 0.3, "y": 0.2, "wall": 0.001}})
+        self.assertEqual(self.sizes(model, a, self.DUCT)["Start"], {"NominalWidth": 300, "NominalHeight": 200, "NominalThickness": 1})
+        self.assertEqual(rule_errors(model), [])
+
+    def test_a_type_and_another_ones_nominal_size(self):
+        for schema in ("IFC4", "IFC4X3"):
+            with self.subTest(schema):
+                model = house(schema)
+                cs = run(model, {"tool": "define_type", "kind": "pipe_segment", "name": "DN 90", "predefined_type": "RIGIDSEGMENT", "material": "Copper", "profile": TUBE})
+                t, u = cs.refs["new-1"], cs.scale
+                e = run(model, pipe([(0, 0), (3, 0)], {"profile": "type"}, type=t.GlobalId, ports={"flow": "along"})).refs["new-1"]
+                self.assertEqual(self.sizes(model, e)["End"], self.OLD)
+                run(model, {"tool": "edit_type", "id": t.GlobalId, "profile": dict(TUBE, radius=0.08)})
+                self.assertEqual(self.sizes(model, e), {"Start": self.NEW, "End": self.NEW})
+                run(model, {"tool": "set_properties", "ids": [p.GlobalId for p in cs.own_ports(e)], "pset": self.PIPE, "properties": {"NominalDiameter": 0.15 / u}})
+                notes = run(model, {"tool": "edit_type", "id": t.GlobalId, "profile": TUBE}).notes
+                self.assertEqual(self.sizes(model, e)["End"], dict(self.OLD, NominalDiameter=150))
+                self.assertIn("keeps NominalDiameter in", " ".join(notes))
+
+    def test_another_ones_value_stays(self):
+        model, n = self.three("IFC4")
+        cs = core.ChangeSet(model)
+        port = cs.own_ports(n["A"])[0]
+        run(model, {"tool": "set_properties", "ids": [port.GlobalId], "pset": self.PIPE, "properties": {"OuterDiameter": 0.11 / cs.scale}})
+        cs = run(model, resize(dict(TUBE, radius=0.08), n["A"].GlobalId))
+        self.assertEqual(self.sizes(model, n["A"])[port.Name], {"OuterDiameter": 110, "InnerDiameter": 150})
+        self.assertRegex(" ".join(cs.notes), "keeps OuterDiameter in Pset_DistributionPortTypePipe")
+
+    def test_create_port(self):
+        model = house("IFC4")
+        cs = run(model, pipe([(0, 0, 2), (4, 0, 2)]), *({"tool": "create_port", "element": "new-1", "name": k, "predefined_type": kind, "at": at} for k, kind, at in (
+            ("End", "PIPE", [4, 0, 0]), ("Side", "PIPE", [2, 0.05, 0]), ("Odd", None, [0, 0, 0]))))
+        self.assertEqual(self.sizes(model, cs.refs["new-1"]), {"End": self.OLD, "Side": {}, "Odd": {}})
+        old = self.three("IFC2X3")[0]
+        self.assertFalse([p for p in old.by_type("IfcPropertySet") if str(p.Name).startswith("Pset_DistributionPort")])
+        self.assertEqual(rule_errors(model), [])
+
+
 class FallTest(Case):
     def heights(self, model, *names):
         n = self.named(model)

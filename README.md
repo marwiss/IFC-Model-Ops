@@ -1100,6 +1100,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   `side` without a type too. In IFC2X3 only a door style has it, so there the step is refused with that word.
 - **A setback line round every side** (1.103.0): it keeps a side's distance also where the plot comes back across a notch, and leaves no thin spike
   along a side without a distance.
+- **Sizes on the ports** (1.104.0, catalogue 1.89.0): the ports that `create_element`, `create_fitting`, `split_segment`, `insert_in_segment`, `resize_run`
+  and `create_port` make at the ends of pipes and ducts carry the section's size in Pset_DistributionPortTypePipe or Pset_DistributionPortTypeDuct (IFC4
+  and later), so that connected ports can be compared. The steps that change the section keep them up to date; what another has written is left and told.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

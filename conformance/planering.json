@@ -2084,7 +2084,7 @@
   }
  ],
  "made_with": {
-  "core": "1.103.0",
+  "core": "1.104.0",
   "ifcopenshell": "0.9.0.post1",
   "python": "3.13"
  },
@@ -2108,7 +2108,7 @@
    "IfcPipeFitting": 1,
    "IfcPipeSegment": 3,
    "IfcPlate": 8,
-   "IfcPropertySet": 9,
+   "IfcPropertySet": 17,
    "IfcRailing": 1,
    "IfcReinforcingBar": 2,
    "IfcReinforcingBarType": 2,
@@ -2121,7 +2121,7 @@
    "IfcRelConnectsPorts": 3,
    "IfcRelContainedInSpatialStructure": 2,
    "IfcRelDeclares": 1,
-   "IfcRelDefinesByProperties": 77,
+   "IfcRelDefinesByProperties": 85,
    "IfcRelDefinesByType": 2,
    "IfcRelFillsElement": 1,
    "IfcRelNests": 5,
@@ -4500,8 +4500,32 @@
    [
     53,
     4,
-    "IfcDistributionPort",
+    "IfcPropertySet",
     "2bDg3Umag4AwwC16YH3qg7"
+   ],
+   [
+    53,
+    5,
+    "IfcRelDefinesByProperties",
+    "1jve8jj3o7vBTWx4fq6FNk"
+   ],
+   [
+    53,
+    6,
+    "IfcDistributionPort",
+    "0vPpKa$Ms4nAtNEwk74wIh"
+   ],
+   [
+    53,
+    7,
+    "IfcPropertySet",
+    "0jIOhw2hAFJQ1$1PiMu_jN"
+   ],
+   [
+    53,
+    8,
+    "IfcRelDefinesByProperties",
+    "0qetmB8eg29hCn1Eebn1GL"
    ],
    [
     54,
@@ -4542,31 +4566,31 @@
    [
     55,
     6,
-    "IfcRelNests",
+    null,
     "0kWBEgjK_3DPVo0Pa95lcZ"
    ],
    [
     55,
     7,
-    "IfcDistributionPort",
+    null,
     "1cP05wlJM37ArdnNlYtXHr"
    ],
    [
     55,
     8,
-    "IfcDistributionPort",
+    null,
     "3WOYAhlbYF8vPNRPafqnTy"
    ],
    [
     55,
     9,
-    "IfcRelNests",
+    null,
     "3v3rb8Hr_DzRv9w8Lomf5f"
    ],
    [
     55,
     10,
-    "IfcRelConnectsPorts",
+    "IfcRelNests",
     "0biN0LsAUAmfqPkcUn8TEc"
    ],
    [
@@ -4578,13 +4602,13 @@
    [
     55,
     12,
-    "IfcDistributionPort",
+    "IfcPropertySet",
     "0TSAQXNFU4qAcpQWhigFHw"
    ],
    [
     55,
     13,
-    "IfcRelConnectsPorts",
+    "IfcRelDefinesByProperties",
     "2UbJABbTw7cviD_pDV8HoB"
    ],
    [
@@ -4602,14 +4626,110 @@
    [
     55,
     16,
-    "IfcDistributionPort",
+    "IfcPropertySet",
     "3Mt8Iav0I7qO$rZoJVe5GM"
    ],
    [
     55,
     17,
-    "IfcRelConnectsPorts",
+    "IfcRelDefinesByProperties",
     "0FCtvv_Qg74wfgh_WLW6uu"
+   ],
+   [
+    55,
+    18,
+    "IfcRelConnectsPorts",
+    "3HCFula9s6Qhh36S2AYIPF"
+   ],
+   [
+    55,
+    19,
+    "IfcDistributionPort",
+    "181OJ9Wzs1TPumnvMxIWjr"
+   ],
+   [
+    55,
+    20,
+    "IfcPropertySet",
+    "0lC1MNn3_Da8cpJtWWiYOn"
+   ],
+   [
+    55,
+    21,
+    "IfcRelDefinesByProperties",
+    "1_5jcG102CBOuMoBU15$mH"
+   ],
+   [
+    55,
+    22,
+    "IfcDistributionPort",
+    "1fljTBk_E3m84X8Wvny9aG"
+   ],
+   [
+    55,
+    23,
+    "IfcPropertySet",
+    "3FKFAMG8ECh90BPeq5Dq2i"
+   ],
+   [
+    55,
+    24,
+    "IfcRelDefinesByProperties",
+    "12m2M4HYcDjwsQ3E07ibK8"
+   ],
+   [
+    55,
+    25,
+    "IfcRelConnectsPorts",
+    "2PQCbfckgFNBXnNwTpZ5Cu"
+   ],
+   [
+    55,
+    26,
+    "IfcDistributionPort",
+    "1rKfuC2lw0rfZcZayQl61b"
+   ],
+   [
+    55,
+    27,
+    "IfcRelNests",
+    "3LbVw1FdM1MQH29MuSuFXN"
+   ],
+   [
+    55,
+    28,
+    "IfcPropertySet",
+    "0raOY6mTM2P87g8XN6IQIr"
+   ],
+   [
+    55,
+    29,
+    "IfcRelDefinesByProperties",
+    "28z1bPah_7COfBz_IQnnQ9"
+   ],
+   [
+    55,
+    30,
+    "IfcDistributionPort",
+    "3C5vjyjoI5dQLf1AmkssEK"
+   ],
+   [
+    55,
+    31,
+    "IfcPropertySet",
+    "3oqEnTB6Q9vA5cb5YJvis1"
+   ],
+   [
+    55,
+    32,
+    "IfcRelDefinesByProperties",
+    "1dI8mqfTMCmvcslk3GHiO_"
+   ],
+   [
+    55,
+    33,
+    "IfcRelConnectsPorts",
+    "1Bqm$laDcF_Q41nlgA3nK$"
    ],
    [
     56,
