@@ -167,7 +167,7 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Walls up to a roof** (1.29.0, catalogue 1.25.0): `extend_walls` takes a roof of `create_roof`, or one of its roof slabs: each
   wall reaches the highest point of the roof's underside over it and is clipped along the faces below that, as IFC clips a body
   (IfcBooleanClippingResult with an IfcHalfSpaceSolid per face), and is connected to the IfcRoof. Moved, mirrored, split or
-  merged, it is fitted under the roof again; given a height of its own, it leaves the roof.
+  merged, it is fitted under the roof again; given another height or drawn longer or shorter, it keeps the roof's cut (NEXT); `edit_element` with `uncut` takes the cut and the roof's connection off.
   `create_wall` takes `base`, the wall's underside above or below its storey, as a basement wall that stands on the underside
   of the slab whose top is the storey.
 - **Class, templates and attributes** (1.30.0, catalogue 1.26.0): `change_class` gives building elements another class of
@@ -1134,6 +1134,13 @@ for every program that models through them: buttons and the mouse, code and AI, 
   delete a dense shape grew with the model. `delete_elements` takes the faces out of a body first and removes them together, and with
   `ChangeSet(model, defer=True)` they and the loose properties stay until `ChangeSet.write(path)` leaves them out of the file, which is the same
   file. A host that defers writes with that method and not with the model's own.
+- **A cut wall longer and higher** (NEXT, catalogue NEXT): a wall that a roof cuts keeps the cut when it is drawn longer, shorter, lower or
+  higher, with its openings, doors and windows in place. One connected to its roof is fitted under it anew; one that another program cut along
+  the roof's planes, without a connection, keeps the planes where they lie. A height or a length the cut leaves no room for is refused in words,
+  and `uncut` takes the cut off. A body cut by a bounded half space or another body is still not changed.
+- **Boreholes on the site, and pressures** (NEXT, catalogue NEXT): `create_element` takes an `IfcSite` as `storey`, so that a borehole with its
+  strata needs no storey, and `set_units` takes `pressure` (Pa, kPa, MPa), the unit of a stratum's `CohesionBehaviour`
+  (IfcPressureMeasure in Pset_SolidStratumCapacity).
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

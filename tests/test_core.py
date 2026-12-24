@@ -1807,8 +1807,10 @@ class AlignExtendFootingTest(unittest.TestCase):
         v = ifcopenshell.geom.create_shape(settings, east).geometry.verts
         self.assertAlmostEqual(max(v[2::3]), ridge, 4)
         self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
-        # A height of its own: no cut and no connection, and a note says so.
+        # A height of its own keeps the cut (NEXT, tests/test_cut_walls.py); with uncut the cut and the connection go, and a note says so.
         cs.apply([{"tool": "edit_element", "id": guid, "height": 3.0}])
+        self.assertEqual((len(cs.wall_clips(east)), self.connected(east), cs.wall_frame(east)["height"]), (2, [("IfcRelConnectsElements", "R")], 3.0))
+        cs.apply([{"tool": "edit_element", "id": guid, "uncut": True}])
         rep, item = cs.body_item(east)
         self.assertEqual((rep.RepresentationType, item.is_a(), self.connected(east)), ("SweptSolid", "IfcExtrudedAreaSolid", []))
         self.assertTrue(any("no longer follows roof" in n for n in cs.notes), cs.notes)
