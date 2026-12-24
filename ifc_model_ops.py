@@ -1249,6 +1249,7 @@ OPERATION_FIELDS = {
     "create_surface_feature": "name:200 element kind faces length object_type:200 description:200",
     "create_pavement": "ids name:200 kind object_type:200 description:200",
     "split_along": "id at",
+    "edit_surface_feature": "id faces length name:200 description:200",
 }
 # ---- the operations' fields: end ----
 
@@ -22992,6 +22993,10 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         edit_element {uncut}: a wall that a roof cuts keeps the cut with another length or height, and refuses what the cut leaves no room for;
             uncut true takes the cut and the connection to the roof off.
         create_element's storey also names an IfcSite, by its ref, GlobalId or name, and set_units takes pressure (Pa, kPa, MPa).
+
+    Since 1.119.0 (catalogue 1.103.0):
+        edit_surface_feature {id, faces, length, name, description}: the shape of a surface feature drawn anew in place, as when the line that a
+            marking follows was changed; it keeps its GlobalId, its element and what is said of it.
     """
 
     CREATES = ("create_wall", "create_line", "create_surface_feature", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "create_pavement", "split_along", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
@@ -33449,6 +33454,83 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             out.setdefault(top(i), []).append(i)
         return list(out.values())
 
+    def feature_faces(self, given):
+        """A surface feature's faces checked (flat_face): (the first corner in metres, {key: corner in file units from it}, [[key]], their area)."""
+        if not isinstance(given, (list, tuple)) or not 1 <= len(given) <= self.MAX_FEATURE_FACES:
+            raise DataspatiumError("faces must be 1 to %d faces, each a list of corners [x, y, z]" % self.MAX_FEATURE_FACES)
+        got = [self.flat_face(f, i) for i, f in enumerate(given)]
+        x0, y0, z0 = got[0][0][0]
+        points, faces = {}, []  # corners within a tenth of a millimetre are one
+        for pts, _ in got:
+            near = [tuple(c - k for c, k in zip(p, (x0, y0, z0))) for p in pts]
+            faces.append([tuple(round(c, 4) + 0.0 for c in p) for p in near])
+            for key, p in zip(faces[-1], near):
+                points.setdefault(key, tuple(self.u(c) for c in p))
+        return (x0, y0, z0), points, faces, sum(a for _, a in got)
+
+    def feature_item(self, points, faces):
+        """The faces of feature_faces as an IfcShellBasedSurfaceModel, a shell for each group of them that hangs together."""
+        corners = {k: self.point(*p) for k, p in points.items()}
+        shells = [self.m.createIfcOpenShell([self.m.createIfcFace([self.m.createIfcFaceOuterBound(self.m.createIfcPolyLoop([corners[k] for k in faces[i]]), True)]) for i in group])
+                  for group in self.joined_faces(faces)]
+        return self.m.createIfcShellBasedSurfaceModel(shells)
+
+    def one_body(self, e):
+        """The only representation of an element, its body, which new_body can replace; refused for an element without one or with others too."""
+        reps = list(e.Representation.Representations or ()) if getattr(e, "Representation", None) is not None else []
+        if len(reps) != 1 or reps[0].RepresentationIdentifier != "Body" or not reps[0].Items:
+            raise DataspatiumError("%s has %s, so its shape cannot be replaced" % (self.full_label(e), "no body" if len(reps) < 2 else "other representations than its body, which would no longer go with it"))
+        return reps[0]
+
+    def new_body(self, e, make, kind, placement):
+        """Another shape for an element that is there (1.119.0): its body (one_body) gets the item that make() makes, of the representation
+        type kind, with the styles and layers of the one it had, and the element the placement the item is drawn in. The element itself, what
+        relates to it and another element that shares its shape stay as they are; the old faces go at once (take_faces)."""
+        self.own_shape(e)
+        rep = self.one_body(e)
+        taken = self.take_faces([e])
+        self.swap_solids(rep, list(rep.Items), [make()])
+        rep.RepresentationType = kind
+        self.drop_faces(taken)
+        was, e.ObjectPlacement = e.ObjectPlacement, placement
+        self.drop(was)
+        self.touch(e)
+
+    def op_edit_surface_feature(self, op):
+        """The shape of a surface feature that is there drawn anew in place (1.119.0, IFC 4.3), as when the line a marking follows was changed:
+        faces are create_surface_feature's, under the same rules, and it keeps its GlobalId, what it adheres to, its kind, materials,
+        properties, classes and styles. It is placed at the first corner, relative to its element. Its Area is counted anew; length is
+        its Length now, and null takes the old one away, which was of the old shape. name and description change those, null keeps them."""
+        e = self.entity(op.get("id"))
+        if not e.is_a("IfcSurfaceFeature"):
+            raise DataspatiumError("id must name a surface feature (IfcSurfaceFeature), as create_surface_feature makes one, not %s" % self.full_label(e))
+        if _ifc_declaration(self.schema_def(), "IfcRelAdheresToElement") is None:
+            raise DataspatiumError("edit_surface_feature needs IFC 4.3: %s has no markings that adhere to an element" % self.m.schema)
+        host = next((r.RelatingElement for r in e.AdheresToElement or ()), None)
+        if host is None:
+            raise DataspatiumError("%s adheres to no element, so there is nothing to place its new shape in" % self.full_label(e))
+        if _cs_placement(getattr(host, "ObjectPlacement", None)) is None:
+            raise DataspatiumError("the placement of %s cannot be followed, so nothing can be placed on it" % self.full_label(host))
+        said = {k: str(op.get(k)).strip()[:self.IFC_TEXT] for k in ("name", "description") if op.get(k) is not None}
+        if said.get("name") == "":
+            raise DataspatiumError("a surface feature needs a name")
+        length = None if op.get("length") is None else _cs_num(op, "length", positive=True)
+        origin, points, faces, area = self.feature_faces(op.get("faces"))
+        self.one_body(e)
+        # From here on nothing is refused.
+        self.new_body(e, lambda: self.feature_item(points, faces), "SurfaceModel", self.project_placement(host.ObjectPlacement, *origin))
+        if "name" in said:
+            e.Name = said["name"]
+        if "description" in said:
+            e.Description = said["description"] or None
+        qto = "Qto_SurfaceFeatureBaseQuantities"
+        if length is None:
+            for q in [q for r in self.qto_rels(e, qto) if len(r.RelatedObjects) == 1 for q in r.RelatingPropertyDefinition.Quantities or () if q.Name == "Length"]:
+                self.edit_qto(next(r.RelatingPropertyDefinition for r in self.qto_rels(e, qto)), {"Length": None})
+                self.note_once("the Length of %s was of its old shape and is taken away; give length to say the new one" % self.element_label(e))
+        self.write_qto(e, qto, dict({"Area": ("area", area)}, **({} if length is None else {"Length": ("length", length)})))
+        self.notes.append("%s was drawn anew with an area of %g m²" % (self.element_label(e), round(area, 3)))
+
     def op_create_surface_feature(self, op):
         """A marking or another surface feature on an element (1.110.0, IFC 4.3), such as a road's lane line or symbol: an IfcSurfaceFeature
         with a ref and the PredefinedType `kind`, its shape the flat `faces` (rings of [x, y, z] in metres in the project's coordinates),
@@ -33471,35 +33553,21 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         if not kind:
             raise DataspatiumError("kind says what the feature is, such as LINEMARKING")
         length = None if op.get("length") is None else _cs_num(op, "length", positive=True)
-        given = op.get("faces")
-        if not isinstance(given, (list, tuple)) or not 1 <= len(given) <= self.MAX_FEATURE_FACES:
-            raise DataspatiumError("faces must be 1 to %d faces, each a list of corners [x, y, z]" % self.MAX_FEATURE_FACES)
-        got = [self.flat_face(f, i) for i, f in enumerate(given)]
-        x0, y0, z0 = got[0][0][0]
-        points, faces = {}, []  # corners within a tenth of a millimetre are one
-        for pts, _ in got:
-            near = [tuple(c - k for c, k in zip(p, (x0, y0, z0))) for p in pts]
-            faces.append([tuple(round(c, 4) + 0.0 for c in p) for p in near])
-            for key, p in zip(faces[-1], near):
-                points.setdefault(key, tuple(self.u(c) for c in p))
+        origin, points, faces, area = self.feature_faces(op.get("faces"))
         e = self.root("IfcSurfaceFeature", name)
         e.Description, e.ObjectType = said["description"], said["object_type"]
         self.predefined(e, kind)
-        e.ObjectPlacement = self.project_placement(host.ObjectPlacement, x0, y0, z0)
-        corners = {k: self.point(*p) for k, p in points.items()}
-        shells = [self.m.createIfcOpenShell([self.m.createIfcFace([self.m.createIfcFaceOuterBound(self.m.createIfcPolyLoop([corners[k] for k in faces[i]]), True)]) for i in group])
-                  for group in self.joined_faces(faces)]
-        e.Representation = self.m.createIfcProductDefinitionShape(None, None, [self.m.createIfcShapeRepresentation(
-            self.body(), "Body", "SurfaceModel", [self.m.createIfcShellBasedSurfaceModel(shells)])])
+        e.ObjectPlacement = self.project_placement(host.ObjectPlacement, *origin)
+        item = self.feature_item(points, faces)
+        e.Representation = self.m.createIfcProductDefinitionShape(None, None, [self.m.createIfcShapeRepresentation(self.body(), "Body", "SurfaceModel", [item])])
         self.adhere(host, e)
         self.register(e, self.container(host))
         self.touch_old(host)
-        area = sum(a for _, a in got)
         values = {"Area": ("area", area)}
         if length is not None:
             values["Length"] = ("length", length)
         self.write_qto(e, "Qto_SurfaceFeatureBaseQuantities", values)
-        self.notes.append("%r lies on %s with an area of %g m² in %d %s" % (name, self.element_label(host), round(area, 3), len(shells), "part" if len(shells) == 1 else "parts"))
+        self.notes.append("%r lies on %s with an area of %g m² in %d %s" % (name, self.element_label(host), round(area, 3), len(item.SbsmBoundary), "part" if len(item.SbsmBoundary) == 1 else "parts"))
 
     def adhere(self, host, e):
         """Let the surface feature e adhere to host, in the relationship host has or a new one."""

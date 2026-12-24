@@ -139,6 +139,57 @@ class MarkingTest(Case):
             _, cs = self.start(schema, [SLAB])
             self.refused(cs, MARK, "needs IFC 4.3")
 
+    def test_drawn_anew_in_place(self):
+        """edit_surface_feature (1.119.0): the shape goes, and what is said of the marking stays."""
+        import ifcopenshell.util.element as el
+        model, cs = self.start("IFC4X3_ADD2", [SLAB, dict(MARK, description="Edge")])
+        slab, e = cs.refs["new-1"], cs.refs["new-2"]
+        cs.apply([{"tool": "assign", "ids": ["new-2"], "storey": None, "material": "Paint", "category": None},
+                  {"tool": "set_properties", "ids": ["new-2"], "pset": "Pset_RoadMarkingCommon", "properties": {"MaterialColour": "White"}}])
+        style = model.create_entity("IfcSurfaceStyle", Name="White", Side="BOTH", Styles=[model.create_entity("IfcSurfaceStyleShading", SurfaceColour=model.createIfcColourRgb(None, 1.0, 1.0, 1.0))])
+        model.create_entity("IfcStyledItem", Item=e.Representation.Representations[0].Items[0], Styles=[style])
+        guid, count = e.GlobalId, {c: len(model.by_type(c)) for c in ("IfcFace", "IfcPolyLoop", "IfcOpenShell", "IfcRelAdheresToElement", "IfcLocalPlacement", "IfcStyledItem", "IfcElementQuantity")}
+        faces = [dash(12.0 * i + 1, y=5.0, z=0.1) for i in range(10)]
+        cs.apply([{"tool": "edit_surface_feature", "id": guid, "faces": faces, "length": 30}])
+        self.assertEqual((e.GlobalId, e.Name, e.Description, e.PredefinedType, e.AdheresToElement[0].RelatingElement), (guid, "Lane line", "Edge", "LINEMARKING", slab))
+        self.assertEqual(self.corners(cs, e), faces)
+        self.assertEqual({c: len(model.by_type(c)) for c in count}, count, "nothing of the old shape is left")
+        self.assertEqual((el.get_material(e).Name, el.get_psets(e)["Pset_RoadMarkingCommon"]["MaterialColour"]), ("Paint", "White"))
+        self.assertEqual([s.Styles[0] for s in e.Representation.Representations[0].Items[0].StyledByItem], [style])
+        q = el.get_psets(e, qtos_only=True)["Qto_SurfaceFeatureBaseQuantities"]
+        self.assertAlmostEqual(q["Area"], 3.0, 6)
+        self.assertAlmostEqual(q["Length"] * cs.scale, 30.0, 6)
+        self.assertIn(e.id(), [r["id"] for r in cs.changed.values()] + [r["id"] for r in cs.created])
+        cs.apply([{"tool": "edit_surface_feature", "id": guid, "faces": [dash(1, width=0.2)], "length": None, "name": "Stop", "description": ""}])
+        q = el.get_psets(e, qtos_only=True)["Qto_SurfaceFeatureBaseQuantities"]
+        self.assertAlmostEqual(q["Area"], 0.6, 6)
+        self.assertNotIn("Length", q)
+        self.assertIn("is taken away", " ".join(cs.notes))
+        self.assertEqual((e.Name, e.Description, len(model.by_type("IfcFace"))), ("Stop", None, 1 + count["IfcFace"] - 10))
+        cs.apply([{"tool": "transform_elements", "ids": ["new-1"], "dx": 1, "dy": 0, "dz": 0}])
+        self.assertEqual(self.corners(cs, e), [dash(2, width=0.2)])
+        self.assertEqual((cs.findings()[1], rule_errors(model)), (0, []))
+
+    def test_a_shared_shape_stays_with_the_other(self):
+        model, cs = self.start("IFC4X3_ADD2", [SLAB, MARK, dict(MARK, name="Twin")])
+        a, b = cs.refs["new-2"], cs.refs["new-3"]
+        b.Representation = a.Representation
+        cs.apply([{"tool": "edit_surface_feature", "id": "new-2", "faces": [dash(1)], "length": 3}])
+        self.assertEqual((self.corners(cs, a), self.corners(cs, b)), ([dash(1)], MARK["faces"]))
+
+    def test_refused_and_as_it_was(self):
+        model, cs = self.start("IFC4X3_ADD2", [SLAB, MARK])
+        e = cs.refs["new-2"]
+        step = {"tool": "edit_surface_feature", "id": "new-2", "faces": [dash(1)], "length": 3}
+        n = len(list(model))
+        for more, words in (({"id": "new-1"}, "must name a surface feature"), ({"faces": []}, "1 to 5000"), ({"faces": [[[0, 0, 0], [1, 0, 0], [1, 1, 0.1], [0, 1, 0]]]}, "divide it into triangles"),
+                            ({"length": 0}, "length"), ({"name": " "}, "name")):
+            self.refused(cs, dict(step, **more), words)
+        self.assertEqual((len(list(model)), self.corners(cs, e)), (n, MARK["faces"]))
+        rep = e.Representation.Representations[0]
+        e.Representation.Representations = [rep, model.createIfcShapeRepresentation(rep.ContextOfItems, "Axis", "Curve3D", [model.createIfcPolyline([model.createIfcCartesianPoint((0.0, 0.0, 0.0)), model.createIfcCartesianPoint((1.0, 0.0, 0.0))])])]
+        self.refused(cs, step, "other representations than its body")
+
 
 if __name__ == "__main__":
     unittest.main()

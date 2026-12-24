@@ -16413,6 +16413,232 @@
           "operation": {"tool": "split_along", "id": "0yW1V6Kv5Ex9tqN$jYcN2H", "at": [100, 200, 300]}
         }
       ]
+    },
+    {
+      "name": "edit_surface_feature",
+      "since": "1.119.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Draw a marking or another surface feature anew in place, keeping its GlobalId.",
+      "description": "Draw a surface feature that is there anew in place, such as a marking when the line it follows was changed, in IFC 4.3. id (GlobalId, id or ref) is an IfcSurfaceFeature, as create_surface_feature makes one, or another program's with a body alone. faces is its whole shape now, under create_surface_feature's rules: 1 to 5000 faces, each a ring of 3 to 500 corners [x, y, z] in metres in the project's coordinates, flat within 1 mm, on the surface and not above it. It keeps its GlobalId, the element it adheres to, its kind, materials, property sets, classes and styles; the shape becomes a surface (Body, SurfaceModel) placed at the first corner, relative to its element. Another feature that shared its shape keeps the old one. The Area of Qto_SurfaceFeatureBaseQuantities is counted anew; length is the metres painted now, and null takes the old Length away, with a note, since it was of the old shape. name and description change those, and null keeps them; a description of \"\" takes it away. Refused with nothing changed: a feature that adheres to no element, one with another representation than its body, and faces that create_surface_feature refuses.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "edit_surface_feature"
+          },
+          "id": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "minimum": 1,
+            "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"
+          },
+          "faces": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 3,
+                "maxItems": 3
+              },
+              "minItems": 3,
+              "maxItems": 500
+            },
+            "minItems": 1,
+            "maxItems": 5000
+          },
+          "length": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "exclusiveMinimum": 0
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 200,
+            "pattern": "\\S"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 200
+          }
+        },
+        "required": [
+          "tool",
+          "id",
+          "faces"
+        ],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": [
+              "integer",
+              "string"
+            ]
+          },
+          "faces": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              }
+            }
+          },
+          "length": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "limits": [
+        "text_length",
+        "max_outline",
+        "max_feature_faces"
+      ],
+      "examples": [
+        {
+          "tool": {
+            "id": "1cT8Rk5ZnDgQ4mWv2hYxBa",
+            "faces": [
+              [
+                [
+                  0,
+                  -0.05,
+                  0
+                ],
+                [
+                  3,
+                  -0.05,
+                  0
+                ],
+                [
+                  3,
+                  0.05,
+                  0
+                ],
+                [
+                  0,
+                  0.05,
+                  0
+                ]
+              ],
+              [
+                [
+                  12,
+                  0.95,
+                  0
+                ],
+                [
+                  15,
+                  0.95,
+                  0
+                ],
+                [
+                  15,
+                  1.05,
+                  0
+                ],
+                [
+                  12,
+                  1.05,
+                  0
+                ]
+              ]
+            ],
+            "length": 6,
+            "name": null,
+            "description": null
+          },
+          "operation": {
+            "tool": "edit_surface_feature",
+            "id": "1cT8Rk5ZnDgQ4mWv2hYxBa",
+            "faces": [
+              [
+                [
+                  0,
+                  -0.05,
+                  0
+                ],
+                [
+                  3,
+                  -0.05,
+                  0
+                ],
+                [
+                  3,
+                  0.05,
+                  0
+                ],
+                [
+                  0,
+                  0.05,
+                  0
+                ]
+              ],
+              [
+                [
+                  12,
+                  0.95,
+                  0
+                ],
+                [
+                  15,
+                  0.95,
+                  0
+                ],
+                [
+                  15,
+                  1.05,
+                  0
+                ],
+                [
+                  12,
+                  1.05,
+                  0
+                ]
+              ]
+            ],
+            "length": 6,
+            "name": null,
+            "description": null
+          }
+        }
+      ]
     }
   ],
   "tools": [

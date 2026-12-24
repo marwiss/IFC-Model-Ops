@@ -1141,6 +1141,8 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Boreholes on the site, and pressures** (NEXT, catalogue NEXT): `create_element` takes an `IfcSite` as `storey`, so that a borehole with its
   strata needs no storey, and `set_units` takes `pressure` (Pa, kPa, MPa), the unit of a stratum's `CohesionBehaviour`
   (IfcPressureMeasure in Pset_SolidStratumCapacity).
+- **A marking drawn anew** (1.119.0, catalogue 1.103.0): `edit_surface_feature` gives an IfcSurfaceFeature another shape in place, as when the
+  line it follows was changed; its GlobalId, its element, materials, properties and styles stay.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
