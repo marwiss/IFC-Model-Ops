@@ -19,11 +19,11 @@ def model(megabytes, path):
     m = core.new_model("IFC4")
     core.ChangeSet(m).apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}, {"name": "Plan 2", "elevation": 3}], "grid": None}])
     kept = m.get_max_id()
+    core.ChangeSet(m).apply([{"tool": "create_wall", "storey": "Plan 1", "start": [0, 3 * y], "end": [6, 3 * y], "thickness": 0.2, "height": 3, "name": "W%d" % y} for y in range(40)])
     steps = []
-    for y in range(40):
-        steps += [{"tool": "create_wall", "storey": "Plan 1", "start": [0, 3 * y], "end": [6, 3 * y], "thickness": 0.2, "height": 3, "name": "W%d" % y, "ref": "w%d" % y},
-                  {"tool": "create_opening", "wall_id": "w%d" % y, "offset": 2, "width": 0.9, "height": 2.1, "sill": 0, "fill": "door"},
-                  {"tool": "set_properties", "ids": ["w%d" % y], "pset": "Pset_WallCommon", "properties": {"FireRating": "EI 60"}}]
+    for wall in m.by_type("IfcWall"):
+        steps += [{"tool": "create_opening", "wall_id": wall.GlobalId, "offset": 2, "width": 0.9, "height": 2.1, "sill": 0, "fill": "door", "name": "D"},
+                  {"tool": "set_properties", "ids": [wall.GlobalId], "pset": "Pset_WallCommon", "properties": {"FireRating": "EI 60"}}]
     core.ChangeSet(m).apply(steps)
     head, body = [], []
     text = m.to_string()
@@ -63,7 +63,9 @@ def main():
         for name, steps in edits.items():
             core.ChangeSet(m).apply(steps)
             m.write(b)
-            told = {"edit": name, "megabytes": round(os.path.getsize(b) / 1e6, 1), "elements": len(m.by_type("IfcElement"))}
+            elements = len(m.by_type("IfcElement"))
+            m = None  # its memory is let go before the versions are read
+            told = {"edit": name, "megabytes": round(os.path.getsize(b) / 1e6, 1), "elements": elements}
             told["compare_part_s"], part = timed(lambda: core.compare_versions(a, b))
             told["compare_whole_s"], whole = timed(lambda: core.compare_versions(a, b, whole=True))
             told["read"], told["alike"] = part["read"], {k: v for k, v in part.items() if k not in ("read", "why")} == {k: v for k, v in whole.items() if k not in ("read", "why")}
@@ -73,6 +75,7 @@ def main():
             told["check_part_open_s"], _ = timed(lambda: core.check_changes(a, b, model=again))
             told["checked"], told["instances"], told["ok"] = quick["checked"], quick["instances"], quick["ok"]
             told["check_schema_whole_s"], (_, errors) = timed(lambda: core.ChangeSet(again).findings())
+            print(json.dumps(told), flush=True)
             every = list(again)
             told["check_rules_whole_s"], _ = timed(lambda: core._ifc_rules_broken(again, core._ifc_where_rules(again.schema_identifier), every, values_of=every))
             told["global_rules_s"], _ = timed(lambda: core._ifc_rules_broken(again, core._ifc_where_rules(again.schema_identifier), [], files=True))
