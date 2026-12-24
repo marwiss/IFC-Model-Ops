@@ -42,7 +42,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.104.0"
+__version__ = "1.105.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1204,6 +1204,7 @@ OPERATION_FIELDS = {
     "insert_in_segment": "id at element reverse",
     "resize_run": "ids shape(profile x y radius wall) extent radius length",
     "set_run_fall": "outlet per_mille ids",
+    "set_port_sizes": "ids",
     "append_element": "library element storey at z rotation name:200",
     "create_wall_framing": "id spacing thickness layer top_plates header name:200 material material_category",
     "create_reinforcing_bar": "storey path diameter mandrel mark:200 shape_code:200 parameters count spacing direction surface predefined_type material part_of name:200",
@@ -14348,6 +14349,99 @@ class _Pipes:
             if kept:
                 self.note_once("%s keeps %s in %s, which did not say its old section; see that it is right for the new one" % (self.port_label(port), _ifc_list(kept, 3), name))
 
+    def section_shown(self, f, port, s):
+        """Whether a fitting's own body shows a section s at one of its ports: one of its solids is extruded or turned from a profile of that
+        form and size, or its faces' corners at the port reach as far across as the section does. What it is connected to does not tell."""
+        body = [r for r in (f.Representation.Representations if getattr(f, "Representation", None) else ()) if (r.RepresentationIdentifier or "") == "Body"]
+        items = list(body[0].Items or ()) if len(body) == 1 else []
+        todo = list(items)
+        while todo:
+            x = todo.pop()
+            if x.is_a("IfcBooleanResult"):
+                todo += [x.FirstOperand, x.SecondOperand]
+            elif x.is_a("IfcSweptAreaSolid"):
+                try:
+                    if self.same_size(self.section(x.SweptArea, ""), s):
+                        return True
+                except DataspatiumError:
+                    pass
+        m, at = _cs_placement(getattr(f, "ObjectPlacement", None)), _cs_placement(getattr(port, "ObjectPlacement", None))
+        if m is None or at is None or not items or any(not x.is_a("IfcFacetedBrep") for x in items):
+            return False
+        back, near = _cs_invert(at), self.u(0.002)
+        there = [q for x in items for q in (_cs_at(back, _cs_at(m, p)) for p in _cs_item_points(x)) if abs(q[2]) < near]
+        if not there:
+            return False
+        reach = [max(abs(q[k]) for q in there) * self.scale for k in (0, 1)]
+        close = 0.001 + (0.003 * s["x"] if s["round"] else 0.0)  # a round end is drawn with straight sides
+        return any(abs(reach[0] - a) < close and abs(reach[1] - b) < close for a, b in ((s["x"], s["y"]), (s["y"], s["x"])))
+
+    def op_set_port_sizes(self, op):
+        """The ports at the ends of pipes, ducts and their fittings given the sizes they lack (P-2083, 1.105.0), as the ports the core makes
+        have them (port_measures): ids names ports, segments and fittings, null every segment and fitting of the model. A segment's port
+        gets its section; a fitting's the section its own body shows there (section_shown), so that one which does not fit what it is
+        connected to is not said to. A port whose set says another size than the drawing is left as it is and told of; one whose shape
+        does not tell is left without."""
+        import ifcopenshell.util.element as el
+        if self.m.schema == "IFC2X3":
+            raise DataspatiumError("IFC2X3's ports have no set for their sizes (IFC4 added them)")
+        given = self.elements(op) if op.get("ids") not in (None, [], ()) else [e for c in self.RUN_CLASSES for e in self.m.by_type(c)]
+        ports, asked = {}, op.get("ids") not in (None, [], ())
+        for e in given:
+            if e.is_a("IfcDistributionPort"):
+                ports[e.id()] = e
+            elif any(e.is_a(c) for c in self.RUN_CLASSES):
+                ports.update((p.id(), p) for p in self.own_ports(e) if p.is_a("IfcDistributionPort"))
+            else:
+                raise DataspatiumError("ids must name ports, or pipe and duct segments and fittings, not the %s" % self.full_label(e))
+        sized, untold, runs = 0, [], {}
+        for port in ports.values():
+            kind, e = str(port.PredefinedType or ""), self.port_owner(port)
+            if kind not in self.PORT_SIZES:
+                if asked and kind not in ("CABLE", "CABLECARRIER"):
+                    untold.append(port)
+                continue
+            s = self.shown_section(e, port, runs) if e is not None else None
+            values = self.port_measures(port, s)
+            if not values:
+                untold.append(port)
+                continue
+            name, keys = self.PORT_SIZES[kind]
+            have = el.get_pset(port, name) or {}
+            other = [k for k in keys if k in values and k in have and not (isinstance(have[k], (int, float)) and abs(have[k] - values[k]) <= self.u(0.0005))]
+            if other:
+                self.note_once("%s says another %s in %s than its drawing does, and is left as it is; see which is right" % (self.port_label(port), _ifc_list(other, 3), name))
+                continue
+            new = {k: v for k, v in values.items() if k not in have}
+            if new:
+                self.write_measures(port, new)
+                self.touch(e)
+                sized += 1
+        if not sized:
+            raise DataspatiumError("no port gets a size: those of the %d whose shape tells it have theirs already, or say another%s" % (
+                len(ports), "; the shape does not tell it for %d" % len(untold) if untold else ""))
+        self.notes.append("%d ports got their sizes" % sized)
+        if untold:
+            self.note_once("%d ports got no size, since they are of no kind or the shape does not tell it there: %s" % (len(untold), _ifc_list([self.port_label(p) for p in untold], 5)))
+
+    def shown_section(self, e, port, runs):
+        """The section an element's own drawing shows at one of its ports, or None: a segment's or a round bend's at an end of its line, and a
+        fitting's of another form when its body shows (section_shown) the one of the segment it is connected to there, without its wall.
+        runs keeps each element's line (world_run) for its next port."""
+        if not any(e.is_a(c) for c in self.RUN_CLASSES):
+            return None
+        if e.id() not in runs:
+            try:
+                runs[e.id()] = self.mapped_run(e) or self.world_run(e)
+            except DataspatiumError:
+                runs[e.id()] = None
+        run = runs[e.id()]
+        if run is not None:
+            return self.flow_section(e) if self.port_end(run, port) is not None else None
+        met = next((o for p, _, o in self.flow_links(e) if p.id() == port.id() and o.is_a("IfcFlowSegment")), None)
+        s = self.flow_section(met) if met is not None else None
+        return dict(s, wall=None) if s is not None and self.section_shown(e, port, s) else None
+
     def step_segments(self, name, op):
         """The flow segments whose section a step of SIZING_STEPS may change: those it names, and those of the types it names."""
         import ifcopenshell.util.element as el
@@ -21939,6 +22033,10 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
     Since 1.104.0 (catalogue 1.89.0): the ports that create_element, create_fitting, split_segment, insert_in_segment, resize_run and create_port
         make at the ends of pipes and ducts carry their sizes in the standard's sets (port_measures), and the steps that change the
         section keep them up to date (renew_sizes).
+
+    Since 1.105.0 (catalogue 1.90.0):
+        set_port_sizes {ids}: the ports at the ends of pipes, ducts and fittings given the sizes they lack, as the drawing shows them.
+        create_wall, create_slab and create_roof take an IFC 4.3 facility or its part as storey, as create_element does (element_home).
     """
 
     CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
@@ -22313,11 +22411,12 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             return []
         return [e for c in ("IfcFacility", "IfcFacilityPart") for e in self.m.by_type(c) if not e.is_a("IfcBuilding")]
 
-    def element_home(self, given):
+    def element_home(self, given, top=False):
         """create_element's storey (1.62.0): a storey as storey() finds it or by its ref, or in IFC 4.3 a facility or a facility's part
         by its name, GlobalId or ref, in whose plane the element is then placed and in which it is contained. A storey goes before a
         facility of the same name, and a name two facilities or parts have is refused. Without one it is the storey storey() gives,
-        or in a model without storeys its only facility that is in no other."""
+        or in a model without storeys its only facility that is in no other; top as storey() has it. Since 1.105.0 create_wall,
+        create_slab and create_roof take it too."""
         places, text = self.facilities(), "" if given is None else str(given).strip()
         storeys = self.m.by_type("IfcBuildingStorey")
         if text in self.refs:
@@ -22326,10 +22425,10 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 return e
             raise DataspatiumError("storey must name a storey%s, not %s" % (", a facility or a facility's part" if self.m.schema == "IFC4X3" else "", self.full_label(e)))
         if not places:
-            return self.storey(given)
+            return self.storey(given, top)
         if not text:
             if storeys:
-                return self.storey(None)
+                return self.storey(None, top)
             top = [e for e in places if not any(r.RelatingObject in places for r in (e.Decomposes or ()))]
             if len(top) == 1:
                 return top[0]
@@ -23089,8 +23188,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         if self.parts_of(like):
             raise DataspatiumError("wall %s is made of parts, which would not follow another line: give the wall's type and measures instead of like" % label)
         frame = None if curved else self.wall_frame(like)
-        storey = self.storey(op["storey"]) if op.get("storey") not in (None, "") else None
-        home = self.copied_from(like, {like.id()}) if storey is not None else None
+        storey = self.element_home(op["storey"]) if op.get("storey") not in (None, "") else None
+        home = self.copied_from(like, {like.id()}, True) if storey is not None else None
         copies = {}
         new = self.copy_product(like, copies)
         for rel in list(getattr(new, "HasOpenings", None) or ()):
@@ -23127,7 +23226,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         if op.get("like") not in (None, ""):
             return self.wall_like(op)
         op, typ = self.with_type(op, "wall")
-        storey = self.storey(op.get("storey"))
+        storey = self.element_home(op.get("storey"))
         x1, y1 = _cs_xy(op.get("start"), "start")
         x2, y2 = _cs_xy(op.get("end"), "end")
         length = math.hypot(x2 - x1, y2 - y1)
@@ -23194,7 +23293,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         (negative below it), places it at a height of its own."""
         import ifcopenshell.api.aggregate
         op, typ = self.with_type(op, "slab")
-        whole, storey = self.element_storey(op)
+        whole, storey = self.element_storey(op, facility=True)
         thickness = _cs_num(op, "thickness", 0.25, positive=True)
         corners = self.outline_corners(op.get("outline") or self.grid_outline())
         pts = corners if op.get("slope") is None and op.get("falls") is None else self.straight_pieces(corners, "the slab's top is not level")
@@ -23290,7 +23389,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         tiered = shape in ("gambrel", "mansard")
         if not tiered and (op.get("lower_pitch") is not None or op.get("break") is not None):
             raise DataspatiumError("lower_pitch and break are for a gambrel or mansard roof; leave them null")
-        storey = self.storey(op.get("storey"), top=True)
+        storey = self.element_home(op.get("storey"), top=True)
         flat = shape == "flat"
         pitches = op.get("pitches")  # catalogue 1.48.0: a slope per side of the outline
         if pitches is not None and (shape != "hip" or not op.get("outline")):
@@ -26667,8 +26766,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             out.append(e)
         return out
 
-    def copied_from(self, e, ids):
-        """The storey that e, a product to copy to other storeys, lies in; refused where its copy could not lie alone in another: a part
+    def copied_from(self, e, ids, facility=False):
+        """The storey that e, a product to copy to other storeys, lies in, with facility also an IFC 4.3 facility or its part; refused where its copy could not lie alone in another: a part
         of a whole, an opening, a door or a window that is not copied with its whole or its wall, and what is in no storey."""
         what = "%s #%d %r" % (e.is_a(), e.id(), _ifc_text(getattr(e, "Name", None)) or "")
         held = next((r.RelatingBuildingElement for r in (getattr(e, "VoidsElements", None) or ())), None) \
@@ -26678,7 +26777,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         c = self.space_storey(e) if e.is_a("IfcSpace") else self.container(e)
         if c is not None and c.is_a("IfcSpace"):
             c = self.space_storey(c)
-        if c is None or not c.is_a("IfcBuildingStorey"):
+        if c is None or not (c.is_a("IfcBuildingStorey") or facility and c in self.facilities()):
             raise DataspatiumError("%s lies in no storey, so it has no place in another storey to be copied to" % what)
         return c
 

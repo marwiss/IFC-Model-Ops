@@ -1103,6 +1103,10 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Sizes on the ports** (1.104.0, catalogue 1.89.0): the ports that `create_element`, `create_fitting`, `split_segment`, `insert_in_segment`, `resize_run`
   and `create_port` make at the ends of pipes and ducts carry the section's size in Pset_DistributionPortTypePipe or Pset_DistributionPortTypeDuct (IFC4
   and later), so that connected ports can be compared. The steps that change the section keep them up to date; what another has written is left and told.
+- **Walls, slabs and roofs in a road, a railway or a bridge** (1.105.0, catalogue 1.90.0): `create_wall`, `create_slab` and `create_roof` take a facility or
+  its part as `storey` too, as `create_element` does since 1.62.0.
+- **Sizes for the ports that are there** (1.105.0): `set_port_sizes` gives ports made without them the sizes that their segment or fitting is drawn with.
+  A port that says another size than the drawing is left as it is and named.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

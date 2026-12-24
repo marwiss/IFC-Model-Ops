@@ -291,7 +291,7 @@ TAKES_BY_OPERATION = {("cut_terrain", "id"): ("terrain",), ("grade_terrain", "id
                       ("create_group", "ids"): ("element", "terrain", "spatial", "group", "port"), ("create_group", "parent"): ("group",),
                       ("create_group", "spatial"): ("site", "building", "spatial"), ("create_group", "origin_port"): ("port",),
                       ("create_port", "element"): ("element",), ("connect_ports", "port"): ("port",), ("connect_ports", "other"): ("port",),
-                      ("connect_ports", "realizing_element"): ("element",), ("edit_port", "port"): ("port",), ("change_group_class", "ids"): ("group",),
+                      ("connect_ports", "realizing_element"): ("element",), ("edit_port", "port"): ("port",), ("set_port_sizes", "ids"): ("element", "port"), ("change_group_class", "ids"): ("group",),
                       ("create_task", "schedule"): ("schedule",), ("create_task", "parent"): ("phase",), ("create_task", "after"): ("phase",),
                       ("set_task_time", "task"): ("phase",), ("link_tasks", "from"): ("phase",), ("link_tasks", "to"): ("phase",),
                       ("edit_property_line", "id"): ("annotation",), ("create_property_line", "boundary"): ("annotation",), ("edit_property_line", "boundary"): ("annotation",),

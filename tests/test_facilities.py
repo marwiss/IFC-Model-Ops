@@ -69,6 +69,34 @@ class FacilityTest(unittest.TestCase):
                 self.assertEqual([round(c, 6) for c in core._cs_placement(cs.refs["new-5"].ObjectPlacement)[3]], [100.0, 50.0, 2.0])
                 self.assertEqual(rule_errors(model), [])
 
+    def test_walls_slabs_and_roofs(self):
+        """create_wall, create_slab and create_roof in a road, a railway and a bridge without storeys, and what is done with them then (1.105.0)."""
+        for cls, part in (("IfcRoad", "IfcRoadPart"), ("IfcRailway", "IfcRailwayPart"), ("IfcBridge", "IfcBridgePart")):
+            with self.subTest(cls):
+                model, cs = self.made(dict(ROAD, ifc_class=cls), dict(LANE, ifc_class=part))
+                whole, piece = cs.refs["new-1"], cs.refs["new-2"]
+                wall = {"tool": "create_wall", "storey": "Carriageway", "thickness": 0.2, "height": 3}
+                cs.apply([dict(wall, name="A", start=[0, 0], end=[5, 0]), dict(wall, name="B", start=[5, 0], end=[5, 4]),
+                          {"tool": "create_opening", "wall_id": "new-3", "offset": 1, "width": 0.9, "height": 2.1, "sill": 0, "fill": "door", "name": "D"},
+                          {"tool": "create_slab", "storey": None, "outline": [[0, 0], [5, 0], [5, 4], [0, 4]], "thickness": 0.2, "name": "S"},
+                          {"tool": "create_roof", "storey": "Carriageway", "shape": "gable", "outline": None, "name": "R"},
+                          {"tool": "create_wall", "like": "new-3", "storey": whole.GlobalId, "start": [0, 4], "end": [5, 4], "name": "C"}])
+                a, b, door, slab, roof, c = (cs.refs["new-%d" % k] for k in range(3, 9))
+                self.assertEqual([self.home(e) for e in (a, b, door, slab, roof, c)], [piece, piece, piece, whole, piece, whole])
+                self.assertEqual([round(v, 6) for v in core._cs_placement(b.ObjectPlacement)[3]], [100.0, 55.0, 2.0])
+                self.assertEqual(round(core._cs_placement(roof.ObjectPlacement)[3][2], 6), 5.0)  # on the walls of the part
+                self.assertTrue(model.by_type("IfcRelConnectsPathElements"))
+                self.assertEqual(rule_errors(model), [])
+                run2 = core.ChangeSet(model)
+                run2.apply([{"tool": "edit_element", "id": a.GlobalId, "height": 3.5}, {"tool": "edit_element", "id": slab.GlobalId, "thickness": 0.3},
+                            {"tool": "edit_element", "id": roof.GlobalId, "pitch": 20}, {"tool": "delete_elements", "ids": [door.GlobalId], "confirm": True},
+                          {"tool": "create_slab", "storey": None, "part_of": roof.GlobalId, "outline": [[0, 0], [1, 0], [1, 1]], "thickness": 0.1, "name": "P"}])
+                self.assertEqual(run2.refs["new-1"].Decomposes[0].RelatingObject, roof)
+                self.assertEqual(rule_errors(model), [])
+        model, cs = self.made(STOREY, ROAD)
+        cs.apply([{"tool": "create_wall", "storey": None, "start": [0, 0], "end": [5, 0], "thickness": 0.2, "height": 3, "name": "A"}])
+        self.assertTrue(self.home(cs.refs["new-2"] if "new-2" in cs.refs and cs.refs["new-2"].is_a("IfcWall") else model.by_type("IfcWall")[0]).is_a("IfcBuildingStorey"))
+
     def test_from_a_library(self):
         """An element of another file is copied into the road's part (1.102.0)."""
         lib, made = self.made(ROAD, element(None))
