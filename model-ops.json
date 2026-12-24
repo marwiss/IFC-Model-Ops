@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.96.0",
+  "catalogue": "1.97.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -56,7 +56,7 @@
       "value": 500,
       "unit": "count",
       "applies": "both",
-      "where": "ids of set_properties, set_classification, assign, transform_elements, rotate_elements, mirror_elements, copy_elements, delete_elements, set_document, set_group, set_approval, change_type, set_reference_designation (its designations), align_walls, extend_walls, create_footings, change_class, set_attributes (its items), create_assembly, remove_assembly, array_elements (its ids, and the copies of one step), create_coverings, assign_layer, create_plan_symbols, set_constituents, flip_fill, update_coverings, set_status, assign_phase, add_to_assembly and create_group (its ids); the items of create_elements; materials and profiles of set_properties, materials of set_classification and remove_classification, remove_psets, remove_properties and set_quantities; storeys of create_grid"
+      "where": "ids of set_properties, set_classification, assign, transform_elements, rotate_elements, mirror_elements, copy_elements, delete_elements, set_document, set_group, set_approval, change_type, set_reference_designation (its designations), align_walls, extend_walls, create_footings, change_class, set_attributes (its items), create_assembly, remove_assembly, array_elements (its ids, and the copies of one step), create_coverings, assign_layer, create_plan_symbols, set_constituents, flip_fill, update_coverings, set_status, assign_phase, add_to_assembly and create_group (its ids); the distances of split_along; the items of create_elements; materials and profiles of set_properties, materials of set_classification and remove_classification, remove_psets, remove_properties and set_quantities; storeys of create_grid"
     },
     "max_parents": {
       "value": 16,
@@ -16318,6 +16318,43 @@
         {
           "tool": {"ids": ["0yW1V6Kv5Ex9tqN$jYcN2H", "1kT8bR2vX4AeWm0Qz5LsUd", "2fH6pC9nD1BgYx7Rj3VoTe"], "name": "Main road", "kind": "FLEXIBLE", "object_type": null, "description": null},
           "operation": {"tool": "create_pavement", "ids": ["0yW1V6Kv5Ex9tqN$jYcN2H", "1kT8bR2vX4AeWm0Qz5LsUd", "2fH6pC9nD1BgYx7Rj3VoTe"], "name": "Main road", "kind": "FLEXIBLE", "object_type": null, "description": null}
+        }
+      ]
+    },
+    {
+      "name": "split_along",
+      "since": "1.112.0",
+      "effect": "create",
+      "ref": "per_item",
+      "server": true,
+      "summary": "Cut what is swept along a line into stretches.",
+      "description": "Cut what is swept along an alignment (id: the id, GlobalId or ref of an element that create_element drew with shape.alignment, such as a course, a kerb, a railing or a rail, or of a pavement or another whole made only of such) at one or several distances along the line, at, in metres from the line's start as shape.alignment's from and to are given, not stations. The element keeps its GlobalId and runs from its start to the first cut; each of the others is a new element, the refs in the line's order, swept with the same profile and offsets on the same alignment up to the next cut or the old end, so that the parts meet exactly in curves and on slopes and all follow the line when it is changed. The new ones have the same name, type, material, property sets, classes, groups, phase and place in the structure, and every part's quantities are counted anew. Each opening lies wholly between two cuts and goes with that part, with its doors and windows, place and GlobalId; one across a cut is refused. A marking goes with the part its middle lies on. A pavement is cut with all its courses, and the refs are then the new pavements. Each cut leaves at least 0.01 m on both sides. A cut in or next to a corner of the line where the profile is mitred, and an element of another shape, are refused. IFC 4.3 alone has alignments. Answers one ref for each distance.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "split_along"},
+          "id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "at": {"type": "array", "items": {"type": "number", "exclusiveMinimum": 0}, "minItems": 1, "maxItems": 500}
+        },
+        "required": ["tool", "id", "at"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {"type": ["integer", "string"]},
+          "at": {"type": "array", "items": {"type": "number"}}
+        }
+      },
+      "limits": ["max_ids"],
+      "examples": [
+        {
+          "tool": {"id": "0yW1V6Kv5Ex9tqN$jYcN2H", "at": [250]},
+          "operation": {"tool": "split_along", "id": "0yW1V6Kv5Ex9tqN$jYcN2H", "at": [250]}
+        },
+        {
+          "tool": {"id": "0yW1V6Kv5Ex9tqN$jYcN2H", "at": [100, 200, 300]},
+          "operation": {"tool": "split_along", "id": "0yW1V6Kv5Ex9tqN$jYcN2H", "at": [100, 200, 300]}
         }
       ]
     }

@@ -1126,6 +1126,8 @@ for every program that models through them: buttons and the mouse, code and AI, 
   (IfcSurfaceFeature that adheres to it with IfcRelAdheresToElement, IFC 4.3), with its area; it moves, is copied and goes with the element.
 - **A pavement of its courses** (1.111.0, catalogue 1.96.0): `create_pavement` makes a road's courses parts of one IfcPavement (IFC 4.3),
   with their volumes, length and depth together; a course swept as a polygon says its thickness.
+- **Long objects cut by stretch** (1.112.0, catalogue 1.97.0): `split_along` cuts what is swept along an alignment at one or several distances,
+  so that every stretch is an element of its own on the same line, with its openings, markings and quantities; a pavement is cut with its courses.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
