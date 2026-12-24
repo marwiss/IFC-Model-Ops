@@ -53388,6 +53388,50 @@ def compare_versions(a, b, *, whole=None, by_guid=False, entries=VERSION_ENTRIES
 CHECK_REACH = 20000  # the most instances check_changes tries before it leaves the answer to the whole check
 
 
+def broken_rules(model, ids, base=None, limit=CHECK_REACH):
+    """The EXPRESS WHERE rules on a part of a model that IfcOpenShell has open (1.125.0), for a host that knows which instances a change wrote:
+    ids their STEP ids; tried with them is what refers to them, as far as the objects they belong to, and the objects a relationship
+    among them relates. With base, the model before the change, a rule that was broken there at the same instance is left out. Returns ``{broken: [(rule,
+    STEP id)], checked, global_rules}``, the last the names of the rules of the file as a whole, which are not tried; None where the rules
+    are not at hand or the change reaches more than `limit` instances."""
+    rules = _ifc_where_rules(model.schema_identifier)
+    if not rules:
+        return None
+    found, turn = {}, []
+    for i in ids:
+        try:
+            e = model.by_id(int(i))
+        except RuntimeError:
+            continue
+        found[e.id()] = e
+        turn.append(e)
+    own = list(found.values())
+    while turn:
+        following = []
+        for e in turn:
+            if len(found) > limit:
+                return None
+            if e.is_a("IfcObjectDefinition") or e.is_a("IfcOwnerHistory"):
+                continue
+            near = [x for v in e for x in (v if isinstance(v, tuple) else (v,)) if hasattr(x, "is_a") and x.is_a("IfcObjectDefinition")] if e.is_a("IfcRelationship") else list(model.get_inverse(e))
+            for x in near:
+                if x.id() not in found:
+                    found[x.id()] = x
+                    following.append(x)
+        turn = following
+    broken = _ifc_rules_broken(model, rules, list(found.values()), values_of=own)
+    if broken and base is not None:
+        def held(some):
+            for i in sorted(some):
+                try:
+                    yield base.by_id(i)
+                except RuntimeError:
+                    continue
+        at = {i for _rule, i in broken}
+        broken -= _ifc_rules_broken(base, rules, list(held(at)), values_of=list(held(at & {e.id() for e in own})))
+    return {"broken": sorted(broken), "checked": len(found), "global_rules": sorted(R.__name__ for R in rules["file"])}
+
+
 def check_changes(a, b, *, model=None, limit=50):
     """A quick word on what a change did to a model's validity (1.125.0), before the whole check that an approval needs: a is the version
     before, checked already, b the one after, as paths or bytes; model is b opened with IfcOpenShell, when the host has it.
@@ -53455,4 +53499,4 @@ ChangeSet = _ChangeSet
 topology = _ifc_topology
 __all__ = ["FORM", "__version__", "ModelOpsError", "DataspatiumError", "ChangeSet", "named_in", "service_lives", "topology", "new_model", "facts", "read_properties", "FACT_CLASSES",
            "derived_global_id", "meridian_convergence", "catalogue", "entity_attributes", "merge_models", "convert_units", "MERGE_CHOICES", "MERGE_PLACEMENTS", "MERGE_NAMED", "MERGE_UNIT_CHOICES", "georeference_report", "migrate_schema", "MIGRATE_SCHEMAS",
-           "compare_versions", "check_changes", "set_header", "header_facts", "to_view", "VIEWS", "volumes_along"]
+           "compare_versions", "check_changes", "broken_rules", "set_header", "header_facts", "to_view", "VIEWS", "volumes_along"]

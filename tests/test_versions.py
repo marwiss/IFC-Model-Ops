@@ -236,6 +236,23 @@ class CheckTest(Versions):
         self.assertIn("IfcSingleProjectInstance", got["untried"]["global_rules"])
         self.assertEqual(core.check_changes(a, a)["checked"], 0)
 
+    def test_rules_of_a_part(self):
+        """broken_rules, for a host that has both models open: what a change broke and the base did not, at the instances written and what
+        refers to them."""
+        base = federation("IFC4")[0]
+        a = bytes_of(base)
+        b = self.rows(a, "=IFCMATERIALLAYER\\(", lambda r: re.sub(r",\d*\.\d*(E-?\d+)?,", ",-0.2,", r, count=1))
+        model = core._version_open(b)
+        [layer] = model.by_type("IfcMaterialLayer")
+        got = core.broken_rules(model, [layer.id()], base)
+        self.assertEqual([i for _rule, i in got["broken"]], [layer.id()])
+        self.assertEqual(core.broken_rules(model, [layer.id()], model)["broken"], [])
+        self.assertTrue(1 < got["checked"] < len(list(model)))
+        self.assertIsNone(core.broken_rules(model, [layer.id()], limit=0))
+        [solid] = model.by_type("IfcExtrudedAreaSolid")[:1]
+        solid.Depth = -1.0
+        self.assertIn(solid.id(), [i for _rule, i in core.broken_rules(model, [solid.id()], base)["broken"]])
+
 
 if __name__ == "__main__":
     unittest.main()

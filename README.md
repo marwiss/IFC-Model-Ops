@@ -1191,7 +1191,8 @@ for every program that models through them: buttons and the mouse, code and AI, 
   instances. The files' rows are compared first, and IfcOpenShell reads only the elements that the changed rows can say something of; the
   answer is the one that reading both files whole gives, which it does when a change reaches much of the model or the ids are new.
 - **A quick check of a change** (1.125.0): `check_changes(a, b)` tries the changed instances and what refers to them against the schema, the
-  EXPRESS WHERE rules and the UNIQUE rules, and names what it leaves untried. It is a first word, not the whole check.
+  EXPRESS WHERE rules and the UNIQUE rules, and names what it leaves untried. It is a first word, not the whole check. `broken_rules(model, ids,
+  base)` tries the WHERE rules alone, in a host that has the models open.
 - **Angles and missing units in a merge** (1.125.0): a degree written with few decimals is a degree, and a model that names no unit of a kind
   takes the other's when it counts nothing in it or when that is SI's own (`units_taken`). `convert_units(model, like)` gives a copy of
   a model in another's units, for a host that merges by itself.
