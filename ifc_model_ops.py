@@ -42,7 +42,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.107.0"
+__version__ = "1.108.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1242,6 +1242,7 @@ OPERATION_FIELDS = {
     "change_group_class": "ids ifc_class predefined_type object_type:200",
     "relate_interference": "element other interference_type implied_order name:200 description:200 remove",
     "set_library": "ids library identification name location remove",
+    "create_line": "name:200 points element description:200 object_type:200",
 }
 # ---- the operations' fields: end ----
 
@@ -13263,8 +13264,8 @@ class _Resources:
         return [x for r in (self.nested_under(e, "IfcResource") if e.is_a("IfcResource") else ()) for x in [r] + self.resources_nested(r)]
 
     def note_done_tasks(self, going):
-        """A note for each task of an ACTUAL work schedule, such as a logbook's event, that loses what it was done to (1.106.0): what has been
-        done stays in the file, without the part it tells of."""
+        """A note for each task of an ACTUAL work schedule, such as a logbook's event, that loses what it was done to (1.106.0), and for each
+        done one of a plan of the waste or the maintenance (1.108.0): what has been done stays in the file, without the part it tells of."""
         lost = {}
         for e in going:
             for r in getattr(e, "HasAssignments", None) or ():
@@ -13275,6 +13276,19 @@ class _Resources:
             if s is not None and "ACTUAL" in (getattr(s, "PredefinedType", None), getattr(s, "WorkControlType", None)):
                 self.note_once("the task %r (%s) of the schedule %r, which holds what was done, loses %d of what it was done to; the status DEMOLISH keeps a part that is gone in the file"
                                % (_ifc_text(task.Name) or "", task.GlobalId, _ifc_text(s.Name) or "", len(parts)))
+            elif s is not None and self.is_care_plan(s) and self.is_done(task):
+                self.note_once("the task %r (%s) of the plan %r is done and loses %d of what it was done to; the status DEMOLISH keeps a part that is gone in the file"
+                               % (_ifc_text(task.Name) or "", task.GlobalId, _ifc_text(s.Name) or "", len(parts)))
+
+    @staticmethod
+    def is_care_plan(s):
+        """Whether a work schedule is the plan of a building's waste or its maintenance, by its Identification (1.108.0)."""
+        return (_ifc_text(getattr(s, "Identification", None) or getattr(s, "Identifier", None)) or "").strip().upper() in ("WASTE", "MAINTENANCE")
+
+    def is_done(self, task):
+        """Whether a task says it is done: a day it was finished, a completion of the whole, or the Status COMPLETED."""
+        t = self.times(task)
+        return t["actual_finish"] is not None or (t["completion"] or 0) >= 1 or (_ifc_text(task.Status) or "").strip().upper() == "COMPLETED"
 
     def leave_tasks(self, going):
         """The assignments to tasks of resources that go, taken before they do."""
@@ -20466,7 +20480,9 @@ class _References:
         """The spatial element e stands in, a space by IfcRelAggregates and an element by IfcRelContainedInSpatialStructure, itself or
         through its whole, and what that is in in turn, the nearest first."""
         import ifcopenshell.util.element as el
-        home = self.whole_of(e) if e.is_a("IfcSpace") else self.container(e)
+        home = self.whole_of(e) if e.is_a("IfcSpace") or e.is_a() == "IfcSpatialZone" else self.container(e)
+        if home is not None and home.is_a("IfcProject"):
+            return []  # a zone, or a space, right under the project
         if home is None:
             return []
         out = [home] + [w for w in self.wholes(home) if not w.is_a("IfcProject")]
@@ -20492,8 +20508,8 @@ class _References:
 
     @staticmethod
     def referable(e):
-        """Whether e is what reference_elements refers: an element that is no opening or other feature, or a space."""
-        return e.is_a("IfcSpace") or (e.is_a("IfcElement") and not e.is_a("IfcFeatureElement"))
+        """Whether e is what reference_elements refers: an element that is no opening or other feature, a space, or a zone (1.108.0)."""
+        return e.is_a("IfcSpace") or e.is_a() == "IfcSpatialZone" or (e.is_a("IfcElement") and not e.is_a("IfcFeatureElement"))
 
     def op_reference_elements(self, op):
         """Elements and spaces (ids) made to belong to further spatial elements (structures: names, a storey also as building/storey,
@@ -20510,7 +20526,7 @@ class _References:
         items = list({e.id(): e for e in self.elements(op)}.values())
         for e in items:
             if not self.referable(e):
-                raise DataspatiumError("%s is not referenced in storeys: elements and spaces are, not openings, types, groups nor the rest of the spatial structure" % self.full_label(e))
+                raise DataspatiumError("%s is not referenced in storeys: elements, spaces and zones are, not openings, types, groups nor the rest of the spatial structure" % self.full_label(e))
         to = []
         for g in given or ():
             if g is None or isinstance(g, bool) or (isinstance(g, str) and not g.strip()):
@@ -22326,9 +22342,15 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
     Since 1.107.0 (catalogue 1.92.0):
         set_performance_history {name, ids, identification, description, life_cycle_phase, consumption, source}: what a building, or a meter in
             it, used of electricity, heat, water, fuel and steam each year (IfcPerformanceHistory, Pset_UtilityConsumptionPHistory).
+
+    Since 1.108.0 (catalogue 1.93.0):
+        create_line {name, points, element, description, object_type}: a line in space, such as the way the water runs, as an IfcAnnotation.
+        create_spatial puts an IfcSpatialZone under the project in IFC 4.3 too, and with a site, a road or another spatial structure element
+            as parent, under the project and referenced there (zone_home); reference_elements takes zones.
+        delete_elements names the tasks done under a plan of the waste or the maintenance that lose a part, too.
     """
 
-    CREATES = ("create_wall", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
+    CREATES = ("create_wall", "create_line", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
@@ -31506,7 +31528,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
     def spatial_children(self, parent):
         """The classes IFC lets an IfcRelAggregates put under a parent of the class `parent` in the model's schema, after the
         Dataspatium app's review of the standards (decision F621 a); an empty list where nothing may go:
-            IfcProject: IfcSite, IfcBuilding; IfcSpatialZone (IFC4 only); IfcExternalSpatialElement and IfcSpace (IFC4, IFC 4.3);
+            IfcProject: IfcSite, IfcBuilding; IfcSpatialZone, IfcExternalSpatialElement and IfcSpace (IFC4, IFC 4.3);
                 the facilities (IFC 4.3). In IFC2X3 at most one site (op_create_spatial).
             IfcSite: IfcSite, IfcBuilding, IfcSpace; IfcExternalSpatialElement (IFC4, IFC 4.3); the facilities (IFC 4.3).
             IfcBuilding: IfcBuilding, IfcBuildingStorey; IfcSpace (IFC 4.3).
@@ -31520,7 +31542,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         x3, ifc4 = schema == "IFC4X3", schema in ("IFC4", "IFC4X3")
         facilities = list(self.FACILITIES) if x3 else []
         if parent == "IfcProject":
-            return ["IfcSite", "IfcBuilding"] + (["IfcSpatialZone"] if schema == "IFC4" else []) + (["IfcExternalSpatialElement", "IfcSpace"] if ifc4 else []) + facilities
+            return ["IfcSite", "IfcBuilding"] + (["IfcSpatialZone", "IfcExternalSpatialElement", "IfcSpace"] if ifc4 else []) + facilities
         if parent == "IfcSite":
             return ["IfcSite", "IfcBuilding", "IfcSpace"] + (["IfcExternalSpatialElement"] if ifc4 else []) + facilities
         if parent == "IfcBuilding":
@@ -31538,6 +31560,18 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         if parent in ("IfcExternalSpatialElement", "IfcSpatialZone"):
             return [parent]
         return []
+
+    def zone_home(self, ifc_class, parent):
+        """Where a new spatial element goes, as (the parent it is aggregated in, the spatial element that references it or None) (1.108.0).
+        An IfcSpatialZone is no part of the tree of sites and buildings: IFC puts it under the project (the text of IfcProject) or another
+        zone, and a site, a building, a road and the like reference it (IfcRelReferencedInSpatialStructure). No rule of the schemas forbids
+        it elsewhere, but buildingSMART's table of the spatial breakdown (SPS002) has no row for a zone at all."""
+        if ifc_class != "IfcSpatialZone" or not parent.is_a("IfcSpatialStructureElement"):
+            return parent, None
+        above = self.spatial_above(parent, "IfcProject")
+        if above is None:
+            raise DataspatiumError("%s is in no project, so the zone has nothing to lie under" % self.full_label(parent))
+        return above, parent
 
     def spatial_parent(self, given):
         """create_spatial's parent: the IfcProject for null or "project", else the project or a spatial element by its name (a storey
@@ -31580,7 +31614,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         IfcRailwayPart, IfcMarinePart), with a ref, aggregated (IfcRelAggregates) in the IfcProject or in a spatial element
         (spatial_parent), so that later steps name it as they name what create_site and create_building make. A child of its parent's
         own class (a site in a site, a building in a building, a part storey in a storey, a space in a space, a part in a part) has
-        CompositionType PARTIAL, any other ELEMENT, where its class has the attribute. Its origin lies at `at` and `elevation` in the
+        CompositionType PARTIAL, any other ELEMENT, where its class has the attribute. A zone whose parent is a site, a building, a road or the
+        like lies under the project and is referenced there (zone_home, 1.108.0). Its origin lies at `at` and `elevation` in the
         project's coordinates, its x axis turned `rotation` degrees from the project's, each its parent's own when left out (0 under
         the project); under the project it is placed relative to no other placement, as IFC places a site, else relative to its
         parent's (project_placement). A storey gets Elevation, its height above its building's origin (not in IFC 4.3, which
@@ -31599,7 +31634,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             hint = "; IfcFacilityPart is abstract: use IfcFacilityPartCommon, or the part class of the facility" if ifc_class.lower() == "ifcfacilitypart" else ""
             raise DataspatiumError("ifc_class must be one of %s in %s, not %r%s" % (", ".join(known), self.schema_def().name(), ifc_class, hint))
         ifc_class = match
-        parent = self.spatial_parent(op.get("parent"))
+        near = self.spatial_parent(op.get("parent"))
+        parent, refers = self.zone_home(ifc_class, near)
         allowed = self.spatial_children(parent.is_a())
         if ifc_class not in allowed:
             where = "the project" if parent.is_a("IfcProject") else "%s %r" % (parent.is_a(), _ifc_text(parent.Name) or "#%d" % parent.id())
@@ -31613,7 +31649,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         if not name:
             raise DataspatiumError("an %s needs a name" % ifc_class)
         self.spatial_name_free(ifc_class, name, parent)
-        x, y, z, angle = self.spatial_place(op, parent)
+        x, y, z, angle = self.spatial_place(op, near)
         attributes = {a.name() for a in self.check_class(ifc_class).all_attributes()}
         predefined = str(op.get("predefined_type") or "").strip().upper()
         if predefined and "PredefinedType" not in attributes:
@@ -31658,9 +31694,15 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 e.ElevationOfRefHeight = float(site.RefElevation) + self.u(z)
         if shaped is not None:
             self.draw_spatial(e, *shaped)
+        if refers is not None:
+            self.refer_to(refers, [e])
+            self.touch_old(refers)
         self.register(e, None if parent.is_a("IfcProject") else parent)
         if shaped is not None:
             self.notes.append("%s %r has the shape of its outline, %.4g m², %g m high" % (ifc_class, name, _cs_outline_sizes(shaped[2])[0] if shaped[2] else shaped[0].area, round(shaped[1], 6)))
+        if refers is not None:
+            self.notes.append("%s %r belongs to %s by a reference (IfcRelReferencedInSpatialStructure): IFC has a zone under the project, not in the tree of sites and buildings" % (
+                ifc_class, name, self.full_label(refers)))
         self.notes.append("%s %r is in %s %r%s, at (%g, %g), %g m up, turned %g degrees%s" % (
             ifc_class, name, "project" if parent.is_a("IfcProject") else parent.is_a(), _ifc_text(parent.Name) or "",
             " as a part of it (CompositionType PARTIAL)" if partial and "CompositionType" in attributes else "", x, y, z, angle,
@@ -31757,7 +31799,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             raise DataspatiumError("%s cannot go into %s, which is %s" % (label, where, "itself" if e.id() == parent.id() else "in it"))
         allowed = self.spatial_children(parent.is_a())
         if e.is_a() not in allowed:
-            raise DataspatiumError("IFC does not put %s under %s in %s; under it go %s" % (e.is_a(), where, self.schema_def().name(), ", ".join(allowed) or "no spatial element"))
+            hint = "; a zone lies under the project, and reference_elements makes it belong to a site, a building, a road and the like" if e.is_a() == "IfcSpatialZone" else ""
+            raise DataspatiumError("IFC does not put %s under %s in %s; under it go %s%s" % (e.is_a(), where, self.schema_def().name(), ", ".join(allowed) or "no spatial element", hint))
         if e.is_a("IfcSite") and parent.is_a("IfcProject") and self.m.schema == "IFC2X3" and any(s.is_a("IfcSite") for s in self.held_by(parent)[1]):
             raise DataspatiumError("IFC2X3 puts at most one site under the project")
         below, todo = [], [e]
@@ -32274,13 +32317,13 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         PredefinedType is DIMENSION."""
         return e.is_a("IfcAnnotation") and self.DIMENSION in (_ifc_text(e.ObjectType), str(getattr(e, "PredefinedType", None) or ""))
 
-    def dimension_points(self, given):
-        """create_dimension's points, checked: 2 to MAX_DIMENSION_POINTS [x, y, z] in metres in the project's coordinates, finite,
+    def dimension_points(self, given, most=MAX_DIMENSION_POINTS, what="dimension"):
+        """create_dimension's points, and create_line's, checked: 2 to `most` [x, y, z] in metres in the project's coordinates, finite,
         each at least 1 mm from the one before."""
         if not isinstance(given, (list, tuple)) or len(given) < 2:
-            raise DataspatiumError("points must be a list of 2 to %d points [x, y, z] in metres in the project's coordinates" % self.MAX_DIMENSION_POINTS)
-        if len(given) > self.MAX_DIMENSION_POINTS:
-            raise DataspatiumError("a dimension has at most %d points" % self.MAX_DIMENSION_POINTS)
+            raise DataspatiumError("points must be a list of 2 to %d points [x, y, z] in metres in the project's coordinates" % most)
+        if len(given) > most:
+            raise DataspatiumError("a %s has at most %d points" % (what, most))
         out = []
         for i, p in enumerate(given):
             if (not isinstance(p, (list, tuple)) or len(p) != 3 or any(isinstance(c, bool) or not isinstance(c, (int, float)) for c in p)
@@ -32288,7 +32331,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 raise DataspatiumError("point %d must be [x, y, z] in metres in the project's coordinates" % (i + 1))
             p = tuple(float(c) for c in p)
             if out and math.dist(p, out[-1]) < 0.001:
-                raise DataspatiumError("points %d and %d are less than 1 mm apart; each point of a dimension lies away from the one before" % (i, i + 1))
+                raise DataspatiumError("points %d and %d are less than 1 mm apart; each point of a %s lies away from the one before" % (i, i + 1, what))
             out.append(p)
         return out
 
@@ -32303,6 +32346,53 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             return self.m.createIfcPolyline([self.point(*c) for c in coords])
         points = self.m.create_entity("IfcCartesianPointList%dD" % len(coords[0]), [[float(v) for v in c] for c in coords])
         return self.m.createIfcIndexedPolyCurve(points)
+
+    def line_belongs(self, given):
+        """create_line's element, as (the product it is assigned to or None, the spatial element that contains the line): a spatial structure
+        element contains it itself; an element or a zone has it assigned, contained where the element is, or in the site."""
+        if given in (None, ""):
+            return None, self.site()
+        e = self.spatial_parent(given) if isinstance(given, str) and given not in self.refs and len(given) != 22 else self.entity(given)
+        if e.is_a("IfcProject"):
+            raise DataspatiumError("the project holds no annotation; name the site, a road, a storey or an element, or leave element null for the site")
+        if e.is_a("IfcSpatialStructureElement"):
+            return None, e
+        if not (e.is_a("IfcElement") or e.is_a() in ("IfcSpatialZone", "IfcAlignment")) or e.is_a("IfcFeatureElement"):
+            raise DataspatiumError("element names what the line belongs to: a spatial element, an alignment or an element that is no opening, not %s" % self.full_label(e))
+        home = self.container(e) if e.is_a("IfcElement") else None
+        return e, home if home is not None and home.is_a("IfcSpatialStructureElement") else self.site()
+
+    def op_create_line(self, op):
+        """A line in space that says something and is no building part, such as the way the water runs from a kerb to a gully (1.108.0): an
+        IfcAnnotation with a ref, named (name), its line through `points` ([x, y, z] in metres in the project's coordinates, their heights
+        kept), 3D in the Model context's Annotation sub-context (GeometricSet), placed at its first point. element says what it belongs to
+        (line_belongs): a spatial structure element contains it, an element, a zone or an alignment has it assigned (IfcRelAssignsToProduct);
+        null is the site. object_type (its ObjectType) says what the line is, in IFC 4.3 with PredefinedType USERDEFINED, without it NOTDEFINED."""
+        import ifcopenshell.guid
+        name = str(op.get("name") or "").strip()[:self.IFC_TEXT]
+        if not name:
+            raise DataspatiumError("a line needs a name")
+        pts = self.dimension_points(op.get("points"), self.MAX_OUTLINE, "line")
+        product, home = self.line_belongs(op.get("element"))
+        said = {k: str(op.get(k) or "").strip()[:self.IFC_TEXT] or None for k in ("description", "object_type")}
+        x0, y0, z0 = pts[0]
+        parent = getattr(home, "ObjectPlacement", None)
+        e = self.root("IfcAnnotation", name)
+        e.Description, e.ObjectType = said["description"], said["object_type"]
+        if _ifc_enum_items(self.check_class("IfcAnnotation")) is not None:
+            self.predefined(e, "USERDEFINED" if said["object_type"] else "NOTDEFINED")
+        e.ObjectPlacement = (self.project_placement(parent, x0, y0, z0) if _cs_placement(parent) is not None
+                             else self.placement(None, self.u(x0), self.u(y0), self.u(z0)))
+        curve = self.annotation_curve([(self.u(x - x0), self.u(y - y0), self.u(z - z0)) for x, y, z in pts])
+        e.Representation = self.m.createIfcProductDefinitionShape(None, None, [self.m.createIfcShapeRepresentation(
+            self.model_annotation_context(), "Annotation", "GeometricSet", [self.m.createIfcGeometricCurveSet([curve])])])
+        self.contain(e, home)
+        self.register(e, home)
+        if product is not None:
+            self.register(self.m.create_entity("IfcRelAssignsToProduct", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=[e], RelatingProduct=product), ref=False)
+            self.touch_old(product)
+        self.notes.append("the line %r of %d points is %g m long and falls %g m, in %s" % (
+            name, len(pts), round(sum(math.dist(a, b) for a, b in zip(pts, pts[1:])), 3), round(z0 - pts[-1][2], 3) + 0.0, self.home_label(home)))
 
     def op_create_dimension(self, op):
         """A measurement written into the model as a dimension that other programs draw, as Bonsai writes one: an IfcAnnotation with a
