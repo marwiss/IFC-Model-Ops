@@ -1182,7 +1182,7 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Corners at any angle** (1.123.0): two upright straight walls that meet at another angle than a right one are mitred by themselves, and one that
   ends against another's side is cut along its face, so that they neither overlap nor leave a gap. Files are changed only where walls are joined anew.
 - **Sharp corners without long points** (1.124.0, catalogue 1.108.0): where a mitred corner of upright straight walls would reach further than
-  twice the thicker wall's thickness from its inner to its outer edge, as at angles under 60 degrees, its point is cut off square there, by
+  the thicker wall's thickness from where the centre lines cross, as at angles under 60 degrees, its point is cut off square there, by
   an IfcHalfSpaceSolid in each wall, which stays with the end as the mitre does. The quantities are exact.
 - **Rooms as extruded solids in the views** (1.124.0): `to_view` draws a room's body as an IfcExtrudedAreaSolid where its form is one, whatever it was
   made from, as the Reference View describes rooms; one of another form becomes triangles, which the report's `changed` says.

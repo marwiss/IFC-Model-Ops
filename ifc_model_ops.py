@@ -2074,14 +2074,14 @@ class _WallForms:
         w["box"] = self.wall_box(w["e"])
         return True
 
-    TIP_REACH = 2.0  # how far a mitred corner reaches from its inner to its outer edge at most, in the thicker wall's thicknesses
+    TIP_REACH = 1.0  # how far a mitred corner reaches at most from its middle, where the walls' centre lines cross, in the thicker wall's thicknesses
 
     def cut_tips(self, ends, inner, outer):
-        """Cut the point off a mitred corner of upright straight walls (1.124.0): where its outer edge lies further from the inner one
-        than TIP_REACH times the thicker wall, as at angles under 60 degrees, both walls end there square to the line between the edges,
+        """Cut the point off a mitred corner of upright straight walls (1.124.0): where its outer edge lies further than TIP_REACH
+        times the thicker wall from its middle, halfway to the inner edge, as at angles under 60 degrees, both walls end there square to the line between the edges,
         by a half space as at a leaning wall's end (_cs_wall_chain). ends: the two (wall, end); inner and outer in the world's plan."""
         forms = [self.wall_ends(w) for w, _ in ends]
-        far, most = math.dist(inner, outer), self.TIP_REACH * max(f["y1"] - f["y0"] for f in forms)
+        far, most = math.dist(inner, outer), math.dist(inner, outer) / 2.0 + self.TIP_REACH * max(f["y1"] - f["y0"] for f in forms)
         a, b = (self.outward(w, k) for w, k in ends)
         if far <= most * (1.0 + 1e-6) or a[0] * b[0] + a[1] * b[1] <= 0.0:
             return
@@ -23581,8 +23581,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         edit_surface_layer {id, surface, thickness, underside, length}: another surface for what create_surface_layer made, in place.
 
     Since 1.124.0 (catalogue 1.108.0):
-        a mitred corner of upright straight walls that would reach further than twice the thicker wall from its inner to its outer edge, as at
-            angles under 60 degrees, is cut off square there; the cladding of a curved wall under a roof follows the roof's faces.
+        a mitred corner of upright straight walls that would reach further than the thicker wall is thick from where the centre lines
+            cross, as at angles under 60 degrees, is cut off square there; the cladding of a curved wall under a roof follows the roof's faces.
     """
 
     CREATES = ("create_wall", "create_line", "create_surface_feature", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "create_pavement", "split_along", "create_surface_layer", "array_along", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
@@ -31836,7 +31836,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         c, turn = _cs_at(p, (parts[0][1][0], parts[0][1][1], 0.0)), math.atan2(p[0][1], p[0][0])
         first = parts[0]
         z = sorted((p[3][2], p[3][2] + float(item.Depth) * d[2]))
-        return {"c": c[:2], "a0": first[3] + turn, "sign": math.copysign(1.0, first[4]), "from": (0.0, 0.0), "to": (abs(first[4]),) * 2, "right": parts[0][2], "left": parts[1][2]}, z[0], z[1]
+        return {"c": c[:2], "a0": first[3] + turn, "sweep": first[4], "sign": math.copysign(1.0, first[4]), "from": (0.0, 0.0), "to": (abs(first[4]),) * 2, "right": parts[0][2], "left": parts[1][2]}, z[0], z[1]
 
     def cladding_run(self, wall, f, x0, x1, face, out, t, cache):
         """From where to where along a wall (its x, file units) its cladding runs: along the stretch of its face where the walls of

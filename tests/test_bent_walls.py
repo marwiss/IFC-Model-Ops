@@ -239,7 +239,7 @@ class SkewCornerTest(GeometryTest):
 
     def test_corner(self):
         """Two walls that meet at any angle share neither volume nor leave a gap: together their lines' length times the thickness, less the
-        point that a sharp corner has further out than twice the thickness from its inner edge (1.124.0)."""
+        point that a sharp corner has further out than the thickness from where the lines cross (1.124.0)."""
         for schema in SCHEMAS:
             for angle in (30, 45, 60, 120, 135, 160):
                 with self.subTest(schema=schema, angle=angle):
@@ -248,9 +248,9 @@ class SkewCornerTest(GeometryTest):
                     self.assertFalse(any("as drawn" in n for n in cs.notes), cs.notes)
                     self.sound(model, a, b)
                     half = math.radians(angle) / 2
-                    off = max(0.0, 0.2 / math.sin(half) - 0.4)
+                    off = max(0.0, 0.1 / math.sin(half) - 0.2)
                     self.assertAlmostEqual(measure(a)[0] + measure(b)[0], (8 * 0.2 - off ** 2 * math.tan(half)) * 3, 4)
-                    if off:
+                    if off > 1e-9:
                         self.assertEqual([w.Representation.Representations[0].RepresentationType for w in (a, b)], ["Clipping"] * 2)
                         self.assertAlmostEqual(max(math.dist(p[:2], (4, 0)) for w in (a, b) for p in measure(w)[1] if p[0] > 3.9), math.hypot(0.2, off * math.tan(half)), 3)
                     self.assertEqual([r.Description for r in model.by_type("IfcRelConnectsPathElements")], ["MITRE"])
