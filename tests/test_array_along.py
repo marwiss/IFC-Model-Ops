@@ -46,12 +46,26 @@ class ArrayAlongTest(Case):
         ys = [e.ObjectPlacement.CartesianPosition.Location.Coordinates[1] * cs.scale for e in model.by_type("IfcTrackElement")]
         self.assertEqual([round(y, 1) for y in ys], [100, 100, 100])
 
+    def test_the_spacing_over_the_outer_rail(self):
+        """outer_offset (1.120.0): on the line's straight part as before, and in a bend either way so much closer along the line."""
+        for way in (1, -1):
+            line = dict(LINE, horizontal=[{"type": "line", "length": 60}, {"type": "arc", "length": 60, "start_radius": 300 * way}])
+            model, cs = self.start("IFC4X3_ADD2", [line, SLEEPER, row(count=100, distance=30, outer_offset=0.75)])
+            made = model.by_type("IfcTrackElement")
+            at = [e.ObjectPlacement.RelativePlacement.Location.DistanceAlong.wrappedValue * cs.scale for e in made]
+            gaps = [b - a for a, b in zip(at, at[1:])]
+            self.assertAlmostEqual(max(abs(g - 0.6) for g in gaps[:49]), 0, 6)
+            self.assertAlmostEqual(max(abs(g - 0.6 / (1 + 0.75 / 300)) for g in gaps[51:]), 0, 6)
+            own = cs.alignment_line(cs.refs["new-1"])
+            outer = [own.frame(d, "plan", -0.75 * way)[3][:2] for d in at]
+            self.assertLess(max(abs(math.dist(a, b) - 0.6) for a, b in zip(outer, outer[1:])), 1e-5)
+
     def test_refused_with_nothing_changed(self):
         model, cs = self.start("IFC4X3_ADD2", [LINE, SLEEPER])
         n = len(list(model))
         for fields, words in (({"count": 1}, "from 2 to 2000"), ({"count": 2001}, "from 2 to 2000"), ({"spacing": 0}, "at least 0.01"), ({"count": 201}, "would stand 130 m along the line, which is 120 m long"),
                               ({"station": 3}, "give one of distance"), ({"distance": None}, "give one of distance"), ({"follow": "up"}, "follow must be"), ({"alignment": "Nowhere"}, "Nowhere"),
-                              ({"distance": -1}, "along the line")):
+                              ({"distance": -1}, "along the line"), ({"outer_offset": -1}, "from 0 to 10"), ({"outer_offset": 11}, "from 0 to 10")):
             self.refused(cs, row(**fields), words)
         self.assertEqual(len(list(model)), n)
 

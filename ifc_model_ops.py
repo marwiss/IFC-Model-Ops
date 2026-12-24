@@ -42,7 +42,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.119.0"
+__version__ = "1.120.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -988,6 +988,7 @@ LIMITS = {
     "max_referents": 1000,
     "max_faces": 100000,
     "max_along": 2000,
+    "max_section_holes": 20,
     "max_cross_sections": 500,
     "max_feature_faces": 5000,
     "max_winders": 20,
@@ -1087,7 +1088,7 @@ OPERATION_FIELDS = {
     "create_slab": "storey outline thickness name:200 type load_bearing status part_of slope(direction angle rise at) falls(drains fall depth underside) top",
     "create_roof": "storey shape outline pitch overhang thickness ridge base name:200 type status lower_pitch break direction pitches",
     "create_opening": "wall_id offset width height sill fill name:200 type side depth diameter operation",
-    "create_element": "storey ifc_class predefined_type object_type:200 name:200 at z rotation shape(profile x y radius path outline wall flange fillet section depth along line outer_fillet edge_radius bend alignment(id from to offset_lateral offset_vertical follow sections(distance outline))) stair(risers riser_height tread_length width thickness landing turn first angle rise max_riser end tread_thickness riser_thickness stringers(thickness depth sides) spiral(inner_radius outer_radius angle column) winders nosing) part_of host type curtain(start end height base bays bay_width rows row_height) part_names(panel:60 mullion:60 transom:60) ramp(length rise width thickness landing) railing(path height rail spacing panel sides inset start end wall(side distance start end rise)) nested_in ports(flow system_type)",
+    "create_element": "storey ifc_class predefined_type object_type:200 name:200 at z rotation shape(profile x y radius path outline wall flange fillet section depth along line outer_fillet edge_radius bend alignment(id from to offset_lateral offset_vertical follow sections(distance outline holes))) stair(risers riser_height tread_length width thickness landing turn first angle rise max_riser end tread_thickness riser_thickness stringers(thickness depth sides) spiral(inner_radius outer_radius angle column) winders nosing) part_of host type curtain(start end height base bays bay_width rows row_height) part_names(panel:60 mullion:60 transom:60) ramp(length rise width thickness landing) railing(path height rail spacing panel sides inset start end wall(side distance start end rise)) nested_in ports(flow system_type)",
     "create_spaces": "storey rooms(at index name:200 long_name:200 number:60 room_type:200 external outline) height default_name",
     "split_space": "id rooms(number:60 name:200)",
     "join_spaces": "ids",
@@ -1261,11 +1262,11 @@ OPERATION_FIELDS = {
     "create_surface_feature": "name:200 element kind faces length object_type:200 description:200",
     "create_pavement": "ids name:200 kind object_type:200 description:200",
     "split_along": "id at",
-    "array_along": "id alignment count spacing distance station offset_lateral offset_vertical rotation follow",
+    "array_along": "id alignment count spacing distance station offset_lateral offset_vertical rotation follow outer_offset",
     "create_surface_layer": "storey ifc_class predefined_type object_type:200 name:200 surface(points triangles) thickness length description:200",
     "mark_junction": "part lines(alignment distance)",
     "edit_surface_feature": "id faces length name:200 description:200",
-    "edit_sections": "id sections(distance outline)",
+    "edit_sections": "id sections(distance outline holes)",
 }
 # ---- the operations' fields: end ----
 
@@ -1529,6 +1530,11 @@ def _cs_ellipse(x0, z0, x1, z1, n=32):
     from shapely.geometry import Polygon
     k = math.sqrt(2.0 * math.pi / n / math.sin(2.0 * math.pi / n)) / 2.0
     return Polygon([((x0 + x1) / 2.0 + k * (x1 - x0) * math.cos(2.0 * math.pi * i / n), (z0 + z1) / 2.0 + k * (z1 - z0) * math.sin(2.0 * math.pi * i / n)) for i in range(n)])
+
+
+def _cs_signed(points):
+    """The area of a polygon, below 0 when it goes clockwise."""
+    return sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(points, points[1:] + points[:1])) / 2.0
 
 
 def _cs_outline_sizes(corners):
@@ -10495,6 +10501,24 @@ class _AlignmentLine:
         o = [p + lateral * q + vertical * r for p, q, r in zip(o, lean[1], lean[2])]
         return ([ax, ay, (0.0, 0.0, 1.0)] if follow == "plan" else [list(v) for v in lean]) + [o]
 
+    def row(self, first, count, spacing, outer=0.0):
+        """The distances of count places from first, `spacing` apart along the line, or in a bend along what lies `outer` metres out from it."""
+        if not outer or not any(g["type"] != "LINE" or g.get("turn") for g in self.plan):
+            return [first + k * spacing for k in range(count)]
+        heading = lambda d: self.frame(d, "plan")[0]  # noqa: E731
+        out, here = [first], heading(first)
+        for _ in range(count - 1):
+            low, d = out[-1], out[-1] + spacing
+            for _ in range(20):
+                there = heading(d)
+                way = d - low + outer * abs(math.atan2(here[0] * there[1] - here[1] * there[0], here[0] * there[0] + here[1] * there[1]))
+                if abs(way - spacing) < 1e-9:
+                    break
+                d = low + (d - low) * spacing / way
+            out.append(d)
+            here = heading(d)
+        return out
+
     def nearest(self, p, start, end, stops=400):
         """The distance along the line, from start to end, where it lies nearest the point p (x, y) in plan (1.112.0)."""
         step = (end - start) / stops
@@ -10695,7 +10719,8 @@ class _Alignments:
         """A row of `count` elements along an alignment (1.115.0): the element id placed `distance` metres along the line from its start,
         or at `station`, and count - 1 copies of it, each `spacing` metres further, placed as place_along places them. The copies are
         ordinary elements, as array_elements makes them, a ref each in the line's order; with a shape that lies in its type they
-        share it. All of them are in the alignment's IfcRelPositions and follow the line when that is changed."""
+        share it. All of them are in the alignment's IfcRelPositions and follow the line when that is changed. outer_offset (1.120.0)
+        measures the spacing so far out on the outer side of each bend, as over a track's outer rail."""
         self.needs_alignments("array_along")
         e = self.entity(op.get("id"))
         count = op.get("count")
@@ -10710,9 +10735,13 @@ class _Alignments:
         if (op.get("distance") is None) == (op.get("station") is None):
             raise DataspatiumError("give one of distance (metres along the line from its start) and station")
         first = _cs_num(op, "distance") if op.get("distance") is not None else self.station_distance(a, line, _cs_num(op, "station"))
-        if first + (count - 1) * spacing > line.length + 1e-3:
-            raise DataspatiumError("the last of %d elements would stand %g m along the line, which is %g m long" % (count, round(first + (count - 1) * spacing, 3), round(line.length, 3)))
-        self.op_place_along(dict({k: v for k, v in op.items() if k not in ("id", "count")}, ids=[e.id()], spacing=None))
+        outer = _cs_num(op, "outer_offset", 0.0)
+        if not 0 <= outer <= 10:
+            raise DataspatiumError("outer_offset is the metres from the line out to where spacing is measured in a bend, from 0 to 10")
+        places = line.row(first, count, spacing, outer)
+        if places[-1] > line.length + 1e-3:
+            raise DataspatiumError("the last of %d elements would stand %g m along the line, which is %g m long" % (count, round(places[-1], 3), round(line.length, 3)))
+        self.op_place_along(dict({k: v for k, v in op.items() if k not in ("id", "count", "outer_offset")}, ids=[e.id()], spacing=None))
         follow = str(op.get("follow") or "plan").strip().lower()
         lateral, vertical, turn = _cs_num(op, "offset_lateral", 0.0), _cs_num(op, "offset_vertical", 0.0), _cs_num(op, "rotation", 0.0, unit="degrees")
         top, made, along = int(self.m.get_max_id() or 0), [], []
@@ -10725,7 +10754,7 @@ class _Alignments:
         for k in range(1, count):
             copies = {}
             new = self.copy_product(e, copies)
-            self.put_along(new, a, line, min(first + k * spacing, line.length), follow, lateral, vertical, turn)
+            self.put_along(new, a, line, min(places[k], line.length), follow, lateral, vertical, turn)
             along.append(new)
             made += copies.values()
             for r, name, full in many:
@@ -11911,7 +11940,7 @@ class _Alignments:
             raise DataspatiumError("the alignment %r has no cant to follow; give follow profile" % _ifc_text(a.Name))
         lateral, vertical = _cs_num(g, "offset_lateral", 0.0), _cs_num(g, "offset_vertical", 0.0)
         cls = self.element_class(op.get("ifc_class"))
-        shape = self.element_shape({**{k: v for k, v in op["shape"].items() if k not in ("alignment", "along")}, **({"outline": sections[0][1]} if sections else {})})
+        shape = self.element_shape({**{k: v for k, v in op["shape"].items() if k not in ("alignment", "along")}, **({"outline": sections[0][1][0]} if sections else {})})
         home = self.element_home(None) if op.get("storey") in (None, "") else self.spatial_parent(op["storey"])
         if home.is_a("IfcProject"):
             raise DataspatiumError("an element lies in a site, a facility or a part of one, or a storey, not in the project itself")
@@ -11923,6 +11952,8 @@ class _Alignments:
             if profiles is None or len(profiles.MaterialProfiles or ()) != 1 or profiles.MaterialProfiles[0].Profile is None:
                 raise DataspatiumError("shape.profile type takes the profile of a type with one; this element's type has none, so give its shape")
             profile = profiles.MaterialProfiles[0].Profile
+        elif sections:
+            profile = self.rings_profile([[tuple(self.u(c) for c in p) for p in r] for r in sections[0][1]])
         elif shape["profile"] == "polygon":
             profile = self.m.createIfcArbitraryClosedProfileDef("AREA", None, self.outline_curve(_cs_moved(shape["outline"], lambda x, y: (self.u(x), self.u(y)))))
         else:
@@ -11934,7 +11965,7 @@ class _Alignments:
             self.fill_required(e, e)
         swept = {"curve": curves["cant"] if follow == "cant" else curves["profile"], "follow": follow, "profile": profile, "from": start, "to": end, "lateral": lateral, "vertical": vertical}
         if sections:
-            swept["sections"] = [(d, profile if i == 0 else None, [[self.u(c) for c in p] for p in outline]) for i, (d, outline) in enumerate(sections)]
+            swept["sections"] = [(d, profile if i == 0 else None, [[tuple(self.u(c) for c in p) for p in r] for r in rings]) for i, (d, rings) in enumerate(sections)]
         e.Representation = self.m.createIfcProductDefinitionShape(None, None, [self.swept_body(line, swept, name=None)])
         e.ObjectPlacement = self.project_placement(home.ObjectPlacement, 0, 0, 0)
         self.contain(e, home)
@@ -11976,33 +12007,67 @@ class _Alignments:
             yield what, d, row
 
     def polygon_sections(self, given):
-        """cross_sections' [(distance, corners in metres)], from the sections alone."""
-        from shapely.geometry import Polygon
-        out, way = [], None
+        """cross_sections' [(distance, rings)], from the sections alone: the outline and then the holes (1.120.0), each as corners in metres,
+        their arcs as chords (section_chords). What is a corner, an arc or a hole in one section is it in all, in the same order."""
+        out = []
         for what, d, row in self.section_rows(given):
-            pts = self.outline_corners(row.get("outline"), "the outline of %s" % what)
-            if _cs_curved(pts):
-                raise DataspatiumError("the outline of %s has an arc; a shape that changes along the line has straight sides" % what)
-            if len(pts) > 3 and math.dist(pts[0], pts[-1]) < OUTLINE_MERGE:
-                pts = pts[:-1]
-            if len(pts) > self.MAX_OUTLINE:
-                raise DataspatiumError("the outline of %s has more than %d corners" % (what, self.MAX_OUTLINE))
-            if out and len(pts) != len(out[0][1]):
-                raise DataspatiumError("%s has %d corners and the first one %d: every section needs as many, in the same order" % (what, len(pts), len(out[0][1])))
-            area = Polygon(pts)
-            if any(math.dist(a, b) < OUTLINE_MERGE for a, b in zip(pts, pts[1:] + pts[:1])) or not area.is_valid or area.area < 1e-6:
-                raise DataspatiumError("the outline of %s crosses itself, encloses no area or has two corners in one place" % what)
-            turn = area.exterior.is_ccw
-            if way is not None and turn != way:
-                raise DataspatiumError("%s goes round the other way than the first one: give the corners of every section in the same order" % what)
-            way = turn
-            out.append((d, [list(p) for p in pts]))
-        return out
+            holes = row.get("holes") or []
+            if not isinstance(holes, (list, tuple)) or len(holes) > self.MAX_SECTION_HOLES:
+                raise DataspatiumError("holes of %s must be at most %d outlines" % (what, self.MAX_SECTION_HOLES))
+            names = ["the outline of %s" % what] + ["hole %d of %s" % (i + 1, what) for i in range(len(holes))]
+            rings = [self.section_ring(r, n) for r, n in zip([row.get("outline")] + list(holes), names)]
+            self.whole_section(rings, what)
+            first = out[0][1] if out else rings
+            if len(rings) != len(first):
+                raise DataspatiumError("%s has %d holes and the first one %d: every section needs as many, in the same order" % (what, len(rings) - 1, len(first) - 1))
+            for i, (ring, own, name) in enumerate(zip(rings, first, names)):
+                if len(ring) != len(own):
+                    raise DataspatiumError("%s has %d corners and the first one %d: every section needs as many, in the same order" % (name if i else what, len(ring), len(own)))
+                if [len(p) for p in ring] != [len(p) for p in own]:
+                    raise DataspatiumError("%s has an arc where the first section has a straight side, or the other way round: a side is the same kind all along" % name)
+                if (_cs_signed(_cs_chords(ring)) > 0) != (_cs_signed(_cs_chords(own)) > 0):
+                    raise DataspatiumError("%s goes round the other way than the first one: give the corners of every section in the same order" % (name if i else what))
+                if any((x is None or y is None or (x[3] > 0) != (y[3] > 0)) for (_, _, x), (_, _, y), p in zip(_cs_sides(ring), _cs_sides(own), ring) if len(p) == 4):
+                    raise DataspatiumError("an arc of %s bends the other way than in the first section" % name)
+            if out and (len(rings) > 1 or any(_cs_curved(r) for r in rings)):
+                for t in range(1, 8):
+                    self.whole_section([_cs_between([(0.0, p), (8.0, q)], float(t)) for p, q in zip(out[-1][1], rings)], "the shape between section %d and %s" % (len(out), what))
+            out.append((d, rings))
+        return self.section_chords(out)
+
+    def section_ring(self, given, what):
+        """The outline or a hole of a section as corners in metres, an arc by its own middle, so that it is read back as it was given."""
+        pts = [tuple(p) for p in self.outline_corners(given, what)]
+        if len(pts) > 3 and math.dist(pts[0][:2], pts[-1][:2]) < OUTLINE_MERGE:
+            pts = pts[:-1]
+        if len(pts) > self.MAX_OUTLINE:
+            raise DataspatiumError("%s has more than %d corners" % (what, self.MAX_OUTLINE))
+        if any(math.dist(a[:2], b[:2]) < OUTLINE_MERGE for a, b in zip(pts, pts[1:] + pts[:1])):
+            raise DataspatiumError("%s crosses itself, encloses no area or has two corners in one place" % what)
+        return [p[:2] + ((c[0] + r * math.cos(a + w / 2.0), c[1] + r * math.sin(a + w / 2.0)) if arc is not None else ())
+                for p, (_, _, arc) in zip(pts, _cs_sides(pts)) for c, r, a, w in [arc or (None,) * 4]]
+
+    @staticmethod
+    def whole_section(rings, what):
+        """Refuse rings that enclose no area, or holes that do not lie inside the outline and apart from each other."""
+        from shapely.geometry import Polygon
+        areas = [Polygon(_cs_chords(r)) for r in rings]
+        if any(not a.is_valid or a.area < 1e-6 for a in areas):
+            raise DataspatiumError("the outline of %s crosses itself, encloses no area or has two corners in one place" % what)
+        if any(not areas[0].contains(h) or h.distance(areas[0].exterior) < OUTLINE_MERGE for h in areas[1:]) or any(
+                h.distance(k) < OUTLINE_MERGE for i, h in enumerate(areas[1:]) for k in areas[i + 2:]):
+            raise DataspatiumError("the holes of %s must lie inside the outline, apart from it and from each other" % what)
+
+    def rings_profile(self, rings):
+        """The profile of a section's rings (file units), with its holes when it has any."""
+        outer, *inner = [self.outline_curve([tuple(p) for p in r]) for r in rings]
+        return self.m.createIfcArbitraryProfileDefWithVoids("AREA", None, outer, inner) if inner else self.m.createIfcArbitraryClosedProfileDef("AREA", None, outer)
 
     @staticmethod
     def section_at(swept, d):
-        """The corners (file units) of a shape that changes along its line, at the distance d: those of the sections on both sides, evenly between."""
-        return _cs_between([(at, pts) for at, _, pts in swept["sections"]], d)
+        """The rings (file units) of a shape that changes along its line, at the distance d: those of the sections on both sides, evenly between."""
+        rows = swept["sections"]
+        return [_cs_between([(at, rings[k]) for at, _, rings in rows], d) for k in range(len(rows[0][2]))]
 
     def varying_profile(self, swept, d, made):
         """The profile of a swept shape at the distance d, the section's own where there is one; made keeps the new ones."""
@@ -12011,21 +12076,37 @@ class _Alignments:
         key = round(d, 6)
         if key not in made:
             own = next((p for at, p, _ in swept["sections"] if p is not None and abs(at - d) < 1e-6), None)
-            made[key] = own or self.m.createIfcArbitraryClosedProfileDef("AREA", None, self.outline_curve([tuple(p) for p in self.section_at(swept, d)]))
+            made[key] = own or self.rings_profile(self.section_at(swept, d))
         return made[key]
 
-    def straight_corners(self, profile):
-        """The corners (file units) of an arbitrary profile with straight sides and no holes, in the file's order; None for another one."""
-        if profile.is_a() != "IfcArbitraryClosedProfileDef":
+    def section_chords(self, sections):
+        """polygon_sections' rings with their arcs as chords, as many for an arc in every section, so that the pieces go between corners.
+        IfcOpenShell, and what draws with it, draws nothing at all of a profile with arcs that is swept along a line."""
+        if not any(len(p) == 4 for _, rings in sections for r in rings for p in r):
+            return sections
+        self.note_once("the arcs of the sections are drawn as straight pieces that turn at most %g degrees each, since programs do not draw a profile with arcs along a line" % math.degrees(ARC_STEP))
+        sides = [[_cs_sides(r) for r in rings] for _, rings in sections]
+        pieces = [[max(max(1, math.ceil(abs(arc[3]) / ARC_STEP - 1e-9)) if arc else 1 for _, _, arc in at) for at in zip(*ring)] for ring in zip(*sides)]
+        out = []
+        for (d, _), rings in zip(sections, sides):
+            out.append((d, [[(arc[0][0] + arc[1] * math.cos(arc[2] + arc[3] * k / n), arc[0][1] + arc[1] * math.sin(arc[2] + arc[3] * k / n)) if k else a
+                             for (a, _, arc), n in zip(ring, counts) for k in range(n)] for ring, counts in zip(rings, pieces)]))
+        return out
+
+    def section_rings(self, profile):
+        """The rings (file units) of an arbitrary profile with straight sides, the outline first, in the file's order; None for another one."""
+        if profile.is_a() not in ("IfcArbitraryClosedProfileDef", "IfcArbitraryProfileDefWithVoids"):
             return None
-        c = profile.OuterCurve
-        if c.is_a("IfcPolyline"):
-            pts = [[float(v) for v in p.Coordinates[:2]] for p in c.Points]
-        elif c.is_a("IfcIndexedPolyCurve") and not c.Segments:
-            pts = [[float(v) for v in p[:2]] for p in c.Points.CoordList]
-        else:
-            return None
-        return pts[:-1] if len(pts) > 3 and math.dist(pts[0], pts[-1]) * self.scale < 1e-6 else pts
+        out = []
+        for c in (profile.OuterCurve,) + tuple(getattr(profile, "InnerCurves", None) or ()):
+            if c.is_a("IfcPolyline"):
+                pts = [tuple(float(v) for v in p.Coordinates[:2]) for p in c.Points]
+            elif c.is_a("IfcIndexedPolyCurve") and not c.Segments:
+                pts = [tuple(float(v) for v in p[:2]) for p in c.Points.CoordList]
+            else:
+                return None
+            out.append(pts[:-1] if len(pts) > 3 and math.dist(pts[0][:2], pts[-1][:2]) * self.scale < 1e-6 else pts)
+        return out
 
     MITRE_TURN, MITRE_GAP = 120.0, 0.05  # degrees; metres a mitred piece goes past the innermost point of its mitre
 
@@ -12064,9 +12145,8 @@ class _Alignments:
         inside = [(d, turn) for _, d, turn in line.corners() if start + 1e-6 < d < end - 1e-6]
         rings = self.profile_rings(swept["profile"]) if inside else None
         if inside and swept.get("sections"):  # those of the section at each place, round the way profile_rings gives them
-            first = self.section_at(swept, start)
-            turned = sum(p[0] * q[1] - q[0] * p[1] for p, q in zip(first, first[1:] + first[:1])) < 0
-            rings = rings and (lambda d: [[tuple(c * self.scale for c in p) for p in self.section_at(swept, d)][::-1 if turned else 1]])
+            ways = [1 if (_cs_signed(r) > 0) == (i == 0) else -1 for i, r in enumerate(self.section_at(swept, start))]
+            rings = rings and (lambda d: [[tuple(c * self.scale for c in p) for p in ring][::way] for ring, way in zip(self.section_at(swept, d), ways)])
         out, passed, low = [], [], start
         for i, (d, turn) in enumerate(inside):
             high = inside[i + 1][0] if i + 1 < len(inside) else end
@@ -12214,23 +12294,23 @@ class _Alignments:
         return out
 
     def read_sections(self, rows):
-        """The sections of a shape that changes along its line, [(distance, profile, corners in file units)], from the profiles of its solids
-        (distance, profile, whether at a solid's end); None when they are not polygons with as many corners each. One at a mitre, evenly
+        """The sections of a shape that changes along its line, [(distance, profile, rings in file units)], from the profiles of its solids
+        (distance, profile, whether at a solid's end); None when they are not outlines of the same corners and holes each. One at a mitre, evenly
         between its neighbours, was drawn there only for the mitre and is left out."""
         rows = sorted(rows, key=lambda r: r[0])
-        read = [(d, p, self.straight_corners(p), end) for d, p, end in rows]
-        if any(pts is None or len(pts) != len(read[0][2]) for _, _, pts, _ in read):
+        read = [(d, p, self.section_rings(p), end) for d, p, end in rows]
+        if any(rings is None or [len(r) for r in rings] != [len(r) for r in read[0][2] or ()] for _, _, rings, _ in read):
             return None
         out = [read[0]]
         for i, r in enumerate(read[1:-1], 1):
             before, after = out[-1], read[i + 1]
             if r[3] and after[0] > before[0]:
                 t = (r[0] - before[0]) / (after[0] - before[0])
-                if all(abs(x + (z - x) * t - y) * self.scale < 1e-6 for p, q, s in zip(before[2], r[2], after[2]) for x, y, z in zip(p, q, s)):
+                if all(abs(x + (z - x) * t - y) * self.scale < 1e-6 for e, f, g in zip(before[2], r[2], after[2]) for p, q, s in zip(e, f, g) for x, y, z in zip(p, q, s)):
                     continue
             if r[0] - before[0] > 1e-6:
                 out.append(r)
-        return [(d, p, pts) for d, p, pts, _ in out + [read[-1]]]
+        return [(d, p, rings) for d, p, rings, _ in out + [read[-1]]]
 
     MIN_ALONG = 0.01  # metres: the shortest stretch create_along sweeps
 
@@ -12392,9 +12472,10 @@ class _Alignments:
                     raise DataspatiumError("opening #%d %r in %s %s, and the sections go from %g to %g m; take it away or move it first" % (
                         o.id(), _ifc_text(o.Name) or "", label, "has a shape that is not read" if got is None else "lies from %.2f to %.2f m along the line" % got, start, end))
         # From here on nothing is refused.
-        first = self.m.createIfcArbitraryClosedProfileDef("AREA", None, self.outline_curve([tuple(self.u(c) for c in p) for p in sections[0][1]]))
+        rows = [(d, [[tuple(self.u(c) for c in p) for p in r] for r in rings]) for d, rings in sections]
+        first = self.rings_profile(rows[0][1])
         new = dict(swept, **{"from": start, "to": end, "profile": first,
-                             "sections": [(d, first if i == 0 else None, [[self.u(c) for c in p] for p in pts]) for i, (d, pts) in enumerate(sections)]})
+                             "sections": [(d, first if i == 0 else None, rings) for i, (d, rings) in enumerate(rows)]})
         self.redraw(e.Representation, [self.swept_body(line, new, self.full_label(e))])
         self.counted_anew(e)
         self.touch(e)
@@ -12543,10 +12624,12 @@ class _Alignments:
 
         def held(d):  # the area, and its moments about the line, in the way the corners go round
             area = mx = my = 0.0
-            pts = [(x * s, y * s) for x, y in self.section_at(swept, d)]
-            for (x, y), (u, v) in zip(pts, pts[1:] + pts[:1]):
-                k = x * v - u * y
-                area, mx, my = area + k / 2.0, mx + (x + u) * k / 6.0, my + (y + v) * k / 6.0
+            for i, ring in enumerate(self.section_at(swept, d)):
+                pts = [(x * s, y * s) for x, y in ring]
+                way = -1.0 if (_cs_signed(pts) > 0) == (i > 0) else 1.0  # a hole takes away, whichever way it goes round
+                for (x, y), (u, v) in zip(pts, pts[1:] + pts[:1]):
+                    k = way * (x * v - u * y)
+                    area, mx, my = area + k / 2.0, mx + (x + u) * k / 6.0, my + (y + v) * k / 6.0
             return area, mx + area * swept["lateral"], my + area * swept["vertical"]
         total, marks = 0.0, sorted(marks)
         for a, b in zip(marks, marks[1:]):
@@ -23282,6 +23365,11 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         grade_terrain {sections: [{distance, outline}]}
             the ground under a road whose width and fall change along its line, in the place of section, from and to.
         edit_sections {id, sections}: other sections for what is swept along an alignment, in place, with its quantities counted anew.
+
+    Since 1.120.0 (catalogue 1.104.0):
+        the sections of create_element's shape.alignment and of edit_sections take arcs in their outlines and holes, such as a culvert or a
+            tunnel that widens along its line.
+        array_along {outer_offset}: the spacing measured on the outer side of the bends, as sleepers' is over the outer rail.
     """
 
     CREATES = ("create_wall", "create_line", "create_surface_feature", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "create_pavement", "split_along", "create_surface_layer", "array_along", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
@@ -23293,6 +23381,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
     MAX_OUTLINE = LIMITS["max_outline"]
     MAX_FEATURE_FACES = LIMITS["max_feature_faces"]
     MAX_CROSS_SECTIONS = LIMITS["max_cross_sections"]
+    MAX_SECTION_HOLES = LIMITS["max_section_holes"]
     MAX_DEPTH = float(LIMITS["max_depth"])
     MAX_LAYERS_THICKNESS = float(LIMITS["max_layers_thickness"])
     MIN_WALL = LIMITS["min_wall_length"]

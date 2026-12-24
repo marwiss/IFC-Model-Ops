@@ -1157,6 +1157,11 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **A road that follows its line anew** (1.119.0, catalogue 1.103.0): `edit_sections` gives what is swept along an alignment other sections in
   place, so that a road whose line was changed widens and leans where it should; its GlobalId, relations, materials and properties stay, and its
   quantities are counted anew. `grade_terrain` takes `sections` too, for the ground under a road whose width and fall change.
+- **Culverts and tunnels that change along their line** (1.120.0, catalogue 1.104.0): the `sections` of `create_element` and `edit_sections` take `holes`,
+  and arcs, which are drawn as straight pieces since IfcOpenShell draws no profile with arcs along an alignment; every section has the same
+  corners, arcs and holes, and each goes evenly to the next.
+- **Sleepers spaced over the outer rail** (1.120.0, catalogue 1.104.0): `outer_offset` of `array_along` measures the spacing on the outer side of
+  the bends, to the left or the right as the line turns.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
