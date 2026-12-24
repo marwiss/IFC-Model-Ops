@@ -53009,6 +53009,10 @@ class _StepRows:
     def objects(self, rows):
         return {r for r in rows if self.kind[r] == _STEP_OBJECT}
 
+    def wrong(self, rows):
+        """Whether a relationship among these has another number of arguments than attributes, or a rooted instance no GlobalId first."""
+        return any(self.kind[r] == 0 and self.cls(r) in self.roles for r in rows) or bool(_step_short(self, [r for r in rows if self.kind[r] == _STEP_RELATION]))
+
     def reach(self, seeds, limit):
         """What the changed rows (seeds, no relationships) can say something of: (the objects, the rows on the way to them)."""
         found, way, turn, seen = set(), set(seeds), [], set(seeds)
@@ -53268,8 +53272,8 @@ def _version_described(e, part=False):
     plain = {k: _version_value(v) for k, v in info.items() if k not in _VERSION_SKIPPED}
     try:
         container = ue.get_container(e) if e.is_a("IfcProduct") else None
-        who = {"guid": e.GlobalId, "type": e.is_a(), "name": getattr(e, "Name", None),
-               "storey": container.Name if container is not None and container.is_a("IfcBuildingStorey") else None}
+        who = {"guid": e.GlobalId, "type": e.is_a(), "name": _version_text(getattr(e, "Name", None)),
+               "storey": _version_text(container.Name) if container is not None and container.is_a("IfcBuildingStorey") else None}
         paths = dict(plain)
         if e.is_a("IfcObject"):
             for pset, properties in _version_psets(e).items():
@@ -53281,7 +53285,7 @@ def _version_described(e, part=False):
         if e.is_a("IfcProduct"):
             place = getattr(e, "ObjectPlacement", None)
             if place is not None and place.is_a("IfcLocalPlacement"):
-                paths["ObjectPlacement"] = [[round(float(x), 6) for x in row] for row in up.get_local_placement(place).tolist()]
+                paths["ObjectPlacement"] = [[round(float(x), 6) if x == x else None for x in row] for row in up.get_local_placement(place).tolist()]  # none where two axes are one
             shape = getattr(e, "Representation", None)
             paths["Representation"] = None if shape is None else hashlib.sha256(json.dumps(_version_value(shape, _VERSION_DEPTH + 4), sort_keys=True).encode("utf-8")).hexdigest()[:16]
             paths["Container"] = container.GlobalId if container is not None else None
@@ -53289,7 +53293,27 @@ def _version_described(e, part=False):
     except Exception as x:  # a dangling reference or a row that lacks arguments leaves the helpers nothing to read
         if part and not isinstance(x, (AttributeError, TypeError)):
             raise
-        return {"guid": e.GlobalId, "type": e.is_a(), "name": info.get("Name"), "storey": None}, plain
+        return {"guid": e.GlobalId, "type": e.is_a(), "name": _version_text(info.get("Name")), "storey": None}, plain
+
+
+def _version_guid(e):
+    """A rooted instance's GlobalId, None when its row has none that can be read."""
+    try:
+        return e.GlobalId if isinstance(e.GlobalId, str) else None
+    except Exception:
+        return None
+
+
+def _version_text(value):
+    return value if isinstance(value, str) else None
+
+
+def _version_object(model, guid):
+    """The object with a GlobalId, also one that IfcOpenShell does not look up since it is no true GlobalId."""
+    try:
+        return model.by_guid(guid)
+    except RuntimeError:
+        return next(e for e in model.by_type("IfcObjectDefinition") if _version_guid(e) == guid)
 
 
 def _version_related(rel):
@@ -53297,8 +53321,8 @@ def _version_related(rel):
     found = set()
     for name, value in rel.get_info(recursive=False, include_identifier=False).items():
         if name.startswith("Related"):
-            found |= {x.GlobalId for x in (value if isinstance(value, (tuple, list)) else (value,)) if hasattr(x, "is_a") and x.is_a("IfcObjectDefinition")}
-    return found
+            found |= {_version_guid(x) for x in (value if isinstance(value, (tuple, list)) else (value,)) if hasattr(x, "is_a") and x.is_a("IfcObjectDefinition")}
+    return found - {None}
 
 
 def _version_nearest(model, e):
@@ -53312,7 +53336,7 @@ def _version_nearest(model, e):
                 continue
             seen.add(x.id())
             if x.is_a("IfcObjectDefinition"):
-                found.add(x.GlobalId)
+                found |= {_version_guid(x)} - {None}
             elif x.is_a("IfcRelationship"):
                 found |= _version_related(x)
             elif not x.is_a("IfcOwnerHistory"):
@@ -53367,10 +53391,10 @@ def _version_answer(before, after, steps, guids, entries, part=False):
     by GlobalId alone, and `guids` (the elements of a, of b, those to compare)."""
     old, new, both = guids
     given, loose = _version_steps(before, after, steps, entries) if steps is not None else ({}, {"unplaced": [], "shared": []})
-    who = lambda model, some: [_version_described(model.by_guid(g), part)[0] for g in sorted(some)]  # noqa: E731
+    who = lambda model, some: [_version_described(_version_object(model, g), part)[0] for g in sorted(some)]  # noqa: E731
     added, removed, changed = who(after, new), who(before, old), []
     for g in sorted(both):
-        x, y = before.by_guid(g), after.by_guid(g)
+        x, y = _version_object(before, g), _version_object(after, g)
         if x.is_a() != y.is_a():
             changed.append({**_version_described(y, part)[0], "attributes": [{"path": "type", "old": x.is_a(), "new": y.is_a()}]})
             continue
@@ -53413,7 +53437,8 @@ def compare_versions(a, b, *, whole=None, by_guid=False, entries=VERSION_ENTRIES
     (``by`` is ``step``), each instance added, removed or changed is brought to the nearest objects that reach it: ``step_ids`` names
     those of b and ``step_ids_removed`` those of a, and an element that differs in such an instance alone is changed with no attributes. An
     instance no object reaches is in ``unplaced``, one that more than VERSION_OWNERS reach in ``shared``. Otherwise one file is a new export
-    (``by`` is ``guid``), and there are no STEP ids; by_guid asks for that. ``dangling`` names the references to instances a file has not.
+    (``by`` is ``guid``), and there are no STEP ids; by_guid asks for that. ``dangling`` names the references to instances a file has not, and
+    ``nameless`` (1.126.0; there only when there are any) the objects without a GlobalId that can be read, which are not compared.
 
     The rows of the files are compared first, and only the elements that the changed rows can say something of are read (``read`` is
     ``part``). The whole files are read (``read`` is ``whole``, and ``why`` says for what) when a GlobalId has another STEP id (``guid``), when the
@@ -53439,6 +53464,8 @@ def compare_versions(a, b, *, whole=None, by_guid=False, entries=VERSION_ENTRIES
                     rows_a, rows_b, order, steps = _step_differences(one, two)
                     why = why or order
         objects = [{g for g, r in f.guid.items() if f.kind[r] == _STEP_OBJECT} for f in rows] if readable else None
+        if why is None and any(f.wrong(some) for f, some in ((one, rows_a), (two, rows_b))):
+            why = "unread"  # which side of the relationship an argument belongs to is not known
         if why is None:
             limit = [10 ** 12 if whole is False else max(1000, len(f.ids) // 2) for f in rows]
             try:
@@ -53452,7 +53479,7 @@ def compare_versions(a, b, *, whole=None, by_guid=False, entries=VERSION_ENTRIES
             except Exception:
                 why = "unread"
         text = lambda some: {g.decode("ascii") if isinstance(g, bytes) else g for g in some}  # noqa: E731
-        answer = None
+        answer, nameless = None, []
         if parts is not None:
             both = objects[0] & objects[1]
             try:
@@ -53463,11 +53490,15 @@ def compare_versions(a, b, *, whole=None, by_guid=False, entries=VERSION_ENTRIES
         if answer is None:
             before, after = (_version_open(x) for x in (a, b))
             if objects is None:
-                objects = [{e.GlobalId for e in m.by_type("IfcObjectDefinition")} for m in (before, after)]
+                named = [[(_version_guid(e), e) for e in m.by_type("IfcObjectDefinition")] for m in (before, after)]
+                objects = [{g for g, _e in some if g} for some in named]
+                nameless = [{"side": side, "step_id": e.id(), "type": e.is_a()} for side, some in zip("ab", named) for g, e in some if not g]
             both = objects[0] & objects[1]
             answer = _version_answer(before, after, steps, (text(objects[0] - both), text(objects[1] - both), text(both)), entries)
         answer["same"] = len(both) - answer.pop("changes")
         answer.update(_version_capped(dangling[0], VERSION_DANGLING, "dangling"))
+        if nameless:
+            answer.update(_version_capped(nameless, entries, "nameless"))
         if dangling[1] > VERSION_DANGLING:
             answer["dangling_count"] = dangling[1]
         answer["read"], answer["why"] = ("part", None) if parts is not None else ("whole", why)
