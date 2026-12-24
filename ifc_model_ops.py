@@ -14385,8 +14385,8 @@ class _Pipes:
         import ifcopenshell.util.element as el
         if self.m.schema == "IFC2X3":
             raise DataspatiumError("IFC2X3's ports have no set for their sizes (IFC4 added them)")
-        given = self.elements(op) if op.get("ids") not in (None, [], ()) else [e for c in self.RUN_CLASSES for e in self.m.by_type(c)]
-        ports, asked = {}, op.get("ids") not in (None, [], ())
+        asked, ports = op.get("ids") is not None, {}
+        given = self.elements(op) if asked else [e for c in self.RUN_CLASSES for e in self.m.by_type(c)]
         for e in given:
             if e.is_a("IfcDistributionPort"):
                 ports[e.id()] = e
@@ -14417,10 +14417,7 @@ class _Pipes:
                 self.write_measures(port, new)
                 self.touch(e)
                 sized += 1
-        if not sized:
-            raise DataspatiumError("no port gets a size: those of the %d whose shape tells it have theirs already, or say another%s" % (
-                len(ports), "; the shape does not tell it for %d" % len(untold) if untold else ""))
-        self.notes.append("%d ports got their sizes" % sized)
+        self.notes.append("%d ports got their sizes" % sized if sized else "none of the %d ports lacks a size that its drawing tells" % len(ports))
         if untold:
             self.note_once("%d ports got no size, since they are of no kind or the shape does not tell it there: %s" % (len(untold), _ifc_list([self.port_label(p) for p in untold], 5)))
 

@@ -404,7 +404,8 @@ class PortSizeTest(Case):
                     want = want if whole else {k: v for k, v in want.items() if k in outer}
                     self.assertEqual({k: round(v, 6) for k, v in got.items()}, {k: round(v, 6) for k, v in want.items()}, cs.port_label(p))
                 self.assertEqual(rule_errors(model), [])
-                refused(self, model, "no port gets a size", {"tool": "set_port_sizes", "ids": None})
+                self.assertRegex(" ".join(run(model, {"tool": "set_port_sizes", "ids": None}).notes), "none of the [0-9]+ ports lacks a size")
+                refused(self, model, "ids must be a list", {"tool": "set_port_sizes", "ids": []})
 
     def test_what_does_not_fit_is_not_said_to(self):
         model, n = self.three("IFC4")
