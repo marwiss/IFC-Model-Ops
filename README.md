@@ -167,7 +167,7 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Walls up to a roof** (1.29.0, catalogue 1.25.0): `extend_walls` takes a roof of `create_roof`, or one of its roof slabs: each
   wall reaches the highest point of the roof's underside over it and is clipped along the faces below that, as IFC clips a body
   (IfcBooleanClippingResult with an IfcHalfSpaceSolid per face), and is connected to the IfcRoof. Moved, mirrored, split or
-  merged, it is fitted under the roof again; given a height of its own, it leaves the roof.
+  merged, it is fitted under the roof again; given another height or drawn longer or shorter, it keeps the roof's cut (1.118.0); `edit_element` with `uncut` takes the cut and the roof's connection off.
   `create_wall` takes `base`, the wall's underside above or below its storey, as a basement wall that stands on the underside
   of the slab whose top is the storey.
 - **Class, templates and attributes** (1.30.0, catalogue 1.26.0): `change_class` gives building elements another class of
@@ -1143,6 +1143,20 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Upkeep by the week and use by the month** (1.116.0, catalogue 1.100.0): `recurrence` of `set_task_time` takes `WEEKLY` with `weekdays`, `MONTHLY_BY_POSITION`
   with a weekday and its `position`, such as the first Monday, and `DAILY`. The values of `set_performance_history` may be of months,
   `{"month": "2025-03", "value": 310}`; a kind has years or months, never both.
+- **Junctions** (1.117.0, catalogue 1.101.0): `create_surface_layer` makes an element as thick everywhere under a surface of triangles, such as a course in a junction or a kerb round
+  its corner, with exact quantities, and `mark_junction` marks the junction on the lines that meet in it (IfcReferent INTERSECTION).
+- **A cut wall longer and higher** (1.118.0, catalogue 1.102.0): a wall that a roof cuts keeps the cut when it is drawn longer, shorter, lower or
+  higher, with its openings, doors and windows in place. One connected to its roof is fitted under it anew; one that another program cut along
+  the roof's planes, without a connection, keeps the planes where they lie. A height or a length the cut leaves no room for is refused in words,
+  and `uncut` takes the cut off. A body cut by a bounded half space or another body is still not changed.
+- **Boreholes on the site, and pressures** (1.118.0, catalogue 1.102.0): `create_element` takes an `IfcSite` as `storey`, so that a borehole with its
+  strata needs no storey, and `set_units` takes `pressure` (Pa, kPa, MPa), the unit of a stratum's `CohesionBehaviour`
+  (IfcPressureMeasure in Pset_SolidStratumCapacity).
+- **A marking drawn anew** (1.119.0, catalogue 1.103.0): `edit_surface_feature` gives an IfcSurfaceFeature another shape in place, as when the
+  line it follows was changed; its GlobalId, its element, materials, properties and styles stay.
+- **A road that follows its line anew** (1.119.0, catalogue 1.103.0): `edit_sections` gives what is swept along an alignment other sections in
+  place, so that a road whose line was changed widens and leans where it should; its GlobalId, relations, materials and properties stay, and its
+  quantities are counted anew. `grade_terrain` takes `sections` too, for the ground under a road whose width and fall change.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

@@ -271,7 +271,7 @@ OTHER_MODEL = ("attach_fill", "rebase_coordinates", "merge_storeys", "edit_store
 # What a ref names, by the operation that made it; every other operation that gives refs makes elements.
 MAKES = {"define_type": "type", "append_type": "type", "lift_type": "type", "define_type_from_element": "type", "create_building": "building", "copy_building": "building",
          "create_terrain": "terrain", "create_property_line": "annotation", "create_drawing": "annotation", "create_phase": "phase",
-         "create_site": "site", "create_grid": "grid", "create_dimension": "annotation", "create_line": "annotation", "create_surface_feature": "element", "create_pavement": "element", "split_along": "element", "array_along": "element", "create_spatial": "spatial",
+         "create_site": "site", "create_grid": "grid", "create_dimension": "annotation", "create_line": "annotation", "create_surface_feature": "element", "create_pavement": "element", "split_along": "element", "array_along": "element", "create_surface_layer": "element", "create_spatial": "spatial",
          "create_group": "group", "create_port": "port", "create_work_schedule": "schedule", "copy_work_schedule": "schedule", "create_task": "phase",
          "create_cost_schedule": "cost_schedule", "create_cost_item": "cost_item", "create_context": "context",
          "create_work_calendar": "calendar", "create_alignment": "alignment",
@@ -286,7 +286,7 @@ TAKES_BY_OPERATION = {("cut_terrain", "id"): ("terrain",), ("grade_terrain", "id
                       ("edit_type", "id"): ("type",), ("create_building", "site"): ("site", "spatial"), ("create_grid", "container"): ("site", "building", "spatial"),
                       ("create_grid", "storeys"): (), ("edit_grid", "grid"): ("grid",),
                       ("create_dimension", "container"): ("site", "building", "spatial"),
-                      ("create_spatial", "parent"): ("site", "building", "spatial"), ("create_surface_feature", "element"): ("element",), ("create_line", "element"): ("site", "building", "spatial", "element", "alignment"),
+                      ("create_spatial", "parent"): ("site", "building", "spatial"), ("create_surface_feature", "element"): ("element",), ("edit_surface_feature", "id"): ("element",), ("edit_sections", "id"): ("element",), ("create_line", "element"): ("site", "building", "spatial", "element", "alignment"),
                       ("set_group", "ids"): ("element", "terrain", "spatial", "port"), ("add_to_assembly", "whole"): ("element",),
                       ("create_group", "ids"): ("element", "terrain", "spatial", "group", "port"), ("create_group", "parent"): ("group",),
                       ("create_group", "spatial"): ("site", "building", "spatial"), ("create_group", "origin_port"): ("port",),
