@@ -61,9 +61,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   (installed as `ifc_model_ops.json` beside the module), which `ifc_model_ops.catalogue()` reads. It has no dependencies: install
   IfcOpenShell yourself (the core is tested with 0.9.0.post1 and 0.9.1). Lock a tag, for example with uv:
 
-      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.122.0"
+      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.123.0"
 
-  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.122.0"`. The licence's attribution
+  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.123.0"`. The licence's attribution
   (below) applies to every program that installs it.
 - **A material's class** (1.8.0, catalogue 1.4.0): `set_classification` and `remove_classification` take `materials`, the names
   of the model's materials, beside `ids` or instead of them. IfcRelAssociatesClassification relates no resource, and
@@ -610,7 +610,7 @@ for every program that models through them: buttons and the mouse, code and AI, 
   cross, at their nearest ends or those `ends` names; more than two are joined at every corner where two of them meet. A mitred end is
   the wall's own profile, an IfcArbitraryClosedProfileDef of its four corners, and the joint an IfcRelConnectsPathElements whose
   Description is MITRE or BUTT, so that a wall edited later is joined the same way again. Walls whose lines meet are still joined as
-  before without it: a corner at right angles butt, one at another angle as drawn.
+  before without it: a corner at right angles butt, one at another angle mitred (1.123.0; as drawn before).
 - **A mitred end that does not move stays mitred** (1.57.0): `edit_element`, `split_wall`, `merge_walls`, `extend_walls`, `edit_type` and
   `mirror_elements` keep how a wall's end is cut, Bonsai's too, where the end's point and the wall's direction stay, along the new faces
   when the thickness changes; an end that moves is cut square, with a note. The base quantities take such a wall by its middle plane.
@@ -1146,6 +1146,7 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Junctions** (1.117.0, catalogue 1.101.0): `create_surface_layer` makes an element as thick everywhere under a surface of triangles, such as a course in a junction or a kerb round
   its corner, with exact quantities, and `mark_junction` marks the junction on the lines that meet in it (IfcReferent INTERSECTION).
   With `underside` (1.122.0, catalogue 1.106.0), the points below the surface's, its sides slope as the courses of the road beside it do.
+  `edit_surface_layer` (1.123.0, catalogue 1.107.0) gives such an element another surface in place, with its GlobalId, properties and pavement kept.
 - **A cut wall longer and higher** (1.118.0, catalogue 1.102.0): a wall that a roof cuts keeps the cut when it is drawn longer, shorter, lower or
   higher, with its openings, doors and windows in place. One connected to its roof is fitted under it anew; one that another program cut along
   the roof's planes, without a connection, keeps the planes where they lie. A height or a length the cut leaves no room for is refused in words,
@@ -1171,6 +1172,15 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **One set of a name after a merge** (1.122.0): an object or a type both files have gets one property or quantity set of each name from
   `merge_models`, with the chosen side's value for each property and those only the other side has. What is left out is in the report's `lost` or
   `lost_base` with its `property`, `value` and `kept_value`, and the merge's own check refuses two sets of a name.
+- **Curved walls under a roof** (1.123.0, catalogue 1.107.0): `extend_walls` takes a curved wall up to a slab or under a roof, whose faces cut
+  it as they cut a straight one, with the highest and the lowest point of the underside over it, and its quantities, exact. It is fitted
+  again when it moves, gets another arc or thickness, is bent or made straight. One across a valley is refused. A cladding on such a wall ends level.
+- **Volumes along a line beside a cylinder** (1.123.0): `volumes_along` draws cylinders and cones of CSG as `compute_quantities` measures them, so
+  that a right volume is no longer told as wrong.
+- **Holes in what is swept along a line** (1.123.0): what an IfcBooleanResult cuts out of an IfcSectionedSolidHorizontal gets its right volume and
+  shape, which IfcOpenShell 0.9.0 gives wrong; where the faces do not close, the volume is not written and a note says so.
+- **Corners at any angle** (1.123.0): two upright straight walls that meet at another angle than a right one are mitred by themselves, and one that
+  ends against another's side is cut along its face, so that they neither overlap nor leave a gap. Files are changed only where walls are joined anew.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
@@ -1227,7 +1237,7 @@ alone. Its tools:
 example with Claude Code `claude mcp add ifc-model-ops -- ifc-model-ops-mcp` where the package is installed, or without
 installing it:
 
-    uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.122.0" ifc-model-ops-mcp
+    uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.123.0" ifc-model-ops-mcp
 
 Errors, in both, are objects `{code, message, step, field, hint}`. `code` is one of `validation_error`, `unknown_operation`,
 `limit_exceeded` (a limit of the catalogue, named in the hint), `not_found`, `model_error`, `already_applied`, `invalid_path`,

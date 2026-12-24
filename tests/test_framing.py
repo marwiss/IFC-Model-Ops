@@ -260,7 +260,7 @@ class FramingTest(unittest.TestCase):
             with self.subTest(schema):
                 model = house(schema)
                 w = run(model, dict(wall((4, 0), (0, 4)), thickness=0.12, height=2.5, through=[c, c])).refs["new-1"]
-                cut = core.ChangeSet(model)  # a file's own: extend_walls takes straight walls
+                cut = core.ChangeSet(model)  # a plane of its own
                 n = [math.sin(math.radians(10)) * k for k in (math.cos(1), math.sin(1))] + [math.cos(math.radians(10))]
                 cut.set_wall_planes(cut.wall_form(w), roofs=[([0.0, 0.0, cut.u(2.9)], n)])
                 least = min(v[2] for v in measure(w)[1] if v[2] > 1)

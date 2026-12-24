@@ -42,7 +42,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.122.0"
+__version__ = "1.123.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1267,6 +1267,7 @@ OPERATION_FIELDS = {
     "mark_junction": "part lines(alignment distance)",
     "edit_surface_feature": "id faces length name:200 description:200",
     "edit_sections": "id sections(distance outline holes)",
+    "edit_surface_layer": "id surface(points triangles) thickness underside length",
 }
 # ---- the operations' fields: end ----
 
@@ -2145,22 +2146,27 @@ class _WallForms:
         """Whether one of the walls leans or curves, so that the joins of upright boxes do not take it."""
         return any(f is not None and (f["arc"] is not None or f["slant"] != 0.0) for f in (self.wall_ends(w) for w in walls))
 
+    def ends_read(self, *walls):
+        """Whether the bodies of the walls are of a form whose ends are cut at any angle (wall_form)."""
+        return all(self.wall_ends(w) is not None for w in walls)
+
     def join_ends(self, e1, e2, cos, done):
-        """join_l for two ends (cos of the angle between them) where a wall leans or curves, where one has ends cut at an angle, or where
-        the pair was joined with a kind of its own (note_kind) or is drawn mitred: that kind, else butt, the thicker and then the longer
-        running through. True when it joined them; False leaves them to join_l."""
+        """join_l for two ends (cos of the angle between them) where a wall leans or curves, where one has ends cut at an angle, where
+        the pair was joined with a kind of its own (note_kind) or is drawn mitred, or where two upright straight walls meet at another
+        angle than a right one: the kind they had, else a mitre for the last (1.123.0), so that neither ends in a long wedge, and for the
+        others butt, the thicker and then the longer running through. True when it joined them; False leaves them to join_l."""
         (w1, k1), (w2, k2) = e1, e2
         kept = self.join_kinds.get(frozenset((w1["id"], w2["id"])))
         if kept is None and self.drawn_mitred(w1, k1) and self.drawn_mitred(w2, k2):
             kept = ("mitre", None)
         special = self.special_ends(w1, w2)
-        square = cos <= self.JOIN_RIGHT and None not in (self.wall_ends(w1), self.wall_ends(w2)) and (w1["box"] is None or w2["box"] is None)
-        if kept is None and not special and not square:
+        skew = cos > self.JOIN_RIGHT and not special  # two straight, upright walls at another angle than a right one (1.123.0)
+        if kept is None and not special and (not self.ends_read(w1, w2) or not skew and w1["box"] is not None and w2["box"] is not None):
             return False
         first, second = sorted((e1, e2), key=lambda e: (-round(e[0]["t"], 6), -round(e[0]["len"], 6), e[0]["id"]))
         if kept is not None and kept[1] == second[0]["id"]:
             first, second = second, first
-        kind = kept[0] if kept is not None else "butt"
+        kind = kept[0] if kept is not None else "mitre" if skew else "butt"
         cut = self.meet_ends(first, second, kind)
         if not cut and kept is None:  # where one all but continues the other, no wall runs through the other: they are mitred
             kind = "mitre"
@@ -2191,12 +2197,12 @@ class _WallForms:
         return abs(o[0] * u[0] + o[1] * u[1])
 
     def join_tee(self, end, a, a_type, cos, done):
-        """abut for an end where either wall leans or curves, where the abutting wall has an end cut at an angle, or where join_walls'
-        tee joined them (note_kind): the end is cut along the face it comes to, at any angle. False leaves it to abut."""
+        """abut for an end where either wall leans or curves, where the abutting wall has an end cut at an angle, where join_walls' tee
+        joined them (note_kind), or where they meet at another angle than a right one (1.123.0): the end is cut along the face it comes to, at any angle. False leaves it to abut."""
         b, k = end
         pair = frozenset((a["id"], b["id"]))
         kept, special = pair in self.join_kinds, self.special_ends(a, b)
-        if not kept and not special and not (cos <= self.JOIN_RIGHT and b["box"] is None and None not in (self.wall_ends(a), self.wall_ends(b))):
+        if not kept and not special and (not self.ends_read(a, b) or cos <= self.JOIN_RIGHT and b["box"] is not None):
             return False
         cut = self.meet_ends(end, (a, 1), "tee")
         if cut:
@@ -2657,10 +2663,37 @@ class _WallForms:
                 "end": at(arc["a0"] + arc["sweep"]), "thickness": abs(arc["left"] - arc["right"]) * s, "height": form["height"] * s,
                 "off": arc["sign"] * (arc["r"] - (arc["left"] + arc["right"]) / 2.0) * s, "length": abs(arc["sweep"]) * arc["r"] * s}
 
-    def edit_arc_wall(self, wall, f, op, mirror=False, fit=None, dry=False):
+    def kept_roof(self, wall, op):
+        """(roof, own top) of a wall that is made straight or curved, to fit it under the roof again (follow_roof; 1.123.0); (None, None) for
+        one that no roof it is connected to cuts, which is taken when it is given a height or uncut."""
+        if not self.wall_clips(wall):
+            return None, None
+        roof = self.reached_roof(wall)
+        if roof is not None:
+            return roof, self.own_top(wall)
+        if op.get("height") is None and op.get("uncut") is not True:
+            raise DataspatiumError("wall %s is cut by a roof it is not connected to, so the cut cannot follow another form: connect it with extend_walls first, or give height too" % self.element_label(wall))
+        return None, None
+
+    def arc_cuts(self, wall, f, clips, start, end, through, mirror):
+        """carried_cuts for a curved wall (1.123.0): the planes go with it when it is moved as it stands; refused when its arc changes."""
+        def seen(a, b, p):  # a point seen from a chord
+            n = math.dist(a, b)
+            u, d = ((b[0] - a[0]) / n, (b[1] - a[1]) / n), (p[0] - a[0], p[1] - a[1])
+            return n, d[0] * u[0] + d[1] * u[1], d[1] * u[0] - d[0] * u[1]
+        if mirror or math.dist(seen(f["start"], f["end"], f["through"]), seen(start, end, through)) > 0.0005:
+            raise DataspatiumError("wall %s is cut by a roof it is not connected to, so where the cut goes when its arc changes is not known: move it as it stands with transform_elements, connect it with extend_walls, or give uncut true to take the cut off"
+                                   % self.element_label(wall))
+        n = math.dist(f["start"], f["end"])
+        u = ((f["end"][0] - f["start"][0]) / n, (f["end"][1] - f["start"][1]) / n)
+        chord = [[u[0], u[1], 0.0], [-u[1], u[0], 0.0], [0.0, 0.0, 1.0], [self.u(f["start"][0]), self.u(f["start"][1]), f["z"]]]
+        back = _cs_compose(_cs_invert(chord), f["rel"])  # from the wall's old coordinates to those of its chord, which are its new ones
+        return [(_cs_at(back, q), _cs_turn(back, n)) for q, n in clips]
+
+    def edit_arc_wall(self, wall, f, op, mirror=False, fit=None, dry=False, fitted=False, strict=True):
         """edit_wall on a curved wall (arc_frame): start, through and end draw its arc anew; an end moved alone keeps how far the arc
         turns; thickness, height and type as a straight wall's. Its openings keep their distance along the arc from its start (mirrored,
-        from its end)."""
+        from its end). One that a roof cuts keeps the cut as a straight one does (edit_wall; 1.123.0)."""
         if op.get("straight") is True:  # catalogue 1.50.0
             return self.straighten_wall(wall, f, op)
         given = {k: _cs_xy(op[k], k) for k in ("start", "through", "end") if op.get(k) is not None}
@@ -2682,6 +2715,19 @@ class _WallForms:
         _, radius, _, sweep = self.arc_of(start, end, through, thickness)
         length, moving = radius * abs(sweep), bool(given)
         form = f["form"]
+        clips, uncut, explicit = self.wall_clips(wall), op.get("uncut") is True, op.get("height") is not None
+        roof, kept = self.reached_roof(wall) if clips else None, bool(clips) and not uncut and not fitted
+        own = self.own_top(wall) if kept else None
+        carried = self.arc_cuts(wall, f, clips, start, end, through, mirror) if kept and moving and roof is None else None
+        refit = bool(clips) and (uncut or (explicit and fitted) or (moving and roof is not None))
+        if kept and not refit:
+            drawn = self.arc_local(start, end, through, thickness, off) if moving or abs(thickness - f["thickness"]) > 1e-9 else form["arc"]
+            peak, low = self.cut_extent(dict(form, arc=drawn, base=foot), clips if carried is None else carried)
+            if drop and low < min(self.MIN_WALL, self.cut_extent(form, clips)[1] - 1e-6) and (strict or dry):
+                raise DataspatiumError("the roof's cut would come down to %.4g m above the foot of wall %s; keep the wall where the cut lies higher, or give uncut true to take the cut off"
+                                       % (low, self.element_label(wall)))
+            if explicit:
+                self.under_cut(wall, height, max(peak, f["height"] - (foot - form["base"]) * self.scale if drop else f["height"]), peak, roof)
         openings = []
         for rel in getattr(wall, "HasOpenings", None) or ():
             o = rel.RelatedOpeningElement
@@ -2699,6 +2745,8 @@ class _WallForms:
             openings.append((o, x0, x1 - x0, z0))
         if dry:
             return
+        if refit:
+            self.unclip(wall)
         self.moving_wall(wall)
         self.unjoin(wall)
         form = self.wall_form(wall)
@@ -2712,6 +2760,8 @@ class _WallForms:
             self.set_foot(form["item"], foot)
         rep, axis = next((r, i) for r in wall.Representation.Representations if (r.RepresentationIdentifier or "") == "Axis" for i in r.Items)
         self.replace_item(rep, axis, self.arc_curve(arc["c"], arc["r"], arc["a0"], arc["sweep"]))
+        if carried is not None and any(math.dist(a, b) > 1e-9 for was, now in zip(clips, carried) for a, b in zip(was, now)):
+            self.set_wall_planes(self.wall_form(wall), roofs=carried)
         for o, x0, width, z in openings:
             self.set_arc_opening(o, arc, x0, width, z)
             self.touch(o)
@@ -2719,6 +2769,8 @@ class _WallForms:
             self.untype(wall)
             self.give_type(wall, typ, "AXIS2", "POSITIVE", off - thickness / 2.0)
         self.touch(wall)
+        if refit and roof is not None and not fitted:
+            self.follow_roof(wall, roof, height, own, uncut, explicit, not mirror and self.on_wall_line(f, start, end), False, strict)
 
     def arc_opening(self, arc, offset, width, z):
         """Where an opening in a curved wall lies (arc_form): its matrix in the wall's coordinates, x along the tangent at its middle, y to
@@ -2779,6 +2831,26 @@ class _WallForms:
         cross = lambda p, q: p[0] * q[1] - p[1] * q[0]
         return abs(R * R * (rt - rf) + cross(at(R, rt), at(L, lt)) - L * L * (lt - lf) + cross(at(L, lf), at(R, rf))) / 2.0
 
+    def arc_mean_height(self, form):
+        """The mean height (file units) of a curved wall under the planes that cut it: along circles through it exactly, between the places
+        where one plane takes over from another, and across it by Gauss's rule."""
+        arc, z0 = form["arc"], form["base"]
+        grads = [(-n[0] / n[2], -n[1] / n[2], _cs_plane_z(q, n, 0.0, 0.0) - z0) for q, n in form["roofs"]] + [(0.0, 0.0, form["height"])]
+        c, a0, sign, total, whole = arc["c"], arc["a0"], arc["sign"], 0.0, 0.0
+        for x, weight in ((-math.sqrt(0.6), 5.0), (0.0, 8.0), (math.sqrt(0.6), 5.0)):
+            share = (1.0 + x) / 2.0
+            r = arc["right"] + (arc["left"] - arc["right"]) * share
+            lo, hi = (v[0] + (v[1] - v[0]) * share for v in (arc["from"], arc["to"]))
+            marks = [lo, hi] + [a for i, g in enumerate(grads) for h in grads[:i] for a in self.plane_meets(arc, r, g[2] - h[2], g[0] - h[0], g[1] - h[1]) if lo < a < hi]
+            marks.sort()
+            z = lambda g, a: g[2] + g[0] * (c[0] + r * math.cos(a0 + sign * a)) + g[1] * (c[1] + r * math.sin(a0 + sign * a))  # noqa: E731, B023
+            for a, b in zip(marks, marks[1:]):
+                g = min(grads, key=lambda g: z(g, (a + b) / 2.0))  # noqa: B023
+                t0, t1 = a0 + sign * a, a0 + sign * b
+                total += weight * r * ((g[2] + g[0] * c[0] + g[1] * c[1]) * (b - a) + sign * r * (g[0] * (math.sin(t1) - math.sin(t0)) - g[1] * (math.cos(t1) - math.cos(t0))))
+            whole += weight * r * (hi - lo)
+        return total / whole
+
     def qto_arc_wall(self, wall, form):
         """qto_wall for a curved wall: Length along the middle between its faces, the areas and volumes exact, and an opening's as the
         strip it cuts across the curved body."""
@@ -2786,8 +2858,10 @@ class _WallForms:
         height, width = form["height"] * s, abs(arc["left"] - arc["right"]) * s
         foot = self.arc_area(arc) * s * s
         side = foot / width * height
+        if form["roofs"]:
+            side = foot / width * self.arc_mean_height(form) * s
         values = {"Length": ("length", foot / width), "Width": ("length", width), "Height": ("length", height),
-                  "GrossFootprintArea": ("area", foot), "GrossSideArea": ("area", side), "GrossVolume": ("volume", foot * height)}
+                  "GrossFootprintArea": ("area", foot), "GrossSideArea": ("area", side), "GrossVolume": ("volume", side * width)}
         low, high = sorted((arc["left"] * s, arc["right"] * s))
         under = lambda r, x: x * math.sqrt(r * r - x * x) / 2.0 + r * r * math.asin(x / r) / 2.0
         cut = through = 0.0
@@ -2809,7 +2883,7 @@ class _WallForms:
             cut += strip * max(0.0, min(z1, box[3]) - max(z0, box[2])) * s
             if box[2] <= z0 + 1e-9 and box[3] >= z1 - 1e-9:
                 through += strip
-        values.update({"NetFootprintArea": ("area", foot - through), "NetSideArea": ("area", side - cut / width), "NetVolume": ("volume", foot * height - cut)})
+        values.update({"NetFootprintArea": ("area", foot - through), "NetSideArea": ("area", side - cut / width), "NetVolume": ("volume", side * width - cut)})
         return values
 
     def qto_lean_wall(self, wall, form):
@@ -3224,9 +3298,12 @@ class _SolidForms:
         clipped by planes that all hold for the whole of it. All faces where the lowest of the planes is the underside there."""
         from shapely.geometry import MultiPoint, Polygon
         form, inv = f["form"], _cs_invert(_cs_placement(wall.ObjectPlacement))
-        foot = [(form["lo"][0], form["y0"]), (form["hi"][0], form["y0"]), (form["hi"][1], form["y1"]), (form["lo"][1], form["y1"])]
-        lean = math.tan(form["slant"]) * form["height"]
-        foot = MultiPoint(foot + [(x, y + lean) for x, y in foot]).convex_hull
+        if form["arc"] is not None:
+            foot = Polygon(self.arc_outline(form["arc"])).buffer(0)
+        else:
+            foot = [(form["lo"][0], form["y0"]), (form["hi"][0], form["y0"]), (form["hi"][1], form["y1"]), (form["lo"][1], form["y1"])]
+            lean = math.tan(form["slant"]) * form["height"]
+            foot = MultiPoint(foot + [(x, y + lean) for x, y in foot]).convex_hull
         over = []
         for i, (_, outline) in enumerate(faces):
             face = Polygon([_cs_at(inv, (x, y, 0.0))[:2] for x, y in outline])
@@ -3241,6 +3318,8 @@ class _SolidForms:
         own = sorted({i for i, _ in over})
         if lowest(own):
             return own
+        if form["arc"] is not None:
+            raise DataspatiumError("the curved wall #%d crosses a valley of roof #%d, where it would need a notch: draw it as two walls that meet at the valley" % (wall.id(), roof.id()))
         raise DataspatiumError("wall #%d crosses a valley of roof #%d, where it would need a notch: split it at the valley first (split_wall)" % (wall.id(), roof.id()))
 
 
@@ -3897,12 +3976,15 @@ class _SolidForms:
 
     @staticmethod
     def solid_volume(e):
-        """The volume in m³ of an element's body less its openings, as IfcOpenShell's geometry kernel makes it; None when it makes none."""
+        """The volume in m³ of an element's body less its openings, as IfcOpenShell's geometry kernel makes it; None when it makes none, or
+        when what is cut out of a solid along an alignment leaves faces that do not close (1.123.0)."""
         import ifcopenshell.geom
         settings = ifcopenshell.geom.settings()
         try:
-            made = ifcopenshell.geom.create_shape(settings, e)  # held while its geometry is read
-            return _mesh_volume(*_kernel_mesh(made.geometry, _solids_along(e.file))) * _kernel_scale(e) ** 3
+            of, x = _by_itself(e)
+            made = ifcopenshell.geom.create_shape(settings, x)  # held while its geometry is read
+            mesh = _kernel_mesh(made.geometry, _solids_along(of))
+            return _mesh_volume(*mesh) * _kernel_scale(e) ** 3 if x is e or not _mesh_open(*mesh) else None
         except Exception:
             return None
 
@@ -7972,9 +8054,7 @@ class _FormsBack:
             raise DataspatiumError("start and end are the same point")
         if (op["slant"] if op.get("slant") is not None else f["slant"]) != 0:
             raise DataspatiumError("a curved wall stands upright; slant is for a straight wall")
-        clips = self.wall_clips(wall)
-        if clips and op.get("height") is None:
-            raise DataspatiumError("wall %s is fitted under a roof, and a curved wall is not: give height too" % label)
+        roof, own = self.kept_roof(wall, op)
         thickness, typ = self.edit_thickness(wall, op, "wall", f["thickness"])
         foot, drop, height = self.new_foot(wall, f, op)
         _, radius, _, sweep = self.arc_of(start, end, through, thickness)
@@ -7995,8 +8075,7 @@ class _FormsBack:
                     raise DataspatiumError("openings %s and %s would overlap in the curved wall; move or resize one first with edit_element" % (self.element_label(other), self.element_label(o)))
             placed.append((o, at, width, z0, z1))
         arc = self.arc_local(start, end, through, thickness, f["off"] * self.scale)
-        if clips:
-            self.unclip(wall)
+        self.unclip(wall)
         self.moving_wall(wall)
         self.unjoin(wall)
         form = self.wall_form(wall)
@@ -8021,6 +8100,8 @@ class _FormsBack:
             self.untype(wall)
             self.give_type(wall, typ, "AXIS2", "POSITIVE", f["off"] * self.scale - thickness / 2.0)
         self.touch(wall)
+        if roof is not None:
+            self.follow_roof(wall, roof, height, own, op.get("uncut") is True, op.get("height") is not None, True, False, True)
 
     def straighten_wall(self, wall, f, op):
         """edit_element's straight on a curved wall (arc_frame): the wall runs straight from its start to its end, or to those given, with its
@@ -8051,6 +8132,8 @@ class _FormsBack:
                 if at < a + w - 0.001 and a < at + width - 0.001 and z0 < b1 - 0.001 and b0 < z1 - 0.001:
                     raise DataspatiumError("openings %s and %s would overlap in the shorter, straight wall; move or resize one first with edit_element" % (self.element_label(other), self.element_label(o)))
             placed.append((o, at, width, z0, z1))
+        roof, own = self.kept_roof(wall, op)
+        self.unclip(wall)
         self.moving_wall(wall)
         self.unjoin(wall)
         form = self.wall_form(wall)
@@ -8076,6 +8159,8 @@ class _FormsBack:
             self.untype(wall)
             self.give_type(wall, typ, "AXIS2", "POSITIVE", off - thickness / 2.0)
         self.touch(wall)
+        if roof is not None:
+            self.follow_roof(wall, roof, height, own, op.get("uncut") is True, op.get("height") is not None, True, False, True)
 
 
 class _Calendars:
@@ -12507,19 +12592,23 @@ class _Alignments:
         self.redraw(e.Representation, [self.swept_body(line, new, self.full_label(e))])
         self.counted_anew(e)
         self.touch(e)
+        self.markings_left(e, label)
+        self.notes.append("%s was drawn anew with %d sections from %g to %g m along the line" % (label, len(sections), start, end))
+
+    def markings_left(self, e, label):
+        """The note that an element drawn anew has markings (IfcSurfaceFeature), which lie where it lay before."""
         lies = len(self.surface_features_of(e))
         if lies:
             self.note_once("%d marking%s on %s lie%s where %s lay before; draw %s anew with edit_surface_feature" % (
                 (lies, "", label, "s", "it", "it") if lies == 1 else (lies, "s", label, "", "they", "them")))
-        self.notes.append("%s was drawn anew with %d sections from %g to %g m along the line" % (label, len(sections), start, end))
 
-    def counted_anew(self, e):
+    def counted_anew(self, e, given=()):
         """The quantities of an element's base quantities that its new shape does not give (base_quantities writes the others) are of the old one,
-        and are taken away with a note; a set it shares with others is left alone."""
+        and are taken away with a note, but for those given, which are written; a set it shares with others is left alone."""
         name, method = next(((n, m) for c, n, m in self.QUANTITIES if e.is_a(c)), (None, None))
         if name is None:
             return
-        now = {k.lower() for k in self.qto_props(name, getattr(self, method)(e) or {})}
+        now = {k.lower() for k in self.qto_props(name, getattr(self, method)(e) or {})} | {k.lower() for k in given}
         for rel in self.qto_rels(e, name):
             old = [q.Name for q in rel.RelatingPropertyDefinition.Quantities or () if q.Name.lower() not in now]
             if old and len(rel.RelatedObjects) == 1:
@@ -23405,6 +23494,11 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
 
     Since 1.122.0 (catalogue 1.106.0):
         create_surface_layer {underside}: the points of the layer's underside, one for each of the surface's, so that its sides slope.
+
+    Since 1.123.0 (catalogue 1.107.0):
+        extend_walls takes curved walls, to a slab and under a roof, and edit_element keeps a roof's cut on them; walls that meet at another
+            angle than a right one are mitred by themselves.
+        edit_surface_layer {id, surface, thickness, underside, length}: another surface for what create_surface_layer made, in place.
     """
 
     CREATES = ("create_wall", "create_line", "create_surface_feature", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "create_pavement", "split_along", "create_surface_layer", "array_along", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
@@ -29292,7 +29386,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             raise DataspatiumError("wall %s has no roof's cut to take off; leave uncut null" % self.element_label(wall))
         curved = self.arc_frame(wall)
         if curved is not None:
-            return self.edit_arc_wall(wall, curved, op, mirror, fit, dry)
+            return self.edit_arc_wall(wall, curved, op, mirror, fit, dry, fitted, strict)
         if op.get("straight") is True:
             raise DataspatiumError("wall %s is straight already" % self.element_label(wall))
         f = self.wall_frame(wall)
@@ -29437,11 +29531,17 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         for p in self.parts_of(wall) if moving else ():  # its cladding and framing stand somewhere else now (1.76.0)
             if self.placed_in(p, wall):
                 self.touch(p)
-        if uncut and roof is not None:
+        if (uncut or refit) and roof is not None and not fitted:
+            self.follow_roof(wall, roof, height, own, uncut, explicit, not mirror and not leaning and self.on_wall_line(f, start, end), leaning, strict)
+
+    def follow_roof(self, wall, roof, height, own, uncut, explicit, along, leaning, strict):
+        """The end of edit_wall for a wall whose cut under a roof was taken off to draw it anew: fitted under the roof again, with the height
+        it is given or had (own_top), or, with uncut, let go from it."""
+        if uncut:
             self.connect_to(wall, None)
             self.notes.append("the roof's cut was taken off wall #%d, so it no longer follows roof #%d; extend it to the roof again with extend_walls" % (wall.id(), roof.id()))
-        elif refit and roof is not None and not fitted:
-            along, fits = not mirror and not leaning and self.on_wall_line(f, start, end), False
+        else:
+            fits = False
             try:
                 self.fit_to_roof(wall, roof)
                 fits = True
@@ -29451,7 +29551,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 self.connect_to(wall, None)
                 self.notes.append("wall #%d no longer fits under roof #%d (%s), so it keeps the height of its highest point without the roof's cut" % (wall.id(), roof.id(), e))
             if fits and (explicit or own is not None):
-                peak = self.wall_frame(wall)["height"]
+                peak = (self.arc_frame(wall) or self.wall_frame(wall))["height"]
                 if explicit:
                     self.under_cut(wall, height, peak, peak, roof)
                 self.keep_top(wall, height if explicit else own)
@@ -30254,15 +30354,15 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         for w in walls:
             if self.edit_kind(w) != "wall":
                 raise DataspatiumError("%s #%d %r is not a wall: extend_walls extends walls" % (w.is_a(), w.id(), _ifc_text(getattr(w, "Name", None)) or ""))
-            f = self.wall_frame(w)
+            f = self.arc_frame(w) or self.wall_frame(w)
             B = _cs_compose(_cs_compose(_cs_invert(f["S"]), P), _cs_axes(g["item"].Position))  # the slab's body in the wall's storey
             under = B[3][2]
             T = _cs_compose(_cs_invert(f["S"]), _cs_placement(self.container(slab).ObjectPlacement))
             outline = [(q[0] * self.scale, q[1] * self.scale) for q in (_cs_at(T, (x / self.scale, y / self.scale, 0.0)) for x, y in g["outline"])]
-            mid = ((f["start"][0] + f["end"][0]) / 2.0, (f["start"][1] + f["end"][1]) / 2.0)
+            mid = f.get("through") or ((f["start"][0] + f["end"][0]) / 2.0, (f["start"][1] + f["end"][1]) / 2.0)
             if not _cs_in_or_near(outline, mid, f["thickness"] / 2.0 + 0.001):
                 raise DataspatiumError("wall #%d does not stand under slab #%d" % (w.id(), slab.id()))
-            height = (under - f["z"] - f["base"]) * self.scale
+            height = (under - f["z"] - f["form"]["base"]) * self.scale
             if height < self.MIN_WALL:
                 raise DataspatiumError("slab #%d does not lie above wall #%d: its underside is %.4g m above the wall's base" % (slab.id(), w.id(), height))
             plan.append((w, height))
@@ -30363,6 +30463,60 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                     points.append((x, y))
         return max(under(x, y) for x, y in points), min(under(x, y) for x, y in corners)
 
+    @staticmethod
+    def plane_meets(arc, r, a, b, c):
+        """Where a + b x + c y is 0 on the circle of radius r about a curved wall's centre (arc_form), as angles along the wall from its
+        start; the two places where a plane through the centre's axis is met at right angles come from that plane turned."""
+        k, size = -(a + b * arc["c"][0] + c * arc["c"][1]), r * math.hypot(b, c)
+        if size < 1e-12 or abs(k) > size:
+            return []
+        way, open_ = math.atan2(c, b), math.acos(max(-1.0, min(1.0, k / size)))
+        mid = abs(arc["sweep"]) / 2.0
+        return [mid + math.remainder(arc["sign"] * (t - arc["a0"]) - mid, 2.0 * math.pi) for t in (way - open_, way + open_)]
+
+    def arc_heights(self, arc, grads):
+        """under_planes for a curved wall's foot (arc_form), exactly: the planes are looked at in its corners, where they are highest and
+        lowest along its faces, and where two or three of them meet over it."""
+        from itertools import combinations
+        c, a0, sign = arc["c"], arc["a0"], arc["sign"]
+        at = lambda r, a: (c[0] + r * math.cos(a0 + sign * a), c[1] + r * math.sin(a0 + sign * a))  # noqa: E731
+        under = lambda p: min(g[2] + g[0] * p[0] + g[1] * p[1] for g in grads)  # noqa: E731
+        points = []
+        for i, r in enumerate((arc["right"], arc["left"])):
+            lo, hi = arc["from"][i], arc["to"][i]
+            spots = [lo, hi]
+            for a, b, _ in grads:
+                spots += self.plane_meets(arc, r, b * c[0] - a * c[1], -b, a)  # along the slope from the centre: the highest and the lowest
+            for g, h in combinations(grads, 2):
+                spots += self.plane_meets(arc, r, g[2] - h[2], g[0] - h[0], g[1] - h[1])
+            points += [at(r, a) for a in spots if lo - 1e-12 <= a <= hi + 1e-12]
+        for ends in (arc["from"], arc["to"]):
+            p, q = at(arc["right"], ends[0]), at(arc["left"], ends[1])
+            for g, h in combinations(grads, 2):
+                d0, d1 = (g[2] - h[2] + (g[0] - h[0]) * x + (g[1] - h[1]) * y for x, y in (p, q))
+                if d0 * d1 < 0:
+                    points.append((p[0] + d0 / (d0 - d1) * (q[0] - p[0]), p[1] + d0 / (d0 - d1) * (q[1] - p[1])))
+        low_r, high_r, mid = min(arc["left"], arc["right"]), max(arc["left"], arc["right"]), abs(arc["sweep"]) / 2.0
+        for g, h, k in combinations(grads, 3):
+            a11, a12, b1, a21, a22, b2 = g[0] - h[0], g[1] - h[1], h[2] - g[2], g[0] - k[0], g[1] - k[1], k[2] - g[2]
+            det = a11 * a22 - a12 * a21
+            if abs(det) < 1e-12:
+                continue
+            p = (b1 * a22 - a12 * b2) / det, (a11 * b2 - a21 * b1) / det
+            r = math.dist(p, c)
+            if low_r <= r <= high_r:
+                a, share = mid + math.remainder(sign * (math.atan2(p[1] - c[1], p[0] - c[0]) - a0) - mid, 2.0 * math.pi), (r - arc["right"]) / (arc["left"] - arc["right"])
+                if arc["from"][0] + (arc["from"][1] - arc["from"][0]) * share <= a <= arc["to"][0] + (arc["to"][1] - arc["to"][0]) * share:
+                    points.append(p)
+        zs = [under(p) for p in points]
+        return max(zs), min(zs)
+
+    def foot_heights(self, form, grads):
+        """(the highest, the lowest) point of the underside that planes (under_planes' grads) make over a wall's foot (wall_form)."""
+        if form["arc"] is not None:
+            return self.arc_heights(form["arc"], grads)
+        return self.under_planes([(form["lo"][0], form["y0"]), (form["hi"][0], form["y0"]), (form["hi"][1], form["y1"]), (form["lo"][1], form["y1"])], grads)
+
     def cut_extent(self, form, planes):
         """(the highest, the lowest) point that the planes of a wall's cut (wall_clips) let it have over its foot, in metres above its foot
         (1.118.0). form: wall_form's, or as the wall is to be drawn."""
@@ -30373,7 +30527,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             if k < 0.05:
                 raise DataspatiumError("the wall leans along the plane that cuts it, so its height cannot be read; give uncut true to take the cut off")
             grads.append((a / k, b / k, (c - b * z0 * lean) / k))
-        high, low = self.under_planes([(form["lo"][0], form["y0"]), (form["hi"][0], form["y0"]), (form["hi"][1], form["y1"]), (form["lo"][1], form["y1"])], grads)
+        high, low = self.foot_heights(form, grads)
         return (high - z0) * self.scale, (low - z0) * self.scale
 
     def own_top(self, wall):
@@ -30382,7 +30536,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         clips = self.wall_clips(wall)
         if not clips:
             return None
-        height = self.wall_frame(wall)["height"]
+        height = (self.arc_frame(wall) or self.wall_frame(wall))["height"]
         return height if height < self.cut_extent(self.wall_form(wall), clips)[0] - 0.001 else None
 
     def keep_top(self, wall, height):
@@ -30469,12 +30623,17 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         come below that height and so clip it; a refusal for a wall that does not stand under the roof, that the roof comes down to, or
         whose openings would reach above the roof's underside."""
         s = self.scale
-        f = self.wall_frame(wall)
+        f = self.arc_frame(wall) or self.wall_frame(wall)
         W = _cs_placement(wall.ObjectPlacement)
         planes = [(L[3], L[2], L[0]) for L in (_cs_compose(_cs_invert(W), A) for A, _ in faces)]
         form = f["form"]
-        x0, x1, y0, y1 = min(form["lo"]), max(form["hi"]), form["y0"], form["y1"]
-        cy, z0, lean = (y0 + y1) / 2.0, f["base"], math.tan(form["slant"])
+        arc, z0, lean = form["arc"], form["base"], math.tan(form["slant"])
+        if arc is None:
+            y0, y1 = form["y0"], form["y1"]
+            middle = (min(form["lo"]) + max(form["hi"])) / 2.0, (y0 + y1) / 2.0
+        else:
+            r, a = (arc["left"] + arc["right"]) / 2.0, arc["a0"] + arc["sweep"] / 2.0
+            middle = arc["c"][0] + r * math.cos(a), arc["c"][1] + r * math.sin(a)
         # The planes as heights c + a x + b y over the wall's foot: what the vertical line of a point, or the line a leaning wall rises
         # along from it, meets.
         grads = []
@@ -30486,24 +30645,26 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             grads.append((a / k, b / k, (c - b * z0 * lean) / k))
         kept = self.faces_over(wall, f, roof, faces, grads)
         planes, grads = [planes[i] for i in kept], [grads[i] for i in kept]
-        mid = _cs_at(W, ((x0 + x1) / 2.0, cy, z0))
+        mid = _cs_at(W, (*middle, z0))
         if not any(_cs_in_or_near(outline, (mid[0], mid[1]), self.u(f["thickness"] / 2.0 + 0.001)) for _, outline in faces):
             raise DataspatiumError("wall #%d does not stand under roof #%d" % (wall.id(), roof.id()))
 
-        def under(x, y):
-            return min(c + a * x + b * y for a, b, c in grads)
-        corners = [(form["lo"][0], y0), (form["hi"][0], y0), (form["hi"][1], y1), (form["lo"][1], y1)]
-        top, low = self.under_planes(corners, grads)
+        def least(box):
+            """The lowest point of the underside over an opening."""
+            if arc is not None:
+                return self.arc_heights(dict(arc, **{"from": (box[0] / arc["r"],) * 2, "to": (box[1] / arc["r"],) * 2}), grads)[1]
+            return min(c + a * x + b * y for a, b, c in grads for x in (box[0], box[1]) for y in (y0, y1))
+        top, low = self.foot_heights(form, grads)
         if (low - z0) * s < self.MIN_WALL:
             raise DataspatiumError("roof #%d comes down to %.4g m above the base of wall #%d: the wall must stand wholly under the roof" % (roof.id(), (low - z0) * s, wall.id()))
         tol = self.u(0.001)
         for rel in getattr(wall, "HasOpenings", None) or ():
             o = rel.RelatedOpeningElement
             box = self.opening_box(o, wall)
-            if box is not None and box[3] > min(under(x, y) for x in (box[0], box[1]) for y in (y0, y1)) + tol:
+            if box is not None and box[3] > least(box) + tol:
                 raise DataspatiumError("opening #%d %r in wall #%d would reach above the underside of roof #%d; lower it first with edit_element (height, sill), or ask the person what to do with it"
                                        % (o.id(), _ifc_text(o.Name) or "", wall.id(), roof.id()))
-        cuts = [pl for pl, (a, b, c) in zip(planes, grads) if min(c + a * x + b * y for x, y in corners) < top - self.u(1e-6)]
+        cuts = [pl for pl, g in zip(planes, grads) if self.foot_heights(form, [g])[1] < top - self.u(1e-6)]
         return (top - z0) * s, cuts
 
     def fit_to_roof(self, wall, roof, faces=None):
@@ -30872,9 +31033,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         cls = self.element_class(op.get("ifc_class"))
         if cls in ("IfcStair", "IfcRamp", "IfcCurtainWall", "IfcPavement"):
             raise DataspatiumError("an %s is a whole made of parts; create_surface_layer makes the parts" % cls)
-        thickness = _cs_num(op, "thickness", positive=True)
-        if thickness < 0.001 or thickness > self.MAX_DEPTH:
-            raise DataspatiumError("thickness must be 0.001 to %g m" % self.MAX_DEPTH)
+        thickness = self.layer_thickness(op)
         length = None if op.get("length") is None else _cs_num(op, "length", positive=True)
         name = str(op.get("name") or "").strip()[:self.IFC_TEXT]
         if not name:
@@ -30885,14 +31044,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         frame = _cs_placement(home.ObjectPlacement)
         if frame is None:
             raise DataspatiumError("the placement of %r cannot be followed, so nothing can be placed in it" % (_ifc_text(home.Name) or ""))
-        back, n = _cs_invert(frame), len(points)
-        both = [_cs_at(back, [self.u(x), self.u(y), self.u(z)]) for x, y, z in points + under]
+        both = self.layer_corners(frame, points + under)
         low = [round(min(c[k] for c in both), 9) + 0.0 for k in range(3)]
-        coords = [[round(c[k] - low[k], 9) + 0.0 for k in range(3)] for c in both]
-        ways = {(t[i], t[(i + 1) % 3]) for t in triangles for i in range(3)}
-        faces = [list(t) for t in triangles] + [[a + n, c + n, b + n] for a, b, c in triangles]
-        for a, b in sorted(w for w in ways if (w[1], w[0]) not in ways):  # an edge of one triangle has a side below it
-            faces += [[b, a, a + n], [b, a + n, b + n]]
         e = self.root(cls, name)
         e.ObjectType = str(op.get("object_type") or "").strip()[:self.IFC_TEXT] or None
         e.Description = str(op.get("description") or "").strip()[:self.IFC_TEXT] or None
@@ -30904,20 +31057,104 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         if cls not in self.ELEMENT_CLASSES:
             self.fill_required(e, e)
         e.ObjectPlacement = self.placement(home.ObjectPlacement, *low)
-        item = self.m.create_entity("IfcTriangulatedFaceSet", Coordinates=self.m.createIfcCartesianPointList3D(coords), Closed=True, CoordIndex=[[i + 1 for i in f] for f in faces])
-        e.Representation = self.m.createIfcProductDefinitionShape(None, None, [self.m.createIfcShapeRepresentation(self.body(), "Body", "Tessellation", [item])])
+        e.Representation = self.m.createIfcProductDefinitionShape(None, None, [self.layer_body([[c[k] - low[k] for k in range(3)] for c in both], triangles)])
         self.contain(e, home)
         self.register(e, home)
+        qto, told = self.layer_told(e, length, thickness if op.get("underside") is not None else None)
+        if told:
+            self.write_qto(e, qto, told)
+
+    def layer_thickness(self, op):
+        thickness = _cs_num(op, "thickness", positive=True)
+        if thickness < 0.001 or thickness > self.MAX_DEPTH:
+            raise DataspatiumError("thickness must be 0.001 to %g m" % self.MAX_DEPTH)
+        return thickness
+
+    def layer_corners(self, frame, points):
+        """Points in metres in the project's coordinates in those of a placement's matrix, file units."""
+        back = _cs_invert(frame)
+        return [_cs_at(back, [self.u(x), self.u(y), self.u(z)]) for x, y, z in points]
+
+    def layer_body(self, corners, triangles):
+        """The Body of a layer under a surface of triangles: corners (file units) are the surface's points and then as many of its underside."""
+        n = len(corners) // 2
+        ways = {(t[i], t[(i + 1) % 3]) for t in triangles for i in range(3)}
+        faces = [list(t) for t in triangles] + [[a + n, c + n, b + n] for a, b, c in triangles]
+        for a, b in sorted(w for w in ways if (w[1], w[0]) not in ways):  # an edge of one triangle has a side below it
+            faces += [[b, a, a + n], [b, a + n, b + n]]
+        coords = [[round(v, 9) + 0.0 for v in c] for c in corners]
+        item = self.m.create_entity("IfcTriangulatedFaceSet", Coordinates=self.m.createIfcCartesianPointList3D(coords), Closed=True, CoordIndex=[[i + 1 for i in f] for f in faces])
+        return self.m.createIfcShapeRepresentation(self.body(), "Body", "Tessellation", [item])
+
+    def layer_told(self, e, length, thickness):
+        """(the name of an element's base quantities, those of them that its layer's shape does not tell): its length, and the thickness of one
+        whose sides slope, either None for none; refused for a length that its class has no quantity for."""
+        qto, told = next((q for c, q, _ in self.QUANTITIES if e.is_a(c)), None), {}
         if length is not None:
-            qto = next((q for c, q, _ in self.QUANTITIES if e.is_a(c)), None)
-            if qto is None or not self.qto_props(qto, {"Length": ("length", length)}):
-                raise DataspatiumError("length is for a class whose base quantities have a Length, such as IfcCourse or IfcKerb, not %s" % cls)
-            self.write_qto(e, qto, {"Length": ("length", length)})
-        if op.get("underside") is not None:
-            told = {k: ("length", thickness) for k in ("Thickness", "Height") if k == "Thickness" or cls == "IfcKerb"}
-            qto = next((q for c, q, _ in self.QUANTITIES if e.is_a(c)), None)
-            if qto is not None and self.qto_props(qto, told):
-                self.write_qto(e, qto, told)
+            told["Length"] = ("length", length)
+            if qto is None or not self.qto_props(qto, told):
+                raise DataspatiumError("length is for a class whose base quantities have a Length, such as IfcCourse or IfcKerb, not %s" % e.is_a())
+        if thickness is not None:
+            told.update({k: ("length", thickness) for k in ("Thickness", "Height") if k == "Thickness" or e.is_a("IfcKerb")})
+        return qto, told if qto is not None and self.qto_props(qto, told) else {}
+
+    def op_edit_surface_layer(self, op):
+        """Another surface for what create_surface_layer made, in place (1.123.0), as when the roads of a junction were moved: surface, thickness,
+        underside and length are as there, and held to the same rules. thickness None keeps the layer's own; without an underside the sides
+        stand plumb, and one whose sides slope then needs a thickness, since its old underside does not fit the new surface.
+        The body is drawn anew in the placement the element has; GlobalId, name, class, type, material, properties, styles and the whole it is
+        a part of stay, the base quantities are counted anew, and a Length that is not given anew goes with the old surface (counted_anew).
+        Refused for another shape, and where an opening in it would lie outside the new surface; the markings on it are told of."""
+        e = self.entity(op.get("id"))
+        label = self.element_label(e)
+        layer = self.surface_layer_of(e) if e.is_a("IfcElement") and not e.is_a("IfcFeatureElement") else None
+        if layer is None:
+            more = "; change each of its parts by itself" if getattr(e, "Representation", None) is None and e.is_a("IfcElement") and self.direct_parts(e) else ""
+            raise DataspatiumError("%s is not a layer under a surface of triangles, as create_surface_layer draws it, so it has no surface to change%s" % (label, more))
+        self.only_body(e)
+        if len(e.Representation.ShapeOfProduct) > 1:
+            raise DataspatiumError("%s shares its shape with another element, which would change with it" % label)
+        frame = _cs_placement(e.ObjectPlacement)
+        if frame is None:
+            raise DataspatiumError("the placement of %s cannot be followed, so nothing can be placed in it" % label)
+        import ifcopenshell.util.element as el
+        own = layer["thickness"]
+        if own is None:  # its sides slope: as it was written
+            own = next((q["Thickness"] * self.scale for q in el.get_psets(e, qtos_only=True).values() if isinstance(q.get("Thickness"), (int, float)) and q["Thickness"] > 0), None)
+        if op.get("thickness") is not None:
+            thickness = self.layer_thickness(op)
+        elif op.get("underside") is None and layer["thickness"] is None:
+            raise DataspatiumError("the sides of %s slope, and its old underside does not fit another surface: give underside, or a thickness for sides that stand plumb" % label)
+        else:
+            thickness = own
+        layers = getattr(el.get_material(e, should_skip_usage=True), "MaterialLayers", None)
+        if layers and op.get("thickness") is not None:
+            total = sum(float(x.LayerThickness or 0.0) for x in layers) * self.scale
+            if abs(total - thickness) > 0.0005:
+                raise DataspatiumError("the material layers of %s are %g m thick, not %g; change them first (edit_type), or leave thickness null" % (label, total, thickness))
+        points, triangles, came = self.top_surface(op.get("surface"))
+        under = [(x, y, z - thickness) for x, y, z in points] if op.get("underside") is None else self.under_surface(op["underside"], points, triangles, came)
+        qto, told = self.layer_told(e, None if op.get("length") is None else _cs_num(op, "length", positive=True), thickness if op.get("underside") is not None else None)
+        corners = self.layer_corners(frame, points + under)
+        openings = [r.RelatedOpeningElement for r in getattr(e, "HasOpenings", None) or ()]
+        if openings:
+            from shapely import union_all
+            from shapely.geometry import MultiPoint, Polygon
+            plan = union_all([Polygon([corners[i][:2] for i in t]) for t in triangles])
+            for o in openings:
+                pts = self.corners_in(o, frame)
+                if not pts or not MultiPoint([p[:2] for p in pts]).convex_hull.intersects(plan):
+                    raise DataspatiumError("opening #%d %r in %s %s; take it away or move it first" % (
+                        o.id(), _ifc_text(o.Name) or "", label, "lies outside the new surface" if pts else "has a shape that is not read"))
+        # From here on nothing is refused.
+        self.redraw(e.Representation, [self.layer_body(corners, triangles)])
+        self.counted_anew(e, told)
+        if told:
+            self.write_qto(e, qto, told)
+        self.touch(e)
+        self.markings_left(e, label)
+        now = self.surface_layer_of(e)
+        self.notes.append("%s was drawn anew under a surface of %g m² seen from above" % (label, round(now["area"], 3)))
 
     def top_surface(self, given):
         """create_surface_layer's surface, checked: its points in metres, those that coincide within a micrometre made one and those no triangle
@@ -31421,6 +31658,12 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         if min(face, out) < self.u(0.01):
             raise DataspatiumError("the cladding does not fit inside the curve of %s, whose face has a radius of %.3g m" % (label, face * self.scale))
         middle = (face + out) / 2.0  # lengths along the wall are taken here
+        least = self.arc_under(arc, form["roofs"], *(arc["sign"] * (arc["r"] - r) for r in (face, out)))
+        if least is not None and least < zt - self.u(0.0005):  # 1.123.0
+            if least - zb < self.u(0.01):
+                raise DataspatiumError("the roof over %s comes down to where the cladding begins, so nothing of the face is left to clad" % label)
+            zt = least
+            self.note_once("the cladding of %s ends level at the lowest point of the roof over it, %.4g m up; what the wall has above that is not clad" % (label, (zt - form["base"]) * self.scale))
         whole = box(arc["from"][k] * middle, zb, arc["to"][k] * middle, zt)
         net, unread = whole, 0
         for v in (getattr(wall, "HasOpenings", None) or ()):
@@ -42824,8 +43067,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         as drawn: at an L the main wall (the thicker, then the longer, then the older) reaches half the other's thickness past the
         corner and the other stops half the main wall's thickness short of it, so that the corner has neither a gap outside nor an
         overlap inside, and at a T the abutting wall stops at the through wall's face, so that no volume is counted twice. Only
-        bodies of create_wall's form are cut (wall_box); walls at another angle are joined as drawn, and ends the app cannot sort
-        out are left alone, both with a note. Walls joined before keep their joint; walls whose joins an edit or a move undid (rejoin)
+        bodies of create_wall's form are cut (wall_form), others are joined as drawn; walls at another angle are mitred at an L and cut
+        along the through wall's face at a T (1.123.0), and ends the app cannot sort out are left alone, with a note. Walls joined before keep their joint; walls whose joins an edit or a move undid (rejoin)
         count as new."""
         new = {r["id"] for r in self.created if r.get("ifc_class") == "IfcWall"} | self.rejoin
         storeys = {}
@@ -43010,10 +43253,9 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         ref = next((r["ref"] for r in self.created.of(w["id"]) if r.get("ref")), None)
         return "%s %r" % (ref or "#%d" % w["id"], _ifc_text(getattr(w["e"], "Name", None)) or "")
 
-    def note_join(self, a, b, cos, angled):
-        if angled:
-            self.notes.append("walls %s and %s meet at %.0f degrees and were joined as drawn: the app cuts corners at right angles only"
-                              % (self.label(a), self.label(b), math.degrees(math.acos(min(1.0, cos)))))
+    def note_join(self, a, b):
+        if self.ends_read(a, b):
+            self.note_uncut(a, b)
         else:
             self.notes.append("walls %s and %s were joined as drawn: the app cuts only bodies drawn by create_wall" % (self.label(a), self.label(b)))
 
@@ -43033,13 +43275,13 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             if self.cut_end(b, k, (p[0] + into[0] * thickness / 2.0, p[1] + into[1] * thickness / 2.0)):
                 self.touch(b["e"])
         else:
-            self.note_join(a, b, cos, cos > self.JOIN_RIGHT)
+            self.note_join(a, b)
         self.connect(b, self.end_type(k), a, a_type)
         done.add(pair)
 
     def join_l(self, e1, e2, done):
         """Two wall ends at one point: an L at right angles, cut so that the corner has neither a gap nor an overlap (join_walls); in
-        line a straight joint, ATEND to ATSTART, as drawn; at another angle joined as drawn, with a note."""
+        line a straight joint, ATEND to ATSTART, as drawn; at another angle mitred (join_ends)."""
         (w1, k1), (w2, k2) = e1, e2
         pair = frozenset((w1["id"], w2["id"]))
         if pair in done or not (w1["new"] or w2["new"]):
@@ -43063,7 +43305,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 if self.cut_end(wo, ko, (p[0] - oo[0] * wm["t"] / 2.0, p[1] - oo[1] * wm["t"] / 2.0)):
                     self.touch(wo["e"])
         else:
-            self.note_join(wm, wo, abs(dot), abs(dot) > self.JOIN_RIGHT)
+            self.note_join(wm, wo)
         self.connect(wm, self.end_type(km), wo, self.end_type(ko))
         done.add(pair)
 
@@ -43396,7 +43638,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         Perimeter from its overall size. The elements this change set made or changed in the core's own forms get their exact values
         from their parameters afterwards (base_quantities). Measuring alone neither bounds spaces anew nor sets IsExternal from the
         topology (reshaped). A note counts the elements measured and those without geometry. Cylinders and cones of CSG are measured in a copy where
-        they are solids that IfcOpenShell makes (_csg_copy, 1.102.0)."""
+        they are solids that IfcOpenShell makes (_csg_copy, 1.102.0), and so is what is cut out of a solid along an alignment; a volume whose
+        faces do not close is not written, and a note says so (1.123.0)."""
         try:
             import ifc5d.qto as qto
         except ImportError:
@@ -43412,7 +43655,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         import ifcopenshell.api.pset
         rules = self.qto_rules(qto)
         drawn = _csg_copy(self.m)
-        with _measuring(drawn):
+        with _measuring(drawn, _cut_along(self.m)):
             measured = qto.quantify(drawn, {drawn.by_id(e.id()) for e in elements}, rules)
         if drawn is not self.m:
             measured = {self.m.by_id(e.id()): sets for e, sets in measured.items()}
@@ -43425,7 +43668,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 for key, formula in quantities.items() if str(formula or "").endswith("get_segment_length")}  # from the file, in its units
         done = 0
         for e in elements:
-            sets = {}
+            sets, open_ = {}, {}
             for name, values in (measured.get(e) or {}).items():
                 sides = sorted((values.pop(k, None) or 0.0 for k in self.SIDE_KEYS), reverse=True)
                 net, gross = values.pop("(net)", None), values.pop("(gross)", None)
@@ -43435,6 +43678,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                     values = self.thin_covering(e, values, sides, net, gross)
                 for key, value in values.items():
                     kind = self.MEASURES.get(kinds.get(name, {}).get(key))
+                    if kind == "volume" and isinstance(value, float) and math.isnan(value):
+                        open_.setdefault(name, []).append(key)
                     if kind and isinstance(value, (int, float)) and math.isfinite(value) and value > 0:  # an open shell has no volume
                         sets.setdefault(name, {})[key] = (kind, float(value) * per[kind] * (1.0 if (name, key) in read else kernel[kind]))  # ifc5d gives the file's units; write_qto wants SI
             if e.is_a("IfcDoor") or e.is_a("IfcWindow"):
@@ -43446,6 +43691,12 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             if thick is not None:  # its sides do not tell how thick it is, nor its volume what it covers (1.92.0)
                 sets["Qto_CoveringBaseQuantities"] = self.insulation_quantities(around, thick)
             wrote = False
+            for name, keys in open_.items():  # nothing is written, and what an earlier count wrote goes (1.123.0)
+                for rel in self.qto_rels(e, name):
+                    was = [q.Name for q in rel.RelatingPropertyDefinition.Quantities or () if q.Name in keys]
+                    if was and len(rel.RelatedObjects) == 1 and self.base_method(rel.RelatingPropertyDefinition):
+                        self.edit_qto(rel.RelatingPropertyDefinition, dict.fromkeys(was))
+                self.note_once("the volume of %s could not be counted: the faces that IfcOpenShell makes of its body do not close" % self.full_label(e))
             for name, values in sets.items():
                 shared = [r.RelatingPropertyDefinition for r in self.qto_rels(e, name) if len(r.RelatedObjects or ()) > 1]
                 if shared and not self.base_method(shared[0]):
@@ -44608,10 +44859,11 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         settings = _topo_settings()
         settings.set("use-world-coords", bool(world))
         try:
-            shape = ifcopenshell.geom.create_shape(settings, inst)
+            of, x = _by_itself(inst)
+            shape = ifcopenshell.geom.create_shape(settings, x)
         except Exception:
             return []
-        geometry, along = getattr(shape, "geometry", shape), _solids_along(inst.file)
+        geometry, along = getattr(shape, "geometry", shape), _solids_along(of)
         v, f = geometry.verts, _kernel_mesh(geometry, along)[1].ravel().tolist() if along else geometry.faces
         k = _kernel_scale(inst)
         pts = [(float(v[i]) * k, float(v[i + 1]) * k, float(v[i + 2]) * k) for i in range(0, len(v), 3)]
@@ -46751,6 +47003,41 @@ def _kernel_mesh(geometry, along):
     return verts, faces[keep]
 
 
+def _mesh_open(verts, faces):
+    """Whether triangles leave a gap: whether some edge is not run through as often one way as the other (1.123.0). An edge that two faces divide
+    otherwise, as where a hole was cut, is looked at along its whole line."""
+    import numpy as np
+    if not len(faces):
+        return True
+    near = 1e-4
+    v = np.asarray(verts, dtype=np.float64) - verts[faces[0, 0]]
+    points, ids = np.unique(np.round(v, 5), axis=0, return_inverse=True)
+    f, n = ids.reshape(-1)[faces].astype(np.int64), len(points)
+    a, b = f[:, [0, 1, 2]].ravel(), f[:, [1, 2, 0]].ravel()
+    edges, of = np.unique(np.minimum(a, b) * n + np.maximum(a, b), return_inverse=True)
+    sums = np.bincount(of.reshape(-1), weights=np.where(a < b, 1, -1))
+    left = np.flatnonzero((np.abs(sums) > 0.5) & (edges // n != edges % n))
+    if len(left) > 20000:
+        return True
+    p, q, turn = points[edges[left] // n], points[edges[left] % n], sums[left]
+    size = np.linalg.norm(q - p, axis=1)
+    while len(p):
+        k = int(np.argmax(size))
+        if size[k] <= near:
+            break
+        d = (q[k] - p[k]) / size[k]
+        far = lambda x: np.linalg.norm((x - p[k]) - ((x - p[k]) @ d)[:, None] * d, axis=1)  # noqa: E731, B023
+        on = (far(p) <= near) & (far(q) <= near)
+        s, t = (p[on] - p[k]) @ d, (q[on] - p[k]) @ d
+        at, by = np.concatenate([s, t]), np.concatenate([turn[on], -turn[on]])
+        order = np.argsort(at)
+        at, run = at[order], np.cumsum(by[order])
+        if len(at) > 1 and (np.diff(at)[np.abs(run[:-1]) > 0.5] > near).any():
+            return True
+        p, q, turn, size = p[~on], q[~on], turn[~on], size[~on]
+    return False
+
+
 def _mesh_volume(verts, faces):
     """The volume triangles enclose, reckoned about the first corner, so that it keeps its precision at map coordinates."""
     import numpy as np
@@ -46761,10 +47048,11 @@ def _mesh_volume(verts, faces):
 
 
 @contextlib.contextmanager
-def _measuring(model):
+def _measuring(model, cut=()):
     """While the block runs, IfcOpenShell's own measures of a shape (ifcopenshell.util.shape, by which ifc5d measures) are taken without
     the stray faces of the solids along an alignment, and a volume far from the origin about one of the shape's corners. Everything
-    else is measured as before."""
+    else is measured as before. The volume of such a solid, or of one of the Boolean results `cut` names (_cut_along), is nan when its faces do not
+    close (1.123.0)."""
     import ifcopenshell.util.shape as shape_util
     along, faces_of, volume_of = _solids_along(model), shape_util.get_faces, shape_util.get_volume
 
@@ -46775,7 +47063,10 @@ def _measuring(model):
         return _kernel_mesh(geometry, along)[1] if swept(geometry) else faces_of(geometry)
 
     def get_volume(geometry):
-        if swept(geometry) or abs(shape_util.get_vertices(geometry)).max(initial=0.0) > FAR:
+        if swept(geometry) or cut and any(i in cut for i in set(getattr(geometry, "item_ids", None) or ())):
+            mesh = _kernel_mesh(geometry, along)
+            return math.nan if _mesh_open(*mesh) else _mesh_volume(*mesh)
+        if abs(shape_util.get_vertices(geometry)).max(initial=0.0) > FAR:
             return _mesh_volume(*_kernel_mesh(geometry, along))
         return volume_of(geometry)
     shape_util.get_faces, shape_util.get_volume = get_faces, get_volume
@@ -46859,7 +47150,8 @@ def volumes_along(model, ids=None):
     ifc_class, qto, quantity, was, now, method}], was and now in the file's units and method the set's MethodOfMeasurement. IfcOpenShell
     0.9.0 leaves two faces inside each such solid, so that a volume measured with it, by the core before 1.99.0 too, is wrong, and the more
     the farther from the origin the solid lies. A stored one is told when it is off by more than ALONG_OFF, or is the very one that
-    0.9.0 gives with those faces, which are reckoned from the shape where the kernel at hand draws none (_caps_back, 1.102.0). ids (STEP ids) names the elements to look at, null all. Nothing is changed: compute_quantities measures anew."""
+    0.9.0 gives with those faces, which are reckoned from the shape where the kernel at hand draws none (_caps_back, 1.102.0); cylinders and cones of CSG are
+    drawn as compute_quantities measures them, and so is what is cut out of such a solid (_csg_copy). ids (STEP ids) names the elements to look at, null all. Nothing is changed: compute_quantities measures anew."""
     import ifcopenshell.geom
     along, found, seen = _solids_along(model), {}, set()
     left = list(along)
@@ -46872,7 +47164,7 @@ def volumes_along(model, ids=None):
                 found[x.id()] = x
             elif any(x.is_a(c) for c in ("IfcRepresentationItem", "IfcShapeRepresentation", "IfcProductDefinitionShape", "IfcRepresentationMap")):
                 left.append(x.id())
-    out, reckoned = [], None
+    out, reckoned, drawn, cut = [], None, None, _cut_along(model)
     for i, e in sorted(found.items()):
         if ids is not None and i not in ids:
             continue
@@ -46881,7 +47173,7 @@ def volumes_along(model, ids=None):
         stated = [(s, q) for s in sets for q in s.Quantities or () if q.is_a("IfcQuantityVolume") and q.Name in ("GrossVolume", "NetVolume", "Volume")]
         if not stated:
             continue
-        reckoned = reckoned or _Reckoned(model)
+        reckoned, drawn = reckoned or _Reckoned(model), drawn or _csg_copy(model)
         per, k, holed = reckoned.unit_scale("VOLUMEUNIT"), _kernel_scale(e) ** 3, bool(getattr(e, "HasOpenings", None)) or reckoned.whole_openings(e)
         try:
             exact = (reckoned.qto_along(e) or {}).get("GrossVolume")
@@ -46892,13 +47184,15 @@ def volumes_along(model, ids=None):
             settings = ifcopenshell.geom.settings()
             settings.set("disable-opening-subtractions", gross)
             try:
-                held = ifcopenshell.geom.create_shape(settings, e)  # held while its geometry is read
+                held = ifcopenshell.geom.create_shape(settings, e if drawn is model else drawn.by_id(i))  # held while its geometry is read
                 verts, faces = _kernel_mesh(held.geometry, along)
                 wrong = [abs(_plain_volume(held.geometry)), _mesh_volume(*_kernel_mesh(held.geometry, ()))]
             except Exception:
                 continue
+            if any(int(x) in cut for x in set(held.geometry.item_ids)) and _mesh_open(verts, faces):
+                continue  # what it is cannot be told (1.123.0)
             now, near = _mesh_volume(verts, faces), ALONG_SAME
-            if len(faces) * 3 == len(held.geometry.faces):  # this kernel draws no stray faces
+            if len(faces) * 3 == len(held.geometry.faces):  # this kernel draws no stray faces, or the shape was cut in the copy
                 wrong, near = _caps_back(model, held.geometry, along), ALONG_RECKONED
             measured[gross] = (exact[1] if exact and (gross or not holed) else now * k, [w * k for w in wrong if abs(w - now) > 2 * near * now], near)
         for s, q in stated:
@@ -46923,14 +47217,72 @@ def _csg_copy(model):
     """The model as IfcOpenShell is to read it for its shapes (P-1976): the model itself, or, when it has an IfcRightCircularCylinder or an
     IfcRightCircularCone, of which IfcOpenShell makes nothing (a hole drilled with one is left out without a word), a copy in memory with each
     written as a solid it makes (as engines/ifc/csg-solids does for the 3D view): the cylinder as an extruded circle, the cone as a body of 48 plane sides. What has a number keeps it, so an
-    element is found in the copy by its id. Measure in the copy and write in the model: the model is never changed."""
+    element is found in the copy by its id. Measure in the copy and write in the model: the model is never changed.
+    A solid along an alignment (IfcSectionedSolidHorizontal) that a Boolean result takes is one that is closed there as well (1.123.0): with the two faces
+    that 0.9.0 leaves inside it (_stray_caps), what the kernel cuts out of it has a wrong volume and a wrong shape."""
     import ifcopenshell
-    import numpy as np
-    names = ("IfcRightCircularCylinder", "IfcRightCircularCone")
-    if not any(model.by_type(n) for n in names):
+    names, cut = ("IfcRightCircularCylinder", "IfcRightCircularCone"), [i for i in _solids_along(model) if any(x.is_a("IfcBooleanResult") for x in model.get_inverse(model.by_id(i)))]
+    if not cut and not any(model.by_type(n) for n in names):
         return model
     copy = ifcopenshell.file.from_string(model.to_string())
+    _closed_solids(copy, names, cut)
+    return copy
+
+
+def _cut_along(model):
+    """The ids of the Boolean results that take a solid along an alignment, themselves or through another one."""
+    left, out = list(_solids_along(model)), set()
+    while left:
+        for x in model.get_inverse(model.by_id(left.pop())):
+            if x.is_a("IfcBooleanResult") and x.id() not in out:
+                out.add(x.id())
+                left.append(x.id())
+    return out
+
+
+def _by_itself(inst):
+    """(its file, a product, a representation or an item as IfcOpenShell is to read it): itself, or one in a small file of its own, with what it is
+    made of and its openings, where its shape takes what the kernel makes wrong (_csg_copy; 1.123.0)."""
+    import ifcopenshell
+    model = inst.file
+    cut = _cut_along(model)
+    if not cut and not model.by_type("IfcRightCircularCylinder") and not model.by_type("IfcRightCircularCone"):
+        return model, inst
+    openings, up = [], inst
+    while up is not None:  # the openings of what it is a part of are cut out of it as well
+        got = list(getattr(up, "HasOpenings", None) or ())
+        whole = next((r for r in getattr(up, "Decomposes", None) or () if r.is_a("IfcRelAggregates") and r.RelatingObject.is_a("IfcElement")), None)
+        openings, up = openings + got + ([whole] if whole is not None else []), whole.RelatingObject if whole is not None else None
+    openings = openings if any(r.is_a("IfcRelVoidsElement") for r in openings) else []
+    if not any(x.id() in cut or x.is_a("IfcRightCircularCylinder") or x.is_a("IfcRightCircularCone") for r in [inst] + openings for x in model.traverse(r)):
+        return model, inst
+    alone = ifcopenshell.file(schema_version=model.schema_version)
+    for p in model.by_type("IfcProject" if model.schema == "IFC2X3" else "IfcContext"):
+        alone.add(p)
+    x = alone.add(inst)
+    for r in openings:
+        alone.add(r)
+    drawn = _csg_copy(alone)
+    return drawn, drawn.by_id(x.id())
+
+
+def _closed_solids(copy, names, cut):
+    """_csg_copy's work: the cylinders and cones (names), and the solids along an alignment that `cut` lists, as solids the kernel makes right."""
+    import ifcopenshell
+    import numpy as np
     made = {}
+    if cut:
+        import ifcopenshell.geom
+        import ifcopenshell.util.unit
+        settings, unit = ifcopenshell.geom.settings(), ifcopenshell.util.unit.calculate_unit_scale(copy)
+        for i in cut:
+            held = ifcopenshell.geom.create_shape(settings, copy.by_id(i))
+            verts, faces = _kernel_mesh(getattr(held, "geometry", held), {i})
+            verts, first, ids = np.unique(np.round(verts, 6), axis=0, return_index=True, return_inverse=True)
+            faces = ids.reshape(-1)[faces]
+            faces = faces[(faces[:, 0] != faces[:, 1]) & (faces[:, 1] != faces[:, 2]) & (faces[:, 2] != faces[:, 0])]
+            made[i] = copy.create_entity("IfcTriangulatedFaceSet", Coordinates=copy.create_entity("IfcCartesianPointList3D", (verts * _kernel_scale(copy.by_id(i)) / unit).tolist()),
+                                         Closed=True, CoordIndex=(faces + 1).tolist())
     for name in names:
         for solid in copy.by_type(name):
             r, h = float(solid.BottomRadius if name == names[1] else solid.Radius), float(solid.Height)
@@ -46959,7 +47311,6 @@ def _csg_copy(model):
                         x[k] = new
                     elif isinstance(v, tuple) and any(isinstance(y, ifcopenshell.entity_instance) and y.id() in swap for y in v):
                         x[k] = tuple(new if y.id() in swap else y for y in v)
-    return copy
 
 
 def _topo_settings():

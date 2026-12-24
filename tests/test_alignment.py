@@ -19,6 +19,7 @@ import numpy as np  # noqa: E402
 import ifcopenshell.api.unit  # noqa: E402
 import ifcopenshell.geom  # noqa: E402
 import ifcopenshell.util.element as el  # noqa: E402
+import ifcopenshell.util.unit  # noqa: E402
 from ifcopenshell import ifcopenshell_wrapper as wrapper  # noqa: E402
 from test_core import base_model, rule_errors  # noqa: E402
 from test_shapes import run  # noqa: E402
@@ -902,6 +903,139 @@ class VolumeTest(Close):
                     self.assertEqual([(r["id"], r["guid"], r["qto"], r["quantity"], r["was"]) for r in found], [(e.id(), e.GlobalId, "Own", "NetVolume", was)])
                     self.near([found[0]["now"]], [volume], 0.002 * volume)
                     self.assertEqual((core.volumes_along(model, ids=[e.id()]), core.volumes_along(model, ids=[])), (found, []))
+
+    def test_with_a_cylinder_or_a_cone(self):
+        """A solid along a line beside a cylinder or a cone, of which IfcOpenShell makes nothing: the volume measured with it is not told as wrong, one without it is (Dataspatium P-1994, P-1976)."""
+        import ifcopenshell.api.pset as pset
+        outline, plan = [[-1, -0.5], [1, -0.5], [1, 0.5], [-1, 0.5]], [{"type": "line", "length": 10}]
+        for kind, more in (("IfcRightCircularCylinder", math.pi * 0.64 * 2), ("IfcRightCircularCone", math.pi * 0.64 * 2 / 3)):
+            with self.subTest(kind=kind):
+                model, e = self.swept((0, 0), "IfcCourse", outline, plan)
+                body = next(r for r in e.Representation.Representations if r.RepresentationIdentifier == "Body")
+                tool = model.create_entity(kind, model.createIfcAxis2Placement3D(model.createIfcCartesianPoint((50.0, 50.0, 0.0))), 2.0, 0.8)
+                body.Items, body.RepresentationType = [body.Items[0], model.createIfcCsgSolid(tool)], "SolidModel"
+                run(model, {"tool": "compute_quantities", "ids": None})
+                for v in self.volumes(e):
+                    self.assertLess(abs(v - 20 - more), 0.1, "measured")
+                self.assertEqual(core.volumes_along(model), [], "the right volume is not told as wrong")
+                pset.edit_qto(model, qto=pset.add_qto(model, product=e, name="Own"), properties={"NetVolume": 20.0})
+                self.assertEqual([(r["qto"], r["was"]) for r in core.volumes_along(model)], [("Own", 20.0)], "the volume without it is")
+
+    def drilled(self, model, e, at, voids):
+        """A hole of radius 0.8 m plumb through an element at a place in the world, cut out of its body or by an opening."""
+        unit = ifcopenshell.util.unit.calculate_unit_scale(model)
+        point = lambda *c: model.createIfcCartesianPoint(tuple(float(v) for v in c))  # noqa: E731
+        up, at = model.createIfcDirection((0.0, 0.0, 1.0)), [v / unit for v in at]
+        tool = lambda c: model.createIfcExtrudedAreaSolid(model.createIfcCircleProfileDef("AREA", None, None, 0.8 / unit), model.createIfcAxis2Placement3D(point(*c)), up, 8.0 / unit)  # noqa: E731
+        body = next(r for r in e.Representation.Representations if r.RepresentationIdentifier == "Body")
+        if not voids:
+            local = core._cs_at(core._cs_invert(core._cs_placement(e.ObjectPlacement)), at)
+            body.Items, body.RepresentationType = [model.createIfcBooleanResult("DIFFERENCE", body.Items[0], tool(local))], "CSG"
+            return
+        shape = model.createIfcProductDefinitionShape(None, None, [model.createIfcShapeRepresentation(body.ContextOfItems, "Body", "SweptSolid", [tool((0, 0, 0))])])
+        o = model.create_entity("IfcOpeningElement", GlobalId=ifcopenshell.guid.new(), Representation=shape,
+                                ObjectPlacement=model.createIfcLocalPlacement(None, model.createIfcAxis2Placement3D(point(*at))))
+        model.create_entity("IfcRelVoidsElement", GlobalId=ifcopenshell.guid.new(), RelatingBuildingElement=e, RelatedOpeningElement=o)
+
+    def test_with_a_hole(self):
+        """A hole in a solid along a line, cut out of the body or by an opening (1.123.0): 0.9.0 gave 13.7 or 93.4 of 18.0 m3 for the first."""
+        outline, hole = [[-1, -0.5], [1, -0.5], [1, 0.5], [-1, 0.5]], math.pi * 0.64
+        for at in self.PLACES:
+            for ifc_class in ("IfcCourse", "IfcWall", "IfcBuildingElementProxy"):
+                for x, plan in ((3.3, [{"type": "line", "length": 10}]), (5.0, [{"type": "line", "length": 10}]), (5.0, [{"type": "line", "length": 8}, {"type": "arc", "length": 12, "start_radius": 40}])):
+                    for voids in (False, True):
+                        with self.subTest(at=at, ifc_class=ifc_class, x=x, plan=len(plan), voids=voids):
+                            model, e = self.swept(at, ifc_class, outline, plan)
+                            self.drilled(model, e, [at[0] + x, at[1], 6.0], voids)
+                            want = 2 * sum(p["length"] for p in plan) - hole
+                            cs = run(model, {"tool": "compute_quantities", "ids": None})
+                            got = el.get_psets(e, qtos_only=True)
+                            net = [v for q in got.values() for k, v in q.items() if k in ("NetVolume", "Volume") or not voids and k == "GrossVolume"]
+                            self.assertTrue(net, (got, cs.notes))
+                            for v in net + [core.ChangeSet.solid_volume(e)]:
+                                self.assertAlmostEqual(v, want, delta=0.03)
+                            self.assertEqual(core.volumes_along(model), [])
+                            if not voids:
+                                a = core.ChangeSet.triangles_of(e)
+                                o = a[0][0]
+                                total = sum(core._cs_dot([q - r for q, r in zip(t[0], o)], core._cs_cross(*[[q - r for q, r in zip(p, o)] for p in t[1:]])) for t in a) / 6
+                                self.assertAlmostEqual(abs(total), want, delta=0.03)
+
+    def test_a_wrong_volume_of_a_drilled_one_is_found(self):
+        import ifcopenshell.api.pset as pset
+        model, e = self.swept((0, 0), "IfcCourse", [[-1, -0.5], [1, -0.5], [1, 0.5], [-1, 0.5]], [{"type": "line", "length": 10}])
+        self.drilled(model, e, [5.0, 0.0, 6.0], False)
+        pset.edit_qto(model, qto=pset.add_qto(model, product=e, name="Own"), properties={"NetVolume": 13.6667})
+        found = [r for r in core.volumes_along(model) if r["qto"] == "Own"]
+        self.assertEqual([r["was"] for r in found], [13.6667])
+        self.assertAlmostEqual(found[0]["now"], 20 - math.pi * 0.64, 2)
+
+    def test_a_hole_in_a_wall(self):
+        """The same hole in walls of the core's forms and one swept along a curve otherwise: those the kernel measures right."""
+        for schema in ("IFC2X3", "IFC4", "IFC4X3_ADD2"):
+            for more in ({}, {"through": [2, 1.5]}):
+                for voids in (False, True):
+                    with self.subTest(schema=schema, curved=bool(more), voids=voids):
+                        model = base_model(schema)
+                        run(model, {"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}], "grid": None}, dict({"tool": "create_wall", "storey": "Plan 1", "start": [0, 0], "end": [4, 0], "thickness": 2.0, "height": 3, "name": None}, **more))
+                        e = model.by_type("IfcWall")[0]
+                        whole = core.ChangeSet.solid_volume(e)
+                        x, y = (2.0, 1.5) if more else (2.0, 0.0)
+                        self.drilled(model, e, [x, y, -1.0], voids)
+                        run(model, {"tool": "compute_quantities", "ids": None})
+                        want = whole - math.pi * 0.64 * 3
+                        net = [v for q in el.get_psets(e, qtos_only=True).values() for k, v in q.items() if k == "NetVolume"]
+                        self.assertTrue(net)
+                        for v in net + [core.ChangeSet.solid_volume(e)]:
+                            self.assertAlmostEqual(v, want, delta=0.05)
+
+    def test_a_hole_in_a_wall_swept_along_a_curve(self):
+        """And one whose body is a profile swept along an arc (IfcFixedReferenceSweptAreaSolid) or an axis turned about (IfcRevolvedAreaSolid)."""
+        for kind in ("IfcFixedReferenceSweptAreaSolid", "IfcRevolvedAreaSolid"):
+            for voids in (False, True):
+                with self.subTest(kind=kind, voids=voids):
+                    model, e = self.swept((0, 0), "IfcWall", [[-1, -0.5], [1, -0.5], [1, 0.5], [-1, 0.5]], [{"type": "line", "length": 10}])
+                    point = lambda *c: model.createIfcCartesianPoint(tuple(float(v) for v in c))  # noqa: E731
+                    way = lambda *c: model.createIfcDirection(tuple(float(v) for v in c))  # noqa: E731
+                    profile = model.createIfcRectangleProfileDef("AREA", None, None, 2.0, 1.0)  # 2 m along the radius, 1 m up
+                    if kind == "IfcRevolvedAreaSolid":  # a quarter of a ring of radius 10 m about the z axis, from the x axis
+                        at = model.createIfcAxis2Placement3D(point(10, 0, 0), way(0, -1, 0), way(1, 0, 0))
+                        solid = model.create_entity(kind, profile, at, model.createIfcAxis1Placement(point(-10, 0, 0), way(0, 1, 0)), math.pi / 2)
+                    else:
+                        arc = model.createIfcIndexedPolyCurve(model.createIfcCartesianPointList3D([[10.0, 0.0, 0.0], [10 * math.sqrt(0.5)] * 2 + [0.0], [0.0, 10.0, 0.0]]),
+                                                              [model.createIfcArcIndex((1, 2, 3))])
+                        solid = model.create_entity(kind, SweptArea=model.createIfcRectangleProfileDef("AREA", None, None, 1.0, 2.0), Directrix=arc, FixedReference=way(0, 0, 1))
+                    body = next(r for r in e.Representation.Representations if r.RepresentationIdentifier == "Body")
+                    body.Items, body.RepresentationType = [solid], "AdvancedSweptSolid"
+                    whole = core.ChangeSet.solid_volume(e)
+                    self.assertAlmostEqual(whole, 2 * 10 * math.pi / 2, delta=0.1)
+                    mid = core._cs_at(core._cs_placement(e.ObjectPlacement), [10 * math.sqrt(0.5)] * 2 + [-3.0])
+                    self.drilled(model, e, mid, voids)
+                    self.assertAlmostEqual(core.ChangeSet.solid_volume(e), whole - math.pi * 0.64, delta=0.03)
+
+    def test_faces_that_do_not_close(self):
+        """Then the volume is neither written nor left from before, and a note says so."""
+        from unittest import mock
+        model, e = self.swept((0, 0), "IfcCourse", [[-1, -0.5], [1, -0.5], [1, 0.5], [-1, 0.5]], [{"type": "line", "length": 10}])
+        self.drilled(model, e, [5.0, 0.0, 6.0], False)
+        run(model, {"tool": "compute_quantities", "ids": None})
+        self.assertTrue(self.volumes(e))
+        with mock.patch.object(core, "_mesh_open", lambda *_: True):
+            cs = run(model, {"tool": "compute_quantities", "ids": None})
+            self.assertIsNone(core.ChangeSet.solid_volume(e))
+        self.assertEqual(self.volumes(e), [])
+        self.assertTrue(any("could not be counted" in n for n in cs.notes), cs.notes)
+
+    def test_open_and_closed(self):
+        import numpy as np
+        v = np.array([[x, y, z] for x in (0, 1) for y in (0, 1) for z in (0, 1)], dtype=float) + 1e6
+        f = np.array([[0, 1, 3], [0, 3, 2], [4, 7, 5], [4, 6, 7], [0, 5, 1], [0, 4, 5], [2, 3, 7], [2, 7, 6], [0, 2, 6], [0, 6, 4], [1, 5, 7], [1, 7, 3]])
+        self.assertFalse(core._mesh_open(v, f))
+        self.assertTrue(core._mesh_open(v, f[1:]))
+        self.assertAlmostEqual(core._mesh_volume(v, f), 1, 6)
+        parted = np.vstack([v, [(v[0] + v[1]) / 2]])  # one side has a corner in the middle of an edge, the other has not
+        g = np.vstack([f[1:], [[0, 8, 3], [8, 1, 3]]])
+        self.assertFalse(core._mesh_open(parted, g))
 
     def test_with_a_kernel_that_is_right(self):
         """The volume that IfcOpenShell 0.9.0 gave is found also with a kernel that draws no stray faces, as the browser's (P-1930, 1.102.0)."""

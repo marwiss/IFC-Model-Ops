@@ -115,6 +115,79 @@ class SurfaceLayerTest(Case):
         self.assertEqual(shapes[0], shapes[1])
         self.assertEqual(shapes[0], shapes[2])
 
+    def test_edited_in_place(self):
+        """edit_surface_layer (1.123.0): another surface, and what is said of the course and what it is a part of stays."""
+        moved = {"points": [[x + 1, y, z + 0.5] for x, y, z in SURFACE["points"][:4]], "triangles": [[0, 1, 2], [0, 2, 3]]}
+        cs_steps = [dict(LAYER, length=6), {"tool": "create_pavement", "ids": ["new-1"], "name": "Pavement"}, {"tool": "set_properties", "ids": ["new-1"], "pset": "Pset_Condition", "properties": {"AssessmentType": "Visual"}}]
+        for schema in ("IFC4", "IFC4X3_ADD2"):
+            with self.subTest(schema):
+                steps = cs_steps if schema == "IFC4X3_ADD2" else [dict(LAYER, ifc_class="IfcSlab", predefined_type="FLOOR")]
+                model, cs = self.start(schema, steps)
+                cs.base_quantities()
+                e = cs.refs["new-1"]
+                guid, place = e.GlobalId, e.ObjectPlacement.id()
+                cs = self.changes(model)
+                cs.apply([{"tool": "edit_surface_layer", "id": guid, "surface": moved, "thickness": None}])
+                cs.base_quantities()
+                self.assertEqual((e.GlobalId, e.ObjectPlacement.id(), e.Name), (guid, place, "Wearing"))
+                volume, low, high = self.shape(e)
+                self.assertAlmostEqual(volume, 36 * 0.05, 4)
+                for got, want in zip(low + high, [X + 1, Y, 10.45, X + 7, Y + 6, 10.9]):
+                    self.assertAlmostEqual(got, want, 3)
+                if schema == "IFC4X3_ADD2":
+                    q = self.qto(e)
+                    self.assertAlmostEqual(q["Volume"], 1.8, 6)
+                    self.assertNotIn("Length", q)
+                    self.assertTrue(any("Length" in n and "taken away" in n for n in cs.notes), cs.notes)
+                    self.assertEqual(e.Decomposes[0].RelatingObject.Name, "Pavement")
+                    self.assertAlmostEqual(self.qto(model.by_type("IfcPavement")[0])["GrossVolume"], 1.8, 6)
+                    import ifcopenshell.util.element as el
+                    self.assertEqual(el.get_psets(e, psets_only=True)["Pset_Condition"]["AssessmentType"], "Visual")
+                    under = [[x + dx, y + dy, z - 0.1] for (x, y, z), dx, dy in zip(moved["points"], (-0.1, 0.1, 0.1, -0.1), (-0.1, -0.1, 0.1, 0.1))]
+                    cs = self.changes(model)
+                    cs.apply([{"tool": "edit_surface_layer", "id": guid, "surface": moved, "thickness": 0.1, "underside": under, "length": 7}])
+                    cs.base_quantities()
+                    q = self.qto(e)
+                    self.assertEqual((round(q["Length"], 6), round(q["Thickness"], 6)), (7, 0.1))
+                    self.assertAlmostEqual(q["Volume"], self.shape(e)[0], 4)
+                    self.edit_refused(model, "the sides of .* slope", id=guid, surface=SURFACE)
+                    cs = self.changes(model)
+                    lower = [[x, y, z - 0.2] for x, y, z in moved["points"]]
+                    cs.apply([{"tool": "edit_surface_layer", "id": guid, "surface": dict(moved, points=lower), "underside": [[x, y, z - 0.2] for x, y, z in under], "length": 7}])
+                    cs.base_quantities()
+                    self.assertAlmostEqual(self.qto(e)["Thickness"], 0.1, 6)
+                self.assertEqual(rule_errors(model), [])
+
+    def changes(self, model):
+        import ifc_model_ops as core
+        return core.ChangeSet(model)
+
+    def edit_refused(self, model, words, **fields):
+        before = model.to_string()
+        with self.assertRaisesRegex(Exception, words):
+            self.changes(model).apply([dict({"tool": "edit_surface_layer"}, **fields)])
+        self.assertEqual(model.to_string(), before)
+
+    def test_edits_that_are_refused(self):
+        model, cs = self.start("IFC4X3_ADD2", [LAYER, {"tool": "create_wall", "storey": "Plan 1", "start": [0, 0], "end": [4, 0], "thickness": 0.2, "height": 3, "name": None},
+                                               {"tool": "create_pavement", "ids": ["new-1"], "name": "Pavement"}])
+        course, w, pavement = (cs.refs[r].GlobalId for r in ("new-1", "new-2", "new-3"))
+        self.edit_refused(model, "is not a layer under a surface of triangles", id=w, surface=SURFACE)
+        self.edit_refused(model, "each of its parts by itself", id=pavement, surface=SURFACE)
+        self.edit_refused(model, "three indices", id=course, surface=dict(SURFACE, triangles=[[0, 1, 99]]))
+        self.edit_refused(model, "must lie below", id=course, surface=SURFACE, underside=SURFACE["points"])
+        self.edit_refused(model, "thickness must be", id=course, surface=SURFACE, thickness=0.0001)
+
+    def test_a_marking_on_it_is_told_of(self):
+        model, cs = self.start("IFC4X3_ADD2", [LAYER])
+        course = model.by_type("IfcCourse")[0]
+        z = lambda x, y: next(p[2] for p in SURFACE["points"] if (p[0], p[1]) == (x, y))  # noqa: E731
+        a, b, c = ((X + x, Y + y) for x, y in ((0, 0), (6, 0), (4, 2)))
+        cs.apply([{"tool": "create_surface_feature", "name": "Line", "element": course.GlobalId, "kind": "LINEMARKING", "faces": [[[*p, z(*p)] for p in (a, b, c)]]}])
+        cs = self.changes(model)
+        cs.apply([{"tool": "edit_surface_layer", "id": course.GlobalId, "surface": SURFACE, "thickness": 0.1}])
+        self.assertTrue(any("1 marking on" in n for n in cs.notes), cs.notes)
+
     def test_undersides_that_are_refused(self):
         model, cs = self.start("IFC4X3_ADD2", [])
         flat = {"points": [[0, 0, 0], [4, 0, 0], [4, 4, 0], [0, 4, 0]], "triangles": [[0, 1, 2], [0, 2, 3]]}
