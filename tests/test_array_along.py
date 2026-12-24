@@ -55,6 +55,20 @@ class ArrayAlongTest(Case):
             self.refused(cs, row(**fields), words)
         self.assertEqual(len(list(model)), n)
 
+    def test_a_row_in_an_assembly_which_then_stays(self):
+        import ifcopenshell.util.element as el
+        rail = {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcRail", "predefined_type": "RAIL", "name": "Rail",
+                "shape": {"profile": "rectangle", "x": 0.07, "y": 0.17, "radius": None, "outline": None, "depth": None, "along": "z", "alignment": {"id": "Track", "offset_lateral": 0.75}}}
+        model, cs = self.start("IFC4X3_ADD2", [LINE, SLEEPER, rail, {"tool": "create_assembly", "ids": ["new-3", "new-2"], "name": "Turnout", "predefined_type": "TURNOUTPANEL"}, row(count=5)])
+        [a] = model.by_type("IfcElementAssembly")
+        self.assertEqual(sorted(e.is_a() for e in el.get_parts(a)), ["IfcRail"] + ["IfcTrackElement"] * 5)
+        self.assertEqual((cs.findings()[1], rule_errors(model)), (0, []))
+        n = len(list(model))
+        for op in ({"tool": "transform_elements", "dx": 5, "dy": 0, "dz": 0}, {"tool": "rotate_elements", "angle": 90, "about": [0, 0]}, {"tool": "copy_elements", "dx": 0, "dy": 20, "dz": 0},
+                   {"tool": "mirror_elements", "start": [0, 5], "end": [10, 5]}, {"tool": "place_along", "alignment": "Track", "distance": 3}):
+            self.refused(cs, dict(op, ids=[a.GlobalId]), "stands along an alignment and would stay there")
+        self.assertEqual(len(list(model)), n)
+
 
 if __name__ == "__main__":
     unittest.main()

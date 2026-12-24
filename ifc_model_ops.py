@@ -10645,6 +10645,7 @@ class _Alignments:
                 raise DataspatiumError("place_along places elements by themselves, not %s" % self.full_label(e))
             if e.is_a("IfcWall") and self.path_joins(e):
                 raise DataspatiumError("%s is joined to other walls, which it would leave; place_along places elements that stand by themselves" % self.full_label(e))
+            self.not_bound(e, "placed along the line")
         for i, e in enumerate(elements):
             d = min(max(first + i * (spacing or 0.0), 0.0), line.length)
             self.put_along(e, a, line, d, follow, lateral, vertical, turn)
@@ -27436,6 +27437,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                     moved.append(x)
         moved += self.laid_round(moved)
         for e in moved:
+            self.not_bound(e, done)
             if not self.movable(e):
                 along = _al_placement(e) is not None
                 raise DataspatiumError("element %d has no local placement to %s%s" % (e.id(), verb, "; " + self.PLACED_ALONG if along else
@@ -27556,6 +27558,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                         inside.add(x.id())
                         todo.append(x)
         group += self.laid_round(group, True)
+        for e in group:
+            self.not_bound(e, "mirrored")
         self.mirror_group([e for e in group if e.id() not in inside], a, b)
 
     def mirror_whole(self, whole, plane, reflection, a, b):
@@ -27744,6 +27748,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 and not any(r.RelatingOpeningElement.id() in ids for r in (getattr(e, "FillsVoids", None) or ()))
                 and not any(r.RelatingElement.id() in ids for r in (getattr(e, "AdheresToElement", None) or ()))]
         for e in group:
+            self.not_bound(e, "copied")
             if not self.movable(e):
                 raise DataspatiumError("element %d has no local placement to copy" % e.id())
         if len(given) * len(storeys) > self.MAX_IDS:
@@ -28233,6 +28238,16 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 if all(x.id() != y.id() for y in out):
                     out.append(x)
         return out
+
+    def not_bound(self, e, done):
+        """Refuses to move, turn, mirror or copy a whole of which a part stands along an alignment (1.115.0), such as a turnout with its
+        sleepers: that part would stay on its line while the rest went."""
+        todo = self.direct_parts(e)
+        while todo:
+            p = todo.pop()
+            if _al_placement(p) is not None:
+                raise DataspatiumError("%s is not %s: its part %s stands along an alignment and would stay there; move the parts themselves, those along the line with place_along" % (self.full_label(e), done, self.full_label(p)))
+            todo += self.direct_parts(p)
 
     @staticmethod
     def borne(e):

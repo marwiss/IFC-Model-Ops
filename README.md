@@ -1136,6 +1136,7 @@ for every program that models through them: buttons and the mouse, code and AI, 
   file. A host that defers writes with that method and not with the model's own.
 - **Rows along a line** (1.115.0, catalogue 1.99.0): `array_along` makes a row of an element and up to 1999 copies along an alignment, such as
   sleepers 0.6 m apart that lean with the track; the copies share the shape of their type.
+  A whole with a part along a line, such as a turnout with its sleepers, is not moved, turned, mirrored or copied: that part would stay.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
