@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Tests of array_along (1.114.0): a row of an element and its copies along an alignment.
+"""Tests of array_along (1.115.0): a row of an element and its copies along an alignment.
 
     uv run --no-project --with ifcopenshell --with pytest python -I -m unittest tests.test_array_along
 """

@@ -42,7 +42,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.114.0"
+__version__ = "1.115.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -10653,7 +10653,7 @@ class _Alignments:
         self.position(a, elements)
 
     def op_array_along(self, op):
-        """A row of `count` elements along an alignment (1.114.0): the element id placed `distance` metres along the line from its start,
+        """A row of `count` elements along an alignment (1.115.0): the element id placed `distance` metres along the line from its start,
         or at `station`, and count - 1 copies of it, each `spacing` metres further, placed as place_along places them. The copies are
         ordinary elements, as array_elements makes them, a ref each in the line's order; with a shape that lies in its type they
         share it. All of them are in the alignment's IfcRelPositions and follow the line when that is changed."""
@@ -12139,7 +12139,7 @@ class _Alignments:
         cuts = sorted(float(d) for d in given)
         whole = getattr(e, "Representation", None) is None and e.is_a("IfcElement") and bool(self.direct_parts(e))
         parts = self.direct_parts(e) if whole else [e]
-        runs = [self.along_run(p) for p in parts]
+        runs = [self.split_run(p) for p in parts]
         if any(r["alignment"] != runs[0]["alignment"] for r in runs):
             raise DataspatiumError("the parts of %s lie along different lines, so one distance does not cut them all; cut them one by one" % self.element_label(e))
         start, end = min(r["from"] for r in runs), max(r["to"] for r in runs)
@@ -12178,7 +12178,7 @@ class _Alignments:
         self.m.create_entity("IfcRelAggregates", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingObject=new, RelatedObjects=parts)
         return new
 
-    def along_run(self, e):
+    def split_run(self, e):
         """swept_along of an element split_along can cut, with its alignment; refused for another."""
         swept = self.swept_along(e) if e.is_a("IfcElement") else None
         if swept is None:
@@ -23031,7 +23031,11 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
     Since 1.113.0 (catalogue 1.98.0):
         create_element's shape.alignment takes sections [{distance, outline}]: a polygon that changes along the line, such as a road that widens
             or leans into a curve, one IfcSectionedSolidHorizontal with a cross section at each distance, with its exact volume.
-    Since 1.114.0 (catalogue 1.99.0):
+    Since 1.114.0 (the catalogue as it was): ChangeSet(..., defer=True) leaves the faces of the bodies that delete_elements removes, and the
+        properties that are dropped, in the model without anything that names them, and ChangeSet.write(path) writes the file without them: the
+        same file as without defer, in a time that follows what is deleted and not the size of the model.
+
+    Since 1.115.0 (catalogue 1.99.0):
         array_along {id, alignment, count, spacing, distance, station, offset_lateral, offset_vertical, rotation, follow}: a row of an element
             and its copies along an alignment, such as sleepers, each placed as place_along places it.
     """
@@ -23052,9 +23056,12 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
     GUID_CHARS = frozenset("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$")  # IFC's base 64
 
     MAX_CHANGESET_ID = 200
+    defer = False  # with it, the faces and properties that are left loose stay in the model until write (drop_faces, 1.114.0)
+    _loose = None  # a byte per STEP id, 1 for what write leaves out
 
-    def __init__(self, model, changeset_id=None, history=None, libraries=None, written=None):
+    def __init__(self, model, changeset_id=None, history=None, libraries=None, written=None, defer=False):
         import ifcopenshell.util.unit
+        self.defer = bool(defer)
         if changeset_id is not None and (not isinstance(changeset_id, str) or not changeset_id.strip()
                                          or len(changeset_id) > self.MAX_CHANGESET_ID):
             raise DataspatiumError("changeset_id must be a text of 1 to %d characters" % self.MAX_CHANGESET_ID)
@@ -30963,12 +30970,14 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         away = {x.id() for x in gone}
         aims = [o for o in self.m.by_type("IfcObjective") if any(x.id() in away for r in self.objective_rels(o) for x in r.RelatedObjects)]
         self.leave_lists(gone)
+        faces = self.take_faces(gone)
         for fid in going:
             try:
                 f = self.m.by_id(fid)
             except RuntimeError:
                 continue  # removed with a product before it (an opening with its wall)
             self.remove_object(f, sweep=False)  # with its space boundaries (IfcOpenShell's remove_boundary)
+        self.drop_faces(faces)
         for rel in list(self.m.by_type("IfcRelAssignsToProcess")):  # 1.39.0: a phase's assignment left without elements goes
             if not rel.RelatedObjects:
                 self.remove_relation(rel)
@@ -30983,6 +30992,121 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         self.sweep_left([i for i in left if i])
         self.drop_loose(loose)
         self.keep_objectives(aims)
+
+    # Where a body of surfaces keeps its faces: a line or more in the file for each, thousands in a dense shape.
+    FACES_OF = (("IfcManifoldSolidBrep", "Outer"), ("IfcFaceBasedSurfaceModel", "FbsmFaces"), ("IfcShellBasedSurfaceModel", "SbsmBoundary"), ("IfcPolygonalFaceSet", "Faces"))
+    MIN_FACES = 100  # the fewest instances under a body that are taken apart from it; a smaller body goes as it did
+
+    def take_faces(self, gone):
+        """The faces of the bodies that go, taken out of them (1.114.0), so that remove_product goes through a few instances and not each
+        face with its loops and points: [(the body's id, attribute, value, ids)] for drop_faces. Only of a body that nothing but the object's
+        own representation has (and its style or layer), and whose faces nothing outside the body names; another goes as before."""
+        within = getattr(self.m, "_ids_referenced_only_within", None)
+        out = []
+        for e in gone if within is not None else ():
+            shape = getattr(e, "Representation", None)
+            if shape is None or len(getattr(shape, "ShapeOfProduct", None) or ()) != 1:
+                continue
+            for rep in shape.Representations or ():
+                if any(x != shape and not x.is_a("IfcPresentationLayerAssignment") for x in self.m.get_inverse(rep)):
+                    continue
+                for item in rep.Items or ():
+                    name = next((n for c, n in self.FACES_OF if item.is_a(c)), None)
+                    if name is None or any(x != rep and not x.is_a("IfcStyledItem") and not x.is_a("IfcPresentationLayerAssignment") for x in self.m.get_inverse(item)):
+                        continue
+                    value = getattr(item, name)
+                    ids = {x.id() for v in (value if isinstance(value, tuple) else (value,)) if v is not None for x in self.m.traverse(v)} - {0}
+                    if len(ids) < self.MIN_FACES or not ids <= set(within(list(ids) + [item.id()])):
+                        continue
+                    out.append((item.id(), name, value, ids))
+                    setattr(item, name, () if isinstance(value, tuple) else None)
+        return out
+
+    def drop_faces(self, taken):
+        """What take_faces took removed at once, the last made first; with defer it stays in the model, where nothing names it, until write
+        leaves it out: IfcOpenShell moves every later instance of the class for each one it removes, so that the time for a dense shape grew
+        with the model (P-2125 of Dataspatium). A body that is still there gets its faces back."""
+        loose = []
+        for i, name, value, ids in taken:
+            try:
+                setattr(self.m.by_id(i), name, value)
+            except RuntimeError:
+                loose.extend(ids)
+        if not loose:
+            return
+        if self.defer:
+            return self.leave_loose(loose)
+        self.m.batch()
+        try:
+            for i in sorted(loose, reverse=True):
+                self.m.remove(self.m.by_id(i))
+        finally:
+            self.m.unbatch()
+
+    def leave_loose(self, ids):
+        """Instances that nothing names left in the model for write to leave out (defer)."""
+        if self._loose is None:
+            self._loose = bytearray()
+        self._loose.extend(bytes(max(0, max(ids) + 1 - len(self._loose))))
+        for i in ids:
+            self._loose[i] = 1
+
+    def write(self, path):
+        """The model written to a file of IFC-SPF, without the faces and the properties that delete_elements left loose (defer, 1.114.0).
+        Without defer it is the model's own write."""
+        self.m.write(path)
+        loose = self._loose
+        if loose is None:
+            return
+        import os
+        part, wanted = str(path) + ".part", loose.count(1)
+        for step in (self.WRITE_BLOCK, 0):  # by runs of ids; line by line when the file is not in the order of its ids
+            left = 0
+            with open(path, "rb") as whole, open(part, "wb") as out:
+                while True:
+                    data = whole.read(step) + whole.readline() if step else b"".join(whole.readlines(self.WRITE_BLOCK))
+                    if not data:
+                        break
+                    kept, n = self.without_loose(data, loose) if step else (None, 0)
+                    if kept is None:
+                        kept = [x for x in data.splitlines(True) if not self.is_loose(x, loose)]
+                        n = data.count(b"\n") - sum(x.count(b"\n") for x in kept)
+                    out.writelines(kept)
+                    left += n
+            if left == wanted:
+                break
+        os.replace(part, path)
+
+    WRITE_BLOCK = 1 << 23  # bytes of the file that write goes through at a time
+
+    @staticmethod
+    def is_loose(line, loose):
+        """Whether a line of the file is an instance that write leaves out."""
+        i = int(line[1:line.index(b"=")]) if line[:1] == b"#" else 0
+        return i < len(loose) and loose[i] == 1
+
+    @staticmethod
+    def without_loose(data, loose):
+        """(the pieces of a block of whole lines without the loose instances, how many those were); (None, 0) when the block is not in the
+        order of its ids."""
+        first = 0 if data[:1] == b"#" else data.find(b"\n#") + 1
+        if data[first:first + 1] != b"#":
+            return [data], 0
+        end = data.rfind(b"\n#") + 1
+        low, high = (int(data[at + 1:data.index(b"=", at)]) for at in (first, max(first, end)))
+        kept, at, n, i = [], 0, 0, loose.find(1, low, high + 1)
+        while i >= 0:
+            j = loose.find(0, i, high + 1)
+            j = (min(high + 1, len(loose)) if j < 0 else j) - 1  # the run of ids i to j
+            a = first if i == low else data.find(b"\n#%d=" % i, at and at - 1) + 1
+            b = a if j == i else data.find(b"\n#%d=" % j, a) + 1
+            if (a == 0 and i != low) or b == 0 and j != i or data.count(b"\n", a, b) != j - i:
+                return None, 0
+            kept.append(data[at:a])
+            at = data.index(b"\n", b) + 1
+            n += j - i + 1
+            i = loose.find(1, j + 1, high + 1)
+        return kept + [data[at:]], n
 
     # The lists of a relationship that IfcOpenShell and remove_object write anew for each object that goes.
     RELATION_LISTS = ("RelatedObjects", "RelatedElements", "RelatedProducts", "RelatedCoverings", "RelatedSurfaceFeatures", "RelatedControlElements", "RealizingElements")
@@ -43410,7 +43534,10 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             return
         inner = list(getattr(prop, "HasProperties", None) or getattr(prop, "HasQuantities", None) or ())
         own = [v.id() for k in ("EnumerationReference", "Unit", "DefiningUnit", "DefinedUnit") for v in [getattr(prop, k, None)] if v is not None]
-        self.m.remove(prop)
+        if self.defer and not inner and not own and prop.is_a() in ("IfcPropertySingleValue", "IfcPropertyListValue", "IfcPropertyBoundedValue"):
+            self.leave_loose([prop.id()])  # it names nothing (1.114.0)
+        else:
+            self.m.remove(prop)
         for p in inner:
             self.drop_property(p)
         self.drop_loose(own)

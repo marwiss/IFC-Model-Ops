@@ -16409,7 +16409,7 @@
     },
     {
       "name": "array_along",
-      "since": "1.114.0",
+      "since": "1.115.0",
       "effect": "create",
       "ref": "per_item",
       "server": true,
