@@ -1128,6 +1128,8 @@ for every program that models through them: buttons and the mouse, code and AI, 
   with their volumes, length and depth together; a course swept as a polygon says its thickness.
 - **Long objects cut by stretch** (1.112.0, catalogue 1.97.0): `split_along` cuts what is swept along an alignment at one or several distances,
   so that every stretch is an element of its own on the same line, with its openings, markings and quantities; a pavement is cut with its courses.
+- **Junctions**: `create_surface_layer` makes an element as thick everywhere under a surface of triangles, such as a course in a junction or a kerb round
+  its corner, with exact quantities, and `mark_junction` marks the junction on the lines that meet in it (IfcReferent INTERSECTION).
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
