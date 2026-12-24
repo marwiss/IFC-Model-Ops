@@ -148,8 +148,56 @@ class CurvedUnderTest(GeometryTest):
 
     def test_clad(self):
         model, cs = made([ARC, GABLE, extend("new-2"), {"tool": "create_coverings", "ids": ["new-1"], "predefined_type": "CLADDING", "thickness": 0.02, "side": "right"}])
-        self.assertTrue(any("ends level at the lowest point of the roof" in n for n in cs.notes), cs.notes)
         self.assertEqual(rule_errors(model), [])
+
+    def clads(self, model, c, base=2.5, thickness=0.02):
+        """The cladding's upper edge lies in the roof's underside, and its area is the body's."""
+        body = next(r for r in c.Representation.Representations if r.RepresentationIdentifier == "Body")
+        self.assertEqual(body.RepresentationType, "Clipping")
+        self.assertTrue(all(i.is_a("IfcBooleanClippingResult") for i in body.Items))
+        volume, points = measure(c, 6)
+        self.assertAlmostEqual(volume, quantities(c)["NetArea"] * thickness, 3)
+        tops = [p for p in points if p[2] > 2.4]
+        self.assertGreater(len(tops), 6)
+        for p in tops:
+            self.assertAlmostEqual(p[2], under(p, base), 3)
+        self.assertEqual(rule_errors(model), [])
+
+    def test_clad_under_the_roof(self):
+        """The cladding follows the roof's faces on both sides of the wall, with a hole for the window, and is fitted again."""
+        for schema in SCHEMAS:
+            for side in ("left", "right"):
+                with self.subTest(schema=schema, side=side):
+                    model, cs = made([ARC, opening("new-1", offset=1.4, height=1.2, fill="window"), GABLE, extend("new-3"),
+                                      {"tool": "create_coverings", "ids": ["new-1"], "predefined_type": "CLADDING", "thickness": 0.02, "side": side}], schema)
+                    e, c = cs.refs["new-1"], cs.refs["new-4"]
+                    self.assertFalse(any("ends level" in n for n in cs.notes), cs.notes)
+                    self.clads(model, c)
+                    self.assertAlmostEqual(quantities(c)["GrossArea"] - quantities(c)["NetArea"], 1.2, 1)
+                    items = [i.id() for i in c.Representation.Representations[0].Items]
+                    fit = {"tool": "update_coverings", "ids": [c.GlobalId]}
+                    core.ChangeSet(model).apply([fit])  # it fits already
+                    self.assertEqual([i.id() for i in c.Representation.Representations[0].Items], items)
+                    self.edit(model, e, through=[3, 2.5])
+                    core.ChangeSet(model).apply([fit])
+                    self.clads(model, c)
+                    self.edit(model, e, uncut=True)
+                    core.ChangeSet(model).apply([fit])
+                    self.assertEqual(c.Representation.Representations[0].RepresentationType, "SweptSolid")
+                    self.assertEqual(rule_errors(model), [])
+
+    def test_clad_level(self):
+        """A cladding that ends level below the roof stays so, and one below the eaves is cut by nothing."""
+        for top, kind in ((3.3, "Clipping"), (2.0, "SweptSolid")):
+            with self.subTest(top=top):
+                model, cs = made([ARC, GABLE, extend("new-2"), {"tool": "create_coverings", "ids": ["new-1"], "predefined_type": "CLADDING", "thickness": 0.02, "side": "left", "base": 0.0, "top": top}])
+                e, c = cs.refs["new-1"], cs.refs["new-3"]
+                for _ in range(2):
+                    self.assertEqual(c.Representation.Representations[0].RepresentationType, kind)
+                    self.assertAlmostEqual(max(p[2] for p in measure(c)[1]), top, 3)
+                    self.assertAlmostEqual(measure(c)[0], quantities(c)["NetArea"] * 0.02, 3)
+                    self.edit(model, e, thickness=0.3)
+                    core.ChangeSet(model).apply([{"tool": "update_coverings", "ids": [c.GlobalId]}])
 
     def test_extremes(self):
         """arc_heights against a fine sampling, and arc_mean_height against its mean, for arcs and planes at random."""
@@ -190,7 +238,8 @@ class SkewCornerTest(GeometryTest):
         return [4 + length * math.cos(a), length * math.sin(a)]
 
     def test_corner(self):
-        """Two walls that meet at any angle share neither volume nor leave a gap: together their lines' length times the thickness."""
+        """Two walls that meet at any angle share neither volume nor leave a gap: together their lines' length times the thickness, less the
+        point that a sharp corner has further out than twice the thickness from its inner edge (1.124.0)."""
         for schema in SCHEMAS:
             for angle in (30, 45, 60, 120, 135, 160):
                 with self.subTest(schema=schema, angle=angle):
@@ -198,11 +247,55 @@ class SkewCornerTest(GeometryTest):
                     a, b = cs.refs["new-1"], cs.refs["new-2"]
                     self.assertFalse(any("as drawn" in n for n in cs.notes), cs.notes)
                     self.sound(model, a, b)
-                    self.assertAlmostEqual(measure(a)[0] + measure(b)[0], 8 * 0.2 * 3, 4)
+                    half = math.radians(angle) / 2
+                    off = max(0.0, 0.2 / math.sin(half) - 0.4)
+                    self.assertAlmostEqual(measure(a)[0] + measure(b)[0], (8 * 0.2 - off ** 2 * math.tan(half)) * 3, 4)
+                    if off:
+                        self.assertEqual([w.Representation.Representations[0].RepresentationType for w in (a, b)], ["Clipping"] * 2)
+                        self.assertAlmostEqual(max(math.dist(p[:2], (4, 0)) for w in (a, b) for p in measure(w)[1] if p[0] > 3.9), math.hypot(0.2, off * math.tan(half)), 3)
                     self.assertEqual([r.Description for r in model.by_type("IfcRelConnectsPathElements")], ["MITRE"])
                     core.ChangeSet(model).apply([{"tool": "edit_element", "id": b.GlobalId, "thickness": 0.3}])  # cut anew
                     self.sound(model, a, b)
                     self.assertEqual([r.Description for r in model.by_type("IfcRelConnectsPathElements")], ["MITRE"])
+
+    def test_sharp_corner_kept(self):
+        """The cut across a sharp corner's point stays when the walls are moved, copied, mirrored, split and merged, fitted under a roof, and
+        goes when they are parted or meet at a wider angle."""
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs = made([wall([0, 0], [4, 0]), wall([4, 0], self.turned(30))], schema)
+                a, b = cs.refs["new-1"], cs.refs["new-2"]
+                both = measure(a)[0] + measure(b)[0]
+
+                def step(*ops):
+                    done = core.ChangeSet(model)
+                    done.apply(list(ops))
+                    self.assertEqual(rule_errors(model), [])
+                    return done
+                cs = step({"tool": "split_wall", "id": a.GlobalId, "at": 2})
+                parts = [w for w in model.by_type("IfcWall") if w != b]
+                self.assertEqual(len(parts), 2)
+                self.assertAlmostEqual(sum(measure(w)[0] for w in parts + [b]), both, 4)
+                step({"tool": "merge_walls", "ids": [w.GlobalId for w in parts]})
+                walls = model.by_type("IfcWall")
+                self.assertEqual(len(walls), 2)
+                self.sound(model, *walls)
+                self.assertAlmostEqual(sum(measure(w)[0] for w in walls), both, 4)
+                a = next(w for w in walls if w != b)
+                step({"tool": "edit_element", "id": a.GlobalId, "height": 2.5})
+                self.sound(model, a, b)
+                self.assertAlmostEqual(measure(a)[0] / 2.5 + measure(b)[0] / 3, both / 3, 4)
+                step({"tool": "edit_element", "id": b.GlobalId, "end": self.turned(90)})
+                self.sound(model, a, b)
+                self.assertEqual([w.Representation.Representations[0].RepresentationType for w in (a, b)], ["SweptSolid"] * 2)
+
+    def test_sharp_corner_under_a_roof(self):
+        model, cs = made([wall([0, 0], [5, 0]), wall([5, 0], [0, 2.5]), GABLE, extend("new-3", "new-1", "new-2")])
+        self.assertEqual(rule_errors(model), [])
+        for n in (1, 2):
+            e = cs.refs["new-%d" % n]
+            self.assertAlmostEqual(measure(e)[0], quantities(e)["NetVolume"], 2)
+            self.assertEqual((len(cs.wall_form(e)["ends"]), cs.reached_roof(e)), (1, cs.refs["new-3"]))
 
     def test_right_angle(self):
         """A right angle is the butt it was."""

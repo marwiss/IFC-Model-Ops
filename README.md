@@ -61,9 +61,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   (installed as `ifc_model_ops.json` beside the module), which `ifc_model_ops.catalogue()` reads. It has no dependencies: install
   IfcOpenShell yourself (the core is tested with 0.9.0.post1 and 0.9.1). Lock a tag, for example with uv:
 
-      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.123.0"
+      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.124.0"
 
-  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.123.0"`. The licence's attribution
+  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.124.0"`. The licence's attribution
   (below) applies to every program that installs it.
 - **A material's class** (1.8.0, catalogue 1.4.0): `set_classification` and `remove_classification` take `materials`, the names
   of the model's materials, beside `ids` or instead of them. IfcRelAssociatesClassification relates no resource, and
@@ -1174,13 +1174,18 @@ for every program that models through them: buttons and the mouse, code and AI, 
   `lost_base` with its `property`, `value` and `kept_value`, and the merge's own check refuses two sets of a name.
 - **Curved walls under a roof** (1.123.0, catalogue 1.107.0): `extend_walls` takes a curved wall up to a slab or under a roof, whose faces cut
   it as they cut a straight one, with the highest and the lowest point of the underside over it, and its quantities, exact. It is fitted
-  again when it moves, gets another arc or thickness, is bent or made straight. One across a valley is refused. A cladding on such a wall ends level.
+  again when it moves, gets another arc or thickness, is bent or made straight. One across a valley is refused. A cladding on such a wall is cut along the same faces (1.124.0).
 - **Volumes along a line beside a cylinder** (1.123.0): `volumes_along` draws cylinders and cones of CSG as `compute_quantities` measures them, so
   that a right volume is no longer told as wrong.
 - **Holes in what is swept along a line** (1.123.0): what an IfcBooleanResult cuts out of an IfcSectionedSolidHorizontal gets its right volume and
   shape, which IfcOpenShell 0.9.0 gives wrong; where the faces do not close, the volume is not written and a note says so.
 - **Corners at any angle** (1.123.0): two upright straight walls that meet at another angle than a right one are mitred by themselves, and one that
   ends against another's side is cut along its face, so that they neither overlap nor leave a gap. Files are changed only where walls are joined anew.
+- **Sharp corners without long points** (1.124.0, catalogue 1.108.0): where a mitred corner of upright straight walls would reach further than
+  twice the thicker wall's thickness from its inner to its outer edge, as at angles under 60 degrees, its point is cut off square there, by
+  an IfcHalfSpaceSolid in each wall, which stays with the end as the mitre does. The quantities are exact.
+- **Rooms as extruded solids in the views** (1.124.0): `to_view` draws a room's body as an IfcExtrudedAreaSolid where its form is one, whatever it was
+  made from, as the Reference View describes rooms; one of another form becomes triangles, which the report's `changed` says.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
@@ -1237,7 +1242,7 @@ alone. Its tools:
 example with Claude Code `claude mcp add ifc-model-ops -- ifc-model-ops-mcp` where the package is installed, or without
 installing it:
 
-    uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.123.0" ifc-model-ops-mcp
+    uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.124.0" ifc-model-ops-mcp
 
 Errors, in both, are objects `{code, message, step, field, hint}`. `code` is one of `validation_error`, `unknown_operation`,
 `limit_exceeded` (a limit of the catalogue, named in the hint), `not_found`, `model_error`, `already_applied`, `invalid_path`,

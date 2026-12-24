@@ -42,7 +42,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.123.0"
+__version__ = "1.124.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1724,6 +1724,23 @@ def _cs_wall_chain(item):
     return item, roofs[::-1], ends[::-1]
 
 
+def _cs_plan_side(pts, q, n):
+    """The part of a polygon in the plan on the side of the upright plane through q that its normal n points to."""
+    side, out = [(p[0] - q[0]) * n[0] + (p[1] - q[1]) * n[1] for p in pts], []
+    for i, p in enumerate(pts):
+        a, b, r = side[i - 1], side[i], pts[i - 1]
+        if a * b < 0.0:
+            out.append((r[0] + (p[0] - r[0]) * a / (a - b), r[1] + (p[1] - r[1]) * a / (a - b)))
+        if b >= 0.0:
+            out.append(tuple(p))
+    return out
+
+
+def _cs_plan_area(pts):
+    """The area of a polygon in the plan, positive counter-clockwise."""
+    return sum(pts[i - 1][0] * p[1] - p[0] * pts[i - 1][1] for i, p in enumerate(pts)) / 2.0
+
+
 def _cs_wall_solid(item):
     """The swept solid of a wall's body in the plan: {"lo", "hi", "y0", "y1", "slant", "base", "height", "arc"}, or None for another
     form. y0 < y1 are its faces' y at the base, lo and hi its ends' x at (y0, y1), slant the angle in radians its extrusion leans
@@ -1983,6 +2000,10 @@ class _WallForms:
         if any(hi[s] - lo[s] < least for s in (0, 1)):
             return False
         if not dry:
+            high = (k == 1) == self.forward(w)
+            rest = [p for p in form["ends"] if (p[1][0] < 0) != high]
+            if len(rest) < len(form["ends"]):  # what cut this end before goes (cut_tip)
+                self.set_wall_planes(form, ends=rest)
             self.set_wall_faces(form, lo, hi, form["y0"], form["y1"])
             w["box"] = self.wall_box(w["e"])
         return True
@@ -2053,9 +2074,41 @@ class _WallForms:
         w["box"] = self.wall_box(w["e"])
         return True
 
+    TIP_REACH = 2.0  # how far a mitred corner reaches from its inner to its outer edge at most, in the thicker wall's thicknesses
+
+    def cut_tips(self, ends, inner, outer):
+        """Cut the point off a mitred corner of upright straight walls (1.124.0): where its outer edge lies further from the inner one
+        than TIP_REACH times the thicker wall, as at angles under 60 degrees, both walls end there square to the line between the edges,
+        by a half space as at a leaning wall's end (_cs_wall_chain). ends: the two (wall, end); inner and outer in the world's plan."""
+        forms = [self.wall_ends(w) for w, _ in ends]
+        far, most = math.dist(inner, outer), self.TIP_REACH * max(f["y1"] - f["y0"] for f in forms)
+        a, b = (self.outward(w, k) for w, k in ends)
+        if far <= most * (1.0 + 1e-6) or a[0] * b[0] + a[1] * b[1] <= 0.0:
+            return
+        d = (outer[0] - inner[0]) / far, (outer[1] - inner[1]) / far
+        for (w, _), form in zip(ends, forms):
+            back = _cs_invert(w["m"])
+            q = _cs_at(back, (inner[0] + d[0] * most, inner[1] + d[1] * most, w["m"][3][2]))
+            self.set_wall_planes(form, ends=form["ends"] + [((q[0], q[1], form["base"]), _cs_turn(back, (-d[0], -d[1], 0.0)))])
+            w["box"] = self.wall_box(w["e"])
+
+    def foot_corners(self, form):
+        """The corners of an upright straight wall's foot (wall_form) in its own coordinates, less the points cut_tips cut off."""
+        pts = [(form["lo"][0], form["y0"]), (form["hi"][0], form["y0"]), (form["hi"][1], form["y1"]), (form["lo"][1], form["y1"])]
+        for q, n in form["ends"]:
+            pts = _cs_plan_side(pts, q, n)
+        return pts
+
+    def tips_off(self, form):
+        """How much shorter each end of an upright straight wall is on the average for the point cut off it (cut_tips): (low, high)."""
+        whole, off = self.foot_corners(dict(form, ends=[])), [0.0, 0.0]
+        for q, n in form["ends"]:
+            off[1 if n[0] < 0 else 0] += abs(_cs_plan_area(_cs_plan_side(whole, q, [-c for c in n]))) / (form["y1"] - form["y0"])
+        return tuple(off)
+
     def meet_ends(self, e1, e2, kind, dry=False):
         """Cut two wall ends (a wall of join_walls and 0 or 1) where they meet, at any angle: kind mitre both along the line, or for a
-        leaning wall the plane, through the corner's inner and outer edge; butt the first past the corner to the second's outer face and
+        leaning wall the plane, through the corner's inner and outer edge, a long point cut off (cut_tips); butt the first past the corner to the second's outer face and
         the second at the first's inner face; tee the first at the face of the second it comes to. False, with nothing cut, when their
         faces do not meet or a wall would be left shorter than a centimetre; dry only checks."""
         (w1, k1), (w2, k2) = e1, e2
@@ -2092,6 +2145,8 @@ class _WallForms:
             if not dry:
                 self.set_end(w1, k1, first)
                 self.set_end(w2, k2, second)
+                if kind == "mitre" and f1["arc"] is None and f2["arc"] is None:
+                    self.cut_tips((e1, e2), pi, po)
             return True
         if f1["arc"] is not None or f2["arc"] is not None:
             return False
@@ -2240,6 +2295,13 @@ class _WallForms:
         o = sense if k == 1 else -sense
         return tuple((y - line[0][1], o * (x - line[k][0])) for x, y in zip(e, (form["y0"], form["y1"])))
 
+    def end_tips(self, f, k):
+        """The planes that cut the point off the end k of an upright wall (wall_frame, cut_tips), as recut_end takes them: from its Axis's
+        end there, x out along the wall."""
+        form, line = f["form"], f["line"]
+        o = (1.0 if line[1][0] >= line[0][0] else -1.0) * (1.0 if k == 1 else -1.0)
+        return [((o * (q[0] - line[k][0]), q[1] - line[0][1]), (o * n[0], n[1])) for q, n in form["ends"] if abs(n[2]) < 1e-9 and o * n[0] < 0]
+
     @staticmethod
     def kept_end(f, k, start, end, same, mirror):
         """Whether the end k of a wall that edit_wall draws from start to end keeps how it is cut: its point and the wall's direction stay,
@@ -2270,8 +2332,8 @@ class _WallForms:
             raise DataspatiumError("wall %s would be so short that its mitred ends cross" % self.element_label(f["wall"]))
         return lo, hi
 
-    def recut_end(self, wall, k, cut):
-        """Cut the end k of a wall as end_cut read another's of the same thickness (merge_walls)."""
+    def recut_end(self, wall, k, cut, tips=()):
+        """Cut the end k of a wall as end_cut and end_tips read another's of the same thickness (merge_walls)."""
         f = self.wall_frame(wall)
         form, line = f["form"], f["line"]
         sense = 1.0 if line[1][0] >= line[0][0] else -1.0
@@ -2279,6 +2341,8 @@ class _WallForms:
         e = tuple(line[k][0] + o * d for _y, d in cut)
         high = (k == 1) == (sense > 0)
         self.set_wall_faces(form, form["lo"] if high else e, e if high else form["hi"], form["y0"], form["y1"])
+        if tips:
+            self.set_wall_planes(form, ends=form["ends"] + [((line[k][0] + o * q[0], line[0][1] + q[1], form["base"]), (o * n[0], n[1], 0.0)) for q, n in tips])
         self.bevels.pop((wall.id(), k), None)
 
     def kept_planes(self, f, line, start, end, same, mirror):
@@ -9127,12 +9191,13 @@ class _CoveringFits:
         when it followed the roof already, and with under_slab to the wall's whole height; from the wall's foot when it began at the one the wall had before this change set lowered it,
         or with from_foot."""
         label, m, rep = self.full_label(c), _cs_placement(getattr(c, "ObjectPlacement", None)), getattr(c, "Representation", None)
-        f, items = self.arc_frame(wall) or self.wall_frame(wall), self.solids_of(c)
+        f, (raw, items, cuts) = self.arc_frame(wall) or self.wall_frame(wall), self.clad_items(c)
         rel = _cs_compose(_cs_invert(_cs_placement(wall.ObjectPlacement)), m) if m is not None and self.movable(c) else None
         rings = [self.ring_of(i, rel) for i in items] if rel is not None else []
         lean = self.clad_lean(items[0], rel) if rel is not None and items and None in rings else 0.0  # the wall may lean otherwise now
         flat = _cs_compose(_cs_invert(self.lean_frame(lean)), rel) if rel is not None and lean is not None else None
-        solids = [] if None not in rings else [self.clad_solid(i, flat) for i in items] if flat is not None else [None]
+        solids = [] if None not in rings else [self.clad_solid(i, flat) for i in items] if flat is not None and not any(cuts) else [None]
+        cuts = [[(_cs_at(rel, q), _cs_turn(rel, n)) for q, n in x] for x in cuts] if rel is not None else []
         if not (rings and solids == [] or solids and None not in solids) or len(getattr(rep, "ShapeOfProduct", None) or ()) > 1:
             raise DataspatiumError("%s is not drawn as create_coverings draws a wall's cladding (outlines extruded straight out from the wall, not shared with another), so it cannot be fitted in place; delete it and make it anew when the person asks" % label)
         form, tol, arc = f["form"], self.u(0.0015), f["form"]["arc"]
@@ -9169,6 +9234,9 @@ class _CoveringFits:
             bottom, top = min(x[0].bounds[1] for x in solids), max(x[0].bounds[3] for x in solids)
         else:
             bottom, top = min(r[1] for r in rings), max(r[2] for r in rings)
+            if any(cuts):  # it followed a roof, unless it ends level below what the roof leaves
+                over = [self.arc_heights(r[0], [(-n[0] / n[2], -n[1] / n[2], _cs_plane_z(q, n, 0.0, 0.0)) for q, n in x])[0] for r, x in zip(rings, cuts) if r[2] > top - tol]
+                under = under or min(over) < top + tol
         if solids and arc is None and self.wall_clips(wall):  # a level upper edge ends below the roof; any other follows it
             level = sum(abs(b[0] - a[0]) for x in solids for a, b in zip(x[0].exterior.coords, x[0].exterior.coords[1:]) if min(a[1], b[1]) > top - tol)
             under = under or level < 0.5 * (max(x[0].bounds[2] for x in solids) - min(x[0].bounds[0] for x in solids))
@@ -9181,7 +9249,7 @@ class _CoveringFits:
         if (bottom if base is not None else low) > (top if upper is not None else high) - self.u(0.01):
             raise DataspatiumError("%s begins at or above the top of its wall %s, so nothing of it is left on the wall" % (label, self.element_label(wall)))
         plan = self.covering_wall(wall, t, None, side, ctx.setdefault("clad", {}), {"base": base, "top": upper})
-        plan.update(e=c, rep=next(r for r in rep.Representations if r.RepresentationIdentifier == "Body"), items=items, solids=solids, thickness=t, was=rings, turned=not same or lean != form["slant"] and abs(lean - form["slant"]) > 1e-7)
+        plan.update(e=c, rep=next(r for r in rep.Representations if r.RepresentationIdentifier == "Body"), items=raw, solids=solids, thickness=t, was=rings, cuts=cuts, turned=not same or lean != form["slant"] and abs(lean - form["slant"]) > 1e-7)
         return plan
 
     @staticmethod
@@ -9275,13 +9343,22 @@ class _CoveringFits:
         return (self.m.createIfcLocalPlacement(wall.ObjectPlacement, self.axis3(0, 0, 0)) if self.m.schema != "IFC2X3"
                 else self.matrix_placement(f["storey"].ObjectPlacement, f["rel"]))
 
+    def cut_under(self, item, cuts):
+        """A solid cut under a roof's planes (point, normal), as set_wall_planes cuts a wall's."""
+        for q, n in cuts:
+            xdir = (1.0, 0.0, 0.0) if abs(n[0]) < 0.9 else (0.0, 1.0, 0.0)
+            x = _cs_unit([a - _cs_dot(xdir, n) * b for a, b in zip(xdir, n)])
+            place = self.m.createIfcAxis2Placement3D(self.point(*[round(c, 9) + 0.0 for c in q]), self.direction(*[round(c, 12) + 0.0 for c in n]), self.direction(*[round(c, 12) + 0.0 for c in x]))
+            item = self.m.createIfcBooleanClippingResult("DIFFERENCE", item, self.m.createIfcHalfSpaceSolid(self.m.createIfcPlane(place), False))
+        return item
+
     def clad_solids(self, plan, thickness):
         """The solids of a covering_wall plan in the wall's coordinates, and their layers' usage (direction, sense, offset)."""
         t, right = self.u(thickness), plan["side"] == "right"
         start = plan["face"] if right else plan["face"] + t  # extruded toward the wall's right, so the profile's y is up
         o, n = _cs_at(plan["frame"], (0.0, start, 0.0)) if "frame" in plan else None, _cs_turn(plan["frame"], (0.0, -1.0, 0.0)) if "frame" in plan else None
         position = self.m.createIfcAxis2Placement3D(self.point(*[round(c, 9) + 0.0 for c in o]), self.direction(*[round(c, 12) + 0.0 for c in n]), self.direction(1, 0, 0)) if o is not None else None
-        items = [self.m.createIfcExtrudedAreaSolid(self.arc_profile(r["arc"]), self.axis3(0, 0, round(r["z0"], 9) + 0.0), self.direction(0, 0, 1), round(r["z1"] - r["z0"], 9)) for r in plan["rings"]] if "rings" in plan else \
+        items = [self.cut_under(self.m.createIfcExtrudedAreaSolid(self.arc_profile(r["arc"]), self.axis3(0, 0, round(r["z0"], 9) + 0.0), self.direction(0, 0, 1), round(r["z1"] - r["z0"], 9)), r["cuts"]) for r in plan["rings"]] if "rings" in plan else \
              [self.m.createIfcExtrudedAreaSolid(self.covering_profile(p, lambda x, z: (x, z)), position, self.direction(0, 0, 1), t) for p in plan["pieces"]]
         return items, ("AXIS2", "POSITIVE" if right else "NEGATIVE", plan["face"] - t if right else plan["face"] + t)
 
@@ -9292,8 +9369,10 @@ class _CoveringFits:
         near = plan["face"] - t if plan["side"] == "right" else plan["face"]
         was, now = unary_union([x[0] for x in plan["solids"]]), unary_union(plan["pieces"])
         if "rings" in plan:
-            old, new = ([self.ring_sign(*r) for r in rows] for rows in (plan["was"], [(r["arc"], r["z0"], r["z1"]) for r in plan["rings"]]))
-            same = len(old) == len(new) and all(any(all(abs(p - q) < 2e-6 for p, q in zip(a, b)) for b in old) for a in new)
+            was = zip(plan["was"], plan["cuts"]) if None not in plan["was"] else ()
+            old, new = ([(self.ring_sign(*r), self.cuts_sign(r[0], x)) for r, x in rows] for rows in (was, [((r["arc"], r["z0"], r["z1"]), r["cuts"]) for r in plan["rings"]]))
+            near2 = lambda a, b: all(abs(p - q) < 2e-6 for p, q in zip(a, b))  # noqa: E731
+            same = len(old) == len(new) and all(any(near2(a, b) and len(x) == len(y) and all(near2(p, q) for p, q in zip(x, y)) for b, y in old) for a, x in new)
         else:
             same = (not plan["turned"] and len(plan["pieces"]) == len(plan["items"]) and was.symmetric_difference(now).area * s * s < 1e-5
                     and all(abs(x[1] - near) * s < 1e-6 and abs(x[2] - near - t) * s < 1e-6 for x in plan["solids"]))
@@ -9306,6 +9385,7 @@ class _CoveringFits:
                 pl = c.ObjectPlacement
                 self.set_local(pl, _cs_compose(_cs_invert(_cs_placement(pl.PlacementRelTo)), _cs_placement(wall.ObjectPlacement)))
             self.swap_solids(plan["rep"], plan["items"], items)
+            plan["rep"].RepresentationType = "Clipping" if any(i.is_a("IfcBooleanClippingResult") for i in items) else "SweptSolid"
             self.settle_on_cladding(held, plan)
             for r in getattr(c, "HasAssociations", None) or ():
                 x = r.RelatingMaterial if r.is_a("IfcRelAssociatesMaterial") else None
@@ -23499,6 +23579,10 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         extend_walls takes curved walls, to a slab and under a roof, and edit_element keeps a roof's cut on them; walls that meet at another
             angle than a right one are mitred by themselves.
         edit_surface_layer {id, surface, thickness, underside, length}: another surface for what create_surface_layer made, in place.
+
+    Since 1.124.0 (catalogue 1.108.0):
+        a mitred corner of upright straight walls that would reach further than twice the thicker wall from its inner to its outer edge, as at
+            angles under 60 degrees, is cut off square there; the cladding of a curved wall under a roof follows the roof's faces.
     """
 
     CREATES = ("create_wall", "create_line", "create_surface_feature", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "create_pavement", "split_along", "create_surface_layer", "array_along", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
@@ -25965,8 +26049,9 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             return None
         profile = items[0].SweptArea
         form = self.wall_form(product) if product.is_a("IfcWall") and not profile.is_a("IfcRectangleProfileDef") else None
-        # A curved wall with its faces parallel to the chords its Axis is read as.
-        return self.swept_prism(items[0], m, [self.arc_outline(form["arc"])] if form is not None and form["arc"] is not None else None)
+        # A curved wall with its faces parallel to the chords its Axis is read as; one with a corner's point cut off (cut_tips) without it.
+        rings = None if form is None else [self.arc_outline(form["arc"])] if form["arc"] is not None else [self.foot_corners(form)] if form["ends"] and not form["slant"] else None
+        return self.swept_prism(items[0], m, rings)
 
     def swept_prism(self, item, m, rings=None):
         """prism_of for one IfcExtrudedAreaSolid of a product placed by the absolute matrix m; rings: its outline and holes in the profile's
@@ -29504,7 +29589,11 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         if planes:
             j = self.join_wall(wall, False)
             for k, q, n in planes:
-                self.cut_local(j, k, q, n)
+                if abs(n[2]) < 1e-9:  # a corner's point (cut_tips)
+                    form = self.wall_ends(j)
+                    self.set_wall_planes(form, ends=form["ends"] + [(q, n)])
+                else:
+                    self.cut_local(j, k, q, n)
         for o, item, at, before, loose, lie in plan:
             if lie is not None:
                 now = self.wall_form(wall)
@@ -30246,7 +30335,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         for rel in list(getattr(b, "HasOpenings", None) or ()):
             self.rehost(rel.RelatedOpeningElement, b, a)
         far = 1 if t0 > -0.001 else 0  # the end of a that takes b's place, and b's end there as it is cut
-        cut = self.end_cut(fb, far)
+        cut, tips = self.end_cut(fb, far), self.end_tips(fb, far)
         beyond = [other.id() for _rel, _mine, other, _theirs in self.path_joins(b) if other.id() != a.id()]
         for other in self.apart_from(b):
             if other != a:
@@ -30265,7 +30354,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             self.pass_kind(gone, a.id(), other)
         self.join_kinds.pop(frozenset((a.id(), gone)), None)
         if cut is not None:
-            self.recut_end(a, far, cut)
+            self.recut_end(a, far, cut, tips)
 
     WALL_SIDES = ("left", "centre", "right")
 
@@ -31658,13 +31747,16 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         if min(face, out) < self.u(0.01):
             raise DataspatiumError("the cladding does not fit inside the curve of %s, whose face has a radius of %.3g m" % (label, face * self.scale))
         middle = (face + out) / 2.0  # lengths along the wall are taken here
+        radii = {"right": out, "left": face} if side == "right" else {"right": face, "left": out}
+        clad = dict(arc, **radii, **{"from": (arc["from"][k],) * 2, "to": (arc["to"][k],) * 2})
         least = self.arc_under(arc, form["roofs"], *(arc["sign"] * (arc["r"] - r) for r in (face, out)))
-        if least is not None and least < zt - self.u(0.0005):  # 1.123.0
-            if least - zb < self.u(0.01):
-                raise DataspatiumError("the roof over %s comes down to where the cladding begins, so nothing of the face is left to clad" % label)
-            zt = least
-            self.note_once("the cladding of %s ends level at the lowest point of the roof over it, %.4g m up; what the wall has above that is not clad" % (label, (zt - form["base"]) * self.scale))
+        roofs = form["roofs"] if least is not None and least < zt - self.u(0.0005) else []  # cut along the roof's faces, as the wall is (1.124.0)
+        grads = [(-n[0] / n[2], -n[1] / n[2], _cs_plane_z(q, n, 0.0, 0.0)) for q, n in roofs]
         whole = box(arc["from"][k] * middle, zb, arc["to"][k] * middle, zt)
+        if roofs:
+            if self.arc_heights(clad, grads)[0] - zb < self.u(0.01):
+                raise DataspatiumError("the roof over %s comes down to where the cladding begins, so nothing of the face is left to clad" % label)
+            under = self.unrolled_under(arc, middle, arc["from"][k], arc["to"][k], grads + [(0.0, 0.0, zt)], zb)
         net, unread = whole, 0
         for v in (getattr(wall, "HasOpenings", None) or ()):
             if self.is_recess(v.RelatedOpeningElement):
@@ -31676,19 +31768,57 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             mid, half = (b[0] + b[1]) / 2.0 / arc["r"], math.asin(min(1.0, (b[1] - b[0]) / 2.0 / middle))
             net = net.difference(self.hole_side(v.RelatedOpeningElement, (mid - half) * middle, b[2], (mid + half) * middle, b[3]))
         pieces = self.covering_pieces(net, self.scale)
-        if not pieces:
-            raise DataspatiumError("nothing of %s's %s face is left to clad" % (label, side))
         ways = sorted({round(c[0], 9) for p in pieces for ring in [p.exterior] + list(p.interiors) for c in ring.coords})
-        rings, radii = [], {"right": out, "left": face} if side == "right" else {"right": face, "left": out}
+        rings = []
         for x0, x1 in zip(ways, ways[1:]):
             for p in pieces if (x1 - x0) * self.scale > 1e-5 else ():
                 up = p.intersection(LineString([((x0 + x1) / 2.0, zb - 1.0), ((x0 + x1) / 2.0, zt + 1.0)]))  # the strip is as high as its middle
                 for g in getattr(up, "geoms", [up]):
                     if g.geom_type == "LineString" and not g.is_empty:
-                        rings.append({"arc": dict(arc, **radii, **{"from": (x0 / middle,) * 2, "to": (x1 / middle,) * 2}), "z0": g.bounds[1], "z1": g.bounds[3]})
+                        ring = dict(clad, **{"from": (x0 / middle,) * 2, "to": (x1 / middle,) * 2})
+                        z0, z1, over = g.bounds[1], g.bounds[3], [self.arc_heights(ring, [h]) for h in grads]
+                        cuts = [p for p, h in zip(roofs, over) if h[1] < z1 - self.u(1e-6)]
+                        z1 = min(z1, self.arc_heights(ring, grads)[0]) if cuts else z1
+                        if roofs and not cuts:  # the type Clipping holds only what is cut: by the face that comes nearest over it
+                            cuts = [roofs[min(range(len(over)), key=lambda i: over[i][1])]]  # noqa: B023
+                        if z1 - z0 > self.u(0.001):
+                            rings.append({"arc": ring, "z0": z0, "z1": z1, "cuts": cuts})
+        if roofs:
+            whole, pieces = whole.intersection(under), self.covering_pieces(net.intersection(under), self.scale)
+        if not pieces or not rings:
+            raise DataspatiumError("nothing of %s's %s face is left to clad" % (label, side))
         note = ("the cladding of %s covers %d opening%s whose body is not create_opening's box" % (label, unread, "" if unread == 1 else "s")) if unread else None
         y = lambda r: arc["sign"] * (arc["r"] - r)  # noqa: E731  how far a radius lies to the left of the Axis
         return {"host": wall, "storey": f["storey"], "f": f, "pieces": pieces, "gross": whole.area, "side": side, "face": y(face), "external": external, "note": note, "rings": rings}
+
+    def unrolled_under(self, arc, r, lo, hi, grads, low):
+        """What lies under planes (arc_heights' grads) on the circle of radius r about a curved wall's centre, from the angle lo to hi along it,
+        rolled out: a shapely polygon with x along the circle and z up, a corner for each degree and where one plane takes over from another."""
+        from shapely.geometry import Polygon
+        c, n = arc["c"], max(2, math.ceil(math.degrees(hi - lo)))
+        spots = [lo + (hi - lo) * i / n for i in range(n + 1)]
+        spots += [a for i, g in enumerate(grads) for h in grads[:i] for a in self.plane_meets(arc, r, g[2] - h[2], g[0] - h[0], g[1] - h[1]) if lo < a < hi]
+        top = []
+        for a in sorted(spots):
+            x, y = c[0] + r * math.cos(arc["a0"] + arc["sign"] * a), c[1] + r * math.sin(arc["a0"] + arc["sign"] * a)
+            top.append((a * r, min(g[2] + g[0] * x + g[1] * y for g in grads)))
+        low = min([low] + [z for _, z in top]) - 1.0
+        return Polygon([(lo * r, low), (hi * r, low)] + top[::-1])
+
+    def cuts_sign(self, arc, cuts):
+        """What says that two rings are cut by the same planes: each plane's height over the arc's centre and its slopes."""
+        return sorted((_cs_plane_z(q, n, *arc["c"][:2]) * self.scale, -n[0] / n[2], -n[1] / n[2]) for q, n in cuts)
+
+    def clad_items(self, c):
+        """A covering's Body's items, the swept solids in them and the roof's planes that cut each (clad_solids), in its own coordinates;
+        three empty lists when an item is of another form."""
+        rep = getattr(c, "Representation", None)
+        bodies = [r for r in (rep.Representations if rep is not None else ()) if (r.RepresentationIdentifier or "") == "Body"]
+        items = list(bodies[0].Items or ()) if len(bodies) == 1 else []
+        got = [_cs_clip_chain(i) for i in items]
+        if any(i is None or i.is_a() != "IfcExtrudedAreaSolid" or i.Position is None for i, _ in got):
+            return [], [], []
+        return items, [i for i, _ in got], [cuts for _, cuts in got]
 
     def ring_sign(self, arc, z0, z1):
         """What says that two rings are one: their centre, radii, middle and sweep as points, and their heights, in metres."""
@@ -31841,7 +31971,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             usage = ("AXIS3", "NEGATIVE", t) if kind == "FLOORING" else ("AXIS3", "POSITIVE", 0.0)
             gross = sum(Polygon(p.exterior).area for p in plan["pieces"])
             net = sum(p.area for p in plan["pieces"])
-        rep = self.m.createIfcShapeRepresentation(self.body(), "Body", "SweptSolid", items)
+        rep = self.m.createIfcShapeRepresentation(self.body(), "Body", "Clipping" if any(i.is_a("IfcBooleanClippingResult") for i in items) else "SweptSolid", items)
         e.Representation = self.m.createIfcProductDefinitionShape(None, None, [rep])
         self.contain(e, plan["storey"])
         self.cover_host(plan["host"], e)
@@ -43596,7 +43726,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         """How thick a wall's cladding is out from the wall, in file units, from its solids: rings', or outlines extruded out from a
         wall that leans; None for another covering or one whose solids are not all as thick."""
         wall, m = self.clad_wall(c), _cs_placement(getattr(c, "ObjectPlacement", None))
-        items = self.solids_of(c) if wall is not None and m is not None else ()
+        items = self.clad_items(c)[1] if wall is not None and m is not None else ()
         if not items:
             return None
         rel = _cs_compose(_cs_invert(_cs_placement(wall.ObjectPlacement)), m)
@@ -43734,13 +43864,14 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             return None
         if form["arc"] is not None:
             return self.qto_arc_wall(wall, form)
-        if form["slant"] or form["ends"]:
+        if form["slant"] or any(abs(n[2]) > 1e-9 for _, n in form["ends"]):
             return self.qto_lean_wall(wall, form)
         item, s, p = form["item"], self.scale, form["item"].SweptArea
         if p.is_a("IfcRectangleProfileDef"):
             (cx, cy), long, deep = [float(c) for c in p.Position.Location.Coordinates][:2], float(p.XDim), float(p.YDim)
         else:  # ends cut at an angle: its middle, whose length times the thickness is its foot
-            x0, x1 = sum(form["lo"]) / 2.0, sum(form["hi"]) / 2.0
+            off = self.tips_off(form)
+            x0, x1 = sum(form["lo"]) / 2.0 + off[0], sum(form["hi"]) / 2.0 - off[1]
             cx, cy, long, deep = (x0 + x1) / 2.0, (form["y0"] + form["y1"]) / 2.0, x1 - x0, form["y1"] - form["y0"]
         x0, x1 = cx - long / 2.0, cx + long / 2.0
         z0 = _cs_axes(item.Position)[3][2]
@@ -52044,10 +52175,13 @@ class _ReferenceCopy:
                 after[a] = b
         outer, holes = [], []
         while after:
-            at, ring = next(iter(after)), []
+            first = at = next(iter(after))
+            ring = []
             while at in after:
                 ring.append(points[at - 1])
                 at = after.pop(at)
+            if at != first:
+                return None  # it does not close
             found = True
             while found and len(ring) > 3:  # the corners that the triangles have in the middle of a side
                 found = next((i for i in range(len(ring)) if abs(turn(ring[i - 1], ring[i], ring[(i + 1) % len(ring)])) <= near * math.dist(ring[i - 1][:2], ring[(i + 1) % len(ring)][:2])), None)
