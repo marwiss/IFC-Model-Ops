@@ -2,6 +2,7 @@
 """What was made faster on large models in 1.98.0 gives what it gave: the shape a name is told by, the records by STEP id and the schema
 check of some instances."""
 import importlib.util
+import math
 import os
 import sys
 import unittest
@@ -86,6 +87,80 @@ class PaceTest(unittest.TestCase):
                         cs.apply([{"tool": "delete_elements", "ids": ids, "confirm": True, **more}])
                         files.append((left(cs), cs.deleted, cs.notes))
                     self.assertEqual(*files)
+
+    def test_a_dense_shape_goes_with_its_faces(self):
+        """The file is the one it was when each face was removed with its product (take_faces, 1.114.0), and with defer write gives the same
+        file, whether the bodies are the product's own, styled or shared with another."""
+        import ifcopenshell
+        import tempfile
+
+        def brep(m, n=40):
+            ring = [[m.create_entity("IfcCartesianPoint", (math.cos(2 * math.pi * i / n), math.sin(2 * math.pi * i / n), z)) for i in range(n)] for z in (0.0, 1.0)]
+            face = lambda p: m.create_entity("IfcFace", [m.create_entity("IfcFaceOuterBound", m.create_entity("IfcPolyLoop", p), True)])  # noqa: E731
+            sides = [face([ring[0][i], ring[0][(i + 1) % n], ring[1][(i + 1) % n], ring[1][i]]) for i in range(n)]
+            return m.create_entity("IfcFacetedBrep", m.create_entity("IfcClosedShell", [face(ring[0][::-1]), face(ring[1])] + sides))
+
+        def written(m, ids, **more):
+            cs = core.ChangeSet(ifcopenshell.file.from_string(m), **more)
+            if not more:
+                cs.take_faces = lambda gone: []
+            for i in ids:  # a step each
+                cs.apply([{"tool": "delete_elements", "ids": [i], "confirm": True}])
+            with tempfile.TemporaryDirectory() as folder:
+                path = os.path.join(folder, "x.ifc")
+                cs.write(path)
+                with open(path, encoding="utf-8") as fh:
+                    text = fh.read()
+            return text[text.index("DATA;"):], len(list(cs.m)), text.count("\n#")
+        for schema in SCHEMAS:
+            model = house(schema)
+            cs = core.ChangeSet(model)
+            cs.apply([dict(WALL, start=[0, 5 * i], end=[6, 5 * i]) for i in range(5)] + [{"tool": "set_properties", "ids": ["new-1", "new-2", "new-4"], "pset": "Own", "properties": {"A": 1.5, "B": "b"}}])
+            walls = [cs.refs["new-%d" % (i + 1)] for i in range(5)]
+            bodies = [next(r for r in w.Representation.Representations if r.RepresentationIdentifier == "Body") for w in walls]
+            for r in bodies:
+                r.RepresentationType, r.Items = "Brep", [brep(model)]
+            color = model.create_entity("IfcSurfaceStyle", "Red", "BOTH", [model.create_entity("IfcSurfaceStyleShading", model.create_entity("IfcColourRgb", None, 1.0, 0.0, 0.0))])
+            style = color if schema != "IFC2X3" else model.create_entity("IfcPresentationStyleAssignment", [color])
+            model.create_entity("IfcStyledItem", bodies[0].Items[0], [style])
+            model.create_entity("IfcStyledItem", bodies[1].Items[0].Outer.CfsFaces[3], [style])  # a face with a colour of its own
+            bodies[2].Items[0].Outer.CfsFaces[4].Bounds[0].Bound.Polygon = bodies[4].Items[0].Outer.CfsFaces[4].Bounds[0].Bound.Polygon  # shared points
+            text, going = model.to_string(), [w.GlobalId for w in walls[:4]]
+            for ids in ([going[0]], [going[3]], going, going[::-1]):
+                with self.subTest(schema=schema, n=len(ids), first=ids[0] == going[0]):
+                    before, now, deferred = written(text, ids), written(text, ids, defer=False), written(text, ids, defer=True)
+                    self.assertEqual(before[0], now[0])
+                    self.assertEqual(before[0], deferred[0])
+                    self.assertGreater(deferred[1], deferred[2] + 150, "the faces are still in the model")
+                    self.assertEqual(now[1], now[2])
+
+    def test_every_example_written_with_what_is_left_loose(self):
+        """The catalogue's examples applied with defer and written by the change set give the instances that they give without it (their order is
+        IfcOpenShell's, which goes through sets)."""
+        import ifcopenshell
+        import re
+        import tempfile
+        files, start = [], base_model().to_string()
+        for defer in (False, True):
+            cs = core.ChangeSet(ifcopenshell.file.from_string(start), changeset_id="x", defer=defer)
+            cs.apply(examples())
+            with tempfile.TemporaryDirectory() as folder:
+                path = os.path.join(folder, "x.ifc")
+                cs.write(path)
+                with open(path, encoding="utf-8") as fh:
+                    files.append(sorted(re.sub(r"'[0-9A-Za-z_$]{22}'|'20[-0-9]+T[0-9:]+'", "''", re.sub(r"#\d+", "#", x)) for x in fh.read().splitlines() if x[:1] == "#" and "IFCOWNERHISTORY" not in x))
+        self.assertEqual(*files)
+
+    def test_a_block_of_the_file_without_what_is_loose(self):
+        data = b"DATA;\n#1=A(#3);\n#2=B();\n#3=C('#2=');\n#7=D();\n#8=E();\nENDSEC;\n"
+        for loose, left in (((2,), b"DATA;\n#1=A(#3);\n#3=C('#2=');\n#7=D();\n#8=E();\nENDSEC;\n"), ((1, 2), b"DATA;\n#3=C('#2=');\n#7=D();\n#8=E();\nENDSEC;\n"),
+                            ((1, 2, 3, 7, 8), b"DATA;\nENDSEC;\n"), ((8,), b"DATA;\n#1=A(#3);\n#2=B();\n#3=C('#2=');\n#7=D();\nENDSEC;\n"), ((9,), data)):
+            table = bytearray(10)
+            for i in loose:
+                table[i] = 1
+            kept, n = core.ChangeSet.without_loose(data, table)
+            self.assertEqual((b"".join(kept), n), (left, len(loose) if loose != (9,) else 0))
+        self.assertEqual(core.ChangeSet.without_loose(b"#2=B();\n#1=A();\n#3=C();\n", bytearray(b"\0\1\1\1")), (None, 0))
 
     def test_the_check_of_some_instances(self):
         for schema in SCHEMAS:
