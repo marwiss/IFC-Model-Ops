@@ -14,7 +14,7 @@ if importlib.util.find_spec("ifcopenshell") is None:
 import ifcopenshell.util.element as el  # noqa: E402
 from test_core import rule_errors  # noqa: E402
 from test_geometry import measure  # noqa: E402
-from test_parts import BOX, near, spans  # noqa: E402
+from test_parts import BOX, near, spans, wall  # noqa: E402
 from test_shapes import SCHEMAS, house, quantity, run  # noqa: E402
 
 DOOR = {"tool": "define_type", "kind": "door", "name": "D1", "operation": "SINGLE_SWING_LEFT", "width": 1, "height": 2.1}
@@ -88,6 +88,72 @@ class SwapFillTest(unittest.TestCase):
             with self.assertRaisesRegex(core.DataspatiumError, why, msg=op):
                 run(model, dict({"tool": "swap_fill", "id": door}, **op))
         self.assertEqual(sorted(model.to_string().splitlines()), sorted(text.splitlines()), "a refused step leaves the model as it was")
+
+class OperationTest(unittest.TestCase):
+    """operation: how a door without a type opens (G447, 1.103.0)."""
+
+    def leaf(self, model, e):
+        """The plan symbol's points of e in the wall's plan (it lies along x), rounded."""
+        import ifcopenshell.util.placement as up
+        m = up.get_local_placement(e.ObjectPlacement)
+        reps = [r for r in e.Representation.Representations if r.RepresentationIdentifier == "Annotation"]
+        return [tuple(round(float(v), 3) for v in (m @ [*p[:2], 0, 1])[:2]) for r in reps for i in r.Items for c in i.Elements for p in core._cs_curve_points(c)]
+
+    def test_a_door_says_how_it_opens(self):
+        for schema in ("IFC4", "IFC4X3_ADD2"):
+            for side, up in ((None, 1), ("left", 1), ("right", -1)):
+                with self.subTest(schema, side=side):
+                    model = house(schema)
+                    cs = run(model, wall((0, 0), (6, 0), name="W"),
+                             {"tool": "create_opening", "wall_id": "new-1", "offset": 2, "width": 1, "height": 2.1, "sill": 0, "fill": "door", "name": "D", "side": side, "operation": "single_swing_left"},
+                             {"tool": "create_plan_symbols", "ids": ["new-2"]})
+                    door = cs.refs["new-2"]
+                    self.assertEqual((door.OperationType, door.PredefinedType), ("SINGLE_SWING_LEFT", "DOOR"))
+                    pts = self.leaf(model, door)
+                    self.assertGreater(max(p[1] * up for p in pts), 0.8, "it opens toward the side")
+                    hinge = 2 if up > 0 else 3
+                    tip = max(pts, key=lambda p: p[1] * up)
+                    self.assertLess(abs(tip[0] - hinge), 0.2, "its hinges are to the left, looking the way it opens")
+                    guid = door.GlobalId
+                    cs = run(model, {"tool": "swap_fill", "id": guid, "operation": "SINGLE_SWING_RIGHT"})
+                    door = model.by_guid(guid)
+                    self.assertEqual((door.OperationType, door.Name), ("SINGLE_SWING_RIGHT", "D"))
+                    tip = max(self.leaf(model, door), key=lambda p: p[1] * up)
+                    self.assertLess(abs(tip[0] - (5 - hinge)), 0.2, "the symbol follows")
+                    run(model, {"tool": "swap_fill", "id": guid, "fill": "window", "sill": 0.9})
+                    run(model, {"tool": "swap_fill", "id": guid, "operation": "SLIDING_TO_LEFT"})
+                    door = model.by_guid(guid)
+                    self.assertEqual((door.is_a(), door.OperationType), ("IfcDoor", "SLIDING_TO_LEFT"))
+                    self.assertEqual(rule_errors(model), [])
+
+    def test_with_a_type(self):
+        """A type that says how its doors open goes before them; one that does not leaves it to the door."""
+        model = house("IFC4X3_ADD2")
+        door = {"tool": "create_opening", "wall_id": "new-1", "offset": 2, "width": None, "height": None, "sill": 0, "fill": "door", "name": "D", "type": "new-2"}
+        cs = run(model, wall((0, 0), (6, 0)), {"tool": "define_type", "kind": "door", "name": "T", "width": 0.9, "height": 2.1, "operation": "SINGLE_SWING_LEFT"}, dict(door, operation="SINGLE_SWING_LEFT"))
+        self.assertIsNone(cs.refs["new-3"].OperationType)
+        with self.assertRaisesRegex(core.ModelOpsError, "opens as SINGLE_SWING_LEFT, which goes for its doors"):
+            run(model, {"tool": "swap_fill", "id": cs.refs["new-3"].GlobalId, "operation": "SINGLE_SWING_RIGHT"})
+        cs.refs["new-2"].OperationType = "NOTDEFINED"
+        run(model, {"tool": "swap_fill", "id": cs.refs["new-3"].GlobalId, "operation": "SINGLE_SWING_RIGHT"})
+        self.assertEqual(cs.refs["new-3"].OperationType, "SINGLE_SWING_RIGHT")
+
+    def test_refused(self):
+        for schema, more, words in (("IFC4", {"fill": "window"}, "this holds a window"), ("IFC4", {"fill": None}, "neither door nor window"), ("IFC4", {"operation": "UP"}, "it takes SINGLE_SWING_LEFT"),
+                                    ("IFC4", {"operation": "USERDEFINED"}, "it takes"), ("IFC4", {"side": "up"}, "side must be"), ("IFC2X3", {}, "make a door type with define_type")):
+            with self.subTest(schema, **more):
+                model = house(schema)
+                w = run(model, wall((0, 0), (6, 0))).refs["new-1"].GlobalId
+                before = model.to_string()
+                with self.assertRaisesRegex(core.ModelOpsError, words):
+                    run(model, {"tool": "create_opening", "wall_id": w, "offset": 2, "width": 1, "height": 2.1, "sill": 0, "fill": "door", "name": None, "operation": "SINGLE_SWING_LEFT", **more})
+                self.assertEqual(model.to_string(), before)
+        model = house("IFC4")
+        door = {"tool": "create_opening", "wall_id": "new-1", "offset": 2, "width": 1, "height": 2.1, "sill": 0, "fill": "door", "name": None, "operation": "SINGLE_SWING_LEFT"}
+        guid = run(model, wall((0, 0), (6, 0)), door).refs["new-2"].GlobalId
+        for more, words in (({"operation": "SINGLE_SWING_LEFT"}, "already"), ({"operation": "SINGLE_SWING_RIGHT", "width": 1.2}, "operation alone"), ({"operation": "SINGLE_SWING_LEFT", "fill": "window"}, "holds a window")):
+            with self.subTest(**more), self.assertRaisesRegex(core.ModelOpsError, words):
+                run(model, dict({"tool": "swap_fill", "id": guid}, **more))
 
 
 if __name__ == "__main__":
