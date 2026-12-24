@@ -1130,6 +1130,8 @@ for every program that models through them: buttons and the mouse, code and AI, 
   so that every stretch is an element of its own on the same line, with its openings, markings and quantities; a pavement is cut with its courses.
 - **A road that changes along its line** (1.113.0, catalogue 1.98.0): `create_element`'s `shape.alignment.sections` sweeps a polygon that
   widens, narrows or leans from one section to the next, one IfcSectionedSolidHorizontal with its exact volume.
+- **Rows along a line** (1.114.0, catalogue 1.99.0): `array_along` makes a row of an element and up to 1999 copies along an alignment, such as
+  sleepers 0.6 m apart that lean with the track; the copies share the shape of their type.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
