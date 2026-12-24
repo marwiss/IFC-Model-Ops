@@ -30676,7 +30676,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         storey of its building (_part_storey), that are parts of no whole (with move of another whole than the assembly, and for a
         new assembly inside the whole `inside` of that one), neither an opening nor a door or window in one, and not the assembly or
         a whole it is a part of."""
-        done = []
+        done, seen = [], set()
         for e in parts:
             label = "%s #%d %r" % (e.is_a(), e.id(), _ifc_text(getattr(e, "Name", None)) or "")
             if not e.is_a("IfcElement") or e.is_a("IfcFeatureElement") or getattr(e, "FillsVoids", None):
@@ -30693,7 +30693,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                     label, _ifc_text(getattr(c, "Name", None)) or "no storey", _ifc_text(getattr(storey, "Name", None)) or "no storey"))
             if not self.movable(e):
                 raise DataspatiumError("%s has no local placement to place in the assembly" % label)
-            if all(e.id() != x.id() for x in done):
+            if e.id() not in seen:
+                seen.add(e.id())
                 done.append(e)
         return done
 
@@ -30706,11 +30707,19 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         done = self.assembly_parts(parts, self.container(assembly), assembly, move)
         homes = {e.id(): self.container(e) for e in done}
         left = self.leave_wholes(done, assembly) if move else []
+        going = {e.id() for e in done}
+        for rel in {r.id(): r for e in done for r in getattr(e, "ContainedInStructure", None) or ()}.values():  # each list written once (1.122.0)
+            stay = [x for x in rel.RelatedElements if x.id() not in going]
+            if stay:
+                rel.RelatedElements = stay
+            else:
+                self.remove_relation(rel)
+        places = {}
         for e in done:
-            self.uncontain(e)
-        ids = {e.id() for e in done}
+            places.setdefault(e.ObjectPlacement.id(), set()).add(e.id())
         for e in done:
-            if not any(y.id() in ids and y.id() != e.id() and e.ObjectPlacement.PlacementRelTo == y.ObjectPlacement for y in done):
+            under = e.ObjectPlacement.PlacementRelTo
+            if under is None or not places.get(under.id(), set()) - {e.id()}:
                 self.reparent(e, assembly.ObjectPlacement)
             self.touch(e)
         rel = next((r for r in (getattr(assembly, "IsDecomposedBy", None) or ()) if r.is_a("IfcRelAggregates")), None)
@@ -48675,6 +48684,70 @@ def _merge_roles(schema, target, referrer, attribute):
 _MERGE_ONE = {"IfcRelAssociatesMaterial": "RelatingMaterial", "IfcRelDefinesByType": "RelatingType", "IfcRelAssociatesClassification": "RelatingClassification"}
 
 
+_MERGE_LISTS = {"IfcPropertySet": "HasProperties", "IfcElementQuantity": "Quantities"}  # what is merged value by value (_Merger.one_set_a_name)
+
+
+def _merge_set_rows(t):
+    """The property and quantity sets of an object or a type: those it is related to, or a type's own list."""
+    if t.is_a("IfcTypeObject"):
+        return list(t.HasPropertySets or ())
+    return [q.RelatingPropertyDefinition for q in getattr(t, "IsDefinedBy", None) or () if q.is_a() == "IfcRelDefinesByProperties" and q.RelatingPropertyDefinition.id()]
+
+
+def _merge_set_values(s):
+    """{name: property or quantity} of a set; None for a set of another kind, whose values have no names of their own."""
+    n = _MERGE_LISTS.get(s.is_a())
+    return None if n is None else {p.Name: p for p in getattr(s, n) or ()}
+
+
+def _merge_said(p):
+    """What a property or a quantity says, for the report: a value, a list of them, or None for one that cannot be said so."""
+    plain = lambda v: getattr(v, "wrappedValue", v)  # noqa: E731
+    if p.is_a("IfcPhysicalSimpleQuantity"):
+        return p[3]
+    for n in ("NominalValue", "EnumerationValues", "ListValues"):
+        v = getattr(p, n, None)
+        if v is not None:
+            return [plain(x) for x in v] if isinstance(v, tuple) else plain(v)
+    return [plain(getattr(p, n, None)) for n in ("LowerBoundValue", "UpperBoundValue")] if p.is_a("IfcPropertyBoundedValue") else None
+
+
+def _merge_twin_sets(result, inputs, sources):
+    """The objects and types with more sets of one name than they had in any of the inputs. IFC4 and later forbid it by rules of the object
+    and the type, and IFC2X3 is held to the same. The check of what the merge touched misses it: what it touches is the relationship."""
+    def names(model):
+        out = {}
+        for q in model.by_type("IfcRelDefinesByProperties"):
+            d = q.RelatingPropertyDefinition
+            for s in ((d,) if d.id() else d.wrappedValue) if d is not None and q.is_a() == "IfcRelDefinesByProperties" else ():
+                if s.Name:
+                    for t in q.RelatedObjects:
+                        out.setdefault((t.id(), s.Name), set()).add(s.id())
+        for t in model.by_type("IfcTypeObject"):
+            for s in t.HasPropertySets or ():
+                if s.Name:
+                    out.setdefault((t.id(), s.Name), set()).add(s.id())
+        return {k: len(v) for k, v in out.items() if len(v) > 1}
+    now = names(result)
+    if not now:
+        return []
+    had, issues = [(m, names(m)) for m in inputs], []
+    for (i, name), n in sorted(now.items()):
+        t, most = result.by_id(i), 1
+        f, j = sources.get(i, (inputs[0], i))
+        for m, held in had:
+            if f is m:
+                most = max(most, held.get((j, name), 0))
+            try:
+                most = max(most, held.get((m.by_guid(t.GlobalId).id(), name), 0))
+            except Exception:
+                pass
+        if n > most:
+            issues.append({"check": "rule", "level": "error", "ifc_class": t.is_a(), "attribute": "HasPropertySets" if t.is_a("IfcTypeObject") else "IsDefinedBy",
+                           "message": "%s %s has %d sets named %s" % (t.is_a(), t.GlobalId, n, name), "count": n - most})
+    return issues
+
+
 def _merge_system(e):
     """The name of the classification system that a classification or a reference is of, in small letters; None when it does not say."""
     seen = set()
@@ -49410,6 +49483,121 @@ class _Merger:
         return [q for q in self.r.get_inverse(t) if q.is_a() == cls and q.id() not in apart and t.id() in _merge_held(q, "RelatedObjects")
                 and (cls != "IfcRelAssociatesClassification" or end is not None and _merge_system(q.RelatingClassification) == end)]
 
+    def clone(self, p):
+        """A property or a quantity of the result again, with those in it, for another set."""
+        import ifcopenshell
+
+        def again(v):
+            if isinstance(v, tuple):
+                return tuple(again(x) for x in v)
+            if not isinstance(v, ifcopenshell.entity_instance):
+                return v
+            if not v.id():
+                return self.r.create_entity(v.is_a(), v.wrappedValue)
+            return self.clone(v) if v.is_a("IfcProperty") or v.is_a("IfcPhysicalQuantity") else v
+        new = self.r.create_entity(p.is_a())
+        for k in range(len(p)):
+            if p[k] is not None:
+                new[k] = again(p[k])
+        self.created.add(new.id())
+        self.sources[new.id()] = self.source(p.id())
+        return new
+
+    def fill_set(self, held, more, bring):
+        """The values of `more` that the set `held` has none of, by their names, put in it as bring makes them."""
+        have, n = _merge_set_values(held), _MERGE_LISTS[held.is_a()]
+        extra = tuple(bring(p) for p in more if p.Name not in have)
+        if extra:
+            setattr(held, n, tuple(getattr(held, n) or ()) + extra)
+            self.sources.setdefault(held.id(), self.source(held.id()))
+
+    @staticmethod
+    def tell_values(held, more, same, told, about):
+        """The report's records of the values of `more` that the set `held` says otherwise; about is what they are said of."""
+        have = _merge_set_values(held)
+        for p in more:
+            q = have.get(p.Name)
+            if q is not None and not same(p, q):
+                told.append(dict(about, to_class=held.is_a(), to_name=held.Name, kept_class=held.is_a(), kept_name=held.Name,
+                                 property=p.Name, value=_merge_said(p), kept_value=_merge_said(q)))
+
+    def one_set_a_name(self, objects, others, wins, told, same, old, gone, back, settled):
+        """Each of the objects and types with one property or quantity set of a name (1.122.0), as IFC has it, where one set is the base's and
+        one the other model's (`others`, their STEP ids): the chosen side's (wins: the other's), with the values only the other side has. A
+        set that others than these have is copied before it grows. told gets what is left out; settled what lost() is not to say again:
+        (the object, the other model's set, by `back`)."""
+        import ifcopenshell.guid
+        r, todo, loose = self.r, {t.id(): t for t in objects}, {}
+        rels = lambda s: [q for q in r.get_inverse(s) if q.is_a() == "IfcRelDefinesByProperties" and q.RelatingPropertyDefinition == s]  # noqa: E731
+        while todo:
+            pairs, off = {}, {}
+            for t in todo.values():
+                named = {}
+                for s in _merge_set_rows(t):
+                    if s.Name:
+                        named.setdefault(s.Name, {})[s.id()] = s
+                for found in named.values():
+                    a, b = [s for i, s in found.items() if i in others], [s for i, s in found.items() if i not in others]
+                    if a and b:
+                        keep, go = (a[0], b[0]) if wins else (b[0], a[0])
+                        pairs.setdefault((keep.id(), go.id()), (keep, go, []))[2].append(t)
+            todo = {}
+            for keep, go, ts in pairs.values():
+                todo.update((t.id(), t) for t in ts)
+                have, more, ids = _merge_set_values(keep), _merge_set_values(go), {t.id() for t in ts}
+                alike = keep.is_a() == go.is_a() and have is not None
+                for t in ts:
+                    settled.update((t.id(), i) for s in (keep, go) for i in back.get(s.id(), ()))
+                    about = {"relationship": "IfcRelDefinesByProperties", "global_id": t.GlobalId, "ifc_class": t.is_a(), "name": t.Name}
+                    if alike:
+                        self.tell_values(keep, more.values(), same, told, about)
+                    elif not same(keep, go):
+                        told.append(dict(about, to_class=go.is_a(), to_name=go.Name, kept_class=keep.is_a(), kept_name=keep.Name))
+                extra = [p for n, p in more.items() if n not in have] if alike else []
+                if extra:
+                    using = [q for q in r.get_inverse(keep) if q.is_a("IfcTypeObject") or q.is_a("IfcRelDefines")]
+                    if any(i not in ids for q in using for i in ((q.id(),) if q.is_a("IfcTypeObject") else _merge_held(q, "RelatedObjects"))):
+                        n, was = _MERGE_LISTS[keep.is_a()], keep
+                        keep = r.create_entity(was.is_a())
+                        for k, name in _merge_names(was):
+                            if was[k] is not None:
+                                keep[k] = ifcopenshell.guid.new() if name == "GlobalId" else tuple(self.clone(p) for p in was[k]) if name == n else was[k]
+                        self.created.add(keep.id())
+                        self.sources[keep.id()] = self.source(was.id())
+                        if was.id() in others:
+                            others.add(keep.id())
+                        off.setdefault(was.id(), (was, set()))[1].update(ids)
+                        for t in ts:
+                            if t.is_a("IfcTypeObject"):
+                                t.HasPropertySets = tuple(keep if s == was else s for s in t.HasPropertySets)
+                        occurrences = [t for t in ts if not t.is_a("IfcTypeObject")]
+                        if occurrences:
+                            rel = r.create_entity("IfcRelDefinesByProperties", GlobalId=ifcopenshell.guid.new(), OwnerHistory=was.OwnerHistory, RelatedObjects=occurrences, RelatingPropertyDefinition=keep)
+                            self.created.add(rel.id())
+                            self.sources[rel.id()] = self.source(next((q.id() for q in rels(was)), was.id()))
+                    self.fill_set(keep, extra, self.clone)
+                off.setdefault(go.id(), (go, set()))[1].update(ids)
+            for s, ids in off.values():  # each list written once
+                for q in rels(s):
+                    left = [x for x in q.RelatedObjects if x.id() not in ids]
+                    if left and len(left) < len(q.RelatedObjects):
+                        q.RelatedObjects = left
+                        self.sources.setdefault(q.id(), self.source(q.id()))
+                    elif not left and not r.get_total_inverses(q):
+                        gone.add(q.id())
+                        self.sources.pop(q.id(), None)
+                        r.remove(q)
+                for t in [t for t in r.get_inverse(s) if t.is_a("IfcTypeObject") and t.id() in ids]:
+                    t.HasPropertySets = tuple(x for x in t.HasPropertySets if x != s) or None
+                    self.sources.setdefault(t.id(), self.source(t.id()))
+                loose[s.id()] = s
+        for i, s in loose.items():
+            if not r.get_total_inverses(s):
+                old.extend(q for q in _merge_refs(r, s) if not q.is_a("IfcRoot"))
+                gone.add(i)
+                self.sources.pop(i, None)
+                r.remove(s)
+
     def georeference(self, context):
         """A representation context that comes along gets the base's map conversion, one with the same values for every context (bSI
         rule GRF001), and its TrueNorth, when the base has a conversion."""
@@ -49455,7 +49643,7 @@ class _Merger:
         r, choice = self.r, self.choice
         rep = {"input": index, "instances_added": 0, "products_added": 0, "objects_added": 0, "relationships_added": 0,
                "objects_merged": 0, "global_ids_renewed": 0, "kept_base": 0, "replaced_base": 0, "relationships_repointed": 0,
-               "relationships_joined": 0, "relationships_dropped": 0, "links_dropped": 0, "base_links_removed": 0, "contexts_added": 0, "lost_base": []}
+               "relationships_joined": 0, "relationships_dropped": 0, "links_dropped": 0, "base_links_removed": 0, "contexts_added": 0, "lost_base": [], "lost": []}
         mapped = {}  # the other's STEP id -> the result's instance that stands for it
         mine, theirs = _MergeContent(), _MergeContent()  # the other's content, and the result's
         for kind in self.named:
@@ -49538,6 +49726,7 @@ class _Merger:
         # Identity by GlobalId.
         spatial = ("IfcSpatialStructureElement",) if self.schema == "IFC2X3" else ("IfcSpatialElement",)
         renewed, replaced, joins, walks, alike_roots = {}, [], {}, [], {}
+        both = []  # the sets and types both have with other content: (the other's, the result's, what the base's held where it is replaced)
         for x in o.by_type("IfcRoot"):
             if x.id() in mapped:
                 continue
@@ -49565,6 +49754,8 @@ class _Merger:
             elif choice == "base" or b.is_a("IfcProject"):
                 rep["kept_base"] += 1
                 conflict["resolution"] = "base"
+                if alike and (x.is_a() in _MERGE_LISTS or x.is_a("IfcTypeObject")):
+                    both.append((x, b, None))
                 if alike and x.is_a("IfcRelationship") and not b.is_a("IfcProject"):
                     joins[x.id()] = b  # the base's relationship keeps its own and takes in what the other's relates more
                 else:
@@ -49663,6 +49854,8 @@ class _Merger:
             old.extend(q for q in _merge_refs(r, b) if not q.is_a("IfcRoot"))
             if x.is_a() == b.is_a():
                 t = b
+                if x.is_a() in _MERGE_LISTS or x.is_a("IfcTypeObject"):
+                    both.append((x, b, tuple(getattr(b, _MERGE_LISTS.get(x.is_a(), "HasPropertySets")) or ())))
             else:
                 t = r.create_entity(x.is_a())
                 self.created.add(t.id())
@@ -49708,6 +49901,25 @@ class _Merger:
             skip = (name, "Name", "Description")
             here = same_rel["mine"].of(x, skip)
             return any(same_rel["theirs"].of(q, skip) == here for q in cands)
+
+        def bring(v):
+            """A value of the other model in the result, made where it has not come over."""
+            if isinstance(v, tuple):
+                return tuple(bring(x) for x in v)
+            if not isinstance(v, ifcopenshell.entity_instance):
+                return v
+            if not v.id():
+                return r.create_entity(v.is_a(), bring(v.wrappedValue))
+            c = mapped.get(v.id()) or copies.get(v.id())
+            if c is not None and not _merge_gone(c, gone):
+                return c
+            c = r.create_entity(v.is_a())
+            for k in range(len(v)):
+                if v[k] is not None:
+                    c[k] = bring(v[k])
+            self.created.add(c.id())
+            self.sources[c.id()] = (o, v.id())
+            return c
 
         dropped = []
 
@@ -49815,6 +50027,12 @@ class _Merger:
         for cls, source, held in before:
             self.give_back(cls, source, held)
 
+        def final(x):
+            c = mapped[x.id()] if x.id() in mapped else copies.get(x.id())
+            return None if c is None or _merge_gone(c, gone) else c
+
+        settled = self.sets_of_both(o, both, final, bring, fresh | others_ids, mine, theirs, rep, old, gone)
+
         # Root contexts the base has none of join the base's project.
         for i, c in copies.items():
             if not _merge_gone(c, gone) and c.is_a("IfcGeometricRepresentationContext") and not c.is_a("IfcGeometricRepresentationSubContext"):
@@ -49850,11 +50068,7 @@ class _Merger:
             elif c.is_a("IfcRelationship"):
                 rep["relationships_added"] += 1
 
-        def final(x):
-            c = mapped[x.id()] if x.id() in mapped else copies.get(x.id())
-            return None if c is None or _merge_gone(c, gone) else c
-
-        rep["lost"] = self.lost(o, final, mine)
+        rep["lost"] = self.lost(o, final, mine, settled) + rep["lost"]
         rep["links_lost"] = len(rep["lost"])
         return rep
 
@@ -49963,10 +50177,44 @@ class _Merger:
             self.sources[made.id()] = source
             hosts = [made]
 
-    def lost(self, o, final, mine):
+    def sets_of_both(self, o, both, final, bring, others, mine, theirs, rep, old, gone):
+        """The property and quantity sets of what both models have (one_set_a_name). A set both have by its GlobalId is one: it keeps the
+        chosen side's values and gets those only the other side has, for all that have it. Returns what lost() need not say."""
+        wins, settled, lists = self.choice == "other", set(), {}
+        told = rep["lost_base" if wins else "lost"]
+        in_result = lambda p, q: theirs.value(p) == theirs.value(q)  # noqa: E731
+        for x, t, was in both:
+            if x.is_a("IfcTypeObject"):
+                lists[t.id()] = (t, [c for c in (final(p) for p in x.HasPropertySets or ()) if c is not None] if was is None else was)
+                continue
+            about = {"relationship": "IfcRelDefinesByProperties", "global_id": t.GlobalId, "ifc_class": t.is_a(), "name": t.Name}
+            if was is None:
+                was = getattr(x, _MERGE_LISTS[x.is_a()]) or ()
+                self.tell_values(t, was, lambda p, q: mine.value(p) == theirs.value(q), told, about)
+                self.fill_set(t, was, bring)
+            else:
+                self.tell_values(t, was, in_result, told, about)
+                self.fill_set(t, was, self.clone)
+        objects = {t.id(): t for t in (final(m) for q in o.by_type("IfcRelDefinesByProperties") for m in q.RelatedObjects) if t is not None}
+        for t, more in lists.values():
+            have = {s.id() for s in t.HasPropertySets or ()}
+            more = [s for s in more if s.id() not in have]
+            if more:
+                t.HasPropertySets = tuple(t.HasPropertySets or ()) + tuple(more)
+                self.sources.setdefault(t.id(), self.source(t.id()))
+                objects[t.id()] = t
+        back = {}
+        for p in o.by_type("IfcPropertySetDefinition"):
+            c = final(p)
+            if c is not None:
+                back.setdefault(c.id(), []).append(p.id())
+        self.one_set_a_name(objects.values(), set(others), wins, told, in_result, old, gone, back, settled)
+        return settled
+
+    def lost(self, o, final, mine, settled=()):
         """What the other model o relates that the merged model does not: ``[{relationship, global_id, ifc_class, name, to_class, to_name,
         kept_class, kept_name}]``, an object, what it was related to, and what of the kind the merged model relates it to instead (None
-        for nothing). final(x) is the merged model's instance of the other's x. Read from the result itself, so that nothing goes
+        for nothing); what `settled` names has been said, value by value (sets_of_both). final(x) is the merged model's instance of the other's x. Read from the result itself, so that nothing goes
         without a word whatever the reason."""
         import ifcopenshell
         out, theirs, held = [], _MergeContent(), {}
@@ -49997,6 +50245,8 @@ class _Merger:
                 several, singles = singles[-1:], singles[:-1]
             for _k, n, m in several:
                 t = final(m)
+                if t is not None and x.is_a() == "IfcRelDefinesByProperties" and (t.id(), singles[0][2].id()) in settled:
+                    continue
                 rels = [] if t is None else [q for q in self.r.get_inverse(t) if q.is_a() == x.is_a() and holds(q, n, t)]
                 if any(all((q[k] == final(v)) if v.is_a("IfcRoot") else q[k] is not None and theirs.value(q[k]) == mine.value(v) for k, _n, v in singles) for q in rels):
                     continue
@@ -50073,6 +50323,7 @@ def _merge_issues(result, inputs, sources):
         for rule, _i in sorted(_ifc_rules_broken(result, rules, [], files=True)):
             if rule not in held:
                 issues.append({"check": "rule", "level": "error", "ifc_class": None, "attribute": None, "message": rule, "count": 1})
+    issues += _merge_twin_sets(result, inputs, sources)
     family = _ifc_family(result)
     unique = tuple(entity for entity, _l, _n in UNIQUE_RULES.get(family, []))
     for e in touched:
@@ -50223,7 +50474,9 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", named=Fa
     relationship relates nothing twice that IFC relates once: an object both have stays in the base's storey, of the base's type
     and in the base's whole (under ``"other"`` the other's), and a relationship that IFC allows once, such as a type's, takes the
     other's occurrences in. An object both have gets one material, one type and one reference in each classification system (1.121.0):
-    the base's where it has one, or the other's under ``"other"``; a reference in a system of another name stays beside.
+    the base's where it has one, or the other's under ``"other"``; a reference in a system of another name stays beside. It has one
+    property or quantity set of a name too (1.122.0), and so has a type: each property has the chosen side's value, those only the
+    other side has come along, and a set that other elements have as well is copied first.
 
     ``named`` also merges what is the same by name and content though its GlobalId is another or it has none (1.56.0): False
     (nothing, as before), True, or some of ``"materials"`` (IfcMaterial), ``"material_sets"`` (named IfcMaterialLayerSet,
@@ -50252,7 +50505,9 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", named=Fa
     and ``lost``, what the other model relates that the merged one does not, read from the result: ``[{relationship, global_id,
     ifc_class, name, to_class, to_name, kept_class, kept_name}]``, the object, what it was related to and what the merged model relates
     it to instead (an object both have in another storey, or of another type or material, than in the base), ``lost_base``, the same of
-    what the base said and the other's replaced under ``"other"`` (its material, type and class; 1.121.0), and for
+    what the base said and the other's replaced under ``"other"`` (its material, type and class; 1.121.0), where a value of a property or a quantity that
+    was left out has ``property``, ``value`` and ``kept_value`` too, in both lists (1.122.0; the object is the set itself when both have
+    it by its GlobalId), and for
     each kind of ``named`` its number merged (``materials_merged`` ...);
     ``units``, what units="convert" converted (``{"length": ["mm", "m"]}``) or None; and ``placement``: ``{by, why, rotation, offset, crs, crs_unknown, placements}``, how it was laid (``map`` or ``origin``), why
     (``moved``, ``same`` already, ``none`` georeferenced or ``chosen``), its turn in degrees and its origin's offset in metres in the

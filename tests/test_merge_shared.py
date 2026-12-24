@@ -241,6 +241,113 @@ class SharedTest(unittest.TestCase):
                 for b in m.by_type("IfcBeam"):
                     self.assertEqual(len([r for r in b.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]), 1)
 
+    @staticmethod
+    def slabs(schema):
+        m = base_model(schema)
+        core.ChangeSet(m).apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}], "grid": None}]
+                                + [{"tool": "create_slab", "storey": "Plan 1", "outline": [[x, 0], [x + 5, 0], [x + 5, 4], [x, 4]], "thickness": 0.2, "name": n} for x, n in ((0, "S1"), (9, "S2"))])
+        for r in m.by_type("IfcRelDefinesByProperties"):
+            m.remove(r)
+        for s in m.by_type("IfcElementQuantity") + m.by_type("IfcPropertySet") + m.by_type("IfcPhysicalQuantity") + m.by_type("IfcProperty"):
+            m.remove(s)
+        return m
+
+    @staticmethod
+    def give(m, names, values, name="Pset_Own", quantities=None, guid=None):
+        """A set of texts, or of lengths, on the slabs of the names, or on a type of that name."""
+        history = m.by_type("IfcSlab")[0].OwnerHistory
+        common = {"GlobalId": guid or ifcopenshell.guid.new(), "OwnerHistory": history, "Name": name}
+        if quantities:
+            s = m.create_entity("IfcElementQuantity", Quantities=[m.create_entity("IfcQuantityLength", Name=k, LengthValue=v) for k, v in values.items()], **common)
+        else:
+            s = m.create_entity("IfcPropertySet", HasProperties=[m.create_entity("IfcPropertySingleValue", Name=k, NominalValue=m.create_entity("IfcLabel", v)) for k, v in values.items()], **common)
+        on = [e for e in m.by_type("IfcSlab") if e.Name in names]
+        if on:
+            m.create_entity("IfcRelDefinesByProperties", GlobalId=ifcopenshell.guid.new(), OwnerHistory=history, RelatedObjects=on, RelatingPropertyDefinition=s)
+        for t in m.by_type("IfcSlabType"):
+            if t.Name in names:
+                t.HasPropertySets = tuple(t.HasPropertySets or ()) + (s,)
+        return s
+
+    @staticmethod
+    def sets(m, name):
+        """[(the set's name, {name: value})] of the slab or the type of the name."""
+        [t] = [t for t in m.by_type("IfcSlab") + m.by_type("IfcSlabType") if t.Name == name]
+        return sorted(((s.Name, {k: core._merge_said(p) for k, p in core._merge_set_values(s).items()}) for s in core._merge_set_rows(t)), key=str)
+
+    def whole(self, m):
+        """No set or property is left that nothing has."""
+        for s in m.by_type("IfcPropertySetDefinition") + m.by_type("IfcProperty") + m.by_type("IfcPhysicalQuantity"):
+            self.assertGreater(m.get_total_inverses(s), 0, str(s))
+
+    def test_one_set_of_a_name(self):
+        """Each file has a set of its own of the name (P-2210): one is left, with the chosen side's values and what only the other has, and one
+        that another element has too is not changed for that one."""
+        for schema in SCHEMAS:
+            origin_ = self.slabs(schema)
+            for choice in ("base", "other", "new"):
+                for shared in (False, True):
+                    with self.subTest(schema=schema, choice=choice, shared=shared):
+                        base, other = copy(origin_), copy(origin_)
+                        self.give(base, ("S1", "S2") if shared else ("S1",), {"Fire": "60", "Mine": "a"})
+                        self.give(base, ("S1",), {"Length": 5.0, "Width": 4.0}, "Qto_Own", True)
+                        self.give(other, ("S1",), {"Fire": "90", "Theirs": "b"})
+                        self.give(other, ("S1",), {"Length": 6.0, "Depth": 0.2}, "Qto_Own", True)
+                        m, rep, _report = self.merged(base, other, guid_conflict=choice)
+                        fire, length = ("90", 6.0) if choice == "other" else ("60", 5.0)
+                        self.assertEqual(self.sets(m, "S1"), [("Pset_Own", {"Fire": fire, "Mine": "a", "Theirs": "b"}), ("Qto_Own", {"Length": length, "Width": 4.0, "Depth": 0.2})])
+                        self.assertEqual(self.sets(m, "S2"), [("Pset_Own", {"Fire": "60", "Mine": "a"})] if shared else [])
+                        told, silent = (rep["lost_base"], rep["lost"]) if choice == "other" else (rep["lost"], rep["lost_base"])
+                        self.assertEqual(silent, [])
+                        gone = ("60", 5.0) if choice == "other" else ("90", 6.0)
+                        self.assertEqual(sorted((x["name"], x["to_name"], x["property"], x["value"], x["kept_value"]) for x in told),
+                                         [("S1", "Pset_Own", "Fire", gone[0], fire), ("S1", "Qto_Own", "Length", gone[1], length)])
+                        self.whole(m)
+
+    def test_one_set_both_have(self):
+        """The same set by its GlobalId, with other values in the other file."""
+        for schema in SCHEMAS:
+            base = self.slabs(schema)
+            guid = ifcopenshell.guid.new()
+            other = copy(base)
+            self.give(base, ("S1", "S2"), {"Fire": "60", "Mine": "a"}, guid=guid)
+            self.give(other, ("S1", "S2"), {"Fire": "90", "Theirs": "b"}, guid=guid)
+            for choice in ("base", "other", "new"):
+                with self.subTest(schema=schema, choice=choice):
+                    m, rep, _report = self.merged(base, other, guid_conflict=choice)
+                    for n in ("S1", "S2"):
+                        self.assertEqual(self.sets(m, n), [("Pset_Own", {"Fire": "90" if choice == "other" else "60", "Mine": "a", "Theirs": "b"})])
+                    self.assertEqual([(x["property"], x["value"], x["kept_value"]) for x in rep["lost_base" if choice == "other" else "lost"]],
+                                     [("Fire", "60", "90") if choice == "other" else ("Fire", "90", "60")] * (2 if choice == "new" else 1))
+                    self.assertEqual(len(m.by_type("IfcPropertySet")), 1)
+                    self.whole(m)
+
+    def test_one_set_of_a_name_on_a_type(self):
+        for schema in SCHEMAS:
+            base = self.slabs(schema)
+            base.create_entity("IfcSlabType", GlobalId=ifcopenshell.guid.new(), OwnerHistory=base.by_type("IfcSlab")[0].OwnerHistory, Name="T", PredefinedType="FLOOR")
+            other = copy(base)
+            self.give(base, ("T",), {"Fire": "60", "Mine": "a"})
+            self.give(other, ("T",), {"Fire": "90", "Theirs": "b"})
+            self.give(other, ("T",), {"Sound": "x"}, "Pset_More")
+            for choice in ("base", "other"):
+                with self.subTest(schema=schema, choice=choice):
+                    m, rep, _report = self.merged(base, other, guid_conflict=choice)
+                    self.assertEqual(self.sets(m, "T"), [("Pset_More", {"Sound": "x"}), ("Pset_Own", {"Fire": "90" if choice == "other" else "60", "Mine": "a", "Theirs": "b"})])
+                    self.assertEqual([(x["ifc_class"], x["property"]) for x in rep["lost_base" if choice == "other" else "lost"]], [("IfcSlabType", "Fire")])
+                    self.whole(m)
+
+    def test_twin_sets_are_found(self):
+        """The merge's own check sees two sets of a name on an element or a type, but not those a file had before."""
+        for schema in SCHEMAS:
+            base = self.slabs(schema)
+            base.create_entity("IfcSlabType", GlobalId=ifcopenshell.guid.new(), OwnerHistory=base.by_type("IfcSlab")[0].OwnerHistory, Name="T", PredefinedType="FLOOR")
+            self.give(base, ("S1", "T"), {"Fire": "60"})
+            twice = copy(base)
+            self.give(twice, ("S1", "T"), {"Fire": "90"})
+            self.assertEqual([(x["ifc_class"], x["attribute"], x["count"]) for x in core._merge_twin_sets(twice, [base], {})], [("IfcSlab", "IsDefinedBy", 1), ("IfcSlabType", "HasPropertySets", 1)])
+            self.assertEqual((core._merge_twin_sets(twice, [twice], {}), core._merge_twin_sets(base, [base], {})), ([], []))
+
     def test_nothing_shared(self):
         base, other = origin("IFC4X3_ADD2"), origin("IFC4X3_ADD2", 20)
         for named in (False, True):
