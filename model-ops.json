@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.93.0",
+  "catalogue": "1.94.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -22,7 +22,7 @@
     "max_alignment_length": {"value": 1000000, "unit": "m", "applies": "core", "where": "create_alignment and edit_alignment: the length of the line in plan"},
     "min_alignment_radius": {"value": 1, "unit": "m", "applies": "core", "where": "create_alignment and edit_alignment: a radius, either way"},
     "max_metrics": {"value": 50, "unit": "count", "applies": "both", "where": "create_objective and edit_objective: metrics"},
-    "max_referents": {"value": 1000, "unit": "count", "applies": "both", "where": "set_stationing: referents"},
+    "max_referents": {"value": 1000, "unit": "count", "applies": "both", "where": "set_stationing: referents; set_line_events: superelevation and width, each"},
     "max_faces": {"value": 100000, "unit": "count", "applies": "both", "where": "set_face_style: the faces named in one step"},
     "max_winders": {"value": 20, "unit": "count", "applies": "both", "where": "create_element and edit_element: the winding steps of a turn (stair.winders)"},
     "max_spiral": {"value": 1080, "unit": "deg", "applies": "both", "where": "create_element and edit_element: how far a spiral stair turns (stair.spiral.angle)"},
@@ -16198,6 +16198,43 @@
         {
           "tool": {"name": "Water to gully 3", "points": [[0, 3.5, 0.12], [6, 0.4, 0.05], [14, 0.4, 0]], "element": null, "description": "From the crown to the gully", "object_type": "Flow path"},
           "operation": {"tool": "create_line", "name": "Water to gully 3", "points": [[0, 3.5, 0.12], [6, 0.4, 0.05], [14, 0.4, 0]], "element": null, "description": "From the crown to the gully", "object_type": "Flow path"}
+        }
+      ]
+    },
+    {
+      "name": "set_line_events",
+      "since": "1.109.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Set where a road's crossfall and width change along an alignment, and draw its edges.",
+      "description": "Set where the crossfall and the width of a road change along an alignment (id: its name, ref, id or GlobalId), in IFC 4.3. superelevation and width are each the whole list of that kind's events, {distance, side, value, transition, name}: distance in metres along the line from its start; side LEFT, RIGHT or BOTH as seen along the line; transition how the value came there from the event before it on that side, LINEAR or, for a width, CONST, which keeps the width before and changes it at once at the event (null for the first event, or when it is not said). A superelevation's value is the crossfall as a ratio, 0.025 for 2.5 %, positive where the road rises to the left, as in a curve to the right, and negative where it rises to the right, on either side of the line, so a road that falls to both sides has a negative value LEFT and a positive one RIGHT. A width's value is metres from the line to the edge on that side. Two events of a kind for the same side do not stand at the same place. null leaves the events of a kind as they are and an empty list takes them away; one at the same distance and side as before keeps its GlobalId. Each is an IfcReferent SUPERELEVATIONEVENT with Pset_Superelevation or WIDTHEVENT with Pset_Width, nested in the alignment after its stations and placed on its line; name null is its value and side. The stations of set_stationing are not touched. edges is the list of the road's edges that are drawn as lines of their own, {side LEFT or RIGHT, name}: each is an IfcAlignment without design parameters whose Axis is an IfcOffsetCurveByDistances from this alignment, as far out as the widths of its side say, and as high as the crossfall gives when the alignment has heights. It is drawn anew when the events or the line change. It needs width events on its side, each with a transition where the value changes; before the first event and after the last the value stays the same. null leaves the edges, a side left out goes. No road body changes: create_element sweeps one.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "set_line_events"},
+          "id": {"type": ["integer", "string"], "minimum": 1, "maxLength": 255},
+          "superelevation": {"type": ["array", "null"], "items": {"type": "object", "properties": {"distance": {"type": "number", "minimum": 0}, "side": {"type": "string", "enum": ["LEFT", "RIGHT", "BOTH"]}, "value": {"type": "number"}, "transition": {"type": ["string", "null"], "enum": ["LINEAR", null]}, "name": {"type": ["string", "null"], "maxLength": 255}}, "required": ["distance", "side", "value"], "additionalProperties": false}, "minItems": 0, "maxItems": 1000},
+          "width": {"type": ["array", "null"], "items": {"type": "object", "properties": {"distance": {"type": "number", "minimum": 0}, "side": {"type": "string", "enum": ["LEFT", "RIGHT", "BOTH"]}, "value": {"type": "number"}, "transition": {"type": ["string", "null"], "enum": ["CONST", "LINEAR", null]}, "name": {"type": ["string", "null"], "maxLength": 255}}, "required": ["distance", "side", "value"], "additionalProperties": false}, "minItems": 0, "maxItems": 1000},
+          "edges": {"type": ["array", "null"], "items": {"type": "object", "properties": {"side": {"type": "string", "enum": ["LEFT", "RIGHT"]}, "name": {"type": ["string", "null"], "maxLength": 255}}, "required": ["side"], "additionalProperties": false}, "minItems": 0, "maxItems": 2}
+        },
+        "required": ["tool", "id"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {"type": ["integer", "string"]},
+          "superelevation": {"type": ["array", "null"], "items": {"type": "object", "properties": {"distance": {"type": "number"}, "side": {"type": "string", "enum": ["LEFT", "RIGHT", "BOTH"]}, "value": {"type": "number"}, "transition": {"type": ["string", "null"], "enum": ["LINEAR", null]}, "name": {"type": ["string", "null"]}}}},
+          "width": {"type": ["array", "null"], "items": {"type": "object", "properties": {"distance": {"type": "number"}, "side": {"type": "string", "enum": ["LEFT", "RIGHT", "BOTH"]}, "value": {"type": "number"}, "transition": {"type": ["string", "null"], "enum": ["CONST", "LINEAR", null]}, "name": {"type": ["string", "null"]}}}},
+          "edges": {"type": ["array", "null"], "items": {"type": "object", "properties": {"side": {"type": "string", "enum": ["LEFT", "RIGHT"]}, "name": {"type": ["string", "null"]}}}}
+        }
+      },
+      "limits": ["max_referents"],
+      "examples": [
+        {
+          "tool": {"id": "Track 1", "superelevation": [{"distance": 0, "side": "BOTH", "value": 0.025}, {"distance": 40, "side": "BOTH", "value": 0.04, "transition": "LINEAR"}], "width": [{"distance": 0, "side": "BOTH", "value": 3.75}, {"distance": 40, "side": "RIGHT", "value": 4.25, "transition": "LINEAR"}], "edges": [{"side": "RIGHT", "name": "Right edge"}]},
+          "operation": {"tool": "set_line_events", "id": "Track 1", "superelevation": [{"distance": 0, "side": "BOTH", "value": 0.025}, {"distance": 40, "side": "BOTH", "value": 0.04, "transition": "LINEAR"}], "width": [{"distance": 0, "side": "BOTH", "value": 3.75}, {"distance": 40, "side": "RIGHT", "value": 4.25, "transition": "LINEAR"}], "edges": [{"side": "RIGHT", "name": "Right edge"}]}
         }
       ]
     }

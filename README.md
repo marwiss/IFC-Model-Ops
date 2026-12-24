@@ -1118,6 +1118,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   runs, as an IfcAnnotation contained in or assigned to what it belongs to. `create_spatial` puts an IfcSpatialZone under the project in IFC 4.3
   too, and one whose parent is a site or a road lies under the project and is referenced there. `delete_elements` also names the done tasks of a
   plan whose Identification is WASTE or MAINTENANCE that lose a part.
+- **Crossfall, width and edges along a line** (1.109.0, catalogue 1.94.0): `set_line_events` writes where a road's crossfall and width change along an
+  alignment (IfcReferent SUPERELEVATIONEVENT and WIDTHEVENT with the standard's sets), and draws its edges as alignments of their own
+  (IfcOffsetCurveByDistances), which follow the events and the line. `ChangeSet.alignment_facts` gives them as `events` and `edges`.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

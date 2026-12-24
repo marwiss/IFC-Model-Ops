@@ -301,7 +301,7 @@ TAKES_BY_OPERATION = {("cut_terrain", "id"): ("terrain",), ("grade_terrain", "id
                       ("create_cost_item", "schedule"): ("cost_schedule",), ("create_cost_item", "parent"): ("cost_item",), ("assign_cost", "item"): ("cost_item",),
                       ("edit_cost_item", "item"): ("cost_item",), ("remove_cost_item", "item"): ("cost_item",), ("edit_work_calendar", "calendar"): ("calendar",),
                       ("assign_work_calendar", "calendar"): ("calendar",), ("assign_work_calendar", "ids"): ("schedule", "phase"),
-                      ("edit_alignment", "id"): ("alignment",), ("set_stationing", "id"): ("alignment",), ("place_along", "alignment"): ("alignment",),
+                      ("edit_alignment", "id"): ("alignment",), ("set_stationing", "id"): ("alignment",), ("set_line_events", "id"): ("alignment",), ("place_along", "alignment"): ("alignment",),
                       ("create_element", "shape.alignment.id"): ("alignment",), ("compute_space_boundaries", "spaces"): ("spatial",),
                       ("create_context", "parent"): ("context",),
                       **{(op, "model"): ("structural_model",) for op in ("create_structural_connection", "create_structural_member", "create_load_group")},

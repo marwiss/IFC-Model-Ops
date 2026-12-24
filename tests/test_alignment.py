@@ -566,6 +566,102 @@ class StationTest(Close):
             refused(self, model, words, {"tool": "set_stationing", "id": "Line", "referents": rows})
 
 
+class EventTest(Close):
+    """set_line_events (1.109.0): where the crossfall and the width of a road change along its line, and its edges."""
+    FALL = [{"distance": 0, "side": "BOTH", "value": 0.025}, {"distance": 40, "side": "BOTH", "value": 0.05, "transition": "LINEAR"}]
+    WIDTH = [{"distance": 0, "side": "BOTH", "value": 3.5}, {"distance": 40, "side": "RIGHT", "value": 4.5, "transition": "LINEAR"}, {"distance": 70, "side": "LEFT", "value": 5, "transition": "CONST", "name": "Bay"}]
+
+    def events(self, **fields):
+        return dict({"tool": "set_line_events", "id": "Line"}, **fields)
+
+    def edge(self, model, side):
+        return next(a for a in model.by_type("IfcAlignment") if a.Representation.Representations[0].Items[0].is_a("IfcOffsetCurveByDistances") and a.Representation.Representations[0].Items[0].Tag == side)
+
+    def at(self, model, side, distances):
+        """Where IfcOpenShell draws an edge at distances along the line."""
+        return [f[0] for f in frames(self.edge(model, side).Representation.Representations[0].Items[0], distances)]
+
+    def test_events_and_edges(self):
+        for milli in (False, True):
+            with self.subTest(milli=milli):
+                model = model_in(milli)
+                run(model, straight(start_station=500, start_height=10, vertical=[{"type": "gradient", "length": None, "start_gradient": 0}]))
+                station = model.by_type("IfcReferent")[0].GlobalId
+                cs = run(model, self.events(superelevation=self.FALL, width=self.WIDTH, edges=[{"side": "LEFT"}, {"side": "RIGHT", "name": "Kerb line"}]))
+                f = cs.alignment_facts("Line")
+                self.assertEqual([(x["kind"], x["distance"], x["side"], x["value"], x["transition"], x["name"]) for x in f["events"]],
+                                 [("superelevation", 0, "BOTH", 0.025, None, "2.5 % BOTH"), ("superelevation", 40, "BOTH", 0.05, "LINEAR", "5 % BOTH"), ("width", 0, "BOTH", 3.5, None, "3.5 m BOTH"),
+                                  ("width", 40, "RIGHT", 4.5, "LINEAR", "4.5 m RIGHT"), ("width", 70, "LEFT", 5, "CONST", "Bay")])
+                self.assertEqual((f["edges"], [(r["distance"], r["station"]) for r in f["referents"]]), ([{"side": "LEFT", "name": "Line LEFT"}, {"side": "RIGHT", "name": "Kerb line"}], [(0, 500)]))
+                line = next(a for a in model.by_type("IfcAlignment") if a.Name == "Line")
+                nest = next(r for r in line.IsNestedBy if any(x.is_a("IfcReferent") for x in r.RelatedObjects))
+                self.assertEqual([x.PredefinedType for x in nest.RelatedObjects if x.is_a("IfcReferent")][0], "STATION", "the line starts at its first referent")
+                self.near(self.at(model, "LEFT", [20])[0], (20, 3.5, 10 + 3.5 * 0.0375), 1e-3)
+                self.near(self.at(model, "RIGHT", [40])[0], (40, -4.5, 10 - 4.5 * 0.05), 1e-3)
+                self.near(self.at(model, "LEFT", [69])[0], (69, 3.5, 10 + 3.5 * 0.05), 1e-3)
+                self.near(self.at(model, "LEFT", [90])[0], (90, 5, 10 + 5 * 0.05), 1e-3)
+                for d in (12, 33):  # a width and a crossfall that change together
+                    w, s = 3.5 + d / 40.0, 0.025 + 0.025 * d / 40.0
+                    self.near(self.at(model, "RIGHT", [d])[0], (d, -w, 10 - w * s), 2e-3)
+                self.assertEqual((rule_errors(model), self.unused(model)), ([], []))
+                # the stations and what stands at one are not touched by the events, nor the events by the stations
+                run(model, {"tool": "set_stationing", "id": "Line", "referents": [{"distance": 0, "station": 600}]})
+                self.assertEqual(model.by_guid(station).Name, "0+600.000")
+                self.assertEqual(len(cs.alignment_facts("Line")["events"]), 5)
+                self.assertEqual(cs.station_distance(line, cs.alignment_line(line), 650), 50)
+                run(model, {"tool": "set_stationing", "id": "Line", "referents": []})
+                self.assertEqual(len(core.ChangeSet(model).alignment_facts("Line")["events"]), 5)
+                self.assertEqual((rule_errors(model), self.unused(model)), ([], []))
+
+    def test_changed_and_taken_away(self):
+        model = model_in()
+        run(model, straight(start_height=0, vertical=[{"type": "gradient", "length": None, "start_gradient": 0}]))
+        run(model, self.events(superelevation=self.FALL, width=self.WIDTH, edges=[{"side": "LEFT"}]))
+        guids = {(x["kind"], x["distance"], x["side"]): x["entity"].GlobalId for x in core.ChangeSet(model).events_of(model.by_type("IfcAlignment")[0])}
+        edge = self.edge(model, "LEFT").GlobalId
+        run(model, self.events(width=[{"distance": 0, "side": "BOTH", "value": 4}, {"distance": 70, "side": "LEFT", "value": 6}, {"distance": 80, "side": "LEFT", "value": 6}][:1]))
+        now = core.ChangeSet(model).events_of(next(a for a in model.by_type("IfcAlignment") if a.Name == "Line"))
+        self.assertEqual([(x["kind"], x["value"], x["name"]) for x in now], [("superelevation", 0.025, "2.5 % BOTH"), ("superelevation", 0.05, "5 % BOTH"), ("width", 4, "4 m BOTH")])
+        self.assertEqual(now[2]["entity"].GlobalId, guids[("width", 0, "BOTH")])
+        self.near(self.at(model, "LEFT", [50])[0], (50, 4, 0.2), 1e-3, "the edge follows the events")
+        run(model, {"tool": "edit_alignment", "id": "Line", "start": [0, 10], "direction": 90})
+        self.near(self.at(model, "LEFT", [50])[0], (-4, 60, 0.2), 1e-3, "and the line")
+        run(model, {"tool": "edit_alignment", "id": "Line", "vertical": []})
+        rep = model.by_guid(edge).Representation.Representations[0]
+        self.assertEqual((rep.RepresentationType, rep.Items[0].BasisCurve.is_a(), rep.Items[0].OffsetValues[0].OffsetVertical), ("Curve3D", "IfcCompositeCurve", None))
+        self.assertEqual((rule_errors(model), self.unused(model)), ([], []))
+        refused(self, model, "follows the widths on its side", self.events(width=[]))
+        run(model, self.events(width=[], edges=[]))
+        self.assertEqual([a.Name for a in model.by_type("IfcAlignment")], ["Line"])
+        run(model, self.events(superelevation=[]))
+        self.assertEqual((len(model.by_type("IfcReferent")), len(model.by_type("IfcRelPositions"))), (0, 0))
+        self.assertNotIn("events", core.ChangeSet(model).alignment_facts("Line"))
+        self.assertEqual((rule_errors(model), self.unused(model)), ([], []))
+
+    def test_the_line_deleted(self):
+        model = model_in()
+        run(model, straight(start_station=0))
+        run(model, self.events(width=self.WIDTH, edges=[{"side": "LEFT", "name": "Edge"}]))
+        [line] = [a for a in model.by_type("IfcAlignment") if a.Name == "Line"]
+        run(model, {"tool": "delete_elements", "ids": [line.GlobalId], "confirm": True})
+        self.assertEqual(([a.Name for a in model.by_type("IfcAlignment")], len(model.by_type("IfcReferent"))), (["Edge"], 0))
+        self.near(self.at(model, "LEFT", [50])[0], (50, 3.5, 0), 1e-3, "an edge keeps its place")
+        self.assertEqual((rule_errors(model), self.unused(model)), ([], []))
+        run(model, {"tool": "delete_elements", "ids": [model.by_type("IfcAlignment")[0].GlobalId], "confirm": True})
+        self.assertEqual((len(model.by_type("IfcCompositeCurve")), len(model.by_type("IfcOffsetCurveByDistances")), self.unused(model)), (0, 0, []))
+
+    def test_refusals(self):
+        model = model_in()
+        run(model, straight())
+        one = lambda **k: [dict({"distance": 0, "side": "LEFT", "value": 1}, **k)]  # noqa: E731
+        for words, fields in (("give superelevation, width or edges", {}), ("which is 100 m long", {"width": one(distance=101)}), ("side must be LEFT", {"width": one(side="UP")}),
+                              ("at least 0 m", {"width": one(value=-1)}), ("0.025 for 2.5 %", {"superelevation": one(value=2.5)}), ("must be LINEAR or null", {"superelevation": one(transition="CONST")}),
+                              ("for the same side", {"width": one() + one(side="BOTH")}), ("follows the widths", {"edges": [{"side": "LEFT"}]}), ("gives no transition", {"width": one() + one(distance=50, value=2), "edges": [{"side": "LEFT"}]}),
+                              ("another alignment named", {"width": one(), "edges": [{"side": "LEFT", "name": "Line"}]}), ("each once", {"width": one(), "edges": [{"side": "LEFT"}, {"side": "LEFT"}]})):
+            refused(self, model, words, self.events(**fields))
+        self.assertEqual(len(model.by_type("IfcReferent")), 0)
+
+
 class UnitTest(Close):
     """An alignment in a file whose units change."""
 
