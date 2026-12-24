@@ -97,6 +97,91 @@ class ReferenceViewTest(unittest.TestCase):
         self.assertEqual([(c.Name, c.Material.Name, round(c.Fraction, 6)) for c in sorted(got.MaterialConstituents, key=lambda c: c.Fraction)], [("Brick", "Brick", 0.333333), ("Wool", "Wool", 0.666667)])
 
 
+def room(model, name, faces, closed=True, brep=False):
+    """An IfcSpace on the first storey, of faces given by their corners in the model's units: a face set of polygons, or a brep."""
+    import ifcopenshell.api.aggregate
+    import ifcopenshell.api.geometry
+    import ifcopenshell.api.root
+    at = {p: i for i, p in enumerate(dict.fromkeys(p for f in faces for p in f), 1)}
+    if brep:
+        points = {p: model.createIfcCartesianPoint(tuple(float(v) for v in p)) for p in at}
+        shell = model.createIfcClosedShell([model.createIfcFace([model.createIfcFaceOuterBound(model.createIfcPolyLoop([points[p] for p in f]), True)]) for f in faces])
+        item = model.createIfcFacetedBrep(shell)
+    else:
+        item = model.createIfcPolygonalFaceSet(model.createIfcCartesianPointList3D([tuple(float(v) for v in p) for p in at]), closed, [model.createIfcIndexedPolygonalFace([at[p] for p in f]) for f in faces], None)
+    e = ifcopenshell.api.root.create_entity(model, ifc_class="IfcSpace", name=name)
+    ifcopenshell.api.aggregate.assign_object(model, products=[e], relating_object=model.by_type("IfcBuildingStorey")[0])
+    ifcopenshell.api.geometry.edit_object_placement(model, product=e)
+    context = next(c for c in model.by_type("IfcGeometricRepresentationSubContext") if c.ContextIdentifier == "Body")
+    e.Representation = model.createIfcProductDefinitionShape(None, None, [model.createIfcShapeRepresentation(context, "Body", "Brep" if brep else "Tessellation", [item])])
+    return e, item
+
+
+def prism(outline, low, high, top=None):
+    """The faces of a solid between two levels; `top` the outline up there when it is another."""
+    top = top or outline
+    n = len(outline)
+    faces = [[(x, y, low) for x, y in outline[::-1]], [(x, y, high) for x, y in top]]
+    return faces + [[(*outline[i], low), (*outline[(i + 1) % n], low), (*top[(i + 1) % n], high), (*top[i], high)] for i in range(n)]
+
+
+class RoomTest(unittest.TestCase):
+    """The view describes extruded bodies alone for a room (1.124.0)."""
+    ELL = [(0, 0), (2, 0), (5, 0), (5, 2), (3, 2), (3, 4), (0, 4)]  # the second corner lies in the middle of a side
+
+    def test_straight_ones_are_extruded(self):
+        for prefix, k in ((None, 1), ("MILLI", 1000)):
+            for brep in (False, True):
+                with self.subTest(prefix=prefix, brep=brep):
+                    model = house("IFC4")
+                    next(u for u in model.by_type("IfcSIUnit") if u.UnitType == "LENGTHUNIT").Prefix = prefix
+                    e, item = room(model, "L", prism([(x * k, y * k) for x, y in self.ELL], 0.1 * k, 2.6 * k), brep=brep)
+                    look = model.createIfcSurfaceStyle("Blue", "BOTH", [model.createIfcSurfaceStyleShading(model.createIfcColourRgb(None, 0, 0, 1), None)])
+                    model.createIfcStyledItem(item, [look], None)
+                    before = model.to_string()
+                    copy, report = core.to_view(model)
+                    self.assertEqual(model.to_string(), before)
+                    made = body(copy.by_guid(e.GlobalId))
+                    solid, = made.Items
+                    self.assertEqual((made.RepresentationType, solid.is_a(), round(solid.Depth / k, 6), round(solid.Position.Location.Coordinates[2] / k, 6)), ("SweptSolid", "IfcExtrudedAreaSolid", 2.5, 0.1))
+                    self.assertEqual(len(solid.SweptArea.OuterCurve.Points.CoordList), 6)
+                    self.assertAlmostEqual(volume(copy.by_guid(e.GlobalId)), 16 * 2.5, 5)
+                    self.assertEqual([s.Styles[0].Name for s in solid.StyledByItem], ["Blue"])
+                    self.assertIn({"kind": "room extruded", "n": 1}, report["changed"])
+                    self.assertEqual((report["header"], rule_errors(copy)), ("ReferenceView_V1.2", []))
+                    self.assertFalse(copy.by_type("IfcFacetedBrep") + copy.by_type("IfcTessellatedFaceSet") + copy.by_type("IfcCartesianPointList3D"))
+
+    def test_round_a_shaft(self):
+        """A hole of the outline stays one: the room goes round it."""
+        model = house("IFC4")
+        ring = lambda a, b: [(a, a), (b, a), (b, b), (a, b)]  # noqa: E731
+        out, hole = ring(0, 6), ring(2, 3)
+        flat = lambda z, up: [[(x, y, z) for x, y in (q if up else q[::-1])] for q in ([out[i], out[(i + 1) % 4], hole[(i + 1) % 4], hole[i]] for i in range(4))]  # noqa: E731
+        side = lambda r, turn: [[(*r[i], 0), (*r[(i + 1) % 4], 0), (*r[(i + 1) % 4], 3), (*r[i], 3)][::turn] for i in range(4)]  # noqa: E731
+        e, _ = room(model, "Ring", flat(0, False) + flat(3, True) + side(out, 1) + side(hole, -1))
+        copy, report = core.to_view(model)
+        area = body(copy.by_guid(e.GlobalId)).Items[0].SweptArea
+        self.assertEqual((area.is_a(), len(area.InnerCurves), len(area.OuterCurve.Points.CoordList)), ("IfcArbitraryProfileDefWithVoids", 1, 4))
+        self.assertAlmostEqual(volume(copy.by_guid(e.GlobalId)), 35 * 3, 6)
+        self.assertEqual(rule_errors(copy), [])
+
+    def test_others_stay_triangles(self):
+        """Under a sloping roof, leaning, narrowing or open: triangles, and told of; never an extruded solid of another form."""
+        box = [(0, 0), (4, 0), (4, 3), (0, 3)]
+        slope = prism(box, 0, 2)
+        slope = [[(x, y, z + (x / 4 if z == 2 else 0)) for x, y, z in f] for f in slope]
+        for name, faces in (("slope", slope), ("leaning", prism(box, 0, 2, top=[(x + 1, y) for x, y in box])), ("narrow", prism(box, 0, 2, top=[(1, 1), (3, 1), (3, 2), (1, 2)])), ("open", prism(box, 0, 2)[:-1])):
+            with self.subTest(name):
+                model = house("IFC4")
+                e, _ = room(model, name, faces, closed=name != "open")
+                copy, report = core.to_view(model)
+                made = body(copy.by_guid(e.GlobalId))
+                self.assertEqual({i.is_a("IfcTessellatedFaceSet") for i in made.Items}, {True})
+                self.assertIn({"kind": "room as triangles", "n": 1}, report["changed"])
+                if name != "open":
+                    self.assertAlmostEqual(volume(copy.by_guid(e.GlobalId)), volume(e), 6)
+
+
 class QuantityTest(unittest.TestCase):
     """What the file says wrong of its base quantities (P-1706, 1.88.0)."""
 

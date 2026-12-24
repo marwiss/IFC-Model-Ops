@@ -51962,6 +51962,8 @@ class _ReferenceCopy:
     def body(self, rep, product=None):
         """Turn a body representation: its items' profiles, or triangles for what is not swept so; whether all of it could be."""
         kinds = [self.swept(i, product is not None and product.is_a("IfcOpeningElement")) for i in rep.Items or ()]
+        if product is not None and product.is_a("IfcSpace") and any(k in (None, "Tessellation") for k in kinds):
+            kinds = self.room(rep, kinds)
         if kinds and None not in kinds and len(set(kinds)) == 1:
             rep.RepresentationType = kinds[0]
             return True
@@ -51984,6 +51986,77 @@ class _ReferenceCopy:
             self.tell(self.changed, "tessellated")
         rep.Items, rep.RepresentationType = items, "Tessellation"
         return True
+
+    def room(self, rep, kinds):
+        """A room's body as extruded solids, the only body the view describes for a room, where every item that is not one stands straight
+        between two levels (1.124.0); the items' kinds after that. A room of another form, such as one under a sloping roof, becomes
+        triangles as other bodies do, and is told of."""
+        items = [i if k == "SweptSolid" else self.upright(i) if k in (None, "Tessellation") else None for i, k in zip(rep.Items, kinds)]
+        if None in items:
+            self.tell(self.changed, "room as triangles")
+            return kinds
+        for old, new in zip(rep.Items, items):
+            for look in list(old.StyledByItem or ()) if old.id() != new.id() else ():
+                look.Item = new
+        rep.Items = items
+        self.tell(self.changed, "room extruded")
+        return ["SweptSolid"] * len(items)
+
+    def upright(self, item):
+        """An item as an IfcExtrudedAreaSolid straight up, when its triangles say that it is one, whatever they were made from; else None."""
+        made = self.faces(item)
+        rings = self.outline(made[0][0]) if len(made) == 1 else None
+        for f, _ in made:
+            at = f.Coordinates
+            self.m.remove(f)
+            self.m.remove(at)
+        if rings is None:
+            return None
+        low, high, outer, holes = rings
+        curves = [self.curve(r) for r in [outer] + holes]
+        area = self.m.createIfcArbitraryProfileDefWithVoids("AREA", None, curves[0], curves[1:]) if holes else self.m.createIfcArbitraryClosedProfileDef("AREA", None, curves[0])
+        place = self.m.createIfcAxis2Placement3D(self.m.createIfcCartesianPoint((0.0, 0.0, low)), None, None)
+        return self.m.createIfcExtrudedAreaSolid(area, place, self.m.createIfcDirection((0.0, 0.0, 1.0)), round(high - low, 9))
+
+    def outline(self, f):
+        """(its lower level, its upper one, the corners of its outline, those of each hole) of a closed face set whose sides are upright between
+        two levels, each side's corners merged to one; None for any other."""
+        if not f.Closed:
+            return None
+        points, near = f.Coordinates.CoordList, 1e-5 / self.scale  # a hundredth of a millimetre, as files round
+        low, high = min(p[2] for p in points), max(p[2] for p in points)
+        if high - low <= near or any(min(p[2] - low, high - p[2]) > near for p in points):
+            return None
+        turn = lambda a, b, c: (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])  # noqa: E731
+        after, edges = {}, set()
+        for t in f.CoordIndex:
+            p = [points[i - 1] for i in t]
+            lower = sum(q[2] - low <= near for q in p)
+            if lower in (1, 2):
+                if abs(turn(*p)) > near * max(math.dist(p[i][:2], p[i - 1][:2]) for i in range(3)):
+                    return None  # it leans
+            elif lower == 3:
+                edges.update(((t[1], t[0]), (t[2], t[1]), (t[0], t[2])))  # seen from above
+        for a, b in edges:
+            if (b, a) not in edges:
+                if a in after:
+                    return None  # two parts that meet in a corner
+                after[a] = b
+        outer, holes = [], []
+        while after:
+            at, ring = next(iter(after)), []
+            while at in after:
+                ring.append(points[at - 1])
+                at = after.pop(at)
+            found = True
+            while found and len(ring) > 3:  # the corners that the triangles have in the middle of a side
+                found = next((i for i in range(len(ring)) if abs(turn(ring[i - 1], ring[i], ring[(i + 1) % len(ring)])) <= near * math.dist(ring[i - 1][:2], ring[(i + 1) % len(ring)][:2])), None)
+                if found is not None:
+                    del ring[found]
+                found = found is not None
+            size = sum(turn(ring[0], ring[i], ring[i + 1]) for i in range(1, len(ring) - 1))
+            (outer if size > 0 else holes).append(ring)
+        return (low, high, outer[0], holes) if len(outer) == 1 else None
 
     def cut(self, e, rep):
         """The body of an element with its openings cut out of it, as triangles."""
@@ -52194,16 +52267,25 @@ class _ReferenceCopy:
 
     def sweep(self):
         """Take out what nothing refers to, and then what only that referred to."""
-        refers = lambda r: any(r.is_a(k) for k in RV_REFERRERS)  # noqa: E731
-        holds = lambda r: r.is_a("IfcMapConversion") or r.is_a("IfcShapeAspect")  # noqa: E731
+        kinds = {}  # what a class is, asked once for each class: a file holds many instances of few
+
+        def kind(e):
+            """(whether it is an IfcRoot, whether it only refers to others, what it holds nevertheless, whether it is a shape)."""
+            cls = e.is_a()
+            if cls not in kinds:
+                kinds[cls] = (e.is_a("IfcRoot"), any(e.is_a(k) for k in RV_REFERRERS), e.is_a("IfcMapConversion") or e.is_a("IfcShapeAspect"),
+                              e.is_a("IfcRepresentationItem") or e.is_a("IfcRepresentation"))
+            return kinds[cls]
 
         def loose(e):
-            if e.is_a("IfcRoot"):
+            root, refers, _, shape = kind(e)
+            if root:
                 return False
-            if refers(e):
+            if refers:
                 return any(e.is_a(k) and getattr(e, a) in (None, ()) for k, a in (("IfcStyledItem", "Item"), ("IfcPresentationLayerAssignment", "AssignedItems"), ("IfcIndexedColourMap", "MappedTo"), ("IfcMaterialProperties", "Material")))
-            users = self.m.get_inverse(e)
-            return not users or (e.is_a("IfcRepresentationItem") or e.is_a("IfcRepresentation")) and all(refers(r) and not holds(r) for r in users)
+            if not self.m.get_total_inverses(e):
+                return True
+            return shape and all(kind(r)[1] and not kind(r)[2] for r in self.m.get_inverse(e))
         look = [e.id() for e in self.m]
         while look:
             more = {}
@@ -52337,7 +52419,7 @@ def to_view(model, view="ReferenceView"):
     every element keeps its GlobalId. Not an operation of the catalogue, since it makes another file; the host saves it beside its own.
 
     ReferenceView is the Reference View 1.2: openings are cut out of the bodies and their own shape is a 'Reference', bodies are triangles, or
-    swept solids where the profile is lines and arcs, layers and profiles are material constituents, and what the view has no class for
+    swept solids where the profile is lines and arcs, a room's body is an extruded solid where its form is one (1.124.0), layers and profiles are material constituents, and what the view has no class for
     is left out. The view's schema also empties attributes and leaves out measures: values are written in the project's units, and what has no place is told. DesignTransferView is the model as it is, with its parameters, layers and Boolean operations: version 1.1 of that view is a
     draft whose text and list of entities buildingSMART has not published, so the copy is checked against nothing.
 
