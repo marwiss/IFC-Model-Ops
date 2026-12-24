@@ -42,7 +42,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.121.0"
+__version__ = "1.122.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -23402,6 +23402,9 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
     Since 1.121.0 (catalogue 1.105.0):
         a circle, a tube, a polygon with arcs or a section with rounded corners that create_element sweeps along an alignment is drawn with
             straight pieces in the place of its arcs, and a note says so.
+
+    Since 1.122.0 (catalogue 1.106.0):
+        create_surface_layer {underside}: the points of the layer's underside, one for each of the surface's, so that its sides slope.
     """
 
     CREATES = ("create_wall", "create_line", "create_surface_feature", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "create_pavement", "split_along", "create_surface_layer", "array_along", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")

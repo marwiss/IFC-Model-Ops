@@ -61,9 +61,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   (installed as `ifc_model_ops.json` beside the module), which `ifc_model_ops.catalogue()` reads. It has no dependencies: install
   IfcOpenShell yourself (the core is tested with 0.9.0.post1 and 0.9.1). Lock a tag, for example with uv:
 
-      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.115.0"
+      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.122.0"
 
-  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.115.0"`. The licence's attribution
+  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.122.0"`. The licence's attribution
   (below) applies to every program that installs it.
 - **A material's class** (1.8.0, catalogue 1.4.0): `set_classification` and `remove_classification` take `materials`, the names
   of the model's materials, beside `ids` or instead of them. IfcRelAssociatesClassification relates no resource, and
@@ -1145,7 +1145,7 @@ for every program that models through them: buttons and the mouse, code and AI, 
   `{"month": "2025-03", "value": 310}`; a kind has years or months, never both.
 - **Junctions** (1.117.0, catalogue 1.101.0): `create_surface_layer` makes an element as thick everywhere under a surface of triangles, such as a course in a junction or a kerb round
   its corner, with exact quantities, and `mark_junction` marks the junction on the lines that meet in it (IfcReferent INTERSECTION).
-  With `underside`, the points below the surface's, its sides slope as the courses of the road beside it do.
+  With `underside` (1.122.0, catalogue 1.106.0), the points below the surface's, its sides slope as the courses of the road beside it do.
 - **A cut wall longer and higher** (1.118.0, catalogue 1.102.0): a wall that a roof cuts keeps the cut when it is drawn longer, shorter, lower or
   higher, with its openings, doors and windows in place. One connected to its roof is fitted under it anew; one that another program cut along
   the roof's planes, without a connection, keeps the planes where they lie. A height or a length the cut leaves no room for is refused in words,
@@ -1168,6 +1168,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   profile with arcs nor an IfcSweptDiskSolid along such a line. Files made before keep the profile they have.
 - **One material, type and class after a merge** (1.121.0): an object both files have gets one material, one type and one reference in each
   classification system from `merge_models`, the chosen side's; the report's `lost` and `lost_base` name what the other side said.
+- **One set of a name after a merge** (1.122.0): an object or a type both files have gets one property or quantity set of each name from
+  `merge_models`, with the chosen side's value for each property and those only the other side has. What is left out is in the report's `lost` or
+  `lost_base` with its `property`, `value` and `kept_value`, and the merge's own check refuses two sets of a name.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
@@ -1224,7 +1227,7 @@ alone. Its tools:
 example with Claude Code `claude mcp add ifc-model-ops -- ifc-model-ops-mcp` where the package is installed, or without
 installing it:
 
-    uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.115.0" ifc-model-ops-mcp
+    uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.122.0" ifc-model-ops-mcp
 
 Errors, in both, are objects `{code, message, step, field, hint}`. `code` is one of `validation_error`, `unknown_operation`,
 `limit_exceeded` (a limit of the catalogue, named in the hint), `not_found`, `model_error`, `already_applied`, `invalid_path`,
