@@ -1019,12 +1019,18 @@ class VolumeTest(Close):
         model, e = self.swept((0, 0), "IfcCourse", [[-1, -0.5], [1, -0.5], [1, 0.5], [-1, 0.5]], [{"type": "line", "length": 10}])
         self.drilled(model, e, [5.0, 0.0, 6.0], False)
         run(model, {"tool": "compute_quantities", "ids": None})
+        had = {"Qto_CourseBaseQuantities." + k: v for k, v in el.get_psets(e, qtos_only=True)["Qto_CourseBaseQuantities"].items() if k.endswith("Volume")}
         self.assertTrue(self.volumes(e))
+        before = model.to_string().encode()
         with mock.patch.object(core, "_mesh_open", lambda *_: True):
             cs = run(model, {"tool": "compute_quantities", "ids": None})
             self.assertIsNone(core.ChangeSet.solid_volume(e))
         self.assertEqual(self.volumes(e), [])
         self.assertTrue(any("could not be counted" in n for n in cs.notes), cs.notes)
+        self.assertIn(e.id(), cs.changed)  # what went is told: the element is among the changed, and the versions give what it had (1.125.0)
+        self.assertTrue(any(e.id() in step["changed"] for step in cs.step_log), cs.step_log)
+        [told] = core.compare_versions(before, model.to_string().encode())["changed"]
+        self.assertEqual((told["guid"], {a["path"]: a["old"] for a in told["attributes"] if a["new"] is None}), (e.GlobalId, had))
 
     def test_open_and_closed(self):
         import numpy as np

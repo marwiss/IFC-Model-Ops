@@ -18,9 +18,13 @@ if importlib.util.find_spec("ifcopenshell") is None:
     raise unittest.SkipTest("needs IfcOpenShell")
 import ifcopenshell  # noqa: E402
 import ifcopenshell.guid  # noqa: E402
+import ifcopenshell.util.element  # noqa: E402
 from test_core import base_model, examples  # noqa: E402
 from test_merge import federation  # noqa: E402
 
+# the operations before which the quantities are measured, so that there are some to lose
+MEASURED_FIRST = {"compute_quantities", "edit_element", "delete_elements", "change_type", "change_class", "split_wall", "split_slab", "split_along", "move_opening", "swap_fill",
+                  "edit_type", "edit_storey", "edit_curtain_wall", "edit_alignment", "remove_psets"}
 SCHEMAS = ("IFC2X3", "IFC4", "IFC4X3_ADD2")
 
 
@@ -71,6 +75,37 @@ class CompareTest(Versions):
                 done += 1
             before = after
         self.assertGreater(done, 100)
+
+    def test_what_is_lost_is_told(self):
+        """No step takes a property or a quantity from an object without telling that the object is changed: the file before and after each
+        of the catalogue's examples beside what the change set says, with the quantities measured first where ifc5d is at hand."""
+        for schema in SCHEMAS:
+            model = base_model(schema)
+            cs, silent, lost = core.ChangeSet(model), [], 0
+            for op in examples():
+                measured = importlib.util.find_spec("ifc5d") is not None and op["tool"] in MEASURED_FIRST
+                if measured and model.by_type("IfcElement"):
+                    cs.apply([{"tool": "compute_quantities", "ids": None}])
+                try:
+                    before, logged = bytes_of(model), len(cs.step_log)
+                    cs.apply([op])
+                except core.ModelOpsError:
+                    continue
+                after = bytes_of(model)
+                if after == before:
+                    continue
+                said = {i for step in cs.step_log[logged:] for i in step["changed"] + step["created"]}
+                for row in core.compare_versions(before, after, whole=False)["changed"]:
+                    away = [a["path"] for a in row["attributes"] if a["new"] is None and "." in a["path"]]
+                    if not away:
+                        continue
+                    lost += 1
+                    e = model.by_guid(row["guid"])
+                    kind = ifcopenshell.util.element.get_type(e) if e.is_a("IfcObject") else None
+                    if not {e.id(), kind.id() if kind else 0} & said:
+                        silent.append((schema, op["tool"], row["type"], row["name"], away))
+            self.assertEqual(silent, [])
+            self.assertGreater(lost, 0)
 
     def test_schemas(self):
         for schema in SCHEMAS:

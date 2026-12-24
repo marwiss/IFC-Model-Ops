@@ -15517,6 +15517,7 @@ class _Pipes:
         values = {k: v for k, v in values.items() if k in names}
         if not values:
             return
+        self._step_touched.add(port.id())  # the step's record names the port beside its element, whose size it is (1.125.0)
         pset = self.own_set(port, name)
         if all(p.Name in values and values[p.Name] is None for p in (pset.HasProperties or ())) and not any(v is not None for v in values.values()):
             ifcopenshell.api.pset.remove_pset(self.m, product=port, pset=pset)
@@ -43820,12 +43821,16 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             thick = self.insulation_thickness(e) if around is not None else None
             if thick is not None:  # its sides do not tell how thick it is, nor its volume what it covers (1.92.0)
                 sets["Qto_CoveringBaseQuantities"] = self.insulation_quantities(around, thick)
-            wrote = False
+            wrote = gone = False
             for name, keys in open_.items():  # nothing is written, and what an earlier count wrote goes (1.123.0)
                 for rel in self.qto_rels(e, name):
                     was = [q.Name for q in rel.RelatingPropertyDefinition.Quantities or () if q.Name in keys]
                     if was and len(rel.RelatedObjects) == 1 and self.base_method(rel.RelatingPropertyDefinition):
-                        self.edit_qto(rel.RelatingPropertyDefinition, dict.fromkeys(was))
+                        gone = True  # the element is told as changed, though nothing was measured on it (1.125.0)
+                        if len(was) == len(rel.RelatingPropertyDefinition.Quantities) and name not in sets:
+                            ifcopenshell.api.pset.remove_pset(self.m, product=e, pset=rel.RelatingPropertyDefinition)  # a set holds a quantity at least
+                        else:
+                            self.edit_qto(rel.RelatingPropertyDefinition, dict.fromkeys(was))
                 self.note_once("the volume of %s could not be counted: the faces that IfcOpenShell makes of its body do not close" % self.full_label(e))
             for name, values in sets.items():
                 shared = [r.RelatingPropertyDefinition for r in self.qto_rels(e, name) if len(r.RelatedObjects or ()) > 1]
@@ -43845,8 +43850,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                     wrote = True
                     if rest:
                         self.edit_qto(qto=written, properties=rest)
-            if wrote:
-                done += 1
+            done += wrote
+            if wrote or gone:
                 only = e.id() not in self.changed and not self.created.of(e.id())
                 self.touch(e)
                 if only:
