@@ -7,11 +7,25 @@ import math
 import unittest
 
 from test_pavement import LINE, PAVEMENT, courses
-from test_planning import HAS_IFCOPENSHELL, Case, rule_errors
+from test_planning import HAS_IFCOPENSHELL, Case, core, rule_errors
 
 KERB = {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcKerb", "name": "Kerb",
         "shape": {"profile": "rectangle", "x": 0.2, "y": 0.4, "alignment": {"id": "Line", "from": 10, "to": 90, "offset_lateral": 3}}}
 CORNER = dict(LINE, horizontal=[{"type": "line", "length": 50}, {"type": "line", "length": 50, "turn": 40}])
+
+
+class NamesTest(unittest.TestCase):
+    def test_no_part_hides_another(self):
+        """The parts a change set is made of share one namespace: a method of one must not take the place of another's.
+        declare does the same in both places it is written."""
+        parts, had, twice = [c for c in core.ChangeSet.__mro__ if c is not object], {}, []
+        for c in parts:
+            for name in vars(c):
+                if callable(getattr(c, name)) and not name.startswith("__") and name != "declare":
+                    if name in had:
+                        twice.append((name, had[name], c.__name__))
+                    had[name] = c.__name__
+        self.assertEqual(twice, [])
 
 
 @unittest.skipUnless(HAS_IFCOPENSHELL, "IfcOpenShell is not installed")
