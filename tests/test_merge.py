@@ -11,6 +11,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import math
 import os
 import sys
 import tempfile
@@ -219,6 +220,129 @@ class MergeTest(unittest.TestCase):
                             self.assertAlmostEqual(x, y, 4)
                 self.assertEqual(mm.to_string(), text, "the input is not changed")
                 self.assertIsNone(self.merged(arch, [struct], units="convert")[1]["inputs"][0]["units"])
+
+    ANGLED = ("U", "I", "L", "arc", "turned", "ramp")
+
+    def angled(self, schema):
+        """The engineer's model with what counts in angles: a pitched roof, profiles with sloping flanges, an arc cut by its parameters, a
+        solid turned round an axis, and a slope as a property."""
+        m = federation(schema)[1]
+        cs = core.ChangeSet(m)
+        cs.apply([{"tool": "create_roof", "storey": "Plan 2", "outline": [[0, 0], [6, 0], [6, 5], [0, 5]], "pitch": 27, "shape": "hip", "thickness": 0.2, "name": "R"}])
+        [column] = m.by_type("IfcColumn")
+        context = column.Representation.Representations[0].ContextOfItems
+        storey = next(s for s in m.by_type("IfcBuildingStorey") if s.Name == "Plan 1")
+        point = lambda *x: m.createIfcCartesianPoint([float(v) for v in x])  # noqa: E731
+        flat = m.createIfcAxis2Placement2D(point(0, 0), None)
+        place, up = m.createIfcAxis2Placement3D(point(0, 0, 0), None, None), m.createIfcDirection([0.0, 0.0, 1.0])
+        u = m.create_entity("IfcUShapeProfileDef", ProfileType="AREA", ProfileName="U", Position=flat, Depth=0.2, FlangeWidth=0.075, WebThickness=0.0085, FlangeThickness=0.0115, FlangeSlope=math.radians(8))
+        steel = m.create_entity("IfcLShapeProfileDef", ProfileType="AREA", ProfileName="L", Position=flat, Depth=0.1, Width=0.1, Thickness=0.01, LegSlope=math.radians(3))
+        i = m.create_entity("IfcTShapeProfileDef", ProfileType="AREA", ProfileName="I", Position=flat, Depth=0.2, FlangeWidth=0.2, WebThickness=0.01, FlangeThickness=0.015, FlangeSlope=math.radians(4))
+        circle = m.createIfcCircle(flat, 1.5)
+        cut = m.create_entity("IfcTrimmedCurve", circle, [m.create_entity("IfcParameterValue", 0.0)], [m.create_entity("IfcParameterValue", math.radians(100))], True, "PARAMETER")
+        chord = m.createIfcPolyline([point(1.5 * math.cos(math.radians(100)), 1.5 * math.sin(math.radians(100))), point(1.5, 0)])
+        ring = m.createIfcCompositeCurve([m.createIfcCompositeCurveSegment("CONTINUOUS", True, c) for c in (cut, chord)], False)
+        arc = m.create_entity("IfcArbitraryClosedProfileDef", "AREA", "arc", ring)
+        box = m.create_entity("IfcRectangleProfileDef", "AREA", "box", m.createIfcAxis2Placement2D(point(2, 0), None), 0.4, 0.3)
+        axis = m.createIfcAxis1Placement(point(0, 0, 0), m.createIfcDirection([0.0, 1.0, 0.0]))
+        solids = [(n, m.createIfcExtrudedAreaSolid(p, place, up, 2.0)) for n, p in (("U", u), ("I", i), ("L", steel), ("arc", arc))]
+        solids.append(("turned", m.createIfcRevolvedAreaSolid(box, place, axis, math.radians(70))))
+        import ifcopenshell.api.pset
+        for n, (name, solid) in enumerate(solids):
+            e = m.create_entity("IfcBeam", GlobalId=ifcopenshell.guid.new(), OwnerHistory=column.OwnerHistory, Name=name)
+            e.ObjectPlacement = m.createIfcLocalPlacement(storey.ObjectPlacement, m.createIfcAxis2Placement3D(point(10 + 5 * n, 0, 0), None, None))
+            e.Representation = m.createIfcProductDefinitionShape(None, None, [m.createIfcShapeRepresentation(context, "Body", "SweptSolid", [solid])])
+            m.create_entity("IfcRelContainedInSpatialStructure", GlobalId=ifcopenshell.guid.new(), OwnerHistory=column.OwnerHistory, RelatedElements=[e], RelatingStructure=storey)
+        pset = ifcopenshell.api.pset.add_pset(m, product=column, name="Pset_ColumnCommon")
+        pset.HasProperties = [m.create_entity("IfcPropertySingleValue", "Slope", None, m.create_entity("IfcPlaneAngleMeasure", math.radians(83)), None)]
+        return m
+
+    def slope(self, m):
+        import ifcopenshell.util.element
+        import ifcopenshell.util.unit
+        c = next(c for c in m.by_type("IfcColumn") if c.Name == "C1")
+        return ifcopenshell.util.element.get_psets(c)["Pset_ColumnCommon"]["Slope"] * ifcopenshell.util.unit.calculate_unit_scale(m, "PLANEANGLEUNIT")
+
+    def test_angles_converted(self):
+        """A model in degrees merged into one in radians and the other way (P-770): roofs, profiles, arcs and slopes keep their size."""
+        from test_units import boxes
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                arch, rad = federation(schema)[0], self.angled(schema)
+                sizes = {**boxes(arch), **boxes(rad)}
+                self.assertTrue({e.GlobalId for e in rad.by_type("IfcBeam")} <= set(sizes))
+                deg = copy(rad)
+                core.ChangeSet(deg).apply([{"tool": "set_units", "angle": "deg", "convert": True}])
+                turned = copy(arch)
+                core.ChangeSet(turned).apply([{"tool": "set_units", "angle": "deg", "convert": True}])
+                for base, other, words in ((arch, deg, ["deg", "rad"]), (turned, rad, ["rad", "deg"])):
+                    with self.assertRaises(core.ModelOpsError) as caught:
+                        core.merge_models(base, [other])
+                    self.assertEqual(caught.exception.code, "units")
+                    self.assertIn("plane angle in", str(caught.exception))
+                    m, report = self.merged(base, [other], units="convert")
+                    self.assertEqual(report["inputs"][0]["units"], {"angle": words})
+                    got = boxes(m)
+                    self.assertEqual(set(got), set(sizes))
+                    for k, v in sizes.items():
+                        for x, y in zip(got[k][:-1], v[:-1]):
+                            self.assertAlmostEqual(x, y, 4, m.by_guid(k).Name)
+                    self.assertAlmostEqual(self.slope(m), math.radians(83), 9)
+                    alone, done = core.convert_units(other, base)
+                    self.assertEqual(done, {"angle": words})
+                    self.assertAlmostEqual(self.slope(alone), math.radians(83), 9)
+                same, done = core.convert_units(rad, arch)
+                self.assertIs(same, rad)
+                self.assertEqual(done, {})
+
+    def test_angle_unit_as_files_write_it(self):
+        """A degree written with fewer decimals is a degree, also in the base, and a model that differs from it by them alone is the same."""
+        arch, rad = federation("IFC4")[0], self.angled("IFC4")
+        core.ChangeSet(arch).apply([{"tool": "set_units", "angle": "deg", "convert": True}])
+        deg = copy(rad)
+        core.ChangeSet(deg).apply([{"tool": "set_units", "angle": "deg", "convert": True}])
+        unit = next(u for u in arch.by_type("IfcConversionBasedUnit") if u.UnitType == "PLANEANGLEUNIT")
+        unit.ConversionFactor.ValueComponent = arch.create_entity("IfcPlaneAngleMeasure", 0.0174532925)
+        self.assertAlmostEqual(self.slope(self.merged(arch, [rad], units="convert")[0]), math.radians(83), 6)
+        self.assertAlmostEqual(self.slope(self.merged(arch, [deg])[0]), math.radians(83), 6)
+
+    def without(self, m, kind):
+        m = copy(m)
+        a = m.by_type("IfcProject")[0].UnitsInContext
+        a.Units = [u for u in a.Units if getattr(u, "UnitType", None) != kind]
+        return m
+
+    def test_unit_one_model_lacks(self):
+        """A model that names no unit of a kind takes the other's when it counts nothing in it or when that is SI's own; else it is
+        refused, whichever of the two it is (G703)."""
+        import ifcopenshell.util.unit
+        arch, struct = federation("IFC4")
+        bare = self.without(struct, "AREAUNIT")
+        text = bare.to_string()
+        for q in bare.by_type("IfcElementQuantity"):
+            q.Quantities = [x for x in q.Quantities if not x.is_a("IfcQuantityArea")] or q.Quantities
+        for base, other, at in ((arch, bare, "other"), (bare, arch, "base")):
+            m, report = self.merged(base, [other])
+            told = report["inputs"][0]["units_taken"] if at == "other" else report["units_taken"]
+            self.assertEqual(told["area"]["unit"], "m2")
+            self.assertEqual(len([u for u in m.by_type("IfcProject")[0].UnitsInContext.Units if getattr(u, "UnitType", None) == "AREAUNIT"]), 1)
+        self.assertIsNone(self.merged(arch, [struct])[1]["inputs"][0]["units_taken"])
+        mm = copy(arch)
+        core.ChangeSet(mm).apply([{"tool": "set_units", "area": "mm2", "convert": True}])
+        held = self.without(struct, "AREAUNIT")
+        self.assertEqual(held.to_string(), text, "the input is not changed")
+        wall = held.by_type("IfcWall")[0]
+        import ifcopenshell.api.pset
+        ifcopenshell.api.pset.add_pset(held, product=wall, name="X").HasProperties = [held.create_entity("IfcPropertySingleValue", "A", None, held.create_entity("IfcAreaMeasure", 3.0), None)]
+        for units in core.MERGE_UNIT_CHOICES:
+            for base, other in ((mm, held), (held, mm)):
+                with self.assertRaises(core.ModelOpsError) as caught:
+                    core.merge_models(base, [other], units=units)
+                self.assertEqual(caught.exception.code, "units")
+                self.assertIn("None", str(caught.exception))
+        self.assertTrue(self.merged(arch, [held])[1]["inputs"][0]["units_taken"]["area"]["held"])
+        with self.assertRaises(core.ModelOpsError):
+            core.convert_units(held, mm)
 
     def test_command_line(self):
         arch, other, a1 = self.clash()

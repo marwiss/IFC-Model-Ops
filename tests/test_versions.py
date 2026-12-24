@@ -1,0 +1,241 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Two versions of a file compared (compare_versions, 1.125.0, P-2310) and a change checked quickly (check_changes, P-2311): that reading
+only what the changed rows can say something of gives the very answer that reading both files whole does, for each of the catalogue's
+operations and for edits by hand, and that the quick check finds what a change broke."""
+import importlib.util
+import os
+import random
+import re
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+import ifc_model_ops as core  # noqa: E402
+if importlib.util.find_spec("ifcopenshell") is None:
+    raise unittest.SkipTest("needs IfcOpenShell")
+import ifcopenshell  # noqa: E402
+import ifcopenshell.guid  # noqa: E402
+from test_core import base_model, examples  # noqa: E402
+from test_merge import federation  # noqa: E402
+
+SCHEMAS = ("IFC2X3", "IFC4", "IFC4X3_ADD2")
+
+
+def bytes_of(model):
+    return model.to_string().encode("utf-8")
+
+
+class Versions(unittest.TestCase):
+    maxDiff = 4000
+
+    def alike(self, a, b, where="", part=True):
+        """Both ways of reading give the same answer, which is returned."""
+        whole = core.compare_versions(a, b, whole=True)
+        quick = core.compare_versions(a, b, whole=False)
+        self.assertEqual((whole.pop("read"), whole.pop("why")), ("whole", "asked"))
+        read = (quick.pop("read"), quick.pop("why"))
+        if part:
+            self.assertEqual(read, ("part", None), where)
+        self.assertEqual(quick, whole, where)
+        return whole
+
+    def rows(self, text, pattern, change, count=1):
+        """The text of a file with some of its rows that match a pattern written anew."""
+        out, n = [], 0
+        for row in text.decode().split("\n"):
+            if n < count and re.search(pattern, row):
+                row, n = change(row), n + 1
+            if row is not None:
+                out.append(row)
+        self.assertEqual(n, count, pattern)
+        return "\n".join(out).encode()
+
+
+class CompareTest(Versions):
+    def test_every_operation(self):
+        """Each step of the catalogue's examples is a version: what it changed is told the same from the changed rows as from both files."""
+        model = base_model()
+        cs = core.ChangeSet(model)
+        before, done = bytes_of(model), 0
+        for op in examples():
+            try:
+                cs.apply([op])
+            except core.ModelOpsError:
+                continue
+            after = bytes_of(model)
+            if after != before:
+                self.alike(before, after, op["tool"])
+                done += 1
+            before = after
+        self.assertGreater(done, 100)
+
+    def test_schemas(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                arch, _struct = federation(schema)
+                before = bytes_of(arch)
+                cs = core.ChangeSet(arch)
+                wall = arch.by_type("IfcWall")[0].GlobalId
+                cs.apply([{"tool": "set_properties", "ids": [wall], "pset": "Pset_WallCommon", "properties": {"FireRating": "EI 90"}},
+                          {"tool": "create_wall", "storey": "Plan 2", "start": [0, 0], "end": [0, 5], "thickness": 0.2, "height": 3, "name": "New"}])
+                got = self.alike(before, bytes_of(arch), schema)
+                self.assertEqual([x["name"] for x in got["added"]], ["New"])
+                [one] = [x for x in got["changed"] if x["guid"] == wall]
+                self.assertEqual([(d["path"], d["old"], d["new"]) for d in one["attributes"]], [("Pset_WallCommon.FireRating", "EI 60", "EI 90")])
+                self.assertEqual(one["storey"], "Plan 1")
+                back = self.alike(bytes_of(arch), before, schema)
+                self.assertEqual([x["name"] for x in back["removed"]], ["New"])
+
+    def test_what_is_shared(self):
+        """What many elements have: a type's property, a storey's place and its name, a colour, the project's own row, a relationship moved."""
+        arch, _struct = federation("IFC4")
+        cs = core.ChangeSet(arch)
+        t = arch.by_type("IfcWallType")[0].GlobalId
+        cs.apply([{"tool": "set_properties", "ids": [t], "pset": "Pset_WallCommon", "properties": {"AcousticRating": "R 40"}}])
+        a = bytes_of(arch)
+        self.assertNotIn(b"R 41", a)
+        cases = {
+            "a type's property": self.rows(a, "R 40", lambda r: r.replace("R 40", "R 41")),
+            "a storey's name": self.rows(a, "IFCBUILDINGSTOREY.*Plan 1", lambda r: r.replace("Plan 1", "Plan 9")),
+            "the project's name": self.rows(a, "=IFCPROJECT\\(", lambda r: re.sub(r"\);$", ");", r.replace("$", "'x'", 1))),
+            "the site's placement": self.rows(a, "=IFCCARTESIANPOINT\\(\\(0\\.,0\\.,3", lambda r: r.replace("0.,3", "0.,4")),
+            "a material": self.rows(a, "=IFCMATERIAL\\(", lambda r: r.replace("oncrete", "oncreto")),
+            "an owner history": a.replace(b".ADDED.", b".MODIFIED.") if b".ADDED." in a else a.replace(b"ENDSEC;\nEND", b"ENDSEC;\nEND"),
+        }
+        for where, b in cases.items():
+            with self.subTest(where):
+                self.alike(a, b, where)
+        got = self.alike(a, cases["a type's property"])
+        self.assertIn("A1", [x["name"] for x in got["changed"]])
+
+    def test_random_rows(self):
+        """Rows taken out, written anew and exchanged at random, as no program would: the answers are the same, or the files are read whole."""
+        arch, struct = federation("IFC4")
+        a = bytes_of(struct)
+        rows = a.decode().split("\n")
+        body = [k for k, r in enumerate(rows) if r.startswith("#")]
+        chance, part = random.Random(7), 0
+        for turn in range(60):
+            b = list(rows)
+            for k in chance.sample(body, 3):
+                numbers = re.findall(r"(?<![#\w])\d+\.\d*", re.sub(r"'[^']*'", "", b[k]))
+                text = [x for x in re.findall(r"'[^']*'", b[k]) if 2 < len(x) < 22]
+                if numbers:
+                    b[k] = b[k].replace(numbers[-1], "%.3f" % (float(numbers[-1]) + 0.125), 1)
+                elif text:
+                    b[k] = b[k].replace(text[-1], "'%s'" % turn, 1)
+            text = "\n".join(b).encode()
+            got = core.compare_versions(a, text, whole=False)
+            part += got["read"] == "part"
+            self.alike(a, text, turn, part=False)
+        self.assertGreater(part, 40)
+
+    def test_form(self):
+        """The same model with rows broken, comments, blanks, reals and letters written otherwise is the same; a new export is compared by
+        GlobalId; a dangling reference and an id given twice are read whole."""
+        arch, struct = federation("IFC4")
+        core.ChangeSet(arch).apply([{"tool": "create_wall", "storey": "Plan 2", "start": [1, 1], "end": [4, 1], "thickness": 0.2, "height": 3, "name": "V\u00e4gg"}])
+        a = bytes_of(arch)
+        other = a.replace(b"\n#", b"\r\n#").replace(b"\\X2\\00E4\\X0\\", b"\\X\\E4")
+        other = re.sub(rb"(\n#\d+=)(IFCWALL\w*\()", rb"\n/* a wall; */\1\2\r\n", other).replace(b"3.,", b"3.000,")
+        got = self.alike(a, other)
+        self.assertEqual((got["by"], got["added"], got["removed"], got["changed"], got["unplaced"], got["shared"]), ("step", [], [], [], [], []))
+        quick = core.compare_versions(a, a)
+        self.assertEqual((quick["read"], quick["changed"], quick["same"]), ("part", [], len(arch.by_type("IfcObjectDefinition"))))
+        moved = re.sub(rb"#(\d+)", lambda f: b"#%d" % (int(f.group(1)) + 1000), a)
+        got = core.compare_versions(a, moved)
+        self.assertEqual((got["by"], got["read"], got["why"], got["changed"]), ("guid", "whole", "guid", []))
+        self.assertNotIn("step_ids", str(got))
+        lost = self.rows(a, "=IFCSHAPEREPRESENTATION\\(", lambda r: None)
+        got = core.compare_versions(a, lost)
+        self.assertEqual((got["read"], got["why"], got["dangling"][0]["side"]), ("whole", "dangling", "b"))
+        twice = self.rows(a, "=IFCWALL", lambda r: r + "\n" + r)
+        self.assertEqual(core.compare_versions(a, twice)["why"], "twice")
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            paths = [os.path.join(folder, n) for n in ("a.ifc", "b.ifc")]
+            for p, text in zip(paths, (a, self.rows(a, "=IFCWALL\\(.*'A1'", lambda r: r.replace("'A1'", "'A2'")))):
+                with open(p, "wb") as f:
+                    f.write(text)
+            got = self.alike(*paths)
+            self.assertEqual([x["name"] for x in got["changed"]], ["A2"])
+            for p in paths:
+                os.remove(p)  # nothing holds the files
+
+    def test_large_change(self):
+        """A change that reaches much of the model is read whole unless a part is asked for."""
+        model = base_model("IFC4")
+        cs = core.ChangeSet(model)
+        cs.apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "P", "elevation": 0}], "grid": None}] + [
+            {"tool": "create_wall", "storey": "P", "start": [0, y], "end": [5, y], "thickness": 0.2, "height": 3} for y in range(60)])
+        a = bytes_of(model)
+        b = self.rows(a, "IFCBUILDINGSTOREY.*'P'", lambda r: r.replace("'P'", "'Q'"))
+        self.assertIn(core.compare_versions(a, b)["read"], ("part", "whole"))
+        self.assertEqual(self.alike(a, b)["same"] + 1, len(model.by_type("IfcObjectDefinition")))
+
+
+class CheckTest(Versions):
+    @staticmethod
+    def all_wrong(text):
+        """What the whole check says of a file: {(check, STEP id, attribute or rule)}, and the global rules broken."""
+        model = core._version_open(text)
+        findings, _ = core.ChangeSet(model).findings(limit=10 ** 9)
+        out = {("schema", x["id"], x["attribute"]) for x in findings}
+        rules = core._ifc_where_rules(model.schema_identifier)
+        every = list(model)
+        broken = core._ifc_rules_broken(model, rules, every, values_of=every, files=True)
+        return out | {("rule", i, rule) for rule, i in broken if i is not None}, {rule for rule, i in broken if i is None}
+
+    def quick(self, a, b):
+        got = core.check_changes(a, b, limit=10 ** 6)
+        self.assertIsNone(got["why"])
+        return got, {(x["check"], x["id"], x["attribute"] if x["check"] == "schema" else x["message"]) for x in got["findings"]}
+
+    def test_faults(self):
+        """A fault that a change made is found among the changed instances and what refers to them, in the whole check's words."""
+        for schema in SCHEMAS:
+            arch, _struct = federation(schema)
+            a = bytes_of(arch)
+            was, _ = self.all_wrong(a)
+            wall = "=IFCWALL(STANDARDCASE)?\\(.*'A1'"
+            row = next(r for r in a.decode().split("\n") if re.search(wall, r))
+            guid = re.search(r"'([^']{22})'", row).group(1)
+            faults = {
+                "nothing": (a, 0),
+                "a layer of no thickness": (self.rows(a, "=IFCMATERIALLAYER\\(", lambda r: re.sub(r",\d*\.\d*(E-?\d+)?,", ",-0.2,", r, count=1)), 1),
+                "a solid without a depth": (self.rows(a, "=IFCEXTRUDEDAREASOLID", lambda r: re.sub(r",[^,]*\);$", ",0.);", r)), 1),
+                "a required attribute left out": (self.rows(a, "=IFCSHAPEREPRESENTATION\\(", lambda r: re.sub(r"\((#\d+),", "($,", r, count=1)), 1),
+                "a wrong class referred to": (self.rows(a, wall, lambda r: re.sub(r",#\d+,(#\d+),", r",\1,\1,", r)), 1),
+                "a GlobalId another has": (self.rows(a, "=IFCWINDOW\\(", lambda r: re.sub(r"'[^']{22}'", "'%s'" % guid, r, count=1)), None),
+                "an element in two storeys": (self.rows(a, "=IFCRELCONTAINEDINSPATIALSTRUCTURE\\(", lambda r: r + "\n" + re.sub(r"'[^']{22}'", "'%s'" % ifcopenshell.guid.new(), re.sub(r"^#\d+", "#99999", r), count=1)), 1),
+                "a type's name twice": (self.rows(a, "=IFCSIUNIT\\(.*METRE", lambda r: r + "\n" + re.sub(r"^#\d+", "#99998", r)), 0),
+            }
+            for where, (b, least) in faults.items():
+                with self.subTest("%s, %s" % (schema, where)):
+                    if least is None:
+                        self.assertEqual(core.check_changes(a, b)["why"], "guid")
+                        continue
+                    whole, _files = self.all_wrong(b)
+                    got, quick = self.quick(a, b)
+                    self.assertLessEqual(whole - was, quick)
+                    self.assertGreaterEqual(len(whole - was), least, "the whole check finds it")
+                    if whole - was:
+                        self.assertFalse(got["ok"])
+                    self.assertLessEqual(got["checked"], got["instances"] + 5)
+
+    def test_what_operations_write(self):
+        """A step's change is right, and only a part of the model is tried; what the whole file must be is named as untried."""
+        arch, _struct = federation("IFC4X3_ADD2")
+        a = bytes_of(arch)
+        core.ChangeSet(arch).apply([{"tool": "create_wall", "storey": "Plan 2", "start": [0, 0], "end": [0, 5], "thickness": 0.2, "height": 3, "name": "New"}])
+        got = core.check_changes(a, bytes_of(arch), model=arch)
+        self.assertEqual((got["ok"], got["errors"], got["findings"]), (True, 0, []))
+        self.assertTrue(0 < got["checked"] < got["instances"])
+        self.assertIn("IfcSingleProjectInstance", got["untried"]["global_rules"])
+        self.assertEqual(core.check_changes(a, a)["checked"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
