@@ -235,6 +235,66 @@ class CompareTest(Versions):
                 others = [set(left), set(right)]
                 self.assertEqual([here, there, order], [[i for i, r in enumerate(left) if r not in others[1]], [i for i, r in enumerate(right) if r not in others[0]], None])
 
+    def test_rows_that_lack_arguments(self):
+        """A row with too few arguments, which no part of a file may be read with, is compared all the same and as the whole files say; the quick
+        check names it, and what it could not try."""
+        short = lambda n: lambda r: r[:r.index("(") + 1] + ",".join(x.decode() for x in core._step_args(r.encode())[-n:]) + ");"  # noqa: E731
+        for schema in SCHEMAS:
+            arch, _struct = federation(schema)
+            wall = next(w for w in arch.by_type("IfcWall") if w.Name == "A1")
+            place = wall.ObjectPlacement.RelativePlacement
+            place.Axis, place.RefDirection = arch.create_entity("IfcDirection", (0.0, 0.0, 1.0)), arch.create_entity("IfcDirection", (1.0, 0.0, 0.0))
+            a = bytes_of(arch)
+            with self.subTest(schema):
+                b = self.rows(a, "^#%d=" % place.id(), short(2))
+                got = self.alike(a, b, schema, part=False)
+                self.assertIn(wall.GlobalId, [x["guid"] for x in got["changed"]])
+                self.assertIn(core.compare_versions(a, b)["why"], (None, "unread"))
+                quick = core.check_changes(a, b)
+                self.assertEqual((quick["ok"], quick["why"]), (False, None))
+                self.assertIn((place.id(), "the row has 2 arguments, and IfcAxis2Placement3D has 3 attributes"), [(x["id"], x["message"]) for x in quick["findings"]])
+            draw = random.Random(3)
+            rows = [r for r in a.decode().split("\n") if r.startswith("#") and len(core._step_args(r.encode())) > 1]
+            reads = set()
+            for row in draw.sample(rows, 60):
+                i, n = int(row[1:row.index("=")]), len(core._step_args(row.encode()))
+                for cut in (short(n - 1), lambda r: r[:r.index("(") + 1] + ",".join(x.decode() for x in core._step_args(r.encode())[:-1]) + ");"):
+                    b = a.replace(row.encode(), cut(row).encode())
+                    with self.subTest(schema, row=cut(row)):
+                        self.alike(a, b, row, part=False)
+                        reads.add(core.compare_versions(a, b, whole=False)["read"])
+                        quick = core.check_changes(a, b, limit=10 ** 6)
+                        self.assertIsNot(quick["ok"], True)
+                        if quick["why"] is None:
+                            self.assertIn((i, "schema"), [(x["id"], x["check"]) for x in quick["findings"]])
+                        else:
+                            self.assertIn(quick["why"], ("guid", "form", "dangling", "unread", "schema"))
+                        model = core._version_open(b)
+                        rules = core.broken_rules(model, [i])
+                        self.assertEqual(rules["unread"], sorted(set(rules["unread"])))
+            self.assertIn("part", reads)
+
+    def test_placed_along_an_alignment(self):
+        """What stands on something placed along an alignment is read from a part of the file, with the project's units (1.126.0)."""
+        model = base_model("IFC4X3_ADD2")
+        cs = core.ChangeSet(model)
+        for op in examples():
+            if op["tool"] in ("create_storeys_and_grid", "create_alignment", "create_road", "create_linear_elements", "create_wall"):
+                try:
+                    cs.apply([op])
+                except core.ModelOpsError:
+                    continue
+        along = [p for p in model.by_type("IfcLinearPlacement")]
+        if not along:
+            curve = next(c for t in ("IfcGradientCurve", "IfcCompositeCurve") for c in model.by_type(t))
+            at = model.create_entity("IfcPointByDistanceExpression", DistanceAlong=model.create_entity("IfcLengthMeasure", 3.0), BasisCurve=curve)
+            along = [model.create_entity("IfcLinearPlacement", RelativePlacement=model.create_entity("IfcAxis2PlacementLinear", Location=at))]
+        wall = model.by_type("IfcWall")[0]
+        wall.ObjectPlacement = model.create_entity("IfcLocalPlacement", along[0], wall.ObjectPlacement.RelativePlacement)
+        a = bytes_of(model)
+        got = self.alike(a, self.rows(a, "^#%d=" % wall.id(), lambda r: r.replace("'%s'" % wall.Name, "'Changed'")))
+        self.assertEqual([x["name"] for x in got["changed"]], ["Changed"])
+
     def test_large_change(self):
         """A change that reaches much of the model is read whole unless a part is asked for."""
         model = base_model("IFC4")

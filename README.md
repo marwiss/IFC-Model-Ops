@@ -1199,6 +1199,8 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Bounds tried on the core** (1.126.0): a test tries every number, count and value list of the catalogue just outside its bound, without a
   validator. `create_objective` refuses more ids than the catalogue allows, and a door type's `threshold_depth` or `casing_depth` of 0.
 - **Two versions compared faster** (1.126.0): `compare_versions` compares the rows to the byte, and answers as before in less than half the time.
+- **Rows with too few arguments** (1.126.0): `compare_versions` reads the files whole when a part of them cannot be read (`why` is `unread`), and
+  `check_changes` and `broken_rules` name the instances they could not check whole (`unread`); a row with a wrong number of arguments is a finding.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

@@ -48286,11 +48286,11 @@ def _ifc_where_rules(schema_identifier):
     return out
 
 
-def _ifc_rules_broken(model, rules, instances, values_of=(), files=False):
+def _ifc_rules_broken(model, rules, instances, values_of=(), files=False, unread=None):
     """The rules broken: {(rule, STEP id or None)}: the entity rules of each instance (by its class and its supertypes'), the type
     rules of the attribute values of each instance in values_of, and with files the global rules. A rule that cannot be evaluated
     on the instance counts as broken, as in IfcOpenShell's own runner; only what a change adds is refused, so a file's own faults
-    do not count."""
+    do not count. The STEP ids of the instances of values_of with a value that cannot be read are added to the set unread."""
     import ifcopenshell
     import ifcopenshell.ifcopenshell_wrapper as w
     broken = set()
@@ -48346,9 +48346,17 @@ def _ifc_rules_broken(model, rules, instances, values_of=(), files=False):
                 check(value.wrappedValue, schema.declaration_by_name(value.is_a()), inst)
         for inst in values_of:
             decl = schema.declaration_by_name(inst.is_a())
-            for a, val, derived in zip(decl.all_attributes(), list(inst), decl.derived()):
-                if not derived:
-                    check(val, a.type_of_attribute(), inst)
+            for k, (a, derived) in enumerate(zip(decl.all_attributes(), decl.derived())):
+                if derived:
+                    continue
+                try:
+                    val = inst[k]
+                except Exception:  # its row lacks the argument
+                    if unread is None:
+                        raise
+                    unread.add(inst.id())
+                    continue
+                check(val, a.type_of_attribute(), inst)
         if files:
             for R in rules["file"]:
                 if not run(R, model):
@@ -53098,12 +53106,19 @@ class _StepRows:
             n += len(got)
             if n > limit:
                 raise _StepMany()
+        units = 8  # IfcProject.UnitsInContext, which IfcOpenShell needs to follow a placement along an alignment
+        projects = {r for r in np.flatnonzero(state[:-1] == 2).tolist() if self.cls(r) == b"IFCPROJECT"}
+        turn = np.array(sorted({x for r in projects for a in _step_args(self.row(r))[units:units + 1] for x in self.rows_of_list(_step_refs(a))}), np.int64)
+        while len(turn):
+            state[turn] = 1
+            got = self.names(turn)
+            turn = got[(state[got] == 0) & (self.kind[got] != _STEP_OBJECT)]
         out = [self.header if self.header.endswith(b"\n") else self.header + b"\n"]
         for r in np.flatnonzero(state[:-1]).tolist():
             row = self.row(r)
             if state[r] == 2:
                 head = row[:row.index(b"(") + 1]
-                row = head + b",".join(b"$" if k > 1 and _step_refs(a) else a for k, a in enumerate(_step_args(row))) + b");"
+                row = head + b",".join(b"$" if k > 1 and _step_refs(a) and not (r in projects and k == units) else a for k, a in enumerate(_step_args(row))) + b");"
                 if _step_refs(_step_args(row)[1]):
                     row = row.replace(_step_args(row)[1], b"$", 1)
             out.append(row + b"\n")
@@ -53242,8 +53257,9 @@ def _version_psets(e):
         return found
 
 
-def _version_described(e):
-    """(who an element is, everything compared of it by path)."""
+def _version_described(e, part=False):
+    """(who an element is, everything compared of it by path). What cannot be read of a wrong row is left out, except in a part of a file (part),
+    where it raises: a reading of the whole file may still know it."""
     import hashlib
     import json
     import ifcopenshell.util.element as ue
@@ -53270,7 +53286,9 @@ def _version_described(e):
             paths["Representation"] = None if shape is None else hashlib.sha256(json.dumps(_version_value(shape, _VERSION_DEPTH + 4), sort_keys=True).encode("utf-8")).hexdigest()[:16]
             paths["Container"] = container.GlobalId if container is not None else None
         return who, paths
-    except (AttributeError, TypeError):  # a dangling reference leaves the helpers nothing to read
+    except Exception as x:  # a dangling reference or a row that lacks arguments leaves the helpers nothing to read
+        if part and not isinstance(x, (AttributeError, TypeError)):
+            raise
         return {"guid": e.GlobalId, "type": e.is_a(), "name": info.get("Name"), "storey": None}, plain
 
 
@@ -53344,19 +53362,19 @@ def _version_steps(before, after, ids, entries):
     return by_guid, answer
 
 
-def _version_answer(before, after, steps, guids, entries):
+def _version_answer(before, after, steps, guids, entries, part=False):
     """What compare_versions says of two models, or of their parts: `steps` the STEP ids added, removed and changed, None for a comparison
     by GlobalId alone, and `guids` (the elements of a, of b, those to compare)."""
     old, new, both = guids
     given, loose = _version_steps(before, after, steps, entries) if steps is not None else ({}, {"unplaced": [], "shared": []})
-    who = lambda model, some: [_version_described(model.by_guid(g))[0] for g in sorted(some)]  # noqa: E731
+    who = lambda model, some: [_version_described(model.by_guid(g), part)[0] for g in sorted(some)]  # noqa: E731
     added, removed, changed = who(after, new), who(before, old), []
     for g in sorted(both):
         x, y = before.by_guid(g), after.by_guid(g)
         if x.is_a() != y.is_a():
-            changed.append({**_version_described(y)[0], "attributes": [{"path": "type", "old": x.is_a(), "new": y.is_a()}]})
+            changed.append({**_version_described(y, part)[0], "attributes": [{"path": "type", "old": x.is_a(), "new": y.is_a()}]})
             continue
-        (_, left), (what, right) = _version_described(x), _version_described(y)
+        (_, left), (what, right) = _version_described(x, part), _version_described(y, part)
         differs = [{"path": p, "old": left.get(p), "new": right.get(p)} for p in sorted(set(left) | set(right)) if left.get(p) != right.get(p)]
         if differs or g in given:
             changed.append({**what, "attributes": differs, **given.get(g, {})})
@@ -53400,7 +53418,7 @@ def compare_versions(a, b, *, whole=None, by_guid=False, entries=VERSION_ENTRIES
     The rows of the files are compared first, and only the elements that the changed rows can say something of are read (``read`` is
     ``part``). The whole files are read (``read`` is ``whole``, and ``why`` says for what) when a GlobalId has another STEP id (``guid``), when the
     change reaches a large part of the model (``many``), when the instances stand in another order (``order``), and for a file whose rows
-    cannot be told apart (``form``, ``twice``, ``schema``, ``dangling``). The answer is the same either way. whole True always reads the whole files
+    cannot be told apart (``form``, ``twice``, ``schema``, ``dangling``) or read by themselves (``unread``, 1.126.0: one with too few arguments). The answer is the same either way. whole True always reads the whole files
     (``asked``), and False a part of them however large it is."""
     rows = []
     try:
@@ -53431,13 +53449,23 @@ def compare_versions(a, b, *, whole=None, by_guid=False, entries=VERSION_ENTRIES
                 parts = (found, small)
             except _StepMany:
                 why = "many"
-        before, after = (_version_open(x) for x in ((a, b) if parts is None else parts[1]))
-        if objects is None:
-            objects = [{e.GlobalId for e in m.by_type("IfcObjectDefinition")} for m in (before, after)]
-        both = objects[0] & objects[1]
-        looked = both if parts is None else both & parts[0]
+            except Exception:
+                why = "unread"
         text = lambda some: {g.decode("ascii") if isinstance(g, bytes) else g for g in some}  # noqa: E731
-        answer = _version_answer(before, after, steps, (text(objects[0] - both), text(objects[1] - both), text(looked)), entries)
+        answer = None
+        if parts is not None:
+            both = objects[0] & objects[1]
+            try:
+                before, after = (_version_open(x) for x in parts[1])
+                answer = _version_answer(before, after, steps, (text(objects[0] - both), text(objects[1] - both), text(both & parts[0])), entries, part=True)
+            except Exception:  # a row that IfcOpenShell cannot read in the part, such as one with too few arguments
+                parts, why = None, "unread"
+        if answer is None:
+            before, after = (_version_open(x) for x in (a, b))
+            if objects is None:
+                objects = [{e.GlobalId for e in m.by_type("IfcObjectDefinition")} for m in (before, after)]
+            both = objects[0] & objects[1]
+            answer = _version_answer(before, after, steps, (text(objects[0] - both), text(objects[1] - both), text(both)), entries)
         answer["same"] = len(both) - answer.pop("changes")
         answer.update(_version_capped(dangling[0], VERSION_DANGLING, "dangling"))
         if dangling[1] > VERSION_DANGLING:
@@ -53456,12 +53484,20 @@ def broken_rules(model, ids, base=None, limit=CHECK_REACH):
     """The EXPRESS WHERE rules on a part of a model that IfcOpenShell has open (1.125.0), for a host that knows which instances a change wrote:
     ids their STEP ids; tried with them is what refers to them, as far as the objects they belong to, and the objects a relationship
     among them relates. With base, the model before the change, a rule that was broken there at the same instance is left out. Returns ``{broken: [(rule,
-    STEP id)], checked, global_rules}``, the last the names of the rules of the file as a whole, which are not tried; None where the rules
-    are not at hand or the change reaches more than `limit` instances."""
+    STEP id)], checked, global_rules, unread}``: global_rules the names of the rules of the file as a whole, which are not tried, and unread (1.126.0)
+    the STEP ids of instances whose row IfcOpenShell cannot read whole, such as one with too few arguments, so that their values were not all tried. None
+    where the rules are not at hand or the change reaches more than `limit` instances."""
     rules = _ifc_where_rules(model.schema_identifier)
     if not rules:
         return None
-    found, turn = {}, []
+    found, turn, unread = {}, [], set()
+
+    def values(e):
+        for k in range(len(e)):
+            try:
+                yield e[k]
+            except Exception:
+                unread.add(e.id())
     for i in ids:
         try:
             e = model.by_id(int(i))
@@ -53477,13 +53513,13 @@ def broken_rules(model, ids, base=None, limit=CHECK_REACH):
                 return None
             if e.is_a("IfcObjectDefinition") or e.is_a("IfcOwnerHistory"):
                 continue
-            near = [x for v in e for x in (v if isinstance(v, tuple) else (v,)) if hasattr(x, "is_a") and x.is_a("IfcObjectDefinition")] if e.is_a("IfcRelationship") else list(model.get_inverse(e))
+            near = [x for v in values(e) for x in (v if isinstance(v, tuple) else (v,)) if hasattr(x, "is_a") and x.is_a("IfcObjectDefinition")] if e.is_a("IfcRelationship") else list(model.get_inverse(e))
             for x in near:
                 if x.id() not in found:
                     found[x.id()] = x
                     following.append(x)
         turn = following
-    broken = _ifc_rules_broken(model, rules, list(found.values()), values_of=own)
+    broken = _ifc_rules_broken(model, rules, list(found.values()), values_of=own, unread=unread)
     if broken and base is not None:
         def held(some):
             for i in sorted(some):
@@ -53492,8 +53528,46 @@ def broken_rules(model, ids, base=None, limit=CHECK_REACH):
                 except RuntimeError:
                     continue
         at = {i for _rule, i in broken}
-        broken -= _ifc_rules_broken(base, rules, list(held(at)), values_of=list(held(at & {e.id() for e in own})))
-    return {"broken": sorted(broken), "checked": len(found), "global_rules": sorted(R.__name__ for R in rules["file"])}
+        broken -= _ifc_rules_broken(base, rules, list(held(at)), values_of=list(held(at & {e.id() for e in own})), unread=set())
+    return {"broken": sorted(broken), "checked": len(found), "global_rules": sorted(R.__name__ for R in rules["file"]), "unread": sorted(unread)}
+
+
+def _step_short(f, rows):
+    """The findings on rows with another number of arguments than their class has attributes."""
+    out, counts = [], {}
+    schema = _ifc_schema(f.schema)
+    for r in rows:
+        cls = f.cls(r).decode()
+        if cls not in counts:
+            try:
+                d = schema.declaration_by_name(cls)
+                counts[cls] = (d.name(), len(d.as_entity().all_attributes()))
+            except Exception:
+                counts[cls] = (cls, None)
+        name, most = counts[cls]
+        n = len([x for x in _step_args(f.row(r)) if x]) if most is not None else None
+        if n != most:
+            out.append({"check": "schema", "level": "error", "ifc_class": name, "id": int(f.ids[r]), "attribute": None, "message": "the row has %d arguments, and %s has %d attributes" % (n, name, most)})
+    return out
+
+
+def _check_findings(cs, ids):
+    """The schema's own check of instances (ChangeSet.findings), and the STEP ids of those that IfcOpenShell cannot check, found by halving: one
+    of them would otherwise hide what is wrong with all the others."""
+    found, errors = cs.findings(limit=10 ** 9, ids=ids)
+    if not (len(found) == 1 and found[0]["id"] is None and found[0]["message"].startswith("validation failed: ")):
+        return found, errors, set()
+    if len(ids) < 2:
+        return [{**found[0], "id": i, "ifc_class": cs.m.by_id(i).is_a()} for i in ids] or found, 1, set(ids)
+    half = len(ids) // 2
+    left, right = _check_findings(cs, ids[:half]), _check_findings(cs, ids[half:])
+    out, seen = [], set()
+    for x in left[0] + right[0]:  # what is wrong with the header is in both
+        key = tuple(sorted((k, str(v)) for k, v in x.items()))
+        if key not in seen:
+            seen.add(key)
+            out.append(x)
+    return out, sum(1 for x in out if x["level"] == "error"), left[2] | right[2]
 
 
 def check_changes(a, b, *, model=None, limit=50):
@@ -53506,14 +53580,16 @@ def check_changes(a, b, *, model=None, limit=50):
     against the whole model. Returns ``{ok, errors, findings, checked, instances, untried, why}``: ``findings`` at most `limit`, ``[{check, level, ifc_class,
     id, attribute, message}]`` (check: schema, rule or unique), ``checked`` how many instances were tried of ``instances``, and ``untried`` what it
     cannot say: ``{"global_rules": [names]}``, the rules of the file as a whole, and ``"inverse"``, True since a rule that reads what relates an instance
-    farther off can be broken by a part nobody touched. ``ok`` is None when nothing was tried and the whole check is the only answer: ``why`` is then ``form``,
-    ``twice``, ``schema``, ``guid`` or ``dangling`` as in compare_versions, or ``many`` when the change reaches more than CHECK_REACH instances."""
+    farther off can be broken by a part nobody touched, and ``"unread"`` (1.126.0), the STEP ids of instances that could not be checked whole since IfcOpenShell cannot
+    read their rows. A changed row with too few or too many arguments is a finding. ``ok`` is None when nothing was tried and the whole check is the only answer: ``why`` is
+    then ``form``, ``twice``, ``schema``, ``guid`` or ``dangling`` as in compare_versions, ``many`` when the change reaches more than CHECK_REACH instances, or ``unread``
+    when what the changed rows reach cannot be told; and None when no error was found but something is unread."""
     rows = []
     try:
         for source in (a, b):
             rows.append(_StepRows(source))
         one, two = rows
-        out = {"ok": None, "errors": 0, "findings": [], "checked": 0, "instances": len(two.ids) if two.odd != "form" else 0, "untried": {"global_rules": [], "inverse": True}, "why": None}
+        out = {"ok": None, "errors": 0, "findings": [], "checked": 0, "instances": len(two.ids) if two.odd != "form" else 0, "untried": {"global_rules": [], "inverse": True, "unread": []}, "why": None}
         why = one.odd or two.odd or ("schema" if one.schema != two.schema else None) or ("dangling" if (two.refs < 0).any() else None)
         if why:
             return {**out, "why": why}
@@ -53530,7 +53606,10 @@ def check_changes(a, b, *, model=None, limit=50):
                 raise _StepMany()
         except _StepMany:
             return {**out, "why": "many"}
+        except Exception:
+            return {**out, "why": "unread"}
         changed = [int(two.ids[r]) for r in rows_b]
+        short = _step_short(two, rows_b)
     finally:
         for f in rows:
             f.close()
@@ -53542,12 +53621,13 @@ def check_changes(a, b, *, model=None, limit=50):
         except RuntimeError:  # one that is gone
             continue
     held = {e.id(): e for e in tried}
-    findings, errors = _ChangeSet(model).findings(limit=10 ** 9, ids=sorted(held))
-    findings = [{"check": "schema", **x} for x in findings]
+    findings, errors, unread = _check_findings(_ChangeSet(model), sorted(held))
+    findings = short + [{"check": "schema", **x} for x in findings]
+    errors += len(short)
     rules = _ifc_where_rules(model.schema_identifier)
     told = lambda check, i, message: {"check": check, "level": "error", "ifc_class": model.by_id(i).is_a(), "id": i, "attribute": None, "message": message}  # noqa: E731
     if rules:
-        broken = _ifc_rules_broken(model, rules, tried, values_of=[held[i] for i in changed if i in held])
+        broken = _ifc_rules_broken(model, rules, tried, values_of=[held[i] for i in changed if i in held], unread=unread)
         findings += [told("rule", i, rule) for rule, i in sorted(broken)]
     family = _ifc_family(model)
     unique = tuple(entity for entity, _l, _n in UNIQUE_RULES.get(family, []))
@@ -53555,8 +53635,8 @@ def check_changes(a, b, *, model=None, limit=50):
         if i in held and any(held[i].is_a(u) for u in unique):
             findings += [told("unique", i, "%s: shares its values with %s" % (rule, ", ".join("#%d" % t for t in twins))) for rule, twins in _ifc_unique_twins(model, held[i], family).items()]
     errors += sum(1 for x in findings if x["check"] != "schema")
-    out["untried"]["global_rules"] = sorted(R.__name__ for R in rules["file"]) if rules else []
-    return {**out, "ok": errors == 0, "errors": errors, "findings": findings[:limit], "checked": len(tried)}
+    out["untried"].update(global_rules=sorted(R.__name__ for R in rules["file"]) if rules else [], unread=sorted(unread))
+    return {**out, "ok": False if errors else None if unread else True, "errors": errors, "findings": findings[:limit], "checked": len(tried)}
 
 
 ChangeSet = _ChangeSet
