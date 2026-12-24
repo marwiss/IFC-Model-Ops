@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.100.0",
+  "catalogue": "1.101.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -244,7 +244,7 @@
       "applies": "both",
       "where": "create_slab: slope.angle, or the angle slope.rise gives across the outline (catalogue 1.34.0)"
     },
-    "max_depth": {"value": 200, "unit": "m", "applies": "both", "where": "create_element and edit_element: shape.depth; create_coverings: height; create_building and copy_building: elevation, above or below; create_existing_building: the height from base to top, and a mesh's from its lowest point to its highest; cut_terrain: margin; create_port: each of at's coordinates, either way (catalogue 1.45.0)"},
+    "max_depth": {"value": 200, "unit": "m", "applies": "both", "where": "create_element and edit_element: shape.depth; create_coverings: height; create_building and copy_building: elevation, above or below; create_existing_building: the height from base to top, and a mesh's from its lowest point to its highest; cut_terrain: margin; create_port: each of at's coordinates, either way (catalogue 1.45.0); create_surface_layer: thickness"},
     "min_risers": {
       "value": 2,
       "unit": "count",
@@ -312,8 +312,8 @@
     "max_terrain_slope": {"value": 10, "unit": "ratio", "applies": "both", "where": "cut_terrain and grade_terrain: slope, the gradient of the ground round the level, or beside the road, as a ratio of rise to run"},
     "max_terrain_section": {"value": 50, "unit": "count", "applies": "both", "where": "grade_terrain: the points of section"},
     "max_keep": {"value": 100, "unit": "count", "applies": "both", "where": "cut_terrain: keep, the outlines whose ground the band leaves as it is"},
-    "max_mesh_points": {"value": 20000, "unit": "count", "applies": "both", "where": "create_existing_building: the points of mesh"},
-    "max_mesh_triangles": {"value": 40000, "unit": "count", "applies": "both", "where": "create_existing_building: the triangles of mesh"},
+    "max_mesh_points": {"value": 20000, "unit": "count", "applies": "both", "where": "create_existing_building: the points of mesh; create_surface_layer: the points of surface"},
+    "max_mesh_triangles": {"value": 40000, "unit": "count", "applies": "both", "where": "create_existing_building: the triangles of mesh; create_surface_layer: the triangles of surface"},
     "max_psets": {"value": 50, "unit": "count", "applies": "both", "where": "remove_psets: psets, the names of the property sets taken off"},
     "max_properties": {"value": 50, "unit": "count", "applies": "both", "where": "remove_properties: properties, the names of the properties taken out"},
     "max_quantities": {"value": 50, "unit": "count", "applies": "both", "where": "set_quantities: quantities, the quantities written in one step"},
@@ -16457,6 +16457,131 @@
         {
           "tool": {"id": "2Fh7Qz4WmE8uYdKb1cXa3t", "alignment": "3Xk7Tq1vB9wNe5Rs0Hc2Dz", "count": 101, "spacing": 0.6, "distance": 0, "station": null, "offset_lateral": null, "offset_vertical": -0.2, "rotation": null, "follow": "cant"},
           "operation": {"tool": "array_along", "id": "2Fh7Qz4WmE8uYdKb1cXa3t", "alignment": "3Xk7Tq1vB9wNe5Rs0Hc2Dz", "count": 101, "spacing": 0.6, "distance": 0, "station": null, "offset_lateral": null, "offset_vertical": -0.2, "rotation": null, "follow": "cant"}
+        }
+      ]
+    },
+    {
+      "name": "create_surface_layer",
+      "since": "1.117.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Add an element of even thickness under a surface of triangles, such as a course in a junction.",
+      "description": "Add an element that is as thick everywhere, measured plumb, under a surface given as triangles: a course of a road in a junction, a kerb round a corner or an island, whose top follows no profile swept along a line. Use create_element with shape.alignment for what runs along a line. surface is {points, triangles}: points are [x, y, z] in metres in the project's coordinates and triangles three indices of points, from 0; it is the element's top, exactly as given. The underside is the same surface thickness metres lower and the sides stand plumb. The surface may have holes and several pieces, but no triangle stands upright and none folds back over the next. Give the courses of a road one step each, each surface as much lower as the courses above it are thick, and make them one pavement with create_pavement. ifc_class is any class create_element takes that is not made of parts, such as IfcCourse (predefined_type PAVEMENT, or USERDEFINED with object_type), IfcKerb or IfcSlab; storey is a storey, a facility or a facility's part, such as the IfcRoadPart of the junction, null for the lowest storey. length is a course's or a kerb's length in metres along its middle, which the surface does not tell, or null. The body is a closed IfcTriangulatedFaceSet. The base quantities of a course and a kerb are counted exactly: the thickness, and the volume as the area seen from above times it. No heights are reckoned and nothing is laid on the ground. IFC2X3 is refused. Answers the ref of the element.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "create_surface_layer"},
+          "storey": {"type": ["string", "null"], "maxLength": 200},
+          "ifc_class": {"type": "string", "maxLength": 60, "pattern": "^[Ii][Ff][Cc][A-Za-z0-9]+$"},
+          "predefined_type": {"type": ["string", "null"], "pattern": "^[A-Z][A-Z0-9_]*$"},
+          "object_type": {"type": ["string", "null"], "maxLength": 200},
+          "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "surface": {
+            "type": "object",
+            "properties": {
+              "points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, "minItems": 3, "maxItems": 20000},
+              "triangles": {"type": "array", "items": {"type": "array", "items": {"type": "integer", "minimum": 0}, "minItems": 3, "maxItems": 3}, "minItems": 1, "maxItems": 40000}
+            },
+            "required": ["points", "triangles"],
+            "additionalProperties": false
+          },
+          "thickness": {"type": "number", "minimum": 0.001, "maximum": 200},
+          "length": {"type": ["number", "null"], "exclusiveMinimum": 0},
+          "description": {"type": ["string", "null"], "maxLength": 200}
+        },
+        "required": ["tool", "ifc_class", "name", "surface", "thickness"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "storey": {"type": ["string", "null"]},
+          "ifc_class": {"type": "string"},
+          "predefined_type": {"type": ["string", "null"]},
+          "object_type": {"type": ["string", "null"]},
+          "name": {"type": "string"},
+          "surface": {
+            "type": "object",
+            "properties": {
+              "points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+              "triangles": {"type": "array", "items": {"type": "array", "items": {"type": "integer"}}}
+            }
+          },
+          "thickness": {"type": "number"},
+          "length": {"type": ["number", "null"]},
+          "description": {"type": ["string", "null"]}
+        }
+      },
+      "limits": ["text_length", "max_depth", "max_mesh_points", "max_mesh_triangles"],
+      "examples": [
+        {
+          "tool": {
+            "storey": "Carriageway",
+            "ifc_class": "IfcCourse",
+            "predefined_type": "PAVEMENT",
+            "object_type": null,
+            "name": "Wearing course",
+            "surface": {"points": [[0, 0, 10], [6, 0, 10.1], [6, 4, 10.1], [0, 4, 10]], "triangles": [[0, 1, 2], [0, 2, 3]]},
+            "thickness": 0.04,
+            "length": null,
+            "description": null
+          },
+          "operation": {
+            "tool": "create_surface_layer",
+            "storey": "Carriageway",
+            "ifc_class": "IfcCourse",
+            "predefined_type": "PAVEMENT",
+            "object_type": null,
+            "name": "Wearing course",
+            "surface": {"points": [[0, 0, 10], [6, 0, 10.1], [6, 4, 10.1], [0, 4, 10]], "triangles": [[0, 1, 2], [0, 2, 3]]},
+            "thickness": 0.04,
+            "length": null,
+            "description": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "mark_junction",
+      "since": "1.117.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Mark where a junction or a roundabout lies on the road lines that meet in it.",
+      "description": "Mark where a junction or a roundabout lies on the road lines that meet in it, in IFC 4.3. part names the road's part the junction is (GlobalId, id, ref or name of an IfcRoadPart INTERSECTION or ROUNDABOUT, or another facility's part; create_spatial makes it). lines is all the alignments that meet in it, each with the distance along it in metres from its start, not its station, where the junction's middle is. Each gets an IfcReferent INTERSECTION with the part's name, nested in the alignment after its stations, placed on the line and related to it, and the part is related to the referent (IfcRelPositions). A mark the part had already moves and keeps its GlobalId, and one on a line that is left out goes; an empty list takes them all away. The marks follow their line when it is changed, but the part, its courses and its kerbs do not: a junction is made anew when a road is moved. set_stationing and set_line_events leave the marks as they are.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "mark_junction"},
+          "part": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200},
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {"alignment": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200}, "distance": {"type": "number", "minimum": 0}},
+              "required": ["alignment", "distance"],
+              "additionalProperties": false
+            },
+            "minItems": 0,
+            "maxItems": 20
+          }
+        },
+        "required": ["tool", "part", "lines"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "part": {"type": ["integer", "string"]},
+          "lines": {"type": "array", "items": {"type": "object", "properties": {"alignment": {"type": ["integer", "string"]}, "distance": {"type": "number"}}}}
+        }
+      },
+      "limits": [],
+      "examples": [
+        {
+          "tool": {"part": "Carriageway", "lines": [{"alignment": "Track 1", "distance": 120}, {"alignment": "Access road", "distance": 0}]},
+          "operation": {"tool": "mark_junction", "part": "Carriageway", "lines": [{"alignment": "Track 1", "distance": 120}, {"alignment": "Access road", "distance": 0}]}
         }
       ]
     }

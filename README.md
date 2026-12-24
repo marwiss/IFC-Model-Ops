@@ -1143,6 +1143,8 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Upkeep by the week and use by the month** (1.116.0, catalogue 1.100.0): `recurrence` of `set_task_time` takes `WEEKLY` with `weekdays`, `MONTHLY_BY_POSITION`
   with a weekday and its `position`, such as the first Monday, and `DAILY`. The values of `set_performance_history` may be of months,
   `{"month": "2025-03", "value": 310}`; a kind has years or months, never both.
+- **Junctions** (1.117.0, catalogue 1.101.0): `create_surface_layer` makes an element as thick everywhere under a surface of triangles, such as a course in a junction or a kerb round
+  its corner, with exact quantities, and `mark_junction` marks the junction on the lines that meet in it (IfcReferent INTERSECTION).
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
