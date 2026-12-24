@@ -109,6 +109,22 @@ class LogbookTest(Case):
         self.assertIn(cs.refs["new-6"].GlobalId, told[0])
         self.assertEqual([o.GlobalId for r in cs.refs["new-6"].OperatesOn for o in r.RelatedObjects], [cs.refs["new-2"].GlobalId])
 
+    def test_what_is_done_in_a_plan_of_waste_or_maintenance(self):
+        """A done task under a phase of the plan is told of, one not done yet is not, nor one of another plan (1.108.0)."""
+        for schema in ("IFC4", "IFC4X3_ADD2"):
+            for ident, n in (("WASTE", 3), ("maintenance", 3), ("BUILD", 0)):
+                with self.subTest(schema=schema, ident=ident):
+                    model, cs = self.start(schema, [WALL, {"tool": "create_work_schedule", "name": "Plan", "identification": ident, "predefined_type": "PLANNED"}, task("Stage", schedule="new-2")]
+                                           + [task(k, parent="new-3") for k in ("Day", "Whole", "Said", "Half")])
+                    cs.apply([{"tool": "set_task_time", "task": "Day", "actual_start": "2026-05-01", "actual_finish": "2026-05-02"}, {"tool": "set_task_time", "task": "Whole", "completion": 1},
+                              {"tool": "set_task_time", "task": "Half", "completion": 0.5}])
+                    cs.refs["new-6"].Status = "COMPLETED"
+                    cs.apply([{"tool": "assign_phase", "ids": ["new-1"], "phase": "new-%d" % i} for i in (4, 5, 6, 7)] + [{"tool": "delete_elements", "ids": ["new-1"], "confirm": True}])
+                    told = [x for x in cs.notes if "of the plan 'Plan' is done and loses 1 of" in x]
+                    self.assertEqual(len(told), n, cs.notes)
+                    self.assertFalse(any("'Half'" in x or "'Stage'" in x for x in told))
+                    self.assertEqual(rule_errors(model), [])
+
     def test_the_logbook_is_never_chosen(self):
         phase = {"tool": "create_phase", "name": "Stage 1", "predefined_type": "CONSTRUCTION"}
         for schema in SCHEMAS:

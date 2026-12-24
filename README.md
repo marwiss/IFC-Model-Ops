@@ -1114,6 +1114,10 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **What a building uses each year** (1.107.0, catalogue 1.92.0): `set_performance_history` writes the electricity, heat, water, fuel and steam that a
   building or a meter used, with the document they come from, as an IfcPerformanceHistory with the standard's Pset_UtilityConsumptionPHistory and an
   IfcIrregularTimeSeries for each. IFC4 and later.
+- **Lines in space and zones** (1.108.0, catalogue 1.93.0): `create_line` draws a line through points with heights, such as the way the water
+  runs, as an IfcAnnotation contained in or assigned to what it belongs to. `create_spatial` puts an IfcSpatialZone under the project in IFC 4.3
+  too, and one whose parent is a site or a road lies under the project and is referenced there. `delete_elements` also names the done tasks of a
+  plan whose Identification is WASTE or MAINTENANCE that lose a part.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

@@ -4160,7 +4160,7 @@ class SpatialTest(unittest.TestCase):
             out["IfcSite"] |= {"IfcExternalSpatialElement"}
             out.update({"IfcExternalSpatialElement": set(), "IfcSpatialZone": set()})
         if schema == "IFC4X3_ADD2":
-            out["IfcProject"] |= {"IfcExternalSpatialElement", "IfcSpace"} | f
+            out["IfcProject"] |= {"IfcSpatialZone", "IfcExternalSpatialElement", "IfcSpace"} | f
             out["IfcSite"] |= {"IfcExternalSpatialElement"} | f
             out["IfcBuilding"] |= {"IfcSpace"}
             out.update({"IfcExternalSpatialElement": {"IfcExternalSpatialElement"}, "IfcSpatialZone": {"IfcSpatialZone"}})
@@ -4170,17 +4170,12 @@ class SpatialTest(unittest.TestCase):
         return out
 
     def parent_of(self, model, cs, schema, cls):
-        """An element of the class to put children in: the base model's project, site and building, else one made by create_spatial
-        (an IfcSpatialZone in IFC 4.3, which no parent takes but a zone, by IfcOpenShell)."""
-        import ifcopenshell.api.root
+        """An element of the class to put children in: the base model's project, site and building, else one made by create_spatial."""
         if cls in self.made:
             return self.made[cls]
         fixed = {"IfcProject": model.by_type("IfcProject")[0], "IfcSite": model.by_type("IfcSite")[0], "IfcBuilding": model.by_type("IfcBuilding")[0]}
         if cls in fixed:
             return fixed[cls]
-        if cls == "IfcSpatialZone" and schema == "IFC4X3_ADD2":
-            self.made[cls] = ifcopenshell.api.root.create_entity(model, ifc_class="IfcSpatialZone", name="Zone")
-            return self.made[cls]
         up = {"IfcBuildingStorey": "IfcBuilding", "IfcSpace": "IfcBuildingStorey", "IfcExternalSpatialElement": "IfcProject", "IfcSpatialZone": "IfcProject"}
         up.update({f: "IfcSite" for f in self.FACILITIES})
         up.update({p: f for f, p in self.FACILITIES.items()})
@@ -4229,7 +4224,6 @@ class SpatialTest(unittest.TestCase):
         cases = (("IFC4X3_ADD2", {"ifc_class": "IfcBuildingStorey", "parent": "Site"},
                   "IFC does not put IfcBuildingStorey under IfcSite 'Site' (IfcSite) in IFC4X3_ADD2; under it go IfcSite, IfcBuilding, IfcSpace, IfcExternalSpatialElement, IfcFacility"),
                  ("IFC4", {"ifc_class": "IfcSpace", "parent": "Building"}, "under it go IfcBuilding, IfcBuildingStorey"),
-                 ("IFC4X3_ADD2", {"ifc_class": "IfcSpatialZone", "parent": None}, "IFC does not put IfcSpatialZone under the project (IfcProject)"),
                  ("IFC4X3_ADD2", {"ifc_class": "IfcBuilding", "parent": None, "name": "A/B"}, "cannot have a slash"),
                  ("IFC2X3", {"ifc_class": "IfcSpatialZone", "parent": None}, "ifc_class must be one of IfcSite, IfcBuilding, IfcBuildingStorey, IfcSpace in IFC2X3, not 'IfcSpatialZone'"),
                  ("IFC4", {"ifc_class": "IfcRoad", "parent": "Site"}, "in IFC4, not 'IfcRoad'"),
