@@ -42,7 +42,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.111.0"
+__version__ = "1.112.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1247,6 +1247,7 @@ OPERATION_FIELDS = {
     "set_line_events": "id superelevation(distance side value transition name:255) width(distance side value transition name:255) edges(side name:255)",
     "create_surface_feature": "name:200 element kind faces length object_type:200 description:200",
     "create_pavement": "ids name:200 kind object_type:200 description:200",
+    "split_along": "id at",
 }
 # ---- the operations' fields: end ----
 
@@ -10454,6 +10455,16 @@ class _AlignmentLine:
         o = [p + lateral * q + vertical * r for p, q, r in zip(o, lean[1], lean[2])]
         return ([ax, ay, (0.0, 0.0, 1.0)] if follow == "plan" else [list(v) for v in lean]) + [o]
 
+    def nearest(self, p, start, end, stops=400):
+        """The distance along the line, from start to end, where it lies nearest the point p (x, y) in plan (1.112.0)."""
+        step = (end - start) / stops
+        off = lambda d: math.dist(self.frame(d, "plan")[3][:2], p[:2])  # noqa: E731
+        i = min(range(stops + 1), key=lambda i: off(start + i * step))
+        a, b = max(start, start + (i - 1) * step), min(end, start + (i + 1) * step)
+        for _ in range(60):  # nearer by thirds, which needs no tangent and so passes a corner of the line
+            u, v = a + (b - a) / 3.0, b - (b - a) / 3.0
+            a, b = (a, v) if off(u) <= off(v) else (u, b)
+        return (a + b) / 2.0
 
     def run(self, start, end, follow="profile"):
         """How far a point of a section goes from start to end along the line, square to the section and mitred at the corners, as three
@@ -11939,6 +11950,181 @@ class _Alignments:
                 return None
         (first, lateral, vertical), follow = runs[0][0], "cant" if curve.is_a("IfcSegmentedReferenceCurve") else "profile"
         return {"curve": curve, "follow": follow, "profile": profile, "from": first, "to": runs[-1][1][0], "lateral": lateral, "vertical": vertical, "line": line, "body": body}
+
+    MIN_ALONG = 0.01  # metres: the shortest stretch create_along sweeps
+
+    def op_split_along(self, op):
+        """Cut what is swept along an alignment at the distances `at` along the line (1.112.0), so that every part is an element of its own on
+        the same line. The element keeps its GlobalId and its first stretch; the others, a ref each in the line's order, are copies of
+        it (copy_product: name, type, material, property sets, classes, groups, phase and place in the structure) swept on the same
+        curve, so that the parts meet exactly. Openings and ports go with the part they lie in, keeping their GlobalIds; an opening
+        across a cut, a cut at a mitred corner and a part of another form are refused before anything is changed. A marking goes with the
+        part its middle lies on. A whole without a shape of its own, as create_pavement makes, is cut with its parts: the refs are the
+        new wholes."""
+        self.needs_alignments("split_along")
+        e = self.entity(op.get("id"))
+        given = op.get("at")
+        if not isinstance(given, (list, tuple)) or not 1 <= len(given) <= LIMITS["max_ids"] or any(
+                isinstance(d, bool) or not isinstance(d, (int, float)) or not math.isfinite(d) for d in given):
+            raise DataspatiumError("at must be 1 to %d distances along the line, in metres" % LIMITS["max_ids"])
+        cuts = sorted(float(d) for d in given)
+        whole = getattr(e, "Representation", None) is None and e.is_a("IfcElement") and bool(self.direct_parts(e))
+        parts = self.direct_parts(e) if whole else [e]
+        runs = [self.along_run(p) for p in parts]
+        if any(r["alignment"] != runs[0]["alignment"] for r in runs):
+            raise DataspatiumError("the parts of %s lie along different lines, so one distance does not cut them all; cut them one by one" % self.element_label(e))
+        start, end = min(r["from"] for r in runs), max(r["to"] for r in runs)
+        stops = [start] + cuts + [end]
+        if any(b - a < self.MIN_ALONG for a, b in zip(stops, stops[1:])):
+            raise DataspatiumError("at must leave at least %g m of %s on each side of every cut: it lies from %.10g to %.10g m along the line"
+                                   % (self.MIN_ALONG, self.element_label(e), round(start, 3), round(end, 3)))
+        plans = [self.along_plan(p, r, cuts) for p, r in zip(parts, runs)]
+        number = lambda stretch: sum(1 for d in cuts if d < (stretch[0] + stretch[1]) / 2.0)  # noqa: E731
+        if len({number(x) for plan in plans for x in plan["stretches"]}) <= len(cuts):
+            raise DataspatiumError("no part of %s lies between two of the cuts" % self.element_label(e))
+        made = [[] for _ in stops[1:]]
+        for p, run, plan in zip(parts, runs, plans):
+            for piece, stretch in zip(self.cut_along(p, run, plan), plan["stretches"]):
+                made[number(stretch)].append(piece)
+        new = [self.whole_along(e, own) for own in made[1:]] if whole else [own[0] for own in made[1:]]
+        self.touch(e)
+        for x in new:
+            self.register(x, self.container(x))
+        for x in [x for own in made for x in own if x not in parts] if whole else ():
+            self.register(x, self.container(x), ref=False)
+
+    def whole_along(self, e, parts):
+        """A copy of a whole without a shape, with parts taken over from it, where they lie."""
+        import ifcopenshell.guid
+        new = self.copy_class(e)
+        outer = next((r for r in (getattr(e, "Decomposes", None) or ()) if r.is_a("IfcRelAggregates")), None)
+        if outer is not None and self.whole_of(new) is None:
+            outer.RelatedObjects = list(outer.RelatedObjects) + [new]
+        ids = {p.id() for p in parts}
+        for rel in [r for r in e.IsDecomposedBy if r.is_a("IfcRelAggregates")]:
+            rel.RelatedObjects = [x for x in rel.RelatedObjects if x.id() not in ids]
+        for p in parts:
+            if p.ObjectPlacement.PlacementRelTo == e.ObjectPlacement:
+                p.ObjectPlacement.PlacementRelTo = new.ObjectPlacement
+        self.m.create_entity("IfcRelAggregates", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingObject=new, RelatedObjects=parts)
+        return new
+
+    def along_run(self, e):
+        """swept_along of an element split_along can cut, with its alignment; refused for another."""
+        swept = self.swept_along(e) if e.is_a("IfcElement") else None
+        if swept is None:
+            raise DataspatiumError("%s is not swept along an alignment with one profile, as create_element with shape.alignment draws it, so split_along cannot cut it" % self.element_label(e))
+        if len(e.Representation.Representations) > 1:
+            raise DataspatiumError("%s has another shape beside its body, which split_along cannot cut" % self.element_label(e))
+        if self.direct_parts(e):
+            raise DataspatiumError("%s has both a shape and parts of its own, so split_along cannot cut it" % self.element_label(e))
+        swept["alignment"] = next(a for a in self.m.by_type("IfcAlignment") if swept["curve"] in self.alignment_curves_of(a).values())
+        return swept
+
+    def along_plan(self, e, run, cuts):
+        """What split_along does with one element: {"stretches": [(from, to)], "openings", "markings", "ports": [(what, its stretch's
+        number)]}; what cannot be cut is refused here, before anything is changed."""
+        line, label = run["line"], self.element_label(e)
+        inside = [d for d in cuts if run["from"] + self.MIN_ALONG <= d <= run["to"] - self.MIN_ALONG]
+        near = next((d for d in cuts if d not in inside and run["from"] + 1e-4 < d < run["to"] - 1e-4), None)
+        if near is not None:
+            raise DataspatiumError("the cut at %.10g m would leave less than %g m of %s" % (near, self.MIN_ALONG, label))
+        stops = [run["from"]] + inside + [run["to"]]
+        stretches = list(zip(stops, stops[1:]))
+        mitres, passed = self.swept_mitres(line, run)
+        got = [self.swept_mitres(line, dict(run, **{"from": a, "to": b})) for a, b in stretches]
+        if sum(len(m) for m, _ in got) != len(mitres) or [d for _, p in got for d in p] != passed:
+            corners = [d for _, d, _ in line.corners() if run["from"] < d < run["to"]]
+            at = min(((abs(c - d), d, c) for d in inside for c in corners))
+            raise DataspatiumError("the cut at %.10g m lies in or next to the corner of the line at %.10g m, where %s is mitred; cut it further from the corner" % (at[1], round(at[2], 3), label))
+        frame = _cs_placement(e.ObjectPlacement)
+
+        def reach(x):  # where along the line a thing on the element lies, from and to
+            pts = self.corners_in(x, frame) if frame is not None else []
+            own = _cs_placement(getattr(x, "ObjectPlacement", None))
+            if not pts and frame is not None and own is not None and x.is_a("IfcSurfaceFeature"):  # drawn as faces
+                rel = _cs_compose(_cs_invert(frame), own)
+                pts = [_cs_at(rel, c.Coordinates) for r in (x.Representation.Representations if x.Representation is not None else ()) for i in r.Items
+                       for c in self.m.traverse(i) if c.is_a("IfcCartesianPoint") and len(c.Coordinates) == 3]
+            at = [line.nearest([c * self.scale for c in p], run["from"], run["to"]) for p in pts]
+            return (min(at), max(at)) if at else None
+        number = lambda d: sum(1 for c in inside if c < d)  # noqa: E731
+        plan = {"stretches": stretches, "openings": [], "markings": [], "ports": []}
+        if not inside:
+            return plan
+        for rel in getattr(e, "HasOpenings", None) or ():
+            o = rel.RelatedOpeningElement
+            got = reach(o)
+            if got is None:
+                raise DataspatiumError("the shape of opening #%d in %s cannot be read, so which part it goes with cannot be told" % (o.id(), label))
+            across = next((c for c in inside if got[0] + 0.001 < c < got[1] - 0.001), None)
+            if across is not None:
+                raise DataspatiumError("opening #%d %r in %s reaches across the cut at %.10g m: it lies from %.2f to %.2f m along the line; cut beside it" % (
+                    o.id(), _ifc_text(o.Name) or "", label, across, got[0], got[1]))
+            plan["openings"].append((o, number(sum(got) / 2.0)))
+        crossing = 0
+        for f in self.surface_features_of(e):
+            got = reach(f)
+            crossing += got is not None and any(got[0] + 0.001 < c < got[1] - 0.001 for c in inside)
+            plan["markings"].append((f, number(sum(got) / 2.0) if got else 0))
+        if crossing:
+            self.note_once("%d marking%s on %s reach%s across a cut and go%s whole with the part %s middle lies on" % (
+                (crossing, "", label, "es", "es", "its") if crossing == 1 else (crossing, "s", label, "", "", "their")))
+        for p in self.own_ports(e):
+            m = _cs_placement(getattr(p, "ObjectPlacement", None))
+            here = _cs_at(_cs_compose(_cs_invert(frame), m), (0.0, 0.0, 0.0)) if m is not None and frame is not None else None
+            plan["ports"].append((p, number(line.nearest([c * self.scale for c in here], run["from"], run["to"])) if here else 0))
+        return plan
+
+    def cut_along(self, e, run, plan):
+        """An element cut into along_plan's stretches: [e, its copies in the line's order], each drawn on its own stretch."""
+        if len(plan["stretches"]) == 1:
+            return [e]
+        shape, body = e.Representation, run["body"]
+        looks = [x for i in body.Items[:1] for x in (getattr(i, "StyledByItem", None) or ())]
+        layers = [x for x in self.m.get_inverse(body) if x.is_a("IfcPresentationLayerAssignment")]
+        pieces = [e]
+        for a, b in plan["stretches"][1:]:
+            e.Representation = None  # the parts are drawn on the line's own curve, which a copied shape would copy
+            try:
+                new = self.copy_product(e, {})
+            finally:
+                e.Representation = shape
+            for rel in list(getattr(new, "HasOpenings", None) or ()):  # the element's own go with their part instead
+                for fr in list(getattr(rel.RelatedOpeningElement, "HasFillings", None) or ()):
+                    self.remove_object(fr.RelatedBuildingElement)
+                self.remove_object(rel.RelatedOpeningElement)
+            for x in self.surface_features_of(new) + self.own_ports(new):
+                self.remove_object(x)
+            drawn = self.swept_body(run["line"], dict(run, **{"from": a, "to": b}), self.full_label(e))
+            for item in drawn.Items if looks else ():
+                for look in looks:
+                    self.m.create_entity("IfcStyledItem", Item=item, Styles=look.Styles, Name=look.Name)
+            for x in layers:
+                x.AssignedItems = list(x.AssignedItems) + [drawn]
+            new.Representation = self.m.createIfcProductDefinitionShape(shape.Name, shape.Description, [drawn])
+            pieces.append(new)
+        first, last = plan["stretches"][0]
+        self.redraw(shape, [self.swept_body(run["line"], dict(run, **{"from": first, "to": last}), self.full_label(e))])
+        self.position(run["alignment"], pieces)
+        for o, k in plan["openings"]:
+            if k:
+                self.rehost(o, e, pieces[k])
+        for f, k in plan["markings"]:
+            if k:
+                for r in list(getattr(f, "AdheresToElement", None) or ()):
+                    rest = [x for x in r.RelatedSurfaceFeatures if x != f]
+                    if rest:
+                        r.RelatedSurfaceFeatures = rest
+                    else:
+                        self.remove_relation(r)
+                self.adhere(pieces[k], f)
+                self.rehost(f, e, pieces[k])
+        for p, k in plan["ports"]:
+            if k:
+                self.give_port(p, e, pieces[k])
+        self.touch(e)
+        return pieces
 
     @staticmethod
     def swept_solid(e):
@@ -22632,9 +22818,13 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
     Since 1.111.0 (catalogue 1.96.0):
         create_pavement {ids, name, kind, object_type, description}: the courses of a road made one IfcPavement that aggregates them (IFC 4.3),
             with their volumes, length and depth together; a course swept as a polygon gets its Thickness.
+
+    Since 1.112.0 (catalogue 1.97.0):
+        split_along {id, at}: what is swept along an alignment cut at distances along the line, each part an element of its own on the
+            same line; a pavement is cut with its courses.
     """
 
-    CREATES = ("create_wall", "create_line", "create_surface_feature", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "create_pavement", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
+    CREATES = ("create_wall", "create_line", "create_surface_feature", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "create_pavement", "split_along", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
