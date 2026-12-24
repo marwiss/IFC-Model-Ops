@@ -328,8 +328,9 @@ class OrderTest(Versions):
                 a, b = ([stamp.sub("0", r) for r in m.to_string().split("\n") if r.startswith("#")] for m in (one, two))
                 if a != b:
                     differs.append((op["tool"], [(x[:200], y[:200]) for x, y in zip(a, b) if x != y][:2]))
-                    break
-            self.assertEqual(differs, [], schema)
+                    break  # what follows differs by this
+            with self.subTest(schema):
+                self.assertEqual(differs, [])
 
     def test_a_container_keeps_its_order(self):
         model = base_model("IFC4")

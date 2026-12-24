@@ -4698,7 +4698,7 @@ class _SolidForms:
         extra = [q for q in g["flights"] + [x for x in g["landings"].values() if x is not None] + list(g["stringers"].values()) if q.id() not in taken]
         gone = [p for p in f["flights"] + [x for x in f["landings"].values() if x is not None] + list(f["stringers"].values()) if p.id() not in kept]
         if extra:
-            ifcopenshell.api.aggregate.assign_object(self.m, products=extra, relating_object=stair)
+            self.aggregate(extra, stair)
             for q in extra:
                 q.ObjectPlacement.PlacementRelTo = stair.ObjectPlacement
                 for like in (list(f["stringers"].values()) if q.is_a("IfcMember") else []) + f["flights"] + [stair]:
@@ -9880,7 +9880,7 @@ class _StairParts:
             for k, solid in self.stringer_solids(n, h, g, width, build).items():
                 parts.append(self.stringer(e, "%s %s stringer" % (_ifc_text(e.Name), k), solid))
         if whole is not None:
-            ifcopenshell.api.aggregate.assign_object(self.m, products=parts, relating_object=whole)
+            self.aggregate(parts, whole)
         else:
             self.contain(e, storey)
         for part in parts:
@@ -18791,7 +18791,7 @@ class _Framing:
                 e.Representation.Representations[0].RepresentationType = "Clipping"
             self.register(e, f["storey"], ref=False)
             members.append(e)
-        ifcopenshell.api.aggregate.assign_object(self.m, products=members, relating_object=whole)
+        self.aggregate(members, whole)
         if material:
             rel = self.associate(members[0], self.named_material(material, None if self.m.schema == "IFC2X3" else category))
             rel.RelatedObjects = members
@@ -25094,7 +25094,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             slab.Representation = self.shape(solid)
             self.predefined(slab, "ROOF")
             slabs.append(slab)
-        ifcopenshell.api.aggregate.assign_object(self.m, products=slabs, relating_object=roof)
+        self.aggregate(slabs, roof)
         for slab in slabs:
             self.register(slab, storey, ref=False)
         for slab in slabs:  # the layers rise from the face's underside, the plane of the slab's profile
@@ -25352,7 +25352,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             self.predefined(cheek, "SOLIDWALL")
             parts.append(cheek)
         ifcopenshell.api.aggregate.assign_object(self.m, products=[dormer], relating_object=host)
-        ifcopenshell.api.aggregate.assign_object(self.m, products=parts, relating_object=dormer)
+        self.aggregate(parts, dormer)
         for e in parts:
             self.register(e, storey, ref=False)
         # The hole in the roof's face between the cheeks, from the front wall back to where the dormer meets the roof.
@@ -26655,7 +26655,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 continue
             made += len(chosen)
             spaces = [self.make_space(s, frame, room, name, long_name, h) for room, name, long_name in chosen]
-            ifcopenshell.api.aggregate.assign_object(self.m, products=spaces, relating_object=s)
+            self.aggregate(spaces, s)
             for space, (room, _, _) in zip(spaces, chosen):
                 self.space_quantities(space, room, h)
                 if self.m.schema == "IFC4X3" or (self.m.schema == "IFC4" and space.PredefinedType == "USERDEFINED"):  # no INTERNAL to say it
@@ -42394,7 +42394,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             for flight, k in flights:
                 for solid in self.stringer_solids(k, h, g, width, build).values():
                     parts.append(self.stringer(flight, "%s %d" % (name, len(parts) + 1), solid))
-        ifcopenshell.api.aggregate.assign_object(self.m, products=parts, relating_object=stair)
+        self.aggregate(parts, stair)
         for part in parts:
             self.register(part, storey, ref=False)
         for flight, k in flights:
@@ -42558,7 +42558,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             slab.Representation = self.box(self.u(landing), self.u(width), self.u(t), self.u(length), -self.u(width) / 2.0, self.u(rise - t))
             self.predefined(slab, "LANDING")
             parts.append(slab)
-        ifcopenshell.api.aggregate.assign_object(self.m, products=parts, relating_object=ramp)
+        self.aggregate(parts, ramp)
         for part in parts:
             self.register(part, storey, ref=False)
         pset = ifcopenshell.api.pset.add_pset(self.m, product=flight, name="Pset_RampFlightCommon")
@@ -46782,6 +46782,13 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 "more": sum(n for _, n in made[cap:] + resources[cap:]), "instances": sum(n for _, n in made + resources),
                 "created": created, "changed": sorted(i for i in self._step_touched if i not in new),
                 "deleted": [r["id"] for r in self.deleted[mark["deleted"]:]]}
+
+    def aggregate(self, parts, whole):
+        """The parts of a whole, in their order, one at a time: assign_object places several in the order of a Python set, and so gives their new
+        placements other STEP ids each time (1.126.0)."""
+        import ifcopenshell.api.aggregate
+        for e in parts:
+            ifcopenshell.api.aggregate.assign_object(self.m, products=[e], relating_object=whole)
 
     @contextlib.contextmanager
     def ordering(self, top):
