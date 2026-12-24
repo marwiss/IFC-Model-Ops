@@ -109,6 +109,62 @@ class VaryingTest(Case):
         self.assertAlmostEqual(sum(self.qto(cs, e)["GrossVolume"] for e in made), whole, 6)
         self.assertEqual((cs.findings()[1], rule_errors(model)), (0, []))
 
+    def test_other_sections_in_place(self):
+        """edit_sections (1.119.0): the shape is another, and what is said of the course and what it is a part of stays."""
+        import ifcopenshell.util.element as el
+        plain = layer(None, "Plain", **{"from": 0, "to": 100, "offset_vertical": -0.5})
+        plain["shape"].update(profile="rectangle", x=6, y=0.5)
+        plain["shape"]["alignment"].pop("sections")
+        model, cs = self.start("IFC4X3_ADD2", [LINE, layer(), plain, {"tool": "create_pavement", "ids": ["new-2", "new-3"], "name": "Road"},
+                                               {"tool": "set_properties", "ids": ["new-3"], "pset": "Pset_CourseApplicationConditions", "properties": {"WeatherConditions": "Dry"}}])
+        e, road = cs.refs["new-3"], cs.refs["new-4"]
+        cs.base_quantities()
+        self.assertIn("Width", el.get_psets(e, qtos_only=True)["Qto_CourseBaseQuantities"])
+        guid, placement, n = e.GlobalId, e.ObjectPlacement, len(model.by_type("IfcProfileDef"))
+        cs.apply([{"tool": "edit_sections", "id": guid, "sections": SECTIONS}])
+        self.assertEqual((e.GlobalId, e.ObjectPlacement, cs.whole_of(e), el.get_psets(e)["Pset_CourseApplicationConditions"]["WeatherConditions"]), (guid, placement, road, "Dry"))
+        self.assertEqual(len(model.by_type("IfcProfileDef")), n + 4, "the old profile is gone")
+        got = cs.swept_along(e)
+        self.assertEqual((got["from"], got["to"], got["vertical"], len(got["sections"])), (10, 110, -0.5, 5))
+        q = self.qto(cs, e)
+        self.assertNotIn("Width", q)
+        self.assertTrue(any("Width" in x and "old shape" in x for x in cs.notes), cs.notes)
+        self.assertAlmostEqual(q["GrossVolume"], self.slices(cs, SECTIONS, lambda d: 100.0 if d > 60 else 0), 4)
+        self.assertAlmostEqual(q["Length"] * cs.scale, 100, 3)
+        both = el.get_psets(road, qtos_only=True)["Qto_PavementBaseQuantities"]
+        self.assertAlmostEqual(both["GrossVolume"], 2 * q["GrossVolume"], 6)
+        # the line gets a corner and a longer end, and the sections are given anew after it
+        cs.apply([{"tool": "edit_alignment", "id": "Line", "start_height": 5, "vertical": LINE["vertical"], "horizontal": [{"type": "line", "length": 50}, {"type": "line", "length": 100, "turn": 30}]},
+                  {"tool": "edit_sections", "id": guid, "sections": [{"distance": 0, "outline": across(3, 3)}, {"distance": 140, "outline": across(5, 3)}]}])
+        self.assertEqual([i.is_a() for i in e.Representation.Representations[0].Items].count("IfcFacetedBrep"), 2)
+        self.assertEqual([round(d, 6) for d, _, _ in cs.swept_along(e)["sections"]], [0, 140])
+        self.assertEqual((cs.findings()[1], rule_errors(model)), (0, []))
+
+    def test_openings_and_markings_when_the_sections_change(self):
+        ground = {"tool": "create_surface_feature", "element": "new-2", "kind": "LINEMARKING", "name": "Edge", "faces": [[[20, 1, 5], [30, 1, 5], [30, 1.1, 5], [20, 1.1, 5]]]}
+        model, cs = self.start("IFC4X3_ADD2", [LINE, layer(), ground])
+        e = cs.refs["new-2"]
+        o = cs.root("IfcOpeningElement", "Shaft")
+        o.ObjectPlacement = cs.project_placement(e.ObjectPlacement, 30, 0, 4)
+        solid = model.createIfcExtrudedAreaSolid(model.createIfcRectangleProfileDef("AREA", None, None, cs.u(1), cs.u(1)), None, model.createIfcDirection((0.0, 0.0, 1.0)), cs.u(2))
+        o.Representation = model.createIfcProductDefinitionShape(None, None, [model.createIfcShapeRepresentation(cs.body(), "Body", "SweptSolid", [solid])])
+        import ifcopenshell.guid
+        model.createIfcRelVoidsElement(ifcopenshell.guid.new(), None, None, None, e, o)
+        self.refused(cs, {"tool": "edit_sections", "id": "new-2", "sections": SECTIONS[1:]}, "lies from 29.50 to 30.50 m along the line, and the sections go from 40 to 110 m")
+        cs.apply([{"tool": "edit_sections", "id": "new-2", "sections": SECTIONS[:3]}])
+        self.assertEqual([r.RelatedOpeningElement for r in e.HasOpenings], [o])
+        self.assertTrue(any("1 marking on" in n and "edit_surface_feature" in n for n in cs.notes), cs.notes)
+        self.assertEqual(len(cs.surface_features_of(e)), 1)
+
+    def test_other_sections_refused(self):
+        wall = {"tool": "create_wall", "storey": "Plan 1", "start": [0, 20], "end": [5, 20], "height": 3, "thickness": 0.2}
+        model, cs = self.start("IFC4X3_ADD2", [LINE, layer(), layer(name="Under"), {"tool": "create_pavement", "ids": ["new-2", "new-3"], "name": "Road"}, wall])
+        n = len(list(model))
+        for i, sections, words in (("new-4", SECTIONS, "each of its parts"), ("new-5", SECTIONS, "is not swept along an alignment"), ("new-2", SECTIONS[:1], "sections must be 2 to 500"),
+                                   ("new-2", [SECTIONS[0], dict(SECTIONS[1], distance=200)], "is not a stretch of the line")):
+            self.refused(cs, {"tool": "edit_sections", "id": i, "sections": sections}, words)
+        self.assertEqual(len(list(model)), n)
+
     def test_refused_with_nothing_changed(self):
         model, cs = self.start("IFC4X3_ADD2", [LINE])
         n = len(list(model))

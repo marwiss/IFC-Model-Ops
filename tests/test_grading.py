@@ -211,6 +211,34 @@ class GradeTest(unittest.TestCase):
         run(new, {"tool": "cut_terrain", "id": guid, "outline": [[18, -4], [24, -4], [24, 4], [18, 4]], "level": None})
         refused(self, new, "taken away", step(id=guid, **line))
 
+    def test_a_road_that_widens_and_leans(self):
+        """sections (1.119.0): the ground lies as the sections say at their distances, and evenly between them."""
+        path = [[45, 10, -1], [45, 50, -1]]
+        plane = {"tool": "create_terrain", "points": [[0, 0, 0], [90, 0, 0], [90, 90, 0], [0, 90, 0]], "triangles": [[0, 1, 2], [0, 2, 3]]}
+        rows = [{"distance": 5, "outline": [[2, 0], [0, 0], [-2, 0]]}, {"distance": 14.3, "outline": [[-2, 0], [0, 0], [2, 0]]}, {"distance": 30.3, "outline": [[-4, -0.4], [0, 0], [2, 0.2]]}]
+        step = {"tool": "grade_terrain", "slope": 0.5, "sections": rows}
+        line = road(start=[45, 10], direction=90, horizontal=[{"type": "line", "length": 40}], start_height=-1, vertical=[{"type": "gradient", "length": None, "start_gradient": 0}])
+        for schema, along in (("IFC4", {"path": path}), ("IFC4X3_ADD2", {"alignment": "Road"})):
+            model = house(schema)
+            cs = run(model, plane, *([line] if "alignment" in along else []))
+            e = cs.refs["new-1"]
+            was = surface(model, e)
+            cs = run(model, dict(step, id=e.GlobalId, **along))
+            self.closed(model, e, was)
+            at = ground(model, e)
+            # x is the way to the right of a line that goes along y
+            for x, y, z in ((45, 20, -1), (46.9, 24.3, -1), (48.9, 40.3, -1.39), (43.1, 40.3, -0.81), (47.9, 32.3, -1 - 0.2 * 2.9 / 3), (45, 60, 0), (46.9, 14.5, -0.75)):
+                self.assertAlmostEqual(at(x, y), z, 5, (schema, x, y))
+            # a prism of 4 by 1 with slopes of 2, and then the mean of three sections by Simpson
+            size = lambda t: sum(((1 + a) + (1 + b)) / 2 * w for a, b, w in ((0.4 * t, 0, 2 + 2 * t), (0, -0.2 * t, 2))) + (1 + 0.4 * t) ** 2 + (1 - 0.2 * t) ** 2
+            words = next(n for n in cs.notes if "own stretch" in n).split()
+            self.assertAlmostEqual(float(words[words.index("takes") + 1]) / (9.3 * size(0) + 16 / 6 * (size(0) + 4 * size(0.5) + size(1))), 1, 2)
+            self.assertEqual(rule_errors(model), [])
+            for words, more in (("give one of section, the same", {"section": SECTION}), ("give one of section, the same", {"sections": None}), ("leave from and to null", {"from": 5}),
+                                ("section 2 has 2 points and the first one 3", {"sections": [rows[0], {"distance": 9, "outline": [[0, 0], [1, 0]]}]}), ("the outline of section 1 lie at least 0.01 m apart", {"sections": [dict(rows[0], outline=[[0, 0], [0, 1]]), rows[1]]}),
+                                ("not a stretch of the line", {"sections": [rows[0], dict(rows[1], distance=80)]}), ("at least 0.01 m further", {"sections": rows[::-1]})):
+                refused(self, model, words, dict(step, id=e.GlobalId, **dict(along, **more)))
+
     def test_from_and_to(self):
         """Only the stretch given is formed."""
         model = house("IFC4")
