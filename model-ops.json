@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.94.0",
+  "catalogue": "1.95.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -24,6 +24,7 @@
     "max_metrics": {"value": 50, "unit": "count", "applies": "both", "where": "create_objective and edit_objective: metrics"},
     "max_referents": {"value": 1000, "unit": "count", "applies": "both", "where": "set_stationing: referents; set_line_events: superelevation and width, each"},
     "max_faces": {"value": 100000, "unit": "count", "applies": "both", "where": "set_face_style: the faces named in one step"},
+    "max_feature_faces": {"value": 5000, "unit": "count", "applies": "both", "where": "create_surface_feature: faces"},
     "max_winders": {"value": 20, "unit": "count", "applies": "both", "where": "create_element and edit_element: the winding steps of a turn (stair.winders)"},
     "max_spiral": {"value": 1080, "unit": "deg", "applies": "both", "where": "create_element and edit_element: how far a spiral stair turns (stair.spiral.angle)"},
     "max_leader": {"value": 20, "unit": "count", "applies": "both", "where": "create_drawing and update_drawing: the points of a label's leader"},
@@ -136,7 +137,7 @@
       "value": 500,
       "unit": "count",
       "applies": "both",
-      "where": "create_element: the corners of shape.outline; create_slab_opening: the corners of outline; cut_terrain, create_existing_building and create_property_line: the corners of outline or points; create_line: the points, and of cut_terrain's within and each outline of keep; the corners of a room's outline in create_spaces; the points of outline and path in create_geographic_element"
+      "where": "create_element: the corners of shape.outline; create_slab_opening: the corners of outline; cut_terrain, create_existing_building and create_property_line: the corners of outline or points; create_line: the points; create_surface_feature: the corners of a face, and of cut_terrain's within and each outline of keep; the corners of a room's outline in create_spaces; the points of outline and path in create_geographic_element"
     },
     "min_wall_length": {
       "value": 0.01,
@@ -16235,6 +16236,49 @@
         {
           "tool": {"id": "Track 1", "superelevation": [{"distance": 0, "side": "BOTH", "value": 0.025}, {"distance": 40, "side": "BOTH", "value": 0.04, "transition": "LINEAR"}], "width": [{"distance": 0, "side": "BOTH", "value": 3.75}, {"distance": 40, "side": "RIGHT", "value": 4.25, "transition": "LINEAR"}], "edges": [{"side": "RIGHT", "name": "Right edge"}]},
           "operation": {"tool": "set_line_events", "id": "Track 1", "superelevation": [{"distance": 0, "side": "BOTH", "value": 0.025}, {"distance": 40, "side": "BOTH", "value": 0.04, "transition": "LINEAR"}], "width": [{"distance": 0, "side": "BOTH", "value": 3.75}, {"distance": 40, "side": "RIGHT", "value": 4.25, "transition": "LINEAR"}], "edges": [{"side": "RIGHT", "name": "Right edge"}]}
+        }
+      ]
+    },
+    {
+      "name": "create_surface_feature",
+      "since": "1.110.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Put a marking or another surface feature on an element, such as a road's lane line.",
+      "description": "Put a marking or another surface feature on an element, such as a road's lane line, stop line or symbol, in IFC 4.3: an IfcSurfaceFeature named name, with a ref. element (GlobalId, id or ref) is what it lies on, such as a pavement, a course or a slab, never a spatial element or an opening; it adheres to it (IfcRelAdheresToElement), is placed in its place, moves, is copied and is deleted with it, and has by the standard no spatial container of its own. kind is its PredefinedType: LINEMARKING for lines along the road, TRANSVERSERUMBLESTRIP and RUMBLESTRIP, SYMBOLMARKING for arrows and letters, HATCHMARKING, PAVEMENTSURFACEMARKING for another marking on the surface, NONSKIDSURFACING, MARK, TAG, TREATMENT, DEFECT, NOTDEFINED, or USERDEFINED with object_type saying what it is. faces is what is painted, 1 to 5000 faces, each a ring of 3 to 500 corners [x, y, z] in metres in the project's coordinates, on the surface and not above it: each face lies in one plane within 1 mm, encloses an area and does not cross itself, so a stripe on a warped surface is given as triangles, and a dashed line as one face or more for each dash. No size is guessed: the faces are drawn as given and are not laid on the element. The shape is a surface without thickness (Body, SurfaceModel: an IfcShellBasedSurfaceModel, one shell for each group of faces with common corners). Qto_SurfaceFeatureBaseQuantities gets the Area, counted on the faces, and the Length when length, the metres painted, is given. set_properties adds Pset_RoadMarkingCommon (material, colour, thickness, method, diagram number) and, for a symbol, Pset_RoadSymbolsCommon. IFC4 and IFC2X3 have no such relationship and are refused. Answers the ref of the feature.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "create_surface_feature"},
+          "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "element": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200},
+          "kind": {"type": "string", "enum": ["DEFECT", "HATCHMARKING", "LINEMARKING", "MARK", "NONSKIDSURFACING", "PAVEMENTSURFACEMARKING", "RUMBLESTRIP", "SYMBOLMARKING", "TAG", "TRANSVERSERUMBLESTRIP", "TREATMENT", "USERDEFINED", "NOTDEFINED"]},
+          "faces": {"type": "array", "items": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, "minItems": 3, "maxItems": 500}, "minItems": 1, "maxItems": 5000},
+          "length": {"type": ["number", "null"], "exclusiveMinimum": 0},
+          "object_type": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 200}
+        },
+        "required": ["tool", "name", "element", "kind", "faces"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string"},
+          "element": {"type": ["integer", "string"]},
+          "kind": {"type": "string", "enum": ["DEFECT", "HATCHMARKING", "LINEMARKING", "MARK", "NONSKIDSURFACING", "PAVEMENTSURFACEMARKING", "RUMBLESTRIP", "SYMBOLMARKING", "TAG", "TRANSVERSERUMBLESTRIP", "TREATMENT", "USERDEFINED", "NOTDEFINED"]},
+          "faces": {"type": "array", "items": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}}},
+          "length": {"type": ["number", "null"]},
+          "object_type": {"type": ["string", "null"]},
+          "description": {"type": ["string", "null"]}
+        }
+      },
+      "limits": ["text_length", "max_outline", "max_feature_faces"],
+      "examples": [
+        {
+          "tool": {"name": "Lane line 1", "element": "0yW1V6Kv5Ex9tqN$jYcN2H", "kind": "LINEMARKING", "faces": [[[0, -0.05, 0], [3, -0.05, 0], [3, 0.05, 0], [0, 0.05, 0]], [[12, -0.05, 0], [15, -0.05, 0], [15, 0.05, 0], [12, 0.05, 0]]], "length": 6, "object_type": null, "description": null},
+          "operation": {"tool": "create_surface_feature", "name": "Lane line 1", "element": "0yW1V6Kv5Ex9tqN$jYcN2H", "kind": "LINEMARKING", "faces": [[[0, -0.05, 0], [3, -0.05, 0], [3, 0.05, 0], [0, 0.05, 0]], [[12, -0.05, 0], [15, -0.05, 0], [15, 0.05, 0], [12, 0.05, 0]]], "length": 6, "object_type": null, "description": null}
         }
       ]
     }

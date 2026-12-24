@@ -42,7 +42,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.109.0"
+__version__ = "1.110.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -976,6 +976,7 @@ LIMITS = {
     "max_metrics": 50,
     "max_referents": 1000,
     "max_faces": 100000,
+    "max_feature_faces": 5000,
     "max_winders": 20,
     "max_spiral": 1080,
     "max_leader": 20,
@@ -1244,6 +1245,7 @@ OPERATION_FIELDS = {
     "set_library": "ids library identification name location remove",
     "create_line": "name:200 points element description:200 object_type:200",
     "set_line_events": "id superelevation(distance side value transition name:255) width(distance side value transition name:255) edges(side name:255)",
+    "create_surface_feature": "name:200 element kind faces length object_type:200 description:200",
 }
 # ---- the operations' fields: end ----
 
@@ -11958,6 +11960,9 @@ class _Alignments:
         """An element swept along a line drawn anew when it has corners now or had them; without corners its solid follows by itself."""
         if len(swept["body"].Items) > 1 or any(swept["from"] < d < swept["to"] for _, d, _ in line.corners()):
             self.redraw(e.Representation, [self.swept_body(line, swept, self.full_label(e))])
+        lies = self.surface_features_of(e)
+        if lies:  # drawn as faces, which do not know the line (1.110.0)
+            self.note_once("%d marking%s on %s lie where they lay before the line changed; draw them anew" % (len(lies), "" if len(lies) == 1 else "s", self.element_label(e)))
         self.touch(e)
 
     def qto_along(self, e):
@@ -17110,6 +17115,11 @@ class _Insulation:
                         all(r.RelatingBuildingElement.id() in ids for r in self.m.get_inverse(c) if r.is_a("IfcRelCoversBldgElements")):
                     ids.add(c.id())
                     out.append(c)
+            if not flowing:  # a marking that another program placed elsewhere than in what it lies on (1.110.0)
+                for f in self.surface_features_of(e):
+                    if f.id() not in ids and self.movable(f) and not self.placed_in(f, e):
+                        ids.add(f.id())
+                        out.append(f)
         return out
 
     def tube(self, s, t):
@@ -22576,15 +22586,20 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             SUPERELEVATIONEVENT and WIDTHEVENT), and its edges as lines of their own (IfcOffsetCurveByDistances); alignment_facts gives them as
             events and edges, where there are any.
         delete_elements writes each relationship that loses objects once (leave_lists), which makes it fast in a large model.
+
+    Since 1.110.0 (catalogue 1.95.0):
+        create_surface_feature {name, element, kind, faces, length, object_type, description}: a marking or another surface feature on an
+            element (IfcSurfaceFeature, IfcRelAdheresToElement, IFC 4.3), which moves, is copied and is deleted with the element.
     """
 
-    CREATES = ("create_wall", "create_line", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
+    CREATES = ("create_wall", "create_line", "create_surface_feature", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
     MAX_IDS = LIMITS["max_ids"]
     MAX_ROOMS = LIMITS["max_rooms"]
     MAX_OUTLINE = LIMITS["max_outline"]
+    MAX_FEATURE_FACES = LIMITS["max_feature_faces"]
     MAX_DEPTH = float(LIMITS["max_depth"])
     MAX_LAYERS_THICKNESS = float(LIMITS["max_layers_thickness"])
     MIN_WALL = LIMITS["min_wall_length"]
@@ -27078,6 +27093,9 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             for x in self.with_fillings(e):
                 if all(x.id() != y.id() for y in group):
                     group.append(x)
+        marked = next((x for e in group for x in [e] + self.borne(e) if x.is_a("IfcSurfaceFeature") or self.surface_features_of(x)), None)
+        if marked is not None:  # an arrow or a text would no longer say what it says (1.110.0)
+            raise DataspatiumError("%s is, or has, a marking on it, and a marking is not mirrored: remove the markings first, and draw them anew" % self.full_label(marked))
         inside, todo = set(), [e for e in group if e.is_a("IfcElementAssembly")]
         while todo:  # what an assembly given holds is mirrored with it, once
             for held in self.below(todo.pop()).values():
@@ -27271,7 +27289,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         ids = {e.id() for e in group}
         # What is placed in another one copied, and a door or a window of an opening copied, is copied with it.
         tops = [e for e in group if not any(y.id() != e.id() and self.placed_in(e, y) for y in group)
-                and not any(r.RelatingOpeningElement.id() in ids for r in (getattr(e, "FillsVoids", None) or ()))]
+                and not any(r.RelatingOpeningElement.id() in ids for r in (getattr(e, "FillsVoids", None) or ()))
+                and not any(r.RelatingElement.id() in ids for r in (getattr(e, "AdheresToElement", None) or ()))]
         for e in group:
             if not self.movable(e):
                 raise DataspatiumError("element %d has no local placement to copy" % e.id())
@@ -27512,6 +27531,20 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             if parts:
                 self.m.create_entity("IfcRelAggregates", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingObject=new, RelatedObjects=parts)
         self.copy_nested(e, new, copies, follow)
+        for r in list(getattr(new, "HasSurfaceFeatures", None) or ()):
+            self.remove_relation(r)  # copy_class let the copy have the original's markings, each of which adheres to one element
+        for f in self.surface_features_of(e):  # its markings (1.110.0): on the copy, where they are on e
+            if f.id() in copies:
+                continue
+            nf = self.copy_product(f, copies)
+            for r in list(getattr(nf, "AdheresToElement", None) or ()):
+                rest = [x for x in r.RelatedSurfaceFeatures if x != nf]
+                if rest:
+                    r.RelatedSurfaceFeatures = rest
+                else:
+                    self.remove_relation(r)
+            self.adhere(new, nf)
+            follow(f, nf)
         self.seat(new)
         return new
 
@@ -27758,6 +27791,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             x = todo.pop()
             for y in ([r.RelatedOpeningElement for r in (getattr(x, "HasOpenings", None) or ())]
                       + [r.RelatedBuildingElement for r in (getattr(x, "HasFillings", None) or ())]
+                      + [f for r in (getattr(x, "HasSurfaceFeatures", None) or ()) for f in (r.RelatedSurfaceFeatures or ())]
                       + [p for r in (getattr(x, "IsDecomposedBy", None) or ()) if r.is_a("IfcRelAggregates") for p in (r.RelatedObjects or ())]):
                 if y.id() != e.id() and y.id() not in out:
                     out[y.id()] = y
@@ -30411,7 +30445,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                     if f.RelatedBuildingElement.id() not in ids:
                         fillings.append(f.RelatedBuildingElement)
             ids |= {f.id() for f in fillings}
-            parts = list({p.id(): p for p in self.parts_of(e) + self.nested_of(e) + ([] if contents == "move" else self.coverings_of(e)) + self.ports_of(e) + self.structure_below(e) + self.resources_nested(e)
+            parts = list({p.id(): p for p in self.parts_of(e) + self.nested_of(e) + ([] if contents == "move" else self.coverings_of(e)) + self.surface_features_of(e) + self.ports_of(e) + self.structure_below(e) + self.resources_nested(e)
                           if p.id() not in ids}.values())
             ids |= {p.id() for p in parts}
             parts += [p for p in costs.get(eid, ()) if p.id() not in ids]
@@ -30683,7 +30717,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         """The ids of what goes with an element or a space deleted without a choice for its contents."""
         out = {r.RelatedOpeningElement.id() for r in (getattr(e, "HasOpenings", None) or ())}
         out |= {f.RelatedBuildingElement.id() for r in (getattr(e, "HasOpenings", None) or ()) for f in (getattr(r.RelatedOpeningElement, "HasFillings", None) or ())}
-        return out | {x.id() for x in self.parts_of(e) + self.nested_of(e) + self.coverings_of(e) + self.ports_of(e)}
+        return out | {x.id() for x in self.parts_of(e) + self.nested_of(e) + self.coverings_of(e) + self.surface_features_of(e) + self.ports_of(e)}
 
     @staticmethod
     def counted(items):
@@ -32650,6 +32684,128 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             self.touch_old(product)
         self.notes.append("the line %r of %d points is %g m long and falls %g m, in %s" % (
             name, len(pts), round(sum(math.dist(a, b) for a, b in zip(pts, pts[1:])), 3), round(z0 - pts[-1][2], 3) + 0.0, self.home_label(home)))
+
+    # -- markings and other surface features (1.110.0)
+    FACE_FLAT = 0.001  # metres a corner may lie from its face's plane
+
+    def surface_features_of(self, e):
+        """The surface features that adhere to an element (IfcRelAdheresToElement, IFC 4.3), which cannot exist without it."""
+        return [f for r in (getattr(e, "HasSurfaceFeatures", None) or ()) for f in (r.RelatedSurfaceFeatures or ())]
+
+    def flat_face(self, given, i):
+        """create_surface_feature's face i as (its corners in metres, counter-clockwise seen from above where it is not upright, its area):
+        at least three corners apart from each other, in one plane, enclosing an area without crossing itself."""
+        from shapely.geometry import Polygon
+        what = "face %d" % (i + 1)
+        if not isinstance(given, (list, tuple)) or not 3 <= len(given) <= self.MAX_OUTLINE:
+            raise DataspatiumError("%s must be 3 to %d corners [x, y, z] in metres in the project's coordinates" % (what, self.MAX_OUTLINE))
+        for p in given:
+            if not isinstance(p, (list, tuple)) or len(p) != 3 or any(isinstance(c, bool) or not isinstance(c, (int, float)) or not math.isfinite(c) for c in p):
+                raise DataspatiumError("%s must have corners [x, y, z] in metres in the project's coordinates" % what)
+        pts = [tuple(float(c) for c in p) for p in given]
+        if len(pts) > 3 and math.dist(pts[0], pts[-1]) < 0.001:
+            pts.pop()  # closed as some programs write it
+        if any(math.dist(a, b) < 0.001 for a, b in zip(pts, pts[1:] + pts[:1])):
+            raise DataspatiumError("%s has two corners after each other less than 1 mm apart" % what)
+        o = pts[0]
+        near = [[c - k for c, k in zip(p, o)] for p in pts]
+        n = [sum(c) / 2.0 for c in zip(*[_cs_cross(a, b) for a, b in zip(near, near[1:] + near[:1])])]
+        area = math.sqrt(_cs_dot(n, n))
+        if area < 1e-6:
+            raise DataspatiumError("%s encloses no area" % what)
+        n = [c / area for c in n]
+        mid = [sum(c) / len(near) for c in zip(*near)]
+        off = max(abs(_cs_dot([c - k for c, k in zip(p, mid)], n)) for p in near)
+        if off > self.FACE_FLAT:
+            raise DataspatiumError("the corners of %s do not lie in one plane: one is %.3g m off; divide it into triangles" % (what, off))
+        x = _cs_unit([b - a for a, b in zip(near[0], near[1])])
+        y = _cs_cross(n, x)
+        if not Polygon([(_cs_dot(p, x), _cs_dot(p, y)) for p in near]).is_valid:
+            raise DataspatiumError("%s crosses itself" % what)
+        return (pts[::-1] if n[2] < -1e-6 else pts), area
+
+    @staticmethod
+    def joined_faces(faces):
+        """The numbers of the faces in groups that hang together by common corners, each group and all of them in their order."""
+        root = list(range(len(faces)))
+
+        def top(i):
+            while root[i] != i:
+                root[i] = root[root[i]]
+                i = root[i]
+            return i
+        seen = {}
+        for i, face in enumerate(faces):
+            for k in face:
+                a, b = top(seen.setdefault(k, i)), top(i)
+                root[max(a, b)] = min(a, b)
+        out = {}
+        for i in range(len(faces)):
+            out.setdefault(top(i), []).append(i)
+        return list(out.values())
+
+    def op_create_surface_feature(self, op):
+        """A marking or another surface feature on an element (1.110.0, IFC 4.3), such as a road's lane line or symbol: an IfcSurfaceFeature
+        with a ref and the PredefinedType `kind`, its shape the flat `faces` (rings of [x, y, z] in metres in the project's coordinates),
+        as an IfcShellBasedSurfaceModel with a shell for each group of faces that hang together. It adheres to `element`
+        (IfcRelAdheresToElement), whose place it is placed in and with which it moves, is copied and goes, and is by the standard in no
+        spatial container of its own. Its area is counted on the faces; `length`, the length painted, is written as given."""
+        import ifcopenshell.guid
+        if _ifc_declaration(self.schema_def(), "IfcRelAdheresToElement") is None:
+            raise DataspatiumError("create_surface_feature needs IFC 4.3: %s has no markings that adhere to an element" % self.m.schema)
+        name = str(op.get("name") or "").strip()[:self.IFC_TEXT]
+        if not name:
+            raise DataspatiumError("a surface feature needs a name")
+        host = self.entity(op.get("element"))
+        if not host.is_a("IfcElement") or host.is_a("IfcFeatureElement"):
+            raise DataspatiumError("element is what the feature lies on, an element such as a pavement or a slab, not %s" % self.full_label(host))
+        if _cs_placement(getattr(host, "ObjectPlacement", None)) is None:
+            raise DataspatiumError("the placement of %s cannot be followed, so nothing can be placed on it" % self.full_label(host))
+        said = {k: str(op.get(k) or "").strip()[:self.IFC_TEXT] or None for k in ("description", "object_type")}
+        kind = str(op.get("kind") or "").strip().upper()
+        if not kind:
+            raise DataspatiumError("kind says what the feature is, such as LINEMARKING")
+        length = None if op.get("length") is None else _cs_num(op, "length", positive=True)
+        given = op.get("faces")
+        if not isinstance(given, (list, tuple)) or not 1 <= len(given) <= self.MAX_FEATURE_FACES:
+            raise DataspatiumError("faces must be 1 to %d faces, each a list of corners [x, y, z]" % self.MAX_FEATURE_FACES)
+        got = [self.flat_face(f, i) for i, f in enumerate(given)]
+        x0, y0, z0 = got[0][0][0]
+        points, faces = {}, []  # corners within a tenth of a millimetre are one
+        for pts, _ in got:
+            near = [tuple(c - k for c, k in zip(p, (x0, y0, z0))) for p in pts]
+            faces.append([tuple(round(c, 4) + 0.0 for c in p) for p in near])
+            for key, p in zip(faces[-1], near):
+                points.setdefault(key, tuple(self.u(c) for c in p))
+        e = self.root("IfcSurfaceFeature", name)
+        e.Description, e.ObjectType = said["description"], said["object_type"]
+        self.predefined(e, kind)
+        e.ObjectPlacement = self.project_placement(host.ObjectPlacement, x0, y0, z0)
+        corners = {k: self.point(*p) for k, p in points.items()}
+        shells = [self.m.createIfcOpenShell([self.m.createIfcFace([self.m.createIfcFaceOuterBound(self.m.createIfcPolyLoop([corners[k] for k in faces[i]]), True)]) for i in group])
+                  for group in self.joined_faces(faces)]
+        e.Representation = self.m.createIfcProductDefinitionShape(None, None, [self.m.createIfcShapeRepresentation(
+            self.body(), "Body", "SurfaceModel", [self.m.createIfcShellBasedSurfaceModel(shells)])])
+        self.adhere(host, e)
+        self.register(e, self.container(host))
+        self.touch_old(host)
+        area = sum(a for _, a in got)
+        values = {"Area": ("area", area)}
+        if length is not None:
+            values["Length"] = ("length", length)
+        self.write_qto(e, "Qto_SurfaceFeatureBaseQuantities", values)
+        self.notes.append("%r lies on %s with an area of %g m² in %d %s" % (name, self.element_label(host), round(area, 3), len(shells), "part" if len(shells) == 1 else "parts"))
+
+    def adhere(self, host, e):
+        """Let the surface feature e adhere to host, in the relationship host has or a new one."""
+        import ifcopenshell.guid
+        rel = next(iter(getattr(host, "HasSurfaceFeatures", None) or ()), None)
+        if rel is None:
+            rel = self.m.create_entity("IfcRelAdheresToElement", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingElement=host, RelatedSurfaceFeatures=[e])
+            self.register(rel, ref=False)
+        elif e not in rel.RelatedSurfaceFeatures:
+            rel.RelatedSurfaceFeatures = list(rel.RelatedSurfaceFeatures) + [e]
+        return rel
 
     def op_create_dimension(self, op):
         """A measurement written into the model as a dimension that other programs draw, as Bonsai writes one: an IfcAnnotation with a
@@ -40012,7 +40168,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             if self.kind_of(decl, bound):
                 raise DataspatiumError("an %s cannot be made alone: %s" % (cls, why))
         if cls == "IfcSurfaceFeature" and _ifc_declaration(self.schema_def(), "IfcRelAdheresToElement") is not None:
-            raise DataspatiumError("an IfcSurfaceFeature cannot be made alone in %s: it adheres to one element (IfcRelAdheresToElement)" % self.m.schema)
+            raise DataspatiumError("an IfcSurfaceFeature cannot be made alone in %s: it adheres to one element (IfcRelAdheresToElement); create_surface_feature makes it on one" % self.m.schema)
         if cls.endswith("Case"):
             raise DataspatiumError("%s wants a material layer or profile usage and is deprecated; give %s" % (cls, re.sub("(Standard|Elemented)Case$", "", cls)))
         import ifcopenshell.util.attribute as at
