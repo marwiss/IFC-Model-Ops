@@ -42,7 +42,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.110.0"
+__version__ = "1.111.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1246,6 +1246,7 @@ OPERATION_FIELDS = {
     "create_line": "name:200 points element description:200 object_type:200",
     "set_line_events": "id superelevation(distance side value transition name:255) width(distance side value transition name:255) edges(side name:255)",
     "create_surface_feature": "name:200 element kind faces length object_type:200 description:200",
+    "create_pavement": "ids name:200 kind object_type:200 description:200",
 }
 # ---- the operations' fields: end ----
 
@@ -12003,6 +12004,10 @@ class _Alignments:
         values = self.qto_along(e)
         if values is None:
             return None
+        if "Depth" not in values and e.is_a("IfcCourse"):
+            thick = self.band_thickness(self.profile_rings(self.swept_along(e)["profile"]) or [[]])
+            if thick is not None:
+                values["Thickness"] = ("length", thick)
         if "Depth" in values:
             values["Thickness"] = values["Depth"]
             if e.is_a("IfcKerb"):
@@ -12010,6 +12015,39 @@ class _Alignments:
         if "NetVolume" in values:
             values["Volume"] = values["CompactedVolume"] = values["NetVolume"]
         return values
+
+    @staticmethod
+    def band_thickness(rings):
+        """The thickness, measured plumb, of a profile that is a band as thick over more than half its width, as a road's course is
+        between its sides; None for another form."""
+        from shapely.geometry import LineString, Polygon
+        shape = Polygon(rings[0], rings[1:])
+        x0, y0, x1, y1 = shape.bounds
+        xs = sorted({round(p[0], 9) for r in rings for p in r})
+        chord = lambda x: shape.intersection(LineString([(x, y0 - 1.0), (x, y1 + 1.0)])).length  # noqa: E731
+        runs = [(b - a, chord(a + (b - a) * 0.25), chord(a + (b - a) * 0.75)) for a, b in zip(xs, xs[1:]) if b - a > 1e-6]
+        for _, t, u in runs:
+            if abs(t - u) < 1e-6 and sum(w for w, p, q in runs if abs(p - t) < 1e-6 and abs(q - t) < 1e-6) > (x1 - x0) / 2.0:
+                return t
+        return None
+
+    def qto_pavement(self, e):
+        """A pavement's quantities: of its own shape when it has one, else its courses' together: the volume when each has one, and
+        the length and the depth when they lie on each other along the same stretch of one line. None when a part is not a swept course."""
+        if getattr(e, "Representation", None) is not None:
+            return self.qto_layer(e)
+        parts = self.direct_parts(e)
+        got = [(self.swept_along(p), self.qto_layer(p)) if p.is_a("IfcCourse") else (None, None) for p in parts]
+        if not got or any(v is None for _, v in got):
+            return None
+        out = {k: ("volume", sum(v[k][1] for _, v in got)) for k in ("GrossVolume", "NetVolume") if all(k in v for _, v in got)}
+        first = got[0][0]
+        if all(s["curve"] == first["curve"] for s, _ in got) and all(
+                abs(s[k] - first[k]) < 1e-4 for s, _ in got for k in ("from", "to", "lateral")):
+            out["Length"] = got[0][1]["Length"]
+            if all("Thickness" in v for _, v in got):
+                out["Depth"] = ("length", sum(v["Thickness"][1] for _, v in got))
+        return out
 
     def leave_alignments(self, targets):
         """Before delete_elements takes alignments: what stands along one and stays is placed where it stands (IfcLocalPlacement), and
@@ -22590,9 +22628,13 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
     Since 1.110.0 (catalogue 1.95.0):
         create_surface_feature {name, element, kind, faces, length, object_type, description}: a marking or another surface feature on an
             element (IfcSurfaceFeature, IfcRelAdheresToElement, IFC 4.3), which moves, is copied and is deleted with the element.
+
+    Since 1.111.0 (catalogue 1.96.0):
+        create_pavement {ids, name, kind, object_type, description}: the courses of a road made one IfcPavement that aggregates them (IFC 4.3),
+            with their volumes, length and depth together; a course swept as a polygon gets its Thickness.
     """
 
-    CREATES = ("create_wall", "create_line", "create_surface_feature", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
+    CREATES = ("create_wall", "create_line", "create_surface_feature", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "create_pavement", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
@@ -29829,6 +29871,40 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         apart = sorted({_ifc_text(h.Name) or "" for h in homes if h != storey}) if inside is None else []
         if apart:
             self.notes.append("%s is contained in %s, and its parts in %s are referenced there" % (self.element_label(e), _ifc_text(storey.Name) or "", ", ".join(apart)))
+
+    def op_create_pavement(self, op):
+        """The courses of a road (IfcCourse) made one pavement (1.111.0): an IfcPavement with a ref, without a shape of its own, that aggregates
+        them (IfcRelAggregates), contained where the first of them is and placed at its origin, so that nothing moves (join_assembly).
+        kind is its PredefinedType, FLEXIBLE or RIGID (null: NOTDEFINED; USERDEFINED names object_type). Its quantities are its
+        courses' together (qto_pavement)."""
+        if _ifc_declaration(self.schema_def(), "IfcPavement") is None:
+            raise DataspatiumError("create_pavement needs IFC 4.3: %s has neither pavements nor their courses" % self.m.schema)
+        name = str(op.get("name") or "").strip()[:self.IFC_TEXT]
+        if not name:
+            raise DataspatiumError("a pavement needs a name")
+        courses = list({e.id(): e for e in self.elements(op)}.values())
+        for e in courses:
+            if not e.is_a("IfcCourse"):
+                raise DataspatiumError("a pavement is made of courses (IfcCourse), not of %s" % self.full_label(e))
+        home = self.container(courses[0])
+        if home is None:
+            raise DataspatiumError("%s stands in no storey or road part, so the pavement would stand in none" % self.full_label(courses[0]))
+        self.assembly_parts(courses, home)
+        s, w = _cs_placement(home.ObjectPlacement), _cs_placement(courses[0].ObjectPlacement)
+        if s is None or w is None:
+            raise DataspatiumError("the placement of %s cannot be followed, so the pavement cannot be placed" % self.full_label(courses[0]))
+        e = self.root("IfcPavement", name)
+        e.ObjectType = str(op.get("object_type") or "").strip()[:self.IFC_TEXT] or None
+        e.Description = str(op.get("description") or "").strip()[:self.IFC_TEXT] or None
+        try:
+            self.element_predefined(e, None, op.get("kind"))
+        except DataspatiumError:
+            self.m.remove(e)  # a refused step leaves nothing behind
+            raise
+        e.ObjectPlacement = self.placement(home.ObjectPlacement, *[round(c, 9) + 0.0 for c in _cs_at(_cs_invert(s), w[3])])
+        self.contain(e, home)
+        self.register(e, home)
+        self.join_assembly(e, courses)
 
     def op_add_to_assembly(self, op):
         """Existing elements made parts of an existing whole (1.52.0): an assembly (IfcElementAssembly) or another element that has
@@ -41694,7 +41770,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                   ("IfcWindow", "Qto_WindowBaseQuantities", "qto_filling"), ("IfcCurtainWall", "Qto_CurtainWallQuantities", "qto_curtain_wall"),
                   ("IfcColumn", "Qto_ColumnBaseQuantities", "qto_profile"), ("IfcBeam", "Qto_BeamBaseQuantities", "qto_profile"),
                   ("IfcMember", "Qto_MemberBaseQuantities", "qto_profile"), ("IfcPlate", "Qto_PlateBaseQuantities", "qto_plate"),
-                  ("IfcCourse", "Qto_CourseBaseQuantities", "qto_layer"), ("IfcPavement", "Qto_PavementBaseQuantities", "qto_layer"),
+                  ("IfcCourse", "Qto_CourseBaseQuantities", "qto_layer"), ("IfcPavement", "Qto_PavementBaseQuantities", "qto_pavement"),
                   ("IfcEarthworksFill", "Qto_EarthworksFillBaseQuantities", "qto_layer"), ("IfcReinforcedSoil", "Qto_ReinforcedSoilBaseQuantities", "qto_layer"),
                   ("IfcKerb", "Qto_KerbBaseQuantities", "qto_run"), ("IfcRail", "Qto_RailBaseQuantities", "qto_run"),
                   ("IfcFooting", "Qto_FootingBaseQuantities", "qto_footing"), ("IfcStairFlight", "Qto_StairFlightBaseQuantities", "qto_flight"),
@@ -41710,11 +41786,15 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         quantity has the name in IfcOpenShell's template for the file's schema (IFC4X3 spells the wall's footprint areas
         GrossFootPrintArea and NetFootPrintArea), and one the template lacks is left out; IFC2X3 has no templates and gets IFC4's
         names. An element of another form gets none."""
-        for i in dict.fromkeys([r["id"] for r in self.created] + list(self.changed)):
+        todo = list(dict.fromkeys([r["id"] for r in self.created] + list(self.changed)))
+        for i in todo:
             try:
                 e = self.m.by_id(i)
             except Exception:
                 continue  # deleted later in the change set
+            whole = self.whole_of(e) if e.is_a("IfcCourse") else None  # a pavement counts its courses (1.111.0)
+            if whole is not None and whole.is_a("IfcPavement") and whole.id() not in todo:
+                todo.append(whole.id())
             for ifc_class, name, method in self.QUANTITIES:
                 if e.is_a(ifc_class):
                     if self.clip_rels(e):  # catalogue 1.48.0

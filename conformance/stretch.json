@@ -1024,7 +1024,7 @@
   }
  ],
  "made_with": {
-  "core": "1.110.0",
+  "core": "1.111.0",
   "ifcopenshell": "0.9.0.post1",
   "python": "3.13"
  },
@@ -1113,6 +1113,7 @@
     "quantities": {
      "Qto_CourseBaseQuantities.GrossVolume": 662.19,
      "Qto_CourseBaseQuantities.Length": 220.002,
+     "Qto_CourseBaseQuantities.Thickness": 0.7,
      "Qto_CourseBaseQuantities.Volume": 662.19
     },
     "properties": {}

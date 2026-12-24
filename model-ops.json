@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.95.0",
+  "catalogue": "1.96.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -16279,6 +16279,45 @@
         {
           "tool": {"name": "Lane line 1", "element": "0yW1V6Kv5Ex9tqN$jYcN2H", "kind": "LINEMARKING", "faces": [[[0, -0.05, 0], [3, -0.05, 0], [3, 0.05, 0], [0, 0.05, 0]], [[12, -0.05, 0], [15, -0.05, 0], [15, 0.05, 0], [12, 0.05, 0]]], "length": 6, "object_type": null, "description": null},
           "operation": {"tool": "create_surface_feature", "name": "Lane line 1", "element": "0yW1V6Kv5Ex9tqN$jYcN2H", "kind": "LINEMARKING", "faces": [[[0, -0.05, 0], [3, -0.05, 0], [3, 0.05, 0], [0, 0.05, 0]], [[12, -0.05, 0], [15, -0.05, 0], [15, 0.05, 0], [12, 0.05, 0]]], "length": 6, "object_type": null, "description": null}
+        }
+      ]
+    },
+    {
+      "name": "create_pavement",
+      "since": "1.111.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Make a road's courses one pavement (IfcPavement), with their quantities together.",
+      "description": "Make the courses of a road one pavement, in IFC 4.3: an IfcPavement named name, with a ref, whose parts are the courses given (ids: ids, GlobalIds or refs of IfcCourse elements, such as the wearing course, the base and the subbase of one stretch), which must be parts of no whole and stand in one storey, road part or building. As IFC prescribes it aggregates them (IfcRelAggregates), is contained where they were and has no shape of its own; nothing moves, and each course keeps its GlobalId, material and quantities and follows its line as before. kind is its PredefinedType: FLEXIBLE for asphalt, RIGID for concrete, NOTDEFINED (null), or USERDEFINED with object_type saying what it is. Its Qto_PavementBaseQuantities are its courses' volumes together, with the length and the depth when they lie on each other along the same stretch, so count either the pavement or its courses, not both. set_properties writes Pset_PavementCommon on it and Pset_CourseCommon on its courses. Add a course later with add_to_assembly, and dissolve the pavement with delete_elements and contents: move. IFC4 and IFC2X3 have no pavements.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "create_pavement"},
+          "ids": {"type": "array", "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "minItems": 1, "maxItems": 500},
+          "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "kind": {"type": ["string", "null"], "enum": ["FLEXIBLE", "RIGID", "USERDEFINED", "NOTDEFINED", null]},
+          "object_type": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 200}
+        },
+        "required": ["tool", "ids", "name"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {"type": "array", "items": {"type": ["integer", "string"]}},
+          "name": {"type": "string"},
+          "kind": {"type": ["string", "null"], "enum": ["FLEXIBLE", "RIGID", "USERDEFINED", "NOTDEFINED", null]},
+          "object_type": {"type": ["string", "null"]},
+          "description": {"type": ["string", "null"]}
+        }
+      },
+      "limits": ["max_ids", "text_length"],
+      "examples": [
+        {
+          "tool": {"ids": ["0yW1V6Kv5Ex9tqN$jYcN2H", "1kT8bR2vX4AeWm0Qz5LsUd", "2fH6pC9nD1BgYx7Rj3VoTe"], "name": "Main road", "kind": "FLEXIBLE", "object_type": null, "description": null},
+          "operation": {"tool": "create_pavement", "ids": ["0yW1V6Kv5Ex9tqN$jYcN2H", "1kT8bR2vX4AeWm0Qz5LsUd", "2fH6pC9nD1BgYx7Rj3VoTe"], "name": "Main road", "kind": "FLEXIBLE", "object_type": null, "description": null}
         }
       ]
     }
