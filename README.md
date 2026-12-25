@@ -61,9 +61,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   (installed as `ifc_model_ops.json` beside the module), which `ifc_model_ops.catalogue()` reads. It has no dependencies: install
   IfcOpenShell yourself (the core is tested with 0.9.0.post1 and 0.9.1). Lock a tag, for example with uv:
 
-      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.133.0"
+      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.134.0"
 
-  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.133.0"`. The licence's attribution
+  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.134.0"`. The licence's attribution
   (below) applies to every program that installs it.
 - **A material's class** (1.8.0, catalogue 1.4.0): `set_classification` and `remove_classification` take `materials`, the names
   of the model's materials, beside `ids` or instead of them. IfcRelAssociatesClassification relates no resource, and
@@ -1257,6 +1257,10 @@ for every program that models through them: buttons and the mouse, code and AI, 
   `create_opening` set out the parts with every occurrence, drawn by their own types and tied to the type's (IfcRelDefinesByObject). It needs IFC4 or later.
 - **More to compare by** (1.133.0): `compare_versions` tells the length units of the two files (`unit_scale`), how far a part moved and turned (`moved`), which wall an opening,
   a door or a window is in (`host`), and the parts that only got a new GlobalId (`replaced`).
+- **Walls built up in parts, and back** (1.134.0, catalogue 1.113.0): `layers_to_parts` makes studs with insulation between them, sheets, claddings and
+  what else each layer is of an upright straight wall, by a rule per layer. The parts are the wall's (IfcRelAggregates) and its body; the wall keeps its
+  GlobalId, openings, joints and rooms, its type the layers, and a FootPrint and a Box its outline. `parts_to_layers` takes it back to the same body, and
+  first names what the layers cannot say. Meanwhile what changes the wall's form or openings is refused. Walls that curve, lean or are cut by a roof are not taken.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
@@ -1313,7 +1317,7 @@ alone. Its tools:
 example with Claude Code `claude mcp add ifc-model-ops -- ifc-model-ops-mcp` where the package is installed, or without
 installing it:
 
-    uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.133.0" ifc-model-ops-mcp
+    uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.134.0" ifc-model-ops-mcp
 
 Errors, in both, are objects `{code, message, step, field, hint}`. `code` is one of `validation_error`, `unknown_operation`,
 `limit_exceeded` (a limit of the catalogue, named in the hint), `not_found`, `model_error`, `already_applied`, `invalid_path`,

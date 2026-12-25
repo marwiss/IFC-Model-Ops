@@ -374,6 +374,8 @@ CASES = {
     "copy a wall": (HOUSE, [op("copy_elements", ids=["@A", "@P"], dx=0, dy=9, dz=0, angle=25, about=[0, 0])], (X4, X2, X43)),
     "split and merge": (HOUSE, [op("split_wall", id="@A", at=4.7), op("move_opening", id="@D2", wall_id="@A", offset=3.2, sill=0)], (X43, X4, X2)),
     "a space": (HOUSE, [op("transform_elements", ids=["@R1"], dx=0.5, dy=0.2, dz=0)], (X4, X2, X43)),
+    "a wall built up in parts": (HOUSE, [op("layers_to_parts", ids=["@A"], layers=[{"layer": 1, "as": "sheet", "width": 1.2}, {"layer": 2, "as": "frame", "fill": True, "material": "C24"}])], (X4, X2, X43)),
+    "and taken back": (HOUSE, [[op("layers_to_parts", ids=["@A"], layers=[{"layer": 1, "as": "sheet", "width": 1.2}, {"layer": 2, "as": "frame", "fill": True, "material": "C24"}]), op("parts_to_layers", ids=["@A"])]], (X4, X2, X43)),
     "a frame in a wall": (HOUSE, [op("create_wall_framing", id="@C", name="FR")], (X4, X2, X43)),
     "stirrups": (HOUSE, [op("create_stirrups", id="@BM", spacing=0.2, diameter=0.008, mark="B1", part_of="@BM"), op("rotate_elements", ids=["@BM"], angle=30, about=[1, 1])], (X4, X2, X43)),
     "a bar": (HOUSE, [op("create_reinforcing_bar", part_of="@BM", path=[[0.05, 0.05, 0.35], [0.05, 0.05, 0.05], [3.9, 0.05, 0.05]], diameter=0.016, mark="A1", count=2, spacing=0.1, direction=[0, 1, 0]),

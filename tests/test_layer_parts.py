@@ -1,0 +1,234 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Walls of layers built up in parts and taken back to layers, 1.134.0."""
+import importlib.util
+import os
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+import ifc_model_ops as core  # noqa: E402
+if importlib.util.find_spec("ifcopenshell") is None:
+    raise unittest.SkipTest("needs IfcOpenShell")
+import ifcopenshell.util.element as el  # noqa: E402
+import ifcopenshell.util.unit  # noqa: E402
+from test_core import rule_errors  # noqa: E402
+from test_framing import box, measure  # noqa: E402
+from test_parts import BOX, wall  # noqa: E402
+from test_shapes import SCHEMAS, house, quantity, run  # noqa: E402
+from test_stairs import refused  # noqa: E402
+
+LAYERS = [("Plaster", 0.015), ("Gypsum", 0.013), ("Mineral wool", 0.145), ("Wood fibre board", 0.012), ("Brick", 0.1)]
+TYPE = {"tool": "define_type", "kind": "wall", "name": "YV1", "layers": [{"material": m, "thickness": t} for m, t in LAYERS]}
+RULES = [{"layer": 1, "as": "cladding"}, {"layer": 2, "as": "sheet", "width": 1.2}, {"layer": 3, "as": "frame", "fill": True, "material": "C24", "material_category": "wood"},
+         {"layer": 4, "as": "sheet"}]
+WINDOW = {"tool": "create_opening", "wall_id": "new-2", "offset": 1.5, "width": 1.2, "height": 1.2, "sill": 0.9, "fill": "window"}
+UP = {"tool": "layers_to_parts", "ids": ["new-2"], "layers": RULES}
+
+
+def layered(start, end, **more):
+    return dict(wall(start, end), thickness=None, type="new-1", **more)
+
+
+def state(w):
+    """What a wall is that has to come back: its body, usage, openings and quantities, in metres."""
+    s = ifcopenshell.util.unit.calculate_unit_scale(w.file)
+    form = core._cs_wall_body(w)
+    form = {k: [round(c * s, 6) for c in (v if isinstance(v, tuple) else (v,))] for k, v in form.items() if k != "arc"}
+    usage = el.get_material(w, should_inherit=False)
+    usage = (usage.is_a(), usage.ForLayerSet.id(), usage.LayerSetDirection, usage.DirectionSense, round(usage.OffsetFromReferenceLine * s, 6)) if usage is not None else None
+    reps = [(r.RepresentationIdentifier, r.RepresentationType, [i.is_a() for i in r.Items]) for r in w.Representation.Representations]
+    numbers = {k: round(v, 4) for k, v in el.get_psets(w, qtos_only=True).get("Qto_WallBaseQuantities", {}).items() if k != "id"}
+    return w.GlobalId, form, usage, reps, [r.RelatedOpeningElement.GlobalId for r in w.HasOpenings], numbers
+
+
+def parts(w, cls=None):
+    return [p for p in el.get_parts(w) if cls is None or p.is_a(cls)]
+
+
+def material(p):
+    return el.get_material(p, should_inherit=False).Name
+
+
+class LayerPartsTest(unittest.TestCase):
+    def test_there_and_back(self):
+        for schema in SCHEMAS:
+            for unit in ("METRE", "MILLIMETRE"):
+                with self.subTest(schema, unit=unit):
+                    model = house(schema)
+                    ops = [TYPE, layered((0, 0), (4, 0), name="W"), WINDOW]
+                    if unit == "MILLIMETRE":
+                        run(model, {"tool": "set_units", "length": "mm", "convert": True})
+                    cs = run(model, *ops)
+                    guid = cs.refs["new-2"].GlobalId
+                    before = state(model.by_guid(guid))
+                    volume = measure(model.by_guid(guid))[0]
+                    errors = rule_errors(model)
+                    cs = run(model, dict(UP, ids=[guid]))
+                    w = model.by_guid(guid)
+                    self.assertFalse(any(r.RepresentationIdentifier == "Body" for r in w.Representation.Representations))
+                    self.assertIsNone(state(w)[2])
+                    self.assertEqual({k: v for k, v in before[5].items() if "Volume" not in k}, state(w)[5])
+                    self.assertEqual(collections(parts(w)), {"IfcCovering": 1, "IfcPlate": 5, "IfcMember": 17, "IfcBeam": 1, "IfcBuildingElementPart": 2})
+                    self.assertEqual(rule_errors(model), errors)
+                    self.assertAlmostEqual(sum(measure(p)[0] for p in parts(w)), volume, 4)
+                    per = {}
+                    for p in parts(w):
+                        per[material(p)] = per.get(material(p), 0.0) + measure(p)[0]
+                    net = (4 * 2.7 - 1.2 * 1.2)
+                    for name, thick in LAYERS:
+                        got = per[name] + (per["C24"] if name == "Mineral wool" else 0.0)
+                        self.assertAlmostEqual(got, net * thick, 4, name)
+                    run(model, {"tool": "parts_to_layers", "ids": [guid]})
+                    self.assertEqual(before, state(model.by_guid(guid)))
+                    self.assertEqual(parts(model.by_guid(guid)), [])
+                    self.assertEqual(rule_errors(model), errors)
+                    self.assertEqual(len(model.by_type("IfcMember")) + len(model.by_type("IfcPlate")) + len(model.by_type("IfcCovering")), 0)
+
+    def built(self, schema="IFC4", *more, rules=RULES, ops=None):
+        model = house(schema)
+        cs = run(model, *(ops or [TYPE, layered((0, 0), (4, 0), name="W"), WINDOW]))
+        guid = cs.refs["new-2"].GlobalId
+        cs = run(model, dict(UP, ids=[guid], layers=rules), *more)
+        return model, model.by_guid(guid), cs
+
+    def test_what_the_parts_are(self):
+        model, w, cs = self.built()
+        kinds = {(p.is_a(), p.PredefinedType, p.Name, material(p)) for p in parts(w) if p.is_a() not in ("IfcMember", "IfcPlate")}
+        self.assertEqual(kinds, {("IfcCovering", "CLADDING", "Plaster", "Plaster"), ("IfcBeam", "LINTEL", "Header", "C24"), ("IfcBuildingElementPart", "INSULATION", "Mineral wool", "Mineral wool"),
+                                 ("IfcBuildingElementPart", "USERDEFINED", "Brick", "Brick")})
+        self.assertEqual(sorted(p.Name for p in parts(w, "IfcPlate")), ["Gypsum 1", "Gypsum 2", "Gypsum 3", "Gypsum 4", "Wood fibre board"])
+        whole = next(p for p in parts(w, "IfcPlate") if p.Name == "Wood fibre board")
+        for name, value in (("Width", 0.012), ("GrossArea", 10.8), ("NetArea", 10.8 - 1.44), ("NetVolume", (10.8 - 1.44) * 0.012), ("Perimeter", 13.4)):
+            self.assertAlmostEqual(quantity(whole, name), value, 6, name)
+        plaster = parts(w, "IfcCovering")[0]
+        self.assertAlmostEqual(quantity(plaster, "NetArea"), 10.8 - 1.44, 6)
+        for p in parts(w, "IfcPlate") + parts(w, "IfcMember") + parts(w, "IfcBeam"):
+            self.assertAlmostEqual(quantity(p, "NetVolume"), measure(p)[0], 6, p.Name)
+        view = core.to_view(model)[0]
+        self.assertAlmostEqual(sum(measure(p)[0] for p in parts(view.by_guid(w.GlobalId))), (10.8 - 1.44) * 0.285, 4)
+        self.assertTrue(any("21 parts" in n or "parts_to_layers takes it back" in n for n in cs.notes))
+        self.assertAlmostEqual(quantity(w, "NetSideArea"), 10.8 - 1.44, 6)
+        self.assertIsNone(quantity(w, "NetVolume"))
+        self.assertEqual(view.by_guid(w.GlobalId).Representation.Representations[0].RepresentationIdentifier, "Box")
+        # measured again, they stay net of the wall's openings
+        if importlib.util.find_spec("ifc5d"):  # what measures needs it; the rest does not
+            run(model, {"tool": "compute_quantities", "ids": [p.id() for p in parts(w)]})
+            self.assertAlmostEqual(quantity(whole, "NetArea"), 10.8 - 1.44, 6)
+
+    def test_the_other_way_round_and_in_corners(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model = house(schema)
+                cs = run(model, TYPE, *[layered(o["start"], o["end"], name="W%d" % i) for i, o in enumerate(BOX)], {"tool": "create_spaces", "storey": "Plan 1"},
+                         {"tool": "join_walls", "ids": ["new-2", "new-3"], "join": "mitre", "ends": None})
+                guids = [cs.refs["new-%d" % n].GlobalId for n in (2, 3, 4, 5)]
+                w = model.by_guid(guids[0])
+                usage = el.get_material(w, should_inherit=False)
+                usage.DirectionSense, usage.OffsetFromReferenceLine = "NEGATIVE", -usage.OffsetFromReferenceLine
+                before = [state(model.by_guid(g)) for g in guids]
+                self.assertNotEqual(*before[0][1]["hi"])
+                volume = [measure(model.by_guid(g))[0] for g in guids]
+                room = model.by_type("IfcSpace")[0]
+                area = quantity(room, "NetFloorArea")
+                run(model, dict(UP, ids=guids))
+                for g, v in zip(guids[2:], volume[2:]):
+                    self.assertAlmostEqual(sum(measure(p)[0] for p in parts(model.by_guid(g))), v, 4)
+                brick = {round(box(p)[0][1], 3) for p in parts(model.by_guid(guids[0])) if material(p) == "Brick"}
+                self.assertEqual(brick, {-0.142})  # to the right of its line now, where the plaster was
+                self.assertEqual(rule_errors(model), [])
+                run(model, {"tool": "delete_elements", "ids": [room.GlobalId], "confirm": True}, {"tool": "create_spaces", "storey": "Plan 1"})
+                self.assertAlmostEqual(quantity(model.by_type("IfcSpace")[0], "NetFloorArea"), area, 6)
+                run(model, {"tool": "parts_to_layers", "ids": guids})
+                self.assertEqual(before, [state(model.by_guid(g)) for g in guids])
+
+    def test_moved_and_copied_whole(self):
+        model, w, _ = self.built()
+        n, was = len(parts(w)), box(parts(w, "IfcCovering")[0])
+        cs = run(model, {"tool": "transform_elements", "ids": [w.GlobalId], "dx": 1, "dy": 2}, {"tool": "copy_elements", "ids": [w.GlobalId], "dx": 0, "dy": 5})
+        self.assertAlmostEqual(box(parts(w, "IfcCovering")[0])[0][1], was[0][1] + 2, 6)
+        copy = next(x for x in model.by_type("IfcWall") if x != w)
+        self.assertEqual(len(parts(copy)), n)
+        self.assertAlmostEqual(box(parts(copy, "IfcCovering")[0])[0][1], was[0][1] + 7, 6)
+        run(model, {"tool": "parts_to_layers", "ids": [copy.GlobalId, w.GlobalId]})
+        self.assertEqual(state(copy)[1:4], state(w)[1:4])
+        self.assertEqual(cs.errors if hasattr(cs, "errors") else [], [])
+
+    def test_what_would_be_lost_is_told_first(self):
+        model, w, _ = self.built()
+        back = {"tool": "parts_to_layers", "ids": [w.GlobalId]}
+        stud = next(p for p in parts(w, "IfcMember") if p.Name == "Stud")
+        run(model, {"tool": "transform_elements", "ids": [stud.GlobalId], "dx": 0.05, "dy": 0})
+        refused(self, model, "is not as the rules lay it", back)
+        self.assertEqual(len(parts(w)), 26)
+        run(model, {"tool": "transform_elements", "ids": [stud.GlobalId], "dx": -0.05, "dy": 0})
+        plaster = parts(w, "IfcCovering")[0]
+        run(model, {"tool": "set_properties", "ids": [plaster.GlobalId], "pset": "Pset_CoveringCommon", "properties": {"FireRating": "EI 30"}})
+        refused(self, model, "properties (Pset_CoveringCommon) of", back)
+        extra = {"tool": "create_element", "ifc_class": "IfcMember", "part_of": w.GlobalId, "storey": None, "at": [1, 0], "shape": {"profile": "rectangle", "x": 0.3, "y": 0.1, "depth": 1}}
+        run(model, extra)
+        refused(self, model, "none of the wall's layers", back)
+        cs = run(model, dict(back, lose=True))
+        self.assertTrue(any(n.startswith("lost with the parts: ") and "FireRating" not in n for n in cs.notes))
+        self.assertEqual(parts(w), [])
+
+    def test_refused_and_what_is_not(self):
+        model, w, _ = self.built()
+        for op in ({"tool": "edit_element", "id": w.GlobalId, "height": 3}, {"tool": "create_opening", "wall_id": w.GlobalId, "offset": 0.2, "width": 0.5, "height": 1, "sill": 0},
+                   {"tool": "edit_element", "id": w.HasOpenings[0].RelatedOpeningElement.GlobalId, "width": 1}, {"tool": "transform_elements", "ids": [model.by_type("IfcWindow")[0].GlobalId], "dx": 0.1, "dy": 0},
+                   {"tool": "edit_type", "id": el.get_type(w).GlobalId, "layers": [{"material": "Brick", "thickness": 0.285}]},
+                   {"tool": "change_type", "ids": [w.GlobalId], "type": el.get_type(w).GlobalId},
+                   {"tool": "create_wall_framing", "id": w.GlobalId}, {"tool": "split_wall", "id": w.GlobalId, "at": 2}):
+            with self.subTest(op["tool"]):
+                refused(self, model, "take it back to layers with parts_to_layers", op)
+        refused(self, model, "is built up in parts already", dict(UP, ids=[w.GlobalId]))
+        run(model, {"tool": "edit_element", "id": w.GlobalId, "name": "Outer"}, {"tool": "set_properties", "ids": [w.GlobalId], "pset": "Pset_WallCommon", "properties": {"FireRating": "EI 60"}},
+            {"tool": "edit_element", "id": model.by_type("IfcWindow")[0].GlobalId, "name": "F1"})
+        self.assertEqual(w.Name, "Outer")
+        model = house("IFC4")
+        cs = run(model, wall((0, 0), (4, 0)), TYPE, dict(layered((0, 9), (4, 9)), type="new-2", through=[2, 10]), dict(layered((0, 5), (4, 5)), type="new-2"))
+        at = lambda n: cs.refs["new-%d" % n].GlobalId  # noqa: E731
+        refused(self, model, "has no layers across it", dict(UP, ids=[at(1)]))
+        refused(self, model, "is curved", dict(UP, ids=[at(3)]))
+        refused(self, model, "layer 6", dict(UP, ids=[at(4)], layers=[{"layer": 6, "as": "none"}]))
+        refused(self, model, "two rules", dict(UP, ids=[at(4)], layers=[{"layer": 1, "as": "none"}, {"layer": 1, "as": "sheet"}]))
+        refused(self, model, "what the studs are of", dict(UP, ids=[at(4)], layers=[{"layer": 3, "as": "frame", "fill": True}]))
+        refused(self, model, "goes with as: frame", dict(UP, ids=[at(4)], layers=[{"layer": 1, "as": "sheet", "spacing": 0.6}]))
+        refused(self, model, "is no wall that layers_to_parts built up", {"tool": "parts_to_layers", "ids": [at(4)]})
+        run(model, {"tool": "create_wall_framing", "id": at(4), "layer": 3})
+        refused(self, model, "has a frame drawn within it already", dict(UP, ids=[at(4)]))
+
+    def test_a_wall_beside_it_and_a_standard_case(self):
+        model, w, _ = self.built()
+        was = [box(p) for p in parts(w)]
+        cs = run(model, dict(wall((4, 0), (4, 5))), dict(wall((0, 0), (0, 5))), dict(wall((3.5, 0), (3.5, 5))))
+        self.assertEqual(was, [box(p) for p in parts(w)])
+        self.assertAlmostEqual(measure(cs.refs["new-3"])[0], 0.2 * 2.7 * (5 - 0.1425), 5)  # stops at the face of the wall that is built up
+        run(model, {"tool": "parts_to_layers", "ids": [w.GlobalId]})
+        model = house("IFC4")
+        cs = run(model, TYPE, layered((0, 0), (4, 0)))
+        w = cs.refs["new-2"]
+        guid = w.GlobalId
+        for r in w.IsTypedBy:
+            model.remove(r)
+        core._ChangeSet(model).reclass(w, "IfcWallStandardCase")
+        cs = run(model, dict(UP, ids=[guid], layers=[{"layer": 1, "as": "none"}, {"layer": 3, "as": "frame"}]))
+        w = model.by_guid(guid)
+        self.assertEqual(w.is_a(), "IfcWall")
+        self.assertTrue(any("is an IfcWall now" in n for n in cs.notes))
+        self.assertEqual({material(p) for p in parts(w, "IfcMember")}, {"Mineral wool"})
+        self.assertEqual(rule_errors(model), [])
+        run(model, {"tool": "parts_to_layers", "ids": [guid]})
+        self.assertEqual(state(model.by_guid(guid))[2][0], "IfcMaterialLayerSetUsage")
+
+
+def collections(items):
+    out = {}
+    for e in items:
+        out[e.is_a()] = out.get(e.is_a(), 0) + 1
+    return out
+
+
+if __name__ == "__main__":
+    unittest.main()
