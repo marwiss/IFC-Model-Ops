@@ -328,6 +328,50 @@ class AlikeTest(Wholes):
         self.assertEqual(by(other)["D"].OperationType, "SINGLE_SWING_RIGHT")
         self.sound(cs)
 
+    def test_own_doors(self):
+        """A door or window that only a copy has goes with its opening when the copy is made alike, moved or mirrored, is counted as removed
+        and needs confirm; an opening of its own without one just goes (1.127.1)."""
+        wall = {"tool": "create_wall", "storey": "Plan 0", "start": [0, 0], "end": [6, 0], "thickness": 0.2, "height": 2.7, "name": "W"}
+
+        def door(wall_id, offset, name, fill="door"):
+            return {"tool": "create_opening", "wall_id": wall_id, "offset": offset, "width": 0.8, "height": 1.2, "sill": 0.6 if fill == "window" else 0, "fill": fill, "name": name}
+        for mirrored in (False, True):
+            model, cs = self.start(wall, door("new-1", 1, "D"), column("P", [2, 1]), {"tool": "create_assembly", "ids": ["new-1", "new-3"], "name": "A", "type_name": "U"},
+                                   {"tool": "copy_elements", "ids": ["new-4"], "dx": 0, "dy": 8, "dz": 0})
+            other = cs.refs["new-5"]
+            if mirrored:
+                cs.apply([{"tool": "mirror_elements", "ids": ["new-5"], "start": [0, 6], "end": [6, 6]}])
+            own = lambda: next(p for p in core._ChangeSet.direct_parts(other) if p.is_a("IfcWall"))  # noqa: E731
+            was = self.guids(other)
+            cs.apply([door(own().id(), 3, "Own door"), door(own().id(), 4.5, "Own window", "window")])
+            with self.assertRaisesRegex(core.DataspatiumError, "2 parts that .* does not have would be deleted"):
+                cs.apply([{"tool": "update_alike_assemblies", "id": "new-4"}])
+            cs.apply([{"tool": "update_alike_assemblies", "id": "new-4", "confirm": True}])
+            self.assertIn("0 parts added, 2 removed, 0 moved and 1 changed", cs.notes[-1])
+            self.assertEqual("mirrored" in cs.notes[-1], mirrored)
+            self.assertEqual({d["name"] for d in cs.deleted} & {"Own door", "Own window"}, {"Own door", "Own window"})
+            self.assertEqual([(d.Name, len(d.FillsVoids)) for d in model.by_type("IfcDoor") + model.by_type("IfcWindow")], [("D", 1), ("D", 1)])
+            self.assertEqual((len(model.by_type("IfcOpeningElement")), self.guids(other)), (2, was))
+            cs.apply([door(own().id(), 3, "Hole", None), {"tool": "update_alike_assemblies", "id": "new-4"}])
+            self.assertIn("0 removed, 0 moved and 1 changed", cs.notes[-1], "an empty opening is no part")
+            self.assertEqual((len(own().HasOpenings), len(model.by_type("IfcOpeningElement"))), (1, 2))
+            self.sound(cs)
+
+    def test_deleted_with_doors(self):
+        """An assembly deleted takes the doors in its walls, and an opening deleted itself what fills it; parts that are kept keep theirs (1.127.1)."""
+        wall = {"tool": "create_wall", "storey": "Plan 0", "start": [0, 0], "end": [6, 0], "thickness": 0.2, "height": 2.7, "name": "W"}
+        door = {"tool": "create_opening", "wall_id": "new-1", "offset": 1, "width": 0.8, "height": 2.1, "sill": 0, "fill": "door", "name": "D"}
+        left = lambda m: [len(m.by_type(c)) for c in ("IfcWall", "IfcOpeningElement", "IfcDoor")]  # noqa: E731
+        for contents, want in ((None, [0, 0, 0]), ("delete", [0, 0, 0]), ("move", [1, 1, 1])):
+            model, cs = self.start(wall, door, {"tool": "create_assembly", "ids": ["new-1"], "name": "A", "type_name": "U"}, {"tool": "delete_elements", "ids": ["new-3"], "confirm": True, "contents": contents})
+            self.assertEqual(left(model), want, contents)
+            self.sound(cs)
+        model, cs = self.start(wall, door)
+        opening = cs.refs["new-2"].FillsVoids[0].RelatingOpeningElement
+        cs.apply([{"tool": "delete_elements", "ids": [opening.id()], "confirm": True}])
+        self.assertEqual(left(model), [1, 0, 0])
+        self.sound(cs)
+
     def test_copy_to_storeys(self):
         """An assembly over two storeys copied to another: each part stands as far from the whole's storey as the original (1.78.0)."""
         model, cs = self.start({"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 3", "elevation": 9}], "grid": None}, column("A", [1, 1]), column("B", [1, 1], "Plan 1"),
