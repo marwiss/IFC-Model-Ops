@@ -42,7 +42,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.130.0"
+__version__ = "1.131.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1243,7 +1243,7 @@ OPERATION_FIELDS = {
     "join_walls": "ids join ends corners(walls join through)",
     "clip_elements": "ids by keep remove",
     "create_work_schedule": "name:200 identification:200 description:200 predefined_type start finish plan",
-    "create_task": "schedule parent name:200 identification:200 description:200 predefined_type milestone start finish duration worktime after",
+    "create_task": "schedule parent name:200 identification:200 description:200 predefined_type milestone start finish duration worktime after procedures",
     "set_task_time": "task start finish duration worktime completion actual_start actual_finish recurrence(type interval months days weekdays position occurrences)",
     "link_tasks": "from to type lag worktime remove",
     "move_task": "task parent schedule before",
@@ -1331,6 +1331,8 @@ OPERATION_FIELDS = {
     "edit_surface_layer": "id surface(points triangles) thickness underside length",
     "create_annotation": "name:200 kind points faces element description:200 object_type:200",
     "fill_wall_opening": "id status type load_bearing name:200",
+    "create_action_request": "name:200 identification:200 description:200 long_description predefined_type status:200 ids",
+    "create_project_order": "name:200 identification:200 description:200 long_description predefined_type status:200 ids requests tasks",
 }
 # ---- the operations' fields: end ----
 
@@ -5623,6 +5625,10 @@ class _Schedules:
         for t in tasks:
             b = new[t.id()]
             inside = [new[x.id()] for x in self.nested_under(t, "IfcTask")]
+            points = [twin(x) for x in self.nested_under(t, "IfcProcedure")]  # the points of a task go with its copy
+            for x in points:
+                self.register(x, ref=False)
+            inside += points
             if inside:
                 self.relate("IfcRelNests", b, "RelatingObject", "RelatedObjects", inside)
             time_ = self.old_time(t)[1] if old else t.TaskTime
@@ -5660,8 +5666,10 @@ class _Schedules:
         milestone or not, with its scheduled days (planned). It is a root task of the schedule (IfcRelAssignsToControl; without one
         named the model's only schedule) or nested last in the task `parent` (IfcRelNests), and follows the tasks of `after`, each by an
         IfcRelSequence FINISH_START. IFC2X3 requires an identification (its TaskId), has no PredefinedType and holds the days in an
-        IfcScheduleTimeControl. worktime (1.77.0) counts the duration in the days its work calendar works."""
+        IfcScheduleTimeControl. worktime (1.77.0) counts the duration in the days its work calendar works. procedures are the
+        points of the task, an IfcProcedure of each name nested in it."""
         name = self.own_name(op, "task")
+        points = self.procedures_given(op)
         identification, description = self.own_texts(op, "identification", "description")
         kind = self.one_of(op, "predefined_type", self.TASK_TYPES, "IFC's IfcTaskTypeEnum")
         if op.get("milestone") not in (None, True, False):
@@ -5718,6 +5726,7 @@ class _Schedules:
         self.note_inside(task)
         self.span_schedule(schedule)
         self.touch_old(schedule)
+        self.nest_procedures(task, points)
         self.register(task)
 
     def op_set_task_time(self, op):
@@ -22572,6 +22581,140 @@ class _Alike:
             self.touch(a)
 
 
+class _Requests:
+    """What someone has asked for and what was ordered for it (Dataspatium's P-2549): an IfcActionRequest, such as the
+    report of a fault, an IfcProjectOrder, such as the work order it led to, and the points of a task as the IfcProcedures nested in it.
+    A request controls what it is about and the orders that answer it, an order the tasks that carry it out (IfcRelAssignsToControl).
+    Who asked is personal data: neither step has a field for it, and nothing here writes it."""
+
+    REQUEST_TYPES = ("EMAIL", "FAX", "PHONE", "POST", "VERBAL", "NOTDEFINED")  # IfcActionRequestTypeEnum without USERDEFINED: how the request came
+    ORDER_TYPES = ("CHANGEORDER", "MAINTENANCEWORKORDER", "MOVEORDER", "PURCHASEORDER", "WORKORDER", "NOTDEFINED")  # IfcProjectOrderTypeEnum without USERDEFINED
+
+    def control_about(self, op, what):
+        """The things a request or an order is about: elements, rooms, storeys, buildings, sites and groups."""
+        if op.get("ids") is None:
+            return []
+        out = list(dict.fromkeys(self.elements(op)))
+        for e in out:
+            if not (e.is_a("IfcProduct") or e.is_a("IfcGroup")):
+                raise DataspatiumError("#%d is an %s: %s is about elements, rooms, storeys, buildings, sites and groups" % (e.id(), e.is_a(), what))
+        return out
+
+    def named_list(self, op, key, cls, what):
+        """The objects of a class that a field lists, each once."""
+        given = op.get(key)
+        given = [] if given is None else list(given) if isinstance(given, (list, tuple)) else [given]
+        if len(given) > self.MAX_IDS:
+            raise DataspatiumError("at most %d in %s" % (self.MAX_IDS, key))
+        return list(dict.fromkeys(self.one_named(x, "%s[%d]" % (key, i), cls, what) for i, x in enumerate(given)))
+
+    def long_text(self, op, key):
+        """An IfcText of a step, None for null or blank."""
+        text = str(op.get(key) or "").strip() or None
+        if text is not None and len(text) > ENTITY_TEXT:
+            raise DataspatiumError("%s is at most %d characters" % (key, ENTITY_TEXT))
+        return text
+
+    def control_ident(self, cls, attribute, identification, what):
+        """IFC2X3 requires an identification of its own of every request and order."""
+        if not identification or any(getattr(x, attribute) == identification for x in self.m.by_type(cls)):
+            raise DataspatiumError("IFC2X3 requires an identification of every %s, which no other has (its %s); give identification" % (what, attribute))
+
+    def controls(self, control, things):
+        if things:
+            self.relate("IfcRelAssignsToControl", control, "RelatingControl", "RelatedObjects", things)
+            for x in things:
+                self.touch(x)
+
+    def op_create_action_request(self, op):
+        """Something asked for, such as a fault reported, with a ref: an IfcActionRequest of the name with its Identification,
+        Description, LongDescription, Status and PredefinedType, how it came, declared to the project and controlling what it is about.
+        IFC2X3 has only the name, the identification, which it requires (RequestID), and the description."""
+        name = self.own_name(op, "request")
+        identification, description, status = self.own_texts(op, "identification", "description", "status")
+        about = self.long_text(op, "long_description")
+        kind = self.one_of(op, "predefined_type", self.REQUEST_TYPES, "IFC's IfcActionRequestTypeEnum")
+        things = self.control_about(op, "a request")
+        old = self.m.schema == "IFC2X3"
+        if old:
+            lacks = [k for k, v in (("predefined_type", kind), ("status", status), ("long_description", about)) if v]
+            if lacks:
+                raise DataspatiumError("IFC2X3's IfcActionRequest has no %s; leave it out, or upgrade the model to IFC4 or IFC 4.3" % " and no ".join(lacks))
+            self.control_ident("IfcActionRequest", "RequestID", identification, "request")
+        r = self.root("IfcActionRequest", name)
+        r.Description = description
+        if old:
+            r.RequestID = identification
+        else:
+            r.Identification, r.PredefinedType, r.Status, r.LongDescription = identification, kind, status, about
+        self.declare(r)
+        self.controls(r, things)
+        self.register(r)
+
+    def op_create_project_order(self, op):
+        """An order for work with a ref: an IfcProjectOrder of the name with its Identification, Description, LongDescription,
+        Status and PredefinedType, declared to the project. It is controlled by the requests it answers and controls what it is about and
+        the tasks that carry it out, which stay in their work schedule. IFC2X3 requires the identification (ID) and the type, NOTDEFINED
+        when null, and has no LongDescription."""
+        name = self.own_name(op, "order")
+        identification, description, status = self.own_texts(op, "identification", "description", "status")
+        about = self.long_text(op, "long_description")
+        kind = self.one_of(op, "predefined_type", self.ORDER_TYPES, "IFC's IfcProjectOrderTypeEnum")
+        things = self.control_about(op, "an order")
+        requests = self.named_list(op, "requests", "IfcActionRequest", "request")
+        tasks = self.named_list(op, "tasks", "IfcTask", "task")
+        old = self.m.schema == "IFC2X3"
+        if old:
+            if about:
+                raise DataspatiumError("IFC2X3's IfcProjectOrder has no long_description; leave it out, or upgrade the model to IFC4 or IFC 4.3")
+            self.control_ident("IfcProjectOrder", "ID", identification, "order")
+        o = self.root("IfcProjectOrder", name)
+        o.Description, o.Status = description, status
+        if old:
+            o.ID, o.PredefinedType = identification, kind or "NOTDEFINED"
+        else:
+            o.Identification, o.PredefinedType, o.LongDescription = identification, kind, about
+        self.declare(o)
+        self.controls(o, things + tasks)
+        for r in requests:
+            self.controls(r, [o])
+            self.touch(r)
+        self.register(o)
+
+    def unreport(self, copy):
+        """A copy is not what a request or an order of its original is about: copy_class puts it beside the original in their relationships."""
+        for r in list(getattr(copy, "HasAssignments", None) or ()):
+            if r.is_a("IfcRelAssignsToControl") and (r.RelatingControl.is_a("IfcActionRequest") or r.RelatingControl.is_a("IfcProjectOrder")):
+                left = [o for o in r.RelatedObjects if o != copy]
+                if left:
+                    r.RelatedObjects = left
+                else:
+                    self.m.remove(r)
+
+    def procedures_given(self, op):
+        """create_task's procedures checked: the names of a task's points, in order."""
+        given = op.get("procedures")
+        if given is None:
+            return []
+        if not isinstance(given, (list, tuple)) or len(given) > self.MAX_IDS:
+            raise DataspatiumError("procedures is a list of at most %d names, the points of the task in order" % self.MAX_IDS)
+        names = [str(x if x is not None else "").strip() for x in given]
+        for i, name in enumerate(names):
+            if not name or len(name) > self.IFC_TEXT:
+                raise DataspatiumError("procedures[%d] is a point's name, 1 to %d characters" % (i, self.IFC_TEXT))
+        if names and self.m.schema == "IFC2X3":
+            raise DataspatiumError("procedures are written as IFC4 and later nest them in a task; leave them out, or upgrade the model")
+        return names
+
+    def nest_procedures(self, task, names):
+        """The points of a task: an IfcProcedure of each name nested in it, in order."""
+        if names:
+            made = [self.root("IfcProcedure", name) for name in names]
+            self.relate("IfcRelNests", task, "RelatingObject", "RelatedObjects", made)
+            for p in made:
+                self.register(p, ref=False)
+
+
 class _References:
     """The further storeys and other spatial elements an element belongs to beside the one it is contained in
     (IfcRelReferencedInSpatialStructure), 1.74.0, catalogue 1.64.0."""
@@ -23325,7 +23468,7 @@ class _Created(list):
         return self._of.get(i, ())
 
 
-class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _WallPieces, _NestedHeld, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Alignments, _SecondBoundaries, _Structures, _Resources, _Objectives, _Layers, _FaceStyles, _Pipes, _Networks, _Insulation, _Takeovers, _Framing, _Rebars, _RoomFinishes, _RoomParts, _Earthworks, _Grading, _Leaders, _DrawingAxes, _Pictures, _PlanSymbols, _Arrays, _Wholes, _Alike, _References, _ServiceLives, _SlabSplits):
+class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _WallPieces, _NestedHeld, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Alignments, _SecondBoundaries, _Structures, _Resources, _Objectives, _Layers, _FaceStyles, _Pipes, _Networks, _Insulation, _Takeovers, _Framing, _Rebars, _RoomFinishes, _RoomParts, _Earthworks, _Grading, _Leaders, _DrawingAxes, _Pictures, _PlanSymbols, _Arrays, _Wholes, _Alike, _Requests, _References, _ServiceLives, _SlabSplits):
     """Applies a change set to an IfcOpenShell model and reports what it created, changed and deleted.
 
     The operations are the form "dataspatium-tools/1", which Dataregium takes in a change proposal as well; new operations and fields
@@ -24569,9 +24712,17 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             Status gets DEMOLISH or NEW with it.
         create_elements repeats create_annotation too, such as a surveyor's points with a name each.
         a sectioned solid that varies along its line has the area of its surfaces, and a pavement that of its upper side.
+
+    Since 1.131.0 (catalogue 1.112.0):
+        create_action_request {name, identification, description, long_description, predefined_type, status, ids}: something asked for,
+            such as a fault reported in a room, as an IfcActionRequest that controls what it is about.
+        create_project_order {name, identification, description, long_description, predefined_type, status, ids, requests, tasks}: an
+            order for work, such as a maintenance work order, as an IfcProjectOrder that answers requests and controls its tasks.
+        create_task {procedures}: the points of the task, each an IfcProcedure nested in it, which remove_phase and copy_work_schedule take.
+        split_along divides a marking that reaches across a cut, instead of leaving it whole with one of the parts.
     """
 
-    CREATES = ("create_wall", "fill_wall_opening", "create_line", "create_annotation", "create_surface_feature", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "create_pavement", "split_along", "create_surface_layer", "array_along", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
+    CREATES = ("create_wall", "fill_wall_opening", "create_line", "create_annotation", "create_surface_feature", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "create_pavement", "split_along", "create_surface_layer", "array_along", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification", "create_action_request", "create_project_order")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
@@ -29704,6 +29855,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             self.m.remove(r)
         self.unshare_drawings(copy)
         self.unposition(copy)  # a copy lies elsewhere than where the alignment places its original (1.102.0)
+        self.unreport(copy)
         self.share_phases(e, copy)
         return copy
 
@@ -40247,11 +40399,11 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         while todo:
             t = todo.pop()
             going.append(t)
-            todo += [o for o in self.nested_under(t, "IfcTask") if o not in going]
+            todo += [o for o in self.nested_under(t, "IfcProcess") if o not in going]  # its points too
         for t in going:
             for e in [o for r in (getattr(t, "OperatesOn", None) or ()) for o in r.RelatedObjects]:
                 self.touch(e)
-            time_ = self.old_time(t)[1] if self.m.schema == "IFC2X3" else t.TaskTime
+            time_ = None if not t.is_a("IfcTask") else self.old_time(t)[1] if self.m.schema == "IFC2X3" else t.TaskTime
             history = t.OwnerHistory
             self.detach(t)
             self.deleted.append(self.record(t))

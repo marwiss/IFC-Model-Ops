@@ -277,7 +277,7 @@ MAKES = {"define_type": "type", "append_type": "type", "lift_type": "type", "def
          "create_work_calendar": "calendar", "create_alignment": "alignment",
          "create_structural_model": "structural_model", "create_structural_connection": "node", "create_structural_member": "member",
          "create_load_group": "load_group", "create_structural_load": "load", "create_resource": "resource", "create_objective": "objective",
-         "add_classification": "classification"}
+         "add_classification": "classification", "create_action_request": "request", "create_project_order": "order"}
 # The kinds a ref may name, by field, and by operation and field where the operation takes fewer or more.
 TAKES = {"type": ("type",)}
 TAKES_BY_OPERATION = {("cut_terrain", "id"): ("terrain",), ("grade_terrain", "id"): ("terrain",), ("grade_terrain", "alignment"): ("alignment",), ("copy_building", "id"): ("building",), ("create_existing_building", "building"): ("building",), ("set_reference_designation", "designations.id"): ("type", "element", "terrain", "building"),
@@ -292,6 +292,8 @@ TAKES_BY_OPERATION = {("cut_terrain", "id"): ("terrain",), ("grade_terrain", "id
                       ("create_group", "spatial"): ("site", "building", "spatial"), ("create_group", "origin_port"): ("port",),
                       ("create_port", "element"): ("element",), ("connect_ports", "port"): ("port",), ("connect_ports", "other"): ("port",),
                       ("connect_ports", "realizing_element"): ("element",), ("edit_port", "port"): ("port",), ("set_port_sizes", "ids"): ("element", "port"), ("change_group_class", "ids"): ("group",),
+                      **{(op, "ids"): ("element", "terrain", "spatial", "group", "building", "site", "storey") for op in ("create_action_request", "create_project_order")},
+                      ("create_project_order", "requests"): ("request",), ("create_project_order", "tasks"): ("phase",),
                       ("create_task", "schedule"): ("schedule",), ("create_task", "parent"): ("phase",), ("create_task", "after"): ("phase",),
                       ("set_task_time", "task"): ("phase",), ("link_tasks", "from"): ("phase",), ("link_tasks", "to"): ("phase",),
                       ("edit_property_line", "id"): ("annotation",), ("create_property_line", "boundary"): ("annotation",), ("edit_property_line", "boundary"): ("annotation",),
