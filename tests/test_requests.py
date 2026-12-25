@@ -6,7 +6,7 @@
 import unittest
 
 from test_core import rule_errors
-from test_planning import HAS_IFCOPENSHELL, SCHEMAS, Case
+from test_planning import HAS_IFCOPENSHELL, SCHEMAS, Case, core
 
 WALL = {"tool": "create_wall", "storey": "Plan 1", "name": "Wall", "start": [0, 0], "end": [4, 0], "height": 2.5, "thickness": 0.2}
 PLAN = {"tool": "create_work_schedule", "name": "Upkeep", "identification": "MAINTENANCE", "predefined_type": "PLANNED"}
@@ -108,6 +108,72 @@ class RequestTest(Case):
                     if cls in ("IfcWall", "IfcSlab"):
                         cs.apply([{"tool": "copy_elements", "ids": [e.GlobalId], "dx": 0, "dy": 50}])
                         self.assertEqual({x.id() for x in self.controlled(o)}, pieces, "a copy is not reported")
+
+    CORNERS = [[0, 10], [8, 10], [8, 14], [0, 14]]
+    ROOM = [dict(WALL, start=a, end=b) for a, b in zip(CORNERS, CORNERS[1:] + CORNERS[:1])] + [{"tool": "create_spaces", "storey": "Plan 1", "rooms": None, "height": 2.4}]
+    PART_ROOM = dict(WALL, start=[3, 10], end=[3, 14])
+
+    def test_what_a_divided_room_is_under(self):
+        """Both rooms are under what the room that was divided was under, in the three schemas, and the new one gets no properties of the old (1.132.0)."""
+        import ifcopenshell.guid
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs = self.start(schema, self.ROOM)
+                space, old = model.by_type("IfcSpace")[0], schema == "IFC2X3"
+                history = {"OwnerHistory": model.by_type("IfcOwnerHistory")[0]} if old else {}
+
+                def root(cls, **more):
+                    return model.create_entity(cls, GlobalId=ifcopenshell.guid.new(), **history, **more)
+                rels = []
+                for rel, key, cls, more in (("IfcRelAssignsToControl", "RelatingControl", "IfcCostItem", {}), ("IfcRelAssignsToControl", "RelatingControl", "IfcPermit", {"PermitID": "1"} if old else {}),
+                                            ("IfcRelAssignsToControl", "RelatingControl", "IfcPerformanceHistory", {"LifeCyclePhase": "Use"}),
+                                            ("IfcRelAssignsToProcess", "RelatingProcess", "IfcTask", {"IsMilestone": False, **({"TaskId": "1"} if old else {})}), ("IfcRelAssignsToGroup", "RelatingGroup", "IfcGroup", {}),
+                                            ("IfcRelAssignsToGroup", "RelatingGroup", "IfcZone", {}), ("IfcRelAssignsToGroup", "RelatingGroup", "IfcSystem", {}),
+                                            ("IfcRelAssignsToActor", "RelatingActor", "IfcActor", {"TheActor": model.create_entity("IfcOrganization", Name="Example Ltd")})):
+                    rels.append(root(rel, RelatedObjects=[space], **{key: root(cls, Name=cls, **more)}))
+                rels.append(root("IfcRelAssociatesClassification", RelatedObjects=[space], RelatingClassification=model.create_entity("IfcClassificationReference", Name="Office")))
+                rels.append(root("IfcRelAssociatesDocument", RelatedObjects=[space], RelatingDocument=model.create_entity("IfcDocumentReference", Name="Room form")))
+                rels.append(root("IfcRelAssociatesConstraint", RelatedObjects=[space], RelatingConstraint=model.create_entity("IfcObjective", Name="Sound", ConstraintGrade="HARD", ObjectiveQualifier="REQUIREMENT"),
+                                 **({"Intent": "Requirement"} if old else {})))
+                services = root("IfcRelServicesBuildings", RelatingSystem=model.by_type("IfcSystem")[-1], RelatedBuildings=[space])
+                cs.apply([{"tool": "set_properties", "ids": [space.GlobalId], "pset": "Pset_SpaceCommon", "properties": {"Reference": "R1"}}])
+                cs.apply([self.PART_ROOM, {"tool": "split_space", "id": space.GlobalId, "rooms": None}])
+                [new] = [s for s in model.by_type("IfcSpace") if s != space]
+                for r in rels:
+                    self.assertEqual(list(r.RelatedObjects), [space, new], r.is_a())
+                self.assertEqual(list(services.RelatedBuildings), [space, new])
+                self.assertNotIn("Reference", str([p.Name for r in new.IsDefinedBy if r.is_a("IfcRelDefinesByProperties") and r.RelatingPropertyDefinition.is_a("IfcPropertySet") for p in r.RelatingPropertyDefinition.HasProperties]))
+                self.assertEqual(rule_errors(model), [])
+
+    def test_the_costs_of_a_divided_element(self):
+        """A cost item that follows a quantity follows it on every piece, so that its sum stays; one that would be counted twice stays with the first (1.132.0)."""
+        slab = {"tool": "create_slab", "storey": "Plan 1", "outline": self.CORNERS, "thickness": 0.2}
+        cases = ((([WALL], "IfcWall", "GrossSideArea", 10.0), lambda i: [{"tool": "split_wall", "id": i, "at": 1}]), (([WALL], "IfcWall", "Height", 2.5), lambda i: [{"tool": "split_wall", "id": i, "at": 1}]),
+                 (([slab], "IfcSlab", "GrossArea", 32.0), lambda i: [{"tool": "split_slab", "id": i, "line": [[3, 9], [3, 15]]}]),
+                 ((self.ROOM, "IfcSpace", "NetFloorArea", None), lambda i: [self.PART_ROOM, {"tool": "split_space", "id": i, "rooms": None}]),
+                 ((self.ROOM, "IfcSpace", "Height", 2.4), lambda i: [self.PART_ROOM, {"tool": "split_space", "id": i, "rooms": None}]))
+        for schema in ("IFC4", "IFC4X3_ADD2"):
+            for (steps, cls, name, whole), divide in cases:
+                with self.subTest(schema=schema, cls=cls, name=name):
+                    model, cs = self.start(schema, steps)
+                    e = model.by_type(cls)[0]
+                    cs.apply([{"tool": "create_cost_schedule", "name": "Estimate"}, {"tool": "create_cost_item", "schedule": "Estimate", "name": "Item"}, {"tool": "assign_cost", "item": "Item", "ids": [e.GlobalId], "quantity_name": name}])
+                    cs.finish()
+                    [item] = model.by_type("IfcCostItem")
+                    was = sum(q[3] for q in item.CostQuantities)
+                    if whole:
+                        self.assertAlmostEqual(was, whole, 6)
+                    before, cs = {x.id() for x in model.by_type(cls)}, core.ChangeSet(model)
+                    cs.apply(divide(e.GlobalId))
+                    cs.finish()
+                    [piece] = [x for x in model.by_type(cls) if x.id() not in before]
+                    said = [n for n in cs.notes if "twice" in n]
+                    if name == "Height":
+                        self.assertEqual((sum(q[3] for q in item.CostQuantities), self.controlled(item), len(said)), (was, [e], 1))
+                    else:
+                        self.assertEqual((len(item.CostQuantities), self.controlled(item), said), (2, [e, piece], []))
+                        self.assertAlmostEqual(sum(q[3] for q in item.CostQuantities), was - (0.76 if cls == "IfcSpace" else 0), 6)
+                    self.assertEqual(rule_errors(model), [])
 
     def test_ifc2x3(self):
         """IFC2X3 has a request and an order with an identification of their own, and says what it lacks."""

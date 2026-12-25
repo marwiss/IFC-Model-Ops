@@ -117,6 +117,35 @@ class MiddleTest(unittest.TestCase):
                             self.assertEqual(rooms_of(model, window), [room])
                             self.assertEqual(rule_errors(model), [])
 
+    def test_a_wall_changed_before(self):
+        """A window that moves in a later change than its wall, which was bent or moved a little, bounds the room it then stands in and no other (P-2628)."""
+        changes = ({"through": [4, -0.08]}, {"start": [0, -0.04], "end": [8, -0.04]})
+        for schema in SCHEMAS:
+            for how, first, then, room in self.CASES + (("middle", 1, 5.5, 2), ("middle", 5.5, 2.92, 1)):
+                for change in changes:
+                    with self.subTest(schema=schema, how=how, then=then, change=change):
+                        model = two_rooms(schema, first)
+                        window, wall = model.by_type("IfcWindow")[0], model.by_type("IfcWall")[0]
+                        placed_elsewhere(model, how)
+                        rooms_as_faces(model)
+                        run(model, dict(change, tool="edit_element", id=wall.GlobalId))
+                        run(model, {"tool": "edit_element", "id": window.GlobalId, "offset": then})
+                        self.assertEqual(rooms_of(model, window), [room])
+                        self.assertEqual(rule_errors(model), [])
+
+    def test_a_wall_that_left_its_rooms(self):
+        """A wall moved so far that the rooms' boundaries to it went: a window that then moves on is not left in the room it stood in (P-2628)."""
+        for schema in SCHEMAS:
+            for then, rooms in ((5.5, []), (1.5, [1])):
+                with self.subTest(schema=schema, then=then):
+                    model = two_rooms(schema, 1)
+                    window, wall = model.by_type("IfcWindow")[0], model.by_type("IfcWall")[0]
+                    rooms_as_faces(model)
+                    run(model, {"tool": "edit_element", "id": wall.GlobalId, "start": [0, -0.09], "end": [8, -0.09]})
+                    self.assertEqual([rooms_of(model, wall), rooms_of(model, window)], [[], [1]])
+                    run(model, {"tool": "edit_element", "id": window.GlobalId, "offset": then})
+                    self.assertEqual(rooms_of(model, window), rooms)
+
 
 class SeveralFillsTest(unittest.TestCase):
     """An opening with several windows, each placed as some program places it: at its left end, in its middle, at its right end, or there and turned round."""

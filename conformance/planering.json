@@ -2084,7 +2084,7 @@
   }
  ],
  "made_with": {
-  "core": "1.131.0",
+  "core": "1.132.0",
   "ifcopenshell": "0.9.0.post1",
   "python": "3.13"
  },
@@ -2124,6 +2124,7 @@
    "IfcRelDefinesByProperties": 85,
    "IfcRelDefinesByType": 2,
    "IfcRelFillsElement": 1,
+   "IfcRelInterferesElements": 1,
    "IfcRelNests": 5,
    "IfcRelSequence": 2,
    "IfcRelSpaceBoundary1stLevel": 3,
@@ -3253,7 +3254,7 @@
      "Qto_WallBaseQuantities.Length": 6.1,
      "Qto_WallBaseQuantities.NetFootPrintArea": 1.22,
      "Qto_WallBaseQuantities.NetSideArea": 16.47,
-     "Qto_WallBaseQuantities.NetVolume": 3.294,
+     "Qto_WallBaseQuantities.NetVolume": 2.902,
      "Qto_WallBaseQuantities.Width": 0.2
     },
     "properties": {}
@@ -4850,6 +4851,12 @@
     17,
     "IfcRelAssociatesMaterial",
     "3dkYc6x4_0h9zsP43r49U2"
+   ],
+   [
+    57,
+    18,
+    "IfcRelInterferesElements",
+    "1w14T4lTQBwRv8xtEPjcnk"
    ],
    [
     58,
