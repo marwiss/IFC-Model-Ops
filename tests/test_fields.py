@@ -50,9 +50,9 @@ class FieldsTest(unittest.TestCase):
         self.assertLessEqual({held["text_length"], held["room_number_length"]}, lengths)
 
     def test_the_approvals_and_categories_are_shortened(self):
-        op = {"tool": "set_approval", "name": "n" * 230, "identifier": None, "status": "s" * 230, "level": None, "description": "d" * 230, "date": None, "ids": [1], "remove": None}
+        op = {"tool": "set_approval", "name": "n" * 230, "identifier": None, "status": "s" * 230, "level": None, "description": "d" * 2100, "date": None, "ids": [1], "remove": None}
         got, notes = self.checked(op)
-        self.assertEqual([len(got[k]) for k in ("name", "status", "description")] + [len(notes)], [230, 200, 200, 2])  # its name finds it
+        self.assertEqual([len(got[k]) for k in ("name", "status", "description")] + [len(notes)], [230, 200, 2000, 2])  # its name finds it
         got, _ = self.checked({"tool": "create_cost_item", "schedule": "S", "parent": None, "name": "N", "values": [{"amount": 1, "category": "c" * 230}]})
         self.assertEqual(len(got["values"][0]["category"]), 200)
 
@@ -86,6 +86,31 @@ class FieldsTest(unittest.TestCase):
                 self.checked(op)
         own = {"tool": "set_properties", "ids": [1], "pset": "Own", "properties": {"Any name": 1}}
         self.assertEqual(self.checked(own), (own, []))  # an object of the model's own names takes any
+
+    @unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
+    def test_a_long_description(self):
+        """P-2689: a description is an IfcText, which is kept whole to 2000 characters and shortened to them with a note."""
+        from test_core import rule_errors
+        from test_shapes import house, run
+        text = " ".join(["Åäö"] * 450)
+        steps = [WALL, {"tool": "set_attributes", "items": [{"id": "new-1", "description": text}]}, {"tool": "edit_storey", "storey": "Plan 1", "description": text}, {"tool": "create_group", "name": "G", "ids": ["new-1"], "description": text},
+                 {"tool": "create_objective", "name": "O", "description": text}, {"tool": "create_task", "name": "T", "description": text}, {"tool": "create_work_schedule", "name": "S", "description": text},
+                 {"tool": "create_phase", "name": "P", "predefined_type": "CONSTRUCTION", "description": text}, {"tool": "set_material", "material": "M", "category": "wood", "description": text},
+                 {"tool": "set_document", "ids": ["new-1"], "name": "D", "identification": "D1", "location": "https://example.org/d", "description": text}, {"tool": "assign_layer", "ids": ["new-1"], "name": "L", "description": text},
+                 {"tool": "set_approval", "name": "A", "identifier": "A1", "status": "Released", "date": "2026-12-25", "description": text, "ids": ["new-1"]}, {"tool": "create_line", "points": [[0, 5, 0], [1, 5, 0]], "name": "Line", "description": text}]
+        before = {"create_task": [{"tool": "create_work_schedule", "name": "S0"}], "set_material": [{"tool": "assign", "ids": ["new-1"], "material": "M", "category": "wood"}]}
+        for schema in ("IFC2X3", "IFC4", "IFC4X3"):
+            for step in steps[1:]:
+                if schema == "IFC2X3" and step["tool"] in ("create_task", "create_work_schedule", "create_phase", "set_material", "set_document"):
+                    continue  # fields or classes that schema lacks
+                with self.subTest(schema, tool=step["tool"]):
+                    model = house(schema)
+                    cs = run(model, WALL, *before.get(step["tool"], ()), step)
+                    self.assertIn(text, [v for e in model for v in e if isinstance(v, str)])
+                    self.assertFalse([n for n in cs.notes if "shortened" in n])
+                    self.assertEqual(rule_errors(model), [])
+        cs = run(house("IFC4"), {"tool": "create_objective", "name": "O", "description": "x" * 2100})
+        self.assertTrue([n for n in cs.notes if "longer than 2000 characters" in n], cs.notes)
 
     def test_lengths(self):
         op = {**WALL, "name": "n" * 230}

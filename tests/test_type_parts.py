@@ -3,6 +3,7 @@
 steel node in two levels with many bolts alike, and a door in an opening, in IFC4 and IFC 4.3."""
 import collections
 import importlib.util
+import math
 import os
 import sys
 import unittest
@@ -156,6 +157,135 @@ class TypePartsTest(unittest.TestCase):
                     self.assertGreater((handle[side][1] - leaf[side][1]) * (1 if side else -1), 0, "the side it opens toward faces the wall's face")
                 self.valid(model)
                 refused(self, model, "made of parts", {"tool": "swap_fill", "id": cs.refs["new-2"].GlobalId, "fill": "window"})
+
+    # -- the type made as one of its occurrences is (P-2636, 1.136.0)
+    def signs(self, schema, count=3):
+        """A sign of a post, a board and a base, its type and `count` occurrences of it in all, turned."""
+        model = house(schema)
+        cs = run(model, piece("IfcMember", "Post", [2, 2], 0, 0.08, 0.08, 3), piece("IfcPlate", "Board", [2, 2.05], 2.3, 0.6, 0.01, 0.6), piece("IfcFooting", "Base", [2, 2], -0.6, 0.4, 0.4, 0.6),
+                 {"tool": "create_assembly", "ids": ["new-1", "new-2", "new-3"], "name": "Sign"}, {"tool": "define_type_from_element", "id": "new-4", "name": "Sign A"})
+        t = cs.refs["new-5"].GlobalId
+        cs2 = run(model, *({"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcElementAssembly", "name": "Sign %d" % i, "type": t, "at": [10 * i, 1], "z": 0.5, "rotation": 30 * i} for i in range(1, count)))
+        return model, cs.refs["new-5"], [cs.refs["new-4"]] + [cs2.refs["new-%d" % i] for i in range(1, count)]
+
+    @staticmethod
+    def part(e, name):
+        return next(p for p in parts(e) if p.Name == name)
+
+    @staticmethod
+    def move(e, dx=0, dy=0, dz=0):
+        return {"tool": "transform_elements", "ids": [e.GlobalId], "dx": dx, "dy": dy, "dz": dz}
+
+    @staticmethod
+    def update(e):
+        return {"tool": "update_type_from_element", "id": e.GlobalId}
+
+    def tied(self, model, t):
+        """Each part of the type is tied to one part at most of each occurrence, of its name's kind and type."""
+        for h in parts(t):
+            for p in [p for r in h.Declares for p in r.RelatedObjects]:
+                self.assertEqual(el.get_type(p), el.get_type(h))
+
+    def test_the_others_follow(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, t, (a, b, c) = self.signs(schema)
+                guids = {p.GlobalId for e in (a, b, c) for p in parts(e)}
+                cs = run(model, self.move(self.part(a, "Board"), dz=-0.5), piece("IfcPlate", "Small board", [2, 2.05], 1.2, 0.3, 0.01, 0.2), {"tool": "add_to_assembly", "whole": a.GlobalId, "ids": ["new-1"]},
+                         {"tool": "delete_elements", "ids": [self.part(a, "Base").GlobalId], "confirm": True})
+                facts = core.ChangeSet(model).type_update_facts(a.GlobalId)
+                self.assertEqual((facts["occurrences"], facts["follow"], facts["moved"], facts["removed"], facts["added"], facts["kept"], facts["untied"]), (2, 2, ["Board"], ["Base"], ["Small board"], [], []))
+                self.assertEqual(len(parts(t)), 3, "asking changes nothing")
+                cs = run(model, self.update(a))
+                self.assertIn("2 of its 2 other occurrences follow", " ".join(cs.notes))
+                self.assertEqual([p.Name for p in parts(t)], ["Post", "Board", "Small board"])
+                for e in (b, c):
+                    self.assertEqual(sorted(p.Name for p in parts(e)), ["Board", "Post", "Small board"])
+                    self.assertAlmostEqual(volume(e), volume(a), 6)
+                    self.assertAlmostEqual(box(self.part(e, "Board"))[0][2], 0.5 + 1.8, 6)
+                    self.assertEqual({p.GlobalId for p in parts(e)} & guids, {self.part(e, n).GlobalId for n in ("Post", "Board")}, "what stays keeps its GlobalId")
+                self.assertEqual(len(model.by_type("IfcExtrudedAreaSolid")), 4)
+                self.tied(model, t)
+                self.valid(model)
+                refused(self, model, "is as its type 'Sign A' already", self.update(b))
+                cs = run(model, {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcElementAssembly", "name": "New", "type": t.GlobalId, "at": [2, 2], "z": 0})
+                self.alike(a, cs.refs["new-1"])
+
+    def test_what_is_an_occurrences_own_stays(self):
+        model, t, (a, b, c, d) = self.signs("IFC4X3", 4)
+        run(model, self.move(self.part(b, "Board"), dx=0.2), {"tool": "delete_elements", "ids": [self.part(c, "Board").GlobalId], "confirm": True},
+            {"tool": "set_properties", "ids": [self.part(d, "Base").GlobalId], "pset": "Condition", "properties": {"Cracked": True}})
+        run(model, self.move(self.part(a, "Board"), dz=-0.5), self.move(self.part(a, "Post"), dx=0.1), {"tool": "delete_elements", "ids": [self.part(a, "Base").GlobalId], "confirm": True})
+        was = box(self.part(b, "Board"))
+        facts = core.ChangeSet(model).type_update_facts(a.GlobalId)
+        self.assertEqual(sorted((x["occurrence"], x["name"], x["why"]) for x in facts["kept"]), sorted([(b.GlobalId, "Board", "place"), (c.GlobalId, "Board", "missing"), (d.GlobalId, "Base", "own")]))
+        cs = run(model, self.update(a))
+        self.assertTrue(any(n.startswith("3 parts are kept") for n in cs.notes), cs.notes)
+        self.assertEqual(box(self.part(b, "Board")), was)
+        self.assertEqual([sorted(p.Name for p in parts(e)) for e in (b, c, d)], [["Board", "Post"], ["Post"], ["Base", "Board", "Post"]])
+        self.assertAlmostEqual(box(self.part(d, "Board"))[0][2], 0.5 + 1.8, 6)
+        self.assertFalse(self.part(d, "Base").IsDeclaredBy, "a part the type no longer has is the occurrence's alone")
+        self.tied(model, t)
+        self.valid(model)
+        run(model, self.move(self.part(a, "Post"), dx=0.1), self.update(a))
+        self.assertEqual(sorted(p.Name for p in parts(d)), ["Base", "Board", "Post"])
+
+    def test_a_plate_in_a_node(self):
+        """Two levels: a bolt that moves in one plate is told of when the node is named, and follows in every plate when the plate is."""
+        model = house("IFC4")
+        steps = [piece("IfcPlate", "Gusset", [1, 1], 1, 0.3, 0.02, 0.4), piece("IfcMechanicalFastener", "Bolt", [0.9, 1], 1.1, 0.02, 0.06, 0.02), {"tool": "create_assembly", "ids": ["new-1", "new-2"], "name": "Plate"},
+                 piece("IfcPlate", "Gusset", [2, 1], 1, 0.3, 0.02, 0.4), piece("IfcMechanicalFastener", "Bolt", [1.9, 1], 1.1, 0.02, 0.06, 0.02), {"tool": "create_assembly", "ids": ["new-4", "new-5"], "name": "Plate"}]
+        cs = run(model, *steps, {"tool": "create_assembly", "ids": ["new-3", "new-6"], "name": "Node"}, {"tool": "define_type_from_element", "id": "new-7", "name": "Node 1"})
+        node, t = cs.refs["new-7"], cs.refs["new-8"]
+        other = run(model, {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcElementAssembly", "name": "Node B", "type": t.GlobalId, "at": [6, 6], "z": 2, "rotation": 45}).refs["new-1"]
+        plate = parts(node)[0]
+        run(model, self.move(self.part(plate, "Bolt"), dz=0.1))
+        refused(self, model, "name that part instead", self.update(node))
+        cs = run(model, self.update(plate))
+        self.assertIn("3 of its 3 other occurrences follow", " ".join(cs.notes))
+        heights = [round(box(self.part(p, "Bolt"))[0][2] - box(self.part(p, "Gusset"))[0][2], 6) for e in (node, other) for p in parts(e)]
+        self.assertEqual(heights, [0.2] * 4)
+        self.valid(model)
+        run(model, self.move(parts(node)[1], dx=0.5), self.update(node))  # a whole part moves with what is in it
+        self.assertAlmostEqual(math.dist(*[[sum(c) / 2 for c in zip(*box(self.part(p, "Gusset")))] for p in parts(other)]), 1.5, 2)
+        self.valid(model)
+
+    def test_another_type_for_a_part(self):
+        model, t, (a, b, c) = self.signs("IFC4X3")
+        cs = run(model, piece("IfcPlate", "Round board", [2, 2.05], 2.3, 0.5, 0.02, 0.5), {"tool": "define_type_from_element", "id": "new-1", "name": "Round"},
+                 {"tool": "delete_elements", "ids": [self.part(a, "Board").GlobalId], "confirm": True}, {"tool": "add_to_assembly", "whole": a.GlobalId, "ids": ["new-1"]}, self.update(a))
+        self.assertIn("1 parts removed, 1 parts added", " ".join(cs.notes))
+        for e in (b, c):
+            self.assertEqual(sorted(p.Name for p in parts(e)), ["Base", "Post", "Round board"])
+            self.assertAlmostEqual(volume(e), volume(a), 6)
+        self.valid(model)
+
+    def test_what_a_type_cannot_follow(self):
+        model, t, (a, b, c) = self.signs("IFC4X3")
+        cs = run(model, piece("IfcMember", "Pole", [5, 5], 0, 0.1, 0.1, 3), wall((0, 0), (4, 0)))
+        refused(self, model, "has no type", self.update(cs.refs["new-1"]))
+        run(model, {"tool": "define_type_from_element", "id": cs.refs["new-1"].GlobalId, "name": "Pole"})
+        refused(self, model, "not made of parts", self.update(cs.refs["new-1"]))
+        refused(self, model, "not an occurrence", {"tool": "update_type_from_element", "id": t.GlobalId})
+        run(model, {"tool": "add_to_assembly", "whole": a.GlobalId, "ids": [b.GlobalId]})
+        before = model.to_string()
+        refused(self, model, "cannot be a part of itself", self.update(a))
+        self.assertEqual(model.to_string(), before, "nothing is written of what is refused")
+
+    def test_a_door_keeps_its_size(self):
+        model = house("IFC4X3")
+        cs = run(model, piece("IfcBuildingElementProxy", "Frame left", [0.025, 9], 0, 0.05, 0.1, 2.1), piece("IfcBuildingElementProxy", "Leaf", [0.475, 9], 0, 0.85, 0.05, 2.05),
+                 piece("IfcDiscreteAccessory", "Handle", [0.85, 9.05], 1, 0.12, 0.05, 0.02), piece("IfcBuildingElementProxy", "Frame right", [0.925, 9], 0, 0.05, 0.1, 2.1),
+                 {"tool": "create_assembly", "ids": ["new-1", "new-2", "new-3", "new-4"], "name": "Door"}, {"tool": "change_class", "ids": ["new-5"], "ifc_class": "IfcDoor", "predefined_type": "DOOR"})
+        door = model.by_type("IfcDoor")[0]
+        t = run(model, {"tool": "define_type_from_element", "id": door.GlobalId, "name": "D"}).refs["new-1"]
+        cs = run(model, wall((0, 0), (6, 0)), {"tool": "create_opening", "wall_id": "new-1", "offset": 2, "sill": 0, "type": t.GlobalId, "name": "Door 1"})
+        other = cs.refs["new-2"]
+        run(model, self.move(self.part(door, "Handle"), dz=0.1), self.update(door))
+        self.assertAlmostEqual(box(self.part(other, "Handle"))[0][2], 1.1, 6)
+        self.valid(model)
+        run(model, self.move(self.part(door, "Frame right"), dx=0.1))
+        refused(self, model, "no longer fill its 0.95 x 2.1 m", self.update(door))
 
     def test_what_a_type_cannot_hold(self):
         model = house("IFC4X3")
