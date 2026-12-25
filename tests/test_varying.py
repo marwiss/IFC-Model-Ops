@@ -99,6 +99,75 @@ class VaryingTest(Case):
         self.assertAlmostEqual(q["Depth"] * cs.scale, 1.0, 6)
         self.assertAlmostEqual(q["GrossVolume"], sum(self.qto(cs, cs.refs[r])["GrossVolume"] for r in ("new-2", "new-3")), 6)
 
+    def surface(self, sections, line, sides, n=1500):
+        """The area of some sides of a level road drawn on a straight line and then in an arc to the left, by many small triangles in space."""
+        import math
+
+        def place(d, y, z):
+            r = line(d)
+            return (d, y, z) if not r else (60 + (r - y) * math.sin((d - 60) / r), r - (r - y) * math.cos((d - 60) / r), z)
+        out = 0.0
+        for a, b in zip(sections, sections[1:]):
+            for i in range(n):
+                near, far = ([place(a["distance"] + (b["distance"] - a["distance"]) * t, *[p + (q - p) * t for p, q in zip(v, w)]) for v, w in zip(a["outline"], b["outline"])]
+                             for t in (i / n, (i + 1) / n))
+                for k in sides:
+                    j = (k + 1) % len(near)
+                    for p, q, r in ((near[k], near[j], far[k]), (far[j], far[k], near[j])):
+                        u, v = [y - x for x, y in zip(p, q)], [y - x for x, y in zip(p, r)]
+                        out += math.hypot(u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]) / 2
+        return out
+
+    def test_the_area_of_the_surfaces(self):
+        """1.129.0: the sides of what changes along the line, and the upper surface of a pavement, which no slope at its edge is a part of."""
+        import ifcopenshell.util.element as el
+        beam = layer(name="Beam")
+        beam.update(ifc_class="IfcBeam", predefined_type=None)
+        sloped = [{"distance": s["distance"], "outline": [[-5.5, s["outline"][0][1] - 0.5], *[[x, y - 0.5] for x, y in s["outline"][:3]], [5.5, s["outline"][2][1] - 0.5]] +
+                   [[x, y - 0.5] for x, y in s["outline"][3:]]} for s in SECTIONS]
+        model, cs = self.start("IFC4X3_ADD2", [LINE, layer(), beam, layer(sloped, "Under"), {"tool": "create_pavement", "ids": ["new-2", "new-4"], "name": "Road"}])
+        cs.base_quantities()
+        bend = lambda d: 100.0 if d > 60 else 0  # noqa: E731
+        q = el.get_psets(cs.refs["new-3"], qtos_only=True)["Qto_BeamBaseQuantities"]
+        side = self.surface(SECTIONS, bend, range(6))
+        self.assertLess(abs(q["OuterSurfaceArea"] / side - 1), 1e-5)
+        self.assertAlmostEqual(q["GrossSurfaceArea"] - q["OuterSurfaceArea"], 2 * 6 * 0.5, 6)
+        self.assertEqual(q["NetSurfaceArea"], q["GrossSurfaceArea"])
+        q = el.get_psets(cs.refs["new-5"], qtos_only=True)["Qto_PavementBaseQuantities"]
+        top = self.surface(SECTIONS, bend, (3, 4))
+        self.assertLess(abs(q["GrossArea"] / top - 1), 1e-5)
+        self.assertEqual(q["NetArea"], q["GrossArea"])
+        self.assertAlmostEqual(cs.upper_surface(cs.refs["new-4"]) / top, 1, 2, "the slopes at the edges of the layer below are not of its surface")
+        # A layer that is not as thick everywhere has no such area, and what the set said is taken away with a note.
+        uneven = [dict(s, outline=[[x, y * (1.2 if i < 3 else 1)] for i, (x, y) in enumerate(s["outline"])]) for s in SECTIONS]
+        cs.apply([{"tool": "edit_sections", "id": "new-2", "sections": uneven}])
+        cs.base_quantities()
+        q = el.get_psets(cs.refs["new-5"], qtos_only=True)["Qto_PavementBaseQuantities"]
+        self.assertFalse({"GrossArea", "NetArea", "Depth"} & set(q), q)
+        self.assertTrue(any("GrossArea" in x and "old shape" in x for x in cs.notes), cs.notes)
+        self.assertIn("GrossVolume", q)
+        self.assertEqual((cs.findings()[1], rule_errors(model)), (0, []))
+
+    def test_areas_as_one_that_does_not_change(self):
+        """Sections that all are alike have the areas of the profile swept, in a slope with a transition and past a corner."""
+        import ifcopenshell.util.element as el
+        rise = [{"type": "gradient", "length": 30, "start_gradient": 0.05}, {"type": "parabola", "length": 60, "end_gradient": -0.05}, {"type": "gradient", "length": None}]
+        for plan in ([{"type": "line", "length": 30}, {"type": "clothoid", "length": 40, "end_radius": -60}, {"type": "arc", "length": 40, "start_radius": -60}],
+                     [{"type": "line", "length": 50}, {"type": "line", "length": 60, "turn": 30}]):
+            plain = layer(None, "Plain", offset_lateral=2, offset_vertical=-1, to=110)
+            plain["shape"]["outline"] = across(3, 4)
+            plain["shape"]["alignment"].pop("sections")
+            plain["shape"]["alignment"]["from"] = 0
+            varies = layer([{"distance": d, "outline": across(3, 4)} for d in (0, 45, 110)], offset_lateral=2, offset_vertical=-1)
+            for x in (plain, varies):
+                x.update(ifc_class="IfcBeam", predefined_type=None)
+            model, cs = self.start("IFC4X3_ADD2", [dict(LINE, horizontal=plan, vertical=rise), varies, plain])
+            cs.base_quantities()
+            a, b = (el.get_psets(cs.refs[r], qtos_only=True)["Qto_BeamBaseQuantities"] for r in ("new-2", "new-3"))
+            for k in ("OuterSurfaceArea", "GrossSurfaceArea", "NetSurfaceArea"):
+                self.assertLess(abs(a[k] / b[k] - 1), 5e-6, (k, len(plan)))
+            self.assertLess(abs(cs.upper_surface(cs.refs["new-2"]) / cs.upper_surface(cs.refs["new-3"]) - 1), 5e-6, "the way of one that stays the same is counted by chords of half a metre")
+
     def test_cut_by_split_along(self):
         model, cs = self.start("IFC4X3_ADD2", [LINE, layer()])
         whole = self.qto(cs, cs.refs["new-2"])["GrossVolume"]

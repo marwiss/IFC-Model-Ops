@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.110.0",
+  "catalogue": "1.111.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -375,7 +375,7 @@
     "repeated_operations": {
       "values": [
         "create_wall", "create_opening", "create_slab", "create_slab_opening", "create_element",
-        "create_separation_line", "create_geographic_element", "create_property_line",
+        "create_separation_line", "create_geographic_element", "create_annotation", "create_property_line",
         "create_existing_building", "create_dimension", "create_port", "connect_ports"
       ],
       "where": "create_elements: operation, the operations that make one thing with one ref, and connect_ports, which gives none"
@@ -10684,7 +10684,7 @@
       "ref": "per_item",
       "server": true,
       "summary": "Make many walls, openings, columns, slabs or the like in one step.",
-      "description": "Make up to max_ids elements of one create operation in one step, such as the walls of a storey read from a drawing, a grid's columns or the openings of a facade: a change set holds max_steps steps, and this is one. operation is the create operation repeated. common holds the fields all of them have, and items one object an element with its own; a field an item gives, also as null, goes before common's. Together they are a step of that operation, held to that operation's own schema and limits, where a required field that may be null and that neither gives is null. Since catalogue 1.77.0 also create_port, and connect_ports, whose items give no ref. The items are made in order and each gives one ref, in the items' order, so an item may name the ref of an earlier one. An item that cannot be made refuses the whole step, and with it the change set: nothing is left half made, and the message names the item by its place in items, counted from 0.",
+      "description": "Make up to max_ids elements of one create operation in one step, such as the walls of a storey read from a drawing, a grid's columns or the openings of a facade: a change set holds max_steps steps, and this is one. operation is the create operation repeated. common holds the fields all of them have, and items one object an element with its own; a field an item gives, also as null, goes before common's. Together they are a step of that operation, held to that operation's own schema and limits, where a required field that may be null and that neither gives is null. Since catalogue 1.77.0 also create_port, and connect_ports, whose items give no ref. Since 1.111.0 also create_annotation, such as a surveyor's points with a name each. The items are made in order and each gives one ref, in the items' order, so an item may name the ref of an earlier one. An item that cannot be made refuses the whole step, and with it the change set: nothing is left half made, and the message names the item by its place in items, counted from 0.",
       "operation": {
         "type": "object",
         "description": "common and items[n] together are a step of operation without tool: check them against that operation's schema.",
@@ -10694,7 +10694,7 @@
             "type": "string",
             "enum": [
               "create_wall", "create_opening", "create_slab", "create_slab_opening", "create_element",
-              "create_separation_line", "create_geographic_element", "create_property_line",
+              "create_separation_line", "create_geographic_element", "create_annotation", "create_property_line",
               "create_existing_building", "create_dimension", "create_port", "connect_ports"
             ],
             "x-enum": "repeated_operations"
@@ -10717,7 +10717,7 @@
             "type": "string",
             "enum": [
               "create_wall", "create_opening", "create_slab", "create_slab_opening", "create_element",
-              "create_separation_line", "create_geographic_element", "create_property_line",
+              "create_separation_line", "create_geographic_element", "create_annotation", "create_property_line",
               "create_existing_building", "create_dimension", "create_port", "connect_ports"
             ],
             "x-enum": "repeated_operations"

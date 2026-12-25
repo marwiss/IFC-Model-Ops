@@ -7003,7 +7003,7 @@ class _Actors:
 class _Many:
     """create_elements, one step for what would be a step an element, and the rooms create_spaces draws from an outline."""
     # The operations a step may repeat: each makes one element with one ref, so that the n-th item's ref is the step's n-th.
-    REPEATED = ("create_wall", "create_opening", "create_slab", "create_slab_opening", "create_element", "create_separation_line", "create_geographic_element",
+    REPEATED = ("create_wall", "create_opening", "create_slab", "create_slab_opening", "create_element", "create_separation_line", "create_geographic_element", "create_annotation",
                 "create_property_line", "create_existing_building", "create_dimension", "create_port", "connect_ports")
 
     def op_create_elements(self, op):
@@ -13011,6 +13011,9 @@ class _Alignments:
         name, method = next(((n, m) for c, n, m in self.QUANTITIES if e.is_a(c)), (None, None))
         if name is None:
             return
+        whole = self.whole_of(e) if e.is_a("IfcCourse") else None
+        if whole is not None and whole.is_a("IfcPavement"):  # counted when its other courses are drawn too (base_quantities)
+            self.wholes_anew.add(whole.id())
         now = {k.lower() for k in self.qto_props(name, getattr(self, method)(e) or {})} | {k.lower() for k in given}
         for rel in self.qto_rels(e, name):
             old = [q.Name for q in rel.RelatingPropertyDefinition.Quantities or () if q.Name.lower() not in now]
@@ -13108,10 +13111,11 @@ class _Alignments:
         if swept.get("sections"):
             if self.swept_mitres(line, swept)[1]:
                 return values
-            volume = self.varying_volume(line, swept)
-            values["GrossVolume"] = ("volume", volume)
+            volume, side = self.varying_volume(line, swept), sum(self.side_areas(line, swept)[0])
+            whole = side + sum(self.section_area(swept, d) for d in (swept["from"], swept["to"]))
+            values.update(OuterSurfaceArea=("area", side), GrossSurfaceArea=("area", whole), GrossVolume=("volume", volume))
             if not (getattr(e, "HasOpenings", None) or ()):
-                values["NetVolume"] = ("volume", volume)
+                values.update(NetSurfaceArea=("area", whole), NetVolume=("volume", volume))
             return values
         if profile.is_a() == "IfcRectangleProfileDef" and (profile.Position is None or profile.Position.RefDirection is None):
             values.update(Width=("length", float(profile.XDim) * s), Depth=("length", float(profile.YDim) * s))
@@ -13164,6 +13168,123 @@ class _Alignments:
             total += sum((w - x - y) * h for w, x, y, h in zip(whole, before, after, held(d)))
         return abs(total)
 
+    def section_area(self, swept, d):
+        """The area in m² of the section at d of a shape that changes along its line, its holes taken away."""
+        first, *holes = [abs(_cs_signed(r)) for r in self.section_at(swept, d)]
+        return (first - sum(holes)) * self.scale ** 2
+
+    def side_areas(self, line, swept):
+        """The area in m² of each side of a profile swept along a line, by its rings and their corners: [[from the corner to the next]], the
+        rings those of profile_rings, or of section_at where the section changes. A side of a profile that stays the same is as long as
+        the way of its middle; one that changes is counted over short pieces by Gauss's rule, along the line and across the side."""
+        start, end, follow, s = swept["from"], swept["to"], swept["follow"], self.scale
+        lateral, vertical = swept["lateral"], swept["vertical"]
+
+        def flat(rings, ways):  # each side's length times the way its middle goes
+            return [[math.dist(a, b) * (ways[0] + (lateral + (a[0] + b[0]) / 2.0) * ways[1] + (vertical + (a[1] + b[1]) / 2.0) * ways[2])
+                     for a, b in zip(r, r[1:] + r[:1])] for r in rings]
+        if not swept.get("sections"):
+            return flat(self.profile_rings(swept["profile"]), line.run(start, end, follow))
+        at = lambda d: [[(x * s, y * s) for x, y in r] for r in self.section_at(swept, d)]  # noqa: E731
+        out, gauss = [[0.0] * len(r) for r in at(start)], ((0.5 - math.sqrt(0.15), 5.0 / 18.0), (0.5, 4.0 / 9.0), (0.5 + math.sqrt(0.15), 5.0 / 18.0))
+        marks = {start, end} | {d for d, _, _ in swept["sections"] if start < d < end} | {r["from"] for r in line.plan + line.profile + line.cant if start < r["from"] < end}
+        marks = sorted(marks)
+
+        def places(d):  # the corners in space
+            _, left, up, o = line.frame(d, follow, lateral, vertical)
+            return [[[o[k] + x * left[k] + y * up[k] for k in range(3)] for x, y in r] for r in at(d)]
+        for a, b in zip(marks, marks[1:]):
+            n = max(1, min(1000, int(math.ceil((b - a) / 2.0)))) if b - a > 1e-6 else 0
+            step = (b - a) / n if n else 0.0
+            near = min(1e-3, step / 10.0)
+            for i in range(n):
+                for g, w in gauss:
+                    d = a + (i + g) * step
+                    for ring, back, here, on in zip(out, places(d - near), places(d), places(d + near)):
+                        way = [[(q - p) / (2.0 * near) for p, q in zip(u, v)] for u, v in zip(back, on)]
+                        for k in range(len(ring)):
+                            j = (k + 1) % len(ring)
+                            side = [q - p for p, q in zip(here[k], here[j])]
+                            ring[k] += w * step * sum(z * math.hypot(*_cs_cross([p + (q - p) * t for p, q in zip(way[k], way[j])], side)) for t, z in gauss)
+        for _, d, _ in line.corners():  # what the mitre adds or takes at the corner itself, as in varying_volume
+            if start + 1e-6 < d < end - 1e-6:
+                step = min(1e-3, d - start, end - d)
+                whole, before, after = line.run(d - step, d + step, follow), line.run(d - step, d, follow), line.run(d, d + step, follow)
+                for ring, more in zip(out, flat(at(d), [w - x - y for w, x, y in zip(whole, before, after)])):
+                    ring[:] = [x + y for x, y in zip(ring, more)]
+        return out
+
+    def surface_sides(self, rings):
+        """The sides of a section that are its upper surface, by their first corners in the outline: those with the whole thickness of the
+        band under them (band_thickness), so not the slopes at its edges. None for a section that is no such band."""
+        from shapely.geometry import LineString, Polygon
+        thick = self.band_thickness(rings)
+        if thick is None:
+            return None
+        shape, ring = Polygon(rings[0], rings[1:]), rings[0]
+        _, y0, _, y1 = shape.bounds
+        xs, way, out = sorted({round(p[0], 9) for r in rings for p in r}), 1.0 if _cs_signed(ring) > 0 else -1.0, set()
+        chord = lambda x: shape.intersection(LineString([(x, y0 - 1.0), (x, y1 + 1.0)])).length  # noqa: E731
+        for k, (a, b) in enumerate(zip(ring, ring[1:] + ring[:1])):
+            low, high = sorted((a[0], b[0]))
+            if (a[0] - b[0]) * way > 1e-6 and any(all(abs(chord(u + (v - u) * t) - thick) < 1e-6 for t in (0.25, 0.75))
+                                                 for u, v in zip(xs, xs[1:]) if v - u > 1e-6 and u >= low - 1e-6 and v <= high + 1e-6):
+                out.add(k)
+        return out
+
+    def upper_surface(self, e):
+        """The area in m² of the upper surface of a layer that is as thick all along and across it, measured along its slopes, which is the area
+        IFC means for a layer: swept along an alignment, or under a surface of triangles. None for another form."""
+        swept = self.swept_along(e)
+        if swept is None:
+            layer = self.surface_layer_of(e)
+            return layer["surface"] if layer is not None and layer["thickness"] is not None else None
+        line = swept["line"]
+        if self.swept_mitres(line, swept)[1]:
+            return None
+        if swept.get("sections"):
+            each = [[[(x * self.scale, y * self.scale) for x, y in r] for r in rings] for _, _, rings in swept["sections"]]
+        else:
+            each = [self.profile_rings(swept["profile"])]
+        if each[0] is None:
+            return None
+        sides, thick = [self.surface_sides(r) for r in each], self.band_thickness(each[0])
+        if not sides[0] or any(x != sides[0] for x in sides) or any(abs(self.band_thickness(r) - thick) > 1e-6 for r in each):
+            return None
+        return sum(a for k, a in enumerate(self.side_areas(line, swept)[0]) if k in sides[0])
+
+    def top_course(self, parts):
+        """The uppermost of the courses of a pavement, which lie on each other; None where two lie beside each other or one is not read."""
+        def top(e):  # (the outline of its first section, or the plan and the height of the first corner of its surface)
+            swept = self.swept_along(e)
+            if swept is not None:
+                rows = swept.get("sections")
+                ring = [(x * self.scale, y * self.scale) for x, y in rows[0][2][0]] if rows else (self.profile_rings(swept["profile"]) or [None])[0]
+                return ring and ((swept["curve"].id(), round(swept["from"], 4), round(swept["to"], 4)), [(x + swept["lateral"], y + swept["vertical"]) for x, y in ring])
+            frame = _cs_placement(e.ObjectPlacement) if self.surface_layer_of(e) is not None else None
+            if frame is None:
+                return None
+            pts = next(r for r in e.Representation.Representations if r.RepresentationIdentifier == "Body").Items[0].Coordinates.CoordList
+            p = [c * self.scale for c in _cs_at(frame, pts[0])]
+            return (len(pts), round(p[0], 4), round(p[1], 4)), p[2]
+        got = [top(e) for e in parts]
+        if not got or any(g is None or g[0] != got[0][0] for g in got):
+            return None
+        if isinstance(got[0][1], float):
+            order = sorted(range(len(parts)), key=lambda i: -got[i][1])
+            return parts[order[0]]
+        from shapely.geometry import LineString, Polygon
+        shapes = [Polygon(g[1]) for g in got]
+
+        def over(p, q):  # whether p lies on q, or above it, wherever both are
+            (a, y0, b, y1), (c, z0, d, z1) = p.bounds, q.bounds
+            low, high = max(a, c), min(b, d)
+            if high - low < 1e-3:
+                return False
+            cuts = [LineString([((low + high) / 2.0, min(y0, z0) - 1.0), ((low + high) / 2.0, max(y1, z1) + 1.0)]).intersection(x).bounds for x in (p, q)]
+            return cuts[0][1] > cuts[1][3] - 1e-3 and p.intersection(q).area < 1e-3
+        return next((e for e, p in zip(parts, shapes) if all(q is p or over(p, q) for q in shapes)), None)
+
     def qto_layer(self, e):
         """A course's, a pavement's, a fill's, a kerb's or a rail's quantities when it is swept along an alignment, under their sets' own names."""
         values = self.qto_along(e)
@@ -13200,14 +13321,18 @@ class _Alignments:
 
     def qto_pavement(self, e):
         """A pavement's quantities: of its own shape when it has one, else its courses' together: the volume when each has one, and
-        the length and the depth when they lie on each other along the same stretch of one line. None when a part is not a swept course."""
+        the length and the depth when they lie on each other along the same stretch of one line. Since 1.129.0 also the area, of the upper
+        surface of the uppermost course (area_of). None when a part is not a swept course."""
         if getattr(e, "Representation", None) is not None:
-            return self.qto_layer(e)
+            values = self.qto_layer(e)
+            return values and dict(values, **self.area_of(e, [e]))
         parts = self.direct_parts(e)
         got = [(self.swept_along(p), self.qto_layer(p)) if p.is_a("IfcCourse") else (None, None) for p in parts]
         if not got or any(v is None for _, v in got):
             return None
         out = {k: ("volume", sum(v[k][1] for _, v in got)) for k in ("GrossVolume", "NetVolume") if all(k in v for _, v in got)}
+        top = self.top_course(parts)
+        out.update(self.area_of(top, [e, top]) if top is not None else {})
         if any(s is None for s, _ in got):  # a layer under a surface of triangles runs along no line (create_surface_layer)
             return out
         first = got[0][0]
@@ -13217,6 +13342,14 @@ class _Alignments:
             if all("Thickness" in v for _, v in got):
                 out["Depth"] = ("length", sum(v["Thickness"][1] for _, v in got))
         return out
+
+    def area_of(self, layer, cut):
+        """GrossArea of a pavement, the upper surface of its uppermost layer, and NetArea when none of `cut` has openings; {} for a layer
+        that is not as thick everywhere."""
+        area = self.upper_surface(layer)
+        if area is None:
+            return {}
+        return {k: ("area", area) for k in ("GrossArea", "NetArea") if k == "GrossArea" or not any(getattr(x, "HasOpenings", None) for x in cut)}
 
     def leave_alignments(self, targets):
         """Before delete_elements takes alignments: what stands along one and stays is placed where it stands (IfcLocalPlacement), and
@@ -24019,6 +24152,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         self.parted = set()  # pairs of walls whose join join_walls took apart, which the end of the change set leaves so
         self.bevels = {}  # (wall id, end) -> whether a mitred end of the wall was moved, and so cut square, for note_bevels
         self._outdoors = set()  # the walls round the outdoor spaces that create_spaces makes (external, P-411)
+        self.wholes_anew = set()  # the ids of the pavements whose courses are drawn anew (counted_anew, 1.129.0)
         self.taken_off = {}  # {(an element's id, the name of a set of its own): the names a step took out of it, None for the whole set} (not_taken, 1.102.0)
         self.port_copies = {}  # {(the copy's id, a port's id): the port's copy on it} (place_ports, P-289)
         self.fitted = {}  # covering id -> (height, under_slab, from_foot) of update_coverings, fitted again after the rooms (fit_coverings, 1.60.0)
@@ -43949,6 +44083,9 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             whole = self.whole_of(e) if e.is_a("IfcCourse") else None  # a pavement counts its courses (1.111.0)
             if whole is not None and whole.is_a("IfcPavement") and whole.id() not in todo:
                 todo.append(whole.id())
+            if e.id() in self.wholes_anew:
+                self.wholes_anew.discard(e.id())
+                self.counted_anew(e)
             for ifc_class, name, method in self.QUANTITIES:
                 if e.is_a(ifc_class):
                     if self.clip_rels(e):  # catalogue 1.48.0
