@@ -55023,21 +55023,23 @@ class _Suspects:
         inner = [b for b in self.spaces if not self._outside(b.e)]
         for z0, storey in self.levels:
             z = z0 + 1.0
-            for ring, taken in self._shut_in(z):
-                room, places = self._left(ring, taken, z)
+            here = [(ring, taken) + self._left(ring, taken, z) for ring, taken in self._shut_in(z)]
+            # An architect's file may leave the floors to the structural one: then a place without a floor says nothing of itself.
+            floors = [self._floored(q, z0) for _, _, _, places in here for q in places] + [self._floored(b.cut(z), z0) for b in inner if b.lo < z < b.hi and b.cut(z).area >= 1]
+            bare = len(floors) >= 5 and sum(floors) < 0.1 * len(floors)
+            for ring, taken, room, places in here:
                 parted = room.intersection(taken).area > 0.5  # a part of an open room: its walls do not say how far it goes
                 for place in places:
                     spots = self._spots(place)
                     roofed = sum(self.over(x, y, z + 0.8) for x, y in spots) / len(spots)
-                    floored = sum(self.under(x, y, z0 + 0.5, 1.2) is not None for x, y in spots) / len(spots)
-                    if roofed < 0.5 or floored < 0.5:  # a courtyard, a shaft, a stair's void: no floor or no roof of its own
+                    if roofed < 0.5 or not (bare or self._floored(place, z0)):  # a courtyard, a shaft, a stair's void: no floor or no roof of its own
                         continue
                     p = place.representative_point()
                     edge = self._edge(p, z0 + 0.3) if parted else None
                     if edge or not parted:
                         self.places.append((storey, (p.x, p.y, z0), edge))
                     near = [b.e.id() for b in self.closing if b.lo < z < b.hi and b.e.is_a("IfcWall") and b.cut(z).distance(place) < 0.15]
-                    self.say("room_missing", None, "walls close round a floor and no space lies there", "likely" if inner else "uncertain", None, storey=storey, area=place.area, at=[round(p.x, 3), round(p.y, 3), round(z0, 3)], others=near[:20])
+                    self.say("room_missing", None, "walls close round a floor and no space lies there", "likely" if inner and not bare else "uncertain", None, storey=storey, area=place.area, at=[round(p.x, 3), round(p.y, 3), round(z0, 3)], others=near[:20])
         for n, b in enumerate(inner):
             z = b.lo + min(1.0, b.height / 2)
             for o in inner[n + 1:]:
@@ -55057,6 +55059,10 @@ class _Suspects:
             walls, share = self._bounded(cut, z, others)
             if walls < 0.1 or share < 0.5:  # a part of an open plan has other spaces round it and a wall somewhere
                 self.say("space_misplaced", b.e, "has no walls round it", "likely" if share < 0.25 or not walls else "uncertain", None, share=walls)
+
+    def _floored(self, place, z0):
+        spots = self._spots(place)
+        return sum(self.under(x, y, z0 + 0.5, 1.2) is not None for x, y in spots) / len(spots) >= 0.5
 
     def _shut_in(self, z):
         """What the walls close round at a height, each with the spaces there."""

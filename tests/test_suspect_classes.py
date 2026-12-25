@@ -224,6 +224,19 @@ class SuspectTest(unittest.TestCase):
                     change(h)
                     self.assertEqual(self.found(h)[0], expected)
 
+    def test_floors_in_another_file(self):
+        """An architect's model without its floors, which are in the structural one: a missing room is still seen, and is less certain."""
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                h = House(schema)
+                for n in (0, 1):
+                    h.drop("Floor %d" % (n + 1))
+                    h.box("IfcCovering", "Tiles %d" % (n + 1), n, (0.3, 0.3, 3.0 * n + 2.2), (9.4, 7.4, 0.02))
+                self.assertEqual(self.found(h)[0], [])
+                h.drop("Hall 2")
+                found, got = self.found(h)
+                self.assertEqual((found, got["findings"][0]["certainty"]), ([("room_missing", "Plan 2", None)], "uncertain"))
+
     def test_names(self):
         """A name in Swedish, English or German says a class; what such a name is right on, and what names two things, is left."""
         for schema in SCHEMAS:
