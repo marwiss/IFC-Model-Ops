@@ -269,7 +269,7 @@ NAMING = ("outlet", "type", "id", "ids", "wall_id", "slab_id", "to", "by", "part
 OTHER_MODEL = ("attach_fill", "rebase_coordinates", "merge_storeys", "edit_storey", "adopt_guids", "renew_guids", "remove_representation", "rebuild_as_extrusion", "merge_stacked",
                "repair_geometry", "move_spatial")
 # What a ref names, by the operation that made it; every other operation that gives refs makes elements.
-MAKES = {"define_type": "type", "append_type": "type", "lift_type": "type", "define_type_from_element": "type", "create_building": "building", "copy_building": "building",
+MAKES = {"create_type": "type", "define_type": "type", "append_type": "type", "lift_type": "type", "define_type_from_element": "type", "create_building": "building", "copy_building": "building",
          "create_terrain": "terrain", "create_property_line": "annotation", "create_drawing": "annotation", "create_phase": "phase",
          "create_site": "site", "create_grid": "grid", "create_dimension": "annotation", "create_line": "annotation", "create_annotation": "annotation", "create_surface_feature": "element", "create_pavement": "element", "split_along": "element", "array_along": "element", "create_surface_layer": "element", "create_spatial": "spatial",
          "create_group": "group", "create_port": "port", "create_work_schedule": "schedule", "copy_work_schedule": "schedule", "create_task": "phase",
@@ -280,7 +280,7 @@ MAKES = {"define_type": "type", "append_type": "type", "lift_type": "type", "def
          "add_classification": "classification", "create_action_request": "request", "create_project_order": "order"}
 # The kinds a ref may name, by field, and by operation and field where the operation takes fewer or more.
 TAKES = {"type": ("type",)}
-TAKES_BY_OPERATION = {("cut_terrain", "id"): ("terrain",), ("grade_terrain", "id"): ("terrain",), ("grade_terrain", "alignment"): ("alignment",), ("copy_building", "id"): ("building",), ("create_existing_building", "building"): ("building",), ("set_reference_designation", "designations.id"): ("type", "element", "terrain", "building"),
+TAKES_BY_OPERATION = {("move_origin", "id"): ("element", "type"), ("cut_terrain", "id"): ("terrain",), ("grade_terrain", "id"): ("terrain",), ("grade_terrain", "alignment"): ("alignment",), ("copy_building", "id"): ("building",), ("create_existing_building", "building"): ("building",), ("set_reference_designation", "designations.id"): ("type", "element", "terrain", "building"),
                       ("update_drawing", "id"): ("annotation",), ("remove_drawing", "id"): ("annotation",),
                       ("create_phase", "sequence_after"): ("phase",), ("assign_phase", "phase"): ("phase",), ("remove_phase", "id"): ("phase",),
                       ("edit_type", "id"): ("type",), ("create_building", "site"): ("site", "spatial"), ("create_grid", "container"): ("site", "building", "spatial"),
