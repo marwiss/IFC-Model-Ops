@@ -98,6 +98,25 @@ class RunTest(unittest.TestCase):
         self.assertAlmostEqual(cs.world_run(cs.refs["new-3"])["length"], 3 - 0.15, 6)  # 1.5 times the 0.1 m across
         self.assertEqual(rule_errors(model), [])
 
+    def test_between_two_ports(self):
+        """The run takes its flow and system from the port it begins at, and is connected at both ends in the same change set."""
+        for schema in ("IFC4", "IFC4X3"):
+            with self.subTest(schema):
+                model = house(schema)
+                box = lambda x, y: {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcBoiler", "at": [x, y], "shape": {"profile": "rectangle", "x": 1, "y": 1, "depth": 1}}  # noqa: E731
+                cs = run(model, box(0, 0), box(6, 4), {"tool": "create_port", "element": "new-1", "name": "Out", "flow_direction": "SOURCE", "predefined_type": "PIPE", "system_type": "HEATING", "at": [0.5, 0, 0.6]},
+                         {"tool": "create_port", "element": "new-2", "name": "In", "flow_direction": "SINK", "predefined_type": "PIPE", "at": [-0.5, 0, 0.6]},
+                         laid([(0.5, 0, 0.6), (3, 0, 0.6), (3, 4, 0.6), (5.5, 4, 0.6)], from_port="new-3", to_port="new-4"))
+                parts = [cs.refs["new-%d" % i] for i in range(5, 10)]
+                self.assertEqual([p.FlowDirection for p in cs.own_ports(parts[0])], ["SINK", "SOURCE"])
+                self.assertEqual({p.SystemType for e in parts for p in cs.own_ports(e)}, {"HEATING"})
+                self.assertTrue(all(cs.port_links(p) for e in parts for p in cs.own_ports(e)))
+                self.assertEqual([len(cs.port_links(cs.refs[r])) for r in ("new-3", "new-4")], [1, 1])
+                self.assertEqual(rule_errors(model), [])
+                refused(self, model, "the path begins 0.1 m from port", laid([(0.6, 0, 0.6), (3, 0, 0.6)], from_port=cs.refs["new-3"].GlobalId))
+                refused(self, model, "is connected to", laid([(0.5, 0, 0.6), (3, 0, 0.6)], from_port=cs.refs["new-3"].GlobalId))
+                refused(self, model, "to_port must name a port", laid([(0.6, 0, 0.6), (3, 0, 0.6)], to_port=cs.refs["new-1"].GlobalId))
+
     def test_refusals(self):
         model = house("IFC4")
         n = len(list(model))

@@ -293,7 +293,7 @@ TAKES_BY_OPERATION = {("move_origin", "id"): ("element", "type"), ("cut_terrain"
                       ("set_group", "ids"): ("element", "terrain", "spatial", "port"), ("add_to_assembly", "whole"): ("element",),
                       ("create_group", "ids"): ("element", "terrain", "spatial", "group", "port"), ("create_group", "parent"): ("group",),
                       ("create_group", "spatial"): ("site", "building", "spatial"), ("create_group", "origin_port"): ("port",),
-                      ("create_port", "element"): ("element",), ("connect_ports", "port"): ("port",), ("connect_ports", "other"): ("port",),
+                      ("create_port", "element"): ("element",), ("connect_ports", "port"): ("port",), ("create_run", "from_port"): ("port",), ("create_run", "to_port"): ("port",), ("connect_ports", "other"): ("port",),
                       ("connect_ports", "realizing_element"): ("element",), ("edit_port", "port"): ("port",), ("set_port_sizes", "ids"): ("element", "port"), ("change_group_class", "ids"): ("group",),
                       **{(op, "ids"): ("element", "terrain", "spatial", "group", "building", "site", "storey") for op in ("create_action_request", "create_project_order")},
                       ("create_project_order", "requests"): ("request",), ("create_project_order", "tasks"): ("phase",),

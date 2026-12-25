@@ -1340,7 +1340,7 @@ OPERATION_FIELDS = {
     "create_type": "name:200 ifc_class predefined_type object_type:200 description:2000",
     "move_origin": "id point x_axis z_axis",
     "set_type_solids": "type solids(keep outline holes point x_axis z_axis depth)",
-    "create_run": "storey ifc_class path shape(profile x y radius wall section) bend type bend_type predefined_type object_type:200 name:200 flow system_type",
+    "create_run": "storey ifc_class path shape(profile x y radius wall section) bend type bend_type predefined_type object_type:200 name:200 flow system_type from_port to_port",
 }
 # ---- the operations' fields: end ----
 
@@ -17842,8 +17842,8 @@ class _Pipes:
 
     def op_create_run(self, op):
         """A run of pipe, duct, cable carrier or cable along `path` (1.148.0): a segment on each straight stretch, a bend fitting at each
-        point where it turns, and ports at every end, connected all along, with the flow and the system given. Where a point lies in a
-        line the two segments meet there, connected to each other. The segments get the step's first refs, in order along the run, and
+        point where it turns, and ports at every end, connected all along, with the flow and the system given or those of the ports it is
+        connected to (from_port, to_port). Where a point lies in a line the two segments meet there, connected to each other. The segments get the step's first refs, in order along the run, and
         the bends those after them. Whether each bend fits its stretches is told before anything is made (run_legs)."""
         decl = _ifc_declaration(self.schema_def(), self.check_class(self.element_class(op.get("ifc_class"))).name())
         cls = decl.name()
@@ -17858,7 +17858,13 @@ class _Pipes:
         given = {k: v for k, v in checked.items() if k not in ("depth", "along") and v is not None}
         storey = self.element_home(op.get("storey"))
         plane = _cs_placement(storey.ObjectPlacement) or _cs_axes(None)
+        ends = [self.run_goal(op, key, plane, op["path"][i]) for key, i in (("from_port", 0), ("to_port", -1))]
         ports = {"flow": op.get("flow"), "system_type": op.get("system_type")}
+        for port, ways in zip(ends, ({"SOURCE": "along", "SINK": "against"}, {"SOURCE": "against", "SINK": "along"})):
+            if port is not None:
+                ports["flow"] = ports["flow"] or dict(ways, SOURCEANDSINK="both").get(port.FlowDirection or "")
+                system = getattr(port, "SystemType", None)
+                ports["system_type"] = ports["system_type"] or (system if system not in ("NOTDEFINED", "USERDEFINED") else None)
         runs = []
         for (start, end), (_, x, _) in zip(legs, frames):
             self.make_element({"storey": op.get("storey"), "ifc_class": cls, "predefined_type": op.get("predefined_type"), "object_type": op.get("object_type"), "name": op.get("name"),
@@ -17875,9 +17881,27 @@ class _Pipes:
                 self.make_fitting({"radius": op.get("bend"), "name": op.get("name"), "type": op.get("bend_type")}, "bend", [a, b])
             else:
                 self.link_ports(self.end_port(a["e"], a["pts"][-1]), self.end_port(b["e"], b["pts"][0]))
+        for port, run, i in zip(ends, (runs[0], runs[-1]), (0, -1)):
+            if port is not None:
+                self.op_connect_ports({"port": self.end_port(run["e"], run["pts"][i]).GlobalId, "other": port.GlobalId})
         aside = [i + 1 for i, (d, x, _) in enumerate(frames) if abs(d[2]) < 0.7 and abs(x[2]) > 0.7]
         if aside and checked["profile"].startswith("rectangle") and abs(checked["x"] - checked["y"]) > 1e-6:
             self.notes.append("the run turns both in height and sideways, so its section lies on its side on stretch %s: its x stands up there" % _ifc_list([str(i) for i in aside], 10))
+
+    def run_goal(self, op, key, plane, point):
+        """The port that an end of a run is connected to, from_port or to_port, which lies where the path begins or ends; None without one."""
+        if op.get(key) in (None, ""):
+            return None
+        p, end = self.entity(op.get(key)), "begins" if key == "from_port" else "ends"
+        if not p.is_a("IfcDistributionPort"):
+            raise DataspatiumError("%s must name a port (IfcDistributionPort), not the %s #%d %r" % (key, p.is_a(), p.id(), _ifc_text(getattr(p, "Name", None)) or ""))
+        m = _cs_placement(getattr(p, "ObjectPlacement", None))
+        if m is not None:
+            there = [c * self.scale for c in _cs_at(_cs_invert(plane), m[3])]
+            if math.dist(there, list(point[:2]) + [point[2] if len(point) == 3 else 0.0]) > 0.002:
+                raise DataspatiumError("the path %s %.4g m from %s, which lies at [%s] in the storey's plane; let it %s there" % (
+                    end, math.dist(there, list(point[:2]) + [point[2] if len(point) == 3 else 0.0]), self.port_label(p), ", ".join("%.6g" % (round(c, 6) + 0.0) for c in there), end[:-1]))
+        return p
 
     def run_section(self, shape, typ):
         """The section of a run (as section gives it) from its checked shape, or from the profile of its type."""
@@ -27714,7 +27738,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         type_solids tells a form the solids a type has, their outlines, planes and depths, how many elements follow, and why when its form is not drawn so.
 
     Since 1.148.0 (catalogue 1.123.0):
-        create_run {storey, ifc_class, path, shape, bend, type, bend_type, predefined_type, object_type, name, flow, system_type}: a whole run of pipe, duct
+        create_run {storey, ifc_class, path, shape, bend, type, bend_type, predefined_type, object_type, name, flow, system_type, from_port, to_port}: a whole run of pipe, duct
             or cable along points, a segment on each stretch and a bend where it turns, with ports connected all along.
         create_elements repeats create_drawing too, such as a plan for each storey.
     """

@@ -240,7 +240,7 @@ up to 1.137.0 are in [that version's README](https://github.com/marwiss/IFC-Mode
   and `convert` false names the unit its numbers are in. A library whose unit cannot be read is refused too. A model that names no unit of length still counts in metres, as
   IfcOpenShell takes it since IFC has no unit that holds then, and the notes now say so.
 - **A whole run in one step** (1.148.0, catalogue 1.123.0): `create_run` lays a run of pipe, duct or cable along points: a segment on each straight stretch, a round bend where it
-  turns, and ports connected all the way, with the flow and the system given. A bend that has no room is refused, with the points it is between and the radius that would fit.
+  turns, and ports connected all the way, with the flow and the system given, and to the open ports it begins and ends at. A bend that has no room is refused, with the points it is between and the radius that would fit.
 - **Many drawings in one step** (1.148.0): `create_elements` repeats `create_drawing` too, such as a plan of each storey.
 
 ## Contributing
