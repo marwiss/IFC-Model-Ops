@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.116.0",
+  "catalogue": "1.117.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -13373,8 +13373,8 @@
       "effect": "change",
       "ref": "none",
       "server": true,
-      "summary": "Walls of layers built up in studs, insulation, sheets and what else each layer is.",
-      "description": "Build walls of layers up in parts, by a rule for each layer, for when a wall has to be drawn, counted or planned stud by stud and sheet by sheet; parts_to_layers takes them back. ids are upright straight walls whose type has material layers. layers has a rule per layer: layer is its place in the type's layer set, from 1, and as what it becomes: frame (IfcMember STUD and PLATE and IfcBeam LINTEL, laid as create_wall_framing lays them with spacing, thickness, top_plates and header), sheet (IfcPlate SHEET, one, or one for each width metres from the wall's start of its own x axis), insulation (IfcBuildingElementPart INSULATION), cladding or membrane (IfcCovering), solid (IfcBuildingElementPart named after its material) or none (no part, as an air gap). In a frame with fill true the layer's own material fills the bays between the studs as one part, and material, with material_category, says what the studs are of, which is then required; without fill the frame is of material, or the layer's when it is null. A layer without a rule is solid, or none when it is ventilated or has no material, and one 0 m thick is no part. The parts belong to the wall (IfcRelAggregates), each with its class, material and quantities. The wall keeps its GlobalId, name, properties, openings, doors, windows, joints and rooms, and its type with the layers as the recipe; its own body, layer set usage and volume go, since its parts are its body now, and its outline stays as a FootPrint and a Box. An untyped wall gets a type that keeps its layers, and an IfcWallStandardCase becomes an IfcWall, both with a note. Afterwards the wall and its parts move, turn and are copied together, and its name, properties and documents change as before, but what changes its form or its openings is refused until parts_to_layers. Refused: walls that curve, lean or are cut by a roof, walls without layers or whose layers do not fill them, and one that has a frame of create_wall_framing (delete that first). All walls are checked before one is changed.",
+      "summary": "Walls, floors and roofs of layers built up in studs or joists, insulation, sheets and what else each layer is.",
+      "description": "Build walls and slabs of layers up in parts, by a rule for each layer, for when a wall, a floor or a roof has to be drawn, counted or planned stud by stud and sheet by sheet; parts_to_layers takes them back. ids are upright straight walls, or slabs, a roof's too, whose type has material layers. layers has a rule per layer: layer is its place in the type's layer set, from 1, and as what it becomes: frame (IfcMember STUD and PLATE and IfcBeam LINTEL, laid as create_wall_framing lays them with spacing, thickness, top_plates and header), sheet (IfcPlate SHEET, one, or one for each width metres from the wall's start of its own x axis), insulation (IfcBuildingElementPart INSULATION), cladding or membrane (IfcCovering), solid (IfcBuildingElementPart named after its material) or none (no part, as an air gap). In a frame with fill true the layer's own material fills the bays between the studs as one part, and material, with material_category, says what the studs are of, which is then required; without fill the frame is of material, or the layer's when it is null. A layer without a rule is solid, or none when it is ventilated or has no material, and one 0 m thick is no part. The parts belong to the wall (IfcRelAggregates), each with its class, material and quantities. The wall keeps its GlobalId, name, properties, openings, doors, windows, joints and rooms, and its type with the layers as the recipe; its own body, layer set usage and volume go, since its parts are its body now, and its outline stays as a FootPrint and a Box. An untyped wall gets a type that keeps its layers, and an IfcWallStandardCase becomes an IfcWall, both with a note. Afterwards the wall and its parts move, turn and are copied together, and its name, properties and documents change as before, but what changes its form or its openings is refused until parts_to_layers. Refused: walls that curve, lean or are cut by a roof, walls without layers or whose layers do not fill them, and one that has a frame of create_wall_framing (delete that first). In a slab a frame is joists, in a slope rafters (IfcBeam JOIST; IfcMember RAFTER and MEMBER): a member along each edge, joists at spacing, and trimmers and headers round each opening. They run along direction, degrees in the storey's plane from its x axis, or, when it is null, across the slab's shorter side; rafters run up the slope. top_plates and header are for walls, direction for level slabs. A sheet's width is measured along the joists, and cladding becomes FLOORING or ROOFING on the upper side and CEILING on the lower. The slab's own solid stays under the name Reference, which is not drawn. Refused for slabs: falls toward drains, a slab that another element or a plane cuts, a curved edge with a frame or sheets of a width, and an IfcRoof itself, whose slabs are named instead. All elements are checked before one is changed.",
       "operation": {
         "type": "object",
         "properties": {
@@ -13400,6 +13400,7 @@
                 "thickness": {"type": ["number", "null"], "minimum": 0.01, "maximum": 0.3},
                 "top_plates": {"type": ["integer", "null"], "minimum": 1, "maximum": 2},
                 "header": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 3},
+                "direction": {"type": ["number", "null"], "minimum": -360, "maximum": 360},
                 "fill": {"type": ["boolean", "null"]},
                 "width": {"type": ["number", "null"], "minimum": 0.1},
                 "material": {"type": ["string", "null"], "maxLength": 200},
@@ -13428,6 +13429,7 @@
                 "thickness": {"type": ["number", "null"]},
                 "top_plates": {"type": ["integer", "null"]},
                 "header": {"type": ["number", "null"]},
+                "direction": {"type": ["number", "null"]},
                 "fill": {"type": ["boolean", "null"]},
                 "width": {"type": ["number", "null"]},
                 "material": {"type": ["string", "null"]},
@@ -13443,8 +13445,8 @@
           "tool": {
             "ids": ["3kq7BzUQH1u9mT0dYxRw2c"],
             "layers": [
-              {"layer": 1, "as": "sheet", "spacing": null, "thickness": null, "top_plates": null, "header": null, "fill": null, "width": 1.2, "material": null, "material_category": null},
-              {"layer": 2, "as": "frame", "spacing": 0.6, "thickness": 0.045, "top_plates": 1, "header": null, "fill": true, "width": null, "material": "C24", "material_category": "wood"}
+              {"layer": 1, "as": "sheet", "spacing": null, "thickness": null, "top_plates": null, "header": null, "direction": null, "fill": null, "width": 1.2, "material": null, "material_category": null},
+              {"layer": 2, "as": "frame", "spacing": 0.6, "thickness": 0.045, "top_plates": 1, "header": null, "direction": null, "fill": true, "width": null, "material": "C24", "material_category": "wood"}
             ]
           },
           "operation": {
@@ -13464,8 +13466,8 @@
       "effect": "change",
       "ref": "none",
       "server": true,
-      "summary": "Walls built up in parts taken back to one body of layers.",
-      "description": "Take walls that layers_to_parts built up back to one body with the layers of their type: the same body, layer set usage, openings and quantities as before, with the wall's GlobalId all the way. The parts that lie within the wall are deleted, and others, such as a shelf or a cladding outside it, stay parts of it. What the layers cannot say is refused first, by name: parts with properties, classification, documents, tasks, a type or parts of their own, a part that is none of the wall's layers, another material than the layer's, and a frame or sheets that no longer stand as the rules laid them. With lose true, which the person agrees to, that is lost, and a note says what. What the studs were of is only noted. Refused too when the type has no layers or they are of another thickness than the wall. All walls are checked before one is changed.",
+      "summary": "Walls and slabs built up in parts taken back to one body of layers.",
+      "description": "Take walls and slabs that layers_to_parts built up back to one body with the layers of their type: the same body, layer set usage, openings and quantities as before, with the element's GlobalId all the way. The parts that lie within it are deleted, and others, such as a shelf or a cladding outside it, stay parts of it. What the layers cannot say is refused first, by name: parts with properties, classification, documents, tasks, a type or parts of their own, a part that is none of the wall's layers, another material than the layer's, and a frame or sheets that no longer stand as the rules laid them. With lose true, which the person agrees to, that is lost, and a note says what. What the studs were of is only noted. Refused too when the type has no layers or they are of another thickness than the wall. All elements are checked before one is changed.",
       "operation": {
         "type": "object",
         "properties": {

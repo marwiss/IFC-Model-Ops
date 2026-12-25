@@ -337,6 +337,10 @@ HOUSE = [op("define_type", kind="wall", name="YV", layers=LAYERS, predefined_typ
          element("IfcBeam", "BM", [0, 2.5], {"profile": "rectangle", "x": 0.3, "y": 0.4, "depth": 4, "along": "x"}, z=2.6),
          op("create_spaces", storey=None, rooms=None, height=2.5, default_name="R{n}")]
 
+BOARDS = op("define_type", kind="slab", name="MB", layers=[{"material": "Boards", "thickness": 0.022, "category": None, "role": None}, {"material": "Wool", "thickness": 0.2, "category": None, "role": None}], predefined_type=None)
+FLOOR = op("create_slab", storey="Plan 1", outline=[[20, 0], [24, 0], [24, 3], [20, 3]], thickness=None, type="new-14", name="BJ")
+JOISTS = [{"layer": 1, "as": "sheet", "width": 1.2}, {"layer": 2, "as": "frame", "fill": True, "material": "C24"}]
+
 
 DOORS = [wall("A", [0, 0], [8, 0]),
          op("define_type", kind="door", name="DT", layers=[], width=0.9, height=2.1, lining_depth=0.08),
@@ -386,6 +390,8 @@ CASES = {
     "a door built up in parts": (DOORS, [op("fill_to_parts", type="@@DT"), op("fill_to_parts", type="@@WT")], (X4, X43)),
     "and drawn as one again": (DOORS, [op(t, type=n) for t in ("fill_to_parts", "parts_to_fill") for n in ("@@DT", "@@WT")], (X4, X43)),  # both, since IfcOpenShell measures a hole wrongly
     # whose curve is written once with the outline of the glass in it
+    "a slab built up in parts": (HOUSE + [BOARDS, FLOOR], [op("layers_to_parts", ids=["@BJ"], layers=JOISTS)], (X4, X2, X43)),
+    "and taken back to layers": (HOUSE + [BOARDS, FLOOR], [[op("layers_to_parts", ids=["@BJ"], layers=JOISTS), op("parts_to_layers", ids=["@BJ"])]], (X4, X2, X43)),
     "a frame in a wall": (HOUSE, [op("create_wall_framing", id="@C", name="FR")], (X4, X2, X43)),
     "stirrups": (HOUSE, [op("create_stirrups", id="@BM", spacing=0.2, diameter=0.008, mark="B1", part_of="@BM"), op("rotate_elements", ids=["@BM"], angle=30, about=[1, 1])], (X4, X2, X43)),
     "a bar": (HOUSE, [op("create_reinforcing_bar", part_of="@BM", path=[[0.05, 0.05, 0.35], [0.05, 0.05, 0.05], [3.9, 0.05, 0.05]], diameter=0.016, mark="A1", count=2, spacing=0.1, direction=[0, 1, 0]),
