@@ -397,6 +397,7 @@ CASES = {
     "a slab built up in parts": (HOUSE + [BOARDS, FLOOR], [op("layers_to_parts", ids=["@BJ"], layers=JOISTS)], (X4, X2, X43)),
     "and taken back to layers": (HOUSE + [BOARDS, FLOOR], [[op("layers_to_parts", ids=["@BJ"], layers=JOISTS), op("parts_to_layers", ids=["@BJ"])]], (X4, X2, X43)),
     "the origin of a type and of an element": (HOUSE + BENCHES, [op("move_origin", id="@@BT", point=[0.4, 0.2, 0.1], x_axis=[0, 1, 0]), op("move_origin", id="@BZ", point=[0, 0, 0.4])], (X4, X2, X43)),
+    "a type drawn as solids": (HOUSE + BENCHES, [op("set_type_solids", type="@@BT", solids=[{"outline": [[0, 0], [1.2, 0], [1.2, 0.4], [0, 0.4]], "depth": 0.03}, {"outline": [[0, 0], [1.2, 0], [1.2, 0.5], [0, 0.5]], "z_axis": [0, -1, 0], "depth": 0.02}])], (X4, X2, X43)),
     "a form for a type": (HOUSE + [op("create_type", name="BU", ifc_class=None), element("IfcBuildingElementProxy", "BZ", [20, 5], BOX)], [op("update_type_from_element", id="@BZ", type="@@BU")], (X4, X2, X43)),
     "a frame in a wall": (HOUSE, [op("create_wall_framing", id="@C", name="FR")], (X4, X2, X43)),
     "stirrups": (HOUSE, [op("create_stirrups", id="@BM", spacing=0.2, diameter=0.008, mark="B1", part_of="@BM"), op("rotate_elements", ids=["@BM"], angle=30, about=[1, 1])], (X4, X2, X43)),

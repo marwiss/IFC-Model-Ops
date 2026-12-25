@@ -43,7 +43,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.144.0"
+__version__ = "1.145.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1050,6 +1050,7 @@ LIMITS = {
     "max_faces": 100000,
     "max_along": 2000,
     "max_section_holes": 20,
+    "max_type_solids": 200,
     "max_cross_sections": 500,
     "max_feature_faces": 5000,
     "max_survey_points": 5000,
@@ -1342,6 +1343,7 @@ OPERATION_FIELDS = {
     "create_project_order": "name:200 identification:200 description:2000 long_description predefined_type status:200 ids requests tasks",
     "create_type": "name:200 ifc_class predefined_type object_type:200 description:2000",
     "move_origin": "id point x_axis z_axis",
+    "set_type_solids": "type solids(keep outline holes point x_axis z_axis depth)",
 }
 # ---- the operations' fields: end ----
 
@@ -20847,6 +20849,234 @@ class _LayerParts:
             self.notes.append("the layers of wall %s do not say what its studs were of: %s" % (label, ", ".join(_ifc_text(x) for x in plan["studs"])))
 
 
+class _TypeSolids:
+    """The form of a type drawn freely, as one or more straight extrusions, each on a plane of its own (1.145.0; Dataspatium's P-2639)."""
+
+    def solid_frame(self, item):
+        """(its plane in the coordinates it lies in, turned so that the extrusion goes along its z axis; its outlines in that plane, the outer one first, in
+        metres; its depth in metres) of a straight extrusion, or None for another item or one whose profile is not lines and arcs."""
+        if not item.is_a("IfcExtrudedAreaSolid") or item.is_a() != "IfcExtrudedAreaSolid":
+            return None
+        way, m, k = _cs_unit([float(c) for c in item.ExtrudedDirection.DirectionRatios]), _cs_axes(item.Position), self.scale
+        rings = _cs_profile_curves(item.SweptArea) if abs(abs(way[2]) - 1.0) < 1e-9 else None
+        if rings is None:
+            return None
+        up = 1.0 if way[2] > 0 else -1.0
+        plane = [m[0], [up * c for c in m[1]], [up * c for c in m[2]], m[3]]
+        return plane, [_cs_moved(c, lambda x, y: (x * k, up * y * k)) for c in rings], float(item.Depth) * k
+
+    def solids_refused(self, t):
+        """Why set_type_solids does not draw a type's form, or None."""
+        import ifcopenshell.util.element as el
+        name = _ifc_text(t.Name) or ""
+        if not t.is_a("IfcTypeProduct") or t.is_a("IfcSpatialElementType"):
+            return "type must name the type of an element, not the %s %r" % (t.is_a(), name)
+        if t.is_a() in self.FILL_TYPES:
+            return "type %r is a door's or a window's, whose form is drawn by its lining and panels: change it with edit_fill_type, or divide it with fill_to_parts and draw its parts' types" % name
+        if self.own_parts(t):
+            return "type %r is made of parts: draw the types of its parts" % name
+        material = el.get_material(t, should_inherit=False)
+        if material is not None and material.is_a() in ("IfcMaterialLayerSet", "IfcMaterialProfileSet"):
+            return "type %r is drawn by its %s: change them with edit_type" % (name, "layers" if material.is_a("IfcMaterialLayerSet") else "profile")
+        if len([m for m in t.RepresentationMaps or () if self.map_kind(m)[0] == "Body"]) > 1:
+            return "type %r has more than one body, and which of them is meant is not known" % name
+        return None
+
+    def body_map(self, t):
+        return next((m for m in t.RepresentationMaps or () if self.map_kind(m)[0] == "Body"), None)
+
+    def type_solids(self, given):
+        """What a form shows of the solids a type is drawn by, before set_type_solids changes them: {id, name, refused: null or why its form is not drawn so,
+        occurrences: how many elements follow, own: how many have a form of their own and keep it, solids: [{keep: its number, for set_type_solids; ifc_class; outline
+        and holes, corners as set_type_solids takes them; point, x_axis, z_axis: its plane, in the type's coordinates, and depth, all in metres. A solid of
+        another kind than a straight extrusion of lines and arcs has them null: it can stay or go}]}."""
+        t = self.entity(given)
+        out = {"id": t.GlobalId, "name": _ifc_text(t.Name) or "", "refused": self.solids_refused(t), "occurrences": 0, "own": 0, "solids": []}
+        if out["refused"] is not None:
+            return out
+        rmap, takes, keeps = self.body_map(t), *self.form_takers(None, t)
+        follows = [o for o in keeps if self.mapped_from(o, t)]
+        out["occurrences"], out["own"] = len(follows) + (len(takes) if rmap is None else 0), len(keeps) - len(follows)
+        for n, item in enumerate(rmap.MappedRepresentation.Items if rmap is not None else ()):
+            f = self.solid_frame(item)
+            one = dict.fromkeys(("outline", "holes", "point", "x_axis", "z_axis", "depth"))
+            if f is not None:
+                m = _cs_compose(_cs_axes(rmap.MappingOrigin), f[0])
+                clean = lambda v, k=9: [round(c, k) + 0.0 for c in v]  # noqa: E731
+                one = {"outline": [clean(c) for c in f[1][0]], "holes": [[clean(c) for c in h] for h in f[1][1:]], "point": clean([c * self.scale for c in m[3]]), "x_axis": clean(m[0], 12), "z_axis": clean(m[2], 12),
+                       "depth": round(f[2], 9)}
+            out["solids"].append(dict({"keep": n, "ifc_class": item.is_a()}, **one))
+        return out
+
+    def solid_plan(self, given, n, had, back):
+        """One of set_type_solids' solids read and checked: {item: the one that stays, or None; rings: its outlines in file units or None; plane: its frame in the
+        representation's coordinates or None; depth: in file units or None}, None for what stays as it is."""
+        fields = ("outline", "holes", "point", "x_axis", "z_axis", "depth")
+        what = "solids[%d]" % n
+        if not isinstance(given, dict) or any(k not in fields + ("keep",) for k in given):
+            raise DataspatiumError("%s must be {keep, outline, holes, point, x_axis, z_axis, depth}" % what)
+        given = {k: v for k, v in given.items() if v is not None}
+        keep, item, now = given.get("keep"), None, None
+        if keep is not None:
+            if isinstance(keep, bool) or not isinstance(keep, int) or not 0 <= keep < len(had):
+                raise DataspatiumError("%s: keep must be the number of a solid the type has now, %s" % (what, "0 to %d" % (len(had) - 1) if had else "and it has none"))
+            item = had[keep]
+            if len(given) == 1:
+                return {"item": item, "rings": None, "plane": None, "depth": None}
+            now = self.solid_frame(item)
+            if now is None:
+                raise DataspatiumError("%s: solid %d is an %s that is no straight extrusion of lines and arcs, so it can stay as it is or go, but not change" % (what, keep, item.is_a()))
+        elif "outline" not in given or "depth" not in given:
+            raise DataspatiumError("%s: a new solid needs outline, its corners in the plane, and depth" % what)
+        rings = None
+        if "outline" in given or "holes" in given:
+            outer = self.shape_outline(given["outline"], arcs=True) if "outline" in given else now[1][0]
+            holes = given.get("holes")
+            if holes is not None and (not isinstance(holes, (list, tuple)) or len(holes) > LIMITS["max_section_holes"]):
+                raise DataspatiumError("%s: holes must be at most %d outlines" % (what, LIMITS["max_section_holes"]))
+            holes = [self.shape_outline(h, arcs=True) for h in holes] if holes is not None else now[1][1:] if now is not None else []
+            self.holes_within(outer, holes, what)
+            self.holes_apart(holes, what)
+            rings = [_cs_moved(c, lambda x, y: (self.u(x), self.u(y))) for c in [outer] + holes]
+        plane = None
+        if any(k in given for k in ("point", "x_axis", "z_axis")) or rings is not None:
+            if now is None:
+                plane = self.new_frame({k: given.get(k) for k in ("point", "x_axis", "z_axis")} if any(k in given for k in ("point", "x_axis", "z_axis")) else {"point": [0.0, 0.0, 0.0]})
+                plane = _cs_compose(back, plane)
+            elif any(k in given for k in ("point", "x_axis", "z_axis")):
+                m = _cs_compose(_cs_invert(back), now[0])
+                was = {"point": [c * self.scale for c in m[3]], "x_axis": m[0], "z_axis": m[2]}
+                plane = _cs_compose(back, self.new_frame({k: given.get(k, was[k]) for k in was}))
+            else:
+                plane = now[0]
+            rings = rings if rings is not None else [_cs_moved(c, lambda x, y: (self.u(x), self.u(y))) for c in now[1]]
+        depth = None
+        if "depth" in given:
+            depth = _cs_num(given, "depth", positive=True)
+            if not 0.0005 <= depth <= self.MAX_DEPTH:
+                raise DataspatiumError("%s: depth must be 0.0005 to %g m" % (what, self.MAX_DEPTH))
+            depth = round(self.u(depth), 9)
+        return {"item": item, "rings": rings, "plane": plane, "depth": depth}
+
+    @staticmethod
+    def holes_apart(holes, what):
+        from shapely.geometry import Polygon
+        areas = [Polygon(_cs_chords(h)) for h in holes]
+        if any(a.distance(b) < OUTLINE_MERGE for i, a in enumerate(areas) for b in areas[:i]):
+            raise DataspatiumError("%s: two holes touch or overlap; draw them as one" % what)
+
+    def leave_item(self, item):
+        """A representation item that no representation has any more removed, off its layers and with its styles' use of it."""
+        for x in list(self.m.get_inverse(item)):
+            if x.is_a("IfcStyledItem"):
+                self.m.remove(x)
+            elif x.is_a("IfcPresentationLayerAssignment"):
+                rest = [i for i in x.AssignedItems or () if i != item]
+                if rest:
+                    x.AssignedItems = rest
+                else:
+                    self.m.remove(x)
+        self.drop(item)
+
+    def op_set_type_solids(self, op):
+        """A type drawn freely (1.145.0): its body becomes the solids given, in their order, each a straight extrusion of an outline of lines and arcs, with holes or
+        without, drawn in a plane (point, x_axis, z_axis, in the type's coordinates) and extruded along the plane's z axis; or one that the type has now (keep, its number,
+        as type_solids tells it), as it is or with other fields, which keeps its colour. A solid that is not named goes. The elements drawn by the type
+        follow; one with a form of its own keeps it; a type without a form gets one, and its elements that have none with it. Everything is read and refused before anything
+        is written."""
+        t = self.entity(op.get("type"))
+        why = self.solids_refused(t)
+        if why is not None:
+            raise DataspatiumError(why)
+        given = op.get("solids")
+        if not isinstance(given, (list, tuple)) or not 1 <= len(given) <= LIMITS["max_type_solids"]:
+            raise DataspatiumError("solids must be 1 to %d solids; a type keeps at least one" % LIMITS["max_type_solids"])
+        rmap = self.body_map(t)
+        had = list(rmap.MappedRepresentation.Items) if rmap is not None else []
+        back = _cs_invert(_cs_axes(rmap.MappingOrigin)) if rmap is not None else _cs_axes(None)
+        plans = [self.solid_plan(x, n, had, back) for n, x in enumerate(given)]
+        stay = [p["item"].id() for p in plans if p["item"] is not None]
+        if len(set(stay)) < len(stay):
+            raise DataspatiumError("solids names the same solid twice in keep; give the second one by its outline")
+        kinds = ["IfcExtrudedAreaSolid" if p["item"] is None else p["item"] for p in plans]
+        swept = all(isinstance(k, str) or k.is_a() in ("IfcExtrudedAreaSolid", "IfcRevolvedAreaSolid") for k in kinds)
+        solid = all(isinstance(k, str) or k.is_a("IfcSolidModel") for k in kinds)
+        if not solid and None in [p["item"] for p in plans]:
+            raise DataspatiumError("the form of type %r has items that are no solids (%s), and IFC lets a body be of one kind only: give all of it as solids, or draw it as parts"
+                                   % (_ifc_text(t.Name) or "", ", ".join(sorted({k.is_a() for k in kinds if not isinstance(k, str) and not k.is_a("IfcSolidModel")}))))
+        if [p["item"] for p in plans] == had and all(p["rings"] is None and p["depth"] is None for p in plans):
+            raise DataspatiumError("the solids are the ones the type has, with nothing changed")
+        if rmap is not None:  # a form that something else shares is this type's own from here
+            order = [had.index(p["item"]) if p["item"] is not None else None for p in plans]
+            self.type_apart(t)
+            had = list(rmap.MappedRepresentation.Items)
+            plans = [dict(p, item=had[n] if n is not None else None) for p, n in zip(plans, order)]
+        items = []
+        for p in plans:
+            item = p["item"]
+            if p["rings"] is not None:
+                rings = p["rings"]
+                profile = self.holed_profile(self.outline_curve(rings[0]), [self.hole_curve(c) for c in rings[1:]])
+                place = self.placement_of(p["plane"], False)
+                if item is None:
+                    item = self.m.createIfcExtrudedAreaSolid(profile, place, self.direction(0, 0, 1), p["depth"])
+                else:
+                    was = item.SweptArea, item.Position, item.ExtrudedDirection
+                    item.SweptArea, item.Position, item.ExtrudedDirection = profile, place, self.direction(0, 0, 1)
+                    for x in was:
+                        self.drop(x)
+            if p["item"] is not None and p["depth"] is not None:
+                item.Depth = p["depth"]
+            items.append(item)
+        if rmap is None:
+            self.first_solids(t, items)
+        else:
+            self.swap_type_solids(t, rmap, had, items, "SweptSolid" if swept else "SolidModel" if solid else rmap.MappedRepresentation.RepresentationType)
+        for o in self.type_occurrences(t):
+            if not _is_placeholder(o) and self.mapped_from(o, t):
+                self.touch(o)
+        self.touch(t)
+
+    def swap_type_solids(self, t, rmap, had, items, kind):
+        """The items of a type's body put in place of those it had; one that goes leaves the parts (shape aspects) it was named in."""
+        name, ids, gone = _ifc_text(t.Name) or "", {i.id() for i in items}, []
+        rep = rmap.MappedRepresentation
+        rep.Items, rep.RepresentationType = items, kind
+        for a in list(getattr(rmap, "HasShapeAspects", None) or ()):
+            for x in a.ShapeRepresentations:
+                rest = [i for i in x.Items if i.id() in ids or i not in had]
+                if rest and len(rest) < len(x.Items):
+                    x.Items = rest
+                elif not rest:
+                    gone.append(_ifc_text(a.Name) or "")
+                    self.drop_aspect(a)
+                    break
+        for i in had:
+            if i.id() not in ids:
+                self.leave_item(i)
+        follow = [o for o in self.type_occurrences(t) if not _is_placeholder(o)]
+        own = [o for o in follow if getattr(o, "Representation", None) is not None and not self.mapped_from(o, t)]
+        self.notes.append("type %r is drawn by %s now, and %s" % (name, self.count_of(len(items), "solid"), "its %s with it" % self.count_of(len(follow) - len(own), "element") if len(follow) > len(own) else "nothing in the model is drawn by it"))
+        if own:
+            self.notes.append("%s of type %r with a form of their own keep it: %s" % (self.count_of(len(own), "element"), name, _ifc_list([self.element_label(o) for o in own], 5)))
+        if gone:
+            self.notes.append("the shape aspects %s of type %r went with their solids" % (", ".join(repr(g) for g in gone), name))
+        more = sorted({self.map_kind(m)[0] or "another shape" for m in t.RepresentationMaps if m != rmap})
+        if more:
+            self.notes.append("type %r has %s beside its body, which %s as before" % (name, " and ".join(more), "is" if len(more) == 1 else "are"))
+
+    def first_solids(self, t, items):
+        """The first form of a type, and of its elements that have none."""
+        takes, keeps = self.form_takers(None, t)
+        shape = self.m.createIfcShapeRepresentation(self.body(), "Body", "SweptSolid", items)
+        t.RepresentationMaps = list(t.RepresentationMaps or ()) + [self.m.createIfcRepresentationMap(self.axis3(0, 0, 0), shape)]
+        for o in takes:
+            o.Representation = self.mapped_shape(t)
+            self.touch(o)
+        self.notes.append("type %r is drawn by %s now%s%s" % (_ifc_text(t.Name) or "", self.count_of(len(items), "solid"), "; %s got it" % self.count_of(len(takes), "element") if takes else "",
+                                                             "; %s with a form of their own keep it" % self.count_of(len(keeps), "element") if keeps else ""))
+
+
 class _FillParts:
     """The parametric form of a door or window type, one body of a lining, a leaf or a sash with its glass and what goes with them, divided into parts that
     are types of their own, and taken back (1.137.0; Dataspatium's P-2641): fill_to_parts and parts_to_fill. Doors whose leaves swing, one or two, with a transom's light and casings, and windows of any
@@ -21123,7 +21353,7 @@ class _FillParts:
         """Items of a body that another type draws already, taken away."""
         body.Items = [i for i in body.Items if i not in items]
         for i in items:
-            self.drop(i)
+            self.leave_item(i)
 
     def op_fill_to_parts(self, op):
         """A door or window type whose body define_type drew divided into parts (1.137.0): frame, leaves or sashes, glass, handles, threshold and casings, each of a type of its own with the
@@ -26087,7 +26317,7 @@ class _Created(list):
         return self._of.get(i, ())
 
 
-class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _WallPieces, _NestedHeld, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Alignments, _SecondBoundaries, _Structures, _Resources, _Objectives, _Layers, _FaceStyles, _Pipes, _Networks, _Insulation, _Takeovers, _Framing, _LayerParts, _SlabParts, _Rebars, _RoomFinishes, _RoomParts, _Earthworks, _Grading, _Leaders, _DrawingAxes, _Pictures, _PlanSymbols, _Arrays, _Wholes, _Alike, _Requests, _References, _ServiceLives, _SlabSplits, _Origins):
+class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _WallPieces, _NestedHeld, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Alignments, _SecondBoundaries, _Structures, _Resources, _Objectives, _Layers, _FaceStyles, _Pipes, _Networks, _Insulation, _Takeovers, _Framing, _LayerParts, _SlabParts, _Rebars, _RoomFinishes, _RoomParts, _Earthworks, _Grading, _Leaders, _DrawingAxes, _Pictures, _PlanSymbols, _Arrays, _Wholes, _Alike, _Requests, _References, _ServiceLives, _SlabSplits, _Origins):
     """Applies a change set to an IfcOpenShell model and reports what it created, changed and deleted.
 
     The operations are the form "dataspatium-tools/1", which Dataregium takes in a change proposal as well; new operations and fields
@@ -27380,6 +27610,10 @@ class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms
     Since 1.144.0 (catalogue 1.120.0):
         fill_to_parts and parts_to_fill take doors of two leaves, with a transom's light and with casings, and windows of several panes; those alike share a type.
         edit_fill_type and define_type say why a panel as deep as its lining is refused, and mullions are wide enough for the sashes beside them.
+
+    Since 1.145.0 (catalogue 1.121.0):
+        set_type_solids {type, solids}: a type's form drawn freely, as straight extrusions on planes of their own; those named by keep stay, as they are or changed.
+        type_solids tells a form the solids a type has, their outlines, planes and depths, how many elements follow, and why when its form is not drawn so.
     """
 
     CREATES = ("create_type", "create_wall", "fill_wall_opening", "create_line", "create_annotation", "create_surface_feature", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "create_pavement", "split_along", "create_surface_layer", "array_along", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification", "create_action_request", "create_project_order")

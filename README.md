@@ -6,7 +6,7 @@ Build and change IFC models (building information models in the open standard IF
 the rooms. One catalogue names the operations, and one Python core carries them out with
 [IfcOpenShell](https://ifcopenshell.org/). Use it from Python, from the command line, or let an AI agent use it through MCP.
 
-Version 1.144.0 has 197 operations (catalogue 1.120.0). The core uses no network, and writes what the IFC standard prescribes.
+Version 1.145.0 has 198 operations (catalogue 1.121.0). The core uses no network, and writes what the IFC standard prescribes.
 
 ## Install
 
@@ -28,10 +28,10 @@ Then, on all three:
 
 ```sh
 python -m pip install ifcopenshell
-python -m pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.144.0"
+python -m pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.145.0"
 ```
 
-In a project that uses uv: `uv add ifcopenshell "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.144.0"`.
+In a project that uses uv: `uv add ifcopenshell "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.145.0"`.
 
 ## A small house in Python
 
@@ -112,7 +112,7 @@ The exit code is 0 when all went well, 1 when a step or a model was refused, and
 [uv](https://docs.astral.sh/uv/) nothing has to be installed first:
 
 ```sh
-uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.144.0" ifc-model-ops-mcp
+uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.145.0" ifc-model-ops-mcp
 ```
 
 | Tool | What it does |
@@ -202,6 +202,9 @@ up to 1.137.0 are in [that version's README](https://github.com/marwiss/ifc-mode
   with casings, and windows of every partitioning. Panes that are alike share the types of their sash and glass. A sliding door is still refused. `edit_fill_type` says why a panel
   cannot be as deep as a lining that reaches in front of it. In a window of several panes with a lining over 50 mm thick the mullions and transoms are wider than before, so that
   the sashes no longer lie in each other.
+- **A type drawn freely** (1.145.0, catalogue 1.121.0): `set_type_solids` makes a type's form of extruded outlines, with arcs and holes, each on a plane of its own, and changes, keeps or
+  takes away those it has; its elements follow. A type without a form gets its first one so. `ChangeSet.type_solids` tells the solids a type has, for a form to draw on. Cuts, revolved
+  forms and rounded edges are not drawn so.
 
 ## Contributing
 
