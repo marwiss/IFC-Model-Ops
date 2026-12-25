@@ -61,9 +61,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   (installed as `ifc_model_ops.json` beside the module), which `ifc_model_ops.catalogue()` reads. It has no dependencies: install
   IfcOpenShell yourself (the core is tested with 0.9.0.post1 and 0.9.1). Lock a tag, for example with uv:
 
-      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.132.0"
+      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.133.0"
 
-  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.132.0"`. The licence's attribution
+  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.133.0"`. The licence's attribution
   (below) applies to every program that installs it.
 - **A material's class** (1.8.0, catalogue 1.4.0): `set_classification` and `remove_classification` take `materials`, the names
   of the model's materials, beside `ids` or instead of them. IfcRelAssociatesClassification relates no resource, and
@@ -1252,6 +1252,11 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **A window's room** (1.132.0) stays when the window moves in a later change than its wall.
 - **Closer to the Reference View** (1.132.0): the copy writes the arcs of a grid as arcs of three points, leaves out properties that refer to values over
   time and says so, and keeps the map conversion when a plan that nothing is drawn in is left out.
+- **A type made of parts** (1.133.0, catalogue 1.112.2): `define_type_from_element` makes a type of a whole that is drawn as parts, such as a road sign, a steel node or a door
+  of a frame, a leaf and a handle. Alike parts get the same type, and the type holds a part without a shape for each, which says where it stands. `create_element` and
+  `create_opening` set out the parts with every occurrence, drawn by their own types and tied to the type's (IfcRelDefinesByObject). It needs IFC4 or later.
+- **More to compare by** (1.133.0): `compare_versions` tells the length units of the two files (`unit_scale`), how far a part moved and turned (`moved`), which wall an opening,
+  a door or a window is in (`host`), and the parts that only got a new GlobalId (`replaced`).
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
@@ -1308,7 +1313,7 @@ alone. Its tools:
 example with Claude Code `claude mcp add ifc-model-ops -- ifc-model-ops-mcp` where the package is installed, or without
 installing it:
 
-    uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.132.0" ifc-model-ops-mcp
+    uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.133.0" ifc-model-ops-mcp
 
 Errors, in both, are objects `{code, message, step, field, hint}`. `code` is one of `validation_error`, `unknown_operation`,
 `limit_exceeded` (a limit of the catalogue, named in the hint), `not_found`, `model_error`, `already_applied`, `invalid_path`,

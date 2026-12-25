@@ -42,7 +42,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.132.0"
+__version__ = "1.133.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -9076,6 +9076,9 @@ class _FillMoves:
             raise DataspatiumError("side must be left or right (seen from the wall's start toward its end), or null to keep it")
         was = "door" if e.is_a("IfcDoor") else "window"
         typed, old = self.fill_type(op, fill), el.get_type(e)
+        for x in (typed["type"] if typed is not None else None, e if not op.get("operation") or typed is not None or fill not in (None, was) else None):
+            if x is not None and self.own_parts(x):
+                raise DataspatiumError("%s is made of parts, which swap_fill does not exchange: delete the %s and make the opening's anew with create_opening" % (self.full_label(x), was))
         if op.get("operation") and typed is None and was == "door" and fill in (None, "door"):
             return self.open_as(e, old, op)
         fill = typed["fill"] if typed is not None else fill or ("window" if was == "door" else "door")
@@ -24861,6 +24864,9 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             order for work, such as a maintenance work order, as an IfcProjectOrder that answers requests and controls its tasks.
         create_task {procedures}: the points of the task, each an IfcProcedure nested in it, which remove_phase and copy_work_schedule take.
         split_along divides a marking that reaches across a cut, instead of leaving it whole with one of the parts.
+
+    Since 1.133.0:
+        define_type_from_element makes a type of a whole that is drawn as parts, and create_element and create_opening set out its parts.
     """
 
     CREATES = ("create_wall", "fill_wall_opening", "create_line", "create_annotation", "create_surface_feature", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "create_pavement", "split_along", "create_surface_layer", "array_along", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification", "create_action_request", "create_project_order")
@@ -26850,6 +26856,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         self.register(e, storey)
         if typed is not None:
             self.relate_type(e, typed["type"])
+            self.set_out(e, typed["type"], storey)
         # A door or window in a wall that already bounds spaces bounds the one whose edge it stands on, as create_spaces would have.
         mid = self.plan_point(e, self.u(width) / 2.0)
         for b in list(getattr(wall, "ProvidesBoundaries", None) or ()):
@@ -33913,7 +33920,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         elements aggregated in it by IfcRelAggregates); what they hold in turn is theirs. Two empty lists for anything else. What it
         only references (IfcRelReferencedInSpatialStructure) is contained elsewhere."""
         return ([x for r in (getattr(e, "ContainsElements", None) or ()) for x in (r.RelatedElements or ())],
-                [x for r in (getattr(e, "IsDecomposedBy", None) or ()) if r.is_a("IfcRelAggregates") and not e.is_a("IfcElement") for x in (r.RelatedObjects or ())])
+                [x for r in (getattr(e, "IsDecomposedBy", None) or ()) if r.is_a("IfcRelAggregates") and not e.is_a("IfcElement") and not e.is_a("IfcTypeObject") for x in (r.RelatedObjects or ())])
 
     @staticmethod
     def nested_of(e):
@@ -41522,6 +41529,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         else:
             e.ObjectPlacement = self.placement(opening.ObjectPlacement, self.u(typed["width"]), depth - half, 0.0, -1.0, 0.0)
         rmap = typed["map"]
+        if rmap is None and self.own_parts(typed["type"]):
+            return  # its parts are its shape (set_out)
         if rmap is None:
             self.notes.append("type %s has no geometry to map, so the %s is drawn as a plain panel" % (name, typed["fill"]))
             leaf = self.u(0.05)
@@ -41667,7 +41676,14 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         self.adopt(top)
         self.taken_units(lib["file"], top)
         self.library_cite(t, lib, lt)
+        self.told_parts(lt, t)
         self.register(t)
+
+    def told_parts(self, lt, t):
+        """Say that a type made of parts came without them (1.133.0)."""
+        n = len(self.own_parts(lt)) - len(self.own_parts(t))
+        if n > 0:
+            self.notes.append("type %s is made of %d parts in the other file, which do not come with it yet, so it has no shape here" % (_ifc_text(t.Name), n))
 
     def op_lift_type(self, op):
         """A type of another model (opened like a library, `library`) copied into this model, which is a library of types, keeping its
@@ -41708,6 +41724,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                     self.m.remove(rel)
         if not any(rel.RelatingContext == plib for rel in (getattr(t, "HasContext", None) or ())):
             ifcopenshell.api.project.assign_declaration(self.m, definitions=[t], relating_context=plib)
+        self.told_parts(lt, t)
         self.register(t)
 
     def project_library(self, name=None, what="the type"):
@@ -41813,6 +41830,9 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 raise DataspatiumError("%s has its shape from its type: swap_fill gives it another door or window type in its opening" % label)
             kind = self.edit_kind(e)
             old = el.get_type(e)
+            for x in (t, old):
+                if x is not None and x != (old if x == t else t) and self.own_parts(x):
+                    raise DataspatiumError("type %r is made of parts, which %s would not follow: delete it and set out one of the other type with create_element" % (_ifc_text(x.Name) or "", label))
             if kind in ("wall", "slab") and not self.keeps_form(e, kind, t):
                 self.op_edit_element({"id": e.id(), "type": t.id()})
                 continue
@@ -42334,9 +42354,13 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         material layer or profile set usage gives the type its set and stays the element's with the element's own shape, which IFC
         derives from them. The type relates the element by an IfcRelDefinesByType and carries the kind (OJT001), and in IFC4 and later
         it is declared to the project by the project's IfcRelDeclares (declare). Refused: an element typed already, an opening, a wall
-        or slab of create_wall's or create_slab's form without layers, and a shape that is shared or maps one already."""
+        or slab of create_wall's or create_slab's form without layers, and a shape that is shared or maps one already. Since 1.133.0 a whole
+        without a shape of its own gets a type that is made of its parts (type_parts_of)."""
+        self.type_from_element(self.entity(op.get("id")), op.get("name"))
+
+    def type_from_element(self, e, given=None, ref=True):
+        """op_define_type_from_element for an element, whose type is returned; ref false for one made on the way to another."""
         import ifcopenshell.util.element as el
-        e = self.entity(op.get("id"))
         label = "%s %s" % (e.is_a(), self.element_label(e))
         if not e.is_a("IfcElement") or e.is_a("IfcFeatureElement"):
             raise DataspatiumError("%s is not a building element: a type is made from an element, not from an opening, the spatial structure or a type" % label)
@@ -42344,7 +42368,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         if old is not None:
             raise DataspatiumError("%s has a type already, %s %r; change_type gives it another" % (label, old.is_a(), _ifc_text(old.Name) or ""))
         cls = self.type_class_of(e)
-        name = str(op.get("name") or getattr(e, "Name", None) or "").strip()[:255]
+        name = str(given or getattr(e, "Name", None) or "").strip()[:255]
         if not name:
             raise DataspatiumError("the type needs a name: give name, or name the element first")
         twin = next((t for t in self.m.by_type(cls) if str(t.Name or "").strip().lower() == name.lower()), None)
@@ -42355,7 +42379,10 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         material = rels[0].RelatingMaterial if rels else None
         usage = material if material is not None and (material.is_a("IfcMaterialLayerSetUsage") or material.is_a("IfcMaterialProfileSetUsage")) else None
         reps = list(e.Representation.Representations or ()) if getattr(e, "Representation", None) is not None else []
-        if usage is None:
+        parts = [] if reps else self.own_parts(e)
+        if parts:
+            self.check_type_parts(e, parts)
+        elif usage is None:
             if self.edit_kind(e) in ("wall", "slab", "roof slab"):
                 raise DataspatiumError("%s keeps its own shape, which the app edits and IFC derives from material layers: give it a layered type with define_type and edit_element's type" % label)
             if not reps:
@@ -42372,6 +42399,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 self.notes.append("type %s: %s is not a PredefinedType of %s in %s, so it is NOTDEFINED" % (name, value, cls, self.m.schema))
             value = "NOTDEFINED"
         # Made from here on: what is refused is refused above.
+        lining = self.fill_origin(e, parts) if parts and (e.is_a("IfcDoor") or e.is_a("IfcWindow")) else None
         t = self.root(cls, name)
         if values is not None:
             if value == "USERDEFINED":
@@ -42401,8 +42429,208 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                     self.m.remove(r)
         self.relate_type(e, t)
         self.declare(t)
-        self.register(t)
+        self.register(t, ref=ref)
         self.touch(e)
+        if lining is not None:
+            kind = "IfcDoorLiningProperties" if e.is_a("IfcDoor") else "IfcWindowLiningProperties"
+            made = self.lining_properties(t, kind, "Lining", LiningDepth=round(self.u(lining[0]), 9), LiningThickness=round(self.u(lining[1]), 9))
+            if made is not None:
+                t.HasPropertySets = list(t.HasPropertySets or ()) + [made]
+        if parts:
+            self.type_parts_of(t, e, parts)
+        return t
+
+    def fill_origin(self, e, parts):
+        """A door or window drawn as parts and standing by itself given the origin and the size that one in an opening has: its x along its width from the
+        left, its y from the front of its frame, its z from its foot, OverallWidth and OverallHeight; its parts stay where they are. The frame is the deepest of
+        the parts that are as high as it: (its depth, its thickness) in metres, for the type's lining. None for one in an opening, or that cannot be measured."""
+        if getattr(e, "FillsVoids", None):
+            return None
+        leaves = lambda p: [x for q in self.own_parts(p) for x in leaves(q)] if self.own_parts(p) else [p]  # noqa: E731
+        here, found = _cs_invert(_cs_placement(e.ObjectPlacement)), []
+        for p in (x for q in parts for x in leaves(q)):
+            pts = [_cs_at(here, [c / self.scale for c in q]) for q in self.world_points(p)]
+            if pts:
+                found.append([(min(c), max(c)) for c in zip(*pts)])
+        if not found:
+            return None
+        whole = [(min(b[k][0] for b in found), max(b[k][1] for b in found)) for k in range(3)]
+        size = lambda b, k: b[k][1] - b[k][0]  # noqa: E731
+        tall = [b for b in found if size(b, 2) >= 0.9 * size(whole, 2)] or [whole]
+        frame = max(tall, key=lambda b: size(b, 1))
+        stood = [(p, _cs_placement(p.ObjectPlacement)) for p in parts]
+        self.set_local(e.ObjectPlacement, _cs_compose(_cs_axes(e.ObjectPlacement.RelativePlacement), [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [whole[0][0], frame[1][0], whole[2][0]]]))
+        back = _cs_invert(_cs_placement(e.ObjectPlacement))
+        for p, at in stood:
+            if p.ObjectPlacement.PlacementRelTo == e.ObjectPlacement:
+                self.set_local(p.ObjectPlacement, _cs_compose(back, at))
+        e.OverallWidth, e.OverallHeight = round(size(whole, 0), 9), round(size(whole, 2), 9)
+        return size(frame, 1) * self.scale, min(size(b, 0) for b in tall) * self.scale
+
+    # -- a type made of parts (1.133.0): IFC's Type Element Aggregation. Its parts are occurrences that say where each stands in the type and of
+    # which type it is, with no shape (placeholders, _is_placeholder), and an occurrence of the type has a part of the same name for each.
+
+    @staticmethod
+    def own_parts(x):
+        """The elements an element or a type aggregates, in their order; those of a type are its placeholders."""
+        return [p for r in (getattr(x, "IsDecomposedBy", None) or ()) if r.is_a("IfcRelAggregates") for p in (r.RelatedObjects or ()) if p.is_a("IfcElement")]
+
+    def check_type_parts(self, whole, parts, depth=0):
+        """Refuse a whole whose parts cannot be a type's, all the way down: each part needs a type that holds its shape or its parts, or a shape of its own
+        that a type can be made of."""
+        import ifcopenshell.util.element as el
+        if self.m.schema == "IFC2X3":
+            raise DataspatiumError("a type made of parts needs IFC4 or later: IFC2X3 has no type for an assembly, nor a way to tie its parts to the type's; upgrade the model first")
+        if depth > 16:
+            raise DataspatiumError("%s has parts in more than 16 levels" % self.full_label(whole))
+        for p in parts:
+            label, t = self.full_label(p), el.get_type(p)
+            shape = getattr(p, "Representation", None)
+            below = [] if shape is not None else self.own_parts(p)
+            if not self.movable(p):
+                raise DataspatiumError("%s has no local placement to give its place in the type" % label)
+            if getattr(p, "HasOpenings", None):
+                raise DataspatiumError("%s has openings, which a type's parts cannot have: delete them, or leave it out of the whole" % label)
+            if t is not None:
+                if not (shape is None and self.own_parts(t) or shape is not None and self.mapped_from(p, t)):
+                    raise DataspatiumError("%s has the type %r, which does not hold its shape, so the parts of other occurrences could not be drawn from it: make the part anew without that type" % (label, _ifc_text(t.Name) or ""))
+            elif below:
+                self.check_type_parts(p, below, depth + 1)
+            elif shape is None:
+                raise DataspatiumError("%s has neither a shape, a type nor parts, so a type has nothing to draw it by" % label)
+            else:
+                material = el.get_material(p, should_inherit=False)
+                if self.edit_kind(p) in ("wall", "slab", "roof slab") or material is not None and material.is_a() in ("IfcMaterialLayerSetUsage", "IfcMaterialProfileSetUsage"):
+                    raise DataspatiumError("%s keeps its own shape, which follows its length and its layers or profile, so a type cannot hold it: draw it with create_element" % label)
+                if len(getattr(shape, "ShapeOfProduct", None) or ()) > 1 or any(not r.is_a("IfcShapeRepresentation") or any(i.is_a("IfcMappedItem") for i in (r.Items or ())) for r in shape.Representations):
+                    raise DataspatiumError("%s shares its shape with another element, or maps one, so it cannot become a type's" % label)
+
+    def part_print(self, p):
+        """What makes two parts without a type alike, so that they get one: their class and kind, their shape with its looks, their material, and for a whole
+        its parts and where they stand."""
+        import ifcopenshell.util.element as el
+        material = el.get_material(p, should_inherit=False)
+        kind = [p.is_a(), str(getattr(p, "PredefinedType", None)), _ifc_text(getattr(p, "ObjectType", None)), material.id() if material is not None else None]
+        shape, t = getattr(p, "Representation", None), el.get_type(p)
+        if t is not None:
+            return repr(kind[:1] + [t.id()])
+        if shape is not None:
+            looks = [[s.id() for i in self.m.traverse(r) if i.is_a("IfcRepresentationItem") for y in (getattr(i, "StyledByItem", None) or ()) for s in y.Styles] for r in shape.Representations]
+            return repr(kind + [_version_value(shape, _VERSION_DEPTH + 4), looks])
+        back = _cs_invert(_cs_placement(p.ObjectPlacement))
+        return repr(kind + sorted([self.part_print(x), [[round(c, 6) + 0.0 for c in row] for row in _cs_compose(back, _cs_placement(x.ObjectPlacement))]] for x in self.own_parts(p)))
+
+    def type_parts_of(self, t, whole, parts):
+        """The parts of a type made of a whole: each part without a type gets one (alike parts the same, named after the first), and the type a
+        placeholder of its class, name, place and type, tied to the part by an IfcRelDefinesByObject. Parts of one name are numbered, since the
+        name tells an occurrence's parts apart."""
+        import ifcopenshell.guid
+        import ifcopenshell.util.element as el
+        made = {}
+        for p in parts:
+            if el.get_type(p) is not None:
+                continue
+            key = self.part_print(p)
+            if key in made:
+                self.follow_type(p, made[key])
+                continue
+            cls = self.type_class_of(p)
+            taken = {str(x.Name or "").strip().lower() for x in self.m.by_type(cls)}
+            base = re.sub(r"\s+\d+$", "", str(p.Name or "").strip()) or p.is_a()[3:]
+            name = next(n for n in [base] + ["%s %d" % (base, k) for k in range(2, len(taken) + 3)] if n.lower() not in taken)
+            made[key] = self.type_from_element(p, name, ref=False)
+        names, seen = [str(p.Name or "").strip() or p.is_a()[3:] for p in parts], set()
+        for n in [n for n in dict.fromkeys(names) if names.count(n) > 1]:
+            k = 0
+            for i in [i for i, x in enumerate(names) if x == n]:
+                k += 1
+                while "%s %d" % (n, k) in names:
+                    k += 1
+                names[i] = "%s %d" % (n, k)
+        back, holders = _cs_invert(_cs_placement(whole.ObjectPlacement)), []
+        for p, name in zip(parts, names):
+            if p.Name != name:
+                p.Name = name
+                self.touch(p)
+                seen.add(p.id())
+            h = self.root(p.is_a(), name)
+            h.ObjectPlacement = self.placement(None, 0, 0, 0)
+            self.set_local(h.ObjectPlacement, _cs_compose(back, _cs_placement(p.ObjectPlacement)))
+            self.fill_required(h, p)
+            self.relate_type(h, el.get_type(p))
+            holders.append(h)
+        self.m.create_entity("IfcRelAggregates", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingObject=t, RelatedObjects=holders)
+        for p, h in zip(parts, holders):
+            self.tie_part(p, h)
+        self.notes.append("type %s is made of %d parts, of %d types%s" % (_ifc_text(t.Name), len(parts), len({el.get_type(h).id() for h in holders}),
+                                                                        "; %d parts of the same name were numbered" % len(seen) if seen else ""))
+
+    def follow_type(self, e, t):
+        """An element of the same shape and material as a type's made an occurrence of it: it maps the type's shape, or its parts are tied to the type's."""
+        old = getattr(e, "Representation", None)
+        if old is not None:
+            e.Representation = self.mapped_shape(t)
+            self.drop_shape(old)
+        for r in [r for r in (getattr(e, "HasAssociations", None) or ()) if r.is_a("IfcRelAssociatesMaterial")]:
+            if len(r.RelatedObjects) > 1:
+                r.RelatedObjects = [x for x in r.RelatedObjects if x.id() != e.id()]
+            else:
+                self.m.remove(r)
+        self.relate_type(e, t)
+        self.touch(e)
+        if old is None:
+            self.follow_parts(e, t)
+
+    def follow_parts(self, e, t):
+        """The parts of a whole that is as another one was drawn, given the types and names of the type's parts, by where they stand."""
+        import ifcopenshell.util.element as el
+        back, free = _cs_invert(_cs_placement(e.ObjectPlacement)), list(self.own_parts(t))
+        apart = lambda a, b: max(abs(x - y) for p, q in zip(a, b) for x, y in zip(p, q))  # noqa: E731
+        for p in self.own_parts(e):
+            at = _cs_compose(back, _cs_placement(p.ObjectPlacement))
+            own = el.get_type(p)
+            h = min((h for h in free if h.is_a() == p.is_a() and (own is None or el.get_type(h) == own)), key=lambda h: apart(at, _cs_placement(h.ObjectPlacement)))
+            free.remove(h)
+            if own is None:
+                self.follow_type(p, el.get_type(h))
+            p.Name = h.Name
+            self.touch(p)
+            self.tie_part(p, h)
+
+    def tie_part(self, p, h):
+        """A part of an occurrence tied to the type's part (IfcRelDefinesByObject), so that the two find each other also under another name."""
+        import ifcopenshell.guid
+        rel = next(iter(getattr(h, "Declares", None) or ()), None)
+        if rel is None:
+            self.m.create_entity("IfcRelDefinesByObject", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=[p], RelatingObject=h)
+        else:
+            rel.RelatedObjects = list(rel.RelatedObjects) + [p]
+
+    def set_out(self, e, t, storey):
+        """The parts of a new occurrence of a type made of parts, all the way down: one for each placeholder, of its class, name and type, where it stands in the
+        type, with the shape mapped from its own type. How many were made."""
+        import ifcopenshell.util.element as el
+        count, parts = 0, []
+        for h in self.own_parts(t):
+            own = el.get_type(h)
+            p = self.root(h.is_a(), h.Name)
+            for a in ("Description", "Tag", "ObjectType", "PredefinedType"):
+                if getattr(h, a, None) is not None:
+                    setattr(p, a, getattr(h, a))
+            self.fill_required(p, h)
+            p.ObjectPlacement = self.placement(e.ObjectPlacement, 0, 0, 0)
+            self.set_local(p.ObjectPlacement, _cs_placement(h.ObjectPlacement))
+            p.Representation = self.mapped_shape(own)
+            if own is not None:
+                self.relate_type(p, own)
+            parts.append((p, h, own))
+        self.aggregate([p for p, _h, _own in parts], e)
+        for p, h, own in parts:
+            self.register(p, storey, ref=False)
+            if self.m.schema != "IFC2X3":
+                self.tie_part(p, h)
+            count += 1 + (self.set_out(p, own, storey) if own is not None and self.own_parts(own) else 0)
+        return count
 
     def type_class_of(self, e):
         """The class of type IFC gives an element of e's class in the file's schema: its own name with Type when that is one of them
@@ -42902,6 +43130,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         what its relationships had of their own (RELATION_FACTS), its placement and the relationships left without an end (sweep_left;
         sweep false when the caller does that itself after many)."""
         import ifcopenshell.api.root
+        for p in self.own_parts(e) if e.is_a("IfcTypeObject") else ():
+            self.remove_object(p)  # a type's parts are nothing without it
         rels = [r for r in self.m.get_inverse(e) if r.is_a("IfcRelationship")]
         for r in rels:
             if r.is_a("IfcRelProjectsElement") and r.RelatingElement == e:
@@ -43391,6 +43621,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         ports = self.asked_ports(op, cls, shape)
         whole, storey = self.element_storey(op, True, True)
         typ = self.element_type(op, cls)
+        if typ is not None and shape["profile"] is not None and self.own_parts(typ):
+            raise DataspatiumError("type %r is made of parts, which are the element's shape; leave shape null" % (_ifc_text(typ.Name) or ""))
         depth = shape["depth"]
         layers = self.type_layers(typ) if typ is not None and cls == "IfcCovering" else None
         if layers is not None:
@@ -43432,6 +43664,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         self.register(e, storey)
         if typ is not None:
             self.relate_type(e, typ)
+            self.set_out(e, typ, storey)
         if shape["profile"] == "type":
             self.associate(e, self.m.create_entity("IfcMaterialProfileSetUsage", ForProfileSet=profiles, CardinalPoint=self.LINES[shape.get("line") or "middle"]))
             if path is None:
@@ -54649,6 +54882,7 @@ class _StepRows:
         rows = self.rows_of(np.array([i for i, _c, _g in rooted], np.int64))
         self.kind[rows[rows >= 0]] = np.array([kinds[c] for _i, c, _g in rooted], np.uint8)[rows >= 0]
         self.of = {r: g for r, (_i, _c, g) in zip(rows.tolist(), rooted) if r >= 0}
+        self.projects = {r for r, (_i, c, _g) in zip(rows.tolist(), rooted) if r >= 0 and c == b"IFCPROJECT"}
         self.guid = {g: r for r, g in self.of.items()}
         if len(self.guid) != len(self.of) or None in self.guid or b"\\" in b"".join(self.guid):
             self.odd = "guid"  # no GlobalId, or one that two have
@@ -55006,6 +55240,67 @@ def _version_text(value):
     return value if isinstance(value, str) else None
 
 
+def _version_unit(model):
+    """How many metres the file's unit of length is (1.133.0), None when that cannot be read."""
+    import ifcopenshell.util.unit as uu
+    try:
+        return float(uu.calculate_unit_scale(model)) or None
+    except Exception:
+        return None
+
+
+def _version_host(e):
+    """The GlobalId of the element whose opening this is or fills (1.133.0), such as a door's wall; None for one that stands in none."""
+    try:
+        opening = next((r.RelatingOpeningElement for r in getattr(e, "FillsVoids", None) or ()), e)
+        host = next((r.RelatingBuildingElement for r in getattr(opening, "VoidsElements", None) or ()), None)
+        return None if host is None else _version_guid(host)
+    except Exception:
+        return None
+
+
+def _version_moved(old, new, units):
+    """How a part went from one placement to another (1.133.0): {vector, distance} in metres in the project's coordinates and turned, the angle in degrees;
+    None when it stands as it did, also in a file of another unit, or when a placement or a unit cannot be read."""
+    if old is None or new is None or None in units or any(c is None for m in (old, new) for row in m for c in row):
+        return None
+    vector = [round(new[k][3] * units[1] - old[k][3] * units[0], 6) + 0.0 for k in range(3)]
+    turn = [[sum(new[i][k] * old[j][k] for k in range(3)) for j in range(3)] for i in range(3)]
+    sin = math.hypot(turn[2][1] - turn[1][2], turn[0][2] - turn[2][0], turn[1][0] - turn[0][1])
+    turned = round(math.degrees(math.atan2(sin, turn[0][0] + turn[1][1] + turn[2][2] - 1.0)), 4) + 0.0
+    distance = round(math.hypot(*vector), 6)
+    # The placements are read to six decimals of the file's unit, so what is less is the rounding's.
+    return {"vector": vector, "distance": distance, "turned": turned} if distance > 2e-6 * max(1.0, *units) or turned > 0.001 else None
+
+
+def _version_replaced(removed, added, units):
+    """[{old, new}], the GlobalIds of the parts of a that b has under another GlobalId (1.133.0): of the same class, in the same place and with the
+    same shape. Where several stand so, their Tag says which is which, and those it does not tell apart are left out."""
+    def groups(some, unit):
+        out = {}
+        for who, paths in some:
+            place, shape = paths.get("ObjectPlacement"), paths.get("Representation")
+            if place is None or shape is None or unit is None or any(c is None for row in place for c in row):
+                continue
+            key = (who["type"], shape, tuple(round(c * (unit if k == 3 else 1.0), 4) + 0.0 for row in place[:3] for k, c in enumerate(row)))
+            out.setdefault(key, []).append((who["guid"], paths.get("Tag")))
+        return out
+    found, theirs = [], groups(added, units[1])
+    for key, mine in groups(removed, units[0]).items():
+        other = theirs.get(key)
+        if not other:
+            continue
+        if len(mine) > 1 or len(other) > 1:
+            tags = [[t for _g, t in some] for some in (mine, other)]
+            for tag in [t for t in tags[0] if t and tags[0].count(t) == 1 and tags[1].count(t) == 1]:
+                one, two = (next(x for x in some if x[1] == tag) for some in (mine, other))
+                found.append((one[0], two[0]))
+                mine, other = [x for x in mine if x != one], [x for x in other if x != two]
+        if len(mine) == 1 and len(other) == 1:
+            found.append((mine[0][0], other[0][0]))
+    return [{"old": a, "new": b} for a, b in sorted(found)]
+
+
 def _version_object(model, guid):
     """The object with a GlobalId, also one that IfcOpenShell does not look up since it is no true GlobalId."""
     try:
@@ -55084,26 +55379,38 @@ def _version_steps(before, after, ids, entries):
     return by_guid, answer
 
 
-def _version_answer(before, after, steps, guids, entries, part=False):
+def _version_answer(before, after, steps, guids, entries, units, part=False):
     """What compare_versions says of two models, or of their parts: `steps` the STEP ids added, removed and changed, None for a comparison
-    by GlobalId alone, and `guids` (the elements of a, of b, those to compare)."""
+    by GlobalId alone, `guids` (the elements of a, of b, those to compare) and `units` the metres of each one's unit of length."""
     old, new, both = guids
     given, loose = _version_steps(before, after, steps, entries) if steps is not None else ({}, {"unplaced": [], "shared": []})
-    who = lambda model, some: [_version_described(_version_object(model, g), part)[0] for g in sorted(some)]  # noqa: E731
+    def who(model, some):
+        out = []
+        for e in (_version_object(model, g) for g in sorted(some)):
+            one, paths = _version_described(e, part)
+            host = _version_host(e)
+            out.append((one if host is None else {**one, "host": host}, paths))
+        return out
     added, removed, changed = who(after, new), who(before, old), []
+    replaced = _version_replaced(removed, added, units)
+    added, removed = ([one for one, _paths in some] for some in (added, removed))
     for g in sorted(both):
         x, y = _version_object(before, g), _version_object(after, g)
+        host = _version_host(y)
+        host = {} if host is None else {"host": host}
         if x.is_a() != y.is_a():
-            changed.append({**_version_described(y, part)[0], "attributes": [{"path": "type", "old": x.is_a(), "new": y.is_a()}]})
+            changed.append({**_version_described(y, part)[0], **host, "attributes": [{"path": "type", "old": x.is_a(), "new": y.is_a()}]})
             continue
         (_, left), (what, right) = _version_described(x, part), _version_described(y, part)
         differs = [{"path": p, "old": left.get(p), "new": right.get(p)} for p in sorted(set(left) | set(right)) if left.get(p) != right.get(p)]
         if differs or g in given:
-            changed.append({**what, "attributes": differs, **given.get(g, {})})
+            moved = _version_moved(left.get("ObjectPlacement"), right.get("ObjectPlacement"), units) if left.get("ObjectPlacement") != right.get("ObjectPlacement") else None
+            changed.append({**what, **host, "attributes": differs, **({"moved": moved} if moved else {}), **given.get(g, {})})
     for entry in (*added, *removed):
         entry.update(given.get(entry["guid"], {}))
-    return {"by": "guid" if steps is None else "step", "added": added[:entries], "removed": removed[:entries], "changed": changed[:entries], "changes": len(changed),
-            "truncated": any(len(x) > entries for x in (added, removed, changed)) or "unplaced_count" in loose or "shared_count" in loose, **loose}
+    return {"by": "guid" if steps is None else "step", "unit_scale": dict(zip("ab", units)), "added": added[:entries], "removed": removed[:entries], "changed": changed[:entries],
+            **_version_capped(replaced, entries, "replaced"), "changes": len(changed),
+            "truncated": any(len(x) > entries for x in (added, removed, changed, replaced)) or "unplaced_count" in loose or "shared_count" in loose, **loose}
 
 
 def _version_open(source):
@@ -55137,6 +55444,11 @@ def compare_versions(a, b, *, whole=None, by_guid=False, entries=VERSION_ENTRIES
     instance no object reaches is in ``unplaced``, one that more than VERSION_OWNERS reach in ``shared``. Otherwise one file is a new export
     (``by`` is ``guid``), and there are no STEP ids; by_guid asks for that. ``dangling`` names the references to instances a file has not, and
     ``nameless`` (1.126.0; there only when there are any) the objects without a GlobalId that can be read, which are not compared.
+
+    Since 1.133.0 ``unit_scale`` ``{a, b}`` says how many metres each file's unit of length is (None when it cannot be read), which the numbers of an
+    ``ObjectPlacement`` are in; ``moved`` ``{vector, distance, turned}`` on a changed element how it went, in metres in the project's coordinates and degrees, there only when it
+    did; ``host`` on an opening, a door or a window the GlobalId of the element it is in; and ``replaced`` ``[{old, new}]`` the parts removed that were added again under
+    another GlobalId: the same class, place and shape, and where several stand so the Tag decides. These are in ``added`` and ``removed`` all the same.
 
     The rows of the files are compared first, and only the elements that the changed rows can say something of are read (``read`` is
     ``part``). The whole files are read (``read`` is ``whole``, and ``why`` says for what) when a GlobalId has another STEP id (``guid``), when the
@@ -55182,7 +55494,8 @@ def compare_versions(a, b, *, whole=None, by_guid=False, entries=VERSION_ENTRIES
             both = objects[0] & objects[1]
             try:
                 before, after = (_version_open(x) for x in parts[1])
-                answer = _version_answer(before, after, steps, (text(objects[0] - both), text(objects[1] - both), text(both & parts[0])), entries, part=True)
+                units = [_version_unit(_version_open(f.part(f.projects, set(), 10 ** 12))) for f in rows]
+                answer = _version_answer(before, after, steps, (text(objects[0] - both), text(objects[1] - both), text(both & parts[0])), entries, units, part=True)
             except Exception:  # a row that IfcOpenShell cannot read in the part, such as one with too few arguments
                 parts, why = None, "unread"
         if answer is None:
@@ -55192,7 +55505,7 @@ def compare_versions(a, b, *, whole=None, by_guid=False, entries=VERSION_ENTRIES
                 objects = [{g for g, _e in some if g} for some in named]
                 nameless = [{"side": side, "step_id": e.id(), "type": e.is_a()} for side, some in zip("ab", named) for g, e in some if not g]
             both = objects[0] & objects[1]
-            answer = _version_answer(before, after, steps, (text(objects[0] - both), text(objects[1] - both), text(both)), entries)
+            answer = _version_answer(before, after, steps, (text(objects[0] - both), text(objects[1] - both), text(both)), entries, [_version_unit(m) for m in (before, after)])
         answer["same"] = len(both) - answer.pop("changes")
         answer.update(_version_capped(dangling[0], VERSION_DANGLING, "dangling"))
         if nameless:
