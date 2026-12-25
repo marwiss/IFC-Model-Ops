@@ -129,6 +129,41 @@ class SmallFaultsTest(unittest.TestCase):
         self.assertEqual([q[3] for q in model.by_type("IfcCostItem")[0].CostQuantities], [2.0], cs.notes)
         self.assertTrue(any("is not known, so its parts were taken to be all of it" in n for n in cs.notes), cs.notes)
 
+    def later(self, steps, ids, name, *more):
+        """A model with a cost item that counts ids, then a change set of its own: what the item counts, and the notes of the later one."""
+        model = house("IFC4X3")
+        cs = run(model, *steps, {"tool": "create_cost_schedule", "name": "Costs"}, {"tool": "create_cost_item", "name": "Work"}, {"tool": "assign_cost", "item": "Work", "ids": ids, "quantity_name": name})
+        guid = {r: e.GlobalId for r, e in cs.refs.items()}
+        notes = run(model, *({k: [guid[i] for i in v] if k == "ids" else guid.get(v, v) if isinstance(v, str) else v for k, v in m.items()} for m in more)).notes
+        self.assertEqual(rule_errors(model), [])
+        return sorted(round(q[3], 4) for q in model.by_type("IfcCostItem")[0].CostQuantities or ()), " | ".join(n for n in notes if "cost item" in n)
+
+    def test_a_cost_of_what_is_deleted(self):
+        """P-2676: what a deleted element was counted in or for is counted itself, and the report says that the item changed."""
+        gone = lambda *ids: {"tool": "delete_elements", "ids": list(ids), "confirm": True}  # noqa: E731
+        steps = [dict(wall((0, 0), (4, 0)), height=2.5), self.part("A", "IfcBuildingElementPart", -0.05, 0.1), self.part("B", "IfcBuildingElementPart", 0.05, 0.1)] + self.volumes((1, 2), (2, 1.1), (3, 0.85))
+        every = ["new-1", "new-2", "new-3"]
+        for away, want in ((("new-2",), [0.85]), (("new-2", "new-3"), [2.0])):
+            got, said = self.later(steps, every, "Volume", gone(*away))
+            self.assertEqual(got, want, said)
+            self.assertIn("counted without what was deleted", said)
+        got, said = self.later([post("A", 1)] + self.volumes((1, 2)), ["new-1"], "Volume", gone("new-1"))
+        self.assertEqual(got, [])
+        self.assertIn("has no quantity left", said)
+
+    def test_a_cost_of_a_new_shape(self):
+        """A quantity the core measures follows the shape; one of a person's own is told to be of the old shape, and not when only the name changes."""
+        steps = [dict(wall((0, 0), (4, 0)), height=2.5)] + self.volumes((1, 2))
+        higher = {"tool": "edit_element", "id": "new-1", "height": 3.0}
+        self.assertEqual(self.later(steps, ["new-1"], "NetVolume", higher), ([2.4], ""))
+        got, said = self.later(steps, ["new-1"], "Volume", higher)
+        self.assertEqual(got, [2.0])
+        self.assertIn("by quantities of the old shape (Volume)", said)
+        for same in ({"tool": "edit_element", "id": "new-1", "name": "Other"}, {"tool": "transform_elements", "ids": ["new-1"], "dx": 1, "dy": 0, "dz": 0}):
+            self.assertEqual(self.later(steps, ["new-1"], "Volume", same), ([2.0], ""))
+        again = self.volumes((1, 2.4))[0]
+        self.assertEqual(self.later(steps, ["new-1"], "Volume", higher, again), ([2.4], ""))
+
 
 if __name__ == "__main__":
     unittest.main()

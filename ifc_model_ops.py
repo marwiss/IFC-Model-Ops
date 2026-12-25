@@ -6356,6 +6356,7 @@ class _Costs:
         if len(kinds) > 1:
             raise DataspatiumError("the quantities of a cost item are added up, so they are of one kind and unit, not %s" % " and ".join(sorted({q.is_a() for q in now + found}) if len({q.is_a() for q in now + found}) > 1 else ["of several units"]))
         self.count_once(item, now, now + [q for q in dict.fromkeys(found) if q not in now], {name})
+        self.keep_cost_shapes([item])
 
     def cost_covers(self, item):
         """The elements a cost item covers, by id."""
@@ -6418,17 +6419,91 @@ class _Costs:
         item.CostQuantities = now or None
 
     def leave_costs(self, elements):
-        """The quantities of elements about to be deleted taken out of the cost items that follow them, so that none counts what is
-        gone (delete_elements)."""
+        """The quantities of elements about to be deleted taken out of the cost items that follow them, so that none counts what is gone
+        (delete_elements): [(item, the names of its quantities, the elements that others were counted for, each with those others)] for recount."""
         if self.m.schema == "IFC2X3":
-            return
+            return []
         items = [i for i in self.m.by_type("IfcCostItem") if i.CostQuantities]
-        gone = set().union(*(self.element_quantities(e) for e in elements)) if items and elements else set()
+        away = {e.id() for e in elements}
+        gone, out = set().union(*(self.element_quantities(e) for e in elements)) if items and elements else set(), []
         for i in items:
-            left = [q for q in i.CostQuantities if q.id() not in gone]
-            if len(left) < len(i.CostQuantities):
-                i.CostQuantities = left or None
-                self.touch(i)
+            was = list(i.CostQuantities)
+            left = [q for q in was if q.id() not in gone]
+            if len(left) == len(was):
+                continue
+            held = {k: e for k, e in self.cost_covers(i).items() if e.is_a("IfcElement")}
+            covers, there = self.told_by_parts(list(held.values()))[0] if held else {}, {q.id() for q in was}
+            counted, beside = {k for k, e in held.items() if self.element_quantities(e) & there}, {}
+            for w, parts in covers.items():
+                for x in parts:
+                    beside.setdefault(w, set()).add(x)
+                    beside.setdefault(x, set()).add(w)
+            waiting = {k: beside.get(k, set()) for k in held if k not in away and k not in counted and k in _left_out(counted | {k}, covers)}
+            out.append((i, sorted({str(q.Name) for q in was}), waiting))
+            i.CostQuantities = left or None
+            self.touch(i)
+        return out
+
+    def recount(self, items):
+        """The cost items of leave_costs when the elements are gone: what was counted in one of them and in nothing else is counted itself."""
+        def alive(k):
+            try:
+                return self.m.by_id(k)
+            except RuntimeError:
+                return None
+        for item, names, waiting in items:
+            now = list(item.CostQuantities or ())
+            there = {q.id() for q in now}
+            for k, others in waiting.items():
+                e = alive(k)
+                if e is not None and not any(x is not None and self.element_quantities(x) & there for x in map(alive, others)):
+                    now += [q for n in names for _, q in self.quantities_named(e, n) if q not in now]
+            if len(now) > len(there):
+                self.count_once(item, now, now, set(names))
+            self.note_once("the cost item %r is counted without what was deleted%s" % (_ifc_text(item.Name) or "", "" if item.CostQuantities else ", and has no quantity left"))
+
+    MAX_COMPARED = 3000  # instances of a body whose text is compared; of a larger body only which instances it has
+
+    def shape_told(self, e):
+        """What an element's body and its openings are made of, to see whether a change set gave it another shape."""
+        out = []
+        for x in [e] + sorted((r.RelatedOpeningElement for r in getattr(e, "HasOpenings", None) or ()), key=lambda x: x.id()):
+            reps = list(getattr(getattr(x, "Representation", None), "Representations", None) or ())
+            for rep in [r for r in reps if r.RepresentationIdentifier == "Body"] or reps:
+                found = self.m.traverse(rep)
+                out.append([re.sub(r"#\d+", "#", str(i)) for i in found] if len(found) <= self.MAX_COMPARED else [i.id() for i in found])
+            if x != e:
+                out.append([re.sub(r"#\d+", "#", str(i)) for i in self.m.traverse(x.ObjectPlacement.RelativePlacement)] if getattr(x.ObjectPlacement, "RelativePlacement", None) is not None else [])
+        import hashlib
+        return hashlib.sha256(repr(out).encode()).digest()
+
+    def counted_elements(self, item):
+        """[(element, quantity)] of what a cost item counts of elements' own quantities."""
+        return [(o, q) for q in item.CostQuantities or () for s in self.m.get_inverse(q) if s.is_a("IfcElementQuantity")
+                for r in self.m.get_inverse(s) if r.is_a("IfcRelDefinesByProperties") for o in r.RelatedObjects if o.is_a("IfcProduct")]
+
+    def keep_cost_shapes(self, items):
+        """The shapes of what cost items count, before the steps that may change them (tell_old_costs)."""
+        for item in items:
+            for e, _ in self.counted_elements(item):
+                if e.id() not in self.cost_shapes:
+                    self.cost_shapes[e.id()] = self.shape_told(e)
+
+    def tell_old_costs(self):
+        """Say which cost items count by a quantity that is of an element's old shape (1.135.0): one that base_quantities does not measure, such as a
+        person's own or that of a shape without a form it knows. The others follow their elements by themselves."""
+        same = {}
+        for item in self.m.by_type("IfcCostItem") if self.cost_shapes else ():
+            old = {}
+            for e, q in self.counted_elements(item):
+                if e.id() in self.cost_shapes and q.id() not in self.measured_anew:
+                    if e.id() not in same:
+                        same[e.id()] = self.shape_told(e) == self.cost_shapes[e.id()]
+                    if not same[e.id()]:
+                        old.setdefault(e.id(), (e, []))[1].append(str(q.Name))
+            if old:
+                self.note_once("the cost item %r counts %s by quantities of the old shape (%s): measure them anew" % (
+                    _ifc_text(item.Name) or "", _ifc_list([self.element_label(e) for e, _ in old.values()], 5), ", ".join(sorted({n for _, names in old.values() for n in names}))))
 
     def cost_facts(self):
         """The model's cost schedules and items as the operations take them (1.58.0), so that an editor reads back what it can change:
@@ -13619,6 +13694,8 @@ class _Alignments:
         for rel in self.qto_rels(e, name):
             old = [q.Name for q in rel.RelatingPropertyDefinition.Quantities or () if q.Name.lower() not in now]
             if old and len(rel.RelatedObjects) == 1:
+                for item in {x.id(): x for q in rel.RelatingPropertyDefinition.Quantities if q.Name in old for x in self.m.get_inverse(q) if x.is_a("IfcCostItem")}.values():
+                    self.note_once("the cost item %r no longer counts %s, whose quantity was of its old shape: give it another" % (_ifc_text(item.Name) or "", self.element_label(e)))
                 self.edit_qto(rel.RelatingPropertyDefinition, dict.fromkeys(old))
                 self.note_once("%s in the quantities of %s %s of its old shape and %s taken away" % (", ".join(old), self.element_label(e), *(("was", "is") if len(old) == 1 else ("were", "are"))))
 
@@ -25665,6 +25742,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         self.derived = []  # [step, n, GlobalId] of each GlobalId derived, in order
         self.steps_done = 0  # the steps applied so far, so that a second apply numbers its steps on from the first
         self._after_steps = 0  # the GlobalIds derived for step 0, the work after the steps, over every apply
+        self.cost_shapes = {}  # {element id: its shape's digest} of what cost items count, before the steps (keep_cost_shapes)
+        self.measured_anew = set()  # the ids of the quantities written by this change set (edit_qto)
         self.unmoved = []  # (id, its copy's id) of what copy_elements copied without moving it (note_unmoved)
         self.step_log = []  # what each step, and the work after the steps (step 0), did in IFC (step_record)
         self._step_touched = set()  # the ids of the elements touched since the last step_mark
@@ -34345,7 +34424,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 if holder is not None and holder.is_a("IfcBuilding"):
                     holders[holder.id()] = (holder, eid)
                 going.append(fid)
-        self.leave_costs([self.m.by_id(i) for i in going])
+        costs = self.leave_costs([self.m.by_id(i) for i in going])
         self.leave_alignments(targets)
         gone = [self.m.by_id(i) for i in going]
         self.leave_junctions(gone)
@@ -34378,6 +34457,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         self.sweep_left([i for i in left if i])
         self.drop_loose(loose)
         self.keep_objectives(aims)
+        self.recount(costs)
 
     # Where a body of surfaces keeps its faces: a line or more in the file for each, thousands in a dense shape.
     FACES_OF = (("IfcManifoldSolidBrep", "Outer"), ("IfcFaceBasedSurfaceModel", "FbsmFaces"), ("IfcShellBasedSurfaceModel", "SbsmBoundary"), ("IfcPolygonalFaceSet", "Faces"))
@@ -45740,6 +45820,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         self.finish_properties()
         self.drop_template_links()
         self.note_unmoved()
+        self.tell_old_costs()
 
     def note_unmoved(self):
         """Say that copies lie where the elements they were copied from lie, unless a later step of the change set moved or deleted one of the two."""
@@ -46164,7 +46245,9 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         shared = {q.id() for q in qto.Quantities or () if q.Name in properties and any(x.is_a("IfcElementQuantity") and x.id() != qto.id() for x in self.m.get_inverse(q))}
         if shared:  # a cost item that counts by a quantity is meant to follow it
             qto.Quantities = [el.copy(self.m, q) if q.id() in shared else q for q in qto.Quantities]
+        names = set(properties)  # IfcOpenShell takes them out as it writes them
         ifcopenshell.api.pset.edit_qto(self.m, qto=qto, properties=properties)
+        self.measured_anew.update(q.id() for q in qto.Quantities or () if q.Name in names)
 
     def qto_rels(self, e, name):
         """The IfcRelDefinesByProperties that give the element an IfcElementQuantity of the name."""
@@ -49078,6 +49161,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             self._top_before = int(self.m.get_max_id() or 0)
         if self._base is None:
             self._base = {e.id(): (e.GlobalId, e.is_a()) for e in self.m.by_type("IfcRoot")}
+            self.keep_cost_shapes(i for i in self.m.by_type("IfcCostItem") if getattr(i, "CostQuantities", None))
         previous = self.owner_settings()
         void = self.take_void_definitions()
         try:
