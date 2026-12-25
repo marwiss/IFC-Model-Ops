@@ -43,7 +43,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.146.0"
+__version__ = "1.146.1"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -31069,7 +31069,8 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         classes = [e.is_a()]
         if typed and "TYPE" in kind:
             try:
-                classes += list(ifcopenshell.util.type.get_applicable_entities(e.is_a(), schema=getattr(self.m, "schema_identifier", None) or self.m.schema))
+                found = ifcopenshell.util.type.get_applicable_entities(e.is_a(), schema=getattr(self.m, "schema_identifier", None) or self.m.schema)
+                classes += [getattr(x, "ifc_class", x) for x in found]  # with a predefined type since IfcOpenShell 0.9.1, else the names
             except Exception:
                 pass
         predefined = str(el.get_predefined_type(e) or "")
@@ -52976,13 +52977,14 @@ ALONG_OFF, ALONG_SAME = 0.005, 1e-6  # in proportion: how far a stored volume ma
 ALONG_RECKONED = 2e-4  # the same nearness for a wrong one that _caps_back reckoned: another kernel divides a curve otherwise, so the shape itself differs a little
 
 
-def volumes_along(model, ids=None):
+def volumes_along(model, ids=None, unread=None):
     """The volumes that a file states for what is swept along an alignment and that its geometry does not have (1.99.0): [{id, guid, name,
     ifc_class, qto, quantity, was, now, method}], was and now in the file's units and method the set's MethodOfMeasurement. IfcOpenShell
     0.9.0 leaves two faces inside each such solid, so that a volume measured with it, by the core before 1.99.0 too, is wrong, and the more
     the farther from the origin the solid lies. A stored one is told when it is off by more than ALONG_OFF, or is the very one that
     0.9.0 gives with those faces, which are reckoned from the shape where the kernel at hand draws none (_caps_back, 1.102.0); cylinders and cones of CSG are
-    drawn as compute_quantities measures them, and so is what is cut out of such a solid (_csg_copy). ids (STEP ids) names the elements to look at, null all. Nothing is changed: compute_quantities measures anew."""
+    drawn as compute_quantities measures them, and so is what is cut out of such a solid (_csg_copy). ids (STEP ids) names the elements to look at, null all.
+    The STEP ids of the elements with a stated volume that could not be measured are added to the set unread (1.146.1). Nothing is changed: compute_quantities measures anew."""
     import ifcopenshell.geom
     along, found, seen = _solids_along(model), {}, set()
     left = list(along)
@@ -53028,6 +53030,8 @@ def volumes_along(model, ids=None):
             measured[gross] = (exact[1] if exact and (gross or not holed) else now * k, [w * k for w in wrong if abs(w - now) > 2 * near * now], near)
         for s, q in stated:
             if (q.Name == "GrossVolume") not in measured:
+                if unread is not None:
+                    unread.add(i)
                 continue
             was, (now, wrong, near) = float(q[3]) * per, measured[q.Name == "GrossVolume"]
             if now > 0 and (abs(was - now) > ALONG_OFF * now or any(abs(was - w) <= near * w and abs(was - now) > near * now for w in wrong)):
@@ -53632,11 +53636,7 @@ def _ifc_topology(model, tolerance=None, storeys=None, shapes=False, places=None
     `storeys` (names) limits the storeys read; `places` (1.115.0) gives the spatial elements to read instead, storeys or others. At most TOPOLOGY_MAX_WALLS walls. With shapes (for create_spaces, never for JSON) the
     rooms carry their polygons and net areas (_topo_plan) and every storey its entity as "_storey".
     """
-    import ifcopenshell.util.unit
-    try:
-        scale = float(ifcopenshell.util.unit.calculate_unit_scale(model) or 1.0)  # metres per file unit
-    except Exception:
-        scale = 1.0
+    scale = _read_unit(model)  # metres per file unit
     north = _topo_north(model)
     chosen = []
     for s in model.by_type("IfcBuildingStorey") if places is None else places:
@@ -53902,7 +53902,7 @@ def entity_attributes(model, ref):
     """The attributes of any instance of a model (1.51.0), named by its STEP id or its GlobalId, as an editor of the file's records
     shows them and set_entity_attributes takes them: {"id", "ifc_class", "schema", "attributes": [{"name", "position" (0-based, the
     record's order), "optional", "derived" (* in the file, never set), "locked" (the GlobalId), "type" (_ifc_type_json), "value" (the
-    JSON form of set_entity_attributes)}]}. A ModelOpsError for an id or GlobalId the model lacks."""
+    JSON form of set_entity_attributes), "unread" (1.146.1; true, and only there, when the value cannot be read)}]}. A ModelOpsError for an id or GlobalId the model lacks."""
     e = None
     try:
         if isinstance(ref, str) and len(ref) == 22 and not ref.isdigit():
@@ -53920,14 +53920,14 @@ def entity_attributes(model, ref):
     for i, a in enumerate(decl.all_attributes()):
         t = a.type_of_attribute()
         _, names = _ifc_type_chain(t)
-        value = None
+        value, unread = None, False
         if not derived[i]:
             try:
                 value = _ifc_value_json(schema, t, e[i])
             except Exception:
-                value = None
+                unread = True
         out.append({"name": a.name(), "position": i, "optional": bool(a.optional()), "derived": bool(derived[i]),
-                    "locked": any(n in LOCKED_TYPES for n in names), "type": _ifc_type_json(t), "value": value})
+                    "locked": any(n in LOCKED_TYPES for n in names), "type": _ifc_type_json(t), "value": value, **({"unread": True} if unread else {})})
     return {"id": e.id(), "ifc_class": e.is_a(), "schema": schema.name(), "attributes": out}
 
 
@@ -54257,6 +54257,16 @@ def service_lives(model, elements=None):
     return out
 
 
+def _read_unit(model, kind="LENGTHUNIT"):
+    """How many SI units a model's unit of a kind is, 1 for a model without one. A unit that is there and cannot be read is refused (1.146.1), since
+    every measure read with 1 in its place would be wrong with nothing to tell it."""
+    import ifcopenshell.util.unit as uu
+    try:
+        return float(uu.calculate_unit_scale(model, kind) or 1.0)
+    except Exception as x:
+        raise ModelOpsError("the model's %s cannot be read, so its measures cannot be told: %s" % (kind, x))
+
+
 def read_properties(model, obj, quantities=False):
     """The property sets an object or a type has of its own (not its type's), a material's or (IFC4 and later) a profile's, as
     {set name: {property: value}}, each value in the form set_properties takes it (_property_json), so that a set read can be written
@@ -54264,16 +54274,14 @@ def read_properties(model, obj, quantities=False):
     them; other measures are the file's. With quantities, the quantity sets (IfcElementQuantity) instead, each quantity a number in
     the same units. ifcopenshell.util.element.get_psets leaves out reference values and gives bounded values and tables as their
     attributes: this gives every kind."""
-    import ifcopenshell.util.unit as uu
+    scales = {}
 
-    def scale(kind):
-        try:
-            return float(uu.calculate_unit_scale(model, kind) or 1.0)
-        except Exception:
-            return 1.0
-    length, area, volume, angle = scale("LENGTHUNIT"), scale("AREAUNIT"), scale("VOLUMEUNIT"), scale("PLANEANGLEUNIT")
-    factors = {"IfcLengthMeasure": length, "IfcPositiveLengthMeasure": length, "IfcNonNegativeLengthMeasure": length,
-               "IfcAreaMeasure": area, "IfcVolumeMeasure": volume}
+    def scale(kind):  # asked for where a value needs it, so that a unit that cannot be read stops only what is in it
+        if kind not in scales:
+            scales[kind] = _read_unit(model, kind)
+        return scales[kind]
+    factors = {"IfcLengthMeasure": "LENGTHUNIT", "IfcPositiveLengthMeasure": "LENGTHUNIT", "IfcNonNegativeLengthMeasure": "LENGTHUNIT",
+               "IfcAreaMeasure": "AREAUNIT", "IfcVolumeMeasure": "VOLUMEUNIT"}
 
     def leaf(v):
         if v is None:
@@ -54285,9 +54293,9 @@ def read_properties(model, obj, quantities=False):
             return x
         cls = v.is_a() if hasattr(v, "is_a") else None
         if cls in factors:
-            return round(x * factors[cls], 9)
+            return round(x * scale(factors[cls]), 9)
         if cls in ("IfcPlaneAngleMeasure", "IfcPositivePlaneAngleMeasure"):
-            return round(math.degrees(x * angle), 9)
+            return round(math.degrees(x * scale("PLANEANGLEUNIT")), 9)
         return x
 
     if obj.is_a("IfcTypeObject"):
@@ -54306,8 +54314,8 @@ def read_properties(model, obj, quantities=False):
     for d in definitions:
         if quantities:
             if d.is_a("IfcElementQuantity"):
-                factor = {"IfcQuantityLength": length, "IfcQuantityArea": area, "IfcQuantityVolume": volume}
-                out[str(d.Name)] = {str(q.Name): (round(q[3] * factor[q.is_a()], 9) if q.is_a() in factor and q[3] is not None else q[3]) for q in d.Quantities or ()}
+                factor = {"IfcQuantityLength": "LENGTHUNIT", "IfcQuantityArea": "AREAUNIT", "IfcQuantityVolume": "VOLUMEUNIT"}
+                out[str(d.Name)] = {str(q.Name): (round(q[3] * scale(factor[q.is_a()]), 9) if q.is_a() in factor and q[3] is not None else q[3]) for q in d.Quantities or ()}
             continue
         if d.is_a("IfcPropertySet"):
             props = d.HasProperties
@@ -54537,11 +54545,7 @@ def georeference_report(model):
     The levels: 10 a postal address on the site or a building, 20 the site's latitude and longitude, 30 a site placement that is
     not the identity, 40 a context's TrueNorth or a WorldCoordinateSystem that is not the identity, 50 a map conversion to a
     projected CRS (IFC2X3: ePSet_MapConversion)."""
-    import ifcopenshell.util.unit
-    try:
-        unit = float(ifcopenshell.util.unit.calculate_unit_scale(model) or 1.0)
-    except Exception:
-        unit = 1.0
+    unit = _read_unit(model)
     issues = []
 
     def issue(code, severity, message):
@@ -54734,10 +54738,7 @@ def facts(model, digits=3):
     import math
     import ifcopenshell.util.element as ue
     import ifcopenshell.util.unit as uu
-    try:
-        scale = float(uu.calculate_unit_scale(model) or 1.0)
-    except Exception:
-        scale = 1.0
+    scale = _read_unit(model)
     factors = {"IfcQuantityLength": scale, "IfcQuantityArea": scale ** 2, "IfcQuantityVolume": scale ** 3}
     for cls, kind in (("IfcQuantityArea", "AREAUNIT"), ("IfcQuantityVolume", "VOLUMEUNIT")):  # a model in millimetres may count areas in m2
         if uu.get_project_unit(model, kind) is not None:
@@ -55038,10 +55039,7 @@ def find_elements(model, ifc_class=None, name=None, storey=None, type_name=None,
     At most `limit` (200 at the most) from `offset`, in the file's order. The parts of a type, which stand nowhere, are left out."""
     limit, offset = _read_window(limit, offset)
     cls = _read_class(model, "IfcElement" if ifc_class is None else ifc_class)
-    try:
-        rows = model.by_type(cls)
-    except Exception:
-        rows = []
+    rows = model.by_type(cls)
     if any(not hasattr(e, "GlobalId") for e in rows[:1]):
         raise ModelOpsError("%s has no GlobalId: ask for a class of IfcRoot, such as IfcWall, IfcSpace or IfcWallType" % cls)
     r = _Reader(model)
@@ -57472,15 +57470,19 @@ def _merge_findings(model):
     return out
 
 
-def _merge_issues(result, inputs, sources):
+def _merge_issues(result, inputs, sources, untried=None):
     """What the merged model has wrong that its inputs do not: IfcOpenShell's schema check, the EXPRESS WHERE and global rules
-    (on what the merge made or changed, against what it came from), the UNIQUE rules and the GlobalIds."""
+    (on what the merge made or changed, against what it came from), the UNIQUE rules and the GlobalIds. What could not be tried is added to the list
+    untried (1.146.1): schema where IfcOpenShell's check gave up, rules where it has none at hand."""
     issues = []
     before = {}
     for model in inputs:
         for key, n in _merge_findings(model).items():
             before[key] = before.get(key, 0) + n
-    for key, n in sorted(_merge_findings(result).items(), key=lambda kv: tuple(str(x) for x in kv[0])):
+    after = _merge_findings(result)
+    if untried is not None and any(key[3].startswith("validation failed: ") for key in after):
+        untried.append("schema")  # an input may fail the same way, which would leave nothing new to tell
+    for key, n in sorted(after.items(), key=lambda kv: tuple(str(x) for x in kv[0])):
         if n > before.get(key, 0):
             issues.append({"check": "schema", "level": key[0], "ifc_class": key[1], "attribute": key[2], "message": key[3],
                            "count": n - before.get(key, 0)})
@@ -57491,6 +57493,8 @@ def _merge_issues(result, inputs, sources):
         except Exception:
             continue
     rules = _ifc_where_rules(result.schema_identifier)
+    if not rules and untried is not None:
+        untried.append("rules")
     if rules:
         def count(model, instances, out):
             for rule, _i in _ifc_rules_broken(model, rules, instances, values_of=instances):
@@ -57778,7 +57782,7 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", named=Fa
     each name both use for other content: ``{input, kind, ifc_class, name, system (a reference's classification), global_id (a
     type's), differs (the attributes and what is said about it that differ), resolution}`` (``both`` kept, or ``base`` when it
     belongs to an object both models have, which keeps the base's); ``parties`` in each input's record, with ``parties`` on, ``[{organization,
-    role, elements, base}]`` (how many elements it was given; ``base`` when the base's project has it already); and ``issues``, what the check found new (empty), or None
+    role, elements, base}]`` (how many elements it was given; ``base`` when the base's project has it already); and ``issues``, what the check found new (empty; with ``untried``, 1.146.1, when a part of it could not be made: ``schema``, ``rules``), or None
     without the check."""
     import ifcopenshell
     if guid_conflict not in MERGE_CHOICES:
@@ -57838,7 +57842,10 @@ def merge_models(base, others, *, guid_conflict="new", placement="map", named=Fa
         report = {"schema": result.schema_identifier, "guid_conflict": guid_conflict, "placement": placement, "named": list(kinds), "units_taken": filled.get(0), "inputs": inputs,
                   "conflicts": merger.conflicts, "named_conflicts": merger.differ, "issues": None}
         if check:
-            report["issues"] = _merge_issues(result, [base] + others, merger.sources)
+            untried = []
+            report["issues"] = _merge_issues(result, [base] + others, merger.sources, untried)
+            if untried:
+                report["untried"] = untried
             if report["issues"]:
                 exc = ModelOpsError("the merged model has %d issues that its inputs do not have, the first: %s"
                                     % (len(report["issues"]), report["issues"][0]["message"]))
@@ -60186,12 +60193,22 @@ def _version_value(value, depth=_VERSION_DEPTH):
     return round(value, 9) if isinstance(value, float) else value
 
 
+def _version_fault(x, part=False):
+    """Raises an exception that says the core asks IfcOpenShell for a name it does not have (1.146.1): that is no fault of the file, and left out it would
+    make every element look alike. In a part of a file (part) also what another reading, of the whole file, may do without."""
+    import types
+    if isinstance(x, (NameError, ImportError)) or isinstance(x, AttributeError) and isinstance(getattr(x, "obj", None), types.ModuleType) \
+            or part and not isinstance(x, (AttributeError, TypeError)):
+        raise x
+
+
 def _version_psets(e):
-    """An object's property sets; where one is missing (a dangling reference), those of its own that are there."""
+    """(an object's property sets, whether all could be read); where one is missing (a dangling reference), those of its own that are there."""
     import ifcopenshell.util.element as ue
     try:
-        return ue.get_psets(e)
-    except (AttributeError, TypeError):
+        return ue.get_psets(e), True
+    except (AttributeError, TypeError) as x:
+        _version_fault(x)
         found = {}
         for rel in getattr(e, "IsDefinedBy", None) or ():
             d = getattr(rel, "RelatingPropertyDefinition", None)
@@ -60201,42 +60218,55 @@ def _version_psets(e):
                 found[str(d.Name)] = ue.get_property_definition(d)
             except (AttributeError, TypeError):
                 continue
-        return found
+        return found, False
 
 
 def _version_described(e, part=False):
-    """(who an element is, everything compared of it by path). What cannot be read of a wrong row is left out, except in a part of a file (part),
-    where it raises: a reading of the whole file may still know it."""
+    """(who an element is, everything compared of it by path, what of it could not be read). Each of its parts is read by itself (1.146.1), so that
+    a wrong row takes away no more than what it says. In a part of a file (part) it may raise: a reading of the whole file may still know it."""
     import hashlib
     import json
     import ifcopenshell.util.element as ue
     import ifcopenshell.util.placement as up
-    info = e.get_info(recursive=False, include_identifier=False)
-    plain = {k: _version_value(v) for k, v in info.items() if k not in _VERSION_SKIPPED}
-    try:
-        container = ue.get_container(e) if e.is_a("IfcProduct") else None
-        who = {"guid": _version_guid(e), "type": e.is_a(), "name": _version_text(getattr(e, "Name", None)),
-               "storey": _version_text(container.Name) if container is not None and container.is_a("IfcBuildingStorey") else None}
-        paths = dict(plain)
-        if e.is_a("IfcObject"):
-            for pset, properties in _version_psets(e).items():
-                for name, value in properties.items():
-                    if name != "id":
-                        paths["%s.%s" % (pset, name)] = _version_value(value)
-            t = ue.get_type(e)
-            paths["Type"] = _version_guid(t) if t is not None else None
-        if e.is_a("IfcProduct"):
-            place = getattr(e, "ObjectPlacement", None)
-            if place is not None and place.is_a("IfcLocalPlacement"):
-                paths["ObjectPlacement"] = [[round(float(x), 6) if x == x else None for x in row] for row in up.get_local_placement(place).tolist()]  # none where two axes are one
-            shape = getattr(e, "Representation", None)
-            paths["Representation"] = None if shape is None else hashlib.sha256(json.dumps(_version_value(shape, _VERSION_DEPTH + 4), sort_keys=True).encode("utf-8")).hexdigest()[:16]
-            paths["Container"] = _version_guid(container) if container is not None else None
-        return who, paths
-    except Exception as x:  # a dangling reference or a row that lacks arguments leaves the helpers nothing to read
-        if part and not isinstance(x, (AttributeError, TypeError)):
-            raise
-        return {"guid": _version_guid(e), "type": e.is_a(), "name": _version_text(info.get("Name")), "storey": None}, plain
+    placed = getattr(up, "get_local_placement", None) or up.get_placement  # get_placement since 0.9.1
+    info, unread = e.get_info(recursive=False, include_identifier=False), []
+    paths = {k: _version_value(v) for k, v in info.items() if k not in _VERSION_SKIPPED}
+    who = {"guid": _version_guid(e), "type": e.is_a(), "name": _version_text(info.get("Name")), "storey": None}
+
+    def storey():
+        container = ue.get_container(e)
+        if container is not None and container.is_a("IfcBuildingStorey"):
+            who["storey"] = _version_text(container.Name)
+        return {"Container": _version_guid(container) if container is not None else None}
+
+    def properties():
+        sets, whole = _version_psets(e)
+        if not whole:
+            unread.append("properties")
+        return {"%s.%s" % (pset, name): _version_value(value) for pset, held in sets.items() for name, value in held.items() if name != "id"}
+
+    def type_of():
+        t = ue.get_type(e)
+        return {"Type": _version_guid(t) if t is not None else None}
+
+    def placement():
+        place = getattr(e, "ObjectPlacement", None)
+        if place is None or not place.is_a("IfcLocalPlacement"):
+            return {}
+        return {"ObjectPlacement": [[round(float(x), 6) if x == x else None for x in row] for row in placed(place).tolist()]}  # none where two axes are one
+
+    def shape():
+        held = getattr(e, "Representation", None)
+        return {"Representation": None if held is None else hashlib.sha256(json.dumps(_version_value(held, _VERSION_DEPTH + 4), sort_keys=True).encode("utf-8")).hexdigest()[:16]}
+    for of, what, read in (("IfcObject", "properties", properties), ("IfcObject", "type", type_of), ("IfcProduct", "placement", placement),
+                           ("IfcProduct", "shape", shape), ("IfcProduct", "storey", storey)):
+        if e.is_a(of):
+            try:
+                paths.update(read())
+            except Exception as x:  # a dangling reference or a row that lacks arguments leaves the helpers nothing to read
+                _version_fault(x, part)
+                unread.append(what)
+    return who, paths, unread
 
 
 def _version_guid(e):
@@ -60260,13 +60290,15 @@ def _version_unit(model):
         return None
 
 
-def _version_host(e):
-    """The GlobalId of the element whose opening this is or fills (1.133.0), such as a door's wall; None for one that stands in none."""
+def _version_host(e, unread):
+    """The GlobalId of the element whose opening this is or fills (1.133.0), such as a door's wall; None for one that stands in none, and for
+    one it cannot be read of, which is told in the list unread."""
     try:
         opening = next((r.RelatingOpeningElement for r in getattr(e, "FillsVoids", None) or ()), e)
         host = next((r.RelatingBuildingElement for r in getattr(opening, "VoidsElements", None) or ()), None)
         return None if host is None else _version_guid(host)
     except Exception:
+        unread.append("host")
         return None
 
 
@@ -60395,32 +60427,34 @@ def _version_answer(before, after, steps, guids, entries, units, part=False):
     by GlobalId alone, `guids` (the elements of a, of b, those to compare) and `units` the metres of each one's unit of length."""
     old, new, both = guids
     given, loose = _version_steps(before, after, steps, entries) if steps is not None else ({}, {"unplaced": [], "shared": []})
-    def who(model, some):
-        out = []
-        for e in (_version_object(model, g) for g in sorted(some)):
-            one, paths = _version_described(e, part)
-            host = _version_host(e)
-            out.append((one if host is None else {**one, "host": host}, paths))
-        return out
-    added, removed, changed = who(after, new), who(before, old), []
+    lost = []
+
+    def read(side, e):
+        one, paths, unread = _version_described(e, part)
+        host = _version_host(e, unread)
+        if unread:
+            lost.append({"side": side, "guid": one["guid"], "type": one["type"], "what": sorted(unread)})
+        return (one if host is None else {**one, "host": host}), paths
+
+    def who(side, model, some):
+        return [read(side, _version_object(model, g)) for g in sorted(some)]
+    added, removed, changed = who("b", after, new), who("a", before, old), []
     replaced = _version_replaced(removed, added, units)
     added, removed = ([one for one, _paths in some] for some in (added, removed))
     for g in sorted(both):
         x, y = _version_object(before, g), _version_object(after, g)
-        host = _version_host(y)
-        host = {} if host is None else {"host": host}
         if x.is_a() != y.is_a():
-            changed.append({**_version_described(y, part)[0], **host, "attributes": [{"path": "type", "old": x.is_a(), "new": y.is_a()}]})
+            changed.append({**read("b", y)[0], "attributes": [{"path": "type", "old": x.is_a(), "new": y.is_a()}]})
             continue
-        (_, left), (what, right) = _version_described(x, part), _version_described(y, part)
+        (_, left), (what, right) = read("a", x), read("b", y)
         differs = [{"path": p, "old": left.get(p), "new": right.get(p)} for p in sorted(set(left) | set(right)) if left.get(p) != right.get(p)]
         if differs or g in given:
             moved = _version_moved(left.get("ObjectPlacement"), right.get("ObjectPlacement"), units) if left.get("ObjectPlacement") != right.get("ObjectPlacement") else None
-            changed.append({**what, **host, "attributes": differs, **({"moved": moved} if moved else {}), **given.get(g, {})})
+            changed.append({**what, "attributes": differs, **({"moved": moved} if moved else {}), **given.get(g, {})})
     for entry in (*added, *removed):
         entry.update(given.get(entry["guid"], {}))
     return {"by": "guid" if steps is None else "step", "unit_scale": dict(zip("ab", units)), "added": added[:entries], "removed": removed[:entries], "changed": changed[:entries],
-            **_version_capped(replaced, entries, "replaced"), "changes": len(changed),
+            **_version_capped(replaced, entries, "replaced"), **(_version_capped(lost, entries, "unread") if lost else {}), "changes": len(changed),
             "truncated": any(len(x) > entries for x in (added, removed, changed, replaced)) or "unplaced_count" in loose or "shared_count" in loose, **loose}
 
 
@@ -60455,6 +60489,8 @@ def compare_versions(a, b, *, whole=None, by_guid=False, entries=VERSION_ENTRIES
     instance no object reaches is in ``unplaced``, one that more than VERSION_OWNERS reach in ``shared``. Otherwise one file is a new export
     (``by`` is ``guid``), and there are no STEP ids; by_guid asks for that. ``dangling`` names the references to instances a file has not, and
     ``nameless`` (1.126.0; there only when there are any) the objects without a GlobalId that can be read, which are not compared.
+    ``unread`` (1.146.1; there only when there is any) names what of the elements compared could not be read, ``[{side, guid, type, what}]``: what lists
+    ``placement``, ``shape``, ``storey``, ``type``, ``properties`` (some of them) and ``host``. A difference there may be the reading's, and one there may be missed.
 
     Since 1.133.0 ``unit_scale`` ``{a, b}`` says how many metres each file's unit of length is (None when it cannot be read), which the numbers of an
     ``ObjectPlacement`` are in; ``moved`` ``{vector, distance, turned}`` on a changed element how it went, in metres in the project's coordinates and degrees, there only when it

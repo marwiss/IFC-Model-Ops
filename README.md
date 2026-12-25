@@ -20,7 +20,7 @@ Build and change IFC models (building information models in the open standard IF
 the rooms. One catalogue names the operations, and one Python core carries them out with
 [IfcOpenShell](https://ifcopenshell.org/). Use it from Python, from the command line, or let an AI agent use it through MCP.
 
-Version 1.146.0 has 198 operations (catalogue 1.122.0). The core uses no network, and writes what the IFC standard prescribes.
+Version 1.146.1 has 198 operations (catalogue 1.122.1). The core uses no network, and writes what the IFC standard prescribes.
 
 ## Install
 
@@ -42,10 +42,10 @@ Then, on all three:
 
 ```sh
 python -m pip install ifcopenshell
-python -m pip install "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.146.0"
+python -m pip install "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.146.1"
 ```
 
-In a project that uses uv: `uv add ifcopenshell "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.146.0"`.
+In a project that uses uv: `uv add ifcopenshell "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.146.1"`.
 
 ## A small house in Python
 
@@ -130,7 +130,7 @@ The exit code is 0 when all went well, 1 when a step or a model was refused, and
 [uv](https://docs.astral.sh/uv/) nothing has to be installed first:
 
 ```sh
-uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.146.0" ifc-model-ops-mcp
+uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.146.1" ifc-model-ops-mcp
 ```
 
 | Tool | What it does |
@@ -231,6 +231,11 @@ up to 1.137.0 are in [that version's README](https://github.com/marwiss/IFC-Mode
   five have the same name and arguments in Python, on the command line and in the MCP server, where `compare_versions` is new; `find`, `read`, `rooms` and `suspects` still work.
   `read_element` names what an element is related to in the same order each time, and what `compare_versions` says of a property made of other properties, or that names an
   instance, is JSON too, without the STEP id that made it differ between two exports.
+- **Versions compared in IfcOpenShell 0.9.1** (1.146.1, catalogue 1.122.1): there `compare_versions` left out every element's placement, shape, storey, type and properties without a word, since a
+  function had got another name. A moved or reshaped element and a part exported anew under another GlobalId are now told there too.
+- **Project templates on types in IfcOpenShell 0.9.1** (1.146.1): a template for the class of a type's occurrences, such as `IfcWall`, was refused on the type there.
+- **What could not be read is told** (1.146.1): `compare_versions` reads each part of an element by itself and names in `unread` what a wrong row hid. A model whose unit cannot be
+  read is refused by the functions that read measures, where metres were taken for granted before. `merge` says in `untried` when the schema or the rules could not be checked.
 
 ## Contributing
 

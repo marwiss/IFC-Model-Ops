@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.122.0",
+  "catalogue": "1.122.1",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -18417,6 +18417,22 @@
             "description": "Objects without a GlobalId that can be read, which are not compared; only there when there are any."
           },
           "nameless_count": {"type": "integer"},
+          "unread": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "side": {"type": "string", "enum": ["a", "b"]},
+                "guid": {"type": ["string", "null"]},
+                "type": {"type": "string"},
+                "what": {"type": "array", "items": {"type": "string", "enum": ["host", "placement", "properties", "shape", "storey", "type"]}}
+              },
+              "required": ["side", "guid", "type", "what"],
+              "additionalProperties": false
+            },
+            "description": "What of the elements compared could not be read, so that a difference may be missed or be the reading's; only there when there is any."
+          },
+          "unread_count": {"type": "integer"},
           "read": {"type": "string", "enum": ["part", "whole"]},
           "why": {"type": ["string", "null"], "description": "Why the whole files were read."}
         },
