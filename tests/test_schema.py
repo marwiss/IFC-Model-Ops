@@ -123,6 +123,86 @@ class SchemaTest(unittest.TestCase):
                 beam = next(m for m in new.by_type("IfcStructuralCurveMember") if m.Name == "Beam")
                 self.assertEqual(tuple(beam.Axis.DirectionRatios), (0.0, 0.0, 1.0))
 
+    @staticmethod
+    def every_class(schema, seed):
+        """A file with up to four instances of nearly every class of a schema, their values made up by their types: nothing that is built, but every place a value can have."""
+        import random
+        import ifcopenshell
+        rnd, defs = random.Random(seed), ifcopenshell.schema_by_name(schema)
+        # Left out in IFC2X3: what the core reads the meaning of, which made-up values have none of.
+        classes = [e for e in defs.entities() if not e.is_abstract() and not (schema == "IFC2X3" and (e.name() in ("IfcRelConnectsStructuralElement", "IfcPresentationStyleAssignment") or e._is("IfcConstructionResource")))]
+        rows, made = [], {}
+        plain = {"<string>": ("'a'", "'b$,(c'", "'\\X2\\00E5\\X0\\\'\'\\X2\\000A\\X0\\x;'"), "<real>": ("1.5", "2.", "-3.25E-07"), "<number>": ("2.", "2.5"), "<integer>": ("3",), "<boolean>": (".T.", ".F."), "<logical>": (".T.", ".F.", ".U.")}
+
+        def value(t, typed=False, deep=0):
+            if deep > 6:
+                return None
+            if hasattr(t, "type_of_element"):
+                got = [value(t.type_of_element(), typed, deep + 1) for _ in range(max(2, t.bound1()))]
+                return None if None in got else "(%s)" % ",".join(dict.fromkeys(got) if got[0][0] == "#" else got)
+            d = t.declared_type() if hasattr(t, "declared_type") and not hasattr(t, "name") else t
+            if not hasattr(d, "name"):
+                return rnd.choice(plain[str(t)]) if str(t) in plain else None
+            if d.as_entity():
+                there = [i for e in classes if e._is(d.name()) for i in made.get(e.name(), ())]
+                return "#%d" % rnd.choice(there) if there else None
+            if d.as_select_type():
+                return next((v for v in (value(rnd.choice(d.as_select_type().select_list()), True, deep + 1) for _ in range(8)) if v is not None), None)
+            if d.as_enumeration_type():
+                got = ".%s." % rnd.choice(d.as_enumeration_type().enumeration_items())
+            else:
+                got = None if typed and hasattr(d.declared_type(), "type_of_element") else value(d.declared_type(), False, deep + 1)
+            return "%s(%s)" % (d.name().upper(), got) if typed and got is not None else got
+        for _ in range(12):  # what an instance refers to stands before it
+            for e in rnd.sample(classes, len(classes)):
+                got = ["*" if d else "$" if a.optional() and rnd.random() < 0.4 else "'%s'" % ifcopenshell.guid.new() if a.name() == "GlobalId" else value(a.type_of_attribute()) or ("$" if a.optional() else None)
+                       for a, d in zip(e.all_attributes(), e.derived())]
+                if len(made.get(e.name(), ())) < 4 and None not in got:
+                    rows.append("#%d=%s(%s);" % (len(rows) + 1, e.name().upper(), ",".join(got)))
+                    made.setdefault(e.name(), []).append(len(rows))
+        head = "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('ViewDefinition [x]'),'2;1');\nFILE_NAME('a','2026-01-01T00:00:00',(''),(''),'','','');\nFILE_SCHEMA(('%s'));\nENDSEC;\nDATA;\n" % schema
+        return ifcopenshell.file.from_string(head + "\n".join(rows) + "\nENDSEC;\nEND-ISO-10303-21;\n"), len(made)
+
+    def test_what_is_alike_is_taken_over(self):
+        """The quick way (1.135.0) gives what making every instance anew gives, for nearly every class of both schemas, and makes few anew in a common file."""
+        from unittest import mock
+        import ifcopenshell.guid  # noqa: F401
+        common = base_model("IFC4")
+        core.ChangeSet(common).apply(OPS)
+        for schema, model, least in (("IFC2X3", *self.every_class("IFC2X3", 1)), ("IFC4", *self.every_class("IFC4", 1)), ("IFC4", common, 0)):
+            self.assertGreater(least + 520 * (model is common), 500, "classes tried")
+            for to in ("IFC4", "IFC4X3_ADD2")[schema == "IFC4":]:
+                with self.subTest(schema, to=to, instances=len(model.entity_names())):
+                    before, laid = model.to_string(), []
+                    way = core._migrate_laid
+                    with mock.patch.object(core, "_migrate_laid", side_effect=lambda *a: laid.append(way(*a)) or laid[-1]):
+                        new, report = core.migrate_schema(model, to)
+                    self.assertTrue(laid and None not in laid, "the quick way was taken")
+                    self.assertEqual(model.to_string(), before, "the model given is not changed")
+                    if model is common:
+                        self.assertLess(len(laid[0][1]), len(model.entity_names()) / 4)
+                    other, told = core.migrate_schema(model, to, whole=True)
+                    self.assertEqual(new.to_string().split("DATA;")[1].splitlines(), other.to_string().split("DATA;")[1].splitlines())
+                    self.assertEqual(report, told)
+
+    def test_dates_and_plain_values_under_new_names(self):
+        """An approval's date, which has another name in IFC4, a metric's, which is one of several types there, and a material's yes or no (1.135.0)."""
+        old = base_model("IFC2X3")
+        date = old.create_entity("IfcDateAndTime", old.create_entity("IfcCalendarDate", 24, 12, 2026), old.create_entity("IfcLocalTime", 9, 30, 0.0))
+        approval = old.create_entity("IfcApproval", ApprovalDateTime=date, Name="Drawing", Identifier="A1")
+        metric = old.create_entity("IfcMetric", Name="Ready", ConstraintGrade="HARD", Benchmark="LESSTHANOREQUALTO", DataValue=date)
+        water = old.create_entity("IfcWaterProperties", Material=old.create_entity("IfcMaterial", "Water"), IsPotable=True)
+        for schema in ("IFC4", "IFC4X3_ADD2"):
+            for whole in (False, True):
+                with self.subTest(schema, whole=whole):
+                    new, report = core.migrate_schema(old, schema, whole=whole)
+                    self.assertEqual(new.by_id(approval.id()).TimeOfApproval, "2026-12-24T09:30:00")
+                    value = new.by_id(metric.id()).DataValue
+                    self.assertEqual((value.is_a(), value.wrappedValue), ("IfcDateTime", "2026-12-24T09:30:00"))
+                    prop, = new.by_id(water.id()).Properties
+                    self.assertEqual((prop.Name, prop.NominalValue.is_a(), prop.NominalValue.wrappedValue), ("IsPotable", "IfcBoolean", True))
+                    self.assertEqual(report["lost"], {})
+
     def test_refusals(self):
         for now, asked, words in (("IFC4", "IFC2X3", "not taken back from IFC4 to IFC2X3"), ("IFC4X3_ADD2", "IFC4", "not taken back"), ("IFC4", "IFC4", "is IFC4 already"), ("IFC4", "IFC5", "schema must be"),
                                   ("IFC4X3_ADD2", "IFC4X3", "already")):

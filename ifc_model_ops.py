@@ -53872,6 +53872,7 @@ def _ifc_migrator(old, new):
 
     class Upgrader(Migrator):
         mapped, lost, unset = {}, {}, {}
+        laid = False  # whether every instance stands in the new file already, those that change without their values (_migrate_laid)
 
         def migrate(self, element, new_file):
             if element.id() == 0 and element.is_a("IfcCountMeasure") and isinstance(element.wrappedValue, float) and element.wrappedValue == int(element.wrappedValue):
@@ -53879,15 +53880,20 @@ def _ifc_migrator(old, new):
                     return new_file.create_entity("IfcCountMeasure", int(element.wrappedValue))  # a whole number since IFC4.3
                 except Exception:
                     pass
+            if self.laid and element.id():
+                return new_file.by_id(element.id())
             return super().migrate(element, new_file)
 
-        def migrate_class(self, element, new_file):
+        def new_class(self, element):
             cls = class_of(element.is_a())
             if element.is_a("IfcQuantityCount") and "IfcQuantityNumber" in here and element.CountValue != int(element.CountValue):
                 cls = "IfcQuantityNumber"
             if cls == "IfcStructuralLoadGroup" and "IfcStructuralLoadCase" in here and element.PredefinedType == "LOAD_CASE":
                 cls = "IfcStructuralLoadCase"  # a class of its own since IFC4
-            return new_file.create_entity(cls, id=element.id())
+            return cls
+
+        def migrate_class(self, element, new_file):
+            return new_file.create_entity(self.new_class(element), id=element.id())
 
         def old_name(self, was, cls, name):
             """The old class's name of an attribute that the new one has under another. The Migrator's table shifts some classes'
@@ -53910,21 +53916,26 @@ def _ifc_migrator(old, new):
 
         def migrate_attribute(self, attribute, element, new_file, new_element, new_element_schema):
             name = attribute.name()
-            value = getattr(element, name, None)
+            was = name if name in attributes(source, element.is_a()) else self.old_name(element.is_a(), new_element.is_a(), name)
+            value = getattr(element, was) if was else None  # by its old name too, such as an approval's date (1.135.0)
             if isinstance(value, ifcopenshell.entity_instance) and value.is_a() in _MIGRATE_DATES:
                 kind = attribute.type_of_attribute()
-                kind = kind.declared_type().name() if hasattr(kind, "declared_type") else "IfcDate"
+                kind = kind.declared_type() if hasattr(kind, "declared_type") else None
+                one_of = hasattr(kind, "as_select_type") and bool(kind.as_select_type())  # a metric's value, which says its type
+                kind = {"IfcCalendarDate": "IfcDate", "IfcLocalTime": "IfcTime"}.get(value.is_a(), "IfcDateTime") if one_of else kind.name() if kind is not None else "IfcDate"
                 text = _upgrade_date(value, kind)
-                if text:
-                    setattr(new_element, name, text)
-                else:
-                    self.lose(element.is_a(), name)
+                try:
+                    if text:
+                        setattr(new_element, name, new_file.create_entity(kind, text) if one_of else text)
+                except RuntimeError:  # what refers to a date and now takes none
+                    text = None
+                if not text:
+                    self.lose(element.is_a(), was)
                 return
             if name == "CountValue" and isinstance(value, float) and value == int(value) and "IfcQuantityNumber" in here:
                 new_element.CountValue = int(value)
                 return
-            was = name if name in attributes(source, element.is_a()) else self.old_name(element.is_a(), new_element.is_a(), name)
-            held = getattr(element, was) if was else None
+            held = value
             kind = attribute.type_of_attribute()
             kind = kind.declared_type() if hasattr(kind, "declared_type") else None
             if isinstance(held, (int, float, str)) and hasattr(kind, "as_select_type") and kind.as_select_type():  # a plain number that is one of several types now
@@ -53972,7 +53983,8 @@ def _ifc_migrator(old, new):
                     if isinstance(v, (tuple, list, ifcopenshell.entity_instance)):
                         self.lose(was, a.name())
                         continue
-                    kind = a.type_of_attribute().declared_type().name()
+                    kind = a.type_of_attribute().declared_type()
+                    kind = {"string": "IfcText", "number": "IfcReal"}.get(kind, "Ifc" + kind.capitalize()) if isinstance(kind, str) else kind.name()  # such as water's IsPotable
                     try:
                         props.append(new_file.create_entity("IfcPropertySingleValue", Name=a.name(), NominalValue=new_file.create_entity(kind, v)))
                     except Exception:
@@ -53998,6 +54010,161 @@ def _ifc_migrator(old, new):
             return new_element
 
     return Upgrader(), class_of
+
+
+def _migrate_alike(old, target, class_of, migrator, present):
+    """What an instance need not be written anew for in the schema `target`, by the schemas alone (1.135.0): ({class: the places of the
+    attributes the new schema requires}, the typed values that differ, in capitals). A class of the file is alike when it has the same attributes in the same places,
+    under the same names or those that took over, each of a type that takes every value the old one does."""
+    import ifcopenshell
+    source = ifcopenshell.schema_by_name(old.schema_identifier)
+    odd, basic, told = set(), {}, {}
+
+    def simple(t):
+        """What a type is written as: a simple type's name, an enumeration's items, or an aggregate of them; None for an entity and a select."""
+        t = t.declared_type() if hasattr(t, "declared_type") and not hasattr(t, "name") else t
+        key = (t.schema().name(), t.name()) if hasattr(t, "name") else None
+        if key in basic:
+            return basic[key]
+        if hasattr(t, "type_of_element"):
+            inner = simple(t.type_of_element())
+            return None if inner is None else ("of", inner)
+        got = None
+        if key is None:
+            got = str(t)
+        elif t.as_enumeration_type():
+            got = ("one of", frozenset(t.as_enumeration_type().enumeration_items()))
+        elif t.as_type_declaration():
+            got = simple(t.declared_type())
+        if key is not None:
+            basic[key] = got
+        return got
+
+    def leaves(t):
+        """The names a select takes, or the one name of an entity or a type."""
+        select = t.as_select_type() if hasattr(t, "as_select_type") else None
+        return {n: d for m in select.select_list() for n, d in leaves(m).items()} if select else {t.name(): t}
+
+    def within(a, b):
+        """Whether what is written as a can be written as b."""
+        if a is None or b is None:
+            return False
+        if a[0] == "of" or b[0] == "of":
+            return a[0] == b[0] and within(a[1], b[1])
+        if a[0] == "one of" or b[0] == "one of":
+            return a[0] == b[0] and a[1] <= b[1]
+        return a == b or (a, b) == ("<boolean>", "<logical>")
+
+    def takes(a, b):
+        """Whether the new type b takes every value of the old type a that the file can have."""
+        if hasattr(a, "type_of_element") or hasattr(b, "type_of_element"):
+            return hasattr(a, "type_of_element") and hasattr(b, "type_of_element") and takes(a.type_of_element(), b.type_of_element())
+        a, b = (x.declared_type() if hasattr(x, "declared_type") and not hasattr(x, "name") else x for x in (a, b))
+        named = [hasattr(x, "name") and bool(x.as_entity() or x.as_select_type()) for x in (a, b)]
+        if not any(named):
+            return within(simple(a), simple(b))
+        if not all(named):
+            return False
+        if (a.name(), b.name()) not in told:
+            told[a.name(), b.name()] = accepts(a, b)
+        return told[a.name(), b.name()]
+
+    def accepts(a, b):
+        """takes for an entity or a select."""
+        new = leaves(b)
+        homes = [d for d in new.values() if d.as_entity()]
+        for name, d in leaves(a).items():
+            if d.as_entity():
+                for cls in present:
+                    if source.declaration_by_name(cls)._is(name):
+                        now = class_of(cls)
+                        if now is None or not any(target.declaration_by_name(now)._is(h.name()) for h in homes):
+                            return False
+            elif name not in new or not within(simple(d), simple(new[name])):
+                odd.add(name.upper())  # such a value is in few files, and is looked for in their text
+        return True
+
+    alike = {}
+    for cls in present:
+        if class_of(cls) != cls or cls == "IfcStructuralLoadGroup":
+            continue
+        was, now = source.declaration_by_name(cls).as_entity(), target.declaration_by_name(cls).as_entity()
+        a, b = was.all_attributes(), now.all_attributes()
+        if len(a) == len(b) and tuple(was.derived()) == tuple(now.derived()) and all(
+                (x.name() == y.name() or migrator.old_name(cls, cls, y.name()) == x.name()) and (gone or takes(x.type_of_attribute(), y.type_of_attribute()))
+                for x, y, gone in zip(a, b, now.derived())):
+            alike[cls] = [i for i, (y, gone) in enumerate(zip(b, now.derived())) if not gone and not y.optional()]
+    return alike, odd
+
+
+def _step_places(text, count):
+    """The first `count` arguments of a STEP instance, each as written."""
+    out, depth, start, quoted = [], 0, 0, False
+    for i, c in enumerate(text):
+        if c == "'":
+            quoted = not quoted
+        elif quoted:
+            continue
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+        elif c == "," and not depth:
+            out.append(text[start:i])
+            start = i + 1
+            if len(out) == count:
+                return out
+    return out + [text[start:]]
+
+
+def _migrate_laid(old, schema, migrator, class_of):
+    """The model in the later schema with what is written alike in both taken over as it stands, and the rest, which the caller fills, without its values
+    (1.135.0): (the new model, the ids to fill, the highest first), or None when the file's text is not an instance to a row. A file of millions of instances is so
+    read once, and not made anew instance by instance."""
+    import ifcopenshell
+    target = ifcopenshell.schema_by_name(schema)
+    present = [c for c in old.types() if old.by_type(c, False)]
+    alike, odd = _migrate_alike(old, target, class_of, migrator, present)
+    text = old.to_string()
+    data = text.find("\nDATA;\n")
+    head, n = re.subn(r"FILE_SCHEMA\s*\(\s*\(\s*'[^']*'\s*\)\s*\)", "FILE_SCHEMA(('%s'))" % schema, text[:data])
+    if data < 0 or n != 1 or text.count(";\n#", data) != len(old.entity_names()):
+        return None
+    rows = {}  # by id: where its row starts and ends
+
+    def take(m, at=0):
+        start = text.rfind("\n", 0, m.start() + 1) + 1
+        rows[int(text[start + 1:text.index("=", start)])] = (start, text.index(";\n", m.end() - 1) + 2)
+    other = [c.upper() for c in present if c not in alike]
+    if other:
+        for m in re.compile(r"^#\d+=(?:%s)\(" % "|".join(other), re.M).finditer(text, data):
+            take(m)
+    if odd:
+        for m in re.compile(r"[(,](?:%s)\(" % "|".join(sorted(odd))).finditer(text, data):
+            take(m)
+    required = {c.upper(): places for c, places in alike.items() if places}
+    if required:  # a value the schema requires and the file leaves out
+        for m in re.compile(r"^#\d+=(%s)\(([^$\n]*\$.*)\);$" % "|".join(required), re.M).finditer(text, data):
+            places = required[m.group(1)]
+            said = m.group(2).split(",", places[-1] + 1) if "'" not in m.group(2) and "(" not in m.group(2) else _step_places(m.group(2), places[-1] + 1)
+            if any(i < len(said) and said[i] == "$" for i in places):
+                take(m)
+    if not rows:
+        return ifcopenshell.file.from_string(head + text[data:]), []
+    out, at, blank, ids = [head], data, {}, []
+    for i, (start, end) in sorted(rows.items(), key=lambda r: r[1]):
+        e = old.by_id(i)
+        cls = None if class_of(e.is_a()) is None else migrator.new_class(e)
+        out.append(text[at:start])
+        if cls is not None:  # a date has no instance of its own there
+            if cls not in blank:
+                blank[cls] = "%s(%s);\n" % (cls.upper(), ",".join("*" if d else "$" for d in target.declaration_by_name(cls).as_entity().derived()))
+            out.append("#%d=%s" % (i, blank[cls]))
+            ids.append(i)
+        at = end
+    out.append(text[at:])
+    text = None
+    return ifcopenshell.file.from_string("".join(out)), sorted(ids, reverse=True)
 
 
 _MIGRATE_TIMES = (("ScheduleStart", "ScheduleFinish", "ActualStart", "ActualFinish", "EarlyStart", "EarlyFinish", "LateStart", "LateFinish", "StatusTime"),
@@ -54085,8 +54252,9 @@ def _migrate_conversion(old, new):
     return {"ePSet_MapConversion > IfcMapConversion": len(contexts), "ePSet_ProjectedCRS > IfcProjectedCRS": 1}
 
 
-def _migrate_step(old, schema):
-    """A model (which is changed) one schema later: (the new model, {mapped, dropped, lost, unset})."""
+def _migrate_step(old, schema, anew=False):
+    """A model (which is changed when _migrate_changes says so) one schema later: (the new model, {mapped, dropped, lost, unset}). ``anew`` makes every instance
+    anew, as before 1.135.0, which the tests compare with."""
     import contextlib
     import io
     import ifcopenshell
@@ -54115,7 +54283,7 @@ def _migrate_step(old, schema):
     # What the new schema has no class for goes first, so that nothing refers to it; a relationship or a shape that then holds nothing
     # goes too. A style assignment's styles are in its items, so it goes unsaid.
     dates = {e.id() for cls in _MIGRATE_DATES for e in (old.by_type(cls, False) if old.schema == "IFC2X3" else ())}
-    gone = [e.id() for e in old if class_of(e.is_a()) is None and e.is_a() not in _MIGRATE_DATES]
+    gone = sorted(e.id() for cls in old.types() if class_of(cls) is None and cls not in _MIGRATE_DATES for e in old.by_type(cls, False))
     while gone:
         emptied = set()
         for i in gone:
@@ -54136,9 +54304,19 @@ def _migrate_step(old, schema):
         gone = sorted(emptied)
     with contextlib.redirect_stdout(io.StringIO()):  # the Migrator prints what it cannot match
         # The highest id first: what the Migrator makes itself then gets ids above every one of the file's.
-        for i in sorted((e.id() for e in old), reverse=True):
-            if i not in dates:
-                migrator.migrate(old.by_id(i), new)
+        laid = None if anew else _migrate_laid(old, schema, migrator, class_of)
+        if laid is not None:
+            new, ids = laid
+            new.assign_header_from(old)
+            migrator.laid = True
+            decls = ifcopenshell.schema_by_name(new.schema_identifier)
+            for i in ids:
+                e = new.by_id(i)
+                migrator.migrate_attributes(old.by_id(i), new, e, decls.declaration_by_name(e.is_a()))
+        else:
+            for i in sorted((e.id() for e in old), reverse=True):
+                if i not in dates:
+                    migrator.migrate(old.by_id(i), new)
     for i, got in times.items():
         new.by_id(i).TaskTime = new.create_entity("IfcTaskTime", **got)
     for i, held in values.items():
@@ -54172,7 +54350,14 @@ def _migrate_step(old, schema):
     return new, {"mapped": mapped, "dropped": dropped, "lost": dict(migrator.lost), "unset": dict(migrator.unset), "filled": filled}
 
 
-def migrate_schema(model, schema="IFC4X3_ADD2"):
+def _migrate_changes(model, schema):
+    """Whether _migrate_step changes the model it is given: when it has classes the schema has none for, or styles to take out of their wraps."""
+    import ifcopenshell
+    _migrator, class_of = _ifc_migrator(model, ifcopenshell.file(schema=schema))
+    return any(class_of(cls) is None and cls not in _MIGRATE_DATES or cls == "IfcPresentationStyleAssignment" for cls in model.types())
+
+
+def migrate_schema(model, schema="IFC4X3_ADD2", whole=False):
     """A model rewritten to a later schema (1.58.0): IFC2X3 to IFC4 or IFC4X3_ADD2, and IFC4 to IFC4X3_ADD2. Returns ``(migrated,
     report)``; ``model`` is not changed. Not an operation of the catalogue, since it makes another file.
 
@@ -54187,6 +54372,8 @@ def migrate_schema(model, schema="IFC4X3_ADD2"):
     ({class: count}, what has no class there), ``lost`` ({Class.Attribute: count}), ``unset`` ({Class.Attribute: count}), ``filled``
 ({Class.Attribute: count}: IfcStructuralCurveMember.Axis, set as create_structural_member sets it when none is given) and ``guids``
     ({before, after, missing: the first 50 gone}).
+
+    What is written alike in both schemas is taken over as it stands, and only the rest is made anew (1.135.0); ``whole`` makes every instance anew.
 
     An earlier schema is refused: what the later one can say, such as IFC 4.3's facilities and alignments or IFC4's tessellated and
     swept shapes, has no place there, so the result would be another model with the same GlobalIds; export it from the program that
@@ -54209,9 +54396,9 @@ def migrate_schema(model, schema="IFC4X3_ADD2"):
     limit = sys.getrecursionlimit()
     sys.setrecursionlimit(max(limit, 20000))
     try:
-        result = ifcopenshell.file.from_string(model.to_string())
+        result = model if not whole and not _migrate_changes(model, report["steps"][0]) else ifcopenshell.file.from_string(model.to_string())
         for step in report["steps"]:
-            result, told = _migrate_step(result, step)
+            result, told = _migrate_step(result, step, whole)
             for key, counts in told.items():
                 if key == "unset":
                     report[key] = counts  # the last step's: what an earlier one left empty is still empty, or not required any more
@@ -54221,7 +54408,7 @@ def migrate_schema(model, schema="IFC4X3_ADD2"):
     finally:
         sys.setrecursionlimit(limit)
     kept = {r.GlobalId for r in result.by_type("IfcRoot")}
-    report["instances"] = sum(1 for _e in result)
+    report["instances"] = len(result.entity_names())
     report["guids"] = {"before": len(guids), "after": len(kept & guids), "missing": sorted(guids - kept)[:50]}
     return result, report
 
