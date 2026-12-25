@@ -191,6 +191,35 @@ class CompareTest(Versions):
         walls[1].ObjectPlacement.RelativePlacement.Location.Coordinates = (91.0, 92.0, 0.0)
         self.assertEqual(core.compare_versions(before, bytes_of(arch))["replaced"], [])
 
+    def test_the_placement_under_its_new_name(self):
+        """IfcOpenShell 0.9.1 calls get_local_placement get_placement: a comparison there says the same, and one without either name fails aloud (1.146.1)."""
+        import ifcopenshell.util.placement as placement
+        model = base_model("IFC4")
+        core.ChangeSet(model).apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Q", "elevation": 0}], "grid": None}]
+                                    + [{"tool": "create_wall", "storey": "Q", "start": [20, y], "end": [26, y], "thickness": 0.2, "height": 3, "name": "W%d" % y} for y in (20, 30)])
+        before = bytes_of(model)
+        wall, moved = (next(e for e in model.by_type("IfcWall") if e.Name == name) for name in ("W20", "W30"))
+        old, wall.GlobalId = wall.GlobalId, ifcopenshell.guid.new()
+        spot = moved.ObjectPlacement.RelativePlacement
+        spot.Location = model.createIfcCartesianPoint((spot.Location.Coordinates[0] + 1.0,) + tuple(spot.Location.Coordinates[1:]))
+        after = bytes_of(model)
+        said = core.compare_versions(before, after)
+        self.assertEqual([x["old"] for x in said["replaced"]], [old])
+        self.assertIn("ObjectPlacement", [c["path"] for x in said["changed"] if x["guid"] == moved.GlobalId for c in x["attributes"]])
+        name = "get_local_placement" if hasattr(placement, "get_local_placement") else "get_placement"
+        other = "get_placement" if name == "get_local_placement" else "get_local_placement"
+        kept = getattr(placement, name)
+        delattr(placement, name)
+        try:
+            with self.assertRaises(AttributeError):
+                core.compare_versions(before, after)
+            setattr(placement, other, kept)
+            self.assertEqual(core.compare_versions(before, after), said)
+        finally:
+            setattr(placement, name, kept)
+            if hasattr(placement, other):
+                delattr(placement, other)
+
     def test_what_is_shared(self):
         """What many elements have: a type's property, a storey's place and its name, a colour, the project's own row, a relationship moved."""
         arch, _struct = federation("IFC4")

@@ -43,7 +43,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.146.0"
+__version__ = "1.146.1"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -60211,6 +60211,7 @@ def _version_described(e, part=False):
     import json
     import ifcopenshell.util.element as ue
     import ifcopenshell.util.placement as up
+    placed = getattr(up, "get_local_placement", None) or up.get_placement  # get_placement since 0.9.1; asked for here, so that a lack of it is told and not left out
     info = e.get_info(recursive=False, include_identifier=False)
     plain = {k: _version_value(v) for k, v in info.items() if k not in _VERSION_SKIPPED}
     try:
@@ -60228,7 +60229,7 @@ def _version_described(e, part=False):
         if e.is_a("IfcProduct"):
             place = getattr(e, "ObjectPlacement", None)
             if place is not None and place.is_a("IfcLocalPlacement"):
-                paths["ObjectPlacement"] = [[round(float(x), 6) if x == x else None for x in row] for row in up.get_local_placement(place).tolist()]  # none where two axes are one
+                paths["ObjectPlacement"] = [[round(float(x), 6) if x == x else None for x in row] for row in placed(place).tolist()]  # none where two axes are one
             shape = getattr(e, "Representation", None)
             paths["Representation"] = None if shape is None else hashlib.sha256(json.dumps(_version_value(shape, _VERSION_DEPTH + 4), sort_keys=True).encode("utf-8")).hexdigest()[:16]
             paths["Container"] = _version_guid(container) if container is not None else None
