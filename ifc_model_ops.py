@@ -25826,6 +25826,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
 
     Since 1.137.0 (catalogue 1.116.0):
         set_approval {objective, metric}: the requirement, or the one metric of it, that an approval answers; approval_facts reads them.
+        migrate_schema(progress=) tells a function how far it has come.
     """
 
     CREATES = ("create_wall", "fill_wall_opening", "create_line", "create_annotation", "create_surface_feature", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "create_pavement", "split_along", "create_surface_layer", "array_along", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification", "create_action_request", "create_project_order")
@@ -54757,7 +54758,34 @@ def _step_places(text, count):
     return out + [text[start:]]
 
 
-def _migrate_laid(old, schema, migrator, class_of):
+class _Progress:
+    """How far a migration has come, told to a function as (records done, records in all) (1.137.0): at most five times a second, never fewer than
+    before, and all at the end. The function is asked between records, so what it raises ends the work there; without a function nothing is counted."""
+    EVERY = 0.2
+
+    def __init__(self, tell, records, steps):
+        self.tell, self.records, self.steps, self.step, self.done, self.at, self.n = tell, records, steps, 0, 0, None, 0
+        self.out = sys.stdout  # the Migrator's words are kept from it, and the function's are not
+
+    def to(self, part, of=1, now=False):
+        """The step has done part of `of`; asked for each record, it looks at the clock at every 64th, or with now true tells it."""
+        self.n += 1
+        if self.tell is None or not (now or self.n % 64 == 0):
+            return
+        import contextlib
+        import time
+        clock = time.monotonic()
+        if now or self.at is None or clock - self.at >= self.EVERY:
+            self.at, self.done = clock, max(self.done, int(self.records * (self.step + part / max(of, 1))))
+            with contextlib.redirect_stdout(self.out):
+                self.tell(self.done, self.records * self.steps)
+
+    def beat(self):
+        """Still at work, with nothing more done."""
+        self.to(0)
+
+
+def _migrate_laid(old, schema, migrator, class_of, progress):
     """The model in the later schema with what is written alike in both taken over as it stands, and the rest, which the caller fills, without its values
     (1.135.0): (the new model, the ids to fill, the highest first), or None when the file's text is not an instance to a row. A file of millions of instances is so
     read once, and not made anew instance by instance."""
@@ -54766,6 +54794,7 @@ def _migrate_laid(old, schema, migrator, class_of):
     present = [c for c in old.types() if old.by_type(c, False)]
     alike, odd = _migrate_alike(old, target, class_of, migrator, present)
     text = old.to_string()
+    progress.to(0, now=True)
     data = text.find("\nDATA;\n")
     head, n = re.subn(r"FILE_SCHEMA\s*\(\s*\(\s*'[^']*'\s*\)\s*\)", "FILE_SCHEMA(('%s'))" % schema, text[:data])
     if data < 0 or n != 1 or text.count(";\n#", data) != len(old.entity_names()):
@@ -54793,6 +54822,7 @@ def _migrate_laid(old, schema, migrator, class_of):
         return ifcopenshell.file.from_string(head + text[data:]), []
     out, at, blank, ids = [head], data, {}, []
     for i, (start, end) in sorted(rows.items(), key=lambda r: r[1]):
+        progress.beat()
         e = old.by_id(i)
         cls = None if class_of(e.is_a()) is None else migrator.new_class(e)
         out.append(text[at:start])
@@ -54892,12 +54922,13 @@ def _migrate_conversion(old, new):
     return {"ePSet_MapConversion > IfcMapConversion": len(contexts), "ePSet_ProjectedCRS > IfcProjectedCRS": 1}
 
 
-def _migrate_step(old, schema, anew=False):
+def _migrate_step(old, schema, anew=False, progress=None):
     """A model (which is changed when _migrate_changes says so) one schema later: (the new model, {mapped, dropped, lost, unset}). ``anew`` makes every instance
     anew, as before 1.135.0, which the tests compare with."""
     import contextlib
     import io
     import ifcopenshell
+    progress = progress or _Progress(None, 0, 1)
     new = ifcopenshell.file(schema=schema)
     new.assign_header_from(old)
     if schema != "IFC4":  # IFC4.3 has the styles themselves in an IfcStyledItem
@@ -54944,17 +54975,22 @@ def _migrate_step(old, schema, anew=False):
         gone = sorted(emptied)
     with contextlib.redirect_stdout(io.StringIO()):  # the Migrator prints what it cannot match
         # The highest id first: what the Migrator makes itself then gets ids above every one of the file's.
-        laid = None if anew else _migrate_laid(old, schema, migrator, class_of)
+        laid = None if anew else _migrate_laid(old, schema, migrator, class_of, progress)
         if laid is not None:
             new, ids = laid
             new.assign_header_from(old)
             migrator.laid = True
             decls = ifcopenshell.schema_by_name(new.schema_identifier)
-            for i in ids:
+            records = len(old.entity_names())
+            progress.to(records - len(ids), records, now=True)  # what is taken over as it stands
+            for n, i in enumerate(ids):
+                progress.to(records - len(ids) + n, records)
                 e = new.by_id(i)
                 migrator.migrate_attributes(old.by_id(i), new, e, decls.declaration_by_name(e.is_a()))
         else:
-            for i in sorted((e.id() for e in old), reverse=True):
+            every = sorted((e.id() for e in old), reverse=True)
+            for n, i in enumerate(every):
+                progress.to(n, len(every))
                 if i not in dates:
                     migrator.migrate(old.by_id(i), new)
     for i, got in times.items():
@@ -54997,7 +55033,7 @@ def _migrate_changes(model, schema):
     return any(class_of(cls) is None and cls not in _MIGRATE_DATES or cls == "IfcPresentationStyleAssignment" for cls in model.types())
 
 
-def migrate_schema(model, schema="IFC4X3_ADD2", whole=False):
+def migrate_schema(model, schema="IFC4X3_ADD2", whole=False, progress=None):
     """A model rewritten to a later schema (1.58.0): IFC2X3 to IFC4 or IFC4X3_ADD2, and IFC4 to IFC4X3_ADD2. Returns ``(migrated,
     report)``; ``model`` is not changed. Not an operation of the catalogue, since it makes another file.
 
@@ -55014,6 +55050,10 @@ def migrate_schema(model, schema="IFC4X3_ADD2", whole=False):
     ({before, after, missing: the first 50 gone}).
 
     What is written alike in both schemas is taken over as it stands, and only the rest is made anew (1.135.0); ``whole`` makes every instance anew.
+
+    ``progress`` is a function that gets (records done, records in all), at most five times a second and at the start and the end (1.137.0); the
+    records count once for each schema passed, and those taken over as they stand are done all at once. What the function raises ends the work
+    between two records and comes out here, with ``model`` as it was.
 
     An earlier schema is refused: what the later one can say, such as IFC 4.3's facilities and alignments or IFC4's tessellated and
     swept shapes, has no place there, so the result would be another model with the same GlobalIds; export it from the program that
@@ -55036,9 +55076,13 @@ def migrate_schema(model, schema="IFC4X3_ADD2", whole=False):
     limit = sys.getrecursionlimit()
     sys.setrecursionlimit(max(limit, 20000))
     try:
+        way = _Progress(progress, len(model.entity_names()), len(report["steps"]))
+        way.to(0, now=True)
         result = model if not whole and not _migrate_changes(model, report["steps"][0]) else ifcopenshell.file.from_string(model.to_string())
         for step in report["steps"]:
-            result, told = _migrate_step(result, step, whole)
+            result, told = _migrate_step(result, step, whole, way)
+            way.to(1, now=True)
+            way.step += 1
             for key, counts in told.items():
                 if key == "unset":
                     report[key] = counts  # the last step's: what an earlier one left empty is still empty, or not required any more

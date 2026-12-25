@@ -203,6 +203,39 @@ class SchemaTest(unittest.TestCase):
                     self.assertEqual((prop.Name, prop.NominalValue.is_a(), prop.NominalValue.wrappedValue), ("IsPotable", "IfcBoolean", True))
                     self.assertEqual(report["lost"], {})
 
+    def test_how_far_it_has_come(self):
+        """P-2687: (records done, records in all), never fewer, all at the end, and what the function raises ends the work with the model as it was."""
+        import contextlib
+        import io
+        from unittest import mock
+        old = base_model("IFC2X3")
+        core.ChangeSet(old).apply(OPS[:3])
+        before, records = old.to_string(), len(old.entity_names())
+        plain = core.migrate_schema(old, "IFC4X3_ADD2")
+        for whole in (False, True):
+            for every in (0, 1000):
+                told, out = [], io.StringIO()
+                with mock.patch.object(core._Progress, "EVERY", every), contextlib.redirect_stdout(out):
+                    got = core.migrate_schema(old, "IFC4X3_ADD2", whole=whole, progress=lambda done, total: (told.append((done, total)), print("told")))
+                self.assertEqual({t for _, t in told}, {2 * records}, "each record once for each schema")
+                self.assertEqual((told[0][0], told[-1][0]), (0, 2 * records))
+                self.assertEqual([d for d, _ in told], sorted(d for d, _ in told))
+                self.assertEqual(out.getvalue(), "told\n" * len(told), "what the function prints comes out")
+                if every:
+                    self.assertLess(len(told), 10, "sparsely")
+                self.assertEqual((got[0].to_string().split("DATA;")[1], got[1]), (plain[0].to_string().split("DATA;")[1], plain[1]))
+            for at in (0, 1, records):
+                class Stop(Exception):
+                    pass
+
+                def stop(done, total):
+                    if done >= at:
+                        raise Stop
+                limit = sys.getrecursionlimit()
+                with mock.patch.object(core._Progress, "EVERY", 0), self.assertRaises(Stop):
+                    core.migrate_schema(old, "IFC4X3_ADD2", whole=whole, progress=stop)
+                self.assertEqual((old.to_string(), sys.getrecursionlimit()), (before, limit))
+
     def test_refusals(self):
         for now, asked, words in (("IFC4", "IFC2X3", "not taken back from IFC4 to IFC2X3"), ("IFC4X3_ADD2", "IFC4", "not taken back"), ("IFC4", "IFC4", "is IFC4 already"), ("IFC4", "IFC5", "schema must be"),
                                   ("IFC4X3_ADD2", "IFC4X3", "already")):
