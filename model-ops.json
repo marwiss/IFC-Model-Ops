@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.112.1",
+  "catalogue": "1.112.2",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
