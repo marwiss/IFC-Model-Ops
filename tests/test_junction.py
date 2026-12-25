@@ -193,11 +193,14 @@ class SurfaceLayerTest(Case):
         flat = {"points": [[0, 0, 0], [4, 0, 0], [4, 4, 0], [0, 4, 0]], "triangles": [[0, 1, 2], [0, 2, 3]]}
         ridge = {"points": [[0, 0, 0], [4, 0, 2], [4, 4, 2], [0, 4, 0]], "triangles": [[0, 1, 2], [0, 2, 3]]}
         twice = {"points": flat["points"] + [[0, 0, 0]], "triangles": [[0, 1, 2], [4, 2, 3]]}
+        bent = {"points": [[0, 0, 0], [4, 0, 3], [4, 4, 1], [0, 4, 5]], "triangles": flat["triangles"]}
         below = [[x, y, -0.1] for x, y, _ in flat["points"]]
         for surface, under, words in ((flat, below[:3], "as many points as the surface: 4, not 3"), (flat, 7, "as many points"), (flat, below[:3] + [[0, 4]], r"must be \[x, y, z\]"),
                                       (flat, below[:3] + [[0, 4, 0]], "must lie below the surface"), (flat, [below[2], below[1], below[0], below[3]], "folded"),
                                       # each point lies lower than its own, and the underside still comes up through the slope beside it
                                       (ridge, [[-2, 0, -0.1], [1, 0, 1.9], [1, 4, 1.9], [-2, 4, -0.1]], "it does not at"),
+                                      # every point of both is clear of the other one, but not where their edges cross (1.127.0)
+                                      (bent, [[2, -2, -1], [6, -1, 1], [6, 2, 0.5], [1, 5, 4]], r"it does not at \(1.5, 1.5, 1.5\)"),
                                       (twice, below + [[0.5, 0, -0.1]], "one point at")):
             before = model.to_string()
             with self.assertRaisesRegex(Exception, words):

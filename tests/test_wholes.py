@@ -296,6 +296,38 @@ class AlikeTest(Wholes):
         self.assertAlmostEqual(middle[0], middle[1], 2)
         self.sound(cs)
 
+    def test_mirrored_flat(self):
+        """The two inner walls of a flat, copied and mirrored: when the first is changed its walls lie as well on a moved copy as on a mirror
+        image, and the way they run tells that it is one. A door that states its hand itself opens the other way in it (1.127.0)."""
+        def wall(name, start, end):
+            return {"tool": "create_wall", "storey": "Plan 0", "start": start, "end": end, "thickness": 0.1, "height": 2.7, "name": name}
+
+        def door(wall_id, offset, name, operation=None):
+            return {"tool": "create_opening", "wall_id": wall_id, "offset": offset, "width": 0.8, "height": 2.1, "sill": 0, "fill": "door", "name": name, "operation": operation}
+        model, cs = self.start(wall("Long", [5, 0], [5, 6]), wall("Short", [5, 3], [8, 3]), door("new-1", 0.5, "D", "SINGLE_SWING_LEFT"), door("new-2", 1, "E"),
+                               {"tool": "create_assembly", "ids": ["new-1", "new-2"], "name": "Flat 1", "type_name": "Flat"},
+                               {"tool": "copy_elements", "ids": ["new-5"], "dx": 0, "dy": 0, "dz": 0},
+                               {"tool": "mirror_elements", "ids": ["new-6"], "start": [8, 0], "end": [8, 6]})
+        other = cs.refs["new-6"]
+        inside = lambda e: core._ChangeSet.direct_parts(e) + [f.RelatedBuildingElement for p in core._ChangeSet.direct_parts(e) for r in p.HasOpenings for f in r.RelatedOpeningElement.HasFillings]  # noqa: E731
+        by = lambda e: {x.Name: x for x in inside(e)}  # noqa: E731
+        self.assertEqual([by(x)["D"].OperationType for x in (cs.refs["new-5"], other)], ["SINGLE_SWING_LEFT", "SINGLE_SWING_RIGHT"])
+        cs.apply([{"tool": "update_alike_assemblies", "id": "new-5"}])
+        self.assertIn("0 of the 1 other", cs.notes[-1], "alike as they are")
+        cs.apply([{"tool": "transform_elements", "ids": ["new-2"], "dx": 0, "dy": 0.5, "dz": 0}, {"tool": "update_alike_assemblies", "id": "new-5"}])
+        self.assertIn("1 is mirrored", cs.notes[-1])
+
+        def spots(whole, flip):
+            out = {}
+            for name, e in by(whole).items():
+                pts = cs.corners_in(e, core._cs_axes(None))
+                xs = [16 - p[0] if flip else p[0] for p in pts]
+                out[name] = [round(v, 3) for v in (min(xs), max(xs), min(p[1] for p in pts), max(p[1] for p in pts))]
+            return out
+        self.assertEqual(spots(other, True), spots(cs.refs["new-5"], False))
+        self.assertEqual(by(other)["D"].OperationType, "SINGLE_SWING_RIGHT")
+        self.sound(cs)
+
     def test_copy_to_storeys(self):
         """An assembly over two storeys copied to another: each part stands as far from the whole's storey as the original (1.78.0)."""
         model, cs = self.start({"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 3", "elevation": 9}], "grid": None}, column("A", [1, 1]), column("B", [1, 1], "Plan 1"),

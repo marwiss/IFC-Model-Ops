@@ -61,9 +61,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   (installed as `ifc_model_ops.json` beside the module), which `ifc_model_ops.catalogue()` reads. It has no dependencies: install
   IfcOpenShell yourself (the core is tested with 0.9.0.post1 and 0.9.1). Lock a tag, for example with uv:
 
-      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.126.0"
+      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.127.0"
 
-  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.126.0"`. The licence's attribution
+  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.127.0"`. The licence's attribution
   (below) applies to every program that installs it.
 - **A material's class** (1.8.0, catalogue 1.4.0): `set_classification` and `remove_classification` take `materials`, the names
   of the model's materials, beside `ids` or instead of them. IfcRelAssociatesClassification relates no resource, and
@@ -1203,6 +1203,13 @@ for every program that models through them: buttons and the mouse, code and AI, 
   `check_changes` and `broken_rules` name the instances they could not check whole (`unread`); a row with a wrong number of arguments is a finding.
 - **Sets keep their order** (1.126.0): what a relationship, a layer or the units held stays in its order when IfcOpenShell's API writes it anew,
   and new instances come last by STEP id; an order that a step gives, such as a schedule's tasks, stands. The first `compute_quantities` in a process derives the same GlobalIds as the later ones. The same steps on the same file give the same rows.
+- **Outlines round their holes** (1.127.0, catalogue 1.109.0): `edit_element` with `outline` keeps the holes of a profile where they are, in a slab
+  and in a standing element, and refuses an outline that a hole would come outside of or touch. The quantities of such a profile are exact.
+- **Sharp corners of leaning and curved walls** (1.127.0, catalogue 1.109.0): a corner under 60 degrees is mitred there too, and its point is cut off
+  along the corner's own edge. A plane that would cut a curved wall elsewhere too leaves the point, and a note says so.
+- **An underside tried where edges cross** (1.127.0): `create_surface_layer` and `edit_surface_layer` try the underside against the surface where
+  their triangles' edges cross as well, so that nothing can come up through a folded surface.
+- **Mirrored assemblies** (1.127.0): a mirrored whole is updated the right way, and a mirrored door without a type has its hinges on the right side.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
@@ -1259,7 +1266,7 @@ alone. Its tools:
 example with Claude Code `claude mcp add ifc-model-ops -- ifc-model-ops-mcp` where the package is installed, or without
 installing it:
 
-    uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.126.0" ifc-model-ops-mcp
+    uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.127.0" ifc-model-ops-mcp
 
 Errors, in both, are objects `{code, message, step, field, hint}`. `code` is one of `validation_error`, `unknown_operation`,
 `limit_exceeded` (a limit of the catalogue, named in the hint), `not_found`, `model_error`, `already_applied`, `invalid_path`,
