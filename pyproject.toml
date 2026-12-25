@@ -40,4 +40,4 @@ only-include = ["ifc_model_ops.py", "ifc_model_ops_cli.py", "ifc_model_ops_mcp.p
 "model-ops.json" = "ifc_model_ops.json"
 
 [tool.hatch.build.targets.sdist]
-only-include = ["ifc_model_ops.py", "ifc_model_ops_cli.py", "ifc_model_ops_mcp.py", "model-ops.json", "README.md", "LICENSE", "NOTICE", "pyproject.toml", "conformance", "tests", "tools"]
+only-include = ["ifc_model_ops.py", "ifc_model_ops_cli.py", "ifc_model_ops_mcp.py", "model-ops.json", "README.md", "LICENSE", "NOTICE", "pyproject.toml", "conformance", "docs", "tests", "tools"]
