@@ -45902,7 +45902,7 @@ class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms
         source = self.entity(op.get("id"))
         target = self.form_target(source, op.get("type"))
         if target is not None:  # 1.140.0
-            return self.give_form(source, target)
+            return self.form_from_element(source, target)
         plan = self.type_changes(op.get("id"))
         e, t, follow = plan["e"], plan["t"], self.followers(plan)
         name = _ifc_text(t.Name) or ""
@@ -46099,7 +46099,7 @@ class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms
                 (keeps if getattr(o, "Representation", None) is not None or self.own_parts(o) or not self.movable(o) else takes).append(o)
         return takes, keeps
 
-    def give_form(self, e, t):
+    def form_from_element(self, e, t):
         """A type without a form given an element's, which becomes an occurrence of it; its occurrences that have none get it too."""
         takes, keeps = self.form_takers(e, t)
         label = self.element_label(e)
