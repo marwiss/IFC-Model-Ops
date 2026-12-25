@@ -34826,7 +34826,10 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         else:
             item = self.feature_item(points, faces)
         self.lay_annotation(e, at, item, "GeometricSet" if area is None else "SurfaceModel", product, home)
-        self.notes.append("the annotation %r has %s, in %s" % (name, "%d point%s" % (len(points), "" if len(points) == 1 else "s") if area is None else "an area of %g m²" % round(area, 3), self.home_label(home)))
+        if area is None:
+            self.notes.append("the annotation %r has %d point%s, in %s" % (name, len(points), "" if len(points) == 1 else "s", self.home_label(home)))
+        else:
+            self.notes.append("the annotation %r has an area of %g m², in %s" % (name, round(area, 3), self.home_label(home)))
 
     def lay_annotation(self, e, at, item, kind, product, home):
         """Give an annotation its shape (item, of the representation type kind, in file units from the point at, in metres in the project's coordinates),
