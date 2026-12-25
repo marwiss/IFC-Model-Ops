@@ -61,9 +61,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   (installed as `ifc_model_ops.json` beside the module), which `ifc_model_ops.catalogue()` reads. It has no dependencies: install
   IfcOpenShell yourself (the core is tested with 0.9.0.post1 and 0.9.1). Lock a tag, for example with uv:
 
-      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.131.0"
+      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.133.0"
 
-  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.131.0"`. The licence's attribution
+  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.133.0"`. The licence's attribution
   (below) applies to every program that installs it.
 - **A material's class** (1.8.0, catalogue 1.4.0): `set_classification` and `remove_classification` take `materials`, the names
   of the model's materials, beside `ids` or instead of them. IfcRelAssociatesClassification relates no resource, and
@@ -1245,6 +1245,18 @@ for every program that models through them: buttons and the mouse, code and AI, 
   in a room (IfcActionRequest), and `create_project_order` the order that answers it (IfcProjectOrder), with what each is about and the tasks that
   carry it out (IfcRelAssignsToControl). `create_task` takes `procedures`, the points of the task (IfcProcedure), which go with it. Neither has a
   field for who asked, since that is personal data. A copy of an element is not reported with its original, but each piece of one that is divided is.
+- **A frame counted once** (1.132.0): `create_wall_framing` says with an IfcRelInterferesElements (ImpliedOrder true) that the frame lies within the wall,
+  and the wall's NetVolume is counted without it. The facts leave out the parts of a type, which have no shape of their own in the building.
+- **What is divided keeps what it was under** (1.132.0, catalogue 1.112.1): both parts of a divided room come under the zones, groups, systems, tasks, cost items, requests,
+  orders, permits, classes, documents and objectives of the room, and a cost item that follows a quantity follows that of every piece of a divided element.
+- **A window's room** (1.132.0) stays when the window moves in a later change than its wall.
+- **Closer to the Reference View** (1.132.0): the copy writes the arcs of a grid as arcs of three points, leaves out properties that refer to values over
+  time and says so, and keeps the map conversion when a plan that nothing is drawn in is left out.
+- **A type made of parts** (1.133.0, catalogue 1.112.2): `define_type_from_element` makes a type of a whole that is drawn as parts, such as a road sign, a steel node or a door
+  of a frame, a leaf and a handle. Alike parts get the same type, and the type holds a part without a shape for each, which says where it stands. `create_element` and
+  `create_opening` set out the parts with every occurrence, drawn by their own types and tied to the type's (IfcRelDefinesByObject). It needs IFC4 or later.
+- **More to compare by** (1.133.0): `compare_versions` tells the length units of the two files (`unit_scale`), how far a part moved and turned (`moved`), which wall an opening,
+  a door or a window is in (`host`), and the parts that only got a new GlobalId (`replaced`).
 - **Walls built up in parts, and back** (1.134.0, catalogue 1.113.0): `layers_to_parts` makes studs with insulation between them, sheets, claddings and
   what else each layer is of an upright straight wall, by a rule per layer. The parts are the wall's (IfcRelAggregates) and its body; the wall keeps its
   GlobalId, openings, joints and rooms, its type the layers, and a FootPrint and a Box its outline. `parts_to_layers` takes it back to the same body, and
@@ -1305,7 +1317,7 @@ alone. Its tools:
 example with Claude Code `claude mcp add ifc-model-ops -- ifc-model-ops-mcp` where the package is installed, or without
 installing it:
 
-    uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.131.0" ifc-model-ops-mcp
+    uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.133.0" ifc-model-ops-mcp
 
 Errors, in both, are objects `{code, message, step, field, hint}`. `code` is one of `validation_error`, `unknown_operation`,
 `limit_exceeded` (a limit of the catalogue, named in the hint), `not_found`, `model_error`, `already_applied`, `invalid_path`,
