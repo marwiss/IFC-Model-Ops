@@ -27228,7 +27228,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         Inside the walls the space's outline is less the walls' footprints; a wall bounds the space along each straight piece of its
         centreline where that outline runs along the piece's face (half the thickness to either side), from the floor's top (the slab
         below, else the space's bottom) to the ceiling's underside (the slab above, else the space's top), within the wall's own height.
-        A door, window or opening in such a face bounds it where its opening's body lies, in the same plane. A slab lying flat whose
+        A door, window or opening in such a face bounds it where its opening's body lies, in the same plane; one of several in the same
+        opening where its own body lies. A slab lying flat whose
         thickness reaches the space's bottom (top), within BOUND_TOUCH, bounds it with its top (underside) inside the walls."""
         from shapely.geometry import LineString, Point
         from shapely.ops import unary_union
@@ -27300,8 +27301,10 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                             pts = self.world_points(opening) or self.world_points(e)
                             if not pts:
                                 continue
-                            ts = [(p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1] for p in pts]
                             off = sum((p[0] - a[0]) * n[0] + (p[1] - a[1]) * n[1] for p in pts) / len(pts)
+                            if sum(1 for _, o, _ in holes if o == opening) > 1:  # one of several in the opening: where its own body lies
+                                pts = self.world_points(e) or pts
+                            ts = [(p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1] for p in pts]
                             if abs(off) > w["w"] / 2.0 + touch:
                                 continue  # in another straight piece of the wall
                             q0, q1 = max(min(ts), s0), min(max(ts), s1)
@@ -30072,7 +30075,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
     def fit_spaces(self):
         """After the joins: the spaces along the walls the change set moved or resized in the plan (self.moved), per storey
         (fit_storey), and the spaces along the walls in which doors and windows moved (refill)."""
-        storeys = {}
+        storeys, self.stayed = {}, {}
         for i, (axis, thickness) in sorted(self.moved.items()):
             try:
                 w = self.m.by_id(i)
@@ -30265,33 +30268,53 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             if host == e:
                 gone = not self.runs_along(lines[e.id()][1], outline.boundary.buffer(tol), meets)
             else:
-                mid = self.fill_middle(e)
-                gone = mid is None or outline.boundary.distance(_topo_point(mid)) > tol
+                gone = not self.stands_on(outline, self.fill_middle(e), tol, lines[host.id()][0])
             if gone:
                 lost.append(self.element_label(e))
                 self.unbound(b)
+        if outline is not None:  # what moved along such a wall in the same change set may stand by the space now (refill)
+            self.stayed.update({(space.id(), i): (lines[i][0], tol) for i in walls})
         self.notes.append("space %s keeps its outline and quantities as they were, since %s%s; the person decides whether to move the walls so that they enclose it again, or to delete it and make it anew with create_spaces"
                           % (self.element_label(space), why, "; its boundaries to %s went, as they no longer run along it" % ", ".join(lost) if lost else ""))
         if lost:
             self.touch(space)
 
+    @staticmethod
+    def stands_on(outline, mid, tol, was=None):
+        """Whether the middle of a door or a window (fill_middle) stands on the edge of a space's outline, within tol metres. was: the line (shapely)
+        its wall had when the outline was drawn; where the wall was bent or moved less than tol, the middle counts from that line."""
+        if mid is None:
+            return False
+        p = _topo_point(mid)
+        if outline.boundary.distance(p) <= tol:
+            return True
+        return was is not None and was.distance(p) <= tol and outline.boundary.distance(was.interpolate(was.project(p))) <= tol
+
     def fill_middle(self, f):
-        """Where the middle of a door, a window or a piece of wall in an opening stands in the world's plan, in metres; None if unknown."""
+        """Where the middle of a door, a window or a piece of wall in an opening stands in the world's plan, in metres; None if unknown. One
+        alone in its opening stands in the middle of it; of several each where its own body has its middle along the opening."""
         if _is_piece(f):
             hole = self.hole(f.FillsVoids[0].RelatingOpeningElement)
             return self.plan_point(f, (hole["x"][1] - hole["x"][0]) / 2.0) if hole is not None else None
         opening = next((r.RelatingOpeningElement for r in (getattr(f, "FillsVoids", None) or ())), None)
         alone = opening is not None and sum(1 for r in (opening.HasFillings or ()) if not _is_piece(r.RelatedBuildingElement)) == 1
-        mid = self.opening_middle(opening) if alone else None
+        mid = self.opening_middle(opening, None if alone else f) if opening is not None else None
         return mid if mid is not None else self.plan_point(f, float(getattr(f, "OverallWidth", None) or 0.0) / 2.0)
 
-    def opening_middle(self, opening):
+    def opening_middle(self, opening, fill=None):
         """Where the middle of an opening's own body stands in the world's plan, in metres, on the middle of its wall where the wall's form is read:
-        a door's or a window's placement may lie at either side or in the middle of it, as each program has it (1.130.0). None if unknown."""
+        a door's or a window's placement may lie at either side or in the middle of it, as each program has it (1.130.0). None if unknown.
+        With fill it is the middle of that door or window in it, one of several."""
         wall = self.host_of(opening)
         at, W = self.middle_in(opening, wall) if wall is not None else None, _cs_placement(getattr(wall, "ObjectPlacement", None))
         if at is None or W is None:
             return None
+        if fill is not None:  # its body's middle along the opening's own line
+            O = _cs_placement(getattr(opening, "ObjectPlacement", None))
+            xs = [p[0] for p in self.corners_in(fill, O)] if O is not None else []
+            if not xs:
+                return None
+            at = _cs_at(_cs_compose(_cs_invert(W), O), ((min(xs) + max(xs)) / 2.0, 0.0, 0.0))[:2]
         form = self.wall_form(wall) if wall.is_a("IfcWall") else None
         if form is not None and form["arc"] is not None:
             c, r = form["arc"]["c"], form["arc"]["r"]
@@ -30358,19 +30381,23 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
 
     def refill(self, f, done):
         """A door or window that moved along a wall the change set did not move (done: the walls fit_storey followed) bounds the wall's
-        spaces whose edge its middle stands on, as create_opening gives it, and no others."""
+        spaces whose edge its middle stands on, as create_opening gives it, and no others. In a wall that was changed too (done), those of the
+        spaces that kept their outline (loosen)."""
         wall = self.host_of(f)
-        if wall is None or wall.id() in done or not (f.is_a("IfcDoor") or f.is_a("IfcWindow")):
+        if wall is None or not (f.is_a("IfcDoor") or f.is_a("IfcWindow")):
             return
         mid = self.fill_middle(f)
         tol = self.wall_thickness(wall) * self.scale / 2.0 + 0.05
         have = {b.RelatingSpace.id(): b for b in (getattr(f, "ProvidesBoundaries", None) or ()) if not self.is_second(b)}
         for b in list(getattr(wall, "ProvidesBoundaries", None) or ()):
             space = b.RelatingSpace
+            was, near = self.stayed.get((space.id(), wall.id()), (None, tol)) if space is not None else (None, tol)
+            if wall.id() in done and was is None:
+                continue
             outline = self.space_outline(space) if space is not None and space.is_a("IfcSpace") and not self.is_second(b) else None
             if outline is None:
                 continue
-            on = mid is not None and outline.boundary.distance(_topo_point(mid)) <= tol
+            on = self.stands_on(outline, mid, near, was)
             if on and space.id() not in have:
                 have[space.id()] = self.bound(space, f, b.InternalOrExternalBoundary == "EXTERNAL")
                 self.touch(space)
