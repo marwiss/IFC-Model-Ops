@@ -7,7 +7,7 @@ Usage, from the repository's root:
     python -I tools/conformance.py            check every case; apply it too when IfcOpenShell is installed
     python -I tools/conformance.py --write    apply every case and write the facts it gives into the case
 
-Prints each problem and exits 1, or exits 0 when every case holds. The form of a case is in conformance/README.md. Checking the
+Prints each problem and exits 1, or exits 0 when every case holds. The form of a case is in README.md, "Conformance cases". Checking the
 form needs the standard library alone; applying a case needs IfcOpenShell.
 """
 

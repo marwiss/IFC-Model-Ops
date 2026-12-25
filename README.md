@@ -73,7 +73,7 @@ opens.
 
 ## Command line
 
-The same steps without Python code:
+`ifc-model-ops` (or `python -m ifc_model_ops_cli`) does the same without Python code:
 
 ```sh
 ifc-model-ops ops
@@ -82,8 +82,23 @@ ifc-model-ops check steps.json
 ifc-model-ops apply start.ifc steps.json -o house2.ifc
 ```
 
-`ops` lists the operations, `describe` gives the arguments and examples of one, `check` tries the steps without a model, and
-`apply` reports as JSON what each step did.
+| Command | What it does |
+|---|---|
+| `ops [--json]` | Lists the operations with their effect and the version they came with. |
+| `describe <operation>` | Gives an operation's description, schema, limits and examples as JSON. |
+| `check <steps.json>` | Tries the steps against the schemas and limits, without a model. |
+| `apply <in.ifc> <steps.json> -o <out.ifc>` | Applies the steps and reports as JSON what each created, changed and deleted, the notes and the schema faults. |
+| `merge <base.ifc> <other.ifc>... -o <out.ifc>` | Merges models into one, the first as the base. `--help` shows the choices. |
+
+A steps file is a JSON list of steps, or an object with that list as `steps` and optionally a `changeset_id`. `apply` also takes:
+
+- `--dry-run`: apply in memory and write nothing.
+- `--changeset-id ID`: derive the new GlobalIds from the id, so that a replay gives the same ones. A change set applied once is
+  refused the second time.
+- `--library [NAME=]types.ifc`: a file that steps take types and elements from. A step names it in `library`, by NAME or by the
+  file's name without `.ifc`.
+
+The exit code is 0 when all went well, 1 when a step or a model was refused, and 2 for a usage or file error.
 
 ## AI agents (MCP)
 
@@ -94,16 +109,117 @@ ifc-model-ops apply start.ifc steps.json -o house2.ifc
 uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.141.0" ifc-model-ops-mcp
 ```
 
-The agent opens a model, looks operations up, previews its steps on a copy, applies them and saves. The server reads and writes only
-the `.ifc` files it is told to.
+| Tool | What it does |
+|---|---|
+| `list_operations`, `describe_operation {name}` | The catalogue. |
+| `open_model {path}` | Opens an `.ifc` file and returns the session, the schema and the storeys. |
+| `preview_changeset {session, steps, changeset_id, libraries}` | Applies the steps to a copy and reports; the model stays as it was. |
+| `apply_changeset {session, steps, changeset_id, libraries}` | Applies them to the model: all steps or, when one is refused, none. |
+| `model_facts {session}` | The model's classes, storeys, elements, types, materials, rooms and more. |
+| `save_model {session, path}`, `close_model {session}` | Writes the model to an `.ifc` file; closes it. |
 
-## More
+`libraries` is `{name: path}` of the files that steps name in `library`. The server and the command line read and write only the
+files they are told to, and never use the network.
 
-- [Command line and MCP server](docs/command-line-and-mcp.md): every command, tool and error.
-- [Version notes](docs/history.md): what each operation does in IFC, version by version.
-- [Checking the core](docs/development.md) and the [conformance cases](conformance/README.md).
-- Found a fault? Open an [issue](https://github.com/marwiss/ifc-model-ops/issues) with the version, the steps and the model in a
-  ZIP file. Issues written by AI are welcome when they say so.
+An error, in both, is an object `{code, message, step, field, hint}`: `step` counts from 1, `field` is the JSON path of the argument
+at fault when it is known (`steps[1].storey`, counted from 0), and `hint` says what to do. The codes are in the catalogue under
+`errors`.
+
+## What decides whether a step is carried out
+
+- **The schema and limits of the operation.** `describe` shows them. An unknown field is refused.
+- **The IFC version of the file.** The core works on IFC2X3, IFC4 and IFC4X3, and makes new models in IFC4X3 or IFC4. What an older
+  version has no place for is refused, or left out with a note: alignments need IFC4X3, for example.
+- **The geometry.** A shape that the core cannot change with certainty, such as one made by another program in an unusual form, is
+  refused with the reason. It is never replaced by a guess without a note.
+- **The property sets.** A set named `Pset_` or `Qto_` must exist in the file's IFC version, with values of the right type.
+- **Your copy.** In Python, `ChangeSet` changes the model you give it, and a refused step raises `ModelOpsError` after the steps
+  before it. Work on a copy if the model must stay whole. The command line and the MCP server do that for you.
+
+Read `changes.notes` after `apply`: it says what the core did beside what you asked, or left undone. The core is tested with
+IfcOpenShell 0.9.0.post1 and 0.9.1.
+
+## More in Python
+
+`ChangeSet(model, changeset_id=…, history=…, libraries=…)` also derives GlobalIds, writes owner histories and takes types from other
+files. Beside the operations the module has these functions; `help()` on each says the rest:
+
+| Function | What it does |
+|---|---|
+| `new_model` | A new model with units, a site and a building. |
+| `facts` | What a model holds, independent of the file's order and GlobalIds. |
+| `topology` | The rooms the walls enclose, the outer walls and the walls with an open end. |
+| `catalogue` | The catalogue, for a program that makes its own tools from it. |
+| `merge_models` | Several models as one. |
+| `migrate_schema` | A model in a later IFC version, with what did not follow. |
+| `to_view` | An IFC4 model as one of buildingSMART's model views. |
+| `convert_units` | A model in another's units. |
+| `compare_versions` | What differs between two versions of a file, element by element. |
+| `check_changes`, `broken_rules` | A quick check of what a change did to the model's validity. |
+| `georeference_report` | How a model is placed on the map. |
+| `read_properties`, `entity_attributes`, `service_lives` | What an object says, in the form the operations take. |
+| `header_facts`, `set_header` | The file's header. |
+
+## Latest changes
+
+Notes of earlier versions are in the [releases](https://github.com/marwiss/ifc-model-ops/releases); the full notes of every version
+up to 1.137.0 are in [that version's README](https://github.com/marwiss/ifc-model-ops/blob/v1.137.0/README.md).
+
+- **A library's types with their form and their parts** (1.139.0, catalogue 1.118.0): `append_type` and `lift_type` take a type made of parts with its parts and the types they are
+  of; a type that is here already, by GlobalId, is used as it is, with a note of what is otherwise in the library. `update_type` gives a type the library's form, profile and parts
+  too, and the types of its parts that came from the same library; an occurrence keeps what is its own, as with `update_type_from_element`. A door or window that stands in a wall
+  cannot get another size so. `ChangeSet.library_update_facts` tells it before.
+- **Where a type came from, and on what terms** (1.139.0): `lift_type` keeps the library references a type had, and the `terms` given with a library in `libraries` are written as its
+  IfcLibraryInformation's Description (IFC4 and later).
+- **A type before it has a form** (1.140.0, catalogue 1.119.0): `create_type` makes a type with a name alone, of a class or, when what it is has not been settled, an
+  IfcBuildingElementProxyType. `change_class` takes types too, with all their occurrences, and `update_type_from_element` with `type` gives such a type the shape, the parts or the
+  layers of a drawn element. `create_element` refuses to place a type without a form; before, it wrote an element that nothing shows.
+- **The origin of a type or an element moved** (1.140.0, catalogue 1.119.0): `move_origin` takes a point and the directions of the x and z axes, in the coordinates the type has now.
+  The shape and the placements of all occurrences, mirrored and scaled ones too, are counted anew, and nothing moves in the world. `ChangeSet.origin_facts` tells before how many
+  follow, the box to propose an origin from, and why when it cannot be done, as for doors, windows and what is drawn by layers or a profile.
+- **An opening in a wall of parts** (1.141.0): `create_opening` goes through all the parts of a wall that has no body of its own, measured on their shapes, where it guessed 0.2 m before.
+  It is refused outside the parts, and when they do not lie along the wall's own x axis. A wall that `layers_to_parts` built up still has to be taken back first.
+
+## Contributing
+
+Found a fault? Open an [issue](https://github.com/marwiss/ifc-model-ops/issues) with the version, the steps and the model in a ZIP
+file. Issues written by AI are welcome when they say so.
+
+The repository holds the core (`ifc_model_ops.py`), the catalogue (`model-ops.json`), the command line, the MCP server, `tests/`,
+`tools/` and `conformance/`. The catalogue only grows: operations and fields are added, never changed or removed. Run the checks from the
+repository's root; the tests that apply operations need IfcOpenShell and are skipped without it:
+
+```text
+python -I tools/check_catalogue.py               the catalogue
+python -I tools/operation_fields.py [--write]    the fields the core knows, from the catalogue
+python -I tools/readme_facts.py [--write]        the numbers in this README
+python -I tools/conformance.py [--write]         the conformance cases
+python -I -m unittest discover -s tests          all tests
+python tools/try_readme.py                       what this README says, from nothing (uses the network)
+```
+
+### Conformance cases
+
+A case in `conformance/` is a base model, steps and the facts expected. Every copy of the core must give those facts, on any version
+of IfcOpenShell. The four cases are a house (`provhuset`), its planning and costs (`planering`), a track and a road (`stretch`) and
+a structure with its analysis model (`frame`). A case is a JSON file with these keys:
+
+| Key | What it holds |
+|---|---|
+| `form`, `catalogue` | The catalogue's form, `dataspatium-tools/1`, and the version the case was written against. |
+| `name`, `title`, `description` | The file's name without `.json`, its title and what it builds. |
+| `base` | The arguments of `new_model()`. |
+| `calls` | The steps as the AI tools take them, each `[tool, arguments]`. A client's validator must turn each into its step. |
+| `steps` | The steps the core applies. |
+| `made_with` | The versions of the core, IfcOpenShell and Python the facts were written with. |
+| `facts` | What `facts()` gives after the steps. Lengths are metres and angles degrees; two numbers within 0.0015 are the same. |
+| `changeset_id` | Optional. With it the facts also hold `global_ids`: each derived GlobalId as `[step, n, class, GlobalId]`. |
+
+A derived GlobalId is the first 128 bits of the SHA-256 of `<changeset_id>:<step>:<n>` in UTF-8, with the version and variant bits of a
+UUID version 8, compressed as IFC's GlobalId. Both numbers count from 1; step 0 is the work after the steps.
+
+`--write` is for a change that is meant to change the facts. Use the oldest IfcOpenShell a copy of the core runs on, and say in the
+commit what changed.
 
 ## Who uses it
 

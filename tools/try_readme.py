@@ -61,11 +61,11 @@ async def talk(command, folder, steps):
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
 
-    async def call(session, name, **arguments):
-        result = await session.call_tool(name, arguments)
+    async def call(session, tool, /, **arguments):
+        result = await session.call_tool(tool, arguments)
         said = json.loads(result.content[0].text)
         if "error" in said:
-            raise SystemExit("%s: %s" % (name, said["error"]))
+            raise SystemExit("%s: %s" % (tool, said["error"]))
         return said
 
     words = shlex.split(command)
