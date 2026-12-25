@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""What is asked for and what is ordered for it: create_action_request, create_project_order and create_task's procedures (P-2549, 1.131.0,
-catalogue 1.112.0), in the three schemas.
+"""What is asked for and what is ordered for it: create_action_request, create_project_order and create_task's procedures (P-2549), in the three schemas.
 
     uv run --no-project --with ifcopenshell --with pytest python -I -m unittest tests.test_requests
 """

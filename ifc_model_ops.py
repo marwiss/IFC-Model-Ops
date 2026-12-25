@@ -42,7 +42,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.131.0"
+__version__ = "1.130.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -5625,7 +5625,7 @@ class _Schedules:
         for t in tasks:
             b = new[t.id()]
             inside = [new[x.id()] for x in self.nested_under(t, "IfcTask")]
-            points = [twin(x) for x in self.nested_under(t, "IfcProcedure")]  # the points of a task go with its copy (1.131.0)
+            points = [twin(x) for x in self.nested_under(t, "IfcProcedure")]  # the points of a task go with its copy
             for x in points:
                 self.register(x, ref=False)
             inside += points
@@ -5666,7 +5666,7 @@ class _Schedules:
         milestone or not, with its scheduled days (planned). It is a root task of the schedule (IfcRelAssignsToControl; without one
         named the model's only schedule) or nested last in the task `parent` (IfcRelNests), and follows the tasks of `after`, each by an
         IfcRelSequence FINISH_START. IFC2X3 requires an identification (its TaskId), has no PredefinedType and holds the days in an
-        IfcScheduleTimeControl. worktime (1.77.0) counts the duration in the days its work calendar works. procedures (1.131.0) are the
+        IfcScheduleTimeControl. worktime (1.77.0) counts the duration in the days its work calendar works. procedures are the
         points of the task, an IfcProcedure of each name nested in it."""
         name = self.own_name(op, "task")
         points = self.procedures_given(op)
@@ -22424,7 +22424,7 @@ class _Alike:
 
 
 class _Requests:
-    """What someone has asked for and what was ordered for it (1.131.0, catalogue 1.112.0; Dataspatium's P-2549): an IfcActionRequest, such as the
+    """What someone has asked for and what was ordered for it (Dataspatium's P-2549): an IfcActionRequest, such as the
     report of a fault, an IfcProjectOrder, such as the work order it led to, and the points of a task as the IfcProcedures nested in it.
     A request controls what it is about and the orders that answer it, an order the tasks that carry it out (IfcRelAssignsToControl).
     Who asked is personal data: neither step has a field for it, and nothing here writes it."""
@@ -22469,7 +22469,7 @@ class _Requests:
                 self.touch(x)
 
     def op_create_action_request(self, op):
-        """Something asked for (1.131.0), such as a fault reported, with a ref: an IfcActionRequest of the name with its Identification,
+        """Something asked for, such as a fault reported, with a ref: an IfcActionRequest of the name with its Identification,
         Description, LongDescription, Status and PredefinedType, how it came, declared to the project and controlling what it is about.
         IFC2X3 has only the name, the identification, which it requires (RequestID), and the description."""
         name = self.own_name(op, "request")
@@ -22494,7 +22494,7 @@ class _Requests:
         self.register(r)
 
     def op_create_project_order(self, op):
-        """An order for work (1.131.0) with a ref: an IfcProjectOrder of the name with its Identification, Description, LongDescription,
+        """An order for work with a ref: an IfcProjectOrder of the name with its Identification, Description, LongDescription,
         Status and PredefinedType, declared to the project. It is controlled by the requests it answers and controls what it is about and
         the tasks that carry it out, which stay in their work schedule. IFC2X3 requires the identification (ID) and the type, NOTDEFINED
         when null, and has no LongDescription."""
@@ -24555,7 +24555,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         create_elements repeats create_annotation too, such as a surveyor's points with a name each.
         a sectioned solid that varies along its line has the area of its surfaces, and a pavement that of its upper side.
 
-    Since 1.131.0 (catalogue 1.112.0; requests and orders, _Requests):
+    Next (requests and orders, _Requests):
         create_action_request {name, identification, description, long_description, predefined_type, status, ids}: something asked for,
             such as a fault reported in a room, as an IfcActionRequest that controls what it is about.
         create_project_order {name, identification, description, long_description, predefined_type, status, ids, requests, tasks}: an
@@ -40213,7 +40213,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         while todo:
             t = todo.pop()
             going.append(t)
-            todo += [o for o in self.nested_under(t, "IfcProcess") if o not in going]  # its points too (1.131.0)
+            todo += [o for o in self.nested_under(t, "IfcProcess") if o not in going]  # its points too
         for t in going:
             for e in [o for r in (getattr(t, "OperatesOn", None) or ()) for o in r.RelatedObjects]:
                 self.touch(e)
