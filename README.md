@@ -1236,6 +1236,11 @@ for every program that models through them: buttons and the mouse, code and AI, 
   refuse a move that takes it out of the wall, with the offset that lies nearest.
 - **Markings go with the whole** (1.130.0): `delete_elements` takes the markings on the parts of what is deleted too, such as the lane line on a pavement's
   course, which was left without what it lay on, and names them in `deleted`.
+- **Markings divided with the road** (1.131.0): `split_along` divides a marking that reaches across a cut, so that a lane line stays on the parts of the road
+  that remain when a junction takes one away. A symbol, or a shape that is not flat faces, goes whole with the part its middle lies on. Notes tell of dashes
+  that became shorter, and of a Length that is taken away because it cannot be shared out.
+- **Several doors or windows in one opening** (1.131.0) each bound the room their own body stands in, and one that moves while its wall is bent keeps to
+  the room it then stands in, also when the room keeps its outline.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
