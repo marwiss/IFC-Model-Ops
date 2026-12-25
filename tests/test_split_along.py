@@ -110,11 +110,130 @@ class SplitAlongTest(Case):
         e = cs.refs["new-2"]
         ids = {f.Name: f.GlobalId for f in model.by_type("IfcSurfaceFeature")}
         cs.apply([{"tool": "split_along", "id": "new-2", "at": [20]}])
-        self.assertEqual({f.Name: f.GlobalId for f in model.by_type("IfcSurfaceFeature")}, ids)
-        self.assertEqual({f.Name for f in cs.surface_features_of(e)}, {"near"})
+        self.assertEqual({f.Name for f in cs.surface_features_of(e)}, {"near", "across"})
         self.assertEqual({f.Name for f in cs.surface_features_of(cs.refs["new-6"])}, {"far", "across"})
-        self.assertTrue(any("across a cut" in n for n in cs.notes))
+        self.assertEqual({f.Name: f.GlobalId for f in model.by_type("IfcSurfaceFeature") if f in cs.surface_features_of(e) or f.Name == "far"}, ids, "the first part keeps its GlobalId")
+        self.assertIn("1 marking on %s is divided at the cuts, so that each part keeps what lies on it" % cs.element_label(e), cs.notes)
+        self.assertFalse(any("across a cut" in n for n in cs.notes), "each dash lies in one part")
         self.assertEqual(rule_errors(model), [])
+
+    def painted(self, cs, e):
+        """[(from, to)] along the line for each face of a marking, its Area and its Length in metres (None without)."""
+        import ifcopenshell.util.element as el
+        line = cs.alignment_line(cs.m.by_type("IfcAlignment")[0])
+        rings = cs.marking_rings(e)
+        at = [[line.nearest(p, 0.0, line.length) for p in ring] for ring in rings]
+        q = el.get_psets(e, qtos_only=True)["Qto_SurfaceFeatureBaseQuantities"]
+        return sorted((round(min(d), 3), round(max(d), 3)) for d in at), q["Area"], q["Length"] * cs.scale if "Length" in q else None
+
+    def stripe(self, cs, a, b, lateral, width, step=1.0):
+        """A stripe from a to b along the line as triangles, the way the app draws one."""
+        line = cs.alignment_line(cs.m.by_type("IfcAlignment")[0])
+        n = max(1, math.ceil((b - a) / step))
+        ds = [a + (b - a) * i / n for i in range(n + 1)]
+        side = lambda d, s: [round(c, 6) for c in line.frame(d, "profile", lateral + s * width / 2.0)[3]]  # noqa: E731
+        out = []
+        for c, d in zip(ds, ds[1:]):
+            p, q, r, s = side(c, -1), side(d, -1), side(d, 1), side(c, 1)
+            out += [[p, q, r], [p, r, s]]
+        return out
+
+    def test_a_line_is_divided_at_the_cuts(self):
+        """An edge line all along the road, in a bend and on a slope: when the middle is taken for a junction, the line on both sides stays."""
+        import ifcopenshell.util.element as el
+        model, cs = self.start("IFC4X3_ADD2", [LINE] + courses() + [PAVEMENT])
+        faces = self.stripe(cs, 2, 98, 2.8, 0.1)
+        cs.apply([{"tool": "create_surface_feature", "name": "Edge line", "element": "new-2", "kind": "LINEMARKING", "faces": faces, "length": 96},
+                  {"tool": "set_properties", "ids": ["new-6"], "pset": "Pset_RoadMarkingCommon", "properties": {"MaterialColour": "White"}}])
+        e = cs.refs["new-6"]
+        style = model.create_entity("IfcSurfaceStyle", Name="White", Side="BOTH", Styles=[model.create_entity("IfcSurfaceStyleShading", SurfaceColour=model.createIfcColourRgb(None, 1.0, 1.0, 1.0))])
+        model.create_entity("IfcStyledItem", Item=e.Representation.Representations[0].Items[0], Styles=[style])
+        guid, (_, area, _) = e.GlobalId, self.painted(cs, e)
+        cs.apply([{"tool": "split_along", "id": "new-5", "at": [40.25, 71.5]}])
+        self.assertEqual(rule_errors(model), [])
+        lines = sorted(model.by_type("IfcSurfaceFeature"), key=lambda f: self.painted(cs, f)[0])
+        self.assertEqual(lines[0].GlobalId, guid)
+        got = [self.painted(cs, f) for f in lines]
+        self.assertEqual([(s[0][0], max(b for _, b in s)) for s, _, _ in got], [(2, 40.25), (40.25, 71.5), (71.5, 98)])
+        self.assertAlmostEqual(sum(a for _, a, _ in got), area, 5)
+        self.assertAlmostEqual(sum(n for _, _, n in got), 96, 6)
+        for (_, _, n), want in zip(got, (38.25, 31.25, 26.5)):
+            self.assertAlmostEqual(n, want, 0)
+        for f in lines:
+            self.assertEqual((f.Name, f.PredefinedType, el.get_psets(f)["Pset_RoadMarkingCommon"]["MaterialColour"]), ("Edge line", "LINEMARKING", "White"))
+            self.assertEqual([x.Styles[0] for x in f.Representation.Representations[0].Items[0].StyledByItem], [style])
+            self.assertEqual(f.ObjectPlacement.PlacementRelTo, f.AdheresToElement[0].RelatingElement.ObjectPlacement)
+            self.assertEqual(len(f.AdheresToElement), 1)
+        self.assertEqual([f.AdheresToElement[0].RelatingElement.Decomposes[0].RelatingObject for f in lines], [cs.refs[r] for r in ("new-5", "new-7", "new-8")])
+        cs.apply([{"tool": "delete_elements", "ids": ["new-7"], "confirm": True}])
+        self.assertEqual({f.GlobalId for f in model.by_type("IfcSurfaceFeature")}, {lines[0].GlobalId, lines[2].GlobalId})
+        self.assertEqual((cs.findings()[1], rule_errors(model)), (0, []))
+
+    def test_a_dash_across_a_cut(self):
+        """The dash is cut and told of; the others, and the gaps, stay as they were."""
+        dash = lambda x: [[x, -0.05, 5], [x + 3, -0.05, 5], [x + 3, 0.05, 5], [x, 0.05, 5]]  # noqa: E731
+        model, cs = self.start("IFC4X3_ADD2", [LINE, courses()[0], {"tool": "create_surface_feature", "name": "Middle", "element": "new-2", "kind": "LINEMARKING",
+                                                                    "faces": [dash(x) for x in (0, 12, 24, 36)], "length": 12}])
+        e = cs.refs["new-3"]
+        cs.apply([{"tool": "split_along", "id": "new-2", "at": [13, 30]}])
+        got = sorted(self.painted(cs, f) for f in model.by_type("IfcSurfaceFeature"))
+        self.assertEqual([s for s, _, _ in got], [[(0, 3), (12, 13)], [(13, 15), (24, 27)], [(36, 39)]])
+        self.assertEqual([round(a, 6) for _, a, _ in got], [0.4, 0.5, 0.3])
+        self.assertEqual([round(n, 6) for _, _, n in got], [4, 5, 3])
+        self.assertEqual(self.painted(cs, e)[0][0], (0, 3))
+        self.assertTrue(any(n.startswith("1 face of markings on") and "lay across a cut and is cut there" in n for n in cs.notes))
+        self.assertEqual(rule_errors(model), [])
+
+    def test_what_is_not_divided(self):
+        """A symbol goes whole; so does a shape that is not read; each with why. A Length that is not along the road is taken away."""
+        box = lambda a, b, c=-0.5, d=0.5: [[a, c, 5], [b, c, 5], [b, d, 5], [a, d, 5]]  # noqa: E731
+        mark = lambda name, kind, faces, n=None: {"tool": "create_surface_feature", "name": name, "element": "new-2", "kind": kind, "faces": faces, "length": n}  # noqa: E731
+        model, cs = self.start("IFC4X3_ADD2", [LINE, courses()[0], mark("Arrow", "SYMBOLMARKING", [box(16, 21)]), mark("Hatch", "HATCHMARKING", [box(18, 23)], 40), mark("Curved", "LINEMARKING", [box(18, 25)], 7)])
+        rep = cs.refs["new-5"].Representation.Representations[0]
+        line = model.createIfcPolyline([model.createIfcCartesianPoint((0.0, 0.0)), model.createIfcCartesianPoint((cs.u(7.0), 0.0))])
+        rep.Items = [model.createIfcSurfaceOfLinearExtrusion(model.createIfcArbitraryOpenProfileDef("CURVE", None, line), None, model.createIfcDirection((0.0, 0.0, 1.0)), cs.u(0.1))]
+        cs.apply([{"tool": "split_along", "id": "new-2", "at": [20]}])
+        on = [sorted(f.Name for f in cs.surface_features_of(cs.refs[r])) for r in ("new-2", "new-6")]
+        self.assertEqual(on, [["Arrow", "Curved", "Hatch"], ["Hatch"]])
+        self.assertEqual([self.painted(cs, f)[2] for f in model.by_type("IfcSurfaceFeature") if f.Name == "Hatch"], [None, None])
+        notes = " | ".join(cs.notes)
+        self.assertIn("goes whole with the part its middle lies on, since a symbol is not cut in two", notes)
+        self.assertIn("how much of the Length of", notes)
+        self.assertEqual(sum(1 for f in model.by_type("IfcSurfaceFeature")), 4)
+
+    def test_other_programs_faces(self):
+        """Markings as triangulated and polygonal face sets, from IFC's other face sets and in a place of their own."""
+        for kind in ("triangles", "polygons", "faces"):
+            with self.subTest(kind=kind):
+                ring = [[15, -0.05, 5], [25, -0.05, 5], [25, 0.05, 5], [15, 0.05, 5]]
+                model, cs = self.start("IFC4X3_ADD2", [LINE, courses()[0], {"tool": "create_surface_feature", "name": "Line", "element": "new-2", "kind": "LINEMARKING", "faces": [ring], "length": 10}])
+                e = cs.refs["new-3"]
+                e.ObjectPlacement = cs.placement(None, cs.u(15.0), 0.0, 0.0)
+                pts = [[float(cs.u(x - 15)), float(cs.u(y)), float(cs.u(z))] for x, y, z in ring]
+                corners = model.createIfcCartesianPointList3D(pts)
+                if kind == "triangles":
+                    item = model.createIfcTriangulatedFaceSet(corners, None, None, [(1, 2, 3), (1, 3, 4)], None)
+                elif kind == "polygons":
+                    item = model.createIfcPolygonalFaceSet(corners, None, [model.createIfcIndexedPolygonalFace((1, 2, 3, 4))], None)
+                else:
+                    loop = model.createIfcPolyLoop([model.createIfcCartesianPoint(p) for p in pts])
+                    item = model.createIfcFaceBasedSurfaceModel([model.createIfcConnectedFaceSet([model.createIfcFace([model.createIfcFaceOuterBound(loop, True)])])])
+                rep = e.Representation.Representations[0]
+                rep.Items, rep.RepresentationType = [item], "SurfaceModel" if kind == "faces" else "Tessellation"
+                cs.apply([{"tool": "split_along", "id": "new-2", "at": [22]}])
+                got = sorted(self.painted(cs, f) for f in model.by_type("IfcSurfaceFeature"))
+                self.assertEqual([(min(a for a, _ in s), max(b for _, b in s)) for s, _, _ in got], [(15, 22), (22, 25)])
+                self.assertEqual([round(n, 6) for _, _, n in got], [7, 3])
+                self.assertEqual(rule_errors(model), [])
+
+    def test_a_marking_on_the_whole_pavement(self):
+        """One that adheres to the pavement and not to a course of it."""
+        model, cs = self.start("IFC4X3_ADD2", [LINE] + courses() + [PAVEMENT, {"tool": "create_surface_feature", "name": "Line", "element": "new-5", "kind": "LINEMARKING",
+                                                                               "faces": [[[5, -0.05, 5], [45, -0.05, 5], [45, 0.05, 5], [5, 0.05, 5]]], "length": 40}])
+        cs.apply([{"tool": "split_along", "id": "new-5", "at": [30]}])
+        self.assertEqual([[self.painted(cs, f)[0] for f in cs.surface_features_of(cs.refs[r])] for r in ("new-5", "new-7")], [[[(5, 30)]], [[(30, 45)]]])
+        self.assertEqual([len(f.AdheresToElement) for f in model.by_type("IfcSurfaceFeature")], [1, 1])
+        self.assertEqual((cs.findings()[1], rule_errors(model)), (0, []))
 
     def opening(self, cs, e, d):
         """A box 1 m along the line with its middle at d, as another program would make it."""

@@ -11295,6 +11295,7 @@ class _AlignmentLine:
         self.spec = spec
         self.plan, self.profile, self.cant, self.rail = spec["horizontal"], spec["vertical"], spec["cant"], spec["rail"]
         self.length = sum(g["length"] for g in self.plan)
+        self._stops = {}  # nearest's stops
 
     def corners(self):
         """Where the line turns at a point in plan: [(the segment's number from 1, the distance along the line, the turn in radians)]."""
@@ -11345,7 +11346,10 @@ class _AlignmentLine:
         """The distance along the line, from start to end, where it lies nearest the point p (x, y) in plan (1.112.0)."""
         step = (end - start) / stops
         off = lambda d: math.dist(self.frame(d, "plan")[3][:2], p[:2])  # noqa: E731
-        i = min(range(stops + 1), key=lambda i: off(start + i * step))
+        if (start, end, stops) not in self._stops:  # a marking asks for each of its corners
+            self._stops = {(start, end, stops): [self.frame(start + i * step, "plan")[3][:2] for i in range(stops + 1)]}
+        at, near = self._stops[(start, end, stops)], p[:2]
+        i = min(range(stops + 1), key=lambda i: math.dist(at[i], near))
         a, b = max(start, start + (i - 1) * step), min(end, start + (i + 1) * step)
         for _ in range(60):  # nearer by thirds, which needs no tangent and so passes a corner of the line
             u, v = a + (b - a) / 3.0, b - (b - a) / 3.0
@@ -13167,8 +13171,8 @@ class _Alignments:
         the same line. The element keeps its GlobalId and its first stretch; the others, a ref each in the line's order, are copies of
         it (copy_product: name, type, material, property sets, classes, groups, phase and place in the structure) swept on the same
         curve, so that the parts meet exactly. Openings and ports go with the part they lie in, keeping their GlobalIds; an opening
-        across a cut, a cut at a mitred corner and a part of another form are refused before anything is changed. A marking goes with the
-        part its middle lies on. A whole without a shape of its own, as create_pavement makes, is cut with its parts: the refs are the
+        across a cut, a cut at a mitred corner and a part of another form are refused before anything is changed. A marking is divided at the
+        cuts it reaches across (marking_plans, 1.131.0), a symbol goes whole. A whole without a shape of its own, as create_pavement makes, is cut with its parts: the refs are the
         new wholes."""
         self.needs_alignments("split_along")
         e = self.entity(op.get("id"))
@@ -13191,6 +13195,7 @@ class _Alignments:
         number = lambda stretch: sum(1 for d in cuts if d < (stretch[0] + stretch[1]) / 2.0)  # noqa: E731
         if len({number(x) for plan in plans for x in plan["stretches"]}) <= len(cuts):
             raise DataspatiumError("no part of %s lies between two of the cuts" % self.element_label(e))
+        own_marks = self.marking_plans(e, dict(runs[0], **{"from": start, "to": end}), cuts) if whole else []
         made = [[] for _ in stops[1:]]
         for p, run, plan in zip(parts, runs, plans):
             for piece, stretch in zip(self.cut_along(p, run, plan), plan["stretches"]):
@@ -13201,6 +13206,7 @@ class _Alignments:
             self.register(x, self.container(x))
         for x in [x for own in made for x in own if x not in parts] if whole else ():
             self.register(x, self.container(x), ref=False)
+        self.share_markings(e, [e] + new, own_marks)
 
     def whole_along(self, e, parts):
         """A copy of a whole without a shape, with parts taken over from it, where they lie."""
@@ -13210,6 +13216,8 @@ class _Alignments:
         if outer is not None and self.whole_of(new) is None:
             outer.RelatedObjects = list(outer.RelatedObjects) + [new]
         ids = {p.id() for p in parts}
+        for r in list(getattr(new, "HasSurfaceFeatures", None) or ()):
+            self.remove_relation(r)  # copy_class let the copy have the whole's markings, each of which adheres to one element (share_markings)
         for rel in [r for r in e.IsDecomposedBy if r.is_a("IfcRelAggregates")]:
             rel.RelatedObjects = [x for x in rel.RelatedObjects if x.id() not in ids]
         for p in parts:
@@ -13231,8 +13239,8 @@ class _Alignments:
         return swept
 
     def along_plan(self, e, run, cuts):
-        """What split_along does with one element: {"stretches": [(from, to)], "openings", "markings", "ports": [(what, its stretch's
-        number)]}; what cannot be cut is refused here, before anything is changed."""
+        """What split_along does with one element: {"stretches": [(from, to)], "openings", "ports": [(what, its stretch's
+        number)], "markings": marking_plans}; what cannot be cut is refused here, before anything is changed."""
         line, label = run["line"], self.element_label(e)
         inside = [d for d in cuts if run["from"] + self.MIN_ALONG <= d <= run["to"] - self.MIN_ALONG]
         near = next((d for d in cuts if d not in inside and run["from"] + 1e-4 < d < run["to"] - 1e-4), None)
@@ -13263,14 +13271,7 @@ class _Alignments:
                 raise DataspatiumError("opening #%d %r in %s reaches across the cut at %.10g m: it lies from %.2f to %.2f m along the line; cut beside it" % (
                     o.id(), _ifc_text(o.Name) or "", label, across, got[0], got[1]))
             plan["openings"].append((o, number(sum(got) / 2.0)))
-        crossing = 0
-        for f in self.surface_features_of(e):
-            got = reach(f)
-            crossing += got is not None and any(got[0] + 0.001 < c < got[1] - 0.001 for c in inside)
-            plan["markings"].append((f, number(sum(got) / 2.0) if got else 0))
-        if crossing:
-            self.note_once("%d marking%s on %s reach%s across a cut and go%s whole with the part %s middle lies on" % (
-                (crossing, "", label, "es", "es", "its") if crossing == 1 else (crossing, "s", label, "", "", "their")))
+        plan["markings"] = self.marking_plans(e, run, inside)
         for p in self.own_ports(e):
             m = _cs_placement(getattr(p, "ObjectPlacement", None))
             here = _cs_at(_cs_compose(_cs_invert(frame), m), (0.0, 0.0, 0.0)) if m is not None and frame is not None else None
@@ -13287,6 +13288,172 @@ class _Alignments:
                    for c in self.m.traverse(i) if c.is_a("IfcCartesianPoint") and len(c.Coordinates) == 3]
         at = [run["line"].nearest([c * self.scale for c in p], run["from"], run["to"]) for p in pts]
         return (min(at), max(at)) if at else None
+
+    # -- markings divided with what they lie on (1.131.0, P-2614 of Dataspatium)
+    SYMBOLS = ("SYMBOLMARKING", "TAG", "MARK")  # an arrow or a letter cut in two says something else
+
+    def marking_plans(self, e, run, inside):
+        """What split_along does with the markings on an element or a whole swept along run, at the cuts inside: [(marking, the number of the
+        stretch it goes whole with, or {number: feature_faces of its part there}, its Length in each part or None)]. Notes tell what is
+        divided and why another that reaches across a cut is not."""
+        frame, label, out, halved, faces, whole = _cs_placement(e.ObjectPlacement), self.element_label(e), [], 0, 0, {}
+        for f in self.surface_features_of(e) if inside else ():
+            got = self.reach_along(f, frame, run)
+            k = sum(1 for c in inside if c < sum(got) / 2.0) if got else 0
+            if got is None or not any(got[0] + 0.001 < c < got[1] - 0.001 for c in inside):
+                out.append((f, k, None))
+                continue
+            try:
+                parts, cut, lengths = self.divide_marking(f, run, inside)
+            except DataspatiumError as why:
+                whole.setdefault(str(why), []).append(f)
+                out.append((f, k, None))
+                continue
+            out.append((f, parts, lengths) if len(parts) > 1 else (f, next(iter(parts)), None))
+            halved, faces = halved + (len(parts) > 1), faces + cut
+        if halved:
+            self.note_once("%d marking%s on %s %s divided at the cuts, so that each part keeps what lies on it" % (halved, "" if halved == 1 else "s", label, "is" if halved == 1 else "are"))
+        if faces:
+            self.note_once("%d face%s of markings on %s lay across a cut and %s cut there, so a dash there is shorter on each side" % (faces, "" if faces == 1 else "s", label, "is" if faces == 1 else "are"))
+        for why, those in whole.items():
+            n = len(those)
+            self.note_once("%d marking%s on %s reach%s across a cut and go%s whole with the part %s middle lies on, since %s" % (
+                ((n, "", label, "es", "es", "its") if n == 1 else (n, "s", label, "", "", "their")) + (why,)))
+        return out
+
+    def marking_rings(self, f):
+        """The faces of a marking as rings of corners in metres in the project's coordinates; refused, with why, where they cannot be divided
+        without losing something: a symbol, faces that are not read, other representations, and colours that differ between its faces."""
+        if str(getattr(f, "PredefinedType", None) or "") in self.SYMBOLS:
+            raise DataspatiumError("a symbol is not cut in two")
+        reps = list(f.Representation.Representations or ()) if getattr(f, "Representation", None) is not None else []
+        unread = DataspatiumError("the shape is not flat faces alone, which can be cut")
+        world = _cs_placement(f.ObjectPlacement)
+        if len(reps) != 1 or reps[0].RepresentationIdentifier != "Body" or world is None:
+            raise unread
+        looks, out = set(), []
+        for item in reps[0].Items or ():
+            looks.add(tuple(sorted(s.id() for x in (item.StyledByItem or ()) for s in (x.Styles or ()))))
+            if item.is_a("IfcTessellatedFaceSet"):
+                pts = [[float(c) for c in p] for p in item.Coordinates.CoordList]
+                rows = item.CoordIndex if item.is_a("IfcTriangulatedFaceSet") else [x.CoordIndex for x in item.Faces if not x.is_a("IfcIndexedPolygonalFaceWithVoids")] if item.is_a("IfcPolygonalFaceSet") else ()
+                if not rows or item.HasColours or item.HasTextures or len(rows) != len(item.CoordIndex if item.is_a("IfcTriangulatedFaceSet") else item.Faces):
+                    raise unread
+                number = getattr(item, "PnIndex", None)
+                out += [[pts[(number[i - 1] if number else i) - 1] for i in row] for row in rows]
+                continue
+            sets = item.SbsmBoundary if item.is_a("IfcShellBasedSurfaceModel") else item.FbsmFaces if item.is_a("IfcFaceBasedSurfaceModel") else ()
+            for x in (x for s in sets for x in s.CfsFaces):
+                if x.is_a("IfcFaceSurface") or len(x.Bounds) != 1 or not x.Bounds[0].Bound.is_a("IfcPolyLoop"):
+                    raise unread
+                out.append([[float(c) for c in p.Coordinates] for p in x.Bounds[0].Bound.Polygon])
+            if not sets:
+                raise unread
+        if len(looks) > 1:
+            raise DataspatiumError("the faces have colours of their own")
+        return [[tuple(c * self.scale for c in _cs_at(world, p)) for p in ring] for ring in out]
+
+    def divide_marking(self, f, run, inside):
+        """A marking cut across the line at the cuts: ({the stretch's number: feature_faces of its part there}, how many faces were cut,
+        {number: its Length there in metres} or None when it has no Length or how much of it is in each part cannot be told). A face
+        across a cut is cut in its own plane, square to the line there. Refused, with why, when it cannot be cut exactly."""
+        line, seen = run["line"], {}
+
+        def at(p):
+            key = tuple(round(c, 5) for c in p)
+            if key not in seen:
+                seen[key] = line.nearest(p, run["from"], run["to"])
+            return seen[key]
+        qto = "Qto_SurfaceFeatureBaseQuantities"
+        if any(len(r.RelatedObjects or ()) > 1 or not self.base_method(r.RelatingPropertyDefinition) for r in self.qto_rels(f, qto)):
+            raise DataspatiumError("the quantities are shared or measured by another method")
+        rings, parts, cut = self.marking_rings(f), {}, 0
+        for ring in rings:
+            ds = [at(p) for p in ring]
+            crossed = [c for c in inside if min(ds) + 0.001 < c < max(ds) - 0.001]
+            for piece in self.cut_ring(ring, crossed, line) if crossed else [ring]:
+                got = [at(p) for p in piece]
+                if any(min(got) + 0.002 < c < max(got) - 0.002 for c in inside):
+                    raise DataspatiumError("the faces cannot be cut square to the line there")
+                parts.setdefault(sum(1 for c in inside if c < (min(got) + max(got)) / 2.0), []).append(piece)
+            cut += bool(crossed)
+        out = {k: self.feature_faces(parts[k]) for k in sorted(parts)}
+        said = [float(q.LengthValue) * self.scale for r in self.qto_rels(f, qto) for q in r.RelatingPropertyDefinition.Quantities or () if q.is_a("IfcQuantityLength") and q.Name == "Length"]
+        if not said:
+            return out, cut, None
+        # what is painted along the line in each part, a group of faces that hang together at a time
+        along = {k: sum(max(ds) - min(ds) for ds in ([at(p) for i in group for p in parts[k][i]] for group in self.joined_faces(got[2]))) for k, got in out.items()}
+        total, area = sum(along.values()), sum(got[3] for got in out.values())
+        lengths = {k: said[0] * got[3] / area for k, got in out.items()}
+        if abs(total - said[0]) > 0.05 * said[0] or any(abs(lengths[k] / said[0] - along[k] / total) > 0.01 for k in out):
+            lengths = {}  # not the length of a line of one width along the road, so no part of it is known
+        return out, cut, lengths
+
+    def cut_ring(self, ring, cuts, line):
+        """A flat face, a ring of corners in metres, cut by the plane square to the line in plan at each of the cuts, as rings."""
+        from shapely.geometry import LineString, Polygon
+        from shapely.ops import split
+        o, _ = ring[0], self.flat_face(ring, 0)
+        near = [[c - k for c, k in zip(p, o)] for p in ring]
+        n = _cs_unit([sum(c) for c in zip(*[_cs_cross(a, b) for a, b in zip(near, near[1:] + near[:1])])])
+        x = _cs_unit([b - a for a, b in zip(near[0], near[1])])
+        y = _cs_cross(n, x)
+        flat = lambda p: (_cs_dot([c - k for c, k in zip(p, o)], x), _cs_dot([c - k for c, k in zip(p, o)], y))  # noqa: E731
+        pieces = [Polygon([flat(p) for p in ring])]
+        for c in cuts:
+            t, _, _, p = line.frame(c, "plan")
+            v = _cs_cross(n, t)
+            if _cs_dot(v, v) < 1e-6:
+                raise DataspatiumError("the faces cannot be cut square to the line there")
+            v = _cs_unit(v)
+            m = _cs_cross(t, v)
+            b = _cs_dot([i - j for i, j in zip(o, p)], n) / _cs_dot(m, n)
+            q = [i + b * j for i, j in zip(p, m)]
+            # as far to each side as the face lies off the line, so that a line that comes back past itself is cut only here
+            reach = 1.0 + max(math.dist(a, line.frame(line.nearest(a, 0.0, line.length), "plan")[3]) for a in ring)
+            knife = LineString([flat([i + s * reach * j for i, j in zip(q, v)]) for s in (-1.0, 1.0)])
+            pieces = [g for one in pieces for g in split(one, knife).geoms if g.geom_type == "Polygon"]
+        out = []
+        for g in pieces:
+            pts = []
+            for a, b in g.exterior.coords[:-1]:
+                p = tuple(k + a * i + b * j for k, i, j in zip(o, x, y))
+                if not pts or math.dist(p, pts[-1]) >= 0.001:
+                    pts.append(p)
+            while len(pts) > 1 and math.dist(pts[0], pts[-1]) < 0.001:
+                pts.pop()
+            if len(pts) >= 3 and g.area >= 1e-6:
+                out.append(pts)
+        return out
+
+    def share_markings(self, e, pieces, plans):
+        """The markings on e laid on its pieces as marking_plans has them: each on the piece it goes with, and one that is divided drawn anew
+        with its first part, keeping its GlobalId, and a copy of it for each of the others, with its name, kind, material, styles and properties."""
+        for f, parts, lengths in plans:
+            mine = {parts: f} if not isinstance(parts, dict) else {}
+            for k in parts if isinstance(parts, dict) else ():
+                mine[k] = self.copy_product(f, {}) if mine else f
+            for k, x in mine.items():
+                if x != f or k:
+                    for r in list(getattr(x, "AdheresToElement", None) or ()):
+                        rest = [y for y in r.RelatedSurfaceFeatures if y != x]
+                        if rest:
+                            r.RelatedSurfaceFeatures = rest
+                        else:
+                            self.remove_relation(r)
+                    self.adhere(pieces[k], x)
+                    self.rehost(x, e, pieces[k])
+            for k, x in mine.items() if isinstance(parts, dict) else ():
+                origin, points, faces, area = parts[k]
+                self.new_body(x, lambda: self.feature_item(points, faces), "SurfaceModel", self.project_placement(pieces[k].ObjectPlacement, *origin))
+                qto = "Qto_SurfaceFeatureBaseQuantities"
+                if lengths is not None and not lengths:
+                    self.edit_qto(self.qto_rels(x, qto)[0].RelatingPropertyDefinition, {"Length": None})
+                self.write_qto(x, qto, dict({"Area": ("area", area)}, **({"Length": ("length", lengths[k])} if lengths else {})))
+                if x != f:
+                    self.register(x, self.container(pieces[k]), ref=False)
+            if isinstance(parts, dict) and lengths is not None and not lengths:
+                self.note_once("how much of the Length of %s lies in each part cannot be told, so it is taken away; give it with edit_surface_feature" % self.element_label(f))
 
     def op_edit_sections(self, op):
         """Other sections for what is swept along an alignment, in place (1.119.0), as when the line was changed and the road widens and leans
@@ -13389,16 +13556,7 @@ class _Alignments:
         for o, k in plan["openings"]:
             if k:
                 self.rehost(o, e, pieces[k])
-        for f, k in plan["markings"]:
-            if k:
-                for r in list(getattr(f, "AdheresToElement", None) or ()):
-                    rest = [x for x in r.RelatedSurfaceFeatures if x != f]
-                    if rest:
-                        r.RelatedSurfaceFeatures = rest
-                    else:
-                        self.remove_relation(r)
-                self.adhere(pieces[k], f)
-                self.rehost(f, e, pieces[k])
+        self.share_markings(e, pieces, plan["markings"])
         for p, k in plan["ports"]:
             if k:
                 self.give_port(p, e, pieces[k])
