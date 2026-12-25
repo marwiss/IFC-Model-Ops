@@ -54764,7 +54764,7 @@ def facts(model, digits=3):
     factors = {"IfcQuantityLength": scale, "IfcQuantityArea": scale ** 2, "IfcQuantityVolume": scale ** 3}
     for cls, kind in (("IfcQuantityArea", "AREAUNIT"), ("IfcQuantityVolume", "VOLUMEUNIT")):  # a model in millimetres may count areas in m2
         if uu.get_project_unit(model, kind) is not None:
-            factors[cls] = float(uu.calculate_unit_scale(model, kind) or factors[cls])
+            factors[cls] = _read_unit(model, kind)
 
     def num(v, factor=1.0):
         if v is None or isinstance(v, bool) or not isinstance(v, (int, float)):
